@@ -27,7 +27,13 @@ from kitshot.core.leagues import (
     clubs_in_competitions,
     continental_competitions,
 )
-from kitshot.core.records import HUMAN_MANAGER_JOB, Gender, Snapshot
+from kitshot.core.records import (
+    CLUB_CHANGE_NUMBERS,
+    HUMAN_MANAGER_JOB,
+    Gender,
+    PlayerRecord,
+    Snapshot,
+)
 from kitshot.core.settings_values import Eligibility, Settings
 from kitshot.core.traits import personality_to_json
 from kitshot.datasource.photos import PhotoScan
@@ -53,6 +59,8 @@ class Career:
     newgen_min_id: int | None
     newgen_id_source: str | None
     is_new: bool
+    previous_managed_club_id: int | None = None
+    previous_game_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +104,7 @@ class SyncReport:
     leagues: list[league_stats.FoundLeague] = field(default_factory=list)
     """The leagues found for the cutoffs (my league, above, below, continental), each named by
     its best-known clubs."""
+    club_changes: dict[str, int] = field(default_factory=dict)
 
 
 def resolve_career(
@@ -107,7 +116,8 @@ def resolve_career(
     file_name = snapshot.meta.file_name
     current = {person_hash(p) for p in people} | set(fingerprint((), None, file_name))
     rows = conn.execute(
-        "SELECT id, key, display_name, fingerprint, newgen_min_id, newgen_id_source FROM careers"
+        "SELECT id, key, display_name, fingerprint, newgen_min_id, newgen_id_source,"
+        " managed_club_id, last_game_date FROM careers"
     ).fetchall()
     match = best_career(((r["id"], json.loads(r["fingerprint"])) for r in rows), current)
     detected = detect_newgen_boundary(p.unique_id for p in snapshot.players)
@@ -171,7 +181,17 @@ def resolve_career(
             match,
         ),
     )
-    career = Career(match, row["key"], display, boundary, row["newgen_id_source"], is_new=False)
+    previous_date = row["last_game_date"]
+    career = Career(
+        match,
+        row["key"],
+        display,
+        boundary,
+        row["newgen_id_source"],
+        is_new=False,
+        previous_managed_club_id=row["managed_club_id"],
+        previous_game_date=date.fromisoformat(previous_date) if previous_date else None,
+    )
     return career, warnings
 
 
@@ -242,6 +262,7 @@ class IngestStats:
     scopes: dict[str, tuple[int, ...]] = field(default_factory=dict)
     """The cutoff scopes found ("league", "above", "below", "continental") and their
     competitions; a scope not found is left out."""
+    club_changes: dict[str, int] = field(default_factory=dict)
 
 
 def found_scopes(
@@ -324,6 +345,38 @@ def _leagues_kept(conn: sqlite3.Connection, career_id: int, my_club: int | None)
     )
 
 
+def _count_club_changes(
+    counts: dict[str, int],
+    my_club: int,
+    player: PlayerRecord,
+    old: sqlite3.Row | None,
+) -> None:
+    """Compare the contract club and the club the player represents, independently."""
+    club, parent = player.club_id, player.loan_parent_club_id
+    owned = (parent if parent is not None else club) == my_club
+    on_loan_here = club == my_club and parent is not None and not owned
+    if old is None:
+        if on_loan_here:
+            counts["loan_arrivals"] += 1
+        elif owned and club == my_club:
+            # A join date alone cannot distinguish a transfer from youth intake.
+            counts["new_players"] += 1
+        return
+
+    old_club, old_parent = old["club_id"], old["loan_parent_club_id"]
+    was_owned = (old_parent if old_parent is not None else old_club) == my_club
+    was_on_loan_here = old_club == my_club and old_parent is not None and not was_owned
+    if owned and not was_owned:
+        counts["signings"] += 1
+    elif was_owned and not owned:
+        counts["departures"] += 1
+    elif old_parent == my_club and old_club != my_club and club == my_club and parent is None:
+        counts["loan_returns"] += 1
+    # A sale with a loan back can change ownership and add an incoming loan in the same save.
+    if on_loan_here and not was_on_loan_here:
+        counts["loan_arrivals"] += 1
+
+
 def ingest(
     conn: sqlite3.Connection,
     career: Career,
@@ -346,7 +399,8 @@ def ingest(
         r["unique_id"]: r
         for r in conn.execute(
             "SELECT unique_id, is_newgen, in_scope, first_club_id, club_id, club_since,"
-            " at_my_club, present, academy, is_staff, media_role, female, nation FROM players"
+            " at_my_club, present, academy, is_staff, media_role, female, nation,"
+            " name, birth_date, loan_parent_club_id, fm_skin_tone, fm_hair_colour FROM players"
             " WHERE career_id = ?",
             (cid,),
         )
@@ -359,6 +413,14 @@ def ingest(
     ) or _leagues_read(snapshot, elig)
     league_clubs, continental_clubs = leagues.league_clubs, leagues.continental_clubs
     game_date = snapshot.meta.game_date
+    previous_date = career.previous_game_date
+    # A new job or an older branch of the save starts a fresh comparison.
+    compare_roster = (
+        not first_sync
+        and my_club == career.previous_managed_club_id
+        and (game_date is None or previous_date is None or game_date >= previous_date)
+    )
+    club_changes = dict.fromkeys(CLUB_CHANGE_NUMBERS, 0)
 
     rows = []
     arrivals = 0
@@ -393,14 +455,46 @@ def ingest(
             and not (old and old["present"] and old["at_my_club"] and not old["is_staff"])
         ):
             arrivals += 1
+        # When a read is incomplete, keep the last known colours only for the same person.
+        # FM may reuse a retired player's ID after an intake.
+        dob = _iso(p.birth_date)
+        same_person = old is not None and (
+            old["birth_date"] == dob if old["birth_date"] and dob else old["name"] == p.name
+        )
+        if my_club is not None and compare_roster:
+            previous = (
+                old
+                if same_person
+                and old is not None
+                and old["present"]
+                and not old["is_staff"]
+                and old["media_role"] is None
+                else None
+            )
+            _count_club_changes(club_changes, my_club, p, previous)
+        last_skin = old["fm_skin_tone"] if same_person else None
+        last_hair = old["fm_hair_colour"] if same_person else None
         club_since = _club_since(old, p.club_id, p.club_join_date, game_date)
         youth = p.club_id is not None and p.club_id == my_club and p.team_slot not in (None, 0)
+        # Old player rows can lack a gender flag. Their previous club can still identify
+        # a free agent on the first sync after upgrading.
+        female = old["female"] if old is not None and old["female"] is not None else p.female
+        gender_club = club
+        if gender_club is None or gender_club.gender == Gender.UNKNOWN:
+            parent = p.loan_parent_club_id
+            gender_club = snapshot.clubs.get(parent) if parent is not None else None
+        if gender_club is not None and gender_club.gender != Gender.UNKNOWN:
+            female = gender_club.gender == Gender.WOMEN
+        elif female is None and old is not None and old["club_id"] is not None:
+            previous_club = snapshot.clubs.get(old["club_id"])
+            if previous_club is not None and previous_club.gender != Gender.UNKNOWN:
+                female = previous_club.gender == Gender.WOMEN
         rows.append(
             _PlayerRow(
                 career_id=cid,
                 unique_id=p.unique_id,
                 name=p.name,
-                birth_date=_iso(p.birth_date),
+                birth_date=dob,
                 age=p.age,
                 height_cm=p.height_cm,
                 ca=p.ca,
@@ -485,6 +579,7 @@ def ingest(
         arrivals,
         staff_arrivals,
         leagues.scopes,
+        club_changes,
     )
 
 
@@ -820,7 +915,7 @@ def run_sync(
         counts = _counts(conn, career.id, snapshot)
         conn.execute(
             "UPDATE sync_runs SET finished_at = ?, counts = ? WHERE id = ?",
-            (_now(), json.dumps(counts), sync_id),
+            (_now(), json.dumps({**counts, "club_changes": stats.club_changes}), sync_id),
         )
 
         managed_id = snapshot.managed_club_id
@@ -833,10 +928,7 @@ def run_sync(
                 "only, 'my club' and 'my league' match nobody (decisions.md, open question 1)"
             )
         elif stats.my_league_clubs == 0:
-            warnings.append(
-                "could not work out my club's league from the save: only the global cuts pick"
-                " players at other clubs"
-            )
+            warnings.append("could not work out my club's league from the save")
         photo_status = photo_index.status(conn)
         if photo_status is not None:
             warnings.extend(photo_status.warnings)
@@ -862,6 +954,7 @@ def run_sync(
             new_at_my_club=stats.arrivals_at_my_club,
             new_staff=stats.staff_arrivals,
             leagues=league_stats.found_leagues(conn, career.id),
+            club_changes=stats.club_changes,
         )
         if not dry_run and before_commit is not None:
             before_commit()

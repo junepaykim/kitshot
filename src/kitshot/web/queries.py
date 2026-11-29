@@ -10,10 +10,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
-from kitshot.core.swatch import skin_shade
-
 from kitshot.core.estimate import Drawn
 from kitshot.core.man_traits import ManSheet
+from kitshot.core.records import CLUB_CHANGE_NUMBERS
+from kitshot.core.swatch import skin_shade
 from kitshot.core.traits import CharacterSheet, personality_from_json, personality_leans
 from kitshot.persistence import photo_index, player_queries
 from kitshot.persistence.jobs import QUEUE_ORDER
@@ -506,6 +506,11 @@ def last_sync(conn: sqlite3.Connection) -> dict[str, Any] | None:
     out = dict(row)
     out["counts"] = json.loads(out["counts"] or "{}")
     return out
+
+
+def club_change_counts(numbers: Mapping[str, int]) -> list[tuple[str, int]]:
+    """The positive club changes from a live status or a stored sync."""
+    return [(key, numbers[key]) for key in CLUB_CHANGE_NUMBERS if numbers.get(key)]
 
 
 def _review_where() -> str:

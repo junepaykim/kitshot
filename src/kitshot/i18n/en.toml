@@ -233,6 +233,7 @@ nothing_new = "Nothing new in the save."
 warnings = { one = "{count:,} warning", other = "{count:,} warnings" }
 now = "Sync now"
 now_title = "Read the newest save and update the queue"
+club_changes = "My club changes"
 
 [dash.sync.chip]
 queued = "{count:,} queued"
@@ -241,6 +242,13 @@ new_staff = "{count:,} new staff"
 updated = "{count:,} updated"
 cancelled = "{count:,} cancelled"
 none = "Queue unchanged"
+
+[dash.sync.club]
+signings = { one = "{count:,} signing", other = "{count:,} signings" }
+loan_arrivals = { one = "{count:,} loan arrival", other = "{count:,} loan arrivals" }
+loan_returns = { one = "{count:,} loan return", other = "{count:,} loan returns" }
+departures = { one = "{count:,} departure", other = "{count:,} departures" }
+new_players = { one = "{count:,} new squad player", other = "{count:,} new squad players" }
 
 [dash.sync.trigger]
 poller = "the save watcher"

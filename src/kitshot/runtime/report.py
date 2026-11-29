@@ -25,11 +25,24 @@ from kitshot.core.settings_values import (
     Settings,
     detail_size,
 )
-from kitshot.runtime.contracts import LogLine, PollerStatus, SyncStatus, WorkerStatus
+from kitshot.runtime.contracts import (
+    CLUB_CHANGE_NUMBERS,
+    LogLine,
+    PollerStatus,
+    SyncStatus,
+    WorkerStatus,
+)
 from kitshot.setup.hardware import Hardware
 
 GROUP_NAMES = {"a": "Detailed", "b": "Standard", "c": "Light"}
 WINDOWS_HOME = "%USERPROFILE%"
+_CLUB_CHANGE_LABELS = {
+    "signings": ("signing", "signings"),
+    "loan_arrivals": ("loan arrival", "loan arrivals"),
+    "loan_returns": ("loan return", "loan returns"),
+    "departures": ("departure", "departures"),
+    "new_players": ("new player", "new players"),
+}
 
 # C:\Users\<name>\ (or with forward or doubled slashes) and WSL's /mnt/c/Users/<name>/: the
 # name runs to the next separator, so one with a space goes whole. A path that ends at the name
@@ -184,8 +197,18 @@ def _watcher(facts: ReportFacts) -> str:
     )
 
 
+def describe_club_changes(counts: Mapping[str, int]) -> str:
+    """The English club changes for the CLI, log and support report."""
+    return ", ".join(
+        f"{count:,} {_CLUB_CHANGE_LABELS[kind][count != 1]}"
+        for kind in CLUB_CHANGE_NUMBERS
+        if (count := counts.get(kind))
+    )
+
+
 def _sync(facts: ReportFacts) -> list[str]:
     row = facts.last_sync
+    sync = facts.sync
     if row is None:
         lines = ["Last sync: none yet"]
     else:
@@ -201,7 +224,12 @@ def _sync(facts: ReportFacts) -> list[str]:
         if row.get("error"):
             unsupported = " (the build is not supported)" if row.get("unsupported") else ""
             lines.append(f"  Error{unsupported}: {row['error']}")
-    sync = facts.sync
+        else:
+            stored = describe_club_changes((row.get("counts") or {}).get("club_changes") or {})
+            if stored:
+                details = f"My club: {stored}."
+                if sync is None or details not in (sync.message or ""):
+                    lines.append(f"  {details}")
     if sync is not None:
         if sync.running:
             lines.append(f"  Running now, started {sync.started} by {sync.trigger}")

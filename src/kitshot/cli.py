@@ -65,6 +65,7 @@ from kitshot.platform import native
 from kitshot.platform.output import utf8_output
 from kitshot.runtime.dependencies import Gpu
 from kitshot.runtime.dependencies import default_source as _default_source
+from kitshot.runtime.report import describe_club_changes
 from kitshot.setup import hardware, models, native_wheel
 from kitshot.setup import operations as setup_operations
 
@@ -116,7 +117,10 @@ def format_report(r: SyncReport) -> str:
             f" club's country), {c['press_officers']:,} press officers;"
             f" {c['media_picked']:,} in a group"
         )
-    if r.new_at_my_club:
+    changes = describe_club_changes(r.club_changes)
+    if changes:
+        lines.append(f"Club changes  {changes}")
+    elif not r.club_changes and r.new_at_my_club:
         lines.append(
             f"New         {r.new_at_my_club:,} at my club since the last sync: drawn first"
         )
@@ -761,8 +765,8 @@ def build_parser() -> argparse.ArgumentParser:
     m = sub.add_parser("models", help="the model files: what is missing; download them once")
     m.add_argument(
         "--model",
-        choices=list(models.MODELS),
-        help="the image model whose files to check (default: the one chosen in Settings)",
+        choices=[*models.MODELS, models.CUTOUT_MODEL],
+        help="the selected image model (default), or the optional background-removal model",
     )
     m.add_argument(
         "--download", action="store_true", help="download the missing files (asks first)"

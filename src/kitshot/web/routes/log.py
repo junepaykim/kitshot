@@ -42,9 +42,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         worker = ctx.worker.status() if ctx.worker else None
         poller = ctx.poller.status() if ctx.poller else None
         t = translator_for(request, deps.settings_now(conn))
+        last_sync = queries.last_sync(conn)
         return {
             "career": load_career(conn),
-            "last_sync": queries.last_sync(conn),
+            "last_sync": last_sync,
+            "club_changes": queries.club_change_counts(
+                last_sync["counts"].get("club_changes", {}) if last_sync else {}
+            ),
             "worker": worker,
             "problems": sum(1 for line in worker.log if line.level != "info") if worker else 0,
             "poller": poller,

@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from kitshot.core.estimate import QueueEstimate, estimate_queue, seconds_per_picture
 from kitshot.core.job_records import Career
+from kitshot.core.records import CLUB_CHANGE_NUMBERS
 from kitshot.core.settings_values import Settings
 from kitshot.i18n import Translator
 from kitshot.persistence import photo_index
@@ -151,6 +152,17 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         worker = ctx.worker.status() if ctx.worker else None
         counts = queries.counts(conn, career.id) if career else None
         last_sync = queries.last_sync(conn)
+        live_numbers = sync.numbers if sync else {}
+        club_change_numbers = (
+            last_sync["counts"].get("club_changes", live_numbers) if last_sync else live_numbers
+        )
+        has_club_change_numbers = any(key in live_numbers for key in CLUB_CHANGE_NUMBERS)
+        queue_numbers = tuple(
+            key
+            for key in SYNC_NUMBERS
+            if key not in CLUB_CHANGE_NUMBERS
+            and (key != "new_at_my_club" or not has_club_change_numbers)
+        )
         sync_raw = (sync.error if sync and not sync.running else None) or (
             last_sync["error"] if last_sync and not last_sync.get("unsupported") else None
         )
@@ -166,7 +178,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "careers": queries.careers(conn),
             "worker": worker,
             "sync": sync,
-            "sync_numbers": SYNC_NUMBERS,
+            "sync_numbers": queue_numbers,
+            "club_changes": queries.club_change_counts(club_change_numbers),
             "sync_problem": problem("sync", t("problem.sync"), sync_raw, t),
             "download_problem": problem("download", t("problem.download"), download_error, t),
             "settings": settings,

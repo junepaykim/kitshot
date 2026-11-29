@@ -18,6 +18,10 @@ class Gender(StrEnum):
     UNKNOWN = "unknown"
 
 
+CLUB_CHANGE_NUMBERS = ("signings", "loan_arrivals", "loan_returns", "departures", "new_players")
+"""Counts of managed-club player movement, in the order reports show them."""
+
+
 HUMAN_MANAGER_JOB = "manager (you)"
 """Stored job title for a staff record flagged as the human manager by the save."""
 

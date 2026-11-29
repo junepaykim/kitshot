@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from kitshot.core.job_records import Job
+from kitshot.core.records import CLUB_CHANGE_NUMBERS
 
 ExitReason = Literal["stopped", "paused", "error", "freed", "fault", "crashed", "skipped"]
 """A requested stop, pause, job error, model unload, GPU fault, loop crash, or Skip of the job
@@ -147,9 +148,15 @@ class SyncStatus:
     """What the last sync did to the queue, by SYNC_NUMBERS name; empty unless it synced."""
 
 
-SYNC_NUMBERS = ("queued", "new_at_my_club", "new_staff", "updated", "cancelled")
-"""The counts a sync reports (SyncResult.numbers), in the order a page shows them (Phase 17e):
-pictures queued, newcomers at my club and on its staff, queued jobs changed and cancelled."""
+SYNC_NUMBERS = (
+    "queued",
+    *CLUB_CHANGE_NUMBERS,
+    "new_at_my_club",
+    "new_staff",
+    "updated",
+    "cancelled",
+)
+"""Counts for a completed sync, including the aggregate used by older sync results."""
 
 SYNCED, UNREADABLE, FAILED = "synced", "unreadable", "failed"
 """How a sync ended. UNREADABLE is recorded in the database and not retried until the save

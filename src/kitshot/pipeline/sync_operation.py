@@ -38,6 +38,7 @@ from kitshot.runtime.contracts import (
     no_log,
 )
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
+from kitshot.runtime.report import describe_club_changes
 
 UNSUPPORTED_ADVICE = (
     "The save reader (fmsave, pinned in pyproject.toml) cannot read this game build. Existing "
@@ -171,6 +172,7 @@ def sync_numbers(report: SyncReport) -> dict[str, int]:
     return {
         "queued": sum(report.enqueued.values()),
         "new_at_my_club": report.new_at_my_club,
+        **report.club_changes,
         "new_staff": report.new_staff,
         "updated": report.updated,
         "cancelled": report.cancelled,
@@ -183,7 +185,10 @@ def describe_sync(report: SyncReport) -> str:
         f"Synced {report.save_file} (in-game {report.game_date or 'unknown'}): "
         f"{queued} queued, {report.updated} updated, {report.cancelled} cancelled."
     )
-    if report.new_at_my_club:
+    changes = describe_club_changes(report.club_changes)
+    if changes:
+        text += f" My club: {changes}."
+    elif not report.club_changes and report.new_at_my_club:
         text += f" {report.new_at_my_club} new at my club, drawn first."
     if report.new_staff:
         text += f" {report.new_staff} new on my club's staff."

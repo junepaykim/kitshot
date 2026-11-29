@@ -8,6 +8,7 @@
       <tr><th>{{ t("log.build") }}</th><td>{{ last_sync.build or t("common.unknown") }}</td></tr>
       {% if last_sync.trigger %}<tr><th>{{ t("log.started_by") }}</th><td>{{ t("dash.sync.trigger." ~ last_sync.trigger) if tr.has("dash.sync.trigger." ~ last_sync.trigger) else last_sync.trigger }}</td></tr>{% endif %}
     </table>
+    {% include "_club_changes.html" %}
     {% if last_sync.error %}<p class="bad small">{{ t("dash.sync.failed", error=last_sync.error) }}</p>{% endif %}
   {% else %}
     <p class="muted">{{ t("dash.sync.never") }}</p>

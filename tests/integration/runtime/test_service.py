@@ -1127,7 +1127,7 @@ def test_exit_test_play_save_quit_and_the_pictures_are_there(watch: Watch) -> No
     watch.source.snap = snapshot(later, game_date=date(2026, 3, 20))
     watch.save(mtime=1_800_000_000)
     watch.poll_until_synced()  # synced while the game runs
-    assert any("3 new at my club, drawn first" in line for line in watch.log)
+    assert any("My club: 3 new players." in line for line in watch.log)
     assert svc.step() == FM_POLL_SECONDS and svc.status().state == "waiting"
     drawn_before = len(env.drawn())
 

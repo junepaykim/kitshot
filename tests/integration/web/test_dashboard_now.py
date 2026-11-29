@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
@@ -354,6 +355,32 @@ def test_the_last_sync_says_what_it_did_in_chips(env: Env) -> None:
     with synced_client(env, recovered) as client:
         korean = client.get("/", headers=KOREAN_WINDOWS).text
         assert "중단됐던 FM27 그림 적용을 마쳤습니다." in korean and "Recovered" not in korean
+
+
+def test_club_changes_are_grouped_in_dashboard_and_log(env: Env) -> None:
+    changes = {"signings": 1, "loan_arrivals": 2, "loan_returns": 3, "departures": 4}
+    english = ["1 signing", "2 loan arrivals", "3 loan returns", "4 departures"]
+    korean = ["영입 1명", "임대 합류 2명", "임대 복귀 3명", "방출 4명"]
+    conn = db.connect(env.db_path)
+    try:
+        conn.execute(
+            "UPDATE sync_runs SET counts = json_set(counts, '$.club_changes', json(?))",
+            (json.dumps(changes),),
+        )
+    finally:
+        conn.close()
+
+    status = SyncStatus(numbers={"queued": 5, "new_at_my_club": 6, "signings": 9})
+    with synced_client(env, status) as client:
+        dashboard = client.get("/status", headers=KOREAN_WINDOWS).text
+        assert "내 구단 변동" in dashboard
+        assert chips(dashboard) == ["대기열 5장 추가", *korean]
+
+    with synced_client(env, SyncStatus()) as restarted:
+        assert chips(restarted.get("/").text) == english
+        log = restarted.get("/log/part", headers=KOREAN_WINDOWS).text
+        assert "내 구단 변동" in log
+        assert re.findall(r'<span class="badge">([^<]+)</span>', log) == korean
 
 
 def test_every_players_card_row_links_to_who_it_counts(drawn: TestClient) -> None:

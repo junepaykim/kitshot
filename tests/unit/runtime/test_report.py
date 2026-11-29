@@ -140,6 +140,19 @@ def test_the_report_says_what_helps_and_hides_the_home_folder(settings: Settings
     assert ".png" not in text  # no pictures
 
 
+def test_the_report_keeps_club_changes_after_a_restart(settings: Settings) -> None:
+    previous = facts(settings, sync=None)
+    assert previous.last_sync is not None
+    counts = {
+        "club_changes": {"signings": 2, "loan_arrivals": 1, "loan_returns": 1, "departures": 1}
+    }
+    after_restart = replace(previous, last_sync={**previous.last_sync, "counts": counts})
+    assert (
+        "  My club: 2 signings, 1 loan arrival, 1 loan return, 1 departure."
+        in build(after_restart).splitlines()
+    )
+
+
 def test_the_report_without_a_worker_card_or_sync(settings: Settings) -> None:
     text = build(
         facts(

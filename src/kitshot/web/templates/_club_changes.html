@@ -1,0 +1,8 @@
+{% if club_changes %}
+<div class="club-changes">
+  <h3 class="small">{{ t("dash.sync.club_changes") }}</h3>
+  <p class="sync-chips">
+    {% for name, count in club_changes %}<span class="badge">{{ t("dash.sync.club." ~ name, count=count) }}</span>{% endfor %}
+  </p>
+</div>
+{% endif %}

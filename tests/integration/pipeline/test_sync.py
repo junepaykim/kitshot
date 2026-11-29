@@ -37,6 +37,7 @@ from kitshot.persistence.settings import Settings, load_settings, set_override, 
 from kitshot.pipeline import manual, settings_history
 from kitshot.pipeline.reclassification import ChangeReport, reclassify, reclassify_with_report
 from kitshot.pipeline.sync import SyncReport, record_failed_sync, run_sync, sync_of_save
+from kitshot.pipeline.sync_operation import describe_sync, sync_numbers
 
 
 @pytest.fixture
@@ -689,6 +690,8 @@ def test_youth_intake_goes_to_the_front_of_the_queue(
     report = sync(conn, snapshot(after, game_date=intake_day), settings)
 
     assert report.new_at_my_club == 4
+    assert report.club_changes["signings"] == 1
+    assert report.club_changes["new_players"] == 3
     rows = conn.execute(
         "SELECT unique_id, tier FROM jobs WHERE status = 'queued' ORDER BY tier, rank, id"
     ).fetchall()
@@ -696,6 +699,91 @@ def test_youth_intake_goes_to_the_front_of_the_queue(
     assert set(order[:4]) == {*youth, signing}
     assert order[4:6] == [MINE_NEW, MINE_OLD]  # waiting since the first sync
     assert {r["tier"] for r in rows[6:]} >= {TIER_B, TIER_C}  # B and C come after
+
+
+@pytest.mark.parametrize("include_loaned_out", [True, False])
+def test_club_changes_follow_contracts_and_loans(
+    conn: sqlite3.Connection, settings: Settings, include_loaned_out: bool
+) -> None:
+    settings = replace(
+        settings,
+        eligibility=replace(settings.eligibility, loaned_out_at_my_club=include_loaned_out),
+    )
+    date_before, date_after = date(2026, 3, 1), date(2026, 3, 15)
+    contracted_away = player(5103, club_id=RIVAL, loan_parent=MY_CLUB)
+    incoming_loan = player(5107, loan_parent=ABROAD)
+    before = [
+        *world(),
+        player(5101, club_id=RIVAL),
+        player(5102, club_id=ABROAD),
+        contracted_away,
+        player(5104),
+        player(5105, club_id=RIVAL, loan_parent=MY_CLUB),
+        player(5106),
+        incoming_loan,
+        player(5108, loan_parent=RIVAL_2),
+        player(5109),
+        player(5110, club_id=ABROAD),
+        player(5111),
+        player(5112, team_slot=1),
+    ]
+    first = sync(conn, snapshot(before, game_date=date_before), settings)
+    assert not any(first.club_changes.values())
+
+    after = [
+        *world(),
+        player(5101),  # permanent signing
+        player(5102, loan_parent=ABROAD),
+        replace(contracted_away, club_id=MY_CLUB, loan_parent_club_id=None),
+        player(5104, club_id=None),  # released
+        player(5105, club_id=RIVAL),  # sold while on loan
+        player(5106, club_id=RIVAL, loan_parent=MY_CLUB),  # outgoing loan
+        replace(incoming_loan, club_id=ABROAD, loan_parent_club_id=None),  # loan ends
+        player(5108),  # bought after borrowing
+        # 5109 disappeared entirely; sale or release is not established.
+        player(5110, age=16, birth_date=date(2010, 1, 1), join=date_after),  # reused ID
+        player(5111, loan_parent=RIVAL),  # sold with a loan back
+        player(5112),  # promoted from the youth team
+        player(5113, age=16, team_slot=1, join=date_after),  # newly seen with a join date
+        player(5114, loan_parent=ABROAD),  # a new player explicitly on loan here
+    ]
+    report = sync(conn, snapshot(after, game_date=date_after), settings)
+    expected = {
+        "signings": 2,
+        "loan_arrivals": 3,
+        "loan_returns": 1,
+        "departures": 3,
+        "new_players": 2,
+    }
+    assert report.club_changes == expected
+    assert {key: sync_numbers(report)[key] for key in expected} == expected
+    assert (
+        "My club: 2 signings, 3 loan arrivals, 1 loan return, 3 departures, 2 new players."
+        in describe_sync(report)
+    )
+    saved = conn.execute("SELECT counts FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()
+    assert json.loads(saved["counts"])["club_changes"] == expected
+
+    repeated = sync(conn, snapshot(after, game_date=date_after), settings)
+    assert not any(repeated.club_changes.values())
+
+
+def test_club_changes_require_the_same_managed_club_and_forward_date(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    early, late = date(2026, 3, 1), date(2026, 3, 15)
+    outside = player(5101, club_id=RIVAL)
+    transferred = replace(outside, club_id=MY_CLUB)
+    sync(conn, snapshot([*world(), outside], game_date=early), settings)
+    sync(conn, snapshot([*world(), transferred], game_date=late), settings)
+
+    restore = sync(conn, snapshot([*world(), outside], game_date=early), settings)
+    assert not any(restore.club_changes.values())
+    switch_club = sync(
+        conn, snapshot([*world(), transferred], managed=RIVAL, game_date=late), settings
+    )
+    assert switch_club.career.id == restore.career.id
+    assert not any(switch_club.club_changes.values())
 
 
 @pytest.mark.parametrize("managed", [None, 999])

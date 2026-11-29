@@ -77,7 +77,7 @@
           <tr class="{{ 'running' if j.status == 'running' }}">
             <td><a href="/players/{{ j.unique_id }}">{{ j.name }}</a></td>
             <td>{{ j.club or t("common.free_agent") }}</td>
-            <td>{{ t("kind." ~ j.kind) }}{% if j.status == "running" %} <span class="st run">{{ t("status.drawing") }}</span>{% elif j.skipped %} <span class="tag">{{ t("dash.queue.skipped") }}</span>{% endif %}{% if uses_reference(j.kind, j.at_my_club, settings, j) %} <span class="tag">{{ t("dash.queue.reference") }}</span>{% endif %}</td>
+            <td>{{ t("kind." ~ j.kind) }}{% if j.status == "running" %} <span class="st run">{{ t("status.drawing") }}</span>{% elif j.skipped %} <span class="tag">{{ t("dash.queue.skipped") }}</span>{% endif %}{% if uses_reference(j.kind, j, settings, j) %} <span class="tag">{{ t("dash.queue.reference") }}</span>{% endif %}</td>
             <td>{{ grp(j.group_name) }}</td>
             <td>{% if j.manual and j.status == "queued" %}<form method="post" action="/players/{{ j.unique_id }}/cancel">{% include "_player_action_fields.html" %}<input type="hidden" name="next" value="/"><button class="link">{{ t("dash.queue.cancel") }}</button></form>{% endif %}</td>
           </tr>
@@ -134,6 +134,7 @@
       {% if sync.notice and not sync.running %}<p class="small"><strong>{{ t("dash.sync.nothing_new") }}</strong> {{ sync.notice }}</p>{% endif %}
       {% if sync.warnings %}<details class="problem-detail sync-warnings" id="sync-warnings"><summary><span class="badge badge-warn">{{ t("dash.sync.warnings", count=sync.warnings|length) }}</span></summary><pre>{{ sync.warnings|join("\n") }}</pre></details>{% endif %}
     {% endif %}
+    {% if not sync or not sync.running %}{% include "_club_changes.html" %}{% endif %}
     {% if sync_problem %}{{ problem(sync_problem) }}{% endif %}
     {% if careers|length > 1 %}
       {# The newest save decides the pack FM27 is shown (spec section 8); no switch. #}

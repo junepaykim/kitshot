@@ -233,6 +233,7 @@ nothing_new = "세이브에 바뀐 내용이 없습니다."
 warnings = "경고 {count:,}개"
 now = "지금 동기화"
 now_title = "최신 세이브를 읽고 대기열을 갱신합니다"
+club_changes = "내 구단 변동"
 
 [dash.sync.chip]
 queued = "대기열 {count:,}장 추가"
@@ -241,6 +242,13 @@ new_staff = "새 스태프 {count:,}명"
 updated = "{count:,}장 갱신"
 cancelled = "{count:,}장 취소"
 none = "대기열 변화 없음"
+
+[dash.sync.club]
+signings = "영입 {count:,}명"
+loan_arrivals = "임대 합류 {count:,}명"
+loan_returns = "임대 복귀 {count:,}명"
+departures = "방출 {count:,}명"
+new_players = "새 선수 {count:,}명"
 
 [dash.sync.trigger]
 poller = "세이브 감시"
