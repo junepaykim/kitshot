@@ -30,7 +30,7 @@
         {% if p.photo_game and p.photo_facepack %}{{ t("player.photo_both") }}
         {% elif p.photo_game %}{{ t("player.photo_game") }}
         {% elif p.photo_facepack %}{{ t("player.photo_facepack") }}
-        {% elif photo_status and photo_status.game_known %}{{ t("player.photo_none") }}
+        {% elif photo_status and photo_status.coverage_known %}{{ t("player.photo_none") }}
         {% else %}<span class="muted">{{ t("player.photo_unknown") }}</span>{% endif %}</td></tr>
       {% if not p.media_role %}<tr><th>CA / PA</th><td>{{ p.ca if p.ca or not p.is_staff else "?" }} / {{ p.pa if p.pa is not none else "?" }}</td></tr>{% endif %}
       <tr><th>{{ t("player.personality") }}</th><td>{% if p.personality %}{% for k, v in p.personality.items() %}{{ k|capitalize }} {{ v }}{{ " · " if not loop.last }}{% endfor %}{% else %}<span class="muted">{{ t("player.personality_unknown") }}</span>{% endif %}</td></tr>

@@ -295,11 +295,10 @@ def test_unpublish_removes_file_and_mapping(conn: sqlite3.Connection, tmp_path: 
     assert publish_career(conn, 1, "k", fm, SIZES, data_dir=data).written == 0
 
 
-def test_a_facepack_kept_at_my_club_takes_our_picture_out_of_the_pack(
-    conn: sqlite3.Connection, tmp_path: Path
+@pytest.mark.parametrize("source", ["facepack", "game", "never"])
+def test_protection_withdraws_both_aliases_and_preserves_the_master(
+    conn: sqlite3.Connection, tmp_path: Path, source: str
 ) -> None:
-    from kitshot.pipeline.publish import FACEPACK_KEPT
-
     fm, data = tmp_path / "fm", tmp_path / "data"
     (data / "masters").mkdir(parents=True)
     Image.new("RGB", (64, 64)).save(data / "masters" / "a.png")
@@ -314,27 +313,52 @@ def test_a_facepack_kept_at_my_club_takes_our_picture_out_of_the_pack(
         )
     publish_career(conn, 1, "k", fm, SIZES, data_dir=data)
     folder = pack_dir(fm, "k")
-    conn.execute(
-        "UPDATE players SET group_name = NULL, why = ? WHERE unique_id = 10", (FACEPACK_KEPT,)
-    )
+    if source == "never":
+        conn.execute("UPDATE players SET pin = 'never' WHERE unique_id = 10")
+    else:
+        conn.execute(
+            "INSERT INTO photos VALUES (10, ?, ?)", (source == "game", source == "facepack")
+        )
+    # The old group and reason still say A. Display protection uses actual facts.
 
     report = publish_career(conn, 1, "k", fm, SIZES, data_dir=data)
-    assert (report.facepack_kept, report.withdrawn, report.mapped) == (1, 1, 1)
+    assert (report.facepack_kept, report.withdrawn, report.mapped) == (
+        int(source == "facepack"),
+        1,
+        1,
+    )
     assert not (folder / "10.png").exists() and (folder / "20.png").is_file()
     assert 'from="10"' not in (folder / "config.xml").read_text()
+    assert (data / "masters" / "a.png").is_file()
     row = conn.execute(
         "SELECT published_path, is_current FROM images WHERE unique_id = 10"
     ).fetchone()
     assert (row["published_path"], row["is_current"]) == (None, 1)  # kept, not shown
     assert not publish_career(conn, 1, "k", fm, SIZES, data_dir=data).changed
+    # Removing a coach from the roster (whose stored at_my_club can still be true)
+    # or transferring a player takes away the managed-club opt-in.
+    for present, at_club in ((0, 1), (1, 0)):
+        conn.execute(
+            "UPDATE players SET present = ?, at_my_club = ? WHERE unique_id = 10",
+            (present, at_club),
+        )
+        assert not publish_career(
+            conn, 1, "k", fm, SIZES, data_dir=data, ignore_at_my_club=True
+        ).changed
+    # An interrupted write can leave an old PNG with no recorded publication.
+    (folder / "10.png").write_bytes(b"orphan")
+    assert publish_career(conn, 1, "k", fm, SIZES, data_dir=data).withdrawn == 1
+    assert not (folder / "10.png").exists()
     # Removing someone else's picture keeps it out too.
     assert unpublish(conn, 1, "k", 20, fm)
     assert 'from="10"' not in (folder / "config.xml").read_text()
 
-    conn.execute("UPDATE players SET group_name = 'a', why = '[]' WHERE unique_id = 10")
+    conn.execute("UPDATE players SET pin = 'b' WHERE unique_id = 10")
     back = publish_career(conn, 1, "k", fm, SIZES, data_dir=data)
     assert back.written == 1 and (folder / "10.png").is_file()
     assert 'from="10"' in (folder / "config.xml").read_text()
+    assert "person/10/portrait" in (folder / "config.xml").read_text()
+    assert "person/r-10/portrait" in (folder / "config.xml").read_text()
 
 
 # --- per-career packs: only the active career's pack maps anything (spec section 8) ---------
@@ -604,6 +628,30 @@ def _published(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) FROM images WHERE published_path IS NOT NULL").fetchone()[
         0
     ]
+
+
+def test_worker_settings_change_during_staging_cannot_republish_a_protected_face(
+    conn: sqlite3.Connection, pack_settings: Settings
+) -> None:
+    from dataclasses import replace
+
+    _masters(pack_settings.paths.data_dir, [7])
+    _career(conn)
+    _image(conn, 7, "c", "masters/7.png")
+    conn.execute(
+        "INSERT INTO players (career_id, unique_id, name, ca, is_newgen, in_scope, at_my_club,"
+        " in_my_league, in_continental, academy) VALUES (1, 7, 'P', 100, 0, 1, 1, 1, 0, 0)"
+    )
+    conn.execute("INSERT INTO photos VALUES (7, 1, 0)")
+    ignored = replace(
+        pack_settings, facepacks=replace(pack_settings.facepacks, ignore_at_my_club=True)
+    )
+    current = iter([ignored, pack_settings])
+    report = publish_pack(conn, ignored, 1, "k", read_settings=lambda: next(current))
+    assert report.withdrawn == 1 and report.mapped == 0
+    assert not (report.folder / "7.png").exists()
+    assert "person/7/portrait" not in (report.folder / "config.xml").read_text()
+    assert _published(conn) == 0
 
 
 def test_pictures_are_written_without_holding_the_database_write_lock(

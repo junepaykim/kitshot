@@ -162,7 +162,7 @@
         <tbody>
         <tr><th>{{ t("dash.counts.pictures") }}</th><td>{{ t("dash.counts.pictures_value", current=counts.pictures, published=counts.published) }}</td></tr>
         {% if photo_status %}
-        <tr><th>{{ t("dash.counts.no_photo") }}</th><td>{% if photo_status.game_known %}{{ t("dash.counts.no_photo_value", count=counts.without_photo, picked=counts.without_photo_picked) }}{% if not settings.no_photo.enabled %} <span class="muted">{{ t("dash.counts.off_in_settings") }}</span>{% endif %}
+        <tr><th>{{ t("dash.counts.no_photo") }}</th><td>{% if photo_status.coverage_known %}{{ t("dash.counts.no_photo_value", count=counts.without_photo, picked=counts.without_photo_picked) }}{% if not settings.no_photo.enabled %} <span class="muted">{{ t("dash.counts.off_in_settings") }}</span>{% endif %}
           {% else %}<span class="bad">{{ t("dash.counts.photos_unknown") }}</span>{% endif %}</td></tr>
         {% endif %}
         <tr><th>{{ t("nav.review") }}</th><td><a href="/review">{{ counts.review|num }}</a></td></tr>

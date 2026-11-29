@@ -133,6 +133,9 @@ def _reclassify(
     if career is None:
         return None
     if any(k.startswith(_PUBLISH_PREFIXES) for k in keys):
+        league_stats.refresh_photo_candidates(
+            conn, career.id, ignore_at_my_club=settings.facepacks.ignore_at_my_club
+        )
         publication.mark_pending(conn)
     return reclassify_with_report(conn, career.id, settings)
 

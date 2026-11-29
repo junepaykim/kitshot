@@ -962,6 +962,23 @@ def test_photos_on_the_players_pages_and_the_dashboard(env: Env) -> None:
         env.client.get("/settings/advanced").text
     )
 
+    # A failed refresh keeps confirmed positives, but missing mappings are now unknown.
+    conn = env.conn()
+    incomplete = PhotoScan(
+        state={**scan.state, "retry": True, "facepack_incomplete": True},
+        index=None,
+        error="config unreadable",
+    )
+    run_sync(conn, snapshot(world()), env.settings, save_file="career.fm", photos=incomplete)
+    conn.close()
+    assert names("photo=facepack") == {"Abroad Kid"}
+    assert names("photo=none") == set()
+    assert "last photo scan was incomplete" in env.client.get("/players?photo=none").text
+    assert "no photo</span>" not in env.client.get("/players?shown=everyone").text
+    assert "FM27 shows a silhouette" not in env.client.get(f"/players/{STAR}").text
+    assert "Unknown until the photo scan finishes" in env.client.get("/status").text
+    assert "External facepack scan incomplete" in env.client.get("/settings/advanced").text
+
 
 def test_the_no_photo_setting_is_on_the_settings_page(env: Env) -> None:
     text = env.client.get("/settings/advanced").text

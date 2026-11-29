@@ -124,6 +124,21 @@ def test_a_new_facepack_folder_is_found(paths: Paths) -> None:
     assert result.index is not None and result.index.facepack == {7}
 
 
+def test_atomic_pack_replacement_with_preserved_archive_times(paths: Paths) -> None:
+    mapping = paths.graphics_dir / "pack" / "config.xml"
+    write(mapping, config_xml(1))
+    initial = scan(paths)
+    old = mapping.stat()
+    replacement = mapping.with_suffix(".incoming")
+    write(replacement, config_xml(2))
+    if replacement.stat().st_ino == old.st_ino:
+        pytest.skip("filesystem does not expose distinct file IDs")
+    os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
+    replacement.replace(mapping)
+    assert mapping.stat().st_mtime_ns == old.st_mtime_ns and mapping.stat().st_size == old.st_size
+    assert scan(paths, initial.state).index.facepack == {2}
+
+
 def test_an_unchanged_folder_is_not_listed_again(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -200,6 +215,19 @@ def test_an_unchanged_scan_keeps_the_stored_ids(conn: sqlite3.Connection, paths:
     assert conn.execute("SELECT changed_at FROM photo_scan").fetchone()[0] == changed_at
 
 
+def test_concurrent_save_scan_cannot_replace_a_newer_facepack_index(
+    conn: sqlite3.Connection, paths: Paths
+) -> None:
+    install_catalog(paths, 1)
+    mapping = paths.graphics_dir / "pack" / "config.xml"
+    write(mapping, config_xml(2))
+    slow = scan(paths, {})
+    write(mapping, config_xml(3, 4))
+    assert photo_index.store(conn, scan(paths, {}))
+    assert not photo_index.store(conn, slow)
+    assert [r[0] for r in conn.execute("SELECT unique_id FROM photos ORDER BY 1")] == [1, 3, 4]
+
+
 def test_an_unreadable_catalog_is_stored_as_unknown(conn: sqlite3.Connection, paths: Paths) -> None:
     photo_index.store(conn, scan(paths))
     s = photo_index.status(conn)
@@ -256,17 +284,26 @@ def test_incomplete_first_scan_reports_unknown_until_retry(
     pack = paths.graphics_dir / "pack" / "config.xml"
     write(pack, config_xml(2))
     real_read = Path.read_bytes
+    native_reads = 0
 
     def locked(path: Path) -> bytes:
+        nonlocal native_reads
         if path == pack:
             raise PermissionError("locked mapping")
+        if path.name == photos.CATALOG_FILE:
+            native_reads += 1
         return real_read(path)
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "read_bytes", locked)
-        assert not photo_index.store(conn, scan(paths))
-    assert not photo_index.status(conn).game_known
-    assert photo_index.status(conn).warnings
+        assert photo_index.store(conn, scan(paths))
+        assert not photo_index.store(conn, scan(paths, photo_index.stored_state(conn)))
+        assert native_reads == 1
+    status = photo_index.status(conn)
+    assert (
+        status.game_known and status.game == 1 and not status.facepack_complete and status.warnings
+    )
+    assert [tuple(r) for r in conn.execute("SELECT * FROM photos")] == [(1, 1, 0)]
     assert photo_index.store(conn, scan(paths, photo_index.stored_state(conn)))
     assert photo_index.status(conn).game_known
     assert photo_index.status(conn).facepack == 1

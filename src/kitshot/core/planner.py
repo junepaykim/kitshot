@@ -11,8 +11,8 @@ Rules:
   age wording (age.py). A free agent has no kit to draw, so their re-draw waits until
   they join a club. A journalist or press officer wears no kit: one pinned to A is tracked
   (classify.py) and re-drawn on a new age band alone.
-- Queued automatic jobs for players who no longer need them are cancelled. Running jobs
-  are left alone; manual requests retain their intent but refresh their targets.
+- Queued automatic jobs for players who no longer need them are cancelled. A newly protected
+  portrait stops an automatic render already in progress. Manual requests retain their intent.
   Pictures are never deleted here.
 - A job that failed its checks and went to review is not re-queued for the same target.
 - A re-draw that keeps the character sheet may use the existing picture as a reference
@@ -28,6 +28,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
+from typing import Literal
 
 from kitshot.core.age import drawn_as_man
 from kitshot.core.classify import Classification, Group
@@ -84,6 +85,8 @@ class PlayerPlanState:
     manual_band: str | None = None
     media: bool = False
     """A journalist or press officer: no kit, so no club is needed to re-draw them."""
+    automatic_photo_protection: bool = False
+    """Photo coverage prevents an automatic draw, including one already in progress."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +129,7 @@ class Cancel:
     job_id: int
     unique_id: int
     reason: str
+    status: Literal["queued", "running"] = "queued"
 
 
 type Action = Enqueue | Update | Cancel
@@ -201,6 +205,8 @@ def plan_player(s: PlayerPlanState, gender: str = WOMAN) -> Action | None:
     want = desired_job(s, gender)
     active = s.active_job
     if active is not None:
+        if active.status == "running" and not active.manual and s.automatic_photo_protection:
+            return Cancel(active.job_id, s.unique_id, "automatic portrait protected", "running")
         if active.status != "queued":
             return None
         if active.manual:

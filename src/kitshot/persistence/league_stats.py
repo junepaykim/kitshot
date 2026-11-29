@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 
+from kitshot.core.classify import portrait_protection
 from kitshot.core.cutoffs import SCOPES, Histogram, ScopeStats
 from kitshot.core.leagues import competition_name
 from kitshot.persistence import photo_index
@@ -22,7 +23,11 @@ _OFFSET_SCOPES = {"above": 1, "below": -1}
 
 
 def collect(
-    conn: sqlite3.Connection, career_id: int, competitions: Mapping[str, tuple[int, ...]]
+    conn: sqlite3.Connection,
+    career_id: int,
+    competitions: Mapping[str, tuple[int, ...]],
+    *,
+    ignore_at_my_club: bool = False,
 ) -> dict[str, ScopeStats]:
     """Count each found scope's candidates from the stored people and clubs.
 
@@ -31,13 +36,14 @@ def collect(
     carry `in_my_league`, `continental` and `league_offset` for this sync.
     """
     status = photo_index.status(conn)
-    photos_known = status is not None and status.game_known
+    photos_known = status is not None and status.coverage_known
+    facepacks_complete = status is None or status.facepack_complete
     values: dict[str, dict[str, list[int | None]]] = {
         scope: {"newgen_ca": [], "newgen_pa": [], "no_photo_ca": [], "no_photo_pa": []}
         for scope in competitions
     }
     rows = conn.execute(
-        "SELECT p.ca, p.pa, p.is_newgen, ph.unique_id IS NOT NULL AS has_photo,"
+        "SELECT p.ca, p.pa, p.is_newgen, p.at_my_club, ph.game, ph.facepack,"
         " c.in_my_league, c.continental, c.league_offset FROM players p"
         " JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
         " LEFT JOIN photos ph ON ph.unique_id = p.unique_id"
@@ -47,9 +53,19 @@ def collect(
         (career_id,),
     )
     for r in rows:
+        facepack = True if r["facepack"] else (False if facepacks_complete else None)
+        if portrait_protection(
+            pin=None,
+            at_my_club=bool(r["at_my_club"]),
+            ignore_at_my_club=ignore_at_my_club,
+            media=None,
+            facepack=facepack,
+            photo=bool(r["game"]),
+        ):
+            continue
         if r["is_newgen"]:
             kind = "newgen"
-        elif photos_known and not r["has_photo"]:
+        elif photos_known and not (r["game"] or r["facepack"]):
             kind = "no_photo"
         else:
             continue
@@ -114,6 +130,24 @@ def load(conn: sqlite3.Connection, career_id: int) -> dict[str, ScopeStats]:
         )
         for r in conn.execute("SELECT * FROM league_stats WHERE career_id = ?", (career_id,))
     }
+
+
+def refresh_photo_candidates(
+    conn: sqlite3.Connection, career_id: int, *, ignore_at_my_club: bool
+) -> bool:
+    """Recount known scopes without reading a save. Return whether the histograms changed."""
+    previous = load(conn, career_id)
+    if not previous:
+        return False
+    competitions = {scope: stats.competitions for scope, stats in previous.items()}
+    updated = collect(conn, career_id, competitions, ignore_at_my_club=ignore_at_my_club)
+    if updated == previous:
+        return False
+    game_date = conn.execute(
+        "SELECT game_date FROM league_stats WHERE career_id = ? LIMIT 1", (career_id,)
+    ).fetchone()[0]
+    store(conn, career_id, updated, date.fromisoformat(game_date) if game_date else None)
+    return True
 
 
 @dataclass(frozen=True, slots=True)

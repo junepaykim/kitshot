@@ -18,6 +18,8 @@ class PhotoStatus:
 
     game_known: bool
     """FM27's photo list was read. If not, no one counts as without a photo."""
+    facepack_complete: bool
+    """External coverage is complete. Known mappings survive a failed refresh."""
     game: int
     facepack: int
     facepack_files: int
@@ -25,6 +27,11 @@ class PhotoStatus:
     changed_at: str
     """When the IDs last changed: a game update, or a facepack added, changed or removed."""
     warnings: tuple[str, ...]
+
+    @property
+    def coverage_known(self) -> bool:
+        """Absence from the index confirms that the person has no other portrait."""
+        return self.game_known and self.facepack_complete
 
 
 def stored_state(conn: sqlite3.Connection) -> dict[str, Any] | None:
@@ -34,25 +41,49 @@ def stored_state(conn: sqlite3.Connection) -> dict[str, Any] | None:
 
 def store(conn: sqlite3.Connection, result: PhotoScan) -> bool:
     """Store a scan in the caller's transaction. Returns whether the IDs were rewritten."""
+    if result.base_state is not None and result.base_state != (stored_state(conn) or {}):
+        # A watcher and a save sync can inspect the same files concurrently. Keep whichever
+        # snapshot was committed first; the next watcher pass picks up any subsequent edits.
+        return False
     now = datetime.now(UTC).isoformat(timespec="seconds")
     state = json.dumps(result.state)
     idx = result.index
     if result.error is not None:
-        # An incomplete first scan has no known absences. After a success, keep its IDs,
-        # counts and changed_at until the scanner can replace the entire index.
+        # External coverage has unknown absences. Keep its last known positives and counts.
+        warnings = [result.error, *(idx.warnings if idx else ())]
         conn.execute(
             "INSERT INTO photo_scan (id, state, game_known, game, facepack, facepack_files,"
             " warnings, scanned_at, changed_at) VALUES (1, ?, 0, 0, 0, 0, ?, ?, ?)"
             " ON CONFLICT (id) DO UPDATE SET state = excluded.state,"
             " warnings = excluded.warnings, scanned_at = excluded.scanned_at",
-            (state, json.dumps([result.error]), now, now),
+            (state, json.dumps(warnings), now, now),
         )
-        return False
+        if idx is None:
+            return False
+        if idx.game is None:
+            conn.execute("UPDATE photo_scan SET game_known = 0 WHERE id = 1")
+            return False
+        # FM's catalog is independent of the failing pack, including on the very first scan.
+        conn.execute("DELETE FROM photos WHERE facepack = 0")
+        conn.execute("UPDATE photos SET game = 0 WHERE game = 1")
+        conn.executemany(
+            "INSERT INTO photos(unique_id, game) VALUES (?, 1)"
+            " ON CONFLICT(unique_id) DO UPDATE SET game = 1",
+            ((uid,) for uid in idx.game),
+        )
+        conn.execute(
+            "UPDATE photo_scan SET game_known = 1, game = ?, changed_at = ? WHERE id = 1",
+            (len(idx.game), now),
+        )
+        return True
     if idx is None:
         conn.execute("UPDATE photo_scan SET state = ?, scanned_at = ? WHERE id = 1", (state, now))
         return False
+    game = idx.game
+    if game is None:
+        # A catalog read failure cannot disprove a previously confirmed native portrait.
+        game = frozenset(r[0] for r in conn.execute("SELECT unique_id FROM photos WHERE game = 1"))
     conn.execute("DELETE FROM photos")
-    game = idx.game or frozenset()
     conn.executemany(
         "INSERT INTO photos (unique_id, game, facepack) VALUES (?, ?, ?)",
         ((uid, int(uid in game), int(uid in idx.facepack)) for uid in sorted(game | idx.facepack)),
@@ -82,19 +113,27 @@ def store(conn: sqlite3.Connection, result: PhotoScan) -> bool:
 def status(conn: sqlite3.Connection) -> PhotoStatus | None:
     """The last stored scan, or None before the first sync that scanned."""
     r = conn.execute(
-        "SELECT game_known, game, facepack, facepack_files, warnings, scanned_at, changed_at"
+        "SELECT game_known, game, facepack, facepack_files, warnings, scanned_at, changed_at,"
+        " json_extract(state, '$.facepack_incomplete') AS incomplete,"
+        " json_extract(state, '$.retry') AS retry"
         " FROM photo_scan WHERE id = 1"
     ).fetchone()
     if r is None:
         return None
+    warnings = tuple(json.loads(r["warnings"]))
+    # v0.2.0 used the same retry flag for catalog and external failures.
+    incomplete = r["incomplete"] or (
+        r["retry"] and any(w.startswith("Could not scan external facepacks") for w in warnings)
+    )
     return PhotoStatus(
         game_known=bool(r["game_known"]),
+        facepack_complete=not incomplete,
         game=r["game"],
         facepack=r["facepack"],
         facepack_files=r["facepack_files"],
         scanned_at=r["scanned_at"],
         changed_at=r["changed_at"],
-        warnings=tuple(json.loads(r["warnings"])),
+        warnings=warnings,
     )
 
 
@@ -118,7 +157,7 @@ def player_counts(
     until FM27's photo list has been read. The dashboard also counts groups across the whole
     present roster, sharing the roster scan with the photo counts."""
     s = status(conn)
-    known = s is not None and s.game_known
+    known = s is not None and s.coverage_known
     if not known and not include_groups:
         return {"with_photo": 0, "without_photo": 0, "without_photo_picked": 0}
     row = conn.execute(

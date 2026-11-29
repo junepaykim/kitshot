@@ -8,10 +8,9 @@ Before Phase 17o the packs were in graphics/facegen/. The next publish of the ac
 writes every picture into graphics/kitshot/ (the stored published paths no longer match),
 then removes that old folder of ours (`remove_legacy_packs`).
 
-A player or staff member at my club whose facepack's picture is kept (core/classify.py, reason
-"facepack"; settings `facepacks.ignore_at_my_club` off) is left out: their picture of ours stays
-in the database, its copy in the pack is removed and config.xml does not map them, so FM27
-shows the facepack's. It comes back once the rules give them a group again.
+Never draw and existing native or external pictures suppress Kitshot's pack copy and both
+aliases while retaining its master. Publication checks the person, pin and photo index each
+time, including after they leave a club or disappear from the latest roster.
 
 Newgen IDs repeat across careers, so only the career with the newest save maps pictures.
 Other packs keep their PNGs with empty mappings. `publish_pack` and `publish_active` hold
@@ -24,6 +23,7 @@ publishing idempotent.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -34,7 +34,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kitshot.core.classify import Why, whys_to_json
+from kitshot.core.classify import portrait_protection
 from kitshot.core.settings_values import ASPECTS
 from kitshot.persistence import publication
 from kitshot.persistence.db import active_career_id, transaction
@@ -45,9 +45,6 @@ from kitshot.render.picture import ASPECT, Box, aspect_box, crop_to_aspect, publ
 
 if TYPE_CHECKING:
     from kitshot.core.settings_values import Settings
-
-FACEPACK_KEPT = whys_to_json((Why("facepack"),))
-"""`players.why` of someone whose facepack's picture FM27 is left to show (no group)."""
 
 RELOAD_HINT = "In FM27: Settings -> Reload Skin (스킨 다시 불러오기) to load the pictures."
 
@@ -238,9 +235,9 @@ class PublishReport:
     legacy_removed: bool = False
     """Our pack folder from before Phase 17o (graphics/facegen/) was just removed."""
     facepack_kept: int = 0
-    """People at my club with a picture of ours left out for their facepack's."""
+    """People whose Kitshot portrait is left out in favor of an external facepack."""
     withdrawn: int = 0
-    """Of those, the ones whose copy in the pack was just removed."""
+    """Kitshot copies removed for a protected photo or a Never draw pin."""
 
     @property
     def changed(self) -> bool:
@@ -276,8 +273,63 @@ class _Plan:
     missing: tuple[int, ...]
     mapped: tuple[int, ...]
     outstanding: tuple[_Outstanding, ...]
-    kept: tuple[tuple[int, str | None], ...] = ()
-    """Image ID and published path of each current picture left out for a facepack's."""
+    kept: tuple[tuple[int, int, str | None], ...]
+    """Image ID, person UID and recorded path for each suppressed current portrait."""
+    facepack_kept: int
+
+
+def _current_pictures(
+    conn: sqlite3.Connection,
+    career_id: int,
+    *,
+    published_only: bool = False,
+    selected: Collection[int] | None = None,
+) -> sqlite3.Cursor:
+    where = ""
+    params: tuple = (career_id,)
+    if selected is not None:
+        where = " AND i.unique_id IN (SELECT value FROM json_each(?))"
+        params += (json.dumps(list(selected)),)
+    return conn.execute(
+        "SELECT i.id, i.unique_id, i.group_name, i.master_path, i.published_path, i.aspect,"
+        " p.pin, (p.present AND p.at_my_club) AS at_my_club, p.media_role,"
+        " ph.facepack, ph.game FROM images i"
+        " LEFT JOIN players p ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
+        " LEFT JOIN photos ph ON ph.unique_id = i.unique_id"
+        " WHERE i.career_id = ? AND i.is_current = 1"
+        + (" AND i.published_path IS NOT NULL" if published_only else "")
+        + where
+        + " ORDER BY i.unique_id",
+        params,
+    )
+
+
+def _protection(row: sqlite3.Row, ignore_at_my_club: bool) -> str | None:
+    return portrait_protection(
+        pin=row["pin"],
+        at_my_club=bool(row["at_my_club"]),
+        ignore_at_my_club=ignore_at_my_club,
+        media=row["media_role"],
+        facepack=bool(row["facepack"]),
+        photo=bool(row["game"]),
+    )
+
+
+def publication_needs_reconciliation(
+    conn: sqlite3.Connection,
+    career_id: int,
+    ignore_at_my_club: bool,
+    *,
+    selected: Collection[int] | None = None,
+) -> bool:
+    """On startup check already published copies for withdrawals. After a pin action,
+    check the selected people for both withdrawals and restorations of their masters.
+    """
+    rows = _current_pictures(conn, career_id, published_only=selected is None, selected=selected)
+    return any(
+        (row["published_path"] is not None) != (_protection(row, ignore_at_my_club) is None)
+        for row in rows
+    )
 
 
 def _plan(
@@ -287,22 +339,18 @@ def _plan(
     fm_user_dir: Path,
     sizes: dict[str, int],
     data_dir: Path,
+    ignore_at_my_club: bool,
 ) -> _Plan:
-    rows = conn.execute(
-        "SELECT i.id, i.unique_id, i.group_name, i.master_path, i.published_path, i.aspect,"
-        " COALESCE(p.group_name IS NULL AND p.why = ?, 0) AS kept FROM images i"
-        " LEFT JOIN players p ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
-        " WHERE i.career_id = ? AND i.is_current = 1 ORDER BY i.unique_id",
-        (FACEPACK_KEPT, career_id),
-    ).fetchall()
     in_place: list[int] = []
     missing: list[int] = []
     mapped: list[int] = []
     outstanding: list[_Outstanding] = []
-    kept: list[tuple[int, str | None]] = []
-    for r in rows:
-        if r["kept"]:
-            kept.append((r["id"], r["published_path"]))
+    kept: list[tuple[int, int, str | None]] = []
+    facepack_kept = 0
+    for r in _current_pictures(conn, career_id):
+        if reason := _protection(r, ignore_at_my_club):
+            kept.append((r["id"], r["unique_id"], r["published_path"]))
+            facepack_kept += reason == "facepack"
             continue
         dest = folder / f"{r['unique_id']}.png"
         if r["published_path"] == str(dest) and dest.is_file():
@@ -323,27 +371,33 @@ def _plan(
             )
         )
         mapped.append(r["unique_id"])
-    return _Plan(tuple(in_place), tuple(missing), tuple(mapped), tuple(outstanding), tuple(kept))
+    return _Plan(
+        tuple(in_place),
+        tuple(missing),
+        tuple(mapped),
+        tuple(outstanding),
+        tuple(kept),
+        facepack_kept,
+    )
 
 
 def _withdraw(
     conn: sqlite3.Connection,
-    kept: Sequence[tuple[int, str | None]],
+    kept: Sequence[tuple[int, int, str | None]],
     folder: Path,
     fm_user_dir: Path,
 ) -> int:
-    """Remove the pack's copy of each picture left out for a facepack's; returns how many had
-    one. Only a copy at its place in this pack is deleted (AGENTS.md rule 2)."""
+    """Withdraw only the numeric PNG at its canonical place, even after interrupted staging."""
     withdrawn = 0
-    for image_id, published in kept:
-        if published is None:
-            continue
-        path = Path(published)
-        if path.parent == folder:
+    for image_id, unique_id, published in kept:
+        path = folder / f"{unique_id}.png"
+        existed = path.is_file()
+        if existed:
             _guard(path, fm_user_dir)
             path.unlink(missing_ok=True)
-        conn.execute("UPDATE images SET published_path = NULL WHERE id = ?", (image_id,))
-        withdrawn += 1
+        if published is not None:
+            conn.execute("UPDATE images SET published_path = NULL WHERE id = ?", (image_id,))
+        withdrawn += existed or published is not None
     return withdrawn
 
 
@@ -362,6 +416,7 @@ def stage_pictures(
     sizes: dict[str, int],
     *,
     data_dir: Path,
+    ignore_at_my_club: bool = False,
 ) -> frozenset[int]:
     """Write the career's pictures that are not in place yet, outside any long transaction;
     returns the IDs of the images written and recorded.
@@ -377,7 +432,7 @@ def stage_pictures(
     """
     assert not conn.in_transaction, "staging records each chunk in a transaction of its own"
     folder = pack_dir(fm_user_dir, career_key)
-    plan = _plan(conn, career_id, folder, fm_user_dir, sizes, data_dir)
+    plan = _plan(conn, career_id, folder, fm_user_dir, sizes, data_dir, ignore_at_my_club)
     if not plan.outstanding:
         return frozenset()
     folder.mkdir(parents=True, exist_ok=True)
@@ -418,6 +473,7 @@ def publish_career(
     sizes: dict[str, int],
     *,
     data_dir: Path,
+    ignore_at_my_club: bool = False,
     active: bool = True,
     staged: Collection[int] = (),
 ) -> PublishReport:
@@ -430,7 +486,7 @@ def publish_career(
     written.
     """
     folder = pack_dir(fm_user_dir, career_key)
-    plan = _plan(conn, career_id, folder, fm_user_dir, sizes, data_dir)
+    plan = _plan(conn, career_id, folder, fm_user_dir, sizes, data_dir, ignore_at_my_club)
     if plan.outstanding:
         folder.mkdir(parents=True, exist_ok=True)
     for item, data in _encoded(plan.outstanding):
@@ -454,7 +510,7 @@ def publish_career(
         config_changed,
         len(shown),
         active,
-        facepack_kept=len(plan.kept),
+        facepack_kept=plan.facepack_kept,
         withdrawn=withdrawn,
     )
 
@@ -546,6 +602,7 @@ def _stage(
         _fm_user_dir(settings),
         settings.groups.published_sizes(),
         data_dir=settings.paths.data_dir,
+        ignore_at_my_club=settings.facepacks.ignore_at_my_club,
     )
 
 
@@ -569,6 +626,7 @@ def _publish_locked(
         fm_user_dir,
         settings.groups.published_sizes(),
         data_dir=settings.paths.data_dir,
+        ignore_at_my_club=settings.facepacks.ignore_at_my_club,
         active=active,
         staged=staged,
     )
@@ -595,15 +653,24 @@ def _remove_legacy_after_publish(report: PublishReport, settings: Settings) -> P
 
 
 def publish_pack(
-    conn: sqlite3.Connection, settings: Settings, career_id: int, career_key: str
+    conn: sqlite3.Connection,
+    settings: Settings,
+    career_id: int,
+    career_key: str,
+    *,
+    read_settings: Callable[[], Settings] | None = None,
 ) -> PublishReport:
     """Publish one career's pictures. If it is active, unmap every other career's pack.
 
     The pictures are written first, outside the transaction (`stage_pictures`); the
     transaction then holds SQLite's write lock only to check them and write the mappings."""
     with publish_lock(settings.paths.data_dir):
+        if read_settings is not None:
+            settings = read_settings()
         staged = _stage(conn, settings, career_id, career_key)
         with transaction(conn):
+            if read_settings is not None:
+                settings = read_settings()
             active = active_career_id(conn) == career_id
             report = _publish_locked(
                 conn, settings, career_id, career_key, active=active, staged=staged
@@ -661,6 +728,7 @@ def unpublish(
     fm_user_dir: Path | None,
     *,
     active: bool = True,
+    ignore_at_my_club: bool = False,
 ) -> bool:
     """Remove a player's published picture and mapping; FM27 then shows its own photo again.
 
@@ -683,14 +751,9 @@ def unpublish(
         (career_id, unique_id),
     )
     ids = [
-        r[0]
-        for r in conn.execute(
-            "SELECT i.unique_id FROM images i"
-            " LEFT JOIN players p ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
-            " WHERE i.career_id = ? AND i.is_current = 1 AND i.published_path IS NOT NULL"
-            " AND NOT COALESCE(p.group_name IS NULL AND p.why = ?, 0)",
-            (career_id, FACEPACK_KEPT),
-        )
+        r["unique_id"]
+        for r in _current_pictures(conn, career_id, published_only=True)
+        if not _protection(r, ignore_at_my_club)
     ]
     changed = write_config(folder, ids if active else (), fm_user_dir) if folder.exists() else False
     return existed or changed

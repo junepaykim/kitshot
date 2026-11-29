@@ -9,14 +9,28 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from factories import ABROAD, MANUAL, NEWGEN, RIVAL, WOMENS, manual_cutoffs, player, snapshot
+from factories import (
+    ABROAD,
+    MANUAL,
+    NEWGEN,
+    RIVAL,
+    WOMENS,
+    manual_cutoffs,
+    player,
+    snapshot,
+    staff_member,
+)
 from fakes import FakeRenderer, FakeTagger
 
+from kitshot.datasource import photos
 from kitshot.datasource.kits import load_kits
+from kitshot.persistence import photo_index, publication
+from kitshot.persistence.db import transaction
 from kitshot.persistence.settings import Paths, Settings, set_overrides
 from kitshot.pipeline import manual
 from kitshot.pipeline.manual import ManualError
-from kitshot.pipeline.reclassification import reclassify
+from kitshot.pipeline.publish import publish_active
+from kitshot.pipeline.reclassification import reclassify, reconcile_facepacks
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import JobFilter, Worker, load_career
 from kitshot.web import queries
@@ -282,6 +296,153 @@ def test_remove_picture_brings_back_the_games_photo(env: Env) -> None:
     assert env.active(MINE) == [] and not report.enqueued
 
 
+def test_photo_protection_survives_pin_changes_restart_and_departure(env: Env) -> None:
+    from support.photos import config_xml
+
+    coach = 2005
+    targets = [MINE, coach]
+    roster = snapshot(world(), staff=[staff_member(coach)])
+    run_sync(env.conn, roster, env.settings, save_file="career.fm")
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    fm = env.settings.paths.fm_user_dir
+    pack = fm / "graphics" / "kitshot" / env.key
+    external = fm / "graphics" / "faces"
+    external.mkdir()
+    external_xml = config_xml(*targets)
+    (external / "config.xml").write_bytes(external_xml)
+    originals = {uid: (pack / f"{uid}.png").read_bytes() for uid in targets}
+    for uid, data in originals.items():
+        (external / f"{uid}.png").write_bytes(data)
+    # v0.2.0 could leave a published override even after a coach was already excluded.
+    scan = photos.scan(env.settings.paths)
+    with transaction(env.conn):
+        photo_index.store(env.conn, scan)
+        env.conn.execute(
+            "UPDATE players SET group_name = NULL, tracked = 0, why = ? WHERE unique_id = ?",
+            ('[{"code": "staff_off"}]', coach),
+        )
+        assert reconcile_facepacks(env.conn, env.settings)
+        assert publication.pending(env.conn)
+    publish_active(env.conn, env.settings)
+
+    def check(shown: bool) -> None:
+        xml = (pack / "config.xml").read_text()
+        for uid, data in originals.items():
+            assert (pack / f"{uid}.png").exists() is shown
+            for prefix in ("", "r-"):
+                assert (f'person/{prefix}{uid}/portrait"' in xml) is shown
+            row = _image(env, uid, 1)
+            assert (
+                row["is_current"] and (env.settings.paths.data_dir / row["master_path"]).is_file()
+            )
+            assert env.active(uid) == []
+            assert (external / f"{uid}.png").read_bytes() == data
+        assert (external / "config.xml").read_bytes() == external_xml
+
+    check(False)
+    for pin, shown in [("a", True), (None, False), ("never", False), ("c", True), ("never", False)]:
+        manual.set_pin(env.conn, env.cid, targets, pin, env.settings)
+        check(shown)
+        with transaction(env.conn):
+            assert not reconcile_facepacks(env.conn, env.settings)
+        publish_active(env.conn, env.settings)
+        check(shown)
+    manual.set_pin(env.conn, env.cid, targets, None, env.settings)
+    away = [replace(p, club_id=RIVAL) if p.unique_id == MINE else p for p in world()]
+    run_sync(env.conn, snapshot(away), env.settings, save_file="career.fm")
+    publish_active(env.conn, env.settings)
+    assert not env.player(MINE)["at_my_club"] and not env.player(coach)["present"]
+    check(False)
+
+
+def test_never_withdraws_without_a_facepack_and_cancels_an_inflight_redraw(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    manual.new_picture(env.conn, env.cid, MINE, env.settings)
+    render = FakeRenderer.render
+    calls = []
+
+    def pin_during_render(self, *args, **kwargs):
+        calls.append(1)
+        manual.set_pin(env.conn, env.cid, [MINE], "never", env.settings)
+        return render(self, *args, **kwargs)
+
+    monkeypatch.setattr(FakeRenderer, "render", pin_during_render)
+    env.draw(ONLY_MANUAL)
+    assert len(calls) == 1 and env.active(MINE) == []
+    assert (
+        env.conn.execute("SELECT count(*) FROM images WHERE unique_id = ?", (MINE,)).fetchone()[0]
+        == 1
+    )
+    row = _image(env, MINE, 1)
+    assert row["is_current"] and row["published_path"] is None
+    pack = env.settings.paths.fm_user_dir / "graphics" / "kitshot" / env.key
+    assert not (pack / f"{MINE}.png").exists()
+    assert f'from="{MINE}"' not in (pack / "config.xml").read_text()
+    # Removing the negative pin restores the retained master without another draw.
+    manual.set_pin(env.conn, env.cid, [MINE], None, env.settings)
+    assert (pack / f"{MINE}.png").exists() and env.active(MINE) == []
+
+
+@pytest.mark.parametrize("scan_complete", [True, False])
+@pytest.mark.parametrize("request_kind", ["automatic", "group pin", "manual reroll"])
+def test_a_photo_scan_during_render_stops_only_automatic_jobs(
+    env: Env, monkeypatch: pytest.MonkeyPatch, scan_complete: bool, request_kind: str
+) -> None:
+    if request_kind == "group pin":
+        manual.generate(env.conn, env.cid, [MINE], env.settings, group="a")
+    elif request_kind == "manual reroll":
+        manual.new_face(env.conn, env.cid, MINE, env.settings)
+    render = FakeRenderer.render
+    calls = 0
+
+    def scan_during_render(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            scan = (
+                photos.PhotoScan({"configs": []}, photos.PhotoIndex(frozenset(), frozenset({MINE})))
+                if scan_complete
+                else photos.PhotoScan(
+                    {"retry": True, "facepack_incomplete": True}, None, "unreadable config"
+                )
+            )
+            run_sync(env.conn, snapshot(world()), env.settings, save_file="career.fm", photos=scan)
+        return render(self, *args, **kwargs)
+
+    monkeypatch.setattr(FakeRenderer, "render", scan_during_render)
+    env.draw(JobFilter(my_club_only=True))
+    recorded = env.conn.execute(
+        "SELECT version FROM images WHERE unique_id = ?", (MINE,)
+    ).fetchall()
+    if request_kind == "automatic":
+        assert calls == 1 and recorded == []
+    else:
+        assert [row[0] for row in recorded] == [1]
+    shown = request_kind == "group pin" or (request_kind == "manual reroll" and not scan_complete)
+    pack = env.settings.paths.fm_user_dir / "graphics" / "kitshot" / env.key
+    assert (pack / f"{MINE}.png").exists() is shown
+    assert env.active(MINE) == []
+
+
+def test_pin_persists_publication_intent_on_a_disk_error(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.draw(JobFilter(groups=frozenset({"a"})))
+
+    def interrupted(*args, **kwargs):
+        assert publication.pending(env.conn)
+        raise OSError("pack unavailable")
+
+    monkeypatch.setattr(manual, "publish_active", interrupted)
+    with pytest.raises(OSError, match="pack unavailable"):
+        manual.set_pin(env.conn, env.cid, [MINE], "never", env.settings)
+    assert env.player(MINE)["pin"] == "never" and publication.pending(env.conn)
+    publish_active(env.conn, env.settings)
+    assert not publication.pending(env.conn) and _image(env, MINE, 1)["published_path"] is None
+
+
 def test_nothing_is_queued_for_a_player_being_drawn(env: Env) -> None:
     env.conn.execute("UPDATE jobs SET status = 'running' WHERE unique_id = ?", (A_NEWGEN,))
     r = manual.generate(env.conn, env.cid, [A_NEWGEN], env.settings, "b")
@@ -290,6 +451,40 @@ def test_nothing_is_queued_for_a_player_being_drawn(env: Env) -> None:
         manual.new_face(env.conn, env.cid, A_NEWGEN, env.settings)
     with pytest.raises(ManualError, match="right now"):
         manual.remove_picture(env.conn, env.cid, env.key, A_NEWGEN, env.settings)
+
+
+def test_policy_upgrade_repairs_unrecorded_pack_files_and_mappings_once(env: Env) -> None:
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    pack = env.settings.paths.fm_user_dir / "graphics" / "kitshot" / env.key
+    # Start from an older database: one stale PNG and an allowed master that was withdrawn.
+    env.conn.execute("DROP TABLE portrait_policy_revisions")
+    env.conn.execute("UPDATE players SET pin = 'never' WHERE unique_id = ?", (MINE,))
+    env.conn.execute("UPDATE images SET published_path = NULL")
+    (pack / f"{A_NEWGEN}.png").unlink()
+    assert (pack / f"{MINE}.png").is_file()
+    with transaction(env.conn):
+        assert reconcile_facepacks(env.conn, env.settings)
+        assert publication.pending(env.conn)
+    publish_active(env.conn, env.settings)
+    assert not (pack / f"{MINE}.png").exists() and (pack / f"{A_NEWGEN}.png").is_file()
+    xml = (pack / "config.xml").read_text()
+    for prefix in ("", "r-"):
+        assert f'person/{prefix}{MINE}/portrait"' not in xml
+        assert f'person/{prefix}{A_NEWGEN}/portrait"' in xml
+    with transaction(env.conn):
+        assert not reconcile_facepacks(env.conn, env.settings)
+        assert not publication.pending(env.conn)
+
+
+def test_retry_refuses_a_failed_job_while_never_draw_is_set(env: Env) -> None:
+    env.conn.execute("UPDATE jobs SET status = 'failed' WHERE unique_id = ?", (B_NEWGEN,))
+    manual.set_pin(env.conn, env.cid, [B_NEWGEN], "never", env.settings)
+    before = env.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+    with pytest.raises(ManualError, match="pinned to never"):
+        manual.retry(env.conn, env.cid, B_NEWGEN, env.settings)
+    retried = manual.retry_many(env.conn, env.cid, [B_NEWGEN], env.settings)
+    assert retried.queued == [] and retried.skipped == [(B_NEWGEN, manual.REFUSALS["never"])]
+    assert env.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == before
 
 
 def test_retry_queues_a_review_job_again(env: Env) -> None:

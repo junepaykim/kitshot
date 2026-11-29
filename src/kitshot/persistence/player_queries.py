@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kitshot.core.classify import whys_from_json
+from kitshot.persistence import photo_index
 
 PER_PAGE = 100
 
@@ -239,6 +240,10 @@ def _decode_player(r: sqlite3.Row) -> dict[str, Any]:
 
 def player_count(conn: sqlite3.Connection, career_id: int, f: PlayerFilter) -> int:
     """How many players match the filter."""
+    if f.photo == "none":
+        photos = photo_index.status(conn)
+        if photos is None or not photos.coverage_known:
+            return 0
     where, args = _where(f, career_id)
     return conn.execute(f"SELECT COUNT(*){_count_from(where)} WHERE {where}", args).fetchone()[0]
 
@@ -250,6 +255,9 @@ def players_page(
     the page of IDs and the final result."""
     where, args = _where(f, career_id)
     total = player_count(conn, career_id, f)
+    if f.photo == "none" and not total:
+        # An incomplete photo scan cannot supply any confirmed blanks.
+        return [], 0
     order = f"{SORTS[f.sort]}, p.unique_id"
     window = (
         f"SELECT p.unique_id{_count_from(f'{where} {order}')} WHERE {where}"

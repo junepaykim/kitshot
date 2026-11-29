@@ -273,27 +273,26 @@ def test_only_my_manager_needs_the_extra_staff_opt_in(cuts: Cutoffs) -> None:
     assert classify(rival, cuts).group is Group.C
 
 
-# --- facepacks at my club (user, 2026-11-26) ------------------------------------------------------
-
-
-def test_my_clubs_people_keep_a_facepacks_picture_unless_it_is_ignored(cuts: Cutoffs) -> None:
-    mine = facts(at_my_club=True, is_newgen=False, ca=170, pa=180, in_my_league=True, photo=True)
-    staff = facts(is_staff=True, at_my_club=True, is_newgen=False, ca=30, photo=True)
-    for person in (mine, staff):
-        assert classify(person, cuts).group is not None  # no facepack: as before
-        kept = classify(replace(person, facepack=True), cuts)
-        assert (kept.group, kept.tracked) == (None, False)
-        assert [w.code for w in kept.why] == ["facepack"]
-        assert rule_matches(replace(person, facepack=True), cuts) == []
-        ignored = classify(replace(person, facepack=True), cuts, Rules(ignore_facepacks=True))
-        assert ignored == classify(person, cuts)
-        assert classify(replace(person, facepack=True, pin="b"), cuts).group is Group.B
-        assert classify(replace(person, facepack=True, pin="never"), cuts).why[0].code == (
-            "pin_never"
-        )
-    # Outside my club a facepack changes nothing: a newgen's cut still picks them.
-    elsewhere = facts(ca=170, pa=180, in_my_league=True, facepack=True)
-    assert classify(elsewhere, cuts).group is Group.A
+@pytest.mark.parametrize("staff", [False, True])
+@pytest.mark.parametrize(
+    ("facepack", "photo", "reason"),
+    [(True, True, "facepack"), (False, True, "game_photo"), (None, None, "facepack_unknown")],
+)
+def test_protected_or_unknown_portraits_require_a_scoped_override(
+    cuts: Cutoffs, staff: bool, facepack: bool | None, photo: bool | None, reason: str
+) -> None:
+    person = facts(at_my_club=True, is_staff=staff, ca=180, facepack=facepack, photo=photo)
+    for mine in (True, False):
+        current = replace(person, at_my_club=mine)
+        assert rule_matches(current, cuts) == []
+        kept = classify(current, cuts)
+        assert (kept.group, kept.tracked, kept.why) == (None, False, (Why(reason),))
+        ignored = classify(current, cuts, Rules(ignore_facepacks=True))
+        assert ignored.group is (Group.A if mine else None)
+        for tier in Group:
+            assert classify(replace(current, pin=tier.value), cuts).group is tier
+        never = classify(replace(current, pin="never"), cuts, Rules(ignore_facepacks=True))
+        assert (never.group, never.why) == (None, (Why("pin_never"),))
 
 
 def test_the_player_rules_never_apply_to_staff(cuts: Cutoffs) -> None:

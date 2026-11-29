@@ -202,7 +202,7 @@
       {% endif %}
       <tr><th>{{ t("settings.gpu.title") }}</th><td>{% if card and card.has_gpu %}{{ t("settings.gpu.card", name=card.name, gb=card.memory_gb) }}{% else %}<a href="/hardware">{{ t("settings.basic.check_card") }}</a>{% endif %}</td></tr>
       <tr><th>{{ t("settings.info.watcher") }}</th><td>{{ t("settings.info.watching" if info.watching else "settings.info.not_watching") }}</td></tr>
-      {% if info.photos %}<tr><th>{{ t("settings.info.photos") }}</th><td>{% if info.photos.game_known %}{{ t("settings.info.photos_value", count=info.photos.game) }}{% if info.photos.facepack_files %}{{ t("settings.info.facepacks", count=info.photos.facepack_files, mapped=info.photos.facepack) }}{% endif %}{% else %}<span class="bad">{{ t("settings.info.photos_unknown") }}</span>{% endif %}</td></tr>{% endif %}
+      {% if info.photos %}<tr><th>{{ t("settings.info.photos") }}</th><td>{% if info.photos.game_known %}{{ t("settings.info.photos_value", count=info.photos.game) }}{% if info.photos.facepack_files %}{{ t("settings.info.facepacks", count=info.photos.facepack_files, mapped=info.photos.facepack) }}{% endif %}{% else %}<span class="bad">{{ t("settings.info.photos_unknown") }}</span>{% endif %}{% if not info.photos.facepack_complete %} <span class="bad">{{ t("settings.info.facepack_incomplete") }}</span>{% endif %}</td></tr>{% endif %}
       {% if update %}{% set u = update.status %}
       <tr><th>{{ t("settings.info.version") }}</th><td>{{ u.current }}</td></tr>
       <tr id="update-state"><th>{{ t("settings.info.updates") }}</th><td>

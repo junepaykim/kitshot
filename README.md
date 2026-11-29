@@ -276,10 +276,13 @@ portraits; the published size is the height. With these defaults my test saves h
   save ("≈ CA 84+") and a live count for each group. Manual mode turns your league's
   shares into fixed numbers, converted from the latest save so the same players stay
   picked.
-- **Real players without a photo count as newgens.** FM27 ships photos for some leagues
-  only; everyone else shows a silhouette. At each sync Kitshot reads the game's list of the
-  photos it ships and the `config.xml` of any facepack you installed, and a real player with
-  neither is a candidate like a newgen (the academy rule aside). Settings turns this off.
+- **Existing portraits.** Kitshot keeps built-in FM27 photos and external facepack portraits for
+  players and staff at any club. A group A/B/C pin lets you replace one person's picture.
+  “Ignore existing photos at my club” lets you replace photos for your own squad and staff.
+  Never draw takes Kitshot's published picture out of FM27 and keeps its master in history.
+- **Players without photos.** Real players with no photo from either source qualify by the
+  same ability thresholds as newgens. Kitshot checks for facepack changes at startup and in
+  the background, even when FM27 has not saved.
 - **Queue order:** your hand-picked requests come first, then Detailed (newest arrivals at
   your club first, so youth intake day goes to the front), then Standard, then Light, each
   sorted by PA.

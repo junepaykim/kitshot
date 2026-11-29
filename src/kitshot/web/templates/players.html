@@ -4,7 +4,7 @@
 {% block title %}{{ t("nav.players") }}{% endblock %}
 {% block head %}{{ page_head(t("nav.players")) }}{% endblock %}
 {% block content %}
-{% set photos_known = photo_status and photo_status.game_known %}
+{% set photos_known = photo_status and photo_status.coverage_known %}
 {# The filters used most in one row; the rest folded under "More filters", which opens by
    itself while one of them is set and counts them on its button (Phase 17g). #}
 <form class="filters players-filters" method="get" action="/players">

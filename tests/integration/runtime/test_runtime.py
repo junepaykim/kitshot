@@ -79,6 +79,43 @@ def test_the_real_save_reader_syncs_in_a_process_of_its_own(config_file: Path) -
     assert fake.syncer.process is None
 
 
+def test_startup_checks_for_packs_installed_while_kitshot_was_closed(config_file: Path) -> None:
+    from contextlib import closing
+
+    from factories import player, snapshot
+    from support.photos import config_xml
+
+    from kitshot.pipeline.sync import run_sync
+
+    settings = load_settings(defaults_path=config_file)
+    uid = 1001
+    with closing(db.connect(settings.paths.db_path)) as conn:
+        run_sync(conn, snapshot([player(uid)]), settings, save_file="career.fm")
+        assert conn.execute("SELECT status FROM jobs").fetchone()[0] == "queued"
+        mapping = settings.paths.graphics_dir / "new-pack" / "config.xml"
+        mapping.parent.mkdir(parents=True)
+        mapping.write_bytes(config_xml(uid))
+        rt = build_runtime(
+            settings,
+            fake_gpu(),
+            inline_source=NoSource,
+            config=config_file,
+            worker=False,
+            watch=False,
+            browse=None,
+        )
+        rt.updates = None
+        try:
+            rt.start()
+            assert conn.execute("SELECT group_name FROM players").fetchone()[0] is None
+            assert (
+                conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'queued'").fetchone()[0] == 0
+            )
+            assert conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0] == 1
+        finally:
+            rt.syncer.stop()
+
+
 def test_an_address_beyond_this_pc_is_refused(config_file: Path) -> None:
     config_file.write_text(
         config_file.read_text(encoding="utf-8").replace('host = "127.0.0.1"', 'host = "0.0.0.0"'),

@@ -27,8 +27,7 @@ change saved meanwhile is not undone. The worker picks the jobs up.
 - **Send to Review** flags the current picture (Phase 17m, D7): it stays in FM27 and the
   player is listed in Review, with the usual actions, until another picture becomes current
   (a replacement that passed, a restore, a pick) or the user keeps it (**Keep picture**).
-  Never draw keeps the picture as it is, so it clears the flag too; Remove picture leaves no
-  current picture to flag.
+  Never draw withdraws the published picture and clears its flag, retaining the master.
 
 Manual jobs run before everything else (spec section 2). Among them the newest request runs
 first, so one "new face" click is drawn next even behind a large selection; within one
@@ -52,11 +51,19 @@ from typing import Any
 from kitshot.core.age import age_wording, audience
 from kitshot.core.classify import GROUP_RANK, Group
 from kitshot.core.settings_values import Settings
+from kitshot.persistence import publication
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.image_store import mark_pictures_changed, save_png
 from kitshot.persistence.jobs import queue_manual as _queue
 from kitshot.persistence.sheet_store import select_sheet
-from kitshot.pipeline.publish import PublishReport, publish_lock, publish_pack, unpublish
+from kitshot.pipeline.publish import (
+    PublishReport,
+    publication_needs_reconciliation,
+    publish_active,
+    publish_lock,
+    publish_pack,
+    unpublish,
+)
 from kitshot.pipeline.reclassification import classify_and_plan
 
 PINS = ("a", "b", "c", "never")
@@ -189,6 +196,30 @@ def _set_pin(conn: sqlite3.Connection, career_id: int, uid: int, pin: str | None
     )
 
 
+@contextmanager
+def _pin_transaction(
+    conn: sqlite3.Connection,
+    career_id: int,
+    active_only: bool,
+    settings: Settings,
+    read_settings: SettingsReader | None,
+    selected: list[int],
+) -> Iterator[Settings]:
+    """Commit changed pins and publication intent together, then update the active pack."""
+    with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
+        yield current
+        republish = publication_needs_reconciliation(
+            conn, career_id, current.facepacks.ignore_at_my_club, selected=selected
+        )
+        if republish:
+            publication.mark_pending(conn)
+    if republish and current.paths.fm_user_dir is not None:
+        if active_career_id(conn) != career_id:
+            key = conn.execute("SELECT key FROM careers WHERE id = ?", (career_id,)).fetchone()[0]
+            publish_pack(conn, current, career_id, key, read_settings=read_settings)
+        publish_active(conn, current, read_settings=read_settings)
+
+
 def _generate_reason(group: str) -> str:
     return f"requested: generate as {group.upper()}"
 
@@ -211,7 +242,9 @@ def generate(
     if now is None:
         now = time.time()
     selected = list(dict.fromkeys(uids))
-    with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
+    with _pin_transaction(
+        conn, career_id, active_only, settings, read_settings, selected
+    ) as current:
         for uid in selected:
             p = _player(conn, career_id, uid)
             if why := _refusal(p):
@@ -392,17 +425,20 @@ def set_pin(
         raise ManualError(f"unknown pin {pin!r}")
     result = ActionResult()
     selected = list(dict.fromkeys(uids))
-    with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
+    with _pin_transaction(
+        conn, career_id, active_only, settings, read_settings, selected
+    ) as current:
         for uid in selected:
             _player(conn, career_id, uid)
             _set_pin(conn, career_id, uid, pin)
             if pin == "never":
                 conn.execute(
                     "UPDATE jobs SET status = 'cancelled', error = 'pinned to never',"
-                    " updated_at = ? WHERE career_id = ? AND unique_id = ? AND status = 'queued'",
+                    " updated_at = ? WHERE career_id = ? AND unique_id = ?"
+                    " AND status IN ('queued', 'running')",
                     (_now(), career_id, uid),
                 )
-                _clear_flag(conn, career_id, uid)  # no replacement is coming: keep it as it is
+                _clear_flag(conn, career_id, uid)
             else:
                 conn.execute(
                     "UPDATE jobs SET status = 'cancelled', error = 'pin cleared', updated_at = ?"
@@ -450,7 +486,15 @@ def remove_picture(
         _set_pin(conn, career_id, uid, "never")
         active = active_career_id(conn) == career_id
         fm_user_dir = current.paths.fm_user_dir
-        removed = unpublish(conn, career_id, career_key, uid, fm_user_dir, active=active)
+        removed = unpublish(
+            conn,
+            career_id,
+            career_key,
+            uid,
+            fm_user_dir,
+            active=active,
+            ignore_at_my_club=current.facepacks.ignore_at_my_club,
+        )
         classify_and_plan(conn, career_id, current, only=(uid,))
     return removed
 
@@ -466,6 +510,8 @@ def _queue_retry(
     """Queue the most recent failed job, or return the player's refusal reason."""
     if why := _refusal(p):
         return why
+    if p["pin"] == "never":
+        return REFUSALS["never"]
     failed = conn.execute(
         "SELECT kind, group_name FROM jobs WHERE career_id = ? AND unique_id = ?"
         " AND status = 'failed' ORDER BY id DESC LIMIT 1",
@@ -551,7 +597,7 @@ def cancel(
     Cancelling a Generate request also clears the pin it set, so the hand-pick is undone;
     any other pin stays.
     """
-    with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
+    with _pin_transaction(conn, career_id, active_only, settings, read_settings, [uid]) as current:
         job = conn.execute(
             "SELECT id, group_name, reason FROM jobs WHERE career_id = ? AND unique_id = ?"
             " AND status = 'queued' AND manual = 1",
@@ -631,7 +677,7 @@ def keep_picture(
 class Restored:
     version: int
     pinned_never: bool
-    """The player stays pinned to never: the picture is shown but never updated."""
+    """The player stays pinned to never, with the restored master withheld from FM27."""
     publish: PublishReport
 
 
@@ -709,7 +755,7 @@ def restore_picture(
             (career_id, uid),
         )
         classify_and_plan(conn, career_id, current, only=(uid,))
-    report = publish_pack(conn, current, career_id, career_key)
+    report = publish_pack(conn, current, career_id, career_key, read_settings=read_settings)
     return Restored(img["version"], p["pin"] == "never", report)
 
 
@@ -793,7 +839,7 @@ def pick_candidate(
                 "already_picked",
                 version=version,
             )
-    report = publish_pack(conn, current, career_id, career_key)
+    report = publish_pack(conn, current, career_id, career_key, read_settings=read_settings)
     return Picked(version, report)
 
 

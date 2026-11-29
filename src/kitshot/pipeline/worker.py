@@ -480,7 +480,13 @@ class Worker:
 
     def publish(self) -> PublishReport:
         """Publish this career's pictures; FM27 is shown them only if it is the active career."""
-        return publish_pack(self.conn, self.settings, self.career.id, self.career.key)
+        return publish_pack(
+            self.conn,
+            self.settings,
+            self.career.id,
+            self.career.key,
+            read_settings=self._read_settings,
+        )
 
     def run_job(self, job: Job, upcoming: Sequence[Job] = ()) -> JobOutcome:
         """Run one job. `upcoming` are the queued jobs expected next, in order: when this
@@ -536,9 +542,11 @@ class Worker:
         for attempt in range(MAX_ATTEMPTS):
             batch = []
             for k in range(group.candidates):
+                jobs.require_running(self.conn, job.id)
                 seed = picture_seed(sheet.base_seed, version, attempt, k)
                 image = self.renderer.render(prompt, seed, reference, size=size)
                 batch.append((k, seed, image))
+            jobs.require_running(self.conn, job.id)
             tag_results = self.tagger([img for _, _, img in batch])
             for (k, seed, image), tags in zip(batch, tag_results, strict=True):
                 result = qc.check(tags, expect, qc.head_top(image))
@@ -580,7 +588,9 @@ class Worker:
         final, detail_info = winner.image, None
         detail_size = group.detail_size(aspect)
         if detail_size is not None:
+            jobs.require_running(self.conn, job.id)
             final, detail_info = self._detail(winner, prompt, expect, reference, detail_size)
+        jobs.require_running(self.conn, job.id)
         master = folder / f"v{version:03d}.png"
         drawn = self._render_settings(size)
         self.images.save_master(

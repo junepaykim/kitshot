@@ -167,11 +167,10 @@ press_officers = true
 enabled = true
 
 [facepacks]
-# Players and staff at my club whom a facepack in FM27's graphics folder (not ours, not FM27's
-# own photos) maps a picture for. Off (the default, user 2026-11-26): they are not drawn
-# automatically, and a picture of ours already drawn stays out of the pack, so FM27 shows the
-# facepack's. On: they are drawn like everyone at my club and ours is shown. A pin to a group
-# draws someone either way. Re-read at each sync with the photo list (docs/spec.md section 2).
+# By default an external facepack or built-in FM27 photo protects a player or staff
+# member at any club. Kitshot withdraws its published copy and keeps the master.
+# Enable this to allow replacements at the managed club. A group pin allows an
+# individual replacement anywhere. Never draw always withdraws the Kitshot copy.
 ignore_at_my_club = false
 
 [age]

@@ -873,6 +873,144 @@ def test_the_watcher_leaves_a_save_alone_while_it_is_being_written(watch: Watch)
     assert watch.source.loads == 1
 
 
+def test_facepack_install_edit_and_removal_publish_without_another_save(watch: Watch) -> None:
+    from support.photos import config_xml
+
+    watch.save()
+    watch.poll_until_synced()
+    env = watch.env
+    run_until_idle(env.service())
+    key = load_career(env.conn).key
+    pack = env.settings.paths.graphics_dir / "kitshot" / key
+    external = env.settings.paths.graphics_dir / "new" / "portraits"
+    external.mkdir(parents=True)
+    mapping = external / "config.xml"
+    pic = external / "face.png"
+    pic.write_bytes(b"external")
+    history, runs = env.drawn(), len(watch.runs())
+
+    def check(covered: int, visible: int) -> None:
+        watch.poller.step()
+        xml = (pack / "config.xml").read_text()
+        for alias in ("", "r-"):
+            assert f"/person/{alias}{covered}/portrait" not in xml
+            assert f"/person/{alias}{visible}/portrait" in xml
+        assert not (pack / f"{covered}.png").exists() and (pack / f"{visible}.png").is_file()
+        assert env.drawn() == history and len(watch.runs()) == runs and watch.source.loads == 1
+        assert pic.read_bytes() == b"external"
+
+    mapping.write_bytes(config_xml(MINE))
+    check(MINE, MINE_2)
+    mapping.write_bytes(config_xml(MINE_2, 999))
+    check(MINE_2, MINE)
+    mapping.unlink()
+    watch.poller.step()
+    assert mapped(env, key) >= {MINE, MINE_2}
+    assert env.drawn() == history and len(watch.runs()) == runs and watch.source.loads == 1
+
+
+@pytest.mark.parametrize("already_scanned", [True, False])
+def test_failed_facepack_read_retries_without_a_save(
+    watch: Watch, monkeypatch: pytest.MonkeyPatch, already_scanned: bool
+) -> None:
+    from support.photos import catalog, config_xml
+
+    from kitshot.datasource.photos import CATALOG_DIR, CATALOG_FILE, CATALOG_HASH
+    from kitshot.persistence import photo_index
+
+    env = watch.env
+    native = env.settings.paths.fm_install_dir / CATALOG_DIR
+    native.mkdir(parents=True)
+    (native / CATALOG_HASH).write_text("1")
+    (native / CATALOG_FILE).write_bytes(catalog(STAR))
+    if already_scanned:
+        watch.save()
+        watch.poll_until_synced()
+    mapping = env.settings.paths.graphics_dir / "pack" / "config.xml"
+    mapping.parent.mkdir(parents=True)
+    mapping.write_bytes(config_xml(MINE_2))
+    read = Path.read_bytes
+
+    def locked(path: Path) -> bytes:
+        if path == mapping:
+            raise PermissionError("pack is being installed")
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", locked)
+        watch.poller.step()
+        assert photo_index.stored_state(env.conn)["facepack_incomplete"]
+        assert env.queued() == []
+    watch.poller.step()
+    assert not photo_index.stored_state(env.conn).get("retry")
+    assert MINE in {uid for uid, *_ in env.queued()}
+    assert MINE_2 not in {uid for uid, *_ in env.queued()}
+    assert STAR not in {uid for uid, *_ in env.queued()}
+    assert photo_index.status(env.conn).coverage_known
+    assert watch.source.loads == int(already_scanned)
+
+
+def test_syncing_an_older_career_refreshes_the_active_careers_photo_protection(
+    watch: Watch,
+) -> None:
+    from support.photos import config_xml
+
+    watch.save()
+    watch.poll_until_synced()
+    env = watch.env
+    active = env.cid
+    assert MINE in {uid for uid, *_ in env.queued()}
+    mapping = env.settings.paths.graphics_dir / "new-pack" / "config.xml"
+    mapping.parent.mkdir(parents=True)
+    mapping.write_bytes(config_xml(MINE))
+    watch.source.snap = snapshot([player(5001)], career="two", file_name="two.fm")
+    older = watch.save("two.fm", mtime=1_700_000_000)
+    assert watch.syncer.run(older) == "synced"
+    assert env.cid == active and len(watch.runs()) == 3
+    assert MINE not in {uid for uid, *_ in env.queued()}
+
+
+def test_first_failed_pack_scan_withdraws_confirmed_native_portrait(
+    watch: Watch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.photos import catalog, config_xml
+
+    from kitshot.datasource.photos import CATALOG_DIR, CATALOG_FILE, CATALOG_HASH
+    from kitshot.persistence import photo_index
+
+    env = watch.env
+    run_until_idle(env.service())
+    key = load_career(env.conn).key
+    assert MINE in mapped(env, key) and photo_index.status(env.conn) is None
+    native = env.settings.paths.fm_install_dir / CATALOG_DIR
+    native.mkdir(parents=True)
+    (native / CATALOG_HASH).write_text("1")
+    (native / CATALOG_FILE).write_bytes(catalog(MINE))
+    external = env.settings.paths.graphics_dir / "external" / "config.xml"
+    external.parent.mkdir()
+    external.write_bytes(config_xml(MINE_2))
+    read = Path.read_bytes
+
+    def locked(path: Path) -> bytes:
+        if path == external:
+            raise PermissionError("locked mapping")
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", locked)
+        watch.poller.step()
+        status = photo_index.status(env.conn)
+        assert status.game_known and not status.facepack_complete
+        pack = env.settings.paths.graphics_dir / "kitshot" / key
+        xml = (pack / "config.xml").read_text()
+        assert all(f"/person/{prefix}{MINE}/portrait" not in xml for prefix in ("", "r-"))
+        assert not (pack / f"{MINE}.png").exists()
+    watch.poller.step()
+    assert photo_index.status(env.conn).coverage_known
+    assert {MINE, MINE_2}.isdisjoint(mapped(env, key))
+    assert watch.source.loads == 0
+
+
 def test_an_unsupported_build_is_reported_once_and_the_queue_is_kept(watch: Watch) -> None:
     from kitshot.datasource.base import UnsupportedSaveError
 

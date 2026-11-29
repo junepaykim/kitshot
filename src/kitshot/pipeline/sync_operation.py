@@ -20,7 +20,13 @@ from kitshot.datasource.snapshots import SaveVersion, find_latest_save
 from kitshot.persistence import db, photo_index, publication
 from kitshot.persistence.settings import folder_not_set_message, load_settings
 from kitshot.pipeline.publish import PublishError, PublishReport, publish_active
-from kitshot.pipeline.sync import SyncReport, record_failed_sync, run_sync, sync_of_save
+from kitshot.pipeline.sync import (
+    SyncReport,
+    apply_photo_scan,
+    record_failed_sync,
+    run_sync,
+    sync_of_save,
+)
 from kitshot.runtime.contracts import (
     FAILED,
     SYNCED,
@@ -62,6 +68,25 @@ class SaveUnreadableError(RuntimeError):
         """The game or build is one the save reader cannot read (see UNSUPPORTED_ADVICE)."""
         self.busy = isinstance(cause, SaveBusyError)
         """The game was still writing the save; a later try should work."""
+
+
+def refresh_photos(
+    conn: sqlite3.Connection, settings: Settings, *, read_settings: Callable[[], Settings]
+) -> None:
+    """Apply changes to FM's portraits to the stored rosters, without opening a save."""
+    if settings.paths.graphics_dir is None:
+        return
+    previous = photo_index.stored_state(conn) or {}
+    result = photos.scan(settings.paths, previous)
+    if result.state == previous:
+        return
+    with db.transaction(conn):
+        current = read_settings()
+        if current.paths != settings.paths or previous != (photo_index.stored_state(conn) or {}):
+            return  # A folder change or a concurrent scan won. Check again on the next pass.
+        changed = apply_photo_scan(conn, result, current)
+        if changed and conn.execute("SELECT 1 FROM images WHERE is_current = 1 LIMIT 1").fetchone():
+            publication.mark_pending(conn)
 
 
 def sync_save(
@@ -136,7 +161,7 @@ def sync_save(
         trigger=trigger,
         read_settings=read_settings,
         before_commit=record_publication,
-        photos=photos.scan(settings.paths, photo_index.stored_state(conn)),
+        photos=photos.scan(settings.paths, photo_index.stored_state(conn) or {}),
     )
 
 
@@ -196,7 +221,7 @@ def describe_activation(report: PublishReport | None) -> str | None:
     if report.legacy_removed:
         parts.append("the old graphics/facegen folder removed")
     if report.withdrawn:
-        parts.append(f"{report.withdrawn} taken out for my club's facepack pictures")
+        parts.append(f"{report.withdrawn} Kitshot picture(s) withdrawn")
     return "; ".join(parts) + ". FM27 loads it at its next start or on Reload Skin."
 
 

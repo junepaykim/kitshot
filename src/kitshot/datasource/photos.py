@@ -13,7 +13,7 @@ Two sources, both only read:
 A pre-existing player with neither shows a silhouette in FM27; with `no_photo.enabled` the
 group rules pick them like newgens (docs/spec.md section 2).
 
-Each sync scans again, cheaply: the catalog's version is its hash file plus its size and time,
+Each sync and watcher pass checks for changes: the catalog's version is its hash, size and time,
 and a folder is listed again only when its modification time changed (an entry was added,
 removed or renamed), so a facepack folder of 300,000 pictures is not listed at every sync.
 The IDs are re-read only when the catalog or a `config.xml` changed. What was looked at is
@@ -96,24 +96,29 @@ class PhotoScan:
     """What was looked at (JSON): the catalog's version, each config.xml's size and time, and
     each folder's time and entries, so the next scan can skip what did not change."""
     index: PhotoIndex | None
-    """The IDs, read again because something changed; None when the inputs are the same as
-    in `previous` or when a read failed, so the stored IDs stand."""
+    """Fresh IDs. On an external error this contains only a newly checked native catalog.
+    None means the stored IDs stand."""
     error: str | None = None
     """External mapping discovery/read failed; do not replace the last successful index."""
+    base_state: Mapping[str, Any] | None = None
+    """Stored state used to scan; a different state at commit means another scan won."""
 
 
 def fingerprint(state: Mapping[str, Any]) -> list[Any]:
     """The inputs that decide the IDs: the catalog's version and every config.xml's."""
-    return [state.get("format"), state.get("catalog"), state.get("configs", [])]
+    return [state.get(key) for key in ("format", "roots", "catalog", "configs")]
 
 
 def _catalog_version(install_dir: Path) -> str | None:
     folder = install_dir / CATALOG_DIR
     try:
-        digest = (folder / CATALOG_HASH).read_text(encoding="ascii", errors="replace").strip()
         st = (folder / CATALOG_FILE).stat()
     except OSError:
         return None
+    try:
+        digest = (folder / CATALOG_HASH).read_text(encoding="ascii", errors="replace").strip()
+    except OSError:
+        digest = ""
     return f"{digest}:{st.st_size}:{st.st_mtime_ns}"
 
 
@@ -135,7 +140,7 @@ def _walk(graphics: Path, previous: Mapping[str, Any]) -> tuple[dict[str, Any], 
 
     A folder whose modification time is the one in `previous` is not listed again: its
     sub-folders and config.xml are taken from there. Returns (folders, configs), each config
-    as [path relative to graphics/, size, modification time in ns].
+    as [path relative to graphics/, size, modification time in ns, file ID].
     """
     folders: dict[str, Any] = {}
     configs: list[list[Any]] = []
@@ -144,22 +149,24 @@ def _walk(graphics: Path, previous: Mapping[str, Any]) -> tuple[dict[str, Any], 
         rel = stack.pop()
         path = graphics / rel if rel else graphics
         try:
-            mtime = path.stat().st_mtime_ns
+            folder_stat = path.stat()
         except FileNotFoundError:
             continue
         old = previous.get(rel)
-        if old is not None and old.get("mtime") == mtime:
+        mtime, file_id = folder_stat.st_mtime_ns, folder_stat.st_ino
+        if old is not None and old.get("mtime") == mtime and old.get("file_id") == file_id:
             subdirs, config = list(old["subdirs"]), old["config"]
         else:
             subdirs, config = _list(path)
-        folders[rel] = {"mtime": mtime, "subdirs": subdirs, "config": config}
+        folders[rel] = {"mtime": mtime, "file_id": file_id, "subdirs": subdirs, "config": config}
         if config:
             try:
                 st = (path / config).stat()
             except FileNotFoundError:
                 pass
             else:
-                configs.append([f"{rel}/{config}" if rel else config, st.st_size, st.st_mtime_ns])
+                name = f"{rel}/{config}" if rel else config
+                configs.append([name, st.st_size, st.st_mtime_ns, st.st_ino])
         for name in reversed(subdirs):
             if not rel and name.lower() in OUR_PACKS:
                 continue
@@ -167,7 +174,7 @@ def _walk(graphics: Path, previous: Mapping[str, Any]) -> tuple[dict[str, Any], 
     return folders, sorted(configs)
 
 
-def _read_index(paths: Paths, configs: list[list[Any]]) -> PhotoIndex:
+def _read_game(paths: Paths) -> tuple[frozenset[int] | None, tuple[str, ...]]:
     warnings: list[str] = []
     game: frozenset[int] | None
     if paths.fm_install_dir is None:
@@ -176,7 +183,7 @@ def _read_index(paths: Paths, configs: list[list[Any]]) -> PhotoIndex:
             "FM27's install folder is not set and was not found on this PC, so no pre-existing"
             " player counts as without a photo; set paths.fm_install_dir in config/local.toml"
         )
-        return PhotoIndex(game, _facepack_ids(paths, configs), tuple(warnings))
+        return game, tuple(warnings)
     catalog = paths.fm_install_dir / CATALOG_DIR / CATALOG_FILE
     try:
         game = game_photo_ids(catalog.read_bytes())
@@ -193,14 +200,19 @@ def _read_index(paths: Paths, configs: list[list[Any]]) -> PhotoIndex:
                 f"FM27's photo list ({catalog}) names no photos: has a game update changed its "
                 "format? No pre-existing player counts as without a photo (docs/research.md)"
             )
-    return PhotoIndex(game, _facepack_ids(paths, configs), tuple(warnings))
+    return game, tuple(warnings)
 
 
 def _facepack_ids(paths: Paths, configs: list[list[Any]]) -> frozenset[int]:
     facepack: set[int] = set()
     graphics = paths.graphics_dir
-    for rel, _size, _mtime in configs if graphics is not None else ():
-        facepack.update(facepack_ids((graphics / rel).read_bytes()))
+    for rel, size, mtime, file_id in configs if graphics is not None else ():
+        path = graphics / rel
+        contents = path.read_bytes()
+        after = path.stat()
+        if (after.st_size, after.st_mtime_ns, after.st_ino) != (size, mtime, file_id):
+            raise OSError(f"facepack mapping changed while reading {path}")
+        facepack.update(facepack_ids(contents))
     return frozenset(facepack)
 
 
@@ -209,28 +221,50 @@ def scan(paths: Paths, previous: Mapping[str, Any] | None = None) -> PhotoScan:
 
     `previous` is the state the last scan stored (`stored_state`), or None to read everything.
     """
+    base_state = previous
     previous = previous or {}
     graphics = paths.graphics_dir
-    old_folders = previous.get("folders", {}) if previous.get("format") == 2 else {}
+    install = paths.fm_install_dir
+    roots = [str(path) if path is not None else None for path in (graphics, install)]
+    catalog = _catalog_version(install) if install is not None else None
+    native_source = [roots[1], catalog]
+    native_cached = previous.get("native_source") == native_source
+    same_roots = previous.get("format") == 2 and previous.get("roots") == roots
+    old_folders = previous.get("folders", {}) if same_roots else {}
     try:
         folders, configs = _walk(graphics, old_folders) if graphics is not None else ({}, [])
-        install = paths.fm_install_dir
         state = {
             # Older releases ignored r- mappings and could persist a partial scan as complete.
             "format": 2,
-            "catalog": _catalog_version(install) if install is not None else None,
+            "roots": roots,
+            "catalog": catalog,
             "configs": configs,
             "folders": folders,
         }
         if not previous.get("retry") and fingerprint(previous) == fingerprint(state):
-            return PhotoScan(state, None)
-        index = _read_index(paths, configs)
+            if native_cached:
+                state["native_source"] = native_source
+            return PhotoScan(state, None, base_state=base_state)
+        external = _facepack_ids(paths, configs)
     except OSError as exc:
+        state = {**previous, "retry": True, "facepack_incomplete": True}
+        index = None
+        if not native_cached:
+            game, warnings = _read_game(paths)
+            index = PhotoIndex(game, frozenset(), warnings)
+            if game is not None:
+                state["native_source"] = native_source
+            else:
+                state.pop("native_source", None)
         return PhotoScan(
-            {**previous, "retry": True},
-            None,
+            state,
+            index,
             f"Could not scan external facepacks; will retry: {exc}",
+            base_state,
         )
-    if index.game is None and state["catalog"] is not None:
+    game, warnings = _read_game(paths)
+    if game is not None:
+        state["native_source"] = native_source
+    elif catalog is not None:
         state["retry"] = True
-    return PhotoScan(state, index)
+    return PhotoScan(state, PhotoIndex(game, external, warnings), base_state=base_state)

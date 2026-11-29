@@ -55,7 +55,7 @@ def test_manager_requires_known_absence_of_any_photo(settings, photo, newgen):
     result = classify(manager, CUTS)
     assert result.group == (Group.C if photo is False else None)
     assert not result.tracked
-    assert classify(replace(manager, at_my_club=True), CUTS).group is Group.A
+    assert classify(replace(manager, at_my_club=True), CUTS).group is (None if photo else Group.A)
     assert classify(replace(manager, pin="never"), CUTS).group is None
     assert classify(manager, CUTS, Rules(staff=False)).group is None
 

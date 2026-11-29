@@ -13,6 +13,7 @@ from kitshot.datasource.snapshots import SaveVersion, find_latest_save
 from kitshot.persistence import db, publication
 from kitshot.persistence.settings import folder_not_set_message, load_settings
 from kitshot.pipeline.sync import sync_of_save
+from kitshot.pipeline.sync_operation import refresh_photos
 from kitshot.runtime.contracts import FAILED, SYNCED, PollerStatus, SyncControl
 from kitshot.runtime.logging import stamp
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS, FM_POLL_SECONDS
@@ -20,7 +21,7 @@ from kitshot.runtime.poller import SaveWatcher
 
 
 class PollerService:
-    """Watches FM27's saves folder and syncs the newest save once it stops changing."""
+    """Watch FM's portrait sources and sync the newest save once it stops changing."""
 
     def __init__(
         self,
@@ -65,6 +66,9 @@ class PollerService:
         conn = self._connection()
         settings = load_settings(conn, self.defaults_path)
         interval = float(settings.schedule.poll_seconds)
+        refresh_photos(
+            conn, settings, read_settings=lambda: load_settings(conn, self.defaults_path)
+        )
         recovery_error = None
         if publication.pending(conn):
             self._set("syncing", "finishing publication of the active career's pack", "publishing")

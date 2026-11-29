@@ -369,8 +369,8 @@ def format_publish(report: PublishReport) -> list[str]:
             )
         if report.withdrawn:
             lines.append(
-                f"Facepacks   took out {report.withdrawn:,} pictures of my club's people whose"
-                " facepack picture is kept (settings: facepacks.ignore_at_my_club)."
+                f"Withdrawn   {report.withdrawn:,} Kitshot pictures removed from the pack for"
+                " existing FM27 photos, external facepacks or Never draw pins."
             )
         lines.append(RELOAD_HINT)
     else:
@@ -478,7 +478,13 @@ def cmd_publish(
     if career is None:
         return 2
     try:
-        report = publish_pack(conn, settings, career.id, career.key)
+        report = publish_pack(
+            conn,
+            settings,
+            career.id,
+            career.key,
+            read_settings=lambda: load_settings(conn, args.config),
+        )
     except PublishError as exc:
         print(f"Publishing failed: {exc}", file=out)
         return 3

@@ -165,6 +165,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             message = await run_in_threadpool(run)
         except ManualError as exc:
             return _redirect(back, err=manual_error_text(exc, t))
+        except (PublishError, OSError) as exc:
+            if action not in {"generate", "pin"}:
+                raise
+            logger.error("publishing failed after bulk %s", action, exc_info=exc)
+            return _redirect(
+                back, err=t("msg.player.publish_failed", error=problem_line(str(exc), t))
+            )
         except HTTPException as exc:
             return _redirect(back, err=str(exc.detail))
         wake()
@@ -384,7 +391,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             target = _safe_next(str(form.get("next") or ""), back)
             return answer(target, err=str(exc.detail))
         except (PublishError, OSError) as exc:
-            if action not in {"pick", "restore", "remove"}:
+            if action not in {"pick", "restore", "remove", "generate", "pin", "cancel"}:
                 if wants_json:
                     return failed(exc)
                 raise

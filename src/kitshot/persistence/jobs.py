@@ -161,6 +161,15 @@ def claim(conn: sqlite3.Connection, career_id: int, selected: Job) -> Job:
     return current
 
 
+def require_running(conn: sqlite3.Connection, job_id: int) -> None:
+    """A pin or a photo scan can cancel a job between GPU calls."""
+    if (
+        conn.execute("SELECT 1 FROM jobs WHERE id = ? AND status = 'running'", (job_id,)).fetchone()
+        is None
+    ):
+        raise JobGone(f"job {job_id} is no longer running")
+
+
 def release(conn: sqlite3.Connection, job_id: int, error: str) -> None:
     with transaction(conn):
         conn.execute(
@@ -335,8 +344,8 @@ def apply_plan(conn: sqlite3.Connection, career_id: int, p: Plan) -> None:
     )
     conn.executemany(
         "UPDATE jobs SET status = 'cancelled', error = ?, updated_at = ?"
-        " WHERE id = ? AND status = 'queued'",
-        [(a.reason, timestamp, a.job_id) for a in p.cancel],
+        " WHERE id = ? AND status = ?",
+        [(a.reason, timestamp, a.job_id, a.status) for a in p.cancel],
     )
 
 

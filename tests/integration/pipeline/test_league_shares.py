@@ -14,6 +14,7 @@ import pytest
 from factories import NEWGEN, player, snapshot
 
 from kitshot.core.records import ClubRecord, CompetitionRules, DivisionList, Gender
+from kitshot.datasource.photos import PhotoIndex, PhotoScan
 from kitshot.persistence import league_stats
 from kitshot.persistence.settings import load_settings, read_overrides
 from kitshot.pipeline import settings_history as history
@@ -127,6 +128,28 @@ def test_the_saves_own_rules_set_the_levels_and_name_the_leagues(
         ("below", "National League South"),
         ("continental", "UEFA Champions League"),
     }
+
+
+def test_protected_newgens_do_not_set_other_players_share_cutoffs(conn: sqlite3.Connection) -> None:
+    rival, mine = NEWGEN + 9, NEWGEN + 90
+    roster = snapshot(
+        [*newgens(), player(mine, ca=200, pa=200, club_id=MY_CLUB)],
+        clubs=clubs(),
+        tables=(),
+        fixture_counts=fixtures(),
+        competition_rules=RULES,
+    )
+    scan = PhotoScan({"configs": []}, PhotoIndex(frozenset({mine}), frozenset({rival})))
+    run_sync(conn, roster, load_settings(conn), save_file="career.fm", photos=scan)
+    assert league_stats.load(conn, 1)["league"].newgen_ca.total == 8
+    assert group(conn, rival) is None and group(conn, mine) is None
+    assert group(conn, NEWGEN + 8) == "a"
+    history.save(conn, {"facepacks.ignore_at_my_club": True})
+    assert league_stats.load(conn, 1)["league"].newgen_ca.total == 9
+    assert group(conn, mine) == "a" and group(conn, rival) is None
+    assert group(conn, NEWGEN + 8) == "b"
+    history.undo(conn)
+    assert group(conn, NEWGEN + 8) == "a"
 
 
 def test_the_default_shares_pick_by_league(conn: sqlite3.Connection) -> None:

@@ -717,6 +717,32 @@ def _counts(conn: sqlite3.Connection, career_id: int, snapshot: Snapshot) -> dic
     return counts
 
 
+def apply_photo_scan(
+    conn: sqlite3.Connection,
+    scan: PhotoScan,
+    settings: Settings,
+    *,
+    syncing_career: int | None = None,
+) -> bool:
+    """Update shared coverage and all stored rosters inside the caller's transaction.
+
+    A save sync reclassifies its own roster after ingestion. Other careers, including a
+    newer active career, need their existing queues brought in line with the same index.
+    """
+    rewritten = photo_index.store(conn, scan)
+    first_failure = scan.error is not None and not (scan.base_state or {}).get(
+        "facepack_incomplete"
+    )
+    if not rewritten and not first_failure:
+        return False
+    for (career_id,) in conn.execute("SELECT id FROM careers WHERE id IS NOT ?", (syncing_career,)):
+        league_stats.refresh_photo_candidates(
+            conn, career_id, ignore_at_my_club=settings.facepacks.ignore_at_my_club
+        )
+        reclassification.classify_and_plan(conn, career_id, settings)
+    return True
+
+
 def run_sync(
     conn: sqlite3.Connection,
     snapshot: Snapshot,
@@ -742,11 +768,12 @@ def run_sync(
     `before_commit` runs inside the transaction, once a non-dry run is ready to commit.
     """
     with transaction(conn, rollback=dry_run):
+        scanned_paths = settings.paths
         if read_settings is not None:
             settings = read_settings()
-        if photos is not None:
-            photo_index.store(conn, photos)
         career, warnings = resolve_career(conn, snapshot, settings)
+        if photos is not None and settings.paths == scanned_paths:
+            apply_photo_scan(conn, photos, settings, syncing_career=career.id)
         cur = conn.execute(
             "INSERT INTO sync_runs (career_id, started_at, save_file, save_mtime, build,"
             " game_date, trigger) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -772,7 +799,12 @@ def run_sync(
         league_stats.store(
             conn,
             career.id,
-            league_stats.collect(conn, career.id, stats.scopes),
+            league_stats.collect(
+                conn,
+                career.id,
+                stats.scopes,
+                ignore_at_my_club=settings.facepacks.ignore_at_my_club,
+            ),
             snapshot.meta.game_date,
         )
         result = reclassification.classify_and_plan(conn, career.id, settings)

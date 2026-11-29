@@ -73,19 +73,26 @@ class Runtime:
         """Start the save watcher, the GPU worker process and the update check."""
         from contextlib import closing
 
-        from kitshot.persistence import db, publication
+        from kitshot.persistence import db
         from kitshot.persistence.settings import load_settings
         from kitshot.pipeline.reclassification import (
             reconcile_facepacks,
             reconcile_human_managers,
         )
+        from kitshot.pipeline.sync_operation import refresh_photos
 
-        with closing(db.connect(self.context.db_path)) as conn, db.transaction(conn):
+        with closing(db.connect(self.context.db_path)) as conn:
             settings = load_settings(conn, self.context.defaults_path)
-            reconcile_human_managers(conn, settings)
-            if reconcile_facepacks(conn, settings):
-                # Someone's picture leaves or rejoins the pack: publish it again, as after a sync.
-                publication.mark_pending(conn)
+            # Resolve newly installed packs before any old queued job can be claimed.
+            refresh_photos(
+                conn,
+                settings,
+                read_settings=lambda: load_settings(conn, self.context.defaults_path),
+            )
+            with db.transaction(conn):
+                settings = load_settings(conn, self.context.defaults_path)
+                reconcile_human_managers(conn, settings)
+                reconcile_facepacks(conn, settings)
         if self.poller is not None:
             self.poller.start()
         else:

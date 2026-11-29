@@ -301,12 +301,11 @@ class NoPhotoSettings:
 
 @dataclass(frozen=True, slots=True)
 class FacepackSettings:
-    """What a facepack's picture means at my club (user, 2026-11-26)."""
+    """Whether existing FM27 and facepack portraits may be replaced at the managed club."""
 
     ignore_at_my_club: bool = False
-    """True: my club's players and staff are drawn and shown even where a facepack maps them.
-    False: those a facepack maps are not drawn automatically, and their picture of ours stays
-    out of the pack."""
+    """Allow automatic portraits over existing photos for current managed-club players and staff.
+    An explicit group pin overrides photo protection at any club."""
 
 
 @dataclass(frozen=True, slots=True)

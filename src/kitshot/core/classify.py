@@ -5,8 +5,8 @@ from the effective cutoffs (core/cutoffs.py): my club's tiers, shares of my leag
 above and below and the continental competitions my club plays in, and global numbers. The
 share rules pick only candidates: newgens and, when enabled, known photo-less players; academy
 rules stay newgens' own. My-club staff are group A; the player rules never apply to staff or
-media. Eligible media are group B and untracked unless pinned to A. My club's players and staff
-whom a facepack maps get no group unless `rules.ignore_facepacks` (user, 2026-11-26).
+media. Eligible media are group B and untracked unless pinned to A. Players and staff with
+existing FM or external portraits keep them unless a group pin or the club override applies.
 """
 
 from __future__ import annotations
@@ -60,8 +60,7 @@ class PlayerFacts:
     is_staff: bool = False
     """A staff member rather than a player, including other clubs' first-team managers."""
     photo: bool | None = None
-    """FM27 shows a photo for them other than ours: its own or a Kitshot's. None: unknown
-    (FM27's photo list was not read), which never counts as without a photo."""
+    """FM27 shows its own or an external photo. None means its absence is unknown."""
     youth: bool = False
     """A player at my club in one of its teams other than the first team."""
     media: str | None = None
@@ -74,8 +73,8 @@ class PlayerFacts:
     None when it is not on my nation's ladder (core/leagues.py)."""
     loaned_out: bool = False
     """A player my club has loaned out to another club."""
-    facepack: bool = False
-    """A facepack the user installed maps a picture for them (not ours, not FM27's own photo)."""
+    facepack: bool | None = False
+    """An external pack maps a portrait. None means its scan was incomplete."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,8 +92,7 @@ class Rules:
 
     include_human_manager: bool = False
     ignore_facepacks: bool = False
-    """Settings `facepacks.ignore_at_my_club`: my club's players and staff whom a facepack maps
-    are drawn too. Off: the facepack's picture is kept for them."""
+    """At my club the normal selection rules may override FM and external photos."""
 
     @classmethod
     def of(cls, settings: Settings) -> Rules:
@@ -135,7 +133,9 @@ _TEXT = {
     "not_mens": "not in men's football",
     "pin_never": "pinned to never",
     "human_manager_off": "automatic portraits for my manager are off",
-    "facepack": "a facepack's picture is kept (settings: ignore facepacks at my club)",
+    "facepack": "the external facepack's picture is kept",
+    "game_photo": "FM27's photo is kept",
+    "facepack_unknown": "waiting for a complete external facepack scan",
     "staff_off": "staff pictures are off (settings: staff)",
     "tracked_regular": "tracked: a regular at my club",
     "tracked_academy": "tracked: came through my academy",
@@ -278,15 +278,47 @@ def without_photo(f: PlayerFacts) -> bool:
 def is_candidate(f: PlayerFacts, rules: Rules = ALL_RULES) -> bool:
     """Someone the share and global rules can pick: a newgen, or (with `rules.no_photo`) a
     pre-existing player without a photo. Staff and media never are."""
-    if f.is_staff or f.media:
+    if f.is_staff or f.media or _automatic_photo_protection(f, rules):
         return False
     return f.is_newgen or (rules.no_photo and without_photo(f))
 
 
-def keeps_facepack(f: PlayerFacts, rules: Rules = ALL_RULES) -> bool:
-    """A player or staff member at my club whom a facepack maps, with the facepack's picture
-    kept (`rules.ignore_facepacks` off): no rule picks them, only a pin does."""
-    return f.at_my_club and f.facepack and not f.media and not rules.ignore_facepacks
+def portrait_protection(
+    *,
+    pin: Pin | None,
+    at_my_club: bool,
+    ignore_at_my_club: bool,
+    media: str | None,
+    facepack: bool | None,
+    photo: bool | None,
+) -> str | None:
+    """Why a Kitshot portrait is suppressed, or a draw must wait for a complete scan.
+
+    Publication supplies only confirmed coverage. An incomplete scan defers automatic
+    selection but leaves existing pictures alone until the scan confirms a replacement.
+    """
+    if pin == "never":
+        return "pin_never"
+    if pin is not None or media or (at_my_club and ignore_at_my_club):
+        return None
+    if facepack:
+        return "facepack"
+    if photo:
+        return "game_photo"
+    if facepack is None:
+        return "facepack_unknown"
+    return None
+
+
+def _automatic_photo_protection(f: PlayerFacts, rules: Rules) -> str | None:
+    return portrait_protection(
+        pin=None,
+        at_my_club=f.at_my_club,
+        ignore_at_my_club=rules.ignore_facepacks,
+        media=f.media,
+        facepack=f.facepack,
+        photo=f.photo,
+    )
 
 
 def my_club_part(f: PlayerFacts) -> str | None:
@@ -304,7 +336,7 @@ def rule_matches(
 ) -> list[tuple[Group, Why]]:
     """Every group rule the person meets, with its reason, ignoring pins."""
     matches: list[tuple[Group, Why]] = []
-    if keeps_facepack(f, rules):
+    if _automatic_photo_protection(f, rules):
         return matches
     if f.is_staff:
         if not rules.staff:
@@ -387,8 +419,8 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
       hold the contract), and an academy newgen, for good.
     - My club's staff are in group A while `rules.staff` is on. My manager also needs
       `rules.include_human_manager`.
-    - A player or staff member at my club whom a facepack maps is in no group (reason
-      "facepack") unless `rules.ignore_facepacks` is on; a pin still sets their group.
+    - FM photos and external facepack portraits are protected at any club. The club switch
+      bypasses protection at my club, and a positive pin bypasses it for that person.
     - Journalists and press officers are in group B (`rules.journalists`,
       `rules.press_officers`) and not tracked: their picture is drawn once. One pinned to A
       is tracked, as a regular at my club.
@@ -409,8 +441,8 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
     elif matches:
         group = min((m[0] for m in matches), key=GROUP_RANK.__getitem__)
         whys = [why for grp, why in matches if grp is group]
-    elif keeps_facepack(f, rules):
-        return classified(None, False, [Why("facepack")])
+    elif reason := _automatic_photo_protection(f, rules):
+        return classified(None, False, [Why(reason)])
     elif f.is_staff and f.at_my_club:
         reason = "human_manager_off" if rules.staff else "staff_off"
         return classified(None, False, [Why(reason)])

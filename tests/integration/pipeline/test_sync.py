@@ -1051,6 +1051,40 @@ def test_an_unchanged_photo_scan_keeps_the_stored_ids(
     assert groups(conn)[STAR_ELSEWHERE] == "a"
 
 
+def test_failed_external_scan_defers_players_and_coaches_until_retry(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    from factories import staff_member
+
+    roster = snapshot(photo_world(), staff=[staff_member(COACH, job="coach")])
+    failure = PhotoScan({"retry": True, "facepack_incomplete": True}, None, "read failed")
+    sync(conn, roster, settings, photos=failure)
+    for uid in (MINE_OLD, COACH, MINE_NEW):
+        assert uid not in queued(conn)
+        assert json.loads(player_row(conn, uid)["why"]) == [{"code": "facepack_unknown"}]
+
+    sync(conn, roster, settings, photos=photo_scan({MINE_OLD}, {COACH}))
+    assert json.loads(player_row(conn, MINE_OLD)["why"]) == [{"code": "game_photo"}]
+    assert json.loads(player_row(conn, COACH)["why"]) == [{"code": "facepack"}]
+    assert queued(conn)[MINE_NEW] == ("initial", "a")
+    # v0.2.0 persisted a shared retry flag. Previous positives survive and a
+    # previously blank person no longer has confirmed external coverage.
+    legacy_failure = PhotoScan(
+        {"retry": True}, None, "Could not scan external facepacks; will retry: read failed"
+    )
+    sync(conn, roster, settings, photos=legacy_failure)
+    for uid, reason in (
+        (MINE_OLD, "game_photo"),
+        (COACH, "facepack"),
+        (MINE_NEW, "facepack_unknown"),
+    ):
+        assert uid not in queued(conn)
+        assert json.loads(player_row(conn, uid)["why"]) == [{"code": reason}]
+    sync(conn, roster, settings, photos=photo_scan(None, {COACH}, version="v2"))
+    assert json.loads(player_row(conn, MINE_OLD)["why"]) == [{"code": "game_photo"}]
+    assert queued(conn)[MINE_NEW] == ("initial", "a")
+
+
 def test_a_dry_run_stores_no_photo_scan(conn: sqlite3.Connection, settings: Settings) -> None:
     report = sync(conn, snapshot(photo_world()), settings, photos=photo_scan(set()), dry_run=True)
     assert report.enqueued[("initial", "a")] == 4  # my two, ABROAD_A and STAR_ELSEWHERE

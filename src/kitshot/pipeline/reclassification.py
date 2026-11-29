@@ -19,6 +19,7 @@ from kitshot.core.classify import (
     Why,
     classified,
     classify,
+    portrait_protection,
     whys_to_json,
 )
 from kitshot.core.cutoffs import Cutoffs, effective_cutoffs
@@ -26,9 +27,10 @@ from kitshot.core.domain import ACTIVE_JOB_STATUSES
 from kitshot.core.planner import ImageState, JobState, Plan, PlayerPlanState, plan
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import Settings
-from kitshot.persistence import league_stats, photo_index
-from kitshot.persistence.db import transaction
+from kitshot.persistence import league_stats, photo_index, publication
+from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.jobs import apply_plan
+from kitshot.pipeline.publish import publication_needs_reconciliation
 
 
 def _date(text: str | None) -> date | None:
@@ -134,7 +136,8 @@ def _classify(
 
     # Who FM27 shows a photo for is known only once a sync has read its photo list.
     photo_status = photo_index.status(conn)
-    photos_known = photo_status is not None and photo_status.game_known
+    facepacks_complete = photo_status is None or photo_status.facepack_complete
+    photos_known = photo_status is not None and photo_status.coverage_known
 
     rules = Rules.of(settings)
     cuts = cutoffs_for(conn, career_id, settings)
@@ -157,6 +160,7 @@ def _classify(
     ):
         uid = r["unique_id"]
         staff = bool(r["is_staff"])
+        facepack = True if r["has_facepack"] else (False if facepacks_complete else None)
         if r["present"]:
             facts = PlayerFacts(
                 unique_id=uid,
@@ -171,7 +175,7 @@ def _classify(
                 pin=r["pin"],
                 is_staff=staff,
                 staff_job=r["staff_job"],
-                photo=bool(r["has_photo"]) if photos_known else None,
+                photo=True if r["has_photo"] else (False if photos_known else None),
                 youth=bool(r["youth_team"]),
                 media=r["media_role"],
                 local_media=bool(r["local_media"]),
@@ -183,7 +187,7 @@ def _classify(
                 ),
                 # A facepack's mapping is known from a scan that read it, whether or not
                 # FM27's own photo list could be read.
-                facepack=bool(r["has_facepack"]),
+                facepack=facepack,
             )
             c = classify(facts, cuts, rules)
         else:
@@ -221,6 +225,15 @@ def _classify(
                     else None
                 ),
                 media=who["media"],
+                automatic_photo_protection=portrait_protection(
+                    pin=r["pin"],
+                    at_my_club=bool(r["present"] and r["at_my_club"]),
+                    ignore_at_my_club=rules.ignore_facepacks,
+                    media=r["media_role"],
+                    facepack=facepack,
+                    photo=bool(r["has_photo"]),
+                )
+                is not None,
             )
         )
     return PlanResult(plan(states, settings.style.gender), classifications, tuple(moved)), changed
@@ -264,19 +277,41 @@ def reconcile_human_managers(conn: sqlite3.Connection, settings: Settings) -> No
 
 
 def reconcile_facepacks(conn: sqlite3.Connection, settings: Settings) -> bool:
-    """Classify, at startup, everyone at my club whom a facepack maps or whose stored reason is
-    the facepack's (0.2.0 added the rule, user 2026-11-26). Returns whether anyone moved, so
-    the caller can have the pack published again. The caller holds the write transaction."""
-    moved = False
-    for career_id, ids in conn.execute(
-        "SELECT p.career_id, json_group_array(p.unique_id) FROM players p"
-        " LEFT JOIN photos ph ON ph.unique_id = p.unique_id"
-        " WHERE (p.at_my_club = 1 AND ph.facepack = 1) OR p.why LIKE '%\"facepack\"%'"
-        " GROUP BY p.career_id"
-    ).fetchall():
-        result = classify_and_plan(conn, career_id, settings, only=json.loads(ids))
-        moved = moved or bool(result.moved)
-    return moved
+    """Repair older selections and detect a stale published copy even if nobody changes group.
+
+    An incomplete external scan also invalidates automatic jobs whose coverage is unknown.
+    Only the active career's pack is mapped in FM. The caller holds the write transaction.
+    """
+    status = photo_index.status(conn)
+    incomplete = status is not None and not status.facepack_complete
+    active = active_career_id(conn)
+    ignore = settings.facepacks.ignore_at_my_club
+    for (career_id,) in conn.execute("SELECT id FROM careers").fetchall():
+        stats_changed = league_stats.refresh_photo_candidates(
+            conn, career_id, ignore_at_my_club=ignore
+        )
+        if incomplete or stats_changed:
+            classify_and_plan(conn, career_id, settings)
+            continue
+        ids = [
+            r[0]
+            for r in conn.execute(
+                "SELECT p.unique_id FROM players p LEFT JOIN photos ph ON ph.unique_id = p.unique_id"
+                " WHERE p.career_id = ? AND (ph.unique_id IS NOT NULL OR p.pin = 'never'"
+                " OR p.why LIKE '%\"facepack\"%' OR p.why LIKE '%\"game_photo\"%'"
+                " OR p.why LIKE '%\"facepack_unknown\"%')",
+                (career_id,),
+            )
+        ]
+        if ids:
+            classify_and_plan(conn, career_id, settings, only=ids)
+    if active is not None and (
+        publication.first_portrait_policy_check(conn, active)
+        or publication_needs_reconciliation(conn, active, ignore)
+    ):
+        publication.mark_pending(conn)
+        return True
+    return False
 
 
 def reclassify(
