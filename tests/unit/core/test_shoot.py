@@ -276,7 +276,10 @@ def test_backdrop_words() -> None:
 def test_face_prompts_keep_the_default_grey_backdrop() -> None:
     staff = dress(RED, "coach", "track jacket", "whistle")
     for wear, clothing in ((RED, CONTENT_POSITIVE), (staff, "long sleeves, sportswear")):
-        positive = build_prompt(SHEET, "W07", wear, "crossed", framing="face").positive
-        assert "portrait, close-up, head and shoulders" in positive
-        assert "crossed arms" not in positive and "standing" not in positive
-        assert f"simple background, grey background, {clothing}, {QUALITY}" in positive
+        prompt = build_prompt(SHEET, "W07", wear, "crossed", framing="face")
+        assert "upper body, portrait, head and shoulders" in prompt.positive
+        assert "close-up" not in prompt.positive
+        assert "close-up, extreme close-up" in prompt.negative
+        assert "cropped," in prompt.negative
+        assert "crossed arms" not in prompt.positive and "standing" not in prompt.positive
+        assert f"simple background, grey background, {clothing}, {QUALITY}" in prompt.positive

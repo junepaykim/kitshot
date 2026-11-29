@@ -48,9 +48,7 @@ if TYPE_CHECKING:
 
 SUBJECT = "1girl, solo"
 RATING = "safe"
-HEADSHOT = (
-    "portrait, close-up, head and shoulders, centered composition, facing viewer, looking at viewer"
-)
+HEADSHOT = "upper body, portrait, head and shoulders, centered composition, facing viewer, looking at viewer"
 VARIED_FRAMING = {
     "upper body": Option("upper body", 2),
     "chest up": Option("chest-up portrait"),
@@ -77,7 +75,8 @@ QUALITY_NEGATIVE = (
 )
 
 HEADSHOT_QUALITY_NEGATIVE = QUALITY_NEGATIVE.replace(
-    "cropped", "head out of frame, full body, wide shot"
+    "cropped",
+    "cropped, close-up, extreme close-up, head out of frame, full body, wide shot",
 )
 
 

@@ -47,11 +47,17 @@ MAN_CONTENT_TAGS = ("topless male", "shirtless", "male underwear")
 """Content tags added to CONTENT_TAGS for a man (user, 2026-11-20)."""
 MAN_REQUIRED_TAGS = ("solo", "1boy")
 MAN_FORBIDDEN_TAGS = ("1girl", "multiple boys", "2boys", "multiple views", "no humans")
+HEAD_TOP_MIN = 0.015
+"""Headroom below this triggers a soft ranking penalty, or a hard failure on tight close-ups."""
+CLOSEUP_CROP_THRESHOLD = 0.70
+"""With head_top below HEAD_TOP_MIN, reject candidates strongly tagged as close-up."""
+HEAD_TOP_PENALTY = 0.35
+"""Maximum ranking penalty when head_top is below HEAD_TOP_MIN."""
 HEAD_TOP_MAX = 0.20
 """Maximum distance from the top edge to the figure, as a fraction of picture height."""
 
 # Kept in the stored check result, at any probability: a rough record of age and framing.
-PROBE_TAGS = ("child", "aged down", "mature female", "cowboy shot", "upper body")
+PROBE_TAGS = ("child", "aged down", "mature female", "cowboy shot", "upper body", "close-up")
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +131,7 @@ def expectation(
             rank.pop(key, None)
         if isinstance(wear, Outfit) and not wear.prop_in_headshot:
             rank.pop("prop", None)
-        rank["framing"] = frozenset({"portrait", "close-up"})
+        rank["framing"] = frozenset({"portrait", "upper body"})
     return Expectation(rank=rank)
 
 
@@ -156,12 +162,19 @@ class CheckResult:
         return data
 
 
-def score(tags: TagResult, expect: Expectation) -> tuple[float, dict[str, float]]:
+def score(
+    tags: TagResult, expect: Expectation, *, head_top: float | None = None
+) -> tuple[float, dict[str, float]]:
     """Ranking score for a passing candidate, and the per-trait confidences behind it."""
     traits = {name: max(tags.p(t) for t in group) for name, group in expect.rank.items()}
     trait_mean = fmean(traits.values()) if traits else 0.0
-    framing = 1.0 - tags.p("cowboy shot")
-    return tags.ratings.get("general", 0.0) + trait_mean + framing, traits
+    framing = 1.0 - max(tags.p("cowboy shot"), tags.p("close-up"))
+    headroom_penalty = (
+        HEAD_TOP_PENALTY * (1.0 - max(0.0, head_top) / HEAD_TOP_MIN)
+        if head_top is not None and head_top < HEAD_TOP_MIN
+        else 0.0
+    )
+    return tags.ratings.get("general", 0.0) + trait_mean + framing - headroom_penalty, traits
 
 
 def check(tags: TagResult, expect: Expectation, head_top: float | None) -> CheckResult:
@@ -184,9 +197,13 @@ def check(tags: TagResult, expect: Expectation, head_top: float | None) -> Check
         failures.append(f"not one {who}: " + ", ".join([f"no {t}" for t in missing] + extra))
     if head_top is None:
         failures.append("no figure found against the background")
+    elif head_top < HEAD_TOP_MIN and tags.p("close-up") >= CLOSEUP_CROP_THRESHOLD:
+        failures.append(
+            f"close-up head cropped at top ({head_top:.1%} margin, close-up {tags.p('close-up'):.2f})"
+        )
     elif head_top > HEAD_TOP_MAX:
         failures.append(f"head starts {head_top:.0%} down the picture")
-    total, traits = score(tags, expect)
+    total, traits = score(tags, expect, head_top=head_top)
     return CheckResult(
         passed=not failures,
         failures=tuple(failures),

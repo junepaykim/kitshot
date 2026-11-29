@@ -114,7 +114,16 @@ def test_exactly_one_girl(change: dict[str, float]) -> None:
 
 
 def test_head_must_start_near_the_top() -> None:
+    assert check(tags(), EXPECT, qc.HEAD_TOP_MIN).passed
     assert check(tags(), EXPECT, 0.20).passed
+    # Tight top margin alone passes with a ranking penalty; strong close-up + tight top fails.
+    tight = check(tags(), EXPECT, 0.0)
+    roomy = check(tags(), EXPECT, 0.03)
+    assert tight.passed and tight.score < roomy.score
+    cropped_closeup = check(tags(**{"close-up": qc.CLOSEUP_CROP_THRESHOLD}), EXPECT, 0.0)
+    assert (
+        not cropped_closeup.passed and "close-up head cropped at top" in cropped_closeup.failures[0]
+    )
     r = check(tags(), EXPECT, 0.30)
     assert not r.passed and "head starts 30% down" in r.failures[0]
     assert not check(tags(), EXPECT, None).passed
@@ -129,9 +138,13 @@ def test_score_prefers_traits_and_tight_framing() -> None:
     plain = check(tags(), EXPECT, 0.03)
     traits = check(tags(ponytail=0.9, glasses=0.9, red_shirt=0.9, white_shirt=0.8), EXPECT, 0.03)
     wide = check(tags(cowboy_shot=0.9), EXPECT, 0.03)
+    closeup = check(tags(**{"close-up": 0.9}), EXPECT, 0.03)
     assert traits.score > plain.score > wide.score
+    assert plain.score > closeup.score
     assert traits.traits["accessory"] == pytest.approx(0.9)
     assert traits.traits["shirt colour 2"] == pytest.approx(0.8)
+    face_expect = expectation(SHEET, KIT, framing="face")
+    assert face_expect.rank["framing"] == frozenset({"portrait", "upper body"})
 
 
 def _result(passed: bool, score: float) -> CheckResult:

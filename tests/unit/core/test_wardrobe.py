@@ -231,7 +231,7 @@ def test_staff_prompts_keep_the_content_rule(wording: str) -> None:
     [
         (
             "face",
-            "portrait, close-up, head and shoulders, centered composition, facing viewer, looking at viewer",
+            "upper body, portrait, head and shoulders, centered composition, facing viewer, looking at viewer",
             "",
         ),
         ("varied", "upper body, looking at viewer, standing", "wristwatch, crossed arms, "),
