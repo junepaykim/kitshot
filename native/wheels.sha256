@@ -7,3 +7,6 @@
 # asset digests. (facegen-native 0.1.0's wheels are in the native-v0.1.0 release.)
 560e8d0fe788ec151f63671bf7d163deff86863f66d4e1077dd31729dc2b66c1  kitshot_native-0.2.0-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
 c2a27dedb23ea9d011ad713a3f4cf2bad6f267cb145d89ec3a4238c53a56b7b6  kitshot_native-0.2.0-cp312-abi3-win_amd64.whl
+# native-v0.2.1 (2026-11-29): matches SHA256SUMS.txt and GitHub's asset digests.
+7e219825381aeab76f706f891cbe421fcb3835e1ec622b792075c5570222288e  kitshot_native-0.2.1-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+d7baa7f56e48c8a21f86a24ab6e959b7762e2ba658f596490d9989421699baa8  kitshot_native-0.2.1-cp312-abi3-win_amd64.whl
