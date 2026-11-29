@@ -274,6 +274,8 @@ td.up { color: var(--ok); font-weight: 600; } td.down { color: var(--bad); font-
 .bulk-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .bulk-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .bulk-group label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.players-abilities-toggle { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.players-abilities-toggle input { margin: 0; }
 .bulk-players.ticking .sep { background: color-mix(in srgb, var(--accent) 40%, transparent); }
 @media (prefers-reduced-motion: reduce) { .bulk-players { transition: none; } }
 /* The column titles stay under the bar while the list scrolls (app.js sets --bulk-h). Only
@@ -293,6 +295,7 @@ td.up { color: var(--ok); font-weight: 600; } td.down { color: var(--bad); font-
 .players td.col-name { min-width: 9em; }
 .players td.col-club { min-width: 7em; }
 .players td.why { min-width: 14em; max-width: none; }
+.why-legacy:not([hidden]) ~ .why-legacy:not([hidden])::before { content: "; "; }
 /* Why as one-line chips; the sentence is the tooltip (Phase 17h). */
 .why-chip { display: inline-block; white-space: nowrap; margin: 1px 4px 1px 0; padding: 0 6px;
             border: 1px solid var(--line); border-radius: 9px; font-size: 11px; line-height: 1.5;

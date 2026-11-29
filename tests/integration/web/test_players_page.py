@@ -242,13 +242,24 @@ def test_no_picture_yet_shows_an_outline(env: Env) -> None:
     assert 'aria-label="아직 그림 없음"' in env.client.get("/players", headers=KOREAN_WINDOWS).text
 
 
-def test_age_ca_and_pa_line_up_on_the_right(env: Env) -> None:
+def test_age_is_visible_and_ca_and_pa_are_hidden_by_default(env: Env) -> None:
     page = env.client.get("/players?shown=everyone").text
+    assert 'data-show-player-abilities aria-controls="players-table"' in bulk_bar(page)
+    assert "Show CA/PA" in bulk_bar(page)
     head = page[page.index("<thead>") : page.index("</thead>")]
-    assert re.findall(r'<th class="num">([^<]+)</th>', head) == ["Age", "CA", "PA"]
+    assert re.findall(r'<th class="num">([^<]+)</th>', head) == ["Age"]
+    assert re.findall(r'<th class="num" data-player-ability hidden>([^<]+)</th>', head) == [
+        "CA",
+        "PA",
+    ]
     row = rows(page)["Famous Striker"]
-    numbers = re.findall(r'<td class="num">([^<]+)</td>', row)
-    assert numbers[0].isdigit() and numbers[1:] == ["185", "190"]
+    assert re.search(r'<td class="num">\d+</td>', row)
+    assert re.findall(r'<td class="num" data-player-ability hidden>([^<]+)</td>', row) == [
+        "185",
+        "190",
+    ]
+    korean = env.client.get("/players", headers=KOREAN_WINDOWS).text
+    assert "CA/PA 표시" in bulk_bar(korean)
 
 
 def test_the_player_page_says_draw_and_redraw_too(env: Env) -> None:
@@ -333,16 +344,16 @@ def test_the_list_shows_the_picture_targets_and_everyone_is_one_choice_away(env:
 def why_cell(row: str) -> str:
     found = re.search(r'<td class="why">(.*?)</td>', row, re.DOTALL)
     assert found is not None
-    return found[1]
+    return found[1].strip()
 
 
-def test_why_is_a_row_of_chips_with_the_sentence_as_tooltip(env: Env) -> None:
+def test_why_chips_defer_tooltips_that_reveal_ability_values(env: Env) -> None:
     page = rows(env.client.get("/players?shown=everyone").text)
     assert why_cell(page["Mine Player"]) == (
         '<span class="why-chip" title="In my club&#39;s first team">First team</span>'
     )
     assert why_cell(page["Rival Kid"]) == (
-        '<span class="why-chip" title="Newgen, in my league: PA 152 (151+)">'
+        '<span class="why-chip" data-player-ability-title="Newgen, in my league: PA 152 (151+)">'
         "My league · PA 151+</span>"
     )
     assert why_cell(page["Famous Striker"]) == ""  # no rule picks them
@@ -356,22 +367,26 @@ def test_why_is_a_row_of_chips_with_the_sentence_as_tooltip(env: Env) -> None:
         why_cell(korean["Mine Player"]) == '<span class="why-chip" title="내 구단 1군">1군</span>'
     )
     assert why_cell(korean["Rival Kid"]) == (
-        '<span class="why-chip" title="생성 선수, 내 리그: PA 152 (151+)">내 리그 · PA 151+</span>'
+        '<span class="why-chip" data-player-ability-title="생성 선수, 내 리그: PA 152 (151+)">'
+        "내 리그 · PA 151+</span>"
     )
     detail = env.client.get(f"/players/{KID}", headers=KOREAN_WINDOWS).text
     assert "생성 선수, 내 리그: PA 152 (151+)" in detail
 
 
-def test_a_row_not_classified_since_the_update_shows_its_stored_text(env: Env) -> None:
-    """Rows written before the reasons were stored as codes show the English text until the
-    next classification (a sync or a settings change) fills them in."""
+def test_legacy_reasons_hide_ability_values_by_default(env: Env) -> None:
+    """Rows with older reason text follow the same visibility preference."""
     with sqlite3.connect(env.db_path) as conn:
         conn.execute("UPDATE players SET why = NULL WHERE unique_id = ?", (KID,))
     stored = "newgen in my league, PA 152 (151+)"
     korean = rows(env.client.get("/players", headers=KOREAN_WINDOWS).text)
-    assert why_cell(korean["Rival Kid"]) == stored
+    assert why_cell(korean["Rival Kid"]) == (
+        f'<span class="why-legacy" data-player-ability hidden>{stored}</span>'
+    )
     assert stored in env.client.get(f"/players/{KID}", headers=KOREAN_WINDOWS).text
     with sqlite3.connect(env.db_path) as conn:
         conn.execute('UPDATE players SET why = \'[{"code": "from a later version"}]\'')
     page = rows(env.client.get("/players").text)
-    assert why_cell(page["Mine Player"]) == "in my club&#39;s first team"
+    assert why_cell(page["Mine Player"]) == (
+        '<span class="why-legacy">in my club&#39;s first team</span>'
+    )

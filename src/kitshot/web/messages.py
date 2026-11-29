@@ -395,14 +395,15 @@ def why_sentence(why: Why, t: Translator) -> str:
     return t(f"why.full.{why.code}")
 
 
-def why_chips(row: Mapping[str, Any], t: Translator) -> list[tuple[str, str]] | None:
-    """The Players list's Why: (chip, its sentence) for each reason for the group. Why someone
-    is tracked goes with the auto-update tag (`why_tracking`). None for a row not classified
-    since the reasons were stored as records: the page shows its English `reasons` then."""
+def why_chips(row: Mapping[str, Any], t: Translator) -> list[tuple[str, str, bool]] | None:
+    """The Players list's Why: chip, tooltip, and whether the tooltip reveals a CA/PA value.
+
+    Tracking has its own tag. Older rows use their stored English reasons instead.
+    """
     whys = row.get("why")
     if whys is None:
         return None
-    return [(why_chip(w, t), why_sentence(w, t)) for w in whys if not w.tracking]
+    return [(why_chip(w, t), why_sentence(w, t), w.met is not None) for w in whys if not w.tracking]
 
 
 def why_lines(row: Mapping[str, Any], t: Translator) -> list[str]:

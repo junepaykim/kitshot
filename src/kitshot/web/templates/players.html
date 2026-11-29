@@ -66,15 +66,17 @@
       </span>
     </div>
     <noscript><style>.bulk-acts[data-when-ticked][hidden] { display: flex !important; }</style></noscript>
+    <label class="players-abilities-toggle" hidden><input type="checkbox" data-show-player-abilities aria-controls="players-table" autocomplete="off"> {{ t("players.show_abilities") }}</label>
     <span class="muted grow">{{ t("players.total", count=total) }}</span>
     {% if pages > 1 %}{{ pager(f, pages, "/players", "jump-top", form=False) }}{% endif %}
   </div>
 
   <div class="table-wrap" data-fit>
-  <table class="list players">
+  <table class="list players" id="players-table">
     <thead><tr>
       <th class="col-tick"><input type="checkbox" data-tick-all aria-label="{{ t('players.tick_all') }}"></th>
-      <th class="col-face"></th><th class="col-name">{{ t("col.name") }}</th><th class="num">{{ t("col.age") }}</th><th class="col-club">{{ t("col.club") }}</th><th class="num">CA</th><th class="num">PA</th>
+      <th class="col-face"></th><th class="col-name">{{ t("col.name") }}</th><th class="num">{{ t("col.age") }}</th><th class="col-club">{{ t("col.club") }}</th>
+      <th class="num" data-player-ability hidden>CA</th><th class="num" data-player-ability hidden>PA</th>
       <th class="col-origin">{{ t("col.origin") }}</th><th class="col-group">{{ t("col.group") }}</th><th class="col-why">{{ t("col.why") }}</th><th>{{ t("col.picture") }}</th>
     </tr></thead>
     <tbody>
@@ -88,15 +90,26 @@
         <td class="col-club">{% if r.club_id is not none %}<a href="/players?{{ f.query(club_id=r.club_id, club='', page=1) }}">{{ r.club or r.club_id }}</a>{% elif r.media_role %}<span class="muted">{{ t("players.media_local" if r.local_media else "players.media_elsewhere") }}</span>{% else %}<span class="muted">{{ t("common.free_agent") }}</span>{% endif %}
           {% if r.at_my_club %}<span class="tag mine">{{ t("tag.my_club") }}</span>{% elif r.in_my_league %}<span class="tag">{{ t("tag.my_league") }}</span>{% endif %}{% if r.in_continental %}<span class="tag">{{ t("tag.continental") }}</span>{% endif %}
           {% if not r.in_scope %}<span class="tag">{{ t("tag.not_mens") }}</span>{% endif %}</td>
-        <td class="num">{{ r.ca if r.ca or not (r.is_staff or r.media_role) else "?" }}</td>
-        <td class="num">{{ r.pa if r.pa is not none else "?" }}</td>
+        <td class="num" data-player-ability hidden>{{ r.ca if r.ca or not (r.is_staff or r.media_role) else "?" }}</td>
+        <td class="num" data-player-ability hidden>{{ r.pa if r.pa is not none else "?" }}</td>
         <td class="col-origin"><span class="cell-main">{% if r.is_staff %}{{ t("players.origin_staff") }}{% elif r.media_role %}{{ t("players.origin_media") }}{% else %}{{ t("players.origin_newgen" if r.is_newgen else "players.origin_existing") }}{% endif %}</span>{% if r.academy %} <span class="tag">{{ t("tag.academy") }}</span>{% endif %}
           {% if r.photo_game %}<span class="tag" title="{{ t('tag.fm_photo_title') }}">{{ t("tag.fm_photo") }}</span>{% endif %}{% if r.photo_facepack %}<span class="tag" title="{{ t('tag.facepack_title') }}">{{ t("tag.facepack") }}</span>{% endif %}
           {% if photos_known and not r.is_newgen and not r.is_staff and not r.media_role and not r.photo_game and not r.photo_facepack %}<span class="tag" title="{{ t('tag.no_photo_title') }}">{{ t("tag.no_photo") }}</span>{% endif %}</td>
         <td class="col-group">{% if r.group_name %}{{ grp(r.group_name) }}{% endif %}{% if r.pin %} <span class="tag">{{ t("tag.pin", pin=tr("group." ~ r.pin) if r.pin in ("a", "b", "c") else tr("player.pin_never")) }}</span>{% endif %}{% if r.tracked %} <span class="tag" title="{{ why_tracking(r) }}">{{ t("tag.tracked") }}</span>{% endif %}</td>
         {# Why as chips, each with its sentence as the tooltip (Phase 17h); a row not classified
            since then shows the stored English. #}
-        <td class="why">{% set chips = why_chips(r) %}{% if chips is none %}{{ r.reasons|join("; ") }}{% else %}{% for chip, full in chips %}<span class="why-chip" title="{{ full }}">{{ chip }}</span>{% endfor %}{% endif %}</td>
+        <td class="why">
+          {% set chips = why_chips(r) %}
+          {% if chips is none %}
+            {% for reason in r.reasons -%}
+              <span class="why-legacy"{% if "CA " in reason or "PA " in reason %} data-player-ability hidden{% endif %}>{{ reason }}</span>
+            {%- endfor %}
+          {% else %}
+            {% for chip, full, shows_ability in chips %}
+              <span class="why-chip" {% if shows_ability %}data-player-ability-title{% else %}title{% endif %}="{{ full }}">{{ chip }}</span>
+            {% endfor %}
+          {% endif %}
+        </td>
         <td class="col-state">{% if r.job_status == "running" %}<span class="st run">{{ t("status.drawing") }}</span>
           {% elif r.job_status == "queued" %}<span class="st q">{{ t("status.queued", kind=t("kind." ~ r.job_kind)) }}</span>
           {% elif r.latest_job == "failed" and r.pin != "never" %}<a class="st bad" href="/review">{{ t("status.in_review") }}</a>
@@ -104,7 +117,7 @@
           {% elif r.image_id %}<span class="st ok">{{ t("status.published" if r.published_path else "status.drawn") }}</span>{% endif %}</td>
       </tr>
     {% else %}
-      <tr><td colspan="11" class="muted">{{ t("players.none") }}</td></tr>
+      <tr><td colspan="9" class="muted" data-players-empty>{{ t("players.none") }}</td></tr>
     {% endfor %}
     </tbody>
   </table>

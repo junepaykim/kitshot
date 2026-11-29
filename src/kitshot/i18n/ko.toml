@@ -379,6 +379,7 @@ origin_newgen = "생성"
 origin_existing = "기존 선수"
 no_picture_yet = "아직 그림 없음"
 copy_id = "고유 ID 복사"
+show_abilities = "CA/PA 표시"
 only_targets = "그림 대상만 보고 있습니다."
 show_everyone = "세이브 전체 보기({count:,}명)"
 

@@ -379,6 +379,7 @@ origin_newgen = "newgen"
 origin_existing = "pre-existing"
 no_picture_yet = "No picture yet"
 copy_id = "Copy unique ID"
+show_abilities = "Show CA/PA"
 only_targets = "Showing picture targets only."
 show_everyone = "Show everyone in the save ({count:,})"
 
