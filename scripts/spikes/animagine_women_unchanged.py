@@ -60,7 +60,18 @@ def run(src: Path, out: Path) -> None:
 
     tmp = Path(tempfile.mkdtemp(prefix="kitshot-women-"))
     settings = load_settings()
-    if hasattr(settings, "style"):
+    if hasattr(getattr(settings, "style", None), "player_gender"):
+        settings = replace(
+            settings,
+            style=replace(
+                settings.style,
+                model="animagine",
+                player_gender="female",
+                staff_gender="female",
+                framing="varied",
+            ),
+        )
+    elif hasattr(settings, "style"):
         assert (settings.style.model, settings.style.gender) == ("animagine", "woman")
     s = replace(
         settings,

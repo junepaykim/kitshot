@@ -8,8 +8,8 @@ Generation waits for FM27 to stop unless Generate now overrides it. Keep-face re
 the current portrait's face crop when `reference_scale` permits, the file is available and
 the current picture shows the same gender drawn by the same model; Z-Image-Turbo takes no
 reference. Player shoots use the career's in-game season; staff and media use their role's
-wardrobe and poses on the grey backdrop. Everyone is drawn as `style.gender` by
-`style.model` (core/style.py); a man also has a men's sheet stored with his sheet version.
+wardrobe and poses. Each job resolves the subject's gender from the role settings
+and save facts. A man's sheet is stored with his sheet version.
 Fakes can run the orchestration without a GPU or save.
 """
 
@@ -21,7 +21,7 @@ import subprocess
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -43,7 +43,16 @@ from kitshot.core.settings_values import (
     MyClubSettings,
     Settings,
 )
-from kitshot.core.shoot import DEFAULT_BACKDROP, Backdrop, Pose, Shoot, shoot_for
+from kitshot.core.shoot import (
+    DEFAULT_BACKDROP,
+    HAIR_FAMILIES,
+    Backdrop,
+    Pose,
+    Shoot,
+    clothes_families,
+    pick_backdrop,
+    shoot_for,
+)
 from kitshot.core.style import portrait_prompt, shoot_hair
 from kitshot.core.traits import (
     CharacterSheet,
@@ -52,7 +61,7 @@ from kitshot.core.traits import (
     sample_sheet,
 )
 from kitshot.core.wardrobe import Outfit, media_pose, outfit_for
-from kitshot.persistence import jobs
+from kitshot.persistence import jobs, masks
 from kitshot.persistence.db import transaction
 from kitshot.persistence.image_store import ImageStore, master_dir, reference_problem
 from kitshot.persistence.jobs import JobGone, load_career, queued_jobs
@@ -62,6 +71,7 @@ from kitshot.persistence.sheet_store import (
     next_sheet_version,
     select_sheet,
 )
+from kitshot.pipeline.masking import MaskProcessor
 from kitshot.pipeline.publish import PublishReport, publish_pack
 from kitshot.pipeline.reclassification import reconcile_facepacks, reconcile_human_managers
 from kitshot.platform import platform_info, procs
@@ -225,7 +235,7 @@ class _PreparedPortrait:
     my_club: MyClubSettings | None
     prompt: Prompt | None
     gender: str
-    """Who the picture shows (`style.gender`), recorded with it."""
+    """The resolved gender recorded with the picture."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,7 +250,7 @@ class Preview:
     reference_scale: float | None = None
     """The strength of the reference picture this job would use, None for none."""
     man: ManSheet | None = None
-    """The men's sheet the job would draw, while everyone is drawn as a man."""
+    """The men's sheet when this job would draw a man."""
 
 
 @dataclass
@@ -265,8 +275,10 @@ class Worker:
         log: LogFn = print_line,
         clock: Callable[[], float] = time.perf_counter,
         read_settings: Callable[[], Settings] | None = None,
+        mask_processor: MaskProcessor | None = None,
     ) -> None:
         self.conn = conn
+        self.cutouts = mask_processor if mask_processor is not None else MaskProcessor()
         self.settings = settings
         self._read_settings = read_settings
         self.kits = kits
@@ -313,7 +325,7 @@ class Worker:
 
     @property
     def models_loaded(self) -> bool:
-        return self._renderer is not None or self._tagger is not None
+        return self._renderer is not None or self._tagger is not None or self.cutouts.loaded
 
     def unload(self) -> bool:
         """Free the GPU: drop the model and the tagger; they load again on the next job.
@@ -322,12 +334,14 @@ class Worker:
         so a `close` that fails (after a CUDA fault every GPU call does) cannot leave a
         closed model behind for the next job.
         """
+        had_cutout = self.cutouts.loaded
+        self.cutouts.unload()
         models = (self._renderer, self._tagger)
         self._renderer = self._tagger = self._renderer_model = None
         for model in models:
             self._close(model)
         release_free_memory()
-        return any(m is not None for m in models)
+        return had_cutout or any(m is not None for m in models)
 
     def _close(self, model: object) -> None:
         """Free a model already let go of. Never raises."""
@@ -364,6 +378,7 @@ class Worker:
 
     def _preview(self, job: Job, *, check_reference: bool = True) -> Preview:
         """What one queued job would draw; reads only."""
+        gender = job.portrait_gender(self.settings.style)
         found = load_sheet(self.conn, self.career.id, job.unique_id, job.traits_version)
         man = None
         if found is None or (job.kind == "reroll" and job.traits_version is None):
@@ -381,24 +396,26 @@ class Worker:
             )
         else:
             sheet_version, sheet = found
-            if self.settings.style.gender == MAN:
+            if gender == MAN:
                 man = load_man_sheet(self.conn, self.career.id, job.unique_id, sheet_version)
-        if self.settings.style.gender == MAN and man is None:
+        if gender == MAN and man is None:
             man = sample_man_sheet(
                 self.career.key,
                 job.unique_id,
                 sheet_version,
                 nation=job.nation,
                 personality=job.personality,
+                fm_skin_tone=job.fm_skin_tone,
+                fm_hair_colour=job.fm_hair_colour,
                 personality_weight=self.settings.personality.weight,
             )
-        portrait = self._prepare_portrait(job, sheet, man)
+        portrait = self._prepare_portrait(job, sheet, man, gender)
         setup = portrait.setup
         scale = (
             self.reference_scale(job) if check_reference and self.image_model.reference else None
         )
         if scale is not None and reference_problem(
-            self.settings, self.images.current_reference(job.unique_id)
+            self.settings, self.images.current_reference(job.unique_id), gender=gender
         ):
             scale = None
         return Preview(
@@ -418,6 +435,7 @@ class Worker:
 
         Called while holding the worker lock, so no other worker can be running them.
         """
+        masks.recover(self.conn)
         stale = jobs.requeue_stale(self.conn)
         with transaction(self.conn):
             settings = self._read_settings() if self._read_settings else self.settings
@@ -493,11 +511,25 @@ class Worker:
         job's prompt is not encoded yet, theirs are encoded in the same trip."""
         job = jobs.claim(self.conn, self.career.id, job)
         try:
-            return self._run_job(job, upcoming)
+            result = self._run_job(job, upcoming)
         except BaseException as exc:
             # Interrupted, out of memory, model failure: the job is redone next time.
             jobs.release(self.conn, job.id, f"interrupted: {type(exc).__name__}: {exc}"[:500])
             raise
+        if result.status == "done" and self.settings.picture.background == "cutout":
+            task = masks.claim(self.conn, self.career.id, image_id=result.image_id)
+            if task:
+                self.process_mask(task)
+        return result
+
+    def process_mask(self, task: masks.Task) -> None:
+        def publishing_cutouts() -> bool:
+            current = self._read_settings() if self._read_settings else self.settings
+            return current.picture.background == "cutout"
+
+        self.cutouts.process(
+            self.conn, self.career.id, self.data_dir, task, publishing_cutouts, self.log
+        )
 
     def _group(self, group: str) -> GroupSpec:
         return getattr(self.settings.groups, group)
@@ -509,11 +541,12 @@ class Worker:
             self.conn, self.career, job, self.settings.body, self.settings.personality.weight
         )
         man = None
-        if self.settings.style.gender == MAN:
+        gender = job.portrait_gender(self.settings.style)
+        if gender == MAN:
             man = jobs.allocate_man_sheet(
                 self.conn, self.career, job, sheet_version, self.settings.personality.weight
             )
-        portrait = self._prepare_portrait(job, sheet, man)
+        portrait = self._prepare_portrait(job, sheet, man, gender)
         version, wording, prompt = portrait.version, portrait.wording, portrait.prompt
         if wording is None or prompt is None:
             return self._finish_failed(
@@ -524,7 +557,12 @@ class Worker:
         if man is not None and job.age is not None:  # a man has a prompt only with his age
             expect = qc.man_expectation(man, job.age, wear)
         else:
-            expect = qc.expectation(sheet, wear, portrait.my_club)
+            expect = qc.expectation(
+                sheet,
+                wear,
+                portrait.my_club,
+                framing=self.settings.style.framing,
+            )
         self._configure_renderer()
         self._pre_encode(prompt, upcoming)
 
@@ -532,7 +570,7 @@ class Worker:
         reference, reference_info = None, None
         scale = self.reference_scale(job)
         if scale is not None:
-            reference, reference_info = self._reference(job, scale, folder, version)
+            reference, reference_info = self._reference(job, scale, folder, version, gender)
         cand_dir = folder / f"v{version:03d}-candidates"
         candidates: list[Candidate] = []
         winner: Candidate | None = None
@@ -561,14 +599,18 @@ class Worker:
             reasons = "; ".join(sorted({r for c in this_round for r in c.result.failures}))
             self.log(f"  attempt {attempt + 1} failed the check: {reasons}", "warning")
 
+        shoot = setup.shoot.context() if setup.shoot else None
+        if shoot is not None and not setup.pose:
+            shoot.update(arms=None, angle=None)
         context = {
             "wording": wording,
+            "framing": self.settings.style.framing,
             "pose": setup.pose_text(),
             "kit": wear.describe(),
             "kit_known": setup.kit_source != "fallback",
             "kit_source": setup.kit_source,
             "backdrop": setup.backdrop.describe(),
-            "shoot": setup.shoot.context() if setup.shoot else None,
+            "shoot": shoot,
             "goalkeeper": job.goalkeeper,
             "staff": job.staff,
             "media": job.media_role,
@@ -613,6 +655,7 @@ class Worker:
             "candidates": [c.to_json() for c in candidates],
             "tagger": getattr(self.tagger, "name", "tagger"),
         }
+        create_mask = self.settings.picture.background == "cutout" and self.cutouts.ready()
         with transaction(self.conn):
             self.conn.execute(
                 "UPDATE images SET is_current = 0"
@@ -634,6 +677,8 @@ class Worker:
                 gender=portrait.gender,
                 aspect=aspect,
             )
+            if create_mask:
+                masks.enqueue_new(self.conn, image_id, self.images.rel(master))
             select_sheet(self.conn, self.career.id, job.unique_id, sheet_version)
             jobs.finish(self.conn, job.id, "done", winner.attempt + 1)
         passed = sum(1 for c in candidates if c.result.passed)
@@ -655,7 +700,7 @@ class Worker:
         return JobOutcome(job, "done", image_id, version, self.clock() - t0, message)
 
     def _prepare_portrait(
-        self, job: Job, sheet: CharacterSheet, man: ManSheet | None = None
+        self, job: Job, sheet: CharacterSheet, man: ManSheet | None, gender: str
     ) -> _PreparedPortrait:
         """Choose the next picture's setup and prompt without assigning a sheet or rendering.
 
@@ -672,12 +717,14 @@ class Worker:
             media=job.media_role is not None,
         )
         setup = self._setup(job, sheet, version, man)
+        if style.framing == "face":
+            setup = replace(setup, pose="")
         my_club = self.settings.my_club if job.at_my_club else None
         prompt = None
         if wording is not None:
             prompt = portrait_prompt(
                 style.model,
-                style.gender,
+                gender,
                 sheet=sheet,
                 man=man,
                 wording=wording,
@@ -686,27 +733,31 @@ class Worker:
                 pose=setup.pose,
                 backdrop=setup.backdrop,
                 my_club=my_club,
+                framing=style.framing,
+                image_version=version,
             )
-        return _PreparedPortrait(version, wording, setup, my_club, prompt, style.gender)
+        return _PreparedPortrait(version, wording, setup, my_club, prompt, gender)
 
     def _setup(
         self, job: Job, sheet: CharacterSheet, version: int, man: ManSheet | None = None
     ) -> Setup:
         """Select a player shoot or a staff/media outfit with its role's pose and backdrop."""
-        if job.media_role:
+        if job.staff or job.media_role:
+            manager = job.staff and is_first_team_manager(job.staff_job)
             home, source = self.kits.kit_for(job.target_club_id, False)
-            outfit = outfit_for(home, job.media_role, job.age, sheet.base_seed, version)
-            pose = media_pose(outfit, sheet.base_seed, version)
-            return Setup(outfit, pose, DEFAULT_BACKDROP, source)
-        if job.staff:
-            home, source = self.kits.kit_for(job.target_club_id, False)
-            outfit = outfit_for(home, job.staff_job, job.age, sheet.base_seed, version)
+            outfit = outfit_for(
+                home, job.media_role or job.staff_job, job.age, sheet.base_seed, version
+            )
             pose = (
                 media_pose(outfit, sheet.base_seed, version)
-                if is_first_team_manager(job.staff_job)
+                if job.media_role or manager
                 else pick_pose(sheet.base_seed, version)
             )
-            return Setup(outfit, pose, DEFAULT_BACKDROP, source)
+            backdrop = DEFAULT_BACKDROP
+            if self.settings.style.framing == "varied":
+                avoid = clothes_families(home) | HAIR_FAMILIES.get(sheet.hair_colour, frozenset())
+                backdrop = pick_backdrop(sheet.base_seed, version, avoid)
+            return Setup(outfit, pose, backdrop, source)
         kit, source = self.kits.kit_for(job.target_club_id, job.goalkeeper)
         home: Kit = kit
         if job.goalkeeper:
@@ -847,7 +898,7 @@ class Worker:
         )
 
     def _reference(
-        self, job: Job, scale: float, folder: Path, version: int
+        self, job: Job, scale: float, folder: Path, version: int, gender: str
     ) -> tuple[Reference | None, dict[str, Any]]:
         """The player's current picture as a reference, and what to record about it.
 
@@ -864,7 +915,9 @@ class Worker:
         if adapter:
             info.update(_reference_settings(renderer))
             row = self.images.current_reference(job.unique_id)
-        why = reference_problem(self.settings, row, renderer_model=renderer.model, adapter=adapter)
+        why = reference_problem(
+            self.settings, row, gender=gender, renderer_model=renderer.model, adapter=adapter
+        )
         if why is not None:
             self.log(f"  drawn without a reference: {why}")
             return None, {"used": False, "why": why, **info}
@@ -874,7 +927,8 @@ class Worker:
 
         with PILImage.open(master) as im:
             picture = im.convert("RGB")
-        box = face_box(picture)
+        headshot = row["framing"] == "face"
+        box = face_box(picture, headshot=headshot)
         crop = picture.crop(box)
         path = folder / f"v{version:03d}-reference.webp"
         self.images.save_webp(path, crop)

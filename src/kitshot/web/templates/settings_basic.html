@@ -56,18 +56,9 @@
     </section>
 
     <section class="card" id="style">
-      <h2>{{ t("settings.title.style") }} {{ tip(t("settings.tip.style")) }}</h2>
+      <h2>{{ t("settings.title.style") }}</h2>
       <p class="muted small">{{ t("settings.note.style") }}</p>
-      {% for key in ("style.model", "style.gender") %}
-      {% set name = key.rpartition(".")[2] %}
-      <label class="field" data-field>
-        <span class="name">{{ t("settings.label." ~ name) }}</span>
-        <select name="{{ key }}" data-key>
-          {% for value, label in style_choices[name] %}<option value="{{ value }}" {{ "selected" if values[key] == value }}>{{ label }}</option>{% endfor %}
-        </select>
-        <span class="bad small" data-error></span>
-      </label>
-      {% endfor %}
+      {% include "_portrait_style.html" %}
     </section>
 
     <section class="card" id="when">

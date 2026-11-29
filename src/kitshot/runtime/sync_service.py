@@ -66,6 +66,7 @@ class SyncService:
         self._stopped = False
         self._thread: threading.Thread | None = None
         self._recovery_thread: threading.Thread | None = None
+        self._recovery_requested = False
 
     @property
     def process(self) -> SyncProcess | None:
@@ -86,19 +87,28 @@ class SyncService:
             return True
 
     def recover_if_pending(self) -> None:
-        """For starts without a watcher, check for an unfinished pack in the background."""
+        """Coalesce startup and settings changes into CPU-only pack publication."""
 
         def recover() -> None:
-            try:
-                with closing(db.connect(self.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)) as conn:
-                    pending = publication.pending(conn)
-                if pending and self._claim("publish recovery", wait=True):
-                    self._run(None, "publish recovery")
-            except (OSError, sqlite3.Error):
-                logger.exception("could not check for an interrupted publication at startup")
+            while True:
+                with self._lock:
+                    if self._stopped or not self._recovery_requested:
+                        self._recovery_thread = None
+                        return
+                    self._recovery_requested = False
+                try:
+                    with closing(db.connect(self.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)) as conn:
+                        pending = publication.pending(conn)
+                    if pending and self._claim("publish recovery", wait=True):
+                        self._run(None, "publish recovery")
+                except (OSError, sqlite3.Error):
+                    logger.exception("could not finish the pending pack publication")
 
         with self._lock:
-            if self._stopped or self._recovery_thread is not None:
+            if self._stopped:
+                return
+            self._recovery_requested = True
+            if self._recovery_thread is not None and self._recovery_thread.is_alive():
                 return
             self._recovery_thread = threading.Thread(
                 target=recover, name="kitshot-publish-recovery", daemon=True
@@ -119,8 +129,9 @@ class SyncService:
     def join(self, timeout: float | None = None) -> None:
         if self._thread is not None:
             self._thread.join(timeout)
-        if self._recovery_thread is not None:
-            self._recovery_thread.join(timeout)
+        recovery = self._recovery_thread
+        if recovery is not None:
+            recovery.join(timeout)
 
     def run(self, save: Path | None = None, trigger: str = "sync now") -> SyncOutcome | None:
         """Sync `save` (default: the newest) in this thread. Returns SYNCED, UNREADABLE or

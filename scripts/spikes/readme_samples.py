@@ -112,7 +112,7 @@ def draw(model: str, gender: str, cases: list[Case], tagger: Any) -> list[dict[s
     s = replace(
         load_settings(),
         paths=Paths(fm_user_dir=tmp / "fm", data_dir=tmp / "data", fm_install_dir=tmp / "install"),
-        style=StyleSettings(model=model, gender=gender),
+        style=StyleSettings(model=model, player_gender="male" if gender == "man" else "female"),
         picture=PictureSettings(aspect="3:4"),
     )
     uids = {NEWGEN + i: c for i, c in enumerate(cases)}

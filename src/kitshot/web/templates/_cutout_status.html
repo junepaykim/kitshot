@@ -1,0 +1,16 @@
+{% if not mask_model %}
+  <span class="muted small">{{ t("settings.cutout.unavailable") }}</span>
+{% elif mask_model.ready %}
+  {% if mask_batch %}
+    <button type="submit" form="cutout-action" formaction="/settings/cutout/batch" name="career_id" value="{{ mask_career }}" {{ "disabled" if not mask_batch.eligible }}>{{ t("settings.cutout.batch", count=mask_batch.eligible) }}</button>
+    {% if mask_batch.queued or mask_batch.running %}<span class="muted small" data-cutout-progress>{{ t("settings.cutout.processing", count=mask_batch.queued + mask_batch.running) }}</span>{% endif %}
+    {% if mask_batch.failed %}<span class="muted small">{{ t("settings.cutout.failed", count=mask_batch.failed) }}</span>{% endif %}
+  {% else %}<span class="muted small">{{ t("settings.cutout.no_career") }}</span>{% endif %}
+{% elif mask_download and mask_download.running %}
+  <span class="muted small" data-cutout-progress>{% if mask_download.model == mask_model_key %}{{ t("settings.cutout.downloading", percent=mask_download.percent) }}{% else %}{{ t("msg.models.running") }}{% endif %}</span>
+{% else %}
+  <button type="submit" form="cutout-action" formaction="/settings/cutout/download" name="confirm" value="download" {{ "disabled" if not mask_model.enough_space or not mask_download }}>{{ t("settings.cutout.download") }}</button>
+  <span class="muted small">{{ t("settings.cutout.size", size=download_size) }}</span>
+  {% if not mask_model.enough_space %}<span class="bad small">{{ t("msg.models.space", size=download_size, folder=mask_model.cache) }}</span>{% endif %}
+  {% if mask_download and mask_download.model == mask_model_key and mask_download.error %}<span class="bad small">{{ t("settings.cutout.download_failed") }}</span>{% endif %}
+{% endif %}

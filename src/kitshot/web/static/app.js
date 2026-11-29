@@ -1074,6 +1074,52 @@ function localTimes(root) {
   });
 })();
 
+// Model availability and the active career's queue can change while Settings is open.
+(function cutoutStatus() {
+  const box = document.querySelector("[data-cutout-status]");
+  if (!box) return;
+  const control = box.closest(".portrait-style");
+  const selected = () => control.querySelector('[name="picture.background"]:checked')?.value === "cutout";
+  let timer;
+  let busy = false;
+  let displayed = box.innerHTML.trim();
+  function schedule() {
+    clearTimeout(timer);
+    if (selected() && !document.hidden) {
+      timer = setTimeout(refresh, box.querySelector("[data-cutout-progress]") ? 3000 : 30000);
+    }
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    if (busy || !selected() || document.hidden) return;
+    busy = true;
+    try {
+      const res = await fetch("/settings/cutout/status", { cache: "no-store" });
+      if (res.ok) {
+        const html = await res.text();
+        if (selected() && html.trim() !== displayed) {
+          displayed = html.trim();
+          box.innerHTML = html;
+        }
+      }
+    } catch { /* Keep the last status if the app is restarting. */ } finally {
+      busy = false;
+      schedule();
+    }
+  }
+  control.addEventListener("change", (e) => {
+    if (e.target.name === "picture.background") refresh();
+  });
+  control.addEventListener("click", (e) => {
+    const reset = e.target.closest("[data-use-default]");
+    if (reset?.closest("[data-field]")?.querySelector('[name="picture.background"]')) {
+      setTimeout(refresh, 0);
+    }
+  });
+  document.addEventListener("visibilitychange", refresh);
+  schedule();
+})();
+
 // Recent changes in a drawer at the right of the Advanced page (Phase 17j). History (N) in the bar
 // opens and closes it; × and Esc close it. "Undo" on an entry works from inside it (the settings
 // script above waits for a save on its way). It stays open after the page reloads, as after an

@@ -17,7 +17,7 @@ Rules:
 - A job that failed its checks and went to review is not re-queued for the same target.
 - A re-draw that keeps the character sheet may use the existing picture as a reference
   (`reference_scale`); by default only for players at my club.
-- While everyone is drawn as a woman (`style.gender`), a picture with a legacy men's age
+- When drawing the person as a woman, a picture with a legacy men's age
   wording (M1 to M4, 2026-11-13) gets a new face, tracked or not (age.drawn_as_man). Other
   pictures keep the gender and model they were drawn with until a re-draw for another
   reason: changing either setting re-draws nobody by itself (user, 2026-11-20).
@@ -87,6 +87,8 @@ class PlayerPlanState:
     """A journalist or press officer: no kit, so no club is needed to re-draw them."""
     automatic_photo_protection: bool = False
     """Photo coverage prevents an automatic draw, including one already in progress."""
+    gender: str = WOMAN
+    """The gender of this person's next portrait."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,8 +175,8 @@ def queue_position(
     return _GROUP_TIER[group], -float(pa or 0)
 
 
-def desired_job(s: PlayerPlanState, gender: str = WOMAN) -> DesiredJob | None:
-    """The one automatic job this player needs now, or None. `gender` is `style.gender`."""
+def desired_job(s: PlayerPlanState, gender: str | None = None) -> DesiredJob | None:
+    """The one automatic job this player needs now, or None."""
     group = s.classification.group
     if group is None:
         return None
@@ -188,7 +190,7 @@ def desired_job(s: PlayerPlanState, gender: str = WOMAN) -> DesiredJob | None:
         return job("initial", "first picture")
     if s.club_id is None and not s.media:
         return None  # a re-draw needs a kit; wait for the next club
-    if gender == WOMAN and drawn_as_man(img.age_band):
+    if (gender or s.gender) == WOMAN and drawn_as_man(img.age_band):
         return job("reroll", "drawn as a woman")
     if group is Group.A and img.group is not Group.A:
         return job("upgrade", f"promoted to A from {img.group.label}")
@@ -201,7 +203,7 @@ def desired_job(s: PlayerPlanState, gender: str = WOMAN) -> DesiredJob | None:
     return None
 
 
-def plan_player(s: PlayerPlanState, gender: str = WOMAN) -> Action | None:
+def plan_player(s: PlayerPlanState, gender: str | None = None) -> Action | None:
     want = desired_job(s, gender)
     active = s.active_job
     if active is not None:
@@ -241,8 +243,8 @@ def plan_player(s: PlayerPlanState, gender: str = WOMAN) -> Action | None:
     return Enqueue(s.unique_id, want)
 
 
-def plan(states: Iterable[PlayerPlanState], gender: str = WOMAN) -> Plan:
-    """Every player's action; `gender` is `style.gender`."""
+def plan(states: Iterable[PlayerPlanState], gender: str | None = None) -> Plan:
+    """Every person's action, using their resolved portrait gender by default."""
     enqueue: list[Enqueue] = []
     update: list[Update] = []
     cancel: list[Cancel] = []

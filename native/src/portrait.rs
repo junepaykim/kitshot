@@ -1,5 +1,5 @@
-//! The published picture (kitshot/publish.py): a master cropped to 3:4, scaled with
-//! Lanczos-3 and saved as an optimised 8-bit RGB PNG.
+//! FM portraits: crop a master to its aspect, scale with Lanczos-3 and encode an 8-bit
+//! RGB studio PNG or an RGBA cutout PNG using its separate matte.
 //!
 //! Python decides the crop box (`picture.aspect_box`) and the size
 //! (`picture.published_size`); this module does the pixel work. The batch version releases
@@ -91,8 +91,8 @@ pub fn scale(
     let (cw, ch) = (right - left, bottom - top);
     if (cw, ch) == (dw, dh) {
         let row = |y: u32| {
-            let start = ((y * width + left) * 3) as usize;
-            &pixels[start..start + (cw * 3) as usize]
+            let start = (y as usize * width as usize + left as usize) * 3;
+            &pixels[start..start + cw as usize * 3]
         };
         return Ok((top..bottom).flat_map(row).copied().collect());
     }
@@ -128,6 +128,44 @@ pub fn encode_portrait<'py>(
     size: (u32, u32),
 ) -> PyResult<Bound<'py, PyBytes>> {
     let data = py.detach(|| encode(&master, crop, size))?;
+    Ok(PyBytes::new(py, &data))
+}
+
+/// Compose the source and its matte before Lanczos resizing. The filter premultiplies RGB
+/// before scaling and returns straight alpha for PNG.
+#[pyfunction]
+pub fn encode_cutout<'py>(
+    py: Python<'py>,
+    master: PathBuf,
+    mask: PathBuf,
+    crop: CropBox,
+    size: (u32, u32),
+) -> PyResult<Bound<'py, PyBytes>> {
+    let data = py.detach(|| -> Result<Vec<u8>, Error> {
+        let read = |path: &Path| {
+            image::open(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))
+        };
+        let mut rgba = read(&master)?.into_rgba8();
+        let alpha = read(&mask)?.into_luma8();
+        let dims = rgba.dimensions();
+        if alpha.dimensions() != dims {
+            return Err(Error::Invalid(
+                "mask dimensions differ from the master".into(),
+            ));
+        }
+        for (pixel, a) in rgba.pixels_mut().zip(alpha.into_raw()) {
+            pixel[3] = a;
+        }
+        let (l, t, r, b) = crop;
+        if l >= r || t >= b || r > dims.0 || b > dims.1 || size.0 == 0 || size.1 == 0 {
+            return Err(Error::Invalid("invalid crop or output size".into()));
+        }
+        let cropped = image::imageops::crop_imm(&rgba, l, t, r - l, b - t).to_image();
+        let pixels = crate::resample::resize_rgba(cropped.into_raw(), (r - l, b - t), size);
+        RawImage::new(size.0, size.1, ColorType::RGBA, BitDepth::Eight, pixels)
+            .and_then(|raw| raw.create_optimized_png(&png_options()))
+            .map_err(|e| Error::Invalid(format!("PNG encoding failed: {e}")))
+    })?;
     Ok(PyBytes::new(py, &data))
 }
 

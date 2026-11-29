@@ -32,7 +32,7 @@ class StorageView:
     """A download runs: nothing is deleted until it ends."""
 
 
-def storage_view(ctx: AppContext, model: str) -> StorageView | None:
+def storage_view(ctx: AppContext, model: str, background: str) -> StorageView | None:
     """The card for the selected picture style `model`; None where this process has no model
     files (no real GPU worker)."""
     if ctx.model_cache is None:
@@ -45,7 +45,7 @@ def storage_view(ctx: AppContext, model: str) -> StorageView | None:
             gigabytes(m.partial) if m.partial else None,
             m.in_use,
         )
-        for m in cleanup.stored_models(cache, model)
+        for m in cleanup.stored_models(cache, model, background)
     ]
     running = ctx.download is not None and ctx.download.status().running
     return StorageView(str(cache.root), rows, running)

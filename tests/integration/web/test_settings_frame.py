@@ -89,7 +89,7 @@ def test_the_quality_tab_reads_style_quality_rendering_reference(client: TestCli
     style = re.search(r'id="section-style".*?</fieldset>', quality, re.DOTALL)[0]
     assert 'name="style.model"' in style and 'name="picture.aspect"' in style
     assert 'id="section-picture"' not in quality
-    assert unescape(quality).count("Picture shape") == 1
+    assert style.count('role="radiogroup" aria-label="Picture shape"') == 1
     # How people look moved to the Appearance tab (Phase 17l, D10).
     for gone in ("section-my_club", "section-body", "section-personality"):
         assert f'id="{gone}"' not in quality
@@ -162,7 +162,7 @@ def test_a_stored_value_outside_the_list_stays_selectable(client: TestClient) ->
 def test_the_default_is_quiet_and_a_reset_button_puts_it_back(client: TestClient) -> None:
     page = client.get("/settings/advanced").text
     shape = re.search(
-        r'<label class="field[^"]*" data-field>\s*<span class="name">Picture shape.*?</label>',
+        r'<div class="field[^"]*" data-field>\s*<span class="name">Picture shape.*?</div>',
         page,
         re.DOTALL,
     )[0]
@@ -176,7 +176,7 @@ def test_the_default_is_quiet_and_a_reset_button_puts_it_back(client: TestClient
     save(client, **{"picture.aspect": "3:4"})
     page = client.get("/settings/advanced").text
     shape = re.search(
-        r'<label class="field[^"]*" data-field>\s*<span class="name">Picture shape.*?</label>',
+        r'<div class="field[^"]*" data-field>\s*<span class="name">Picture shape.*?</div>',
         page,
         re.DOTALL,
     )[0]

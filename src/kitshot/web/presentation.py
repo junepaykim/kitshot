@@ -67,13 +67,21 @@ def static_version(folder: Path) -> str:
     return digest.hexdigest()[:10]
 
 
+def portrait_gender(person: Mapping[str, Any], settings: Settings) -> str:
+    return settings.style.portrait_gender(
+        staff_or_media=bool(person["is_staff"] or person["media_role"]),
+        female=person["female"],
+        club_gender=person["club_gender"],
+    )
+
+
 def uses_reference(
-    kind: str, at_my_club: bool, settings: Settings, current: Mapping[str, Any] | None
+    kind: str, person: Mapping[str, Any], settings: Settings, current: Mapping[str, Any] | None
 ) -> bool:
     """Whether the job can use the current master as a reference."""
     return (
-        reference_scale(kind, at_my_club, settings.reference) is not None
-        and reference_problem(settings, current) is None
+        reference_scale(kind, bool(person["at_my_club"]), settings.reference) is not None
+        and reference_problem(settings, current, gender=portrait_gender(person, settings)) is None
     )
 
 

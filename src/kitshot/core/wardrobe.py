@@ -382,9 +382,18 @@ class Outfit:
     home: Kit | None = None
     """The home kit whose colours dress it; the photo prompt words the same clothes."""
 
-    def words(self) -> str:
-        """Prompt words for the clothes and the prop."""
-        return self.text
+    @property
+    def prop_in_headshot(self) -> bool:
+        return self.prop not in HELD_PROPS and self.prop != "wristwatch"
+
+    def words(self, *, headshot: bool = False) -> str:
+        """Prompt words for the clothes and any visible prop."""
+        if not headshot:
+            return self.text
+        text = self.text
+        if not self.prop_in_headshot:
+            text = text.removesuffix(", " + PROPS[self.prop].words)
+        return text.replace(", knee-length dress", "")
 
     def describe(self) -> str:
         return f"{self.role}, {self.look}: {self.text}"

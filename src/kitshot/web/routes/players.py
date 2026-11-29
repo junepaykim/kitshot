@@ -26,7 +26,7 @@ from kitshot.web import queries
 from kitshot.web.dependencies import AppDependencies, need_career, translator_for
 from kitshot.web.forms import form_of
 from kitshot.web.messages import manual_error_text, manual_summary, problem_line, review_problem
-from kitshot.web.presentation import Presentation, uses_reference
+from kitshot.web.presentation import Presentation, portrait_gender, uses_reference
 from kitshot.web.queries import PlayerPageFilter
 from kitshot.web.responses import _redirect, _safe_next
 
@@ -200,9 +200,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             p=p,
             settings=settings,
             age_table=table_name(p["group_name"], bool(p["at_my_club"]), **audience(p)),
-            redraw_reference=uses_reference(
-                "redraw", bool(p["at_my_club"]), settings, detail["current"]
-            ),
+            next_portrait_gender=portrait_gender(p, settings),
+            redraw_reference=uses_reference("redraw", p, settings, detail["current"]),
             eyes_round=bool(detail["sheet"])
             and not detail["sheet"]["man"]
             and eyes_drawn_round(

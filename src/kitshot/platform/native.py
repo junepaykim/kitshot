@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from importlib import metadata
 from types import ModuleType
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 """The kitshot-native version this code calls: native/pyproject.toml's (a test checks)."""
 DIST = "kitshot-native"
 

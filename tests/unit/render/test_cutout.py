@@ -1,0 +1,94 @@
+"""Offline contract for the optional matting model and original-resolution alpha."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from kitshot.render.cutout import PortraitMasker, create_masker
+from kitshot.setup.models import CUTOUT_MODEL, HubCache
+
+
+def test_model_unavailable_fails_locally_before_loading_libraries(tmp_path: Path) -> None:
+    cache = HubCache(tmp_path)
+    with pytest.raises(FileNotFoundError, match="--download"):
+        create_masker(CUTOUT_MODEL, cache=cache)
+    with pytest.raises(ValueError, match="unknown cutout"):
+        create_masker("other", cache=cache)
+    assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("size", [(13, 19), (20, 20)])
+def test_matte_uses_normalized_rgb_and_returns_soft_original_geometry(size) -> None:
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchvision")
+    colour = (37, 107, 211)
+
+    def predict(tensor):
+        assert tensor.shape == (1, 3, 1024, 1024)
+        mean = torch.tensor([0.485, 0.456, 0.406])
+        std = torch.tensor([0.229, 0.224, 0.225])
+        torch.testing.assert_close(tensor[0, :, 0, 0], (torch.tensor(colour) / 255 - mean) / std)
+        assert torch.is_inference_mode_enabled()
+        return torch.tensor([[[[-2.0, 2.0], [-2.0, 2.0]]]])
+
+    mask = PortraitMasker(predict)(Image.new("RGB", size, colour))
+    assert mask.mode == "L" and mask.size == size
+    assert mask.getpixel((0, 0)) == 30 and mask.getpixel((size[0] - 1, 0)) == 225
+    assert 115 <= mask.getpixel((size[0] // 2, size[1] // 2)) <= 142
+
+
+def test_nonfinite_matte_fails_before_publication():
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchvision")
+    with pytest.raises(ValueError, match="non-finite"):
+        PortraitMasker(lambda _: torch.full((1, 1, 2, 2), float("nan")))(Image.new("RGB", (10, 10)))
+
+
+def test_device_falls_back_when_windows_torchvision_has_no_cuda_kernel(monkeypatch):
+    from kitshot.render.cutout import _matting_device
+
+    torch = pytest.importorskip("torch")
+    ops = pytest.importorskip("torchvision.ops")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert _matting_device() == "cpu"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    real_ones = torch.ones
+    monkeypatch.setattr(torch, "ones", lambda *shape, **kw: real_ones(*shape, dtype=kw["dtype"]))
+
+    def absent(*args, **kwargs):
+        raise NotImplementedError("CUDA backend unavailable")
+
+    monkeypatch.setattr(ops, "deform_conv2d", absent)
+    assert _matting_device() == "cpu"
+    monkeypatch.setattr(ops, "deform_conv2d", lambda tile, *a, **kw: tile)
+    assert _matting_device() == "cuda"
+
+
+def test_cuda_oom_retries_same_image_on_cpu_and_stays_there(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from kitshot.render import cutout
+
+    torch = pytest.importorskip("torch")
+    net = Mock()
+    worker = PortraitMasker(net, device="cuda")
+    inputs = []
+
+    def predict(image):
+        inputs.append((worker.device, image.size))
+        if worker.device == "cuda":
+            raise torch.cuda.OutOfMemoryError("out of memory")
+        return Image.new("L", image.size, 128)
+
+    monkeypatch.setattr(worker, "_predict", predict)
+    monkeypatch.setattr(cutout, "on_gpu", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    image = Image.new("RGB", (16, 20))
+    assert worker(image).getextrema() == (128, 128)
+    assert worker(image).size == image.size
+    assert inputs == [("cuda", image.size), ("cpu", image.size), ("cpu", image.size)]
+    net.to.assert_called_once_with("cpu", dtype=torch.float32)

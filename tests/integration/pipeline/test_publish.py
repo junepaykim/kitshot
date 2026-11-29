@@ -793,3 +793,161 @@ def test_published_bytes_in_each_shape(tmp_path: Path, rust: bool) -> None:
         published_bytes(master, 512, "1:1", rust=rust),
         published_bytes(master, 512, rust=rust),
     ]
+
+
+def _attach_mask(conn: sqlite3.Connection, data: Path, uid: int) -> tuple[Path, Path]:
+    """Record a soft mask for this exact RGB master without loading any image model."""
+    from kitshot.persistence import masks
+
+    image_id, name = conn.execute(
+        "SELECT id, master_path FROM images WHERE unique_id=?", (uid,)
+    ).fetchone()
+    master = data / name
+    stat = master.stat()
+    sha = masks.digest(master)
+    relative = f"masks/{masks.MODEL}/{sha}.png"
+    target = data / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(master) as original:
+        alpha = Image.new("L", original.size)
+        alpha.paste(255, (5, 8, original.width - 5, original.height - 8))
+    alpha.save(target)
+    conn.execute(
+        "INSERT INTO image_masks (image_id,master_path,model,status,source_sha256,"
+        " source_size,source_mtime_ns,mask_path) VALUES (?,?,?,'done',?,?,?,?)",
+        (image_id, name, masks.MODEL, sha, stat.st_size, stat.st_mtime_ns, relative),
+    )
+    return master, target
+
+
+def test_background_switch_republishes_existing_masks_without_worker_or_watcher(config_file):
+    from contextlib import closing
+
+    from kitshot.persistence import db, publication
+    from kitshot.pipeline import settings_history
+    from kitshot.runtime.sync_service import SyncService
+
+    settings = load_settings(defaults_path=config_file)
+    data = settings.paths.data_dir
+    # The CPU publisher's recovery API also serves settings changes with --no-watch/--no-worker.
+    syncer = SyncService(
+        settings.paths.db_path,
+        source_factory=lambda: pytest.fail("read a save"),
+        defaults_path=config_file,
+    )
+    with closing(db.connect(settings.paths.db_path)) as conn:
+        _career(conn)
+        _masters(data, [7, 8])
+        for uid in (7, 8):
+            _image(conn, uid, "c", f"masters/{uid}.png")
+        master, matte = _attach_mask(conn, data, 7)
+        sources = master.read_bytes(), matte.read_bytes()
+        report = publish_active(conn, settings)
+        dest = report.folder / "7.png"
+        xml = (report.folder / "config.xml").read_bytes()
+        with Image.open(dest) as plain:
+            assert plain.mode == "RGB"
+        for setting, mode in (("cutout", "RGBA"), ("studio", "RGB")):
+            settings_history.save(conn, {"picture.background": setting}, defaults_path=config_file)
+            assert publication.pending(conn)
+            syncer.recover_if_pending()
+            syncer.join(10)
+            assert not publication.pending(conn), syncer.status()
+            with Image.open(dest) as current:
+                assert current.mode == mode
+                if mode == "RGBA":
+                    assert current.getpixel((0, 0))[3] == 0
+                    assert current.getpixel((current.width // 2, current.height // 2))[3] == 255
+            with Image.open(report.folder / "8.png") as without_mask:
+                assert without_mask.mode == "RGB"
+            assert list(conn.execute("SELECT * FROM jobs")) == []
+            assert conn.execute("SELECT status FROM image_masks").fetchone()[0] == "done"
+            assert (report.folder / "config.xml").read_bytes() == xml
+        assert (master.read_bytes(), matte.read_bytes()) == sources
+
+
+def test_staged_cutout_yields_to_new_settings_and_recovers_after_interrupted_file_replace(
+    conn, pack_settings, monkeypatch
+):
+    from dataclasses import replace
+
+    from kitshot.pipeline import publish
+
+    data = pack_settings.paths.data_dir
+    _career(conn)
+    _masters(data, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    _attach_mask(conn, data, 7)
+    studio = pack_settings
+    cutout = replace(studio, picture=replace(studio.picture, background="cutout"))
+    report = publish_pack(conn, studio, 1, "k")
+    path = report.folder / "7.png"
+    # A concurrent settings edit commits after staging and before the final transaction.
+    current = iter([cutout, studio])
+    publish_pack(conn, cutout, 1, "k", read_settings=lambda: next(current))
+    with Image.open(path) as im:
+        assert im.mode == "RGB"
+    # A process can also stop between the file replacement and its marker commit.
+    real = publish._write_atomic
+
+    def stop_after_write(dest, payload):
+        real(dest, payload)
+        raise OSError("interrupted before recording")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publish, "_write_atomic", stop_after_write)
+        with pytest.raises(OSError, match="interrupted before recording"):
+            publish_pack(conn, cutout, 1, "k")
+    with Image.open(path) as im:
+        assert im.mode == "RGBA"
+    assert conn.execute("SELECT published_background FROM images").fetchone()[0] == "studio"
+    publish_pack(conn, studio, 1, "k")
+    with Image.open(path) as im:
+        assert im.mode == "RGB"
+
+
+def test_picked_master_uses_its_own_mask_and_restoring_reuses_original(conn, pack_settings):
+    from dataclasses import replace
+
+    data = pack_settings.paths.data_dir
+    settings = replace(pack_settings, picture=replace(pack_settings.picture, background="cutout"))
+    _career(conn)
+    _masters(data, [7, 8])
+    _image(conn, 7, "c", "masters/7.png")
+    _attach_mask(conn, data, 7)
+    dest = publish_pack(conn, settings, 1, "k").folder / "7.png"
+    for source, mode in (("masters/8.png", "RGB"), ("masters/7.png", "RGBA")):
+        # Candidate picks retain the row ID and version but replace the selected master.
+        conn.execute("UPDATE images SET master_path=?, published_path=NULL", (source,))
+        publish_pack(conn, settings, 1, "k")
+        with Image.open(dest) as im:
+            assert im.mode == mode
+
+
+def test_mask_completed_while_staging_republishes_the_checked_source(
+    conn, pack_settings, monkeypatch
+):
+    from dataclasses import replace
+
+    from kitshot.pipeline import publish
+
+    data = pack_settings.paths.data_dir
+    _career(conn)
+    _masters(data, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    settings = replace(pack_settings, picture=replace(pack_settings.picture, background="cutout"))
+    real = publish._write_atomic
+    first = True
+
+    def finish_mask(path, payload):
+        nonlocal first
+        if first and path.name == "7.png":
+            first = False
+            _attach_mask(conn, data, 7)
+        real(path, payload)
+
+    monkeypatch.setattr(publish, "_write_atomic", finish_mask)
+    report = publish_pack(conn, settings, 1, "k")
+    with Image.open(report.folder / "7.png") as final:
+        assert final.mode == "RGBA" and final.getpixel((0, 0))[3] == 0
+    assert conn.execute("SELECT published_background FROM images").fetchone()[0] == "cutout"

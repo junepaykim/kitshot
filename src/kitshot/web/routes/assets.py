@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
+from kitshot.persistence import masks
 from kitshot.web.dependencies import AppDependencies
 
 THUMB_SIZES = (96, 192, 384)
@@ -41,12 +42,14 @@ def _matches(if_none_match: str | None, etag: str) -> bool:
     return etag in tags or "*" in tags
 
 
-def make_thumb(source: Path, size: int, cache_dir: Path) -> Path:
+def make_thumb(
+    source: Path, size: int | None, cache_dir: Path, *, mask: Path | None = None
+) -> Path:
     """A cached WebP thumbnail of a picture, `size` pixels on its long edge (3:4 pictures are
     `size` high). Masters never change once written; a picked candidate is another file."""
-    st = source.stat()
-    key = hashlib.sha1(f"{source.resolve()}|{st.st_mtime_ns}|{size}".encode()).hexdigest()[:20]
-    dest = cache_dir / f"{key}-{size}.webp"
+    identity = f"{_etag(source)}|{_etag(mask) if mask is not None else ''}|{size}"
+    key = hashlib.sha1(identity.encode()).hexdigest()[:20]
+    dest = cache_dir / (f"{key}-{size}.webp" if size is not None else f"{key}.png")
     if dest.is_file():
         return dest
     from PIL import Image
@@ -54,10 +57,19 @@ def make_thumb(source: Path, size: int, cache_dir: Path) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     with Image.open(source) as im:
         img = im.convert("RGB")
-    img.thumbnail((size, size), Image.Resampling.LANCZOS)
+    if mask is not None:
+        with Image.open(mask) as matte:
+            if matte.size != img.size:
+                raise ValueError("mask dimensions differ from the master")
+            img.putalpha(matte.convert("L"))
+    if size is not None:
+        img.thumbnail((size, size), Image.Resampling.LANCZOS)
     tmp = dest.with_name(f".{dest.name}.{uuid4().hex}.part")
     try:
-        img.save(tmp, format="WEBP", quality=85)
+        if size is None:
+            img.save(tmp, format="PNG")
+        else:
+            img.save(tmp, format="WEBP", quality=85)
         try:
             tmp.replace(dest)
         except PermissionError:
@@ -76,17 +88,19 @@ def create_router(deps: AppDependencies) -> APIRouter:
     thumbs_dir = deps.thumbs_dir
     Conn = deps.connection
 
-    def send_picture(path: Path, size: int | None, if_none_match: str | None = None) -> Response:
+    def send_picture(
+        path: Path, size: int | None, if_none_match: str | None = None, *, mask: Path | None = None
+    ) -> Response:
         """The picture or its thumbnail. With `if_none_match` (a page asking by image ID) the
         browser revalidates by ETag instead of keeping its copy for a day."""
         if not _within(path, masters_dir) or path.suffix not in _PICTURE_SUFFIXES:
             raise HTTPException(404)
         if not path.is_file():
             raise HTTPException(404, "picture file missing")
-        if size is not None:
-            if size not in THUMB_SIZES:
-                raise HTTPException(400, f"size must be one of {THUMB_SIZES}")
-            path = make_thumb(path, size, thumbs_dir)
+        if size is not None and size not in THUMB_SIZES:
+            raise HTTPException(400, f"size must be one of {THUMB_SIZES}")
+        if size is not None or mask is not None:
+            path = make_thumb(path, size, thumbs_dir, mask=mask)
         media_type = "image/webp" if path.suffix == ".webp" else "image/png"
         if if_none_match is None:
             return FileResponse(path, media_type=media_type, headers={"Cache-Control": _KEEP})
@@ -106,7 +120,16 @@ def create_router(deps: AppDependencies) -> APIRouter:
         if row is None or not row["master_path"]:
             raise HTTPException(404)
         asked = request.headers.get("if-none-match", "")
-        return send_picture(data_dir / row["master_path"], size, asked)
+        mask = None
+        if deps.settings_now(conn).picture.background == "cutout":
+            selected = conn.execute(
+                "SELECT source_sha256, mask_path, source_size, source_mtime_ns FROM image_masks"
+                " WHERE image_id=? AND master_path=? AND model=? AND status='done'",
+                (image_id, row["master_path"], masks.MODEL),
+            ).fetchone()
+            if selected is not None:
+                mask = masks.verified_mask(data_dir, row["master_path"], *selected)
+        return send_picture(data_dir / row["master_path"], size, asked, mask=mask)
 
     @router.get("/files")
     def files(path: str, size: int | None = None) -> Response:

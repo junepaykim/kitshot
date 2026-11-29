@@ -265,7 +265,8 @@ def queue(conn: sqlite3.Connection, career_id: int, limit: int = 15) -> list[dic
         for r in conn.execute(
             "SELECT j.id, j.unique_id, j.kind, j.group_name, j.manual, j.tier, j.status, j.reason,"
             " j.skipped,"
-            " p.name, p.at_my_club, c.name AS club, i.master_path, i.model, i.gender FROM jobs j"
+            " p.name, p.at_my_club, p.is_staff, p.media_role, p.female, c.gender AS club_gender,"
+            " c.name AS club, i.master_path, i.model, i.gender FROM jobs j"
             " JOIN players p ON p.career_id = j.career_id AND p.unique_id = j.unique_id"
             " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
             " LEFT JOIN images i ON i.career_id = j.career_id AND i.unique_id = j.unique_id"

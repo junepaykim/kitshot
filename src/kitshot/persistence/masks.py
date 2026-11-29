@@ -1,0 +1,245 @@
+"""Durable requests for masks of immutable, QC-passed master files."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+from kitshot.core.settings_values import CUTOUT_MODEL
+from kitshot.persistence.db import active_career_id, transaction
+from kitshot.persistence.image_store import mark_pictures_changed
+from kitshot.persistence.publication import mark_pending
+
+MODEL = CUTOUT_MODEL
+
+
+def digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def data_file(data_dir: Path, name: str, folder: str) -> Path:
+    root = data_dir.resolve()
+    path = (root / name).resolve()
+    if not path.is_relative_to(root / folder):
+        raise ValueError(f"Invalid {folder} file: {name}")
+    return path
+
+
+def verified_mask(
+    data_dir: Path,
+    master_path: str,
+    source_sha256: str | None,
+    mask_path: str | None,
+    source_size: int | None = None,
+    source_mtime_ns: int | None = None,
+) -> Path | None:
+    """Use the immutable source's stat fast path; recheck its digest if it changed."""
+    if not mask_path or not source_sha256:
+        return None
+    try:
+        mask = data_file(data_dir, mask_path, "masks")
+        if not mask.is_file():
+            return None
+        master = data_file(data_dir, master_path, "masters")
+        stat = master.stat()
+        same_file = (stat.st_size, stat.st_mtime_ns) == (source_size, source_mtime_ns)
+        if not same_file and digest(master) != source_sha256:
+            return None
+        return mask
+    except (ValueError, OSError):
+        return None
+
+
+def mask_path(conn: sqlite3.Connection, image_id: int, master_path: str, model: str) -> str | None:
+    row = conn.execute(
+        "SELECT mask_path FROM image_masks WHERE image_id=? AND master_path=?"
+        " AND model=? AND status='done'",
+        (image_id, master_path, model),
+    ).fetchone()
+    return row[0] if row else None
+
+
+@dataclass(frozen=True, slots=True)
+class MaskBatchStatus:
+    eligible: int
+    queued: int
+    running: int
+    done: int
+    failed: int
+
+
+_SOURCES = """
+SELECT i.id, i.master_path, m.status, m.revision, m.mask_path, m.source_sha256,
+       m.source_size, m.source_mtime_ns
+FROM images i
+LEFT JOIN image_masks m ON m.image_id=i.id AND m.master_path=i.master_path AND m.model=?
+WHERE i.career_id=? AND i.is_current=1 AND i.master_path IS NOT NULL
+      AND i.master_path NOT LIKE '%-rejected.png'
+      AND CASE WHEN json_valid(i.check_result) THEN json_extract(i.check_result,'$.passed') END=1
+ORDER BY i.id
+"""
+
+
+def _batch(
+    conn: sqlite3.Connection, career_id: int, model: str, data_dir: Path
+) -> tuple[MaskBatchStatus, list[tuple[int, str, int | None]]]:
+    if model != MODEL:
+        raise ValueError(f"Unknown cutout model {model!r}")
+    counts = {"queued": 0, "running": 0, "done": 0, "failed": 0}
+    candidates = []
+    for r in conn.execute(_SOURCES, (model, career_id)):
+        state = r["status"]
+        if state == "done" and not verified_mask(
+            data_dir,
+            r["master_path"],
+            r["source_sha256"],
+            r["mask_path"],
+            r["source_size"],
+            r["source_mtime_ns"],
+        ):
+            state = None
+        if state is not None:
+            counts[state] += 1
+        if state in (None, "failed"):
+            try:
+                exists = data_file(data_dir, r["master_path"], "masters").is_file()
+            except (ValueError, OSError):
+                exists = False
+            if exists:
+                candidates.append((r["id"], r["master_path"], r["revision"]))
+    return MaskBatchStatus(eligible=len(candidates), **counts), candidates
+
+
+def batch_status(
+    conn: sqlite3.Connection, career_id: int, model: str, data_dir: Path
+) -> MaskBatchStatus:
+    return _batch(conn, career_id, model, data_dir)[0]
+
+
+def enqueue_batch(conn: sqlite3.Connection, career_id: int, model: str, data_dir: Path) -> int:
+    _, candidates = _batch(conn, career_id, model, data_dir)
+    with transaction(conn):
+        if active_career_id(conn) != career_id:
+            raise ValueError("The active career changed")
+        count = 0
+        for image_id, master, revision in candidates:
+            count += conn.execute(
+                "INSERT INTO image_masks (image_id,master_path,model,status)"
+                " SELECT id,master_path,?,'queued' FROM images WHERE id=? AND is_current=1"
+                " AND master_path=? AND career_id=?"
+                " ON CONFLICT(image_id,master_path,model) DO UPDATE SET status='queued',error=NULL,"
+                " revision=image_masks.revision+1 WHERE image_masks.revision=?"
+                " AND image_masks.status IN ('done','failed')",
+                (model, image_id, master, career_id, revision),
+            ).rowcount
+    return count
+
+
+def enqueue_new(conn: sqlite3.Connection, image_id: int, master: str) -> None:
+    """The caller commits the checked image and this request together."""
+    conn.execute(
+        "INSERT OR IGNORE INTO image_masks (image_id,master_path,model,status)"
+        " VALUES (?,?,?,'queued')",
+        (image_id, master, MODEL),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    image_id: int
+    master: str
+    model: str
+    revision: int
+
+
+_QUEUED = (
+    " FROM image_masks m JOIN images i ON i.id=m.image_id WHERE m.status='queued'"
+    " AND i.career_id=? AND i.is_current=1 AND i.master_path=m.master_path"
+)
+
+
+def has_work(conn: sqlite3.Connection, career_id: int) -> bool:
+    return conn.execute("SELECT 1" + _QUEUED + " LIMIT 1", (career_id,)).fetchone() is not None
+
+
+def queued_count(conn: sqlite3.Connection, career_id: int) -> int:
+    return conn.execute("SELECT COUNT(*)" + _QUEUED, (career_id,)).fetchone()[0]
+
+
+def claim(conn: sqlite3.Connection, career_id: int, image_id: int | None = None) -> Task | None:
+    with transaction(conn):
+        if image_id is None and active_career_id(conn) != career_id:
+            return None
+        row = conn.execute(
+            "SELECT m.image_id,m.master_path,m.model,m.revision FROM image_masks m"
+            " JOIN images i ON i.id=m.image_id WHERE m.status='queued' AND i.is_current=1"
+            " AND i.career_id=? AND i.master_path=m.master_path"
+            + (" AND i.id=?" if image_id is not None else "")
+            + " ORDER BY m.image_id LIMIT 1",
+            (career_id, image_id) if image_id is not None else (career_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        image_id, master, model, previous = row
+        conn.execute(
+            "UPDATE image_masks SET status='running',revision=revision+1"
+            " WHERE image_id=? AND master_path=? AND model=?",
+            (image_id, master, model),
+        )
+        return Task(image_id, master, model, previous + 1)
+
+
+def recover(conn: sqlite3.Connection) -> None:
+    """Only the process holding the worker lock may recover interrupted tasks."""
+    conn.execute(
+        "UPDATE image_masks SET status='queued',revision=revision+1 WHERE status='running'"
+    )
+
+
+def fail(conn: sqlite3.Connection, task: Task, error: str) -> None:
+    conn.execute(
+        "UPDATE image_masks SET status='failed',error=?,revision=revision+1"
+        " WHERE image_id=? AND master_path=? AND model=? AND revision=? AND status='running'",
+        (error[:500], task.image_id, task.master, task.model, task.revision),
+    )
+
+
+def finish(
+    conn: sqlite3.Connection,
+    career_id: int,
+    task: Task,
+    source_sha: str,
+    stat: os.stat_result,
+    mask: str,
+    *,
+    publish_cutout: bool,
+) -> bool:
+    with transaction(conn):
+        key = (task.image_id, task.master, task.model, task.revision)
+        still_current = conn.execute(
+            "SELECT 1 FROM images WHERE id=? AND career_id=? AND is_current=1 AND master_path=?",
+            (task.image_id, career_id, task.master),
+        ).fetchone()
+        if not still_current:
+            conn.execute(
+                "DELETE FROM image_masks WHERE image_id=? AND master_path=? AND model=?"
+                " AND revision=? AND status='running'",
+                key,
+            )
+            return False
+        changed = conn.execute(
+            "UPDATE image_masks SET status='done',revision=revision+1,source_sha256=?,"
+            " source_size=?,source_mtime_ns=?,mask_path=?,error=NULL"
+            " WHERE image_id=? AND master_path=? AND model=? AND revision=? AND status='running'",
+            (source_sha, stat.st_size, stat.st_mtime_ns, mask, *key),
+        ).rowcount
+        if changed:
+            mark_pictures_changed(conn, career_id)
+            if publish_cutout:
+                conn.execute("UPDATE images SET published_path=NULL WHERE id=?", (task.image_id,))
+                mark_pending(conn)
+        return bool(changed)

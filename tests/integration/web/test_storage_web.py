@@ -148,6 +148,25 @@ def test_a_model_in_use_is_not_deleted(client: TestClient, hub: Path) -> None:
         assert HubCache(hub).repo_dir(repo).is_dir()
 
 
+def test_cutout_protects_its_model_and_updates_the_open_storage_card(
+    client: TestClient, hub: Path
+) -> None:
+    repo = models.CUTOUT_FILE.repo
+    folder = make_repo(hub, repo, 100)
+    name = "BiRefNet Lite Matting · transparent portrait backgrounds"
+    assert 'value="remove"' in rows(card(client.get("/settings/advanced").text))[name]
+
+    for background, removable in (("cutout", False), ("studio", True)):
+        saved = client.post("/settings/save", data={"picture.background": background}).json()
+        assert saved["ok"]
+        row = rows(card(saved["parts"]["storage"]))[name]
+        assert ('value="remove"' in row) is removable
+        assert ("In use" in row) is not removable
+        response = client.post("/storage/models", data={"repo": repo, "action": "remove"})
+        assert message(response)[0] == ("msg" if removable else "err")
+        assert folder.is_dir() is not removable
+
+
 def test_unfinished_downloads_of_a_model_in_use_can_go(client: TestClient, hub: Path) -> None:
     r = client.post("/storage/models", data={"repo": models.ANIMAGINE, "action": "partial"})
     assert message(r) == (

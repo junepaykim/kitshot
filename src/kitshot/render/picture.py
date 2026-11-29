@@ -56,7 +56,9 @@ def published_size(long_edge: int, aspect: tuple[int, int] = ASPECT) -> tuple[in
 
 
 FACE_SHARE = 0.36
-"""Side of the square face crop as a share of picture height."""
+"""Side of the reference crop in an upper-body portrait, as a share of picture height."""
+HEADSHOT_FACE_SHARE = 0.68
+"""Leave room from crown to chin when the source picture is a head-and-shoulders shot."""
 _GRID = 128  # the mask is worked out on a picture this many cells wide
 _CORNER = 0.04  # share of the width sampled in each top corner for the backdrop colour
 _DIFF = 60  # summed RGB difference from the backdrop that counts as foreground
@@ -65,14 +67,14 @@ _ABOVE = 0.03  # the crop starts this share of the height above the top of the h
 _NO_FIGURE_TOP = 0.05  # where the crop starts when no figure is found
 
 
-def face_box(image: Image) -> Box:
+def face_box(image: Image, *, headshot: bool = False) -> Box:
     """A square around the head, found against the studio backdrop.
 
     The backdrop is followed down from the two top corners, row by row (a plain, gradient
     or two-tone backdrop). The top of the head is the first row with enough pixels away
     from it; the square starts a little above that and is centred across on the foreground
-    in the band below. Crude, but every picture shares the same media-day framing. With no
-    figure found it falls back to the top centre. The scan is figure.py's.
+    in the band below. The stored framing of the source picture selects the band size.
+    With no figure found it falls back to the top centre. The scan is figure.py's.
     """
     width, height = image.size
     gw = _GRID
@@ -81,7 +83,8 @@ def face_box(image: Image) -> Box:
     bg = grid.edges(max(1, round(_CORNER * gw)), _DIFF)
     first = grid.first_row(bg, _DIFF, max(1, int(_ROW_SHARE * gw)))
 
-    side = min(round(FACE_SHARE * height), width, height)
+    share = HEADSHOT_FACE_SHARE if headshot else FACE_SHARE
+    side = min(round(share * height), width, height)
     if first is None:
         top = round(_NO_FIGURE_TOP * height)
         cx = width // 2

@@ -40,13 +40,14 @@ def portrait_prompt(
     pose: str | Pose,
     backdrop: Backdrop,
     my_club: MyClubSettings | None = None,
+    framing: str = "face",
+    image_version: int = 1,
 ) -> Prompt | None:
     """The prompt for one picture, or None for a man whose age is unknown.
 
-    `model` and `gender` are the `style.model` and `style.gender` keys; `sheet` the character
-    sheet, `man` the men's sheet of the same version (needed for a man); `wording` the age
-    wording key (W01 to W10); `age` the real age in years; `my_club` only for someone at my
-    club, as for prompt.build_prompt.
+    `model` is the selected image model and `gender` is the resolved portrait gender.
+    Men use the men's sheet of the same version and their age in years. Women use the
+    character sheet, W01 to W10 age wording, selected framing and any my-club adjustments.
     """
     spec = IMAGE_MODELS[model]  # KeyError on an unknown model: never guess one
     if gender == MAN:
@@ -55,11 +56,37 @@ def portrait_prompt(
         if age is None:
             return None
         if spec.photo:
-            prompt = photo_prompt(man, age, wear, backdrop=backdrop)
+            prompt = photo_prompt(
+                man,
+                age,
+                wear,
+                backdrop=backdrop,
+                framing=framing,
+                pose=pose,
+                image_version=image_version,
+            )
         else:
-            prompt = anime_prompt(man, age, wear, pose, backdrop=backdrop)
+            prompt = anime_prompt(
+                man,
+                age,
+                wear,
+                pose,
+                backdrop=backdrop,
+                framing=framing,
+                image_version=image_version,
+            )
     elif gender == WOMAN:
-        prompt = build_prompt(sheet, wording, wear, pose, my_club, backdrop=backdrop)
+        prompt = build_prompt(
+            sheet,
+            wording,
+            wear,
+            pose,
+            my_club,
+            backdrop=backdrop,
+            framing=framing,
+            image_version=image_version,
+            photo_model=spec.photo,
+        )
     else:
         raise ValueError(f"no gender called {gender!r}")
     return prompt if spec.negative else Prompt(prompt.positive, "")

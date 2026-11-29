@@ -90,12 +90,15 @@ def name_is_female(flags: bytes, first_name_id: int) -> bool | None:
     return bool(flags[first_name_id] & FEMALE_NAME_FLAG)
 
 
-def female_by_text(wanted: Iterable[str], first_name: NameAt, flags: bytes) -> dict[str, bool]:
+def female_by_text(
+    wanted: Iterable[str], first_name: NameAt, flags: bytes, *, unambiguous_only: bool = False
+) -> dict[str, bool]:
     """For each wanted first name, as text, whether most of its entries are women's names.
 
     For people fmsave reads (staff) only the text of the first name is known, and a text can
     have entries of both kinds. The entries are counted, not the people using them: ties count
-    as a man's name. A text with no entry is left out.
+    as a man's name. With unambiguous_only, a text with conflicting flags is left out
+    along with missing entries.
     """
     want = set(wanted)
     counts: dict[str, Counter[bool]] = {}
@@ -105,7 +108,11 @@ def female_by_text(wanted: Iterable[str], first_name: NameAt, flags: bytes) -> d
         text = first_name(i)
         if text in want:
             counts.setdefault(text, Counter())[bool(flags[i] & FEMALE_NAME_FLAG)] += 1
-    return {text: c[True] > c[False] for text, c in counts.items()}
+    return {
+        text: c[True] > c[False]
+        for text, c in counts.items()
+        if not unambiguous_only or len(c) == 1
+    }
 
 
 @dataclass(frozen=True, slots=True)

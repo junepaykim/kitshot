@@ -12,6 +12,7 @@ import os
 import re
 import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,7 @@ from support.config import old_style
 
 from kitshot.core.records import Snapshot
 from kitshot.datasource.kits import load_kits
-from kitshot.persistence import db
+from kitshot.persistence import db, masks
 from kitshot.persistence.settings import DEFAULTS_PATH, load_settings, set_overrides
 from kitshot.service import SyncService, WorkerService
 from kitshot.setup import models
@@ -377,6 +378,64 @@ def put_files(hub: HubCache, model: str) -> None:
         target.write_bytes(b"x")
         (hub.repo_dir(f.repo) / "refs").mkdir(exist_ok=True)
         (hub.repo_dir(f.repo) / "refs" / "main").write_text("c0", encoding="utf-8")
+
+
+def test_cutout_requires_separate_download_and_batch_actions(tmp_path: Path) -> None:
+    from support.web import synced
+
+    download = Download()
+    ready = False
+
+    def model_status(key: str) -> models.ModelsStatus:
+        files = files_for(key)
+        return models.ModelsStatus(key, tmp_path, files, () if ready else files, free_bytes=10**12)
+
+    env = make_env(tmp_path, models_status=model_status, download=download)
+    synced(env.config, [player(1001)])
+    settings = env.settings()
+    master = settings.paths.data_dir / "masters" / "current.webp"
+    master.parent.mkdir(exist_ok=True)
+    master.write_bytes(b"test master")
+    with closing(env.conn()) as conn:
+        career_id = db.active_career_id(conn)
+        conn.execute(
+            "INSERT INTO images(career_id,unique_id,version,reason,group_name,model,prompt,"
+            "negative_prompt,seed,master_path,check_result,is_current,created_at)"
+            " VALUES (?,1001,1,'initial','a','test','p','n',1,'masters/current.webp',?,1,'now')",
+            (career_id, '{"passed":true}'),
+        )
+    from unittest.mock import patch
+
+    with patch.object(WorkerService, "wake") as drawing_worker:
+        save = env.client.post("/settings/save", data={"picture.background": "cutout"})
+        drawing_worker.assert_not_called()
+    assert save.json()["ok"] and not download.models
+    assert env.poller.woken == 1
+    page = env.client.get("/settings/basic").text
+    assert 'formaction="/settings/cutout/download"' in page and "89 MB" in page
+    batch = {"career_id": str(career_id), "next": "/settings/basic"}
+    env.client.post("/settings/cutout/batch", data=batch)
+    env.client.post("/settings/cutout/download", data={"confirm": "no"})
+    assert not download.models and env.one("SELECT COUNT(*) FROM image_masks") == 0
+    env.client.post("/settings/cutout/download", data={"confirm": "download"})
+    assert download.models == [masks.MODEL]
+    assert "Downloading" in env.client.get("/settings/cutout/status").text
+    ready = True
+    download.now = DownloadStatus(finished=True, model=masks.MODEL)
+    assert "Convert existing portraits (1)" in env.client.get("/settings/cutout/status").text
+    env.client.post("/settings/cutout/batch", data={"career_id": str(career_id + 1)})
+    assert env.one("SELECT COUNT(*) FROM image_masks") == 0
+    for _ in range(2):
+        response = env.client.post("/settings/cutout/batch", data=batch)
+        assert response.status_code == 303
+    assert env.one("SELECT COUNT(*) FROM image_masks WHERE status='queued'") == 1
+    assert "Convert existing portraits (0)" in env.client.get("/settings/cutout/status").text
+    env.client.post("/settings/save", data={"picture.background": "studio"})
+    assert 'formaction="/settings/cutout/batch"' not in env.client.get("/settings/basic").text
+    assert env.poller.woken == 2
+    for action in ("undo", "redo"):
+        assert env.client.post("/settings", data={"action": action}).status_code == 303
+    assert env.poller.woken == 4
 
 
 def test_only_the_selected_models_files_are_offered(tmp_path: Path) -> None:

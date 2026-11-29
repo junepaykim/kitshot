@@ -5,11 +5,11 @@ wordings, YOUNG_NEGATIVE. Players receive sportswear terms. Staff and media rece
 sleeves and negatives excluding playing kit; sportswear outfits add sportswear to the
 positive prompt, smart outfits to the negative. Settings cannot weaken these terms.
 Every model draws women from these prompts for now; men's prompts are in man_prompt.py, and
-core/style.py picks one by `style.gender`.
+core/style.py picks one by the resolved portrait gender.
 
 My-club adjustments omit banned traits and negate them, and draw a seeded share of sharp
 eyes round without changing the stored sheet. Players use shoots;
-staff use wardrobe outfits, traits.POSE and the grey backdrop. Height/build words come
+staff use wardrobe outfits and the backdrop chosen for their framing. Height/build words come
 from the sheet's derived classes. Kits may carry logos, brands, lettering and numbers.
 """
 
@@ -35,7 +35,9 @@ from kitshot.core.traits import (
     MARK,
     POSE,
     CharacterSheet,
+    Option,
     eyes_drawn_round,
+    pick,
     skin_words,
 )
 from kitshot.core.wardrobe import Outfit
@@ -45,8 +47,14 @@ if TYPE_CHECKING:
 
 SUBJECT = "1girl, solo"
 RATING = "safe"
-FRAMING = "upper body, looking at viewer, standing"
-"""Followed by the backdrop's words (shoot.Backdrop; "simple background, grey background")."""
+HEADSHOT = (
+    "portrait, close-up, head and shoulders, centered composition, facing viewer, looking at viewer"
+)
+VARIED_FRAMING = {
+    "upper body": Option("upper body", 2),
+    "chest up": Option("chest-up portrait"),
+    "waist up": Option("waist-up portrait"),
+}
 CONTENT_POSITIVE = "sportswear, soccer uniform, soccer"
 STAFF_POSITIVE = "long sleeves"
 STAFF_SPORTSWEAR = "sportswear"
@@ -65,6 +73,10 @@ COMPOSITION_NEGATIVE = (
 QUALITY_NEGATIVE = (
     "lowres, bad anatomy, bad hands, error, missing finger, extra digits, fewer digits, "
     "cropped, worst quality, low quality, low score, bad score, average score, blurry"
+)
+
+HEADSHOT_QUALITY_NEGATIVE = QUALITY_NEGATIVE.replace(
+    "cropped", "head out of frame, full body, wide shot"
 )
 
 
@@ -96,6 +108,16 @@ def content_terms(wear: Wear) -> tuple[str, str]:
     if wear.sporty:
         return _join(STAFF_POSITIVE, STAFF_SPORTSWEAR), STAFF_NEGATIVE
     return STAFF_POSITIVE, _join(STAFF_NEGATIVE, STAFF_SMART_NEGATIVE)
+
+
+def framing_words(framing: str, seed: int, image_version: int) -> str:
+    """Use one repeatable camera distance per picture, for either gender."""
+    if framing == "face":
+        return HEADSHOT
+    if framing == "varied":
+        shot = pick(VARIED_FRAMING, "portrait framing", seed, image_version)
+        return _join(VARIED_FRAMING[shot].words, "looking at viewer, standing")
+    raise ValueError(f"unknown portrait framing {framing!r}")
 
 
 def build_prompt(

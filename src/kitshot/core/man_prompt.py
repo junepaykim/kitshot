@@ -108,10 +108,10 @@ def anime_prompt(
         RATING,
         anime_age_words(age),
         look,
-        wear.words(),
-        pose_words(pose),
+        wear.words(headshot=framing == "face"),
+        pose_words(pose) if framing == "varied" else "",
         EXPRESSION[sheet.expression].anime,
-        FRAMING,
+        framing_words(framing, sheet.base_seed, image_version),
         backdrop.words(),
         content,
         QUALITY,
@@ -122,7 +122,7 @@ def anime_prompt(
         BOY_NEGATIVE if age < ADULT_FROM_AGE else "",
         wear_negative,
         MAN_COMPOSITION_NEGATIVE,
-        QUALITY_NEGATIVE,
+        HEADSHOT_QUALITY_NEGATIVE if framing == "face" else QUALITY_NEGATIVE,
     )
     return Prompt(positive, negative)
 
@@ -292,7 +292,7 @@ PROP_SENTENCES: dict[str, str] = {
     "whistle": "a whistle on a cord around his neck",
     "lanyard": "a lanyard with an ID card",
     "stethoscope": "a stethoscope around his neck",
-    "wristwatch": "",  # out of a head-and-shoulders picture
+    "wristwatch": "a wristwatch",
     "notebook": "He is holding a notebook and a pen.",
     "microphone": "He is holding a microphone.",
     "clipboard": "He is holding a clipboard.",
@@ -300,8 +300,8 @@ PROP_SENTENCES: dict[str, str] = {
 """Worn props join the clothes; held props (wardrobe.HELD_PROPS) are a sentence of their own."""
 
 
-def outfit_sentence(outfit: Outfit) -> str:
-    """A staff or media outfit's clothes in words, with a worn prop."""
+def outfit_sentence(outfit: Outfit, *, headshot: bool = False) -> str:
+    """A staff or media outfit's clothes in words, with a visible worn prop."""
     if outfit.home is None:
         raise ValueError("the outfit does not say which kit's colours dress it")
     home = outfit.home
@@ -311,7 +311,9 @@ def outfit_sentence(outfit: Outfit) -> str:
         accent=_colour(accent_colour(home)),
         jacket=jacket_sentence(home),
     )
-    worn = "" if outfit.prop in HELD_PROPS else PROP_SENTENCES[outfit.prop]
+    if outfit.prop in HELD_PROPS or (headshot and not outfit.prop_in_headshot):
+        return text
+    worn = PROP_SENTENCES[outfit.prop]
     return f"{text}, with {worn}" if worn else text
 
 
@@ -369,7 +371,7 @@ def photo_prompt(
             face,
             "He wears glasses." if _glasses(sheet, wear) else "",
             f"He wears {clothes}, {FULLY_CLOTHED}.",
-            held,
+            held if framing == "varied" else "",
             f"{backdrop_sentence(backdrop)}, {LIGHTING}.",
             ONLY_PERSON,
         )

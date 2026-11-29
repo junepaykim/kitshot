@@ -48,9 +48,15 @@ So this tool does the chore:
 
 ## Portrait features
 
-- **Photo or anime, men or women.** One setting picks the model: RealVisXL V5.0 (the
-  default) or Z-Image-Turbo for photos, or Animagine XL 4.0 for anime. Another draws
-  everyone, players, staff and press alike, as men (the default) or as women.
+- **Portrait style.** In Settings → Appearance and style, choose a photo model (RealVisXL
+  or Z-Image-Turbo) or anime (Animagine XL). Players and staff/media each follow the in-game
+  gender by default and can be set independently to always male or always female. Choose a
+  head-and-shoulders portrait or varied framing for future pictures.
+- **Studio or transparent background.** Choose Cutout and click Download to install the
+  optional background removal model (about 89 MB). New portraits can then publish with a
+  transparent background. To convert existing portraits in the active career, use the batch
+  button showing the eligible count. The studio masters stay available. Advanced → Quality
+  offers square and 3:4 shapes with either background.
 - **A queue instead of brute force.** The GPU is shared with the game, so the tool spends
   it where you'll look. Detailed pictures (your club and the very best) get the best of 3
   tries plus a detail pass. Light pictures (the rest of your league) get one try.

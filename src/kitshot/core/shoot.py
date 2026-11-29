@@ -1,7 +1,7 @@
 """Deterministic kit looks, poses and backdrops for player portraits (spec section 3).
 
 Each shoot uses the sheet's base seed and image version; favourite style uses the base
-seed alone. Staff use the wardrobe and traits.POSE on the grey backdrop instead.
+seed alone. Staff use the wardrobe and select a backdrop for the chosen framing.
 Seasonal weights use the in-game date. Winter accessories are excluded so portraits fit
 any season; armbands favour older players because captaincy is unavailable in the save.
 
@@ -82,14 +82,16 @@ class KitLook:
     look: str
     extra: str = "none"
 
-    def words(self) -> str:
-        """Prompt words for the clothes."""
+    def words(self, *, headshot: bool = False) -> str:
+        """Prompt words for the clothes visible in the shot."""
         kit, look = self.kit, LOOKS[self.look]
         body = look.words.format(
             shirt=kit.shirt_words(),
             jacket=kit.jacket_words(),
             sleeves="long sleeves" if kit.goalkeeper else "short sleeves",
         )
+        if headshot:
+            return f"goalkeeper, {body}" if kit.goalkeeper else body
         parts = ["goalkeeper", body, kit.gloves_words()] if kit.goalkeeper else [body]
         if not kit.goalkeeper and not look.jacket:
             parts.append(kit.shorts_words())
@@ -217,7 +219,7 @@ class Backdrop:
 
 
 DEFAULT_BACKDROP = Backdrop("plain", ("grey",))
-"""The fixed grey studio backdrop for staff, also used as the player fallback."""
+"""The grey headshot backdrop for staff, also used as the player fallback."""
 
 
 def pick_backdrop(

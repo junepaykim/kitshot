@@ -1,0 +1,4 @@
+<form id="cutout-action" method="post" data-settings-action>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="next" value="{{ path }}{{ '#tab-quality' if level == 'advanced' }}">
+</form>

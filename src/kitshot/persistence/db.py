@@ -444,9 +444,36 @@ WHERE EXISTS (SELECT 1 FROM images)
 """
 
 
+_V19 = """
+ALTER TABLE images ADD COLUMN published_background TEXT NOT NULL DEFAULT 'studio';
+CREATE TABLE image_masks (
+    image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    master_path TEXT NOT NULL,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'done', 'failed')),
+    revision INTEGER NOT NULL DEFAULT 0,
+    source_sha256 TEXT,
+    source_size INTEGER,
+    source_mtime_ns INTEGER,
+    mask_path TEXT,
+    error TEXT,
+    PRIMARY KEY (image_id, master_path, model)
+);
+CREATE INDEX image_masks_queue ON image_masks(status, image_id);
+-- An obsolete queued task must not spring back to life when a previous master is restored.
+-- Completed masks follow the exact master and remain reusable.
+CREATE TRIGGER cancel_replaced_mask AFTER UPDATE OF is_current, master_path ON images
+WHEN OLD.is_current=1 AND (NEW.is_current=0 OR NEW.master_path IS NOT OLD.master_path)
+BEGIN
+    DELETE FROM image_masks WHERE image_id=OLD.id AND master_path=OLD.master_path
+        AND status IN ('queued','running');
+END;
+"""
+
+
 MIGRATIONS: tuple[str, ...] = (
     _V1, _V2, _V3, _V4, _V5, _V6, _V7, _V8, _V9, _V10, _V11, _V12, _V13, _V14, _V15, _V16, _V17,
-    _V18,
+    _V18, _V19,
 )  # fmt: skip
 
 # The active career: the one whose save was written last (spec section 8). A career synced
@@ -501,9 +528,16 @@ class Conversion:
     convert: Callable[[Any], Any]
     old_values: tuple[Any, ...] = ()
     """For a conversion that keeps its key: the old values that need converting."""
+    extra_keys: tuple[str, ...] = ()
+    """Other settings that inherited the same value when the old control was split."""
 
 
 CONVERTED_SETTINGS: dict[str, Conversion] = {
+    "style.gender": Conversion(
+        "style.player_gender",
+        lambda v: {"man": "male", "woman": "female"}.get(v) if isinstance(v, str) else None,
+        extra_keys=("style.staff_gender",),
+    ),
     **{
         f"groups.{g}.detail_pass": Conversion(
             f"groups.{g}.detail_size", lambda v: {True: "x1.5", False: "off"}.get(v)
@@ -587,11 +621,19 @@ def rename_settings(conn: sqlite3.Connection) -> int:
                 new_value = c.convert(json.loads(row[0]))
                 conn.execute("DELETE FROM settings WHERE key = ?", (old_key,))
                 if new_value is not None:
-                    conn.execute(
+                    conn.executemany(
                         "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)"
                         " ON CONFLICT (key) DO UPDATE SET value = excluded.value,"
-                        " updated_at = excluded.updated_at",
-                        (c.new_key, json.dumps(new_value), row[1]),
+                        " updated_at = excluded.updated_at"
+                        + (
+                            " WHERE settings.updated_at <= excluded.updated_at"
+                            if c.extra_keys
+                            else ""
+                        ),
+                        [
+                            (key, json.dumps(new_value), row[1])
+                            for key in (c.new_key, *c.extra_keys)
+                        ],
                     )
                 changed += 1
         rows = conn.execute(f"SELECT id, before, after FROM settings_history WHERE {marks}", likes)
@@ -602,7 +644,8 @@ def rename_settings(conn: sqlite3.Connection) -> int:
                 for old_key, c in CONVERTED_SETTINGS.items():
                     if old_key in side and (c.new_key != old_key or side[old_key] in c.old_values):
                         value = side.pop(old_key)
-                        side[c.new_key] = None if value is None else c.convert(value)
+                        for key in (c.new_key, *c.extra_keys):
+                            side.setdefault(key, None if value is None else c.convert(value))
                 sides.append(json.dumps(side))
             conn.execute(
                 "UPDATE settings_history SET before = ?, after = ? WHERE id = ?",

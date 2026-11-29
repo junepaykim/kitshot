@@ -100,8 +100,11 @@ CHOICES: dict[str, tuple[str, ...]] = {
     "language": LANGUAGE_CHOICES,
     "theme": THEME_CHOICES,
     "model": MODEL_CHOICES,
-    "gender": GENDER_CHOICES,
+    "generation_gender": GENERATION_GENDERS,
+    "framing": PORTRAIT_FRAMINGS,
+    "background": PICTURE_BACKGROUNDS,
     "mode": CUTOFF_MODES,
+    "scope": CUTOFF_SCOPES,
     "aspect": ASPECT_CHOICES,
     "first_team": TIER_CHOICES,
     "youth": TIER_CHOICES,
@@ -161,6 +164,8 @@ def is_age_mode(key: str) -> bool:
 def choice_name(key: str) -> str:
     """The name a setting's choices and labels go by: an age table's mode is "age_mode", apart
     from the cutoffs' "mode" (Phase 17l); any other setting, its key's last part."""
+    if key in ("style.player_gender", "style.staff_gender"):
+        return "generation_gender"
     return "age_mode" if is_age_mode(key) else key.rpartition(".")[2]
 
 
@@ -366,6 +371,27 @@ def section_of(key: str) -> str:
     return KEY_SECTIONS.get(key) or key.rpartition(".")[0]
 
 
+def setting_field(key: str, value: Any, default: Any, t: Translator) -> Field:
+    """Present the same setting on the basic and advanced pages."""
+    name = key.rpartition(".")[2]
+    label_key, label_values = label_parts(key, t)
+    kind = _kind(default, key)
+    return Field(
+        key=key,
+        label=_label(key, t),
+        kind=kind,
+        value=value,
+        default=default,
+        changed=value != default,
+        choices=choices_of(key, t) or number_choices_of(key, t) or (),
+        default_text=value_text(default, t, key),
+        label_key=label_key,
+        label_values=label_values,
+        control=control_of(key) if kind in ("int", "choice") else "",
+        limits=STEPPERS.get(name),
+    )
+
+
 def settings_sections(
     values: dict[str, Any], defaults: dict[str, Any], t: Translator = ENGLISH
 ) -> list[tuple[str, str, str, list[Field]]]:
@@ -373,25 +399,8 @@ def settings_sections(
     the section it is shown in (`section_of`)."""
     sections: dict[str, list[Field]] = {}
     for key in editable_keys(defaults):
-        section, name = section_of(key), key.rpartition(".")[2]
-        label_key, label_values = label_parts(key, t)
-        kind = _kind(defaults[key], key)
-        sections.setdefault(section, []).append(
-            Field(
-                key=key,
-                label=_label(key, t),
-                kind=kind,
-                value=values[key],
-                default=defaults[key],
-                changed=values[key] != defaults[key],
-                choices=choices_of(key, t) or number_choices_of(key, t) or (),
-                default_text=value_text(defaults[key], t, key),
-                label_key=label_key,
-                label_values=label_values,
-                control=control_of(key) if kind in ("int", "choice") else "",
-                limits=STEPPERS.get(name),
-            )
-        )
+        fields = sections.setdefault(section_of(key), [])
+        fields.append(setting_field(key, values[key], defaults[key], t))
 
     def order(section: str) -> int:
         top = section.split(".")[0]

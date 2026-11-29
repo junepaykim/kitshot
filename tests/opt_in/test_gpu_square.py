@@ -73,7 +73,7 @@ def _setup(conn: sqlite3.Connection, settings: Any, tmp_path: Path, model: str) 
             data_dir=tmp_path / "data",
             fm_install_dir=tmp_path / "fm-install",
         ),
-        style=StyleSettings(model=model, gender="woman"),
+        style=StyleSettings(model=model, player_gender="female"),
         picture=PictureSettings(aspect="1:1"),
     )
     run_sync(conn, snapshot([player(UID, name="Test Player", age=27)]), s, save_file="career.fm")

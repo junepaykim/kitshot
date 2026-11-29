@@ -104,7 +104,9 @@ def queued_jobs(
         "SELECT j.id, j.unique_id, j.kind, j.group_name, j.target_club_id, j.target_band,"
         " j.manual, j.traits_version, j.revision, p.name, p.at_my_club, p.is_goalkeeper,"
         " p.height_cm, p.strength, p.age, p.personality, p.is_staff,"
-        " p.staff_job, p.media_role, p.nation" + query,
+        " p.staff_job, p.media_role, p.nation, p.female,"
+        " (SELECT c.gender FROM clubs c WHERE c.career_id = p.career_id AND c.club_id = p.club_id)"
+        " AS club_gender" + query,
         params,
     )
     return [
@@ -129,6 +131,8 @@ def queued_jobs(
             staff_job=r["staff_job"],
             media_role=r["media_role"],
             nation=r["nation"],
+            female=bool(r["female"]) if r["female"] is not None else None,
+            club_gender=r["club_gender"],
         )
         for r in rows
     ]

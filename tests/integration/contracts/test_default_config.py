@@ -126,13 +126,16 @@ def test_youth_and_media_are_drawn_by_default():
 def test_pictures_are_1_by_1_by_default():
     """Phase 16g: 1:1 is a choice beside 3:4 (user, 2026-11-11), and the default since
     2026-11-22 (user); a database that already holds pictures keeps 3:4 (migration 15)."""
-    assert load()["picture"] == {"aspect": "1:1"}
+    assert load()["picture"] == {"aspect": "1:1", "background": "studio"}
 
 
-def test_photos_of_men_are_drawn_by_default():
-    """RealVisXL and men since 0.1.8 (user, 2026-11-25); a database that already holds
-    pictures keeps Animagine and women (migration 18)."""
-    assert load()["style"] == {"model": "realvis", "gender": "man"}
+def test_portrait_defaults_follow_the_save_with_a_studio_headshot():
+    assert load()["style"] == {
+        "model": "realvis",
+        "player_gender": "in_game",
+        "staff_gender": "in_game",
+        "framing": "face",
+    }
 
 
 def test_paths_name_no_windows_user():

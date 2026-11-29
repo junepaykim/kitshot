@@ -1,4 +1,4 @@
-//! Pillow's bicubic resize, the default of `Image.resize`, for 8-bit RGB. Bit for bit.
+//! Pillow-compatible resampling for RGB figure scans and premultiplied RGBA portraits.
 //!
 //! A port of Pillow 13.0.0's `src/libImaging/Resample.c` (`precompute_coeffs`,
 //! `normalize_coeffs_8bpc`, the 8-bit passes and `ImagingResampleInner`), for the whole
@@ -23,7 +23,6 @@ use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 const PRECISION_BITS: u32 = 32 - 8 - 2;
-const CHANNELS: usize = 3;
 
 /// Pillow's `bicubic_filter`, a = -0.5, support 2.
 fn bicubic(x: f64) -> f64 {
@@ -37,7 +36,34 @@ fn bicubic(x: f64) -> f64 {
         0.0
     }
 }
-const SUPPORT: f64 = 2.0;
+fn lanczos(x: f64) -> f64 {
+    fn sinc(x: f64) -> f64 {
+        if x == 0.0 {
+            return 1.0;
+        }
+        let angle = x * std::f64::consts::PI;
+        angle.sin() / angle
+    }
+    if (-3.0..3.0).contains(&x) {
+        sinc(x) * sinc(x / 3.0)
+    } else {
+        0.0
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Filter {
+    support: f64,
+    weight: fn(f64) -> f64,
+}
+const BICUBIC: Filter = Filter {
+    support: 2.0,
+    weight: bicubic,
+};
+const LANCZOS: Filter = Filter {
+    support: 3.0,
+    weight: lanczos,
+};
 
 /// The fixed-point weights of one pass: for each output position, the first input index
 /// and the weights of the inputs from there on.
@@ -50,12 +76,12 @@ struct Coeffs {
 impl Coeffs {
     /// Weights for scaling `in_size` positions to `out_size` (`precompute_coeffs` with the
     /// box from 0 to `in_size`, then `normalize_coeffs_8bpc`).
-    fn new(in_size: usize, out_size: usize) -> Self {
+    fn new(in_size: usize, out_size: usize, filter: Filter) -> Self {
         // `(double)(in1 - in0) / outSize`: the box edges are floats in Pillow.
         let (in0, in1) = (0f32, in_size as f32);
         let scale = f64::from(in1 - in0) / out_size as f64;
         let filterscale = if scale < 1.0 { 1.0 } else { scale };
-        let support = SUPPORT * filterscale;
+        let support = filter.support * filterscale;
         let ksize = support.ceil() as usize * 2 + 1;
         let inv_filterscale = 1.0 / filterscale;
 
@@ -70,7 +96,7 @@ impl Coeffs {
             let count = xmax.max(0) as usize;
             let mut ww = 0.0;
             for (x, w) in k.iter_mut().enumerate().take(count) {
-                *w = bicubic(((x as i64 + xmin) as f64 - center + 0.5) * inv_filterscale);
+                *w = (filter.weight)(((x as i64 + xmin) as f64 - center + 0.5) * inv_filterscale);
                 ww += *w;
             }
             if ww != 0.0 {
@@ -126,13 +152,14 @@ fn pool() -> &'static ThreadPool {
     })
 }
 
-type Pixel = [u8; CHANNELS];
-
 /// One weighted sum per channel over `pixels` and `weights`, in Pillow's order.
-fn weighted<'a>(pixels: impl Iterator<Item = &'a Pixel>, weights: &[i32]) -> Pixel {
-    let mut acc = [HALF; CHANNELS];
+fn weighted<'a, const C: usize>(
+    pixels: impl Iterator<Item = &'a [u8; C]>,
+    weights: &[i32],
+) -> [u8; C] {
+    let mut acc = [HALF; C];
     for (p, &k) in pixels.zip(weights) {
-        for c in 0..CHANNELS {
+        for c in 0..C {
             acc[c] += i32::from(p[c]) * k;
         }
     }
@@ -140,25 +167,26 @@ fn weighted<'a>(pixels: impl Iterator<Item = &'a Pixel>, weights: &[i32]) -> Pix
 }
 
 /// Packed RGB bytes seen as pixels (the length is a whole number of pixels).
-fn pixels_of(bytes: &[u8]) -> &[Pixel] {
-    bytes.as_chunks::<CHANNELS>().0
+fn pixels_of<const C: usize>(bytes: &[u8]) -> &[[u8; C]] {
+    bytes.as_chunks::<C>().0
 }
 
 /// Scale each of `rows` rows of `src` (width `in_w`), from row `offset` on, to `out_w`.
-fn horizontal(src: &[u8], in_w: usize, offset: usize, rows: usize, k: &Coeffs) -> Vec<u8> {
+fn horizontal<const C: usize>(
+    src: &[u8],
+    in_w: usize,
+    offset: usize,
+    rows: usize,
+    k: &Coeffs,
+) -> Vec<u8> {
     let out_w = k.bounds.len();
     let src = pixels_of(src);
-    let mut out = vec![0u8; out_w * rows * CHANNELS];
-    out.par_chunks_mut(out_w * CHANNELS)
+    let mut out = vec![0u8; out_w * rows * C];
+    out.par_chunks_mut(out_w * C)
         .enumerate()
         .for_each(|(yy, line_out)| {
             let line_in = &src[(yy + offset) * in_w..(yy + offset + 1) * in_w];
-            for (xx, dst) in line_out
-                .as_chunks_mut::<CHANNELS>()
-                .0
-                .iter_mut()
-                .enumerate()
-            {
+            for (xx, dst) in line_out.as_chunks_mut::<C>().0.iter_mut().enumerate() {
                 let (xmin, weights) = k.of(xx);
                 *dst = weighted(line_in[xmin..xmin + weights.len()].iter(), weights);
             }
@@ -167,20 +195,15 @@ fn horizontal(src: &[u8], in_w: usize, offset: usize, rows: usize, k: &Coeffs) -
 }
 
 /// Scale the columns of `src` (`width` wide) to the coefficients' output height.
-fn vertical(src: &[u8], width: usize, k: &Coeffs) -> Vec<u8> {
+fn vertical<const C: usize>(src: &[u8], width: usize, k: &Coeffs) -> Vec<u8> {
     let out_h = k.bounds.len();
     let src = pixels_of(src);
-    let mut out = vec![0u8; width * out_h * CHANNELS];
-    out.par_chunks_mut(width * CHANNELS)
+    let mut out = vec![0u8; width * out_h * C];
+    out.par_chunks_mut(width * C)
         .enumerate()
         .for_each(|(yy, line_out)| {
             let (ymin, weights) = k.of(yy);
-            for (xx, dst) in line_out
-                .as_chunks_mut::<CHANNELS>()
-                .0
-                .iter_mut()
-                .enumerate()
-            {
+            for (xx, dst) in line_out.as_chunks_mut::<C>().0.iter_mut().enumerate() {
                 let column = (ymin..ymin + weights.len()).map(|y| &src[y * width + xx]);
                 *dst = weighted(column, weights);
             }
@@ -194,25 +217,64 @@ fn vertical(src: &[u8], width: usize, k: &Coeffs) -> Vec<u8> {
 pub fn resize_rgb(pixels: &[u8], in_w: usize, in_h: usize, out_w: usize, out_h: usize) -> Vec<u8> {
     assert_eq!(
         pixels.len(),
-        in_w * in_h * CHANNELS,
+        in_w * in_h * 3,
         "pixels do not match the size"
     );
     assert!(
         in_w > 0 && in_h > 0 && out_w > 0 && out_h > 0,
         "a size is zero"
     );
-    pool().install(|| two_passes(pixels, in_w, in_h, out_w, out_h))
+    pool().install(|| two_passes::<3>(pixels, in_w, in_h, out_w, out_h, BICUBIC))
+}
+
+/// Resize a cropped RGBA image with Pillow's premultiplied 8-bit Lanczos filter.
+pub fn resize_rgba(mut pixels: Vec<u8>, from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    if from == to {
+        return pixels;
+    }
+    for p in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(p[3]);
+        for c in &mut p[..3] {
+            *c = ((u32::from(*c) * alpha + 127) / 255) as u8;
+        }
+    }
+    let mut scaled = pool().install(|| {
+        two_passes::<4>(
+            &pixels,
+            from.0 as usize,
+            from.1 as usize,
+            to.0 as usize,
+            to.1 as usize,
+            LANCZOS,
+        )
+    });
+    for p in scaled.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(p[3]);
+        if alpha != 0 && alpha != 255 {
+            for c in &mut p[..3] {
+                *c = (255 * u32::from(*c) / alpha).min(255) as u8;
+            }
+        }
+    }
+    scaled
 }
 
 /// `ImagingResampleInner`: which passes run, and in which order.
-fn two_passes(pixels: &[u8], in_w: usize, in_h: usize, out_w: usize, out_h: usize) -> Vec<u8> {
+fn two_passes<const C: usize>(
+    pixels: &[u8],
+    in_w: usize,
+    in_h: usize,
+    out_w: usize,
+    out_h: usize,
+    filter: Filter,
+) -> Vec<u8> {
     let need_horizontal = out_w != in_w;
     let need_vertical = out_h != in_h;
     let (dw, dh) = (in_w as i64 - out_w as i64, in_h as i64 - out_h as i64);
     let horizontal_first = !(dh > 0 && dh > dw * 2);
 
     if horizontal_first {
-        let mut vert = (need_horizontal || need_vertical).then(|| Coeffs::new(in_h, out_h));
+        let mut vert = (need_horizontal || need_vertical).then(|| Coeffs::new(in_h, out_h, filter));
         let mut current: Option<Vec<u8>> = None;
         if need_horizontal {
             let v = vert.as_mut().expect("vertical coefficients");
@@ -221,20 +283,26 @@ fn two_passes(pixels: &[u8], in_w: usize, in_h: usize, out_w: usize, out_h: usiz
             let (last_start, last_count) = v.bounds[out_h - 1];
             let last = last_start + last_count;
             v.bounds.iter_mut().for_each(|b| b.0 -= first);
-            let horiz = Coeffs::new(in_w, out_w);
-            current = Some(horizontal(pixels, in_w, first, last - first, &horiz));
+            let horiz = Coeffs::new(in_w, out_w, filter);
+            current = Some(horizontal::<C>(pixels, in_w, first, last - first, &horiz));
         }
         if need_vertical {
             let v = vert.as_ref().expect("vertical coefficients");
             let src = current.as_deref().unwrap_or(pixels);
-            current = Some(vertical(src, out_w, v));
+            current = Some(vertical::<C>(src, out_w, v));
         }
         current.unwrap_or_else(|| pixels.to_vec())
     } else {
         // Here the height shrinks, so the vertical pass is needed.
-        let after_vertical = vertical(pixels, in_w, &Coeffs::new(in_h, out_h));
+        let after_vertical = vertical::<C>(pixels, in_w, &Coeffs::new(in_h, out_h, filter));
         if need_horizontal {
-            horizontal(&after_vertical, in_w, 0, out_h, &Coeffs::new(in_w, out_w))
+            horizontal::<C>(
+                &after_vertical,
+                in_w,
+                0,
+                out_h,
+                &Coeffs::new(in_w, out_w, filter),
+            )
         } else {
             after_vertical
         }
@@ -297,7 +365,7 @@ mod tests {
 
     #[test]
     fn weights_sum_to_one_in_fixed_point() {
-        let k = Coeffs::new(1536, 128);
+        let k = Coeffs::new(1536, 128, BICUBIC);
         for i in 0..128 {
             let total: i32 = k.of(i).1.iter().sum();
             assert!(

@@ -273,7 +273,8 @@ def players_page(
 def player_row(conn: sqlite3.Connection, career_id: int, uid: int) -> dict[str, Any] | None:
     """The stored player and current club, image, photo and job for the detail page."""
     r = conn.execute(
-        "SELECT p.*, c.name AS club, lp.name AS loan_parent_club, i.id AS image_id,"
+        "SELECT p.*, c.name AS club, c.gender AS club_gender, lp.name AS loan_parent_club,"
+        " i.id AS image_id,"
         " ph.game AS photo_game, ph.facepack AS photo_facepack,"
         f" j.status AS job_status, j.kind AS job_kind, j.manual AS job_manual,"
         f" {_LATEST_JOB} AS latest_job{_FROM}"

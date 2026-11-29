@@ -6,7 +6,7 @@
 {% block head %}{% set title %}{{ p.name }}{% if p.is_goalkeeper %} <span class="tag">GK</span>{% endif %}{% if p.is_staff %} <span class="tag">{{ p.staff_job or t("tag.staff") }}</span>{% endif %}{% if p.media_role %} <span class="tag">{{ t("tag.media." ~ p.media_role) if tr.has("tag.media." ~ p.media_role) else p.media_role }}</span>{% endif %}{% if p.youth_team %} <span class="tag">{{ t("tag.youth_team") }}</span>{% endif %}{% endset %}{{ page_head(title) }}{% endblock %}
 {% block content %}
 {% set cur = d.current %}
-{% set portrait_gender = cur.gender if cur else settings.style.gender %}
+{% set portrait_gender = cur.gender if cur else next_portrait_gender %}
 <div class="player-head">
   <div class="portrait">
     {% if cur %}
@@ -92,7 +92,7 @@
     {% if d.sheet %}
       <table class="kv">
         {% for k, v in d.sheet.fields.items() if k != "base_seed" %}
-          <tr><th>{{ t("trait." ~ k) if tr.has("trait." ~ k) else k|replace("_", " ") }}</th><td>{{ v }}{% if not d.sheet.man and k in trait_tables and trait_tables[k][v].words %} <span class="muted small">({{ trait_tables[k][v].words }})</span>{% endif %}</td></tr>
+          <tr><th>{{ t("trait." ~ k) if tr.has("trait." ~ k) else k|replace("_", " ") }}</th><td>{{ v }}{% if not d.sheet.man and k in trait_tables and v in trait_tables[k] and trait_tables[k][v].words %} <span class="muted small">({{ trait_tables[k][v].words }})</span>{% endif %}</td></tr>
         {% endfor %}
         <tr><th>{{ t("player.base_seed") }}</th><td>{{ d.sheet.fields.base_seed }}</td></tr>
         <tr><th>{{ t("player.version") }}</th><td>{{ d.sheet.version }} <span class="muted small">({{ d.sheet.created_at[:10] }})</span></td></tr>

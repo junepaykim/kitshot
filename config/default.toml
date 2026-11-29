@@ -143,15 +143,15 @@ c_pa = "-"
 # suits, coats, training wear, lab coats) with the club's colours on one piece, not the
 # playing kit, and their age wording comes from [age.staff]. Staff at other clubs are not
 # read. Pin a person to "never" on their page to leave them out. Requested by the user,
-# 2026-11-12 (docs/spec.md section 2). They are drawn as [style] gender says, like everyone.
+# 2026-11-12 (docs/spec.md section 2). Their portrait gender follows [style] staff_gender.
 enabled = true
 # Include the human manager when staff portraits are enabled.
 include_human_manager = false
 
 [media]
 # Journalists and press officers (user, 2026-11-13), read from the save by
-# src/kitshot/datasource/people.py. They are drawn once at group B quality, as [style] gender
-# says, in clothes for their work, and not tracked. Journalists from my club's country
+# src/kitshot/datasource/people.py. They are drawn once at group B quality, using [style]
+# staff_gender and clothes for their work, and are not tracked. Journalists from my club's country
 # and my club's press officers are drawn without a request; any other journalist can be
 # picked on the Players page. Pin a regular at my club to A on their page: group A quality,
 # and tracked like any group A person, so re-drawn when their age wording changes.
@@ -365,6 +365,8 @@ unet_cpu_offload = false
 # default (user, 2026-11-22); a database that already held pictures keeps "3:4" as its own
 # setting (persistence/db.py, migration 15).
 aspect = "1:1"
+# Publish the original studio picture or its transparent cutout when available.
+background = "studio"
 
 [style]
 # How pictures look, for everyone drawn: players, staff and media (user, 2026-11-20). The model
@@ -373,12 +375,12 @@ aspect = "1:1"
 # "animagine" (anime, Animagine XL 4.0). Only the chosen model's files are downloaded. A change
 # applies to pictures drawn from then on; existing pictures stay as they are until they are drawn
 # again for another reason, and a re-draw keeps the face only from a picture of the same model.
-# RealVisXL and men by default since 0.1.8 (user, 2026-11-25); a database that already held
-# pictures keeps Animagine and women as its own settings (persistence/db.py, migration 18).
 model = "realvis"
-# "woman" or "man": everyone is drawn as one or the other. The same applies on a change, and a
-# re-draw keeps the face only from a picture of the same gender.
-gender = "man"
+# Players and staff/media can follow the save or be drawn as men or women independently.
+player_gender = "in_game"
+staff_gender = "in_game"
+# A centered head-and-shoulders portrait or a wider range of framing, for all genders.
+framing = "face"
 
 [display]
 # How the window looks (Phase 12). "auto" follows Windows: the display language the window

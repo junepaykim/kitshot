@@ -25,6 +25,7 @@ from kitshot.core import man_traits
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.prompt import drawn_traits
 from kitshot.core.traits import TRAIT_TABLES, CharacterSheet
+from kitshot.core.wardrobe import Outfit
 from kitshot.render import figure
 
 if TYPE_CHECKING:
@@ -101,7 +102,11 @@ def man_expectation(sheet: ManSheet, age: int, wear: Wear) -> Expectation:
 
 
 def expectation(
-    sheet: CharacterSheet, wear: Wear, my_club: MyClubSettings | None = None
+    sheet: CharacterSheet,
+    wear: Wear,
+    my_club: MyClubSettings | None = None,
+    *,
+    framing: str = "varied",
 ) -> Expectation:
     """What the tagger should see: the sheet's hair and eyes, and, for ranking only, the
     traits drawn and the kit's colours and look, or the staff outfit's look, colour and prop."""
@@ -110,7 +115,10 @@ def expectation(
         tags = TRAIT_TABLES[name][value].tags
         if tags:
             rank[name] = tags
-    rank.update(wear.rank_tags())
+    if isinstance(wear, Outfit):
+        rank.update(wear.rank_tags(headshot=framing == "face"))
+    else:
+        rank.update(wear.rank_tags())
     return Expectation(rank=rank)
 
 

@@ -92,12 +92,15 @@ class Kit:
     gloves: str | None = None
     goalkeeper: bool = False
 
-    def words(self) -> str:
-        """Match-kit words: short sleeves and shorts, or goalkeeper long sleeves and gloves
-        without shorts."""
+    def words(self, *, headshot: bool = False) -> str:
+        """The match kit, with shorts or goalkeeper gloves in the wider shot."""
         if self.goalkeeper:
-            return f"goalkeeper, {self.shirt_words()}, long sleeves, {self.gloves_words()}"
-        return ", ".join(p for p in (self.shirt_words(), "short sleeves", self.shorts_words()) if p)
+            top = f"goalkeeper, {self.shirt_words()}, long sleeves"
+            extra = self.gloves_words()
+        else:
+            top = f"{self.shirt_words()}, short sleeves"
+            extra = self.shorts_words()
+        return f"{top}, {extra}" if extra and not headshot else top
 
     def shirt_words(self) -> str:
         """The shirt alone: colours, pattern and collar."""

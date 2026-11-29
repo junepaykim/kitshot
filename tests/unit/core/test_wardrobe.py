@@ -226,14 +226,24 @@ def test_staff_prompts_keep_the_content_rule(wording: str) -> None:
             assert ("sportswear" in p.negative) == (not look.sporty)
 
 
-def test_staff_prompt_order() -> None:
+@pytest.mark.parametrize(
+    ("framing", "composition", "props_and_pose"),
+    [
+        (
+            "face",
+            "portrait, close-up, head and shoulders, centered composition, facing viewer, looking at viewer",
+            "",
+        ),
+        ("varied", "upper body, looking at viewer, standing", "wristwatch, crossed arms, "),
+    ],
+)
+def test_staff_prompt_order(framing: str, composition: str, props_and_pose: str) -> None:
     outfit = dress(RED, "director", "suit and tie", "wristwatch", tone="navy blue")
-    p = build_prompt(SHEET, "W07", outfit, "crossed")
+    p = build_prompt(SHEET, "W07", outfit, "crossed", framing=framing)
     assert p.positive == (
-        "1girl, solo, safe, young adult woman, black hair, long hair, straight hair, "
+        f"1girl, solo, safe, young adult woman, {composition}, black hair, long hair, straight hair, "
         "blunt bangs, brown eyes, tareme, navy blue suit, white collared shirt, red necktie, "
-        "wristwatch, crossed arms, serious, closed mouth, upper body, looking at viewer, "
-        "standing, simple background, grey background, long sleeves, "
+        f"{props_and_pose}serious, closed mouth, simple background, grey background, long sleeves, "
         "masterpiece, high score, great score, absurdres"
     )
     assert f"{CONTENT_NEGATIVE}, {STAFF_NEGATIVE}, sportswear, multiple girls" in p.negative

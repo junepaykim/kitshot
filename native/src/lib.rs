@@ -25,5 +25,5 @@ mod kitshot_native {
     #[pymodule_export]
     use super::figure::Grid;
     #[pymodule_export]
-    use super::portrait::{encode_portrait, encode_portraits};
+    use super::portrait::{encode_cutout, encode_portrait, encode_portraits};
 }

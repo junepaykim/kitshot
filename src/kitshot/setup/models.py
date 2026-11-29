@@ -15,6 +15,7 @@ starts a fresh temporary file for each missing file.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -29,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from kitshot.core.settings_values import IMAGE_MODELS
+from kitshot.core.settings_values import CUTOUT_MODEL, IMAGE_MODELS
 from kitshot.platform import procs
 from kitshot.platform.pipes import JsonWriter, drain_lines
 
@@ -47,6 +48,9 @@ class ModelFile:
     """Bytes at the commit noted beside the list (Hub API), for consent, free-space checks and
     progress; a later revision may differ a little."""
 
+    revision: str = REVISION
+    sha256: str | None = None
+
     @property
     def label(self) -> str:
         return f"{self.repo}/{self.filename}"
@@ -58,12 +62,22 @@ ZIMAGE_TURBO = IMAGE_MODELS["zimage_turbo"].repo
 IP_ADAPTER = "h94/IP-Adapter"
 TAGGER = "SmilingWolf/wd-eva02-large-tagger-v3"
 
+CUTOUT_FILE = ModelFile(
+    "ZhengPeng7/BiRefNet_lite-matting",
+    "model.safetensors",
+    88_965_896,
+    revision="99c33412e3f58e1f33187abdc8c435c645243690",
+    sha256="ce8bcfc045e336322c0424a5863dcfb7e9ce8fed0a5fd4d1b2b20adf12d97243",
+)
+"""Optional MIT-licensed portrait matte, pinned to the architecture in render/_birefnet.py."""
+
 REPOS = {
     ANIMAGINE: "Animagine XL 4.0, the image model",
     REALVIS: "RealVisXL V5.0, the image model",
     ZIMAGE_TURBO: "Z-Image-Turbo, the image model",
     IP_ADAPTER: "IP-Adapter plus-face, for re-draws that keep the face",
     TAGGER: "WD EVA02 tagger, for the quality check",
+    CUTOUT_FILE.repo: "BiRefNet Lite Matting, optional transparent portrait backgrounds",
 }
 """Every repository a model can need, in the order they are listed."""
 
@@ -170,6 +184,8 @@ no reference picture, so it needs no IP-Adapter."""
 
 def files_for(model: str) -> tuple[ModelFile, ...]:
     """The files the image model `model` (a `style.model` key) needs."""
+    if model == CUTOUT_MODEL:
+        return (CUTOUT_FILE,)
     try:
         return MODELS[model]
     except KeyError:
@@ -226,6 +242,13 @@ def _snapshot_has(snapshot: Path | None, filename: str) -> bool:
         return False
 
 
+@functools.lru_cache(maxsize=8)
+def _file_digest(path: Path, stat_key: tuple[int, ...]) -> str:
+    """Avoid re-reading unchanged weights on every settings/status poll."""
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
 class HubCache:
     """The Hugging Face cache at `root`, read directly (layout: models--<org>--<name>/refs/main,
     snapshots/<commit>/<file>, blobs/)."""
@@ -243,13 +266,29 @@ class HubCache:
             return None
         return self.repo_dir(repo) / "snapshots" / commit if commit else None
 
+    def pinned_path(self, f: ModelFile) -> Path:
+        if f.revision == REVISION:
+            raise ValueError("the file has no pinned revision")
+        return self.repo_dir(f.repo) / "snapshots" / f.revision / f.filename
+
     def has(self, f: ModelFile) -> bool:
-        return _snapshot_has(self.snapshot(f.repo), f.filename)
+        if f.sha256 is None:
+            return _snapshot_has(self.snapshot(f.repo), f.filename)
+        path = self.pinned_path(f)
+        try:
+            st = path.stat()
+            key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            return st.st_size == f.size and _file_digest(path, key) == f.sha256
+        except OSError:
+            return False
 
     def missing_files(self, files: Iterable[ModelFile]) -> list[ModelFile]:
         """Resolve each repository's main reference once for this check."""
         snapshot = functools.cache(self.snapshot)
-        return missing(files, lambda f: _snapshot_has(snapshot(f.repo), f.filename))
+        return missing(
+            files,
+            lambda f: self.has(f) if f.sha256 else _snapshot_has(snapshot(f.repo), f.filename),
+        )
 
     def partial_bytes(self, repo: str) -> int:
         """Total size of unfinished blobs for cache inspection, including abandoned transfers."""
@@ -383,7 +422,13 @@ def hf_fetch(f: ModelFile, on_bytes: Callable[[int], None] | None = None) -> Non
         def set_transfer_postfix_str(self, postfix: str, refresh: bool = False) -> None:
             pass
 
-    hf_hub_download(f.repo, f.filename, revision=REVISION, tqdm_class=FileProgress)
+    options: dict[str, Any] = {}
+    if f.sha256:
+        cache = HubCache(hub_cache_root())
+        # The child only fetches missing/invalid files. Repair an existing corrupted blob.
+        if cache.pinned_path(f).is_file() and not cache.has(f):
+            options["force_download"] = True
+    hf_hub_download(f.repo, f.filename, revision=f.revision, tqdm_class=FileProgress, **options)
 
 
 def _missing_after_download(cache: HubCache, files: Sequence[ModelFile]) -> list[ModelFile]:

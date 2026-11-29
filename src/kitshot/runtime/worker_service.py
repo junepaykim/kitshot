@@ -16,9 +16,10 @@ from typing import Any
 from kitshot.core.job_records import Job, JobFilter
 from kitshot.core.kit_values import KitTable
 from kitshot.datasource.kits import load_kits
-from kitshot.persistence import db, jobs
+from kitshot.persistence import db, jobs, masks
 from kitshot.persistence.jobs import JobGone, load_career, queued_counts
 from kitshot.persistence.settings import load_settings
+from kitshot.pipeline.masking import FatalMaskError, MaskProcessor
 from kitshot.pipeline.publish import RELOAD_HINT, PublishError
 from kitshot.pipeline.worker import PRE_ENCODE_JOBS, Worker, WorkerBusy, fm_running, worker_lock
 from kitshot.render.gpu import describe as describe_gpu
@@ -64,8 +65,10 @@ class WorkerService:
         conn: sqlite3.Connection | None = None,
         link: Link | None = None,
         models_ready: Callable[[str], bool] | None = None,
+        mask_processor: MaskProcessor | None = None,
     ) -> None:
         self.db_path = db_path
+        self._mask_processor = mask_processor
         self._models_ready = models_ready
         """Whether the selected model's files are on this PC (models.ready_now), asked with
         `style.model` before each job; None: not asked, as with the tests' fake renderers."""
@@ -152,12 +155,15 @@ class WorkerService:
             return False
         conn = db.connect(self.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)
         try:
-            moved = jobs.skip(conn, job_id)
+            status = jobs.skip(conn, job_id)
         finally:
             conn.close()
-        if not moved:
+        if status is None:
             return False
-        self.log(f"Skipped {job.name}: drawn again after the rest of the queue.")
+        if status == "cancelled":
+            self.log(f"Skipped {job.name}: no longer selected for automatic portraits.")
+        else:
+            self.log(f"Skipped {job.name}: drawn again after the rest of the queue.")
         if exit_now is not None and self._leave("skipped", None, job):
             assert self._link is not None and self.exit is not None
             self._link.exit(self.exit)  # what serve_child would say, had it the chance
@@ -384,6 +390,7 @@ class WorkerService:
                 ),
                 career,
                 renderer_factory=self._renderer_factory,
+                mask_processor=self._mask_processor,
                 tagger_factory=self._tagger_factory,
                 fm_check=self._fm_check,
                 read_settings=lambda: load_settings(conn, self.defaults_path),
@@ -428,6 +435,29 @@ class WorkerService:
             self._leave("paused")
             return IDLE_POLL_SECONDS
 
+        if masks.has_work(conn, worker.career.id) and worker.cutouts.ready():
+            if self._waiting_for_fm(
+                worker, generate_now, lambda: masks.queued_count(conn, worker.career.id)
+            ):
+                return FM_POLL_SECONDS
+            task = masks.claim(conn, worker.career.id)
+            if task is not None:
+                with self._lock:
+                    if self._stop.is_set():
+                        return 0.0
+                    self._drawing = True
+                self._set("running", "Removing the portrait background", reason="cutout")
+                try:
+                    worker.process_mask(task)
+                finally:
+                    with self._lock:
+                        self._drawing = False
+                self._idle_since = None
+                self._unpublished = True
+                if not masks.has_work(conn, worker.career.id):
+                    self._publish_pending(worker)
+                return 0.0
+
         if generate_now:
             f = JobFilter(manual_always=True)
         else:
@@ -465,26 +495,10 @@ class WorkerService:
             )
             return FM_POLL_SECONDS
 
-        if not (generate_now or settings.schedule.generate_while_fm_running):
-            running = self._fm_check()
-            if running is None or running:
-                self._publish_pending(worker)
-                if worker.unload():
-                    self.log("FM27 is running: the GPU is free.")
-                    self._leave("freed")
-                why = (
-                    "FM27 is running"
-                    if running
-                    else "cannot tell whether FM27 is running (tasklist.exe failed)"
-                )
-                count = sum(queued_counts(conn, worker.career.id, f).values())
-                self._set(
-                    "waiting",
-                    f"{why}; {count} job(s) wait. Generate now overrides.",
-                    reason="fm_running" if running else "fm_unknown",
-                    count=count,
-                )
-                return FM_POLL_SECONDS
+        if self._waiting_for_fm(
+            worker, generate_now, lambda: sum(queued_counts(conn, worker.career.id, f).values())
+        ):
+            return FM_POLL_SECONDS
 
         job = ready[0]
         with self._lock:
@@ -513,7 +527,8 @@ class WorkerService:
             message = f"{type(exc).__name__}: {exc}"
             logger.error("job failed: %s (%s)", job.name, job.unique_id, exc_info=exc)
             if is_fatal(exc):
-                self._fault(message, job)
+                # A cutout failure happens after the portrait job committed successfully.
+                self._fault(message, None if isinstance(exc, FatalMaskError) else job)
                 return IDLE_POLL_SECONDS
             with self._lock:
                 self._paused = True
@@ -538,6 +553,33 @@ class WorkerService:
         self._publish_pending(worker)
         self._set("running", "next job", reason="next_job")
         return 0.0
+
+    def _waiting_for_fm(
+        self, worker: Worker, generate_now: bool, queued: Callable[[], int]
+    ) -> bool:
+        """Generation and mask inference follow the same GPU-use policy."""
+        if generate_now or worker.settings.schedule.generate_while_fm_running:
+            return False
+        running = self._fm_check()
+        if running is False:
+            return False
+        self._publish_pending(worker)
+        if worker.unload():
+            self.log("FM27 is running: the GPU is free.")
+            self._leave("freed")
+        why = (
+            "FM27 is running"
+            if running
+            else "cannot tell whether FM27 is running (tasklist.exe failed)"
+        )
+        count = queued()
+        self._set(
+            "waiting",
+            f"{why}; {count} job(s) wait. Generate now overrides.",
+            reason="fm_running" if running else "fm_unknown",
+            count=count,
+        )
+        return True
 
     def _idle(self, worker: Worker) -> None:
         """Why nothing is drawn: the queue is empty, or what is held back."""

@@ -40,6 +40,22 @@ def _digest(value: Any) -> str:
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 
 
+def selection_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
+    """Changes to the save or settings that can invalidate a settings page's scope estimates."""
+    return _digest([career_id, *_selection_state(conn)])
+
+
+def _selection_state(conn: sqlite3.Connection) -> tuple:
+    return tuple(
+        conn.execute(
+            "SELECT (SELECT MAX(id) FROM sync_runs),"
+            " (SELECT finished_at FROM sync_runs ORDER BY id DESC LIMIT 1),"
+            " (SELECT MAX(id) FROM settings_history),"
+            " (SELECT COUNT(*) FROM settings_history WHERE undone = 1)"
+        ).fetchone()
+    )
+
+
 def sync_went_wrong(sync: SyncStatus | None, conn: sqlite3.Connection) -> bool:
     """The last sync failed or had warnings: the sidebar's dot on Log (Phase 17d). Warnings are
     known only from this run's last sync; a failure is also in the database."""
@@ -88,13 +104,11 @@ def snapshot(
     db = list(
         conn.execute(
             "SELECT (SELECT MAX(id) FROM images), (SELECT MAX(updated_at) FROM jobs),"
-            " (SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running')),"
-            " (SELECT MAX(id) FROM sync_runs),"
-            " (SELECT finished_at FROM sync_runs ORDER BY id DESC LIMIT 1),"
-            " (SELECT MAX(id) FROM settings_history),"
-            " (SELECT COUNT(*) FROM settings_history WHERE undone = 1)"
+            " (SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running'))"
         ).fetchone()
     )
+    selection = _selection_state(conn)
+    db.extend(selection)
     side = sidebar(conn, career, worker, sync)
     # Any picture made, restored or removed changes the current set's sum of ids.
     current = list(
@@ -133,7 +147,11 @@ def snapshot(
         "poller": repr(poller),
     }
     return {
-        "status": {"rev": _digest(status), **side},
+        "status": {
+            "rev": _digest(status),
+            "selection_rev": _digest([status["career"], *selection]),
+            **side,
+        },
         "log": {"rev": _digest(log)},
         "pictures": {"rev": _digest([career.id if career else None, current, db[3]])},
     }

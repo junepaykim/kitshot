@@ -60,6 +60,7 @@ def reference_problem(
     settings: Settings,
     current: Mapping[str, Any] | sqlite3.Row | None,
     *,
+    gender: str,
     renderer_model: str | None = None,
     adapter: bool = True,
 ) -> str | None:
@@ -69,7 +70,7 @@ def reference_problem(
         return f"{model.name} takes no reference picture"
     if current is None or not current["master_path"]:
         return "no current picture"
-    if current["gender"] != settings.style.gender:
+    if current["gender"] != gender:
         return f"the current picture is of a {current['gender']}"
     if current["model"] != (renderer_model or model.repo):
         return f"the current picture was drawn by {current['model']}"
@@ -108,7 +109,9 @@ class ImageStore:
 
     def current_reference(self, unique_id: int) -> sqlite3.Row | None:
         return self.conn.execute(
-            "SELECT id, version, master_path, model, gender"
+            "SELECT id, version, master_path, model, gender,"
+            " CASE WHEN json_valid(render) THEN json_extract(render, '$.framing')"
+            " END AS framing"
             " FROM images WHERE career_id = ? AND unique_id = ? AND is_current = 1",
             (self.career.id, unique_id),
         ).fetchone()
@@ -130,7 +133,7 @@ class ImageStore:
         gender: str,
         aspect: str = "3:4",
     ) -> int:
-        """`gender` is who the picture shows: "woman" or "man" (`style.gender`); `aspect` its
+        """`gender` is who the picture shows: "woman" or "man"; `aspect` its
         shape, "3:4" or "1:1" (`picture.aspect` when it was drawn)."""
         cur = self.conn.execute(
             "INSERT INTO images (career_id, unique_id, version, reason, group_name, club_id,"

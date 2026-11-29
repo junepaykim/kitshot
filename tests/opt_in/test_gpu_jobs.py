@@ -75,7 +75,7 @@ def _env(conn: sqlite3.Connection, settings: Any, tmp_path: Path, model: str, ge
             data_dir=tmp_path / "data",
             fm_install_dir=tmp_path / "fm-install",
         ),
-        style=StyleSettings(model=model, gender=gender),
+        style=StyleSettings(model=model, player_gender="male" if gender == "man" else "female"),
         # The 3:4 sizes this file checks; square pictures (the default since 2026-11-22) are
         # test_gpu_square.py's.
         picture=PictureSettings(aspect="3:4"),

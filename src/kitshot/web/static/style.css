@@ -407,9 +407,20 @@ form.settings legend { font-weight: 600; padding: 0 6px; }
 .field { display: grid; grid-template-columns: minmax(12rem, 1fr) 14rem minmax(0, 1fr);
          gap: 4px 14px; align-items: center; padding: 3px 0; }
 .field > .name { min-width: 0; }
+#section-style .field { grid-template-columns: minmax(8rem, .7fr) minmax(0, 2fr) minmax(7rem, 1fr); }
+.portrait-group { font-size: 1em; margin: 12px 0 4px; }
+.portrait-help, .cutout-only { margin: 3px 0 8px; }
+.cutout-hint { display: none; }
+.portrait-style:not(:has([name="picture.background"][value="cutout"]:checked)) .cutout-only,
+.portrait-style:has([name="style.framing"][value="face"]:checked) .varied-hint,
+.portrait-style:has([name="style.framing"][value="varied"]:checked) .face-hint { display: none; }
+.portrait-style:has([name="picture.background"][value="cutout"]:checked):is(
+  :has([name="style.framing"][value="varied"]:checked), :has([name="picture.aspect"][value="3:4"]:checked),
+  [data-basic-aspect="3:4"]:not(:has([name="picture.aspect"]))
+) .cutout-hint { display: block; }
 .field > .control { display: flex; align-items: center; min-width: 0; }
-.field .control > select, .field .control > input[type=text]:not(.band) { width: 100%; box-sizing: border-box; }
-.field .control > input[type=number] { width: 8rem; box-sizing: border-box; }
+.field .control > select, .field .control > input[type=text]:not(.band, .cutoff-age) { width: 100%; box-sizing: border-box; }
+.field .control > input[type=number], .field .control > input.cutoff-age { width: 8rem; box-sizing: border-box; }
 .field .control > input[type=checkbox] { margin: 0; }
 /* The group tick boxes on one line with their default, over the control and default columns,
    a little apart from the row above (Phase 17k); a hint is a quiet line under the control. */
@@ -700,7 +711,8 @@ form.contents { display: contents; }
 .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 6px; }
 .choice { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px;
           border: 1px solid var(--line); border-radius: 8px; cursor: pointer; background: var(--card); }
-.choice:hover { background: var(--row); }
+.choice:has(input:enabled):hover { background: var(--row); }
+.choice:has(input:disabled) { cursor: default; }
 .choice input { position: absolute; opacity: 0; pointer-events: none; }
 .choice:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .choice:has(input:checked) .choice-name { color: var(--accent); }
@@ -912,3 +924,11 @@ dialog.lightbox[open] { animation: lb-in .15s ease-out; }
 .lb-caption a { color: inherit; overflow: hidden; text-overflow: ellipsis; }
 .lb-count, .lb-when { opacity: .75; font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { dialog.lightbox[open] { animation: none; } }
+
+
+/* Only the transparent part of a portrait reveals this subdued checkerboard. */
+img[src^="/pictures/"] {
+  background-color: #42464c;
+  background-image: repeating-conic-gradient(#393d42 0 25%, transparent 0 50%);
+  background-size: 16px 16px;
+}

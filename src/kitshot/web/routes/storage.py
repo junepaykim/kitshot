@@ -31,10 +31,11 @@ def create_router(deps: AppDependencies) -> APIRouter:
     router = APIRouter()
     ctx = deps.ctx
 
-    def selected_model() -> str:
+    def used_repos() -> set[str]:
         conn = deps.connect()
         try:
-            return deps.settings_now(conn).style.model
+            current = deps.settings_now(conn)
+            return cleanup.used_repos(current.style.model, current.picture.background)
         finally:
             conn.close()
 
@@ -58,7 +59,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
             """Bytes freed; None when the selected style uses the repository."""
             if action == "partial":
                 return cleanup.remove_partials(cache, repo)
-            if repo in cleanup.used_repos(selected_model()):
+            if repo in used_repos():
                 return None
             size = cleanup.folder_size(cache.repo_dir(repo))
             cleanup.remove_model(cache, repo)

@@ -89,7 +89,7 @@ class WorkerStatus:
 
 WORKER_REASONS = (
     "starting", "no_career", "queue_empty", "held", "paused", "paused_error", "models_missing",
-    "fm_running", "fm_unknown", "other_worker", "drawing", "next_job", "job_error", "retrying",
+    "fm_running", "fm_unknown", "other_worker", "drawing", "cutout", "next_job", "job_error", "retrying",
     "crashed", "gpu_fault", "gpu_fault_child", "restarting", "gave_up", "stopped",
 )  # fmt: skip
 """Every WorkerStatus.reason: a page words each one (message catalog "worker.reason.<code>")."""
@@ -184,6 +184,7 @@ class SyncResult:
 class SyncControl(Protocol):
     """One claimed sync at a time, either in the caller's thread or in the background."""
 
+    def recover_if_pending(self) -> None: ...
     def start(self) -> bool: ...
     def run(self, save: Path | None = None, trigger: str = "sync now") -> SyncOutcome | None: ...
     def status(self) -> SyncStatus: ...

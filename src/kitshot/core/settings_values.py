@@ -9,6 +9,8 @@ from typing import Any
 
 from kitshot.core.traits import BodyThresholds
 
+CUTOUT_MODEL = "birefnet_lite_matting"
+
 GROUP_NAMES = ("a", "b", "c")
 
 LANGUAGE_CHOICES = ("auto", "en", "ko")
@@ -68,7 +70,10 @@ MODEL_CHOICES = tuple(IMAGE_MODELS)
 lists them: RealVisXL, Z-Image-Turbo, then Animagine (user, 2026-11-25)."""
 WOMAN, MAN = "woman", "man"
 GENDER_CHOICES = (WOMAN, MAN)
-"""`style.gender`: everyone is drawn as a woman or as a man (user, 2026-11-20)."""
+"""The gender recorded with an image and its prompt."""
+GENERATION_GENDERS = ("in_game", "male", "female")
+PORTRAIT_FRAMINGS = ("face", "varied")
+PICTURE_BACKGROUNDS = ("studio", "cutout")
 
 ASPECTS: dict[str, tuple[int, int]] = {"3:4": (3, 4), "1:1": (1, 1)}
 """`picture.aspect`: the shape of pictures drawn from now on, width to height (Phase 16g). Each
@@ -245,6 +250,7 @@ class PictureSettings:
 
     aspect: str = "1:1"
     """A key of ASPECTS. A change re-draws nobody; each picture keeps its own shape."""
+    background: str = "studio"
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,13 +362,23 @@ class RenderSettings:
 
 @dataclass(frozen=True, slots=True)
 class StyleSettings:
-    """How everyone is drawn: one model and one gender for players, staff and media alike.
-    A change applies to pictures drawn from then on; it re-draws nobody by itself."""
+    """Model and appearance preferences for future portraits."""
 
     model: str
-    """A key of MODEL_CHOICES."""
-    gender: str
-    """A key of GENDER_CHOICES."""
+    player_gender: str = "in_game"
+    staff_gender: str = "in_game"
+    framing: str = "face"
+
+    def portrait_gender(
+        self, *, staff_or_media: bool, female: bool | None, club_gender: str | None = None
+    ) -> str:
+        """Players without a gender flag fall back to their team's gender."""
+        choice = self.staff_gender if staff_or_media else self.player_gender
+        if choice == "in_game":
+            if female is None:
+                female = not staff_or_media and club_gender == "women"
+            return WOMAN if female else MAN
+        return WOMAN if choice == "female" else MAN
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,6 +1,6 @@
 [package]
 name = "kitshot-native"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Rust versions of Kitshot's CPU-bound picture work, for Python through PyO3."
 publish = false

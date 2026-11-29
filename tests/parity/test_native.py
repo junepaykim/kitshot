@@ -204,3 +204,42 @@ def test_a_missing_master_raises_oserror_either_way(tmp_path: Path) -> None:
     for rust in (True, False):
         with pytest.raises(OSError):
             published_bytes(tmp_path / "missing.png", 128, rust=rust)
+
+
+@pytest.mark.parametrize("aspect", ["1:1", "3:4"])
+def test_cutout_encoder_preserves_soft_edges_over_light_and_dark(
+    tmp_path: Path, aspect: str
+) -> None:
+    # The green studio outside the silhouette should never bleed into its red contour.
+    size = (160, 160)
+    source = Image.new("RGB", size, "green")
+    alpha = Image.new("L", size, 0)
+    ImageDraw.Draw(source).ellipse((22, 10, 138, 158), fill=(246, 90, 55))
+    for inset, opacity in [(0, 25), (1, 105), (2, 192), (3, 255)]:
+        ImageDraw.Draw(alpha).ellipse(
+            (22 + inset, 10 + inset, 138 - inset, 158 - inset), fill=opacity
+        )
+    path, mask = master(tmp_path, "subject.png", source), master(tmp_path, "matte.png", alpha)
+    assert hasattr(native.ext, "encode_cutout")
+    result = Image.open(io.BytesIO(published_bytes(path, 96, aspect, mask=mask)))
+    reference = Image.open(io.BytesIO(published_bytes(path, 96, aspect, mask=mask, rust=False)))
+    assert result.mode == reference.mode == "RGBA"
+    assert result.size == reference.size == ((96 if aspect == "1:1" else 72), 96)
+    assert result.getchannel("A").getextrema() == (0, 255)
+    assert sum(result.getchannel("A").histogram()[31:220]) > 0
+    for color in ("white", "black"):
+        bg = Image.new("RGBA", result.size, color)
+        diff = ImageChops.difference(
+            Image.alpha_composite(bg, result).convert("RGB"),
+            Image.alpha_composite(bg, reference).convert("RGB"),
+        )
+        # Compare the visible composite: straight RGB at alpha zero has no color meaning.
+        assert diff.getbbox() is None
+    assert result.getchannel("A").tobytes() == reference.getchannel("A").tobytes()
+    # Recolour only completely transparent source pixels. They cannot tint hair or shirt edges.
+    changed = source.copy()
+    changed.paste("magenta", mask=alpha.point(lambda a: 255 if a == 0 else 0))
+    other = master(tmp_path, "changed-studio.png", changed)
+    adjusted = Image.open(io.BytesIO(published_bytes(other, 96, aspect, mask=mask)))
+    assert adjusted.tobytes() == result.tobytes()
+    assert Image.open(path).mode == "RGB"

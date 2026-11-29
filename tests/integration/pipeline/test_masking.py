@@ -1,0 +1,164 @@
+"""Checked RGB masters can gain an alpha mask independently of diffusion and publishing."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from factories import player, snapshot
+from fakes import FakeRenderer, FakeTagger
+from PIL import Image
+
+from kitshot.datasource.kits import load_kits
+from kitshot.persistence import masks
+from kitshot.persistence.settings import load_settings, set_overrides
+from kitshot.pipeline.masking import MaskProcessor
+from kitshot.pipeline.sync import run_sync
+from kitshot.runtime.worker_service import WorkerService
+
+
+def alpha(image):
+    mask = Image.new("L", image.size)
+    mask.paste(255, (1, 1, image.width - 1, image.height - 1))
+    return mask
+
+
+@pytest.fixture
+def source(conn, config_file):
+    settings = load_settings(conn, config_file)
+    run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+    data = settings.paths.data_dir
+    master = data / "masters" / "example" / "v001.png"
+    master.parent.mkdir(parents=True)
+    Image.new("RGB", (35, 45), "red").save(master)
+    image_id = conn.execute(
+        "INSERT INTO images (career_id,unique_id,version,reason,group_name,model,prompt,"
+        " negative_prompt,seed,master_path,check_result,is_current,created_at)"
+        " VALUES(1,1001,1,'initial','a','example','p','',1,?,'{\"passed\":true}',1,'now')",
+        (master.relative_to(data).as_posix(),),
+    ).lastrowid
+    conn.execute("UPDATE jobs SET status='done'")
+    return data, master, image_id
+
+
+@pytest.mark.parametrize("override", ["generate now", "while FM runs"])
+def test_batch_is_explicit_deduplicated_and_masks_without_rendering(
+    conn, config_file, source, override
+):
+    data, master, image_id = source
+
+    def no_generation(*_):
+        pytest.fail("A mask-only batch must not load diffusion or the tagger")
+
+    proc = MaskProcessor(lambda _: alpha, lambda _: True)
+    svc = WorkerService(
+        data / "facegen.db",
+        defaults_path=config_file,
+        conn=conn,
+        kits=load_kits(),
+        renderer_factory=no_generation,
+        tagger_factory=no_generation,
+        mask_processor=proc,
+        models_ready=no_generation,
+        fm_check=lambda: True,
+    )
+    status = lambda: masks.batch_status(conn, 1, masks.MODEL, data)
+    assert svc.step() > 0 and status().eligible == 1
+    assert masks.enqueue_batch(conn, 1, masks.MODEL, data) == 1
+    assert masks.enqueue_batch(conn, 1, masks.MODEL, data) == 0
+    svc.pause()
+    assert svc.step() > 0 and status().queued == 1
+    svc.resume()
+    assert svc.step() > 0 and status().queued == 1 and svc.status().reason == "fm_running"
+    assert not proc.loaded
+    # Even with FM open and inference held back, the RGB copy was published on the CPU.
+    dest = conn.execute("SELECT published_path FROM images WHERE id=?", (image_id,)).fetchone()[0]
+    with Image.open(Path(dest)) as plain:
+        assert plain.mode == "RGB"
+    if override == "generate now":
+        assert svc.generate_now()
+    else:
+        set_overrides(conn, {"schedule.generate_while_fm_running": True}, config_file)
+    assert svc.step() == 0 and status().done == 1
+    mask = data / masks.mask_path(conn, image_id, master.relative_to(data).as_posix(), masks.MODEL)
+    with Image.open(mask) as im:
+        assert im.mode == "L" and im.size == (35, 45) and im.getextrema() == (0, 255)
+    with Image.open(master) as im:
+        assert im.mode == "RGB" and im.getpixel((0, 0)) == (255, 0, 0)
+    assert masks.enqueue_batch(conn, 1, masks.MODEL, data) == 0
+    mask.unlink()
+    assert status().eligible == 1 and status().done == 0
+    assert masks.enqueue_batch(conn, 1, masks.MODEL, data) == 1
+
+
+def test_interrupt_resume_and_pick_during_mask_never_attaches_to_another_source(conn, source):
+    data, master, image_id = source
+    masks.enqueue_batch(conn, 1, masks.MODEL, data)
+    old = masks.claim(conn, 1)
+    masks.recover(conn)
+    task = masks.claim(conn, 1)
+    assert old.revision < task.revision
+    picked = master.with_name("v001-pick-a0c1.png")
+    Image.new("RGB", (35, 45), "blue").save(picked)
+
+    def pick_during_inference(image):
+        conn.execute(
+            "UPDATE images SET master_path=? WHERE id=?",
+            (picked.relative_to(data).as_posix(), image_id),
+        )
+        return alpha(image)
+
+    proc = MaskProcessor(lambda _: pick_during_inference, lambda _: True)
+    proc.process(conn, 1, data, task, lambda: True, lambda *_: None)
+    assert masks.batch_status(conn, 1, masks.MODEL, data) == masks.MaskBatchStatus(1, 0, 0, 0, 0)
+    assert not conn.execute("SELECT * FROM image_masks").fetchall()
+
+
+def test_missing_or_failed_mask_does_not_enqueue_a_redraw(conn, source):
+    data, _, _ = source
+    masks.enqueue_batch(conn, 1, masks.MODEL, data)
+    proc = MaskProcessor(lambda _: lambda im: Image.new("L", im.size, 255), lambda _: True)
+    proc.process(conn, 1, data, masks.claim(conn, 1), lambda: True, lambda *_: None)
+    assert masks.batch_status(conn, 1, masks.MODEL, data) == masks.MaskBatchStatus(1, 0, 0, 0, 1)
+    assert masks.enqueue_batch(conn, 1, masks.MODEL, data) == 1
+    assert not conn.execute("SELECT id FROM jobs WHERE status='queued'").fetchall()
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_new_passed_portrait_masks_only_when_requested_and_installed(conn, config_file, available):
+    settings = set_overrides(conn, {"picture.background": "cutout"}, config_file)
+    run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+    calls = []
+
+    def make_mask(image):
+        calls.append(image.size)
+        return alpha(image)
+
+    proc = MaskProcessor(lambda _: make_mask, lambda _: available)
+    service = WorkerService(
+        settings.paths.db_path,
+        defaults_path=config_file,
+        conn=conn,
+        kits=load_kits(),
+        renderer_factory=FakeRenderer,
+        tagger_factory=FakeTagger,
+        mask_processor=proc,
+        models_ready=lambda _: True,
+        fm_check=lambda: False,
+    )
+    assert service.step() == 0
+    assert len(calls) == int(available)
+    assert masks.batch_status(conn, 1, masks.MODEL, settings.paths.data_dir).done == int(available)
+    if not available:
+        proc._available = lambda _: True
+        assert service.step() > 0 and not calls
+
+
+def test_restoring_a_master_does_not_revive_a_superseded_batch(conn, source):
+    data, original, image_id = source
+    name = original.relative_to(data).as_posix()
+    assert masks.enqueue_batch(conn, 1, masks.MODEL, data) == 1
+    conn.execute("UPDATE images SET master_path='masters/picked.png' WHERE id=?", (image_id,))
+    conn.execute("UPDATE images SET master_path=? WHERE id=?", (name, image_id))
+    assert not masks.has_work(conn, 1)
+    assert masks.batch_status(conn, 1, masks.MODEL, data).eligible == 1

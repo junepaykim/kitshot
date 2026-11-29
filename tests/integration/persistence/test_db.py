@@ -75,10 +75,11 @@ def test_state_migration_preserves_history_constraints_and_restored_sheet() -> N
     jobs_before = [tuple(r) for r in conn.execute("SELECT * FROM jobs")]
     db.migrate(conn)
     images_after = [tuple(r) for r in conn.execute("SELECT * FROM images ORDER BY id")]
-    assert [r[:-3] for r in images_after] == images_before
-    assert [r[-3] for r in images_after] == ["woman", "woman"]  # gender (migration 13)
-    assert [r[-2] for r in images_after] == ["3:4", "3:4"]  # aspect (migration 14)
-    assert [r[-1] for r in images_after] == [None, None]  # flagged_at (migration 17)
+    assert [r[: len(images_before[0])] for r in images_after] == images_before
+    assert [r[len(images_before[0]) :] for r in images_after] == [
+        ("woman", "3:4", None, "studio"),
+        ("woman", "3:4", None, "studio"),
+    ]
     jobs_after = [tuple(r) for r in conn.execute("SELECT * FROM jobs")]
     assert [r[:-3] for r in jobs_after] == jobs_before
     assert [r[-1] for r in jobs_after] == [0]  # skipped (migration 17)
@@ -362,9 +363,12 @@ def test_migration_15_keeps_a_database_with_pictures_drawing_3_by_4() -> None:
         " VALUES (1, 7, 1, 'initial', 'a', 'm', 'p', 'n', 1, 'now')"
     )
     assert db.migrate(drawn) == len(db.MIGRATIONS)
+    db.rename_settings(drawn)
     s = load_settings(drawn)
     assert s.picture.aspect == "3:4"
-    assert s.overridden - {"style.model", "style.gender"} == {"picture.aspect"}  # + migration 18
+    assert s.overridden - {"style.model", "style.player_gender", "style.staff_gender"} == {
+        "picture.aspect"
+    }  # + migration 18
 
     chosen = _at_version(14)
     chosen.execute(
@@ -376,6 +380,7 @@ def test_migration_15_keeps_a_database_with_pictures_drawing_3_by_4() -> None:
         "INSERT INTO settings (key, value, updated_at) VALUES ('picture.aspect', '\"1:1\"', 'x')"
     )
     db.migrate(chosen)
+    db.rename_settings(chosen)
     assert load_settings(chosen).picture.aspect == "1:1"  # a choice already made stays
 
 
@@ -385,7 +390,11 @@ def test_migration_18_keeps_a_database_with_pictures_drawing_anime_women() -> No
     fresh = _at_version(17)
     assert db.migrate(fresh) == len(db.MIGRATIONS)
     s = load_settings(fresh)
-    assert (s.style.model, s.style.gender) == ("realvis", "man")
+    assert (s.style.model, s.style.player_gender, s.style.staff_gender) == (
+        "realvis",
+        "in_game",
+        "in_game",
+    )
     assert fresh.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
 
     drawn = _at_version(17)
@@ -395,9 +404,14 @@ def test_migration_18_keeps_a_database_with_pictures_drawing_anime_women() -> No
         " VALUES (1, 7, 1, 'initial', 'a', 'm', 'p', 'n', 1, 'now')"
     )
     assert db.migrate(drawn) == len(db.MIGRATIONS)
+    db.rename_settings(drawn)
     s = load_settings(drawn)
-    assert (s.style.model, s.style.gender) == ("animagine", "woman")
-    assert s.overridden == {"style.model", "style.gender"}
+    assert (s.style.model, s.style.player_gender, s.style.staff_gender) == (
+        "animagine",
+        "female",
+        "female",
+    )
+    assert s.overridden == {"style.model", "style.player_gender", "style.staff_gender"}
 
     chosen = _at_version(17)
     chosen.execute(
@@ -409,8 +423,13 @@ def test_migration_18_keeps_a_database_with_pictures_drawing_anime_women() -> No
         "INSERT INTO settings (key, value, updated_at) VALUES ('style.model', '\"zimage_turbo\"', 'x')"
     )
     db.migrate(chosen)
+    db.rename_settings(chosen)
     s = load_settings(chosen)
-    assert (s.style.model, s.style.gender) == ("zimage_turbo", "woman")  # a choice stays
+    assert (s.style.model, s.style.player_gender, s.style.staff_gender) == (
+        "zimage_turbo",
+        "female",
+        "female",
+    )  # a choice stays
 
 
 def test_migration_16_keeps_the_reasons_text_until_the_next_classification(
@@ -501,6 +520,33 @@ def _history(conn: sqlite3.Connection, before: dict, after: dict) -> None:
         "INSERT INTO settings_history (at, label, before, after) VALUES ('now', 'edit', ?, ?)",
         (json.dumps(before), json.dumps(after)),
     )
+
+
+def test_old_global_gender_converts_both_role_choices_and_undo_sides(tmp_path: Path) -> None:
+    from kitshot.pipeline import settings_history
+
+    path = tmp_path / "settings.db"
+    with closing(db.connect(path)) as conn:
+        conn.execute(
+            "INSERT INTO settings VALUES ('style.gender', ?, '2026-11-01')", (json.dumps("woman"),)
+        )
+        _history(conn, {"style.gender": "man"}, {"style.gender": "woman"})
+    with closing(db.connect(path)) as conn:
+        style = load_settings(conn).style
+        assert (style.player_gender, style.staff_gender) == ("female", "female")
+        assert db.rename_settings(conn) == 0
+        settings_history.undo(conn)
+        style = load_settings(conn).style
+        assert (style.player_gender, style.staff_gender) == ("male", "male")
+        settings_history.redo(conn)
+        style = load_settings(conn).style
+        assert (style.player_gender, style.staff_gender) == ("female", "female")
+        settings_history.save_defaults(conn)
+        assert (
+            load_settings(conn).style.player_gender
+            == load_settings(conn).style.staff_gender
+            == "in_game"
+        )
 
 
 def test_the_detail_pass_switch_is_renamed_to_its_size_at_connect(tmp_path: Path) -> None:

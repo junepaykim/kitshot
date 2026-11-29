@@ -8,6 +8,7 @@ either `run_child` with a fake fetch, or a small script standing in for it.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import sys
@@ -142,7 +143,9 @@ def test_each_model_downloads_the_files_it_loads() -> None:
             f"{repo}/{filename}" for repo, filenames in repos.items() for filename in filenames
         }, model
         assert list(dict.fromkeys(f.repo for f in files)) == list(repos)  # the model first
-    assert set(models.REPOS) == {repo for repos in expected.values() for repo in repos}
+    image_repos = {repo for repos in expected.values() for repo in repos}
+    assert models.CUTOUT_FILE.repo not in image_repos
+    assert set(models.REPOS) == image_repos | {models.CUTOUT_FILE.repo}
     with pytest.raises(ValueError, match="no image model"):
         files_for("flux")
 
@@ -743,3 +746,46 @@ def test_a_confirmed_download_is_for_the_model_shown(tmp_path: Path) -> None:
         command=command, interactive=lambda: True, ask=lambda q: asked.append(q) or "y",
     )  # fmt: skip
     assert code == 0 and "11.6 GB" in asked[0]
+
+
+def test_optional_cutout_only_downloads_after_specific_consent(tmp_path: Path) -> None:
+    cache = HubCache(tmp_path)
+    model = models.CUTOUT_MODEL
+    plan = status(model, cache)
+    assert plan.files == plan.missing == (models.CUTOUT_FILE,)
+    assert plan.total_bytes == 88_965_896
+    for generator in MODEL_CHOICES:
+        assert models.CUTOUT_FILE not in files_for(generator)
+    out = io.StringIO()
+    assert cmd_models(args(model=model), out, cache=cache) == 1
+    assert f"--model {model} --download" in out.getvalue()
+    ask = Mock(return_value="n")
+    assert (
+        cmd_models(
+            args(model=model, download=True), out, cache=cache, interactive=lambda: True, ask=ask
+        )
+        == 3
+    )
+    assert "89 MB" in ask.call_args.args[0]
+    assert not any(tmp_path.iterdir())
+
+
+def test_pinned_model_accepts_only_matching_content_in_its_revision(tmp_path: Path) -> None:
+    data = b"local test weights"
+    spec = ModelFile(
+        "example/cutout",
+        "model.safetensors",
+        len(data),
+        revision="a" * 40,
+        sha256=hashlib.sha256(data).hexdigest(),
+    )
+    cache = HubCache(tmp_path)
+    put(tmp_path, spec, data)
+    assert not cache.has(spec)  # main points at a different revision
+    path = cache.pinned_path(spec)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"x" * len(data))
+    assert cache.missing_files([spec]) == [spec]
+    out = io.StringIO()
+    assert run_child(out, files=(spec,), cache=cache, fetch=lambda _: path.write_bytes(data)) == 0
+    assert cache.has(spec) and not cache.missing_files([spec])

@@ -124,7 +124,11 @@
     {% set quality = namespace(table=false) %}
     {% for section, title, note, fds in tabs.quality %}
       {% if section == "style" %}
-        {% call section_box(section, title, note, fds) %}{{ field(f["picture.aspect"], errors) }}{% endcall %}
+        <fieldset id="section-style">
+          <legend>{{ t("settings.title.style") }}</legend>
+          <p class="muted small">{{ t("settings.note.style") }}</p>
+          {% include "_portrait_style.html" %}
+        </fieldset>
       {% elif section.startswith("groups.") %}
         {% if not quality.table %}{% set quality.table = true %}
         <fieldset id="section-groups">
@@ -219,7 +223,7 @@
     </table>
     {% if update %}<form method="post" action="/update/check" class="buttons"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="/settings/advanced#about"><button>{{ t("settings.info.update_check") }}</button></form>{% endif %}
   </div>
-  {% include "_storage.html" %}
+  <div data-part="storage">{% include "_storage.html" %}</div>
   <form method="post" action="/settings" class="settings" data-autosave>{{ form_head("system") }}
     {% for section, title, note, fds in tabs.system %}
       {% if section == "database_ids" %}

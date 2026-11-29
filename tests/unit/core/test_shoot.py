@@ -35,6 +35,7 @@ from kitshot.core.shoot import (
     shoot_for,
 )
 from kitshot.core.traits import HAIR_COLOUR, CharacterSheet
+from kitshot.core.wardrobe import dress
 from kitshot.datasource.kits import COLOURS, Kit
 
 COLCHESTER = Kit(shirt=("blue", "white"), pattern="stripes", shorts="blue")
@@ -272,6 +273,10 @@ def test_backdrop_words() -> None:
     assert only_grey == DEFAULT_BACKDROP  # one colour left: never two-tone
 
 
-def test_staff_prompts_keep_the_grey_backdrop() -> None:
-    p = build_prompt(SHEET, "W07", RED, "crossed")
-    assert "standing, simple background, grey background, sportswear" in p.positive
+def test_face_prompts_keep_the_default_grey_backdrop() -> None:
+    staff = dress(RED, "coach", "track jacket", "whistle")
+    for wear, clothing in ((RED, CONTENT_POSITIVE), (staff, "long sleeves, sportswear")):
+        positive = build_prompt(SHEET, "W07", wear, "crossed", framing="face").positive
+        assert "portrait, close-up, head and shoulders" in positive
+        assert "crossed arms" not in positive and "standing" not in positive
+        assert f"simple background, grey background, {clothing}, {QUALITY}" in positive

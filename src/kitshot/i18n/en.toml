@@ -802,7 +802,7 @@ body = "Height and build"
 personality = "Personality"
 schedule = "Running"
 render = "Rendering"
-style = "Picture style"
+style = "Appearance and style"
 display = "Language and look"
 notifications = "Notifications"
 updates = "Updates"
@@ -934,6 +934,47 @@ dark = "Dark"
 realvis = "Photo · Standard (RealVisXL)"
 zimage_turbo = "Photo · High quality (Z-Image-Turbo)"
 animagine = "Anime (Animagine XL)"
+
+
+[settings.choice.generation_gender]
+in_game = "In-game gender"
+male = "Always male"
+female = "Always female"
+
+[settings.choice.framing]
+face = "Face-centered headshot"
+varied = "Varied framing"
+
+[settings.choice.background]
+studio = "Studio background (default)"
+cutout = "Cutout (transparent)"
+
+[settings.short_model]
+realvis = "Standard photo"
+zimage_turbo = "High-quality photo"
+animagine = "Anime"
+
+[settings.portrait]
+gender = "Generated gender"
+background_help = "Remove the background to match the default FM cutout facepack."
+face_help = "A head-and-shoulders crop keeps the face easy to see in game."
+varied_help = "Portraits can include the upper body and a wider range of poses."
+combination_help = "💡 To match existing FM cutout facepacks, choose the face-centred headshot."
+
+[settings.cutout]
+download = "Download"
+size = "Cutout model required ({size})"
+batch = "Convert existing portraits ({count:,})"
+processing = "{count:,} pending or processing"
+failed = "{count:,} failed. You can retry them in the next batch."
+no_career = "Load a career to convert its existing portraits."
+unavailable = "Background removal is unavailable in this session."
+model_required = "Download the background removal model first."
+select_first = "Select Cutout to use this action."
+career_changed = "The active career changed. Reload settings and check its count."
+added = "Queued {count:,} for background removal."
+downloading = "Downloading the background removal model ({percent}%)."
+download_failed = "The download was interrupted. Select Download to retry."
 
 [settings.choice.gender]
 woman = "Woman"
@@ -1215,6 +1256,7 @@ updating_title = "Updating Kitshot"
 updating = "Kitshot closes now and a window shows the update to {version}. When it is done, Kitshot starts again by itself."
 
 [worker.reason]
+cutout = "Removing the portrait background"
 starting = "Starting…"
 no_career = "No career yet: generating starts once Kitshot has read a save."
 queue_empty = "Every picture is up to date. New ones are queued when FM27 saves."
@@ -1246,6 +1288,7 @@ reroll = "Generating {name} · new face · {group}"
 redraw = "Generating {name} · new picture · {group}"
 
 [worker.short]
+cutout = "Background removal"
 starting = "Starting"
 no_career = "No career yet"
 queue_empty = "Idle"
@@ -1421,6 +1464,7 @@ paused = "Paused."
 nobody = "Nobody in this save gets a picture yet. Check the group thresholds in Settings."
 
 [models.repo]
+"ZhengPeng7/BiRefNet_lite-matting" = "BiRefNet Lite Matting · transparent portrait backgrounds"
 "cagliostrolab/animagine-xl-4.0" = "Animagine XL 4.0, the image model"
 "SG161222/RealVisXL_V5.0" = "RealVisXL V5.0, the image model"
 "Tongyi-MAI/Z-Image-Turbo" = "Z-Image-Turbo, the image model"

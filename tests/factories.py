@@ -238,7 +238,9 @@ MANUAL: dict[str, object] = {
     "age.staff.mode": "manual",
     "picture.aspect": "3:4",
     "style.model": "animagine",
-    "style.gender": "woman",
+    "style.player_gender": "female",
+    "style.staff_gender": "female",
+    "style.framing": "varied",
 }
 """The overrides this small made-up world was written for: my league's cutoffs as numbers set
 by hand (Manual, Phase 16), the old thresholds as "at least" N+1 (my league B CA 131 or PA 151,

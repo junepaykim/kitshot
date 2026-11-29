@@ -7,6 +7,7 @@ from datetime import date
 
 from kitshot.core.domain import GroupName, JobKind
 from kitshot.core.records import Personality
+from kitshot.core.settings_values import StyleSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,15 @@ class Job:
     """"journalist" or "press officer": dressed for their work, aged by the media table."""
     nation: int | None = None
     """The game's database ID of the person's nation (core/nations.py): a man's look."""
+    female: bool | None = None
+    club_gender: str | None = None
+
+    def portrait_gender(self, style: StyleSettings) -> str:
+        return style.portrait_gender(
+            staff_or_media=self.staff or self.media_role is not None,
+            female=self.female,
+            club_gender=self.club_gender,
+        )
 
 
 @dataclass(frozen=True, slots=True)

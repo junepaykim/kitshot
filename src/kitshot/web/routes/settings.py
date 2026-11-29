@@ -14,17 +14,17 @@ from kitshot.core import presets
 from kitshot.core.age import PLAYER_TABLES, TABLES
 from kitshot.core.settings_values import FOUND
 from kitshot.i18n import Translator
-from kitshot.persistence import photo_index
+from kitshot.persistence import db, masks, photo_index
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import SettingsError, folder_not_set_message, load_defaults
 from kitshot.pipeline import settings_history
 from kitshot.pipeline.settings_history import Outcome
 from kitshot.setup import hardware
+from kitshot.setup.models import gigabytes
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import (
     blamed_keys,
     change_lines,
-    choices_of,
     describe_key,
     form_of,
     input_text,
@@ -32,6 +32,7 @@ from kitshot.web.forms import (
     look_words,
     parse_settings_changes,
     parse_settings_form,
+    setting_field,
     settings_sections,
     settings_tabs,
     tab_anchors,
@@ -168,6 +169,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     wake = deps.wake
     templates = presentation.templates
 
+    def wake_after_settings(outcome: Outcome) -> None:
+        keys = {key for entry in outcome.entries for key in entry.after}
+        if keys - {"picture.background"}:
+            wake()
+        if "picture.background" in keys:
+            deps.wake_publication()
+
     # Each change is saved as it is made (the page's script posts to /settings/save) and can
     # be undone; settings_history.py keeps the history. Without the script, the page's Save
     # button posts the whole form.
@@ -240,6 +248,73 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "can_open": ctx.open_folder is not None and current.paths.fm_user_dir is not None,
         }
 
+    def cutout_context(conn: sqlite3.Connection) -> dict[str, Any]:
+        status = ctx.models(masks.MODEL) if ctx.models else None
+        download = ctx.download.status() if ctx.download else None
+        career_id = db.active_career_id(conn)
+        batch = (
+            masks.batch_status(conn, career_id, masks.MODEL, deps.data_dir)
+            if status and status.ready and career_id is not None
+            else None
+        )
+        return {
+            "mask_model": status,
+            "mask_download": download,
+            "mask_model_key": masks.MODEL,
+            "mask_batch": batch,
+            "mask_career": career_id,
+            "download_size": gigabytes(status.missing_bytes) if status else None,
+        }
+
+    @router.get("/settings/cutout/status", response_class=HTMLResponse)
+    def cutout_status(request: Request, conn: sqlite3.Connection = Conn) -> Response:
+        return presentation.fragment(request, "_cutout_status.html", conn, **cutout_context(conn))
+
+    @router.post("/settings/cutout/{action}")
+    async def cutout_action(action: str, request: Request) -> Response:
+        form = await form_of(request)
+        back = _safe_next(str(form.get("next") or ""), BASIC)
+
+        def apply() -> Response:
+            conn = deps.connect()
+            try:
+                t = deps.translator(request, conn)
+                if settings_now(conn).picture.background != "cutout":
+                    return _redirect(back, err=t("settings.cutout.select_first"))
+                if ctx.models is None:
+                    return _redirect(back, err=t("msg.models.absent"))
+                status = ctx.models(masks.MODEL)
+                if action == "download":
+                    if form.get("confirm") != "download" or ctx.download is None:
+                        return _redirect(back, err=t("msg.models.confirm"))
+                    if status.ready:
+                        return _redirect(back, msg=t("msg.models.here"))
+                    size = gigabytes(status.missing_bytes)
+                    if not status.enough_space:
+                        return _redirect(
+                            back, err=t("msg.models.space", size=size, folder=status.cache)
+                        )
+                    if not ctx.download.start(masks.MODEL):
+                        return _redirect(back, err=t("msg.models.running"))
+                    return _redirect(back, msg=t("msg.models.started", size=size))
+                if action != "batch":
+                    raise HTTPException(404)
+                if not status.ready:
+                    return _redirect(back, err=t("settings.cutout.model_required"))
+                career = db.active_career_id(conn)
+                if career is None or form.get("career_id") != str(career):
+                    return _redirect(back, err=t("settings.cutout.career_changed"))
+                try:
+                    count = masks.enqueue_batch(conn, career, masks.MODEL, deps.data_dir)
+                except ValueError:
+                    return _redirect(back, err=t("settings.cutout.career_changed"))
+                wake()
+                return _redirect(back, msg=t("settings.cutout.added", count=count))
+            finally:
+                conn.close()
+
+        return await run_in_threadpool(apply)
+
     def basic_page(request: Request, conn: sqlite3.Connection) -> Response:
         """Who gets a picture, the quality preset and when to draw, on one screen (Phase 12g)."""
         defaults = load_defaults(ctx.defaults_path)
@@ -296,6 +371,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             # The bar's legend for the dot shows only while a setting differs (Phase 17j).
             changed_any=any(f.changed for f in fields.values()),
             values=shown,
+            **(cutout_context(conn) if shown["picture.background"] == "cutout" else {}),
             card=deps.card.known(),
             **live_parts(conn, current, career.id if career else None, t),
             info={
@@ -305,7 +381,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "photos": photo_index.status(conn),
             },
             update=deps.update_offer(),
-            storage=storage_view(ctx, current.style.model),
+            storage=storage_view(ctx, current.style.model, current.picture.background),
             folders=folders_of(request, current, t),
             sections=sections,
             errors=errors or {},
@@ -462,7 +538,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     nothing = {"undo": "msg.settings.no_undo", "redo": "msg.settings.no_redo"}
                     key = nothing.get(str(action), "msg.settings.nothing")
                     return _redirect(back, msg=t(key))
-                wake()
+                wake_after_settings(outcome)
                 return _redirect(back, msg=outcome_message(verb, outcome, t))
             finally:
                 conn.close()
@@ -516,8 +592,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 # A new language or theme: the page shows it once it loads again. The texts
                 # below are already in the language as saved.
                 t = deps.translator(request, conn)
-                if outcome.changed:
-                    wake()
+                wake_after_settings(outcome)
                 # The values as stored (lists lower-cased, numbers tidied), for the page to show:
                 # those posted, and those a mode switch or a shift changed with them.
                 current = outcome.settings.values
@@ -545,6 +620,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     name: templates.get_template(file).render(**texts, **live, values=current)
                     for name, file in LIVE_PARTS.items()
                 }
+                if touched & {"style.model", "picture.background"} and ctx.model_cache is not None:
+                    storage = storage_view(
+                        ctx, outcome.settings.style.model, outcome.settings.picture.background
+                    )
+                    parts["storage"] = templates.get_template("_storage.html").render(
+                        **texts, storage=storage
+                    )
                 chosen_now = {
                     kind: presets.current(kind, current, defaults) for kind in presets.KINDS
                 }

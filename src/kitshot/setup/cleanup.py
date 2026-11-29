@@ -160,14 +160,17 @@ def model_folders(cache: HubCache) -> list[Path]:
     return [cache.repo_dir(r) for r in models.REPOS if _present(cache.repo_dir(r))]
 
 
-def used_repos(model: str) -> set[str]:
-    """The repositories the picture style `model` (a `style.model` key) loads."""
-    return {f.repo for f in models.files_for(model)}
+def used_repos(model: str, background: str = "studio") -> set[str]:
+    """The repositories needed for the selected picture style and background."""
+    used = {f.repo for f in models.files_for(model)}
+    if background == "cutout":
+        used.add(models.CUTOUT_FILE.repo)
+    return used
 
 
-def stored_models(cache: HubCache, model: str) -> list[StoredModel]:
-    """Kitshot's repositories in the cache, each with its size and whether `model` uses it."""
-    used = used_repos(model)
+def stored_models(cache: HubCache, model: str, background: str = "studio") -> list[StoredModel]:
+    """Kitshot's cached repositories with their sizes and current use."""
+    used = used_repos(model, background)
     return [
         StoredModel(repo, folder_size(folder), cache.partial_bytes(repo), repo in used)
         for repo in models.REPOS

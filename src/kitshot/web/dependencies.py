@@ -160,6 +160,13 @@ class AppDependencies:
         if self.ctx.worker is not None:
             self.ctx.worker.wake()
 
+    def wake_publication(self) -> None:
+        """Apply a committed pack change without starting a draw."""
+        if self.ctx.poller is not None:
+            self.ctx.poller.wake()
+        elif self.ctx.syncer is not None:
+            self.ctx.syncer.recover_if_pending()
+
 
 def translator_for(request: Request, settings: Settings) -> Translator:
     """The request's language: the setting, or for "auto" the window's (Accept-Language)."""

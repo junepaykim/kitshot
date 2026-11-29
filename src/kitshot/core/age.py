@@ -6,8 +6,8 @@ wording's first age, or spread a range of looks evenly over an age span (Auto); 
 the first row use that row. Tracked players are redrawn when their wording changes.
 
 The wording key is everyone's age band: a woman's prompt uses its words, a man's states his
-age in years (`style.gender`, core/style.py). Historical M1-M4 pictures show men and get a new
-face while everyone is drawn as a woman, detected by drawn_as_man. Prompt text is fixed,
+age in years (core/style.py). Historical M1-M4 pictures show men and get a new
+face when that person's next portrait is drawn as a woman. Prompt text is fixed,
 independent of table settings.
 """
 

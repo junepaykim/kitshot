@@ -68,7 +68,8 @@ def prepare_models(
     """Check the files of `model` (the selected `style.model`) and run their download, only
     theirs, after consent and a free-space check."""
     now = models.status(model, cache)
-    report(f"Image model  {model}")
+    label = "Background removal model" if model == models.CUTOUT_MODEL else "Image model"
+    report(f"{label}  {model}")
     for repo in dict.fromkeys(f.repo for f in now.files):
         left = [f for f in now.missing if f.repo == repo]
         size = models.total_size(f for f in now.files if f.repo == repo)
@@ -82,7 +83,8 @@ def prepare_models(
         return 0
     size = models.gigabytes(now.missing_bytes)
     if not download:
-        report(f"To download ({size}): kitshot models --download")
+        choice = f" --model {model}" if model == models.CUTOUT_MODEL else ""
+        report(f"To download ({size}): kitshot models{choice} --download")
         return 1
     if not now.enough_space:
         report(f"Not enough free space for {size} (and 1 GB to spare) in {now.cache}.")

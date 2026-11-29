@@ -6,7 +6,12 @@ from kitshot.persistence.settings import DEFAULTS_PATH
 
 FM_USER_LINE = 'fm_user_dir = ""'
 FM_INSTALL_LINE = 'fm_install_dir = ""'
-STYLE_LINES = {'model = "realvis"': 'model = "animagine"', 'gender = "man"': 'gender = "woman"'}
+STYLE_LINES = {
+    'model = "realvis"': 'model = "animagine"',
+    'player_gender = "in_game"': 'player_gender = "female"',
+    'staff_gender = "in_game"': 'staff_gender = "female"',
+    'framing = "face"': 'framing = "varied"',
+}
 """The picture style the tests' small made-up world was written for: Animagine women, the
 defaults before 0.1.8 (user, 2026-11-25). The fake tagger answers as for one girl unless told
 otherwise. The contract tests check the real defaults."""

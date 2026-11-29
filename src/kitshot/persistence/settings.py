@@ -149,7 +149,19 @@ def _load_defaults(path: Path | None) -> tuple[dict[str, Any], dict[str, str]]:
     source = path or DEFAULTS_PATH
     with source.open("rb") as f:
         values = flatten(tomllib.load(f))
+    # Older custom defaults used a single forced gender.
+    legacy_gender = values.pop("style.gender", None)
+    if legacy_gender not in (None, "man", "woman"):
+        raise SettingsError("setting 'style.gender' in the legacy defaults must be man or woman")
+    legacy_choice = {"man": "male", "woman": "female", None: "in_game"}[legacy_gender]
+    values.setdefault("style.player_gender", legacy_choice)
+    values.setdefault("style.staff_gender", legacy_choice)
+    values.setdefault("style.framing", "face")
+    values.setdefault("picture.background", "studio")
     # Custom defaults from older installations can predate these switches.
+    for key in _CUTOFF_AGE_KEYS:
+        values.setdefault(key, OFF)
+    values.setdefault("cutoffs.scope", "all")
     values.setdefault("staff.include_human_manager", False)
     values.setdefault("facepacks.ignore_at_my_club", False)
     values.setdefault("render.unet_cpu_offload", False)
@@ -446,10 +458,15 @@ def build_settings(
         render=RenderSettings(
             vae_tiling=v["render.vae_tiling"], unet_cpu_offload=v["render.unet_cpu_offload"]
         ),
-        picture=PictureSettings(aspect=one_of("picture.aspect", ASPECT_CHOICES)),
+        picture=PictureSettings(
+            aspect=one_of("picture.aspect", ASPECT_CHOICES),
+            background=one_of("picture.background", PICTURE_BACKGROUNDS),
+        ),
         style=StyleSettings(
             model=one_of("style.model", MODEL_CHOICES),
-            gender=one_of("style.gender", GENDER_CHOICES),
+            player_gender=one_of("style.player_gender", GENERATION_GENDERS),
+            staff_gender=one_of("style.staff_gender", GENERATION_GENDERS),
+            framing=one_of("style.framing", PORTRAIT_FRAMINGS),
         ),
         display=DisplaySettings(
             language=one_of("display.language", LANGUAGE_CHOICES),
