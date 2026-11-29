@@ -11,7 +11,7 @@ dependencies = [
     "backports-zstd>=1.8; python_version < '3.14'",
     "fastapi>=0.115",
     # Alpha library that tracks game patches. Keep the exact pin; see AGENTS.md.
-    "fmsave==0.12.6",
+    "fmsave==0.14.9",
     # Pictures: publishing (downscale, PNG) and the quality check's head position.
     "jinja2>=3.1",
     "pillow>=10",

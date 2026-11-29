@@ -436,7 +436,7 @@ publishes the executable with a SHA-256 checksum. [Release workflow](.github/wor
   Pass editions are unverified.
 - **Save compatibility.** Game patches can change the save format. The dashboard identifies
   unreadable builds and keeps existing portraits. The reader is pinned to
-  [fmsave 0.12.6](https://github.com/rhiever/fmsave).
+  [fmsave 0.14.9](https://pypi.org/project/fmsave/0.14.9/).
 - **Portrait fidelity.** Kits approximate club colours and patterns: 27 of the game's 57
   shirt templates are drawn as colours without a layout, shorts are left to the model, and
   kits edited in a save are not read. A reference face helps

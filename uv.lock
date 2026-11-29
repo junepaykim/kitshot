@@ -453,14 +453,14 @@ wheels = [
 
 [[package]]
 name = "fmsave"
-version = "0.12.6"
+version = "0.14.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/21/1a/be8feccb5880809605b44e1f21eb3149b07e3f93895b7a646269cd78d77d/fmsave-0.12.6.tar.gz", hash = "sha256:38846d773a10a5ebc24fffc12df14b4471f6354b4903161fa3d676e747adc842", size = 485272, upload-time = "2026-11-17T19:51:32.124Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/70/6c/8fd9c9b28e6653c94bff812ee48b1d7acbc2236c936875a863b8108080ae/fmsave-0.14.9.tar.gz", hash = "sha256:39f5f514dfc9c3caa638cb306b686245dca117c4689637663322ded33cf32203", size = 505712, upload-time = "2026-11-29T04:01:30.482Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ae/77/305e45c51850df8658131756e58676017c931d38ca80e93e1c796cf1b8b4/fmsave-0.12.6-py3-none-any.whl", hash = "sha256:a0a9e00523ead9b35ecc3d0a39b44937978932e60c8b08757fdf347ac7077cf9", size = 530134, upload-time = "2026-11-17T19:51:30.507Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/d2/279aa075ea72953fe47f7b32a33d1e80442f16c5b4d8ec8e6691a88e1848/fmsave-0.14.9-py3-none-any.whl", hash = "sha256:94836dffddbd06443d596f8c00a84df75c20d863ba23bdd5055a99a27b194596", size = 549673, upload-time = "2026-11-29T04:01:28.656Z" },
 ]
 
 [[package]]
@@ -676,7 +676,7 @@ native = [
 requires-dist = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'", specifier = ">=1.8" },
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "fmsave", specifier = "==0.12.6" },
+    { name = "fmsave", specifier = "==0.14.9" },
     { name = "jinja2", specifier = ">=3.1" },
     { name = "pillow", specifier = ">=10" },
     { name = "python-multipart", specifier = ">=0.0.9" },
@@ -706,7 +706,7 @@ native = [{ name = "kitshot-native", marker = "sys_platform != 'win32'", directo
 
 [[package]]
 name = "kitshot-native"
-version = "0.2.0"
+version = "0.2.1"
 source = { directory = "native" }
 
 [[package]]
