@@ -28,7 +28,7 @@ from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
 from kitshot.core.traits import personality_to_json, sample_sheet
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence.settings import Paths, PersonalitySettings, Settings, set_overrides
-from kitshot.persistence.sheet_store import load_sheet
+from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline.gallery import write_gallery
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import (
@@ -80,7 +80,7 @@ class Env:
         s = settings or self.settings
         # The fake tagger sees whom the settings draw: one girl, or one man.
         r = renderer or FakeRenderer()
-        t = tagger or FakeTagger(default="boy" if s.style.gender == "man" else "pass")
+        t = tagger or FakeTagger(default="boy" if s.style.player_gender == "male" else "pass")
         career = load_career(self.conn)
         assert career is not None
         w = Worker(
@@ -483,7 +483,10 @@ def test_a_new_model_setting_unloads_the_old_model_before_the_next_job(env: Env)
     assert (
         first.model == IMAGE_MODELS["animagine"].repo and w.renderer is first
     )  # kept between uses
-    w.settings = replace(env.settings, style=StyleSettings(model="realvis", gender="woman"))
+    w.settings = replace(
+        env.settings,
+        style=StyleSettings(model="realvis", player_gender="female", staff_gender="female"),
+    )
     assert w.renderer.model == IMAGE_MODELS["realvis"].repo
     assert first.closed == 1 and [r.key for r in built] == ["animagine", "realvis"]
 
@@ -862,9 +865,9 @@ def test_my_clubs_staff_are_drawn_at_a_quality_in_club_wear_for_their_job(
     assert CONTENT_NEGATIVE in image["negative_prompt"]
     assert YOUNG_NEGATIVE in image["negative_prompt"]
     assert STAFF_NEGATIVE in image["negative_prompt"]
-    # Staff keep the old pose library on the grey backdrop: no player shoot.
-    assert render["shoot"] is None and render["backdrop"] == "grey"
-    assert "simple background, grey background" in prompt
+    assert render["shoot"] is None and render["framing"] == "varied"
+    assert render["backdrop"].split()[-1] + " background" in prompt
+    assert "simple background" in prompt
 
 
 def test_a_players_picture_is_a_shoot_recorded_with_it(env: Env) -> None:
@@ -941,7 +944,7 @@ def test_a_man_on_the_staff_is_drawn_and_checked_as_a_woman(
     assert "male" not in json.loads(image["render"])
 
 
-def test_a_journalist_is_dressed_for_work_on_the_grey_backdrop(
+def test_a_journalist_is_dressed_for_work_on_the_chosen_backdrop(
     conn: sqlite3.Connection, settings: Settings, tmp_path: Path
 ) -> None:
     from factories import media_person
@@ -959,7 +962,8 @@ def test_a_journalist_is_dressed_for_work_on_the_grey_backdrop(
     image = env.current(reporter)
     render = json.loads(image["render"])
     assert render["media"] == "journalist" and render["outfit"] in ROLES["journalist"].looks
-    assert render["backdrop"] == "grey" and "male" not in render
+    assert render["backdrop"].split()[-1] + " background" in image["prompt"]
+    assert render["framing"] == "varied" and "male" not in render
     # Group B: one candidate, no detail pass.
     assert len([c for c in renderer.calls if c[0] == "render"]) == s.groups.b.candidates
     assert "soccer" not in image["prompt"]
@@ -1028,7 +1032,164 @@ def test_unet_offloading_follows_the_setting_before_batch_encoding(env: Env) -> 
 
 
 def _style(settings: Settings, model: str = "animagine", gender: str = "woman") -> Settings:
-    return replace(settings, style=StyleSettings(model=model, gender=gender))
+    mode = "male" if gender == "man" else "female"
+    return replace(
+        settings,
+        style=StyleSettings(
+            model=model,
+            player_gender=mode,
+            staff_gender=mode,
+            framing="face" if gender == "man" else "varied",
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("player_mode", "staff_mode", "expected"),
+    [
+        ("in_game", "in_game", ("woman", "man", "woman", "man")),
+        ("male", "female", ("man", "woman", "woman", "woman")),
+        ("female", "male", ("woman", "man", "man", "man")),
+    ],
+)
+def test_role_gender_reaches_preview_encoding_checks_and_history(
+    conn, settings, tmp_path, player_mode, staff_mode, expected
+):
+    from factories import media_person, staff_member
+
+    scout, reporter, press = NEWGEN + 101, NEWGEN + 102, NEWGEN + 103
+    env, _ = _staff_env(
+        conn,
+        settings,
+        tmp_path,
+        staff=[staff_member(scout, female=False)],
+        media=[
+            media_person(reporter, female=True),
+            media_person(press, role="press officer", club_id=MY_CLUB, female=None),
+        ],
+    )
+    # An older sync left no individual flag on players. A member of the women's squad
+    # follows the club, but neither its male scout nor an unknown press officer does.
+    conn.execute("UPDATE clubs SET gender='women' WHERE club_id=?", (MY_CLUB,))
+    conn.execute("UPDATE players SET female=NULL WHERE unique_id=?", (OLD_HAND,))
+    settings = replace(
+        env.settings,
+        style=replace(
+            env.settings.style,
+            player_gender=player_mode,
+            staff_gender=staff_mode,
+            framing="face",
+        ),
+    )
+    worker, renderer, tagger = env.worker(settings=settings)
+    previews = {p.job.unique_id: p for p in worker.preview(JobFilter())}
+    subjects = [previews[uid] for uid in (OLD_HAND, scout, reporter, press)]
+    for index, (preview, gender) in enumerate(zip(subjects, expected, strict=True)):
+        assert (preview.man is not None) == (gender == "man")
+        tagger.default = "boy" if gender == "man" else "pass"
+        result = worker.run_job(preview.job, [p.job for p in subjects[index + 1 :]])
+        assert result.status == "done"
+        image = env.current(preview.job.unique_id)
+        assert image["gender"] == gender
+        assert (image["prompt"], image["negative_prompt"]) == (
+            preview.prompt.positive,
+            preview.prompt.negative,
+        )
+        render = json.loads(image["render"])
+        assert render["framing"] == "face"
+        assert render["pose"] == "no arm pose"
+        if render["shoot"]:
+            assert render["shoot"]["arms"] is None
+    assert renderer.trips[0] == [p.prompt for p in subjects]
+    assert [
+        conn.execute("SELECT female FROM players WHERE unique_id=?", (p.job.unique_id,)).fetchone()[
+            0
+        ]
+        for p in subjects
+    ] == [None, 0, 1, None]
+
+
+@pytest.mark.parametrize("gender", ["woman", "man"])
+@pytest.mark.parametrize(("hair", "skin"), [(None, None), (13, None), (None, 0)])
+def test_fm_colours_apply_to_a_new_face_while_redraw_keeps_the_stored_sheet(
+    env: Env, gender: str, hair: int | None, skin: int | None
+) -> None:
+    from kitshot.core.swatch import skin_shade
+    from kitshot.pipeline import manual
+    from kitshot.web.queries import player_detail
+
+    settings = _style(env.settings, gender=gender)
+    worker, renderer, _ = env.worker(settings=settings)
+    cid = worker.career.id
+
+    def set_colours(hair: int | None, skin: int | None) -> None:
+        env.conn.execute(
+            "UPDATE players SET fm_hair_colour=?, fm_skin_tone=? WHERE career_id=? AND unique_id=?",
+            (hair, skin, cid, STAR),
+        )
+
+    def draw_from_preview(version: int):
+        changes = env.conn.total_changes
+        preview = next(p for p in worker.preview(JobFilter()) if p.job.unique_id == STAR)
+        assert env.conn.total_changes == changes
+        start = len(renderer.prompts)
+        assert worker.run_job(preview.job).status == "done"
+        assert renderer.prompts[start:] and all(
+            p == preview.prompt for p in renderer.prompts[start:]
+        )
+        image = env.current(STAR)
+        assert image["traits_version"] == version and image["gender"] == gender
+        assert (image["prompt"], image["negative_prompt"]) == (
+            preview.prompt.positive,
+            preview.prompt.negative,
+        )
+        assert load_sheet(env.conn, cid, STAR) == (version, preview.sheet)
+        assert load_man_sheet(env.conn, cid, STAR, version) == preview.man
+        return preview
+
+    set_colours(hair, skin)
+    first = draw_from_preview(1)
+    first_sheet = first.man or first.sheet
+    first_tone = first.man.fm_skin_tone if first.man else first.sheet.skin_tone
+    assert (first_sheet.hair_shade is None) == (hair is None)
+    if skin is None:
+        assert first_tone is None
+    else:
+        assert first_tone in (0, 1)
+        assert f"{skin_shade(first_tone)} skin" in first.prompt.positive
+
+    def original_json():
+        return tuple(
+            env.conn.execute(
+                "SELECT sheet, man_sheet FROM traits WHERE career_id=? AND unique_id=? AND version=1",
+                (cid, STAR),
+            ).fetchone()
+        )
+
+    original = original_json()
+    for legacy in filter(None, original):
+        fields = json.loads(legacy)
+        assert ("hair_shade" in fields) == (hair is not None)
+        assert ("skin_tone" in fields or "fm_skin_tone" in fields) == (skin is not None)
+
+    set_colours(15, 17)
+    manual.new_picture(env.conn, cid, STAR, settings)
+    redraw = draw_from_preview(1)
+    assert (redraw.sheet, redraw.man) == (first.sheet, first.man)
+    manual.new_face(env.conn, cid, STAR, settings)
+    new = draw_from_preview(2)
+    assert original_json() == original
+    drawn = new.man or new.sheet
+    tone = new.man.fm_skin_tone if new.man else new.sheet.skin_tone
+    assert drawn.base_seed != first.sheet.base_seed
+    assert drawn.hair_colour == "black" and drawn.hair_shade
+    assert tone in (16, 17, 18) and f"{skin_shade(tone)} skin" in new.prompt.positive
+    detail = player_detail(env.conn, cid, STAR)
+    assert detail["sheet"]["fields"]["hair_colour"] == drawn.hair_shade
+    assert detail["sheet"]["fields"]["skin"] == skin_shade(tone)
+    assert drawn.hair_shade in drawn.describe() and skin_shade(tone) in drawn.describe()
+    page = write_gallery(env.conn, cid, worker.career.key, "Test career", env.data)
+    assert html.escape(drawn.describe()) in page.read_text(encoding="utf-8")
 
 
 def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env) -> None:
@@ -1139,20 +1300,32 @@ def test_animagine_draws_a_man_with_the_approved_negative(env: Env) -> None:
         assert (BOY_NEGATIVE in image["negative_prompt"]) is (uid == KEEPER)  # 17
 
 
-def test_women_are_drawn_as_before_on_every_model(env: Env) -> None:
-    """The gender setting's default draws the women's prompt on every model, and the
-    pictures record it (Phase 15 exit test: Animagine women unchanged)."""
+@pytest.mark.parametrize("photo_model", ["realvis", "zimage_turbo"])
+def test_women_use_the_same_prompt_and_pass_without_colours_on_every_model(
+    env: Env, photo_model: str
+) -> None:
+    from fakes import FakeZImageRenderer
+
     w, r, _ = env.worker()
-    w.run(MINE, publish=False)
+    assert len(w.run(MINE, publish=False).done) == 2
     women = list(r.prompts)
     env.conn.execute("DELETE FROM images")
     env.conn.execute("UPDATE jobs SET status = 'queued'")
-    w2, r2, _ = env.worker(
-        renderer=FakeRenderer("realvis"), settings=_style(env.settings, "realvis")
+    renderer = FakeZImageRenderer() if photo_model == "zimage_turbo" else FakeRenderer(photo_model)
+    w2, r2, _ = env.worker(renderer=renderer, settings=_style(env.settings, photo_model))
+    assert len(w2.run(MINE, publish=False).done) == 2
+    expected = (
+        women if IMAGE_MODELS[photo_model].negative else [replace(p, negative="") for p in women]
     )
-    w2.run(MINE, publish=False)
-    assert r2.prompts == women
-    assert {r["gender"] for r in env.conn.execute("SELECT gender FROM images")} == {"woman"}
+    assert r2.prompts == expected
+    for uid in (OLD_HAND, KEEPER):
+        image = env.current(uid)
+        assert image is not None and image["gender"] == "woman"
+        result = json.loads(image["check_result"])["result"]
+        assert (
+            result["passed"]
+            and result["traits"]["hair_colour"] == result["traits"]["eye_colour"] == 0
+        )
 
 
 def test_a_man_passes_the_mens_check_and_is_published(env: Env) -> None:
@@ -1191,7 +1364,7 @@ def test_a_man_seen_as_a_girl_or_shirtless_goes_to_review(env: Env, model: str) 
 
 
 def test_women_are_still_checked_as_women(env: Env) -> None:
-    """The women's check is unchanged: a picture seen as one man fails it."""
+    """A picture seen as one man fails the women's single-subject check."""
     w, _, _ = env.worker(tagger=FakeTagger(["boy"] * 100))
     summary = w.run(MINE)
     assert not summary.done and len(summary.failed) == 2
@@ -1243,8 +1416,15 @@ def test_z_image_turbo_draws_without_a_reference_and_says_why(env: Env) -> None:
     w.run(MINE)
     turbo = _style(env.settings, "zimage_turbo", "woman")
     current = dict(env.current(OLD_HAND))
-    assert uses_reference("kit", True, env.settings, current)
-    assert not uses_reference("kit", True, turbo, current)
+    person = {
+        "at_my_club": True,
+        "is_staff": False,
+        "media_role": None,
+        "female": False,
+        "club_gender": "men",
+    }
+    assert uses_reference("kit", person, env.settings, current)
+    assert not uses_reference("kit", person, turbo, current)
     _queue_job(env, OLD_HAND, "kit", RIVAL, "W08")
     w2, r2, _ = env.worker(renderer=FakeZImageRenderer(), settings=turbo)
     assert w2.preview(MINE)[0].reference_scale is None

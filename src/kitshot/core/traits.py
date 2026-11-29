@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, fields, replace
 
 from kitshot.core.records import Personality
+from kitshot.core.swatch import hair_swatch, skin_key, skin_shade, skin_swatch
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,22 +309,25 @@ class CharacterSheet:
     height: str
     build: str
     base_seed: int
+    hair_shade: str | None = None
+    skin_tone: int | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
         del data["base_seed"]  # its own column
-        return json.dumps(data, sort_keys=True)
+        return json.dumps({k: v for k, v in data.items() if v is not None}, sort_keys=True)
 
     @classmethod
     def from_json(cls, text: str, base_seed: int) -> CharacterSheet:
         data = json.loads(text)
         known = {f.name for f in fields(cls)} - {"base_seed"}
-        return cls(**{k: data[k] for k in known}, base_seed=base_seed)
+        return cls(**{k: v for k, v in data.items() if k in known}, base_seed=base_seed)
 
     def describe(self) -> str:
+        skin = self.skin if self.skin_tone is None else skin_shade(self.skin_tone)
         return (
-            f"{self.hair_colour} {self.hair_style} hair, {self.fringe} fringe, "
-            f"{self.eye_colour} {self.eye_shape} eyes, {self.skin} skin, "
+            f"{self.hair_shade or self.hair_colour} {self.hair_style} hair, {self.fringe} fringe, "
+            f"{self.eye_colour} {self.eye_shape} eyes, {skin} skin, "
             f"accessory {self.accessory}, mark {self.mark}, {self.expression}, "
             f"{self.height}, {self.build}"
         )
@@ -340,6 +344,8 @@ def sample_sheet(
     personality: Personality | None = None,
     personality_weight: int = DEFAULT_PERSONALITY_WEIGHT,
     manager: bool = False,
+    fm_hair_colour: int | None = None,
+    fm_skin_tone: int | None = None,
 ) -> CharacterSheet:
     """The character sheet for a player. Same inputs, same sheet.
 
@@ -354,11 +360,21 @@ def sample_sheet(
         name: pick(table, "sheet", career_key, unique_id, version, name)
         for name, table in tables.items()
     }
+    seed = derive_seed("seed", career_key, unique_id, version)
+    hair_seed = derive_seed("fm hair", career_key, unique_id, fm_hair_colour)
+    family, shade = hair_swatch(fm_hair_colour, hair_seed, version)
+    if family:
+        chosen["hair_colour"] = "silver" if family == "grey" else family
+    tone = skin_swatch(fm_skin_tone, seed)
+    if tone is not None:
+        chosen["skin"] = skin_key(tone, male=False)
     return CharacterSheet(
         **chosen,
         height=height_class(height_cm, body),
         build=build_class(strength, body),
-        base_seed=derive_seed("seed", career_key, unique_id, version),
+        base_seed=seed,
+        hair_shade=shade,
+        skin_tone=tone,
     )
 
 

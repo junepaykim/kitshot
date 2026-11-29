@@ -1,6 +1,6 @@
 """Deterministic men's sheets: a seeded look with a skin, hair and eyes that suit it (Phase 15f).
 
-Everyone is drawn as a man when `style.gender` is "man" (user, 2026-11-20). A sheet's look comes
+For a portrait resolved as male, the sheet's look comes
 from the region of the person's nation (core/nations.py) when the save gives one, else from the
 world's mix; skin, hair colour, hair texture and eyes are then drawn from that look's own tables,
 so they suit each other. Facial hair, expression, glasses and the age the hair starts to grey
@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass, fields
 
 from kitshot.core.nations import region_of
 from kitshot.core.records import Personality
+from kitshot.core.swatch import hair_swatch, skin_key, skin_shade, skin_swatch
 from kitshot.core.traits import (
     DEFAULT_PERSONALITY_WEIGHT,
     Option,
@@ -66,7 +67,7 @@ HAIR_COLOUR: dict[str, Word] = {
     "ginger": _w("ginger", "orange hair", 1, "orange hair", "red hair"),
     "grey": _w("grey", "grey hair", 1, "grey hair", "white hair"),
 }
-""""grey" is never drawn into a sheet: hair turns grey with age (`drawn`)."""
+"""An FM swatch can be grey already. Ageing can also turn the hair grey (`drawn`)."""
 EYE_COLOUR: dict[str, Word] = {
     "brown": _w("brown", "brown eyes", 1, "brown eyes"),
     "dark brown": _w("dark brown", "brown eyes", 1, "brown eyes", "black eyes"),
@@ -452,21 +453,25 @@ class ManSheet:
     """The age his hair starts to grey (GREYING_FROM)."""
     glasses: bool
     base_seed: int
+    hair_shade: str | None = None
+    fm_skin_tone: int | None = None
+    """The selected portrait tone after the bounded variation around FM's value."""
 
     def to_json(self) -> str:
         data = asdict(self)
         del data["base_seed"]  # its own column, as for the women's sheet
-        return json.dumps(data, sort_keys=True)
+        return json.dumps({k: v for k, v in data.items() if v is not None}, sort_keys=True)
 
     @classmethod
     def from_json(cls, text: str, base_seed: int) -> ManSheet:
         data = json.loads(text)
         known = {f.name for f in fields(cls)} - {"base_seed"}
-        return cls(**{k: data[k] for k in known}, base_seed=base_seed)
+        return cls(**{k: data[k] for k in known if k in data}, base_seed=base_seed)
 
     def describe(self) -> str:
+        skin = self.skin if self.fm_skin_tone is None else skin_shade(self.fm_skin_tone)
         return (
-            f"{self.look}, {self.skin} skin, {self.hair_colour} {self.hair_style} hair, "
+            f"{self.look}, {skin} skin, {self.hair_shade or self.hair_colour} {self.hair_style} hair, "
             f"facial hair {self.facial_hair}, {self.eye_colour} eyes, {self.expression}, "
             f"greying from {self.greying_from}{', glasses' if self.glasses else ''}"
         )
@@ -480,6 +485,8 @@ def sample_man_sheet(
     nation: int | None = None,
     personality: Personality | None = None,
     personality_weight: int = DEFAULT_PERSONALITY_WEIGHT,
+    fm_hair_colour: int | None = None,
+    fm_skin_tone: int | None = None,
 ) -> ManSheet:
     """The men's sheet for a person. Same inputs, same sheet.
 
@@ -497,17 +504,25 @@ def sample_man_sheet(
     texture = choose(_table(look.texture), "texture")
     favoured = (lean.expression for lean in personality_leans(personality))
     expressions = weighted(_words(EXPRESSION), favoured, personality_weight)
+    base_seed = derive_seed("seed", career_key, unique_id, version)
+    hair_seed = derive_seed("fm hair", career_key, unique_id, fm_hair_colour)
+    family, shade = hair_swatch(fm_hair_colour, hair_seed, version)
+    tone = skin_swatch(fm_skin_tone, derive_seed(base_seed, "fm skin"))
+    # Keep the established men's keys used by the tagger, ageing and backdrop selection.
+    hair = {"red": "ginger", "blonde": "blond"}.get(family, family)
     return ManSheet(
         look=look_name,
-        skin=choose(_table(look.skin), "skin"),
-        hair_colour=choose(_table(look.hair), "hair colour"),
+        skin=skin_key(tone, male=True) if tone is not None else choose(_table(look.skin), "skin"),
+        hair_colour=hair or choose(_table(look.hair), "hair colour"),
         hair_style=choose(_table(TEXTURES[texture]), "hair style"),
         facial_hair=choose(_words(FACIAL_HAIR), "facial hair"),
         eye_colour=choose(_table(look.eyes), "eye colour"),
         expression=choose(expressions, "expression"),
         greying_from=int(choose(GREYING_FROM, "greying from")),
         glasses=choose(GLASSES, "glasses") == "yes",
-        base_seed=derive_seed("seed", career_key, unique_id, version),
+        base_seed=base_seed,
+        hair_shade=shade,
+        fm_skin_tone=tone,
     )
 
 
@@ -520,6 +535,7 @@ class Drawn:
     greying: bool
     """Going grey at the temples (before it is grey all over)."""
     facial_hair: str
+    hair_shade: str | None = None
 
 
 def drawn(sheet: ManSheet, age: int) -> Drawn:
@@ -532,4 +548,9 @@ def drawn(sheet: ManSheet, age: int) -> Drawn:
     coloured = HAIR_STYLE[sheet.hair_style].coloured
     grey = coloured and age >= sheet.greying_from + GREY_AFTER_YEARS
     greying = coloured and not grey and age >= sheet.greying_from
-    return Drawn("grey" if grey else sheet.hair_colour, greying, facial)
+    return Drawn(
+        "grey" if grey else sheet.hair_colour,
+        greying,
+        facial,
+        sheet.hair_shade if coloured and not grey else None,
+    )

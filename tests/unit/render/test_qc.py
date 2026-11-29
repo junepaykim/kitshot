@@ -63,6 +63,13 @@ def test_expectation_from_sheet_and_kit() -> None:
     assert "mark" not in mine.rank
 
 
+def test_an_fm_auburn_shade_can_rank_as_brown_hair_for_either_gender() -> None:
+    woman = expectation(replace(SHEET, hair_colour="red", hair_shade="russet auburn"), KIT)
+    man = man_expectation(replace(MAN, hair_colour="ginger", hair_shade="russet auburn"), 20, KIT)
+    for expect in (woman, man):
+        assert {"brown hair", "red hair", "orange hair"} <= expect.rank["hair_colour"]
+
+
 def test_a_clean_picture_passes() -> None:
     r = check(tags(), EXPECT, head_top=0.03)
     assert r.passed and r.failures == () and r.rating == "general"

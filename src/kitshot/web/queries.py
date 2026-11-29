@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from kitshot.core.swatch import skin_shade
+
 from kitshot.core.estimate import Drawn
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.traits import CharacterSheet, personality_from_json, personality_leans
@@ -210,11 +212,18 @@ def player_detail(
             if man
             else CharacterSheet.from_json(sheet_row["sheet"], sheet_row["base_seed"])
         )
+        shown_fields = asdict(cs)
+        hair_shade = shown_fields.pop("hair_shade")
+        tone = shown_fields.pop("fm_skin_tone" if man else "skin_tone")
+        if hair_shade is not None:
+            shown_fields["hair_colour"] = hair_shade
+        if tone is not None:
+            shown_fields["skin"] = skin_shade(tone)
         sheet = {
             "version": sheet_row["version"],
             "created_at": sheet_row["created_at"],
             "man": bool(man),
-            "fields": {k: v for k, v in asdict(cs).items()},
+            "fields": shown_fields,
         }
     jobs = [
         dict(j)

@@ -211,6 +211,8 @@ class _PlayerRow(NamedTuple):
     female: int | None
     nation: int | None
     """The nation's database ID (core/nations.py); kept from an earlier sync when not read."""
+    fm_skin_tone: int | None = None
+    fm_hair_colour: int | None = None
 
 
 _PLAYER_COLUMNS = _PlayerRow._fields
@@ -425,8 +427,10 @@ def ingest(
                 youth_team=int(youth),
                 media_role=None,
                 local_media=0,
-                female=None,
+                female=None if female is None else int(female),
                 nation=_nation(p.nation, old),
+                fm_skin_tone=p.fm_skin_tone if p.fm_skin_tone is not None else last_skin,
+                fm_hair_colour=p.fm_hair_colour if p.fm_hair_colour is not None else last_hair,
             )
         )
     staff_rows = _staff_rows(
@@ -710,6 +714,9 @@ def _counts(conn: sqlite3.Connection, career_id: int, snapshot: Snapshot) -> dic
     counts.update(photo_index.player_counts(conn, career_id))
     counts.update(
         players=len(snapshot.players),
+        fm_appearance_players=sum(
+            p.fm_skin_tone is not None or p.fm_hair_colour is not None for p in snapshot.players
+        ),
         men=genders.get("men", 0),
         women=genders.get("women", 0),
         unknown_gender=genders.get("unknown", 0),
@@ -888,10 +895,13 @@ def record_failed_sync(
 def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) -> sqlite3.Row | None:
     """The latest sync, successful or not, that dealt with this version of a save, if any.
 
+    An older successful sync without FM colour counts gets one new read after upgrading.
     A failure recorded without a save time (the save was still being written) does not count.
     """
     return conn.execute(
-        "SELECT id, error, unsupported FROM sync_runs WHERE save_file = ?"
-        " AND save_mtime BETWEEN ? AND ? ORDER BY id DESC LIMIT 1",
+        "SELECT id, error, unsupported FROM ("
+        " SELECT id, error, unsupported, counts FROM sync_runs"
+        " WHERE save_file = ? AND save_mtime BETWEEN ? AND ? ORDER BY id DESC LIMIT 1"
+        ") WHERE error IS NOT NULL OR json_type(counts, '$.fm_appearance_players') = 'integer'",
         (save_file, save_mtime - 0.001, save_mtime + 0.001),
     ).fetchone()

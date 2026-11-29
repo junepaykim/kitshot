@@ -1,8 +1,4 @@
-"""Which prompt a picture gets from the model and gender settings (core/style.py, Phase 15g).
-
-Women keep their prompt on every model, bit for bit; a man gets the photo prompt on a photo
-model and Animagine's tags on Animagine; a model without guidance gets no negative.
-"""
+"""Model, gender and framing determine each portrait's prompt and guidance."""
 
 from __future__ import annotations
 
@@ -51,33 +47,51 @@ def test_the_choices_are_the_models() -> None:
 
 
 @pytest.mark.parametrize("my_club", [None, MY_CLUB])
-def test_a_woman_keeps_her_prompt_on_every_model(my_club: MyClubSettings | None) -> None:
-    """Animagine's pictures of women stay bit-identical (Phase 15 exit test); the photo models
-    draw the same prompt for now (user, 2026-11-20)."""
-    women = build_prompt(SHEET, "W07", KIT, POSE, my_club, backdrop=BACKDROP)
-    assert prompt("animagine", "woman", my_club=my_club) == women
-    assert prompt("realvis", "woman", my_club=my_club) == women
-    turbo = prompt("zimage_turbo", "woman", my_club=my_club)
-    assert turbo is not None and turbo.positive == women.positive and turbo.negative == ""
-    # A woman needs no men's sheet, and her age in years is not asked for.
-    assert prompt("animagine", "woman", man=None, age=None) == build_prompt(
-        SHEET, "W07", KIT, POSE, backdrop=BACKDROP
+@pytest.mark.parametrize("framing", ["face", "varied"])
+def test_a_woman_keeps_her_prompt_on_every_model(
+    my_club: MyClubSettings | None, framing: str
+) -> None:
+    women = build_prompt(SHEET, "W07", KIT, POSE, my_club, backdrop=BACKDROP, framing=framing)
+    for model in MODEL_CHOICES:
+        # Her sheet supplies the age band and all required features.
+        result = prompt(model, "woman", my_club=my_club, framing=framing, man=None, age=None)
+        assert result is not None and result.positive == women.positive
+        assert result.negative == (women.negative if IMAGE_MODELS[model].negative else "")
+
+
+@pytest.mark.parametrize("framing", ["face", "varied"])
+def test_a_man_is_drawn_from_his_sheet_at_his_age(framing: str) -> None:
+    assert prompt("animagine", "man", framing=framing) == anime_prompt(
+        MAN, 27, KIT, POSE, backdrop=BACKDROP, framing=framing
     )
-
-
-def test_a_man_is_drawn_from_his_sheet_at_his_age() -> None:
-    assert prompt("animagine", "man") == anime_prompt(MAN, 27, KIT, POSE, backdrop=BACKDROP)
-    photo = photo_prompt(MAN, 27, KIT, backdrop=BACKDROP)
-    assert prompt("realvis", "man") == photo and photo.negative == PHOTO_NEGATIVE
-    turbo = prompt("zimage_turbo", "man")
+    photo = photo_prompt(MAN, 27, KIT, backdrop=BACKDROP, pose=POSE, framing=framing)
+    assert prompt("realvis", "man", framing=framing) == photo and photo.negative == PHOTO_NEGATIVE
+    turbo = prompt("zimage_turbo", "man", framing=framing)
     assert turbo is not None and turbo.positive == photo.positive and turbo.negative == ""
     assert "27-year-old" in photo.positive
-    assert "28-year-old" in prompt("realvis", "man", age=28).positive  # type: ignore[union-attr]
-    # The band does not change a man's prompt: only his age does.
-    assert prompt("realvis", "man", wording="W09") == photo
-    # My club's rules are the women's (user, 2026-11-20).
+    older = prompt("realvis", "man", age=28, framing=framing)
+    assert older is not None and "28-year-old" in older.positive
+    assert prompt("realvis", "man", wording="W09", framing=framing) == photo
     for model in MODEL_CHOICES:
-        assert prompt(model, "man", my_club=MY_CLUB) == prompt(model, "man")
+        assert prompt(model, "man", my_club=MY_CLUB, framing=framing) == prompt(
+            model, "man", framing=framing
+        )
+
+
+@pytest.mark.parametrize("model", MODEL_CHOICES)
+@pytest.mark.parametrize("gender", ["woman", "man"])
+def test_default_headshot_and_varied_portrait_show_the_selected_framing(
+    model: str, gender: str
+) -> None:
+    headshot = prompt(model, gender)
+    varied = prompt(model, gender, framing="varied")
+    assert headshot == prompt(model, gender, framing="face")
+    assert headshot is not None and varied is not None
+    assert "head and shoulders" in headshot.positive and "crossed arms" not in headshot.positive
+    assert "head and shoulders" not in varied.positive and "crossed arms" in varied.positive
+    assert "standing" in varied.positive
+    with pytest.raises(ValueError, match="unknown portrait framing"):
+        prompt(model, gender, framing="other")
 
 
 def test_a_man_without_an_age_has_no_prompt() -> None:
@@ -120,3 +134,16 @@ def test_the_same_inputs_give_the_same_prompt() -> None:
         for gender in ("woman", "man"):
             assert prompt(model, gender) == prompt(model, gender, man=again)
     assert isinstance(SHEET, CharacterSheet)
+
+
+def test_womens_fm_shades_use_the_selected_models_colour_words() -> None:
+    sheet = replace(SHEET, hair_colour="red", hair_shade="russet auburn", skin="dark", skin_tone=12)
+    for model in MODEL_CHOICES:
+        result = prompt(model, "woman", sheet=sheet)
+        assert result is not None
+        assert "russet auburn hair" in result.positive
+        assert "medium warm brown skin" in result.positive
+        assert result.positive.startswith("1girl, solo, safe, ")
+        assert ("brown hair, russet auburn hair" in result.positive) == (model == "animagine")
+        assert ("dark-skinned female" in result.positive) == IMAGE_MODELS[model].photo
+        assert bool(result.negative) == IMAGE_MODELS[model].negative

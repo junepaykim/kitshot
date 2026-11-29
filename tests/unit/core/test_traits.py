@@ -7,6 +7,7 @@ import pytest
 from factories import PLAIN_PERSONALITY
 
 from kitshot.core import traits
+from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.records import Personality
 from kitshot.core.traits import (
     BANNABLE,
@@ -33,6 +34,26 @@ def test_same_inputs_give_the_same_sheet() -> None:
     a = sample_sheet("career-1", 29141735, 1, height_cm=177, strength=12)
     b = sample_sheet("career-1", 29141735, 1, height_cm=177, strength=12)
     assert a == b
+
+
+@pytest.mark.parametrize(
+    ("sample", "tone_field"), [(sample_sheet, "skin_tone"), (sample_man_sheet, "fm_skin_tone")]
+)
+def test_fm_swatches_change_only_their_own_fields_and_vary_independently(sample, tone_field):
+    hair_by_skin_change = {False: set(), True: set()}
+    for uid in range(128):
+        base = sample("career", uid, 1)
+        hair = sample("career", uid, 1, fm_hair_colour=11)
+        skin = sample("career", uid, 1, fm_skin_tone=12)
+        both = sample("career", uid, 1, fm_hair_colour=11, fm_skin_tone=12)
+        tone = getattr(skin, tone_field)
+        assert hair.hair_colour == "brown" and hair.hair_shade is not None
+        assert tone in (11, 12, 13)
+        assert replace(base, hair_colour=hair.hair_colour, hair_shade=hair.hair_shade) == hair
+        assert replace(base, skin=skin.skin, **{tone_field: tone}) == skin
+        assert replace(hair, skin=skin.skin, **{tone_field: tone}) == both
+        hair_by_skin_change[tone != 12].add(hair.hair_shade)
+    assert len(hair_by_skin_change[True] & hair_by_skin_change[False]) >= 2
 
 
 def test_career_player_and_version_each_change_the_sheet() -> None:

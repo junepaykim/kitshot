@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import date
+from operator import attrgetter
 from pathlib import Path
 from typing import Any
 
@@ -31,11 +32,14 @@ from kitshot.core.records import (
     StaffRecord,
     is_first_team_manager,
 )
-from kitshot.datasource import league_rules, people
+from kitshot.datasource import appearance, league_rules, people
 from kitshot.datasource.base import SaveReadError, UnsupportedSaveError
 
 _GENDERS = {"MEN": Gender.MEN, "WOMEN": Gender.WOMEN}
 _FIRST_TEAM_SLOTS = (0, None)
+_PERSONALITY_BYTES = attrgetter(*(f.name for f in fields(Personality)))
+_APPEARANCE_BUILDS = {"27.0.0+2486695", "27.0.1+2503222", "27.1.0+2505117", "27.1.1+2511875"}
+type Colours = tuple[int | None, int | None]
 
 
 def competition_key(database_id: int | None, local_id: int) -> int:
@@ -93,6 +97,7 @@ def convert_player(
     uid_map: Mapping[int, int],
     game_date: date | None,
     nations: Mapping[int, int] | None = None,
+    colours: Colours = (None, None),
 ) -> PlayerRecord:
     """`nations` maps the save-local nation IDs to database IDs (`Save.nations()`)."""
 
@@ -123,6 +128,8 @@ def convert_player(
         personality=convert_personality(getattr(p, "personality", None)),
         team_slot=getattr(p, "team_slot", None),
         nation=nation_of(getattr(p, "nation_id", None), nations),
+        fm_hair_colour=colours[0],
+        fm_skin_tone=colours[1],
     )
 
 
@@ -131,6 +138,7 @@ def convert_players(
     uid_map: Mapping[int, int],
     game_date: date | None,
     nations: Mapping[int, int] | None = None,
+    colours_by_uid: Mapping[int, Colours] | None = None,
 ) -> tuple[tuple[PlayerRecord, ...], int]:
     """Players with a unique ID, first record wins on a repeat; and how many were skipped."""
     seen: set[int] = set()
@@ -141,8 +149,54 @@ def convert_players(
             skipped += 1
             continue
         seen.add(p.unique_id)
-        out.append(convert_player(p, uid_map, game_date, nations))
+        colours = colours_by_uid.get(p.uid, (None, None)) if colours_by_uid else (None, None)
+        out.append(convert_player(p, uid_map, game_date, nations, colours))
     return tuple(out), skipped
+
+
+def read_player_colours(save: Any, players: Iterable[Any]) -> dict[int, Colours]:
+    """Join by fmsave's local UID, then verify each player's actual game Unique ID in its window.
+
+    Call after players() so the validated record index is cached. A caller with selected
+    players can pass only those rows. Reuse the outer game_db loan during normal sync.
+    """
+    info = save.info
+    if (
+        info.game != "FM27"
+        or info.build not in _APPEARANCE_BUILDS
+        or getattr(info, "section_schemas", {}).get("game_db") != 4000
+    ):
+        return {}
+    records = save._context.player_records()
+    # The pinned reader already excludes ambiguous local IDs from this index.
+    index = records.position_by_uid
+    offsets = records.record_offsets
+    colours = {}
+    with save._context.section("game_db") as db:
+        for p in players:
+            pos = index.get(p.uid)
+            if (
+                pos is None
+                or p.unique_id is None
+                or p.birth_date is None
+                or p.nation_id is None
+                or p.personality is None
+            ):
+                continue
+            end = offsets[pos + 1] if pos + 1 < len(offsets) else len(db)
+            pair = appearance.player_colours(
+                db,
+                offsets[pos],
+                end,
+                records.pindexes[pos],
+                p.unique_id,
+                p.birth_date,
+                p.nation_id,
+                bytes(_PERSONALITY_BYTES(p.personality)),
+            )
+            if pair != (None, None):
+                colours[p.uid] = pair
+    return colours
 
 
 def staff_job(coded: Any) -> str | None:
@@ -232,10 +286,11 @@ def read_people(
     managed_id: int | None,
     staff_first_names: Mapping[int, str | None],
     game_date: date | None,
-) -> tuple[tuple[MediaRecord, ...], dict[int, bool]]:
-    """Journalists, my club's press officers, and whether each of my club's staff is a woman.
+    player_first_names: Mapping[int, str],
+) -> tuple[tuple[MediaRecord, ...], dict[int, bool], dict[int, bool]]:
+    """Media records, staff genders, and unambiguous genders for players without a gendered club.
 
-    The pinned fmsave (0.12.6) reads none of these, so they come from the game database's bytes
+    fmsave exposes no media reader or staff gender field, so we read the game database's bytes
     through datasource/people.py. This borrows fmsave's decompressed section, its name pools and
     its club index: internals of the pinned version (AGENTS.md rule 5), so any failure here is
     reported and the sync goes on without them. `staff_first_names` maps a staff member's
@@ -282,7 +337,15 @@ def read_people(
             )
         by_text = people.female_by_text((n for n in staff_first_names.values() if n), first, flags)
         female = {uid: by_text[n] for uid, n in staff_first_names.items() if n and n in by_text}
-    return tuple(media), female
+        player_names = people.female_by_text(
+            player_first_names.values(), first, flags, unambiguous_only=True
+        )
+        player_female = {
+            uid: player_names[name]
+            for uid, name in player_first_names.items()
+            if name in player_names
+        }
+    return tuple(media), female, player_female
 
 
 def convert_league_tables(
@@ -477,7 +540,31 @@ class FmsaveDataSource:
                 nations = {n.nation_id: n.database_id for n in save.nations()}
             except fmsave.FmsaveError as exc:
                 notes.append(f"nations unavailable, so men's looks ignore nationality: {exc}")
-            players, skipped = convert_players(save.players(), uid_map, info.game_date, nations)
+            raw_players = save.players()
+            try:
+                colours = read_player_colours(save, raw_players)
+            except Exception as exc:  # noqa: BLE001 - appearance is optional
+                notes.append(f"player appearance unavailable ({type(exc).__name__}: {exc})")
+                colours = {}
+            players, skipped = convert_players(
+                raw_players, uid_map, info.game_date, nations, colours
+            )
+            del colours
+            # fmsave exposes the first name as text. Only use its flag when all matching
+            # entries agree and neither the current nor the loan-parent club gives a gender.
+            gendered_clubs = {
+                uid for uid, cid in uid_map.items() if clubs[cid].gender != Gender.UNKNOWN
+            }
+            player_first_names = {}
+            for p in raw_players:
+                if (
+                    p.unique_id is not None
+                    and p.club_uid not in gendered_clubs
+                    and not (p.on_loan and p.loan_parent_club_uid in gendered_clubs)
+                    and (name := getattr(p, "first_name", None))
+                ):
+                    player_first_names.setdefault(p.unique_id, name)
+            del raw_players
             managed = list(save.managed_clubs())
             managed_id = uid_map.get(managed[0].club_uid) if managed else None
 
@@ -528,13 +615,21 @@ class FmsaveDataSource:
             media: tuple[MediaRecord, ...] = ()
             media_read = True
             try:
-                media, female = read_people(
+                media, female, player_female = read_people(
                     save,
                     managed[0].club_uid if managed else None,
                     managed_id,
                     first_names,
                     info.game_date,
+                    player_first_names,
                 )
+                if player_female:
+                    players = tuple(
+                        replace(p, female=player_female[p.unique_id])
+                        if p.unique_id in player_female
+                        else p
+                        for p in players
+                    )
                 staff = tuple(replace(s, female=female.get(s.unique_id)) for s in staff)
                 media = tuple(replace(m, nation=nation_of(m.nation_id, nations)) for m in media)
             except Exception as exc:  # noqa: BLE001 - experimental reader; the sync goes on

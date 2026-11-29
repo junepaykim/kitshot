@@ -348,6 +348,40 @@ def _at_version(version: int) -> sqlite3.Connection:
     return conn
 
 
+@pytest.mark.parametrize("old_colours", [(None, None), (13, None), (13, 4)])
+def test_migration_20_keeps_player_and_any_known_fm_colours(
+    old_colours: tuple[int | None, int | None],
+) -> None:
+    with closing(_at_version(19)) as conn:
+        conn.execute(
+            "INSERT INTO players (career_id, unique_id, name, ca, is_newgen, in_scope,"
+            " at_my_club, in_my_league, in_continental, academy)"
+            " VALUES (1, 7, 'P', 100, 1, 1, 0, 0, 0, 0)"
+        )
+        hair, skin = old_colours
+        if hair is not None:
+            conn.execute(
+                "ALTER TABLE players ADD COLUMN fm_hair_colour"
+                " INTEGER CHECK (fm_hair_colour BETWEEN 1 AND 18)"
+            )
+            conn.execute("UPDATE players SET fm_hair_colour = ?", (hair,))
+        if skin is not None:
+            conn.execute(
+                "ALTER TABLE players ADD COLUMN fm_skin_tone"
+                " INTEGER CHECK (fm_skin_tone BETWEEN 0 AND 19)"
+            )
+            conn.execute("UPDATE players SET fm_skin_tone = ?", (skin,))
+        assert db.migrate(conn) == len(db.MIGRATIONS)
+        assert db.migrate(conn) == len(db.MIGRATIONS)
+        row = conn.execute("SELECT name, fm_hair_colour, fm_skin_tone FROM players").fetchone()
+        assert tuple(row) == ("P", hair, skin)
+        conn.execute("UPDATE players SET fm_skin_tone = 0, fm_hair_colour = 18")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE players SET fm_skin_tone = 20")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE players SET fm_hair_colour = 0")
+
+
 def test_migration_15_keeps_a_database_with_pictures_drawing_3_by_4() -> None:
     """Pictures are 1:1 by default since 2026-11-22 (user); a database that already holds
     pictures (this PC's) keeps the old default as its own setting, unless it has one."""

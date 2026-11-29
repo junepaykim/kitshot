@@ -556,10 +556,33 @@ def test_restore_an_earlier_picture_from_the_history(env: Env) -> None:
     assert "Bad picture ID" in text
 
 
+def test_player_page_displays_the_sampled_fm_colours(env: Env) -> None:
+    from kitshot.core.swatch import skin_shade
+    from kitshot.persistence.sheet_store import load_sheet
+
+    with closing(env.conn()) as conn:
+        set_overrides(conn, {"style.player_gender": "female"}, env.config)
+        conn.execute(
+            "UPDATE players SET fm_hair_colour=13, fm_skin_tone=12 WHERE unique_id=?", (MINE,)
+        )
+    env.drain()
+    with closing(env.conn()) as conn:
+        career = load_career(conn)
+        assert career is not None
+        saved = load_sheet(conn, career.id, MINE)
+    assert saved is not None
+    sheet = saved[1]
+    assert sheet.hair_shade is not None and sheet.skin_tone is not None
+    page = env.client.get(f"/players/{MINE}")
+    assert page.status_code == 200
+    assert f"<td>{sheet.hair_shade}</td>" in page.text
+    assert f"<td>{skin_shade(sheet.skin_tone)}</td>" in page.text
+
+
 def test_male_portrait_opens_with_its_own_sheet_and_gender(env: Env) -> None:
     conn = env.conn()
     try:
-        settings = set_overrides(conn, {"style.gender": "man"}, env.config)
+        settings = set_overrides(conn, {"style.player_gender": "male"}, env.config)
         career = load_career(conn)
         assert career is not None
         worker = Worker(
@@ -574,7 +597,9 @@ def test_male_portrait_opens_with_its_own_sheet_and_gender(env: Env) -> None:
         )
         result = worker.run(JobFilter(groups=frozenset({"a"})), limit=1)
         assert result.done[0].job.unique_id == MINE
-        set_overrides(conn, {"style.gender": "woman"}, env.config)
+        set_overrides(
+            conn, {"style.player_gender": "female", "style.staff_gender": "female"}, env.config
+        )
         for staff, media in [(0, None), (1, None), (0, "journalist")]:
             conn.execute(
                 "UPDATE players SET is_staff = ?, media_role = ? WHERE unique_id = ?",
@@ -587,6 +612,58 @@ def test_male_portrait_opens_with_its_own_sheet_and_gender(env: Env) -> None:
                 assert "drawn as a man" in page.text
     finally:
         conn.close()
+
+
+def test_gallery_and_detail_publish_cached_transparency_only_for_the_matching_master(
+    env: Env,
+) -> None:
+    import io
+
+    from PIL import Image, ImageDraw
+
+    from kitshot.persistence import masks
+
+    env.drain()
+    with closing(env.conn()) as conn:
+        image_id, rel = conn.execute(
+            "SELECT id, master_path FROM images WHERE unique_id=? AND is_current=1", (MINE,)
+        ).fetchone()
+        master = env.settings.paths.data_dir / rel
+        master_sha = masks.digest(master)
+        with Image.open(master) as source:
+            alpha = Image.new("L", source.size)
+        ImageDraw.Draw(alpha).ellipse((4, 4, alpha.width - 4, alpha.height - 4), fill=255)
+        matte = Path("masks") / "gallery-mask.png"
+        mask_file = env.settings.paths.data_dir / matte
+        mask_file.parent.mkdir(parents=True, exist_ok=True)
+        alpha.save(mask_file)
+        conn.execute(
+            "INSERT INTO image_masks(image_id, master_path, model, status, source_sha256, mask_path)"
+            " VALUES (?,?,?, 'done', ?,?)",
+            (image_id, rel, masks.MODEL, master_sha, matte.as_posix()),
+        )
+        urls = [f"/pictures/{image_id}", f"/pictures/{image_id}?size=96"]
+        studio = [env.client.get(u) for u in urls]
+        assert all(Image.open(io.BytesIO(r.content)).mode == "RGB" for r in studio)
+        set_overrides(conn, {"picture.background": "cutout"}, env.config)
+        for url, original in zip(urls, studio, strict=True):
+            response = env.client.get(url, headers={"If-None-Match": original.headers["etag"]})
+            assert (
+                response.status_code == 200 and response.headers["etag"] != original.headers["etag"]
+            )
+            with Image.open(io.BytesIO(response.content)) as im:
+                assert im.mode == "RGBA" and im.getchannel("A").getextrema() == (0, 255)
+            assert (
+                env.client.get(url, headers={"If-None-Match": response.headers["etag"]}).status_code
+                == 304
+            )
+        assert all(
+            f"/pictures/{image_id}" in env.client.get(u).text
+            for u in ("/gallery", f"/players/{MINE}")
+        )
+        set_overrides(conn, {"picture.background": "studio"}, env.config)
+        assert [env.client.get(u).content for u in urls] == [r.content for r in studio]
+        assert masks.digest(master) == master_sha
 
 
 def test_pick_another_candidate_on_the_player_page(
@@ -682,7 +759,14 @@ def test_reference_badges_follow_current_picture_model_gender_and_file(env: Env)
             ("animagine", "man", False),
             ("animagine", "woman", True),
         ):
-            set_overrides(conn, {"style.model": model, "style.gender": gender}, env.config)
+            set_overrides(
+                conn,
+                {
+                    "style.model": model,
+                    "style.player_gender": "male" if gender == "man" else "female",
+                },
+                env.config,
+            )
             dashboard = env.client.get("/").text
             page = env.client.get(f"/players/{MINE}").text
             assert (">reference picture</span>" in dashboard) is expected
@@ -720,7 +804,7 @@ def test_review_page_and_retry(env: Env) -> None:
     assert '<span class="count badge badge-count">1</span>' in env.client.get("/").text
     r = post_player_action(env.client, f"/players/{B_NEWGEN}/retry", data={"next": "/review"})
     assert r.headers["location"].startswith("/review?msg=")
-    assert "No players to review right now." in follow(env, r)
+    assert "No pinned pictures or failed draws." in follow(env, r)
 
 
 def _settings_form(env: Env, **changes: Any) -> dict[str, Any]:

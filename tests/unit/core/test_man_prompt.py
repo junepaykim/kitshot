@@ -29,6 +29,7 @@ from kitshot.core.man_prompt import (
     photo_prompt,
     shirt_sentence,
 )
+from kitshot.core.man_traits import LOOKS as MAN_LOOKS
 from kitshot.core.man_traits import ManSheet, sample_man_sheet
 from kitshot.core.prompt import CONTENT_NEGATIVE, CONTENT_POSITIVE, QUALITY, RATING
 from kitshot.core.shoot import LOOKS as KIT_LOOKS
@@ -180,13 +181,27 @@ def test_every_outfit_and_prop_has_words_that_show_no_skin() -> None:
         assert PROP_SENTENCES[prop].startswith("He is holding")
 
 
-def test_a_held_prop_is_its_own_sentence() -> None:
-    p = photo_prompt(SHEET, 40, dress(HOME, "journalist", "press cardigan", "notebook", "grey"))
-    assert "He wears a grey cardigan over a white collared shirt, fully clothed. He is holding" in (
-        p.positive
-    )
-    worn = photo_prompt(SHEET, 40, dress(HOME, "coach", "track jacket", "whistle"))
+def test_a_held_prop_is_its_own_sentence_in_varied_portraits() -> None:
+    outfit = dress(HOME, "journalist", "press cardigan", "notebook", "grey")
+    varied = photo_prompt(SHEET, 40, outfit, framing="varied")
+    assert (
+        "He wears a grey cardigan over a white collared shirt, fully clothed. "
+        "He is holding a notebook and a pen."
+    ) in varied.positive
+    face = photo_prompt(SHEET, 40, outfit, framing="face")
+    assert "He wears a grey cardigan over a white collared shirt, fully clothed." in face.positive
+    assert "notebook" not in face.positive
+
+
+@pytest.mark.parametrize("framing", ["face", "varied"])
+def test_worn_props_follow_the_crop(framing: str) -> None:
+    whistle = dress(HOME, "coach", "track jacket", "whistle")
+    worn = photo_prompt(SHEET, 40, whistle, framing=framing)
     assert "zipped up, with a whistle on a cord around his neck, fully clothed." in worn.positive
+    watch = dress(HOME, "coach", "track jacket", "wristwatch")
+    assert ("with a wristwatch" in photo_prompt(SHEET, 40, watch, framing=framing).positive) == (
+        framing == "varied"
+    )
 
 
 def test_backdrops_in_words() -> None:
@@ -240,3 +255,11 @@ def test_same_inputs_same_prompts() -> None:
     s = sample_man_sheet("c", 5, 1, nation=1651)
     assert photo_prompt(s, 22, HOME) == photo_prompt(s, 22, HOME)
     assert anime_prompt(s, 22, HOME, "v") == anime_prompt(s, 22, HOME, "v")
+
+
+@pytest.mark.parametrize("framing", ["face", "varied"])
+def test_fm_brown_photo_names_both_the_complexion_and_the_seeded_look(framing: str) -> None:
+    sheet = replace(SHEET, skin="brown", fm_skin_tone=12)
+    prompt = photo_prompt(sheet, 19, HOME, framing=framing).positive
+    assert f"brown-skinned {MAN_LOOKS[sheet.look].words}" in prompt
+    assert "medium warm brown skin" in prompt

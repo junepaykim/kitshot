@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from kitshot.core import man_traits
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.prompt import drawn_traits
+from kitshot.core.swatch import hair_tags
 from kitshot.core.traits import TRAIT_TABLES, CharacterSheet
 from kitshot.core.wardrobe import Outfit
 from kitshot.render import figure
@@ -93,7 +94,9 @@ def man_expectation(sheet: ManSheet, age: int, wear: Wear) -> Expectation:
     now = man_traits.drawn(sheet, age)
     rank: dict[str, frozenset[str]] = {}
     if man_traits.HAIR_STYLE[sheet.hair_style].coloured:
-        rank["hair_colour"] = man_traits.HAIR_COLOUR[now.hair_colour].tags
+        rank["hair_colour"] = hair_tags(
+            man_traits.HAIR_COLOUR[now.hair_colour].tags, now.hair_shade
+        )
     facial = man_traits.FACIAL_HAIR[now.facial_hair].tags
     if facial:
         rank["facial_hair"] = facial
@@ -108,17 +111,21 @@ def expectation(
     *,
     framing: str = "varied",
 ) -> Expectation:
-    """What the tagger should see: the sheet's hair and eyes, and, for ranking only, the
-    traits drawn and the kit's colours and look, or the staff outfit's look, colour and prop."""
+    """Rank women's candidates by the drawn traits, including hair and eye colour, and clothing."""
     rank: dict[str, frozenset[str]] = {}
     for name, value in drawn_traits(sheet, my_club).items():
         tags = TRAIT_TABLES[name][value].tags
+        if name == "hair_colour":
+            tags = hair_tags(tags, sheet.hair_shade)
         if tags:
             rank[name] = tags
-    if isinstance(wear, Outfit):
-        rank.update(wear.rank_tags(headshot=framing == "face"))
-    else:
-        rank.update(wear.rank_tags())
+    rank.update(wear.rank_tags())
+    if framing == "face":
+        for key in ("height", "build", "extra"):
+            rank.pop(key, None)
+        if isinstance(wear, Outfit) and not wear.prop_in_headshot:
+            rank.pop("prop", None)
+        rank["framing"] = frozenset({"portrait", "close-up"})
     return Expectation(rank=rank)
 
 

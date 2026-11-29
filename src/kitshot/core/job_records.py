@@ -47,6 +47,8 @@ class Job:
     """The game's database ID of the person's nation (core/nations.py): a man's look."""
     female: bool | None = None
     club_gender: str | None = None
+    fm_skin_tone: int | None = None
+    fm_hair_colour: int | None = None
 
     def portrait_gender(self, style: StyleSettings) -> str:
         return style.portrait_gender(

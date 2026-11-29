@@ -69,6 +69,9 @@ So this tool does the chore:
   re-draws them from the same sheet. It also shows the model a crop of the old face
   through **IP-Adapter**, a small add-on that lets the model look at a reference picture.
   The result is the same person in a new kit, a bit older.
+  On supported FM27 saves, a new sheet draws from the player's in-game hair colour and
+  skin tone. **New face** cycles through eight nearby hair shades in a player-specific
+  order. A normal redraw keeps the saved shade.
 - **Nothing leaves your PC.** Models load offline, the web UI answers only on
   `127.0.0.1`, and saves are only ever copied.
 
@@ -445,9 +448,9 @@ publishes the executable with a SHA-256 checksum. [Release workflow](.github/wor
   [fmsave 0.14.9](https://pypi.org/project/fmsave/0.14.9/).
 - **Portrait fidelity.** Kits approximate club colours and patterns: 27 of the game's 57
   shirt templates are drawn as colours without a layout, shorts are left to the model, and
-  kits edited in a save are not read. A reference face helps
-  preserve a player’s identity across redraws, but the save reader exposes no newgen hair
-  or skin data to match the in-game 3D face. The photo models use the same prompt and QC
+  kits edited in a save are not read. A reference face helps preserve a player’s identity
+  across redraws, and supported FM27 saves supply hair colour and skin tone, though other
+  3D facial features are not read from the save. The photo models use the same prompt and QC
   rules for women as the anime model. Hair and eye colour help rank passing portraits.
 - **Coverage and validation.** League levels were checked on English, Spanish, Italian and
   German pyramids, and careers only in England's fourth to sixth tiers. No test career has

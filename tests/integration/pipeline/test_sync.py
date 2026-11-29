@@ -295,6 +295,35 @@ def test_each_persons_nation_is_stored_and_kept_when_not_read(
     ]  # fmt: skip
 
 
+def test_unchanged_save_from_before_fm_colours_is_synced_once(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    snap = snapshot(world())
+    record_failed_sync(conn, "career.fm", "initial read failed", save_mtime=100)
+    run_sync(conn, snap, settings, save_file="career.fm", save_mtime=100)
+    conn.execute("UPDATE sync_runs SET counts = json_remove(counts, '$.fm_appearance_players')")
+    assert sync_of_save(conn, "career.fm", 100) is None
+    report = run_sync(conn, snap, settings, save_file="career.fm", save_mtime=100)
+    assert report.counts["fm_appearance_players"] == 0
+    assert sync_of_save(conn, "career.fm", 100) is not None
+
+
+def test_sync_refreshes_fm_colours_without_transferring_them_to_a_reused_id(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    def read_with(**facts: object) -> tuple[int | None, int | None]:
+        people = [replace(p, **facts) if p.unique_id == MINE_OLD else p for p in world()]
+        sync(conn, snapshot(people), settings)
+        row = player_row(conn, MINE_OLD)
+        return row["fm_skin_tone"], row["fm_hair_colour"]
+
+    assert read_with(fm_skin_tone=0, fm_hair_colour=13) == (0, 13)
+    assert read_with(fm_hair_colour=18) == (0, 18)
+    assert read_with(fm_skin_tone=19) == (19, 18)
+    assert read_with() == (19, 18)
+    assert read_with(birth_date=date(2010, 9, 21)) == (None, None)
+
+
 # --- careers -------------------------------------------------------------------------------------
 
 

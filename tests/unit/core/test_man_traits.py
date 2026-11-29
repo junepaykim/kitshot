@@ -133,6 +133,15 @@ def test_hair_greys_from_the_sheets_age() -> None:
     assert drawn(shaved, 90).hair_colour == s.hair_colour and not drawn(shaved, 90).greying
 
 
+def test_fm_hair_shade_is_visible_only_while_the_hair_shows_its_colour() -> None:
+    sheet = replace(sample_man_sheet("career", 1, 1, fm_hair_colour=11), hair_style="close fade")
+    assert sheet.hair_shade
+    assert drawn(sheet, sheet.greying_from - 1).hair_shade == sheet.hair_shade
+    assert drawn(sheet, sheet.greying_from).hair_shade == sheet.hair_shade
+    assert drawn(sheet, sheet.greying_from + GREY_AFTER_YEARS).hair_shade is None
+    assert drawn(replace(sheet, hair_style="shaved"), 21).hair_shade is None
+
+
 def test_json_round_trip_keeps_the_base_seed_apart() -> None:
     s = sample_man_sheet("c", 7, 3, nation=ENGLAND)
     data = json.loads(s.to_json())

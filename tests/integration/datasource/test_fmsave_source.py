@@ -406,6 +406,26 @@ def test_load_reads_and_closes_the_save(monkeypatch: pytest.MonkeyPatch) -> None
     assert not any("not one fmsave" in w for w in snap.meta.warnings)
 
 
+def test_load_keeps_independent_appearance_fields_by_local_uid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kitshot.datasource import fmsave_source
+
+    save = FakeSave()
+    _patch_open(monkeypatch, save)
+    monkeypatch.setattr(
+        save,
+        "players",
+        lambda: [fm_player(4002, uid=2), fm_player(4001, uid=1)],
+    )
+    monkeypatch.setattr(fmsave_source, "read_player_colours", lambda *_: {1: (17, 4), 2: (None, 0)})
+    players = FmsaveDataSource().load(Path("Career.fm")).players
+    assert [(p.unique_id, p.fm_hair_colour, p.fm_skin_tone) for p in players] == [
+        (4002, None, 0),
+        (4001, 17, 4),
+    ]
+
+
 def test_reader_selects_managers_from_the_snapshots_domestic_membership(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -471,9 +471,21 @@ END;
 """
 
 
+def _fm_colour_columns(existing: set[str]) -> str:
+    # Some databases already have these nullable columns from a pre-release build.
+    return "\n".join(
+        f"ALTER TABLE players ADD COLUMN {name} INTEGER CHECK ({name} BETWEEN {low} AND {high});"
+        for name, low, high in (("fm_skin_tone", 0, 19), ("fm_hair_colour", 1, 18))
+        if name not in existing
+    )
+
+
+_V20 = _fm_colour_columns(set())
+
+
 MIGRATIONS: tuple[str, ...] = (
     _V1, _V2, _V3, _V4, _V5, _V6, _V7, _V8, _V9, _V10, _V11, _V12, _V13, _V14, _V15, _V16, _V17,
-    _V18, _V19,
+    _V18, _V19, _V20,
 )  # fmt: skip
 
 # The active career: the one whose save was written last (spec section 8). A career synced
@@ -501,6 +513,8 @@ def migrate(conn: sqlite3.Connection) -> int:
             f"database schema {version} is newer than this code knows ({len(MIGRATIONS)})"
         )
     for number, script in enumerate(MIGRATIONS[version:], start=version + 1):
+        if number == 20:
+            script = _fm_colour_columns({r[1] for r in conn.execute("PRAGMA table_info(players)")})
         conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {number};\nCOMMIT;")
     return schema_version(conn)
 

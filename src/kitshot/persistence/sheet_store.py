@@ -78,6 +78,8 @@ def sheet_for(
     body: BodyThresholds = DEFAULT_BODY,
     personality: Personality | None = None,
     personality_weight: int = DEFAULT_PERSONALITY_WEIGHT,
+    fm_skin_tone: int | None = None,
+    fm_hair_colour: int | None = None,
     new_face: bool = False,
     activate: bool = True,
     manager: bool = False,
@@ -101,6 +103,8 @@ def sheet_for(
         body=body,
         personality=personality,
         personality_weight=personality_weight,
+        fm_skin_tone=fm_skin_tone,
+        fm_hair_colour=fm_hair_colour,
         manager=manager,
     )
     store_sheet(conn, career_id, unique_id, version, sheet)
@@ -134,6 +138,8 @@ def man_sheet_for(
     nation: int | None,
     personality: Personality | None = None,
     personality_weight: int = DEFAULT_PERSONALITY_WEIGHT,
+    fm_skin_tone: int | None = None,
+    fm_hair_colour: int | None = None,
 ) -> ManSheet:
     """The men's sheet of an existing sheet version, sampled and stored with it on first use,
     so a later change of nation or personality leaves his look as it is."""
@@ -147,6 +153,8 @@ def man_sheet_for(
         nation=nation,
         personality=personality,
         personality_weight=personality_weight,
+        fm_skin_tone=fm_skin_tone,
+        fm_hair_colour=fm_hair_colour,
     )
     cur = conn.execute(
         "UPDATE traits SET man_sheet = ? WHERE career_id = ? AND unique_id = ? AND version = ?",

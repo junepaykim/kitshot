@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from kitshot.core.age import WORDINGS
 from kitshot.core.kit_values import Kit
 from kitshot.core.shoot import DEFAULT_BACKDROP, Backdrop, KitLook, Pose
+from kitshot.core.swatch import anime_hair_words, skin_key, skin_shade
 from kitshot.core.traits import (
     ACCESSORY,
     BANNABLE,
@@ -128,6 +129,9 @@ def build_prompt(
     my_club: MyClubSettings | None = None,
     *,
     backdrop: Backdrop = DEFAULT_BACKDROP,
+    framing: str = "varied",
+    image_version: int = 1,
+    photo_model: bool = False,
 ) -> Prompt:
     """The prompt for one picture.
 
@@ -136,18 +140,38 @@ def build_prompt(
     Pass `my_club` only for someone at my club when the picture is drawn; it applies that
     club's adjustments.
     """
+    headshot = framing == "face"
+    frame_words = framing_words(framing, sheet.base_seed, image_version)
     age = WORDINGS[wording]  # KeyError on an unknown wording: never guess an age
     banned = frozenset(my_club.banned_traits) & BANNABLE.keys() if my_club else frozenset()
 
+    hair = HAIR_COLOUR[sheet.hair_colour].words
+    if sheet.hair_shade:
+        hair = f"{sheet.hair_shade} hair" if photo_model else anime_hair_words(sheet.hair_shade)
+    skin = skin_words(sheet.skin)
+    skin_negative = ""
+    photo_skin_subject = ""
+    if sheet.skin_tone is not None:
+        tone = sheet.skin_tone
+        skin = f"{skin_shade(tone)} skin"
+        # Both Animagine and photo models can render a prose brown shade as fair.
+        if skin_key(tone, male=False) == "dark":
+            skin = _join("dark skin", skin)
+            skin_negative = "pale skin, fair skin"
+            if photo_model:
+                photo_skin_subject = "dark-skinned female"
+        elif not photo_model and tone in (7, 8):
+            skin = _join("lightly tanned skin", skin)
+
     look = _join(
-        HAIR_COLOUR[sheet.hair_colour].words,
+        hair,
         HAIR_STYLE[sheet.hair_style].words,
         FRINGE[sheet.fringe].words,
         EYE_COLOUR[sheet.eye_colour].words,
         EYE_SHAPE[drawn_eye_shape(sheet, my_club)].words,
-        skin_words(sheet.skin),
-        "" if sheet.height in banned else HEIGHT[sheet.height].words,
-        "" if sheet.build in banned else BUILD[sheet.build].words,
+        skin,
+        "" if headshot or sheet.height in banned else HEIGHT[sheet.height].words,
+        "" if headshot or sheet.build in banned else BUILD[sheet.build].words,
         "" if sheet.accessory in banned else ACCESSORY[sheet.accessory].words,
         "" if sheet.mark in banned else MARK[sheet.mark].words,
     )
@@ -156,11 +180,12 @@ def build_prompt(
         SUBJECT,
         RATING,
         age.text,
+        photo_skin_subject,
+        frame_words,
         look,
-        wear.words(),
-        pose_words(pose),
+        wear.words(headshot=headshot),
+        "" if headshot else pose_words(pose),
         EXPRESSION[sheet.expression].words,
-        FRAMING,
         backdrop.words(),
         content,
         QUALITY,
@@ -171,7 +196,8 @@ def build_prompt(
         _join(*(BANNABLE[t].words for t in sorted(banned))),
         wear_negative,
         COMPOSITION_NEGATIVE,
-        QUALITY_NEGATIVE,
+        HEADSHOT_QUALITY_NEGATIVE if headshot else QUALITY_NEGATIVE,
+        skin_negative,
     )
     return Prompt(positive, negative)
 

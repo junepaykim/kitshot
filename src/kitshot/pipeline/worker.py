@@ -391,6 +391,8 @@ class Worker:
                 strength=job.strength,
                 body=self.settings.body,
                 personality=job.personality,
+                fm_skin_tone=job.fm_skin_tone,
+                fm_hair_colour=job.fm_hair_colour,
                 personality_weight=self.settings.personality.weight,
                 manager=job.staff and is_first_team_manager(job.staff_job),
             )

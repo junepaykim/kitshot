@@ -32,16 +32,18 @@ from kitshot.core.man_traits import (
 )
 from kitshot.core.prompt import (
     CONTENT_NEGATIVE,
-    FRAMING,
+    HEADSHOT_QUALITY_NEGATIVE,
     QUALITY,
     QUALITY_NEGATIVE,
     RATING,
     Prompt,
     Wear,
     content_terms,
+    framing_words,
     pose_words,
 )
 from kitshot.core.shoot import DEFAULT_BACKDROP, Backdrop, KitLook, Pose
+from kitshot.core.swatch import anime_hair_words, skin_key, skin_shade
 from kitshot.core.wardrobe import HELD_PROPS, Outfit, accent_colour
 
 # --- Animagine ---------------------------------------------------------------------------------
@@ -86,6 +88,8 @@ def anime_prompt(
     pose: str | Pose,
     *,
     backdrop: Backdrop = DEFAULT_BACKDROP,
+    framing: str = "varied",
+    image_version: int = 1,
 ) -> Prompt:
     """Animagine's prompt for a picture of a man at `age` (real age in years).
 
@@ -94,12 +98,19 @@ def anime_prompt(
     """
     now = drawn(sheet, age)
     hair = HAIR_COLOUR[now.hair_colour].anime
+    if now.hair_shade:
+        hair = anime_hair_words(now.hair_shade, hair)
+    elif sheet.hair_shade and not HAIR_STYLE[sheet.hair_style].coloured:
+        hair = ""
+    skin = SKIN[sheet.skin].anime
+    if sheet.fm_skin_tone is not None:
+        skin = _join(skin, f"{skin_shade(sheet.fm_skin_tone)} skin")
     look = _join(
         hair,
         HAIR_STYLE[sheet.hair_style].anime,
         FACIAL_HAIR[now.facial_hair].anime,
         EYE_COLOUR[sheet.eye_colour].anime,
-        SKIN[sheet.skin].anime,
+        skin,
         "glasses" if _glasses(sheet, wear) else "",
     )
     content, wear_negative = content_terms(wear)
@@ -341,29 +352,53 @@ def _who(wear: Wear) -> str:
 
 
 def photo_prompt(
-    sheet: ManSheet, age: int, wear: Wear, *, backdrop: Backdrop = DEFAULT_BACKDROP
+    sheet: ManSheet,
+    age: int,
+    wear: Wear,
+    *,
+    backdrop: Backdrop = DEFAULT_BACKDROP,
+    framing: str = "face",
+    pose: str | Pose = "",
+    image_version: int = 1,
 ) -> Prompt:
     """The photo prompt for a picture of a man at `age` (real age in years). The negative is
     RealVisXL's; Z-Image-Turbo uses the positive alone."""
     now = drawn(sheet, age)
     style = HAIR_STYLE[sheet.hair_style]
-    hair = style.photo.format(c=HAIR_COLOUR[now.hair_colour].photo)
+    hair = style.photo.format(c=now.hair_shade or HAIR_COLOUR[now.hair_colour].photo)
     if now.greying:
         hair += ", going grey at the temples"
+    skin = SKIN[sheet.skin].photo if sheet.fm_skin_tone is None else skin_shade(sheet.fm_skin_tone)
     face = (
-        f"He has {SKIN[sheet.skin].photo} skin, {hair}, {FACIAL_HAIR[now.facial_hair].photo}, "
+        f"He has {skin} skin, {hair}, {FACIAL_HAIR[now.facial_hair].photo}, "
         f"{EYE_COLOUR[sheet.eye_colour].photo} eyes and {EXPRESSION[sheet.expression].photo}."
     )
     if isinstance(wear, Outfit):
-        clothes = outfit_sentence(wear)
+        clothes = outfit_sentence(wear, headshot=framing == "face")
         held = PROP_SENTENCES[wear.prop] if wear.prop in HELD_PROPS else ""
     else:
         clothes, held = kit_sentence(wear), ""
-    subject = (
-        f"Professional studio headshot photograph of {_age_phrase(age)} "
-        f"{LOOKS[sheet.look].words} {_who(wear)}, head and shoulders, centred, facing the "
-        "camera and looking into the lens."
-    )
+    subject_look = LOOKS[sheet.look].words
+    if sheet.fm_skin_tone is not None:
+        depth = skin_key(sheet.fm_skin_tone, male=True)
+        if depth in ("brown", "dark brown", "deep"):
+            colour = "brown-skinned" if depth == "brown" else "dark-skinned"
+            subject_look = f"{colour} {subject_look}"
+    if framing == "face":
+        subject = (
+            f"Professional studio headshot photograph of {_age_phrase(age)} "
+            f"{subject_look} {_who(wear)}, head and shoulders, centred, facing the "
+            "camera and looking into the lens."
+        )
+    else:
+        shot = framing_words(framing, sheet.base_seed, image_version)
+        subject = (
+            f"Professional studio photograph of {_age_phrase(age)} {subject_look} "
+            f"{_who(wear)}, {shot}."
+        )
+        posture = pose_words(pose)
+        if posture:
+            subject += f" Pose: {posture}."
     positive = " ".join(
         p
         for p in (

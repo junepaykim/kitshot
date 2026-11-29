@@ -41,12 +41,13 @@ MY_CLUB = MyClubSettings(banned_traits=frozenset({"freckles"}))
 
 
 def test_prompt_order_matches_the_recipe() -> None:
-    p = build_prompt(SHEET, "W07", KIT, "crossed")
+    p = build_prompt(SHEET, "W07", KIT, "crossed", framing="varied")
     assert p.positive == (
-        "1girl, solo, safe, young adult woman, black hair, long hair, straight hair, "
+        "1girl, solo, safe, young adult woman, upper body, looking at viewer, standing, "
+        "black hair, long hair, straight hair, "
         "blunt bangs, brown eyes, tareme, dark skin, dark-skinned female, hairband, freckles, "
         "blue and white vertical-striped shirt, short sleeves, blue shorts, crossed arms, "
-        "smile, open mouth, upper body, looking at viewer, standing, simple background, "
+        "smile, open mouth, simple background, "
         "grey background, sportswear, soccer uniform, soccer, "
         "masterpiece, high score, great score, absurdres"
     )
@@ -55,10 +56,11 @@ def test_prompt_order_matches_the_recipe() -> None:
 
 @pytest.mark.parametrize("wording", sorted(WORDINGS))
 @pytest.mark.parametrize("pose", sorted(POSE))
-def test_content_terms_are_always_there(wording: str, pose: str) -> None:
+@pytest.mark.parametrize("framing", ["face", "varied"])
+def test_content_terms_are_always_there(wording: str, pose: str, framing: str) -> None:
     for my_club in (None, MY_CLUB):
         for kit in (KIT, GK):
-            p = build_prompt(SHEET, wording, kit, pose, my_club)
+            p = build_prompt(SHEET, wording, kit, pose, my_club, framing=framing)
             assert p.positive.startswith("1girl, solo, safe, ")
             assert CONTENT_POSITIVE in p.positive
             assert p.positive.endswith(QUALITY)
@@ -172,3 +174,37 @@ def test_muscular_is_banned_at_my_club_only() -> None:
     )
     # Every player at my club carries the ban, whatever their build.
     assert "muscular female" in build_prompt(SHEET, "W08", KIT, "v", mc).negative
+
+
+def test_fm_skin_depth_at_my_club_matches_the_sheet() -> None:
+    sheet = replace(SHEET, skin_tone=12, hair_shade="copper auburn")
+    normal = build_prompt(sheet, "W07", KIT, "crossed")
+    assert "dark skin, medium warm brown skin" in normal.positive
+    assert "pale skin, fair skin" in normal.negative
+    assert "brown hair, copper auburn hair" in normal.positive
+    photo = build_prompt(sheet, "W07", KIT, "crossed", photo_model=True)
+    assert "dark-skinned female" in photo.positive
+    assert "dark skin, medium warm brown skin" in photo.positive
+
+    mine = build_prompt(sheet, "W07", KIT, "crossed", MY_CLUB)
+    assert "dark skin, medium warm brown skin" in mine.positive
+    assert "pale skin, fair skin" in mine.negative
+
+
+def test_anime_hair_wording_keeps_the_individual_dark_blonde_and_copper_variants() -> None:
+    for shade, anchor in (("dark honey blonde", "dark golden blonde"), ("russet auburn", "brown")):
+        sheet = replace(SHEET, hair_shade=shade)
+        prompt = build_prompt(sheet, "W07", KIT, "crossed")
+        assert f"{anchor} hair, {shade} hair" in prompt.positive
+        photo = build_prompt(sheet, "W07", KIT, "crossed", photo_model=True)
+        assert f"{shade} hair" in photo.positive
+
+
+def test_warm_black_hair_and_light_tan_keep_their_colour_in_anime() -> None:
+    sheet = replace(SHEET, hair_shade="brown-black", skin_tone=7)
+    anime = build_prompt(sheet, "W07", KIT, "crossed")
+    assert "black hair with warm brown undertones" in anime.positive
+    assert "lightly tanned skin, warm light tan skin" in anime.positive
+    photo = build_prompt(sheet, "W07", KIT, "crossed", photo_model=True)
+    assert "brown-black hair" in photo.positive
+    assert "lightly tanned skin" not in photo.positive

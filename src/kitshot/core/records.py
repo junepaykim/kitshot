@@ -85,6 +85,12 @@ class PlayerRecord:
     nation: int | None = None
     """The game's editor database ID of the person's nation (core/nations.py names it); None
     where the save does not give it."""
+    female: bool | None = None
+    """For players without a gendered club, the save's unambiguous first-name flag."""
+    fm_skin_tone: int | None = None
+    """The FM27 person block's raw skin tone, 0 (Skin Tone 1) through 19 (Skin Tone 20)."""
+    fm_hair_colour: int | None = None
+    """The FM27 person block's raw match-engine hair colour, 1 through 18."""
 
 
 @dataclass(frozen=True, slots=True)
