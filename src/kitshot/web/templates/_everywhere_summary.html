@@ -1,4 +1,6 @@
 <strong>{{ t("settings.title.cutoffs.everywhere") }}</strong>:
+{% set max_age = values["cutoffs.everywhere.max_age"] %}
+{% if max_age != "-" %}{{ t("settings.value.max_age", value=max_age) }} · {% endif %}
 {% for g in ("a", "b", "c") %}
   {% set ca = values["cutoffs.everywhere." ~ g ~ "_ca"] %}
   {% set pa = values["cutoffs.everywhere." ~ g ~ "_pa"] %}

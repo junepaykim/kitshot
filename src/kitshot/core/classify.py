@@ -75,6 +75,8 @@ class PlayerFacts:
     """A player my club has loaned out to another club."""
     facepack: bool | None = False
     """An external pack maps a portrait. None means its scan was incomplete."""
+    age: int | None = None
+    """Age in years at the last save date."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,6 +346,10 @@ def my_club_part(f: PlayerFacts) -> str | None:
     return "youth" if f.youth else "first_team"
 
 
+def _within_max_age(age: int | None, maximum: int | None) -> bool:
+    return maximum is None or (age is not None and 0 <= age <= maximum)
+
+
 def rule_matches(
     f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES
 ) -> list[tuple[Group, Why]]:
@@ -370,16 +376,23 @@ def rule_matches(
             matches.append((Group.B, Why("press_officer")))
         return matches
 
+    league_age_ok = _within_max_age(f.age, cuts.league_max_age)
+    global_age_ok = _within_max_age(f.age, cuts.everywhere_max_age)
+    in_my_league = f.in_my_league and league_age_ok
     part = my_club_part(f)
     if part is not None:
         tier = Group(getattr(cuts, part))
         matches.append((tier, Why("part", part=part)))
         if tier is not Group.A:
             # Youth, loanees (and a first team set lower) reach A by my league's or the global
-            # A cut, whoever they are.
-            met = _either(f, cuts.league_cut("a_ca"), cuts.league_cut("a_pa")) or _either(
-                f, cuts.everywhere_cut("a_ca"), cuts.everywhere_cut("a_pa")
+            # A cut, whoever they are, subject to the age limit of that cut.
+            met = (
+                _either(f, cuts.league_cut("a_ca"), cuts.league_cut("a_pa"))
+                if league_age_ok
+                else None
             )
+            if met is None and global_age_ok:
+                met = _either(f, cuts.everywhere_cut("a_ca"), cuts.everywhere_cut("a_pa"))
             if met:
                 matches.append((Group.A, Why("part_cut", met, part=part)))
 
@@ -395,24 +408,26 @@ def rule_matches(
             matches.append((tier, Why("cut", met, who=who, where=where)))
 
     def everywhere(tier: Group) -> None:
+        if not global_age_ok:
+            return
         g = tier.value
         if met := _either(f, cuts.everywhere_cut(f"{g}_ca"), cuts.everywhere_cut(f"{g}_pa")):
             matches.append((tier, Why("cut", met, who=who)))
 
     everywhere(Group.A)
-    if f.in_my_league:
+    if in_my_league:
         league(Group.A, "league", cuts.league_cut("a_ca"), cuts.league_cut("a_pa"))
     if f.is_newgen and cuts.academy_alumni and f.academy and part is None:
         # Once they leave (spec section 2): while at my club, my club's tier is theirs.
         matches.append((Group.B, Why("academy")))
-    if f.in_my_league:
+    if in_my_league:
         league(Group.B, "league", cuts.league_cut("b_ca"), cuts.league_cut("b_pa"))
     if f.league_offset == 1:
         league(Group.B, "above", cuts.other_cut("above_b_ca"), Cut(None))
     if f.in_continental:
         league(Group.B, "continental", cuts.other_cut("continental_b_ca"), Cut(None))
     everywhere(Group.B)
-    if f.in_my_league:
+    if in_my_league:
         league(Group.C, "league", cuts.league_cut("c_ca"), cuts.league_cut("c_pa"))
     if f.league_offset == 1:
         league(Group.C, "above", cuts.other_cut("above_c_ca"), Cut(None))

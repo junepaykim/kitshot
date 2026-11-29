@@ -10,6 +10,7 @@
 {% if error %}<div class="flash bad">{{ error }}</div>{% endif %}
 
 {% include "_settings_bar.html" %}
+{% include "_cutout_action.html" %}
 
 {# A tab's own form: saved as each field changes; without the script, its Save button sends it. #}
 {% macro form_head(tab) %}<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="/settings/advanced#tab-{{ tab }}">{% endmacro %}
@@ -42,12 +43,14 @@
     {% for section, title, note, fds in tabs.cutoffs if section == "eligibility" %}{{ section_box(section, title, note, fds) }}{% endfor %}
     <fieldset id="section-cutoffs-my_club">
       <legend>{{ t("settings.title.cutoffs.my_club") }} {{ tip(t("settings.tip.cutoffs_my_club")) }}</legend>
-      {% for key in ("cutoffs.my_club.first_team", "cutoffs.my_club.youth", "cutoffs.my_club.loans", "eligibility.loaned_out_at_my_club", "cutoffs.my_club.academy_alumni") %}{{ field(f[key], errors) }}{% endfor %}
+      {% for key in ("cutoffs.my_club.first_team", "cutoffs.my_club.youth", "cutoffs.my_club.loans", "eligibility.loaned_out_at_my_club", "cutoffs.my_club.academy_alumni") %}{{ field(f[key], errors, min_scope="my_league" if key.endswith(".academy_alumni") else none) }}{% endfor %}
     </fieldset>
 
     <fieldset id="section-cutoffs">
       <legend>{{ t("settings.title.cutoffs") }} {{ tip(t("settings.tip.cutoffs")) }}</legend>
-      {{ field(f["cutoffs.mode"], errors) }}
+      {{ field(f["cutoffs.scope"], errors) }}
+      {{ field(f["cutoffs.mode"], errors, min_scope="my_league") }}
+      {{ field(f["cutoffs.league_max_age"], errors, min_scope="my_league") }}
       <div class="table-scroll">
       <table class="cutoff-table">
         <thead><tr><th></th><th>{{ t("cutoffs.col.league_ca") }}</th><th>{{ t("cutoffs.col.league_pa") }}</th><th>{{ t("cutoffs.col.elsewhere") }}</th></tr></thead>
@@ -95,12 +98,13 @@
     {% set bad = namespace(here=false) %}{% for k in errors %}{% if k.startswith("cutoffs.everywhere.") %}{% set bad.here = true %}{% endif %}{% endfor %}
     <details class="everywhere" id="section-cutoffs-everywhere"{% if bad.here %} open{% endif %}>
       <summary data-part="everywhere-summary">{% include "_everywhere_summary.html" %}</summary>
+      {{ field(f["cutoffs.everywhere.max_age"], errors, min_scope="all") }}
       <table class="cutoff-table">
         <thead><tr><th></th><th>CA</th><th>PA</th></tr></thead>
         <tbody>
         {% for g in ("a", "b", "c") %}
           <tr><th scope="row">{{ grp(g) }}</th>
-            {% for attr in ("ca", "pa") %}<td data-label="{{ attr|upper }}">{{ cell(f["cutoffs.everywhere." ~ g ~ "_" ~ attr], errors, tr("group." ~ g) ~ " · " ~ attr|upper) }}</td>{% endfor %}
+            {% for attr in ("ca", "pa") %}<td data-label="{{ attr|upper }}">{{ cell(f["cutoffs.everywhere." ~ g ~ "_" ~ attr], errors, tr("group." ~ g) ~ " · " ~ attr|upper, min_scope="all") }}</td>{% endfor %}
           </tr>
         {% endfor %}
         </tbody>

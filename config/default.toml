@@ -83,6 +83,8 @@ detail_size = "off"
 # mode: "auto" uses [cutoffs.share] for my league; "manual" uses [cutoffs.manual]. The other
 # leagues' cells are shares in both modes; [cutoffs.everywhere] is numbers in both.
 mode = "auto"
+# In-game age at most this many years for my league, or "-" for all ages.
+league_max_age = "-"
 # Automatic portrait selection: "my_club", "my_league" (including my club), or "all".
 scope = "all"
 # The league above mine and the league below get Light (c) pictures by their share
@@ -131,6 +133,8 @@ c_pa = 141
 [cutoffs.everywhere]
 # At any club, whatever the league: at least this CA or PA (1-200), or "-". Raised from 155/170
 # and 140/155 (user, 2026-11-22: Detailed higher, Standard slightly).
+# In-game age at most this many years for the global cuts, or "-" for all ages.
+max_age = "-"
 a_ca = 165
 a_pa = 180
 b_ca = 145

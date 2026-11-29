@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlencode
 
 import pytest
-from factories import NEWGEN, RIVAL, player
+from factories import ABROAD, NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
 from support.config import write_config
 from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
@@ -71,6 +71,73 @@ def test_basic_holds_who_quality_and_when_and_advanced_holds_everything(
     korean = unescape(client.get("/settings/basic", headers=KOREAN_WINDOWS).text)
     for text in ("그림 대상", "다른 구단 선수", "적게", "보통", "많이", "그림 품질", "메모리 절약"):
         assert text in korean, text
+
+
+def test_scope_updates_counts_and_preserves_custom_cutoffs(config_file: Path) -> None:
+    # The home player is tracked; group totals should count each person just once.
+    world = [
+        player(1001),
+        player(NEWGEN + 1, club_id=RIVAL, ca=190),
+        player(NEWGEN + 2, club_id=ABROAD, ca=190),
+    ]
+    db_path = synced(config_file, world)
+    with client_for(config_file, db_path, fake_worker(config_file, db_path)) as client:
+        custom = {
+            "cutoffs.share.b_ca": "7.5",
+            "cutoffs.manual.b_ca": "123",
+            "cutoffs.everywhere.a_ca": "166",
+        }
+        assert client.post("/settings/save", data=custom).json()["ok"]
+        before = values(config_file)
+        numbers = {k: v for k, v in before.items() if k in presets.REACH_KEYS}
+
+        def summary(page: str) -> str:
+            return re.search(r'data-part="tier-summary".*?</div>', page, re.DOTALL)[0].split(
+                "<template", 1
+            )[0]
+
+        initial = client.get("/settings/basic").text
+        assert re.search(r"Total\s*<strong>3</strong>", summary(initial))
+        for scope, n in (("my_club", 1), ("my_league", 2)):
+            template = re.search(
+                rf'<template data-scope-preview="{scope}">(.*?)</template>', initial, re.DOTALL
+            )[1]
+            assert re.search(
+                rf'Total\s*<span class="muted">3</span> → <strong>{n}</strong>', template
+            )
+        assert re.findall(r'name="cutoffs.scope" value="(\w+)"', initial) == [
+            "my_club",
+            "my_league",
+            "all",
+        ]
+        for scope, old, new in (("my_league", 3, 2), ("my_club", 2, 1), ("all", 1, 3)):
+            saved = client.post("/settings/save", data={"cutoffs.scope": scope}).json()
+            assert saved["ok"] and not saved["reload"]
+            assert set(saved["fields"]) == {"cutoffs.scope"}
+            assert re.search(
+                rf'Total\s*<span class="muted">{old}</span> → <strong>{new}</strong>',
+                saved["parts"]["tier-summary"],
+            )
+            for path in ("/settings/basic", "/settings/advanced"):
+                page = client.get(path).text
+                assert re.search(rf"Total\s*<strong>{new}</strong>", summary(page))
+                assert re.search(rf'name="cutoffs.scope" value="{scope}"[^>]* checked', page)
+                if path.endswith("/basic"):
+                    radios = re.findall(r'<input [^>]*name="preset.reach"[^>]*>', page)
+                    assert len(radios) == 3
+                    assert all(("disabled" in radio) == (scope == "my_club") for radio in radios)
+                else:
+                    for key, disabled in (
+                        ("manual.b_ca", scope == "my_club"),
+                        ("share.continental_b_ca", scope != "all"),
+                        ("everywhere.a_ca", scope != "all"),
+                        ("everywhere.max_age", scope != "all"),
+                        ("league_max_age", scope == "my_club"),
+                    ):
+                        control = re.search(rf'<input [^>]*name="cutoffs\.{key}"[^>]*>', page)[0]
+                        assert ("disabled" in control) == disabled
+            now = values(config_file)
+            assert {k: now[k] for k in numbers} == numbers
 
 
 def test_a_preset_is_one_named_change_that_one_undo_reverts(
@@ -147,48 +214,69 @@ def test_basic_switches_and_quality_save_like_advanced_fields(
     assert labels == ["preset.quality.low", "edit", "edit", "edit"]
 
 
-def test_the_picture_style_is_one_model_and_one_gender_for_everyone(tmp_path: Path) -> None:
-    """User, 2026-11-20: one model and one gender, on Basic and Advanced alike. Z-Image-Turbo
-    is offered since the worker draws its re-draws without a reference (Phase 15g). RealVisXL
-    and men by default, the models listed RealVisXL, Z-Image-Turbo, Animagine (user,
-    2026-11-25)."""
+def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
     config_file = write_config(tmp_path, style=True)
     db_path = synced(config_file, [player(1001, name="Mine")])
     client = client_for(config_file, db_path, fake_worker(config_file, db_path))
-    page = unescape(client.get("/settings").text)
-    assert "Picture style" in page
-    assert '<option value="realvis" selected>Photo · Standard (RealVisXL)</option>' in page
-    assert re.search(
-        r'<option value="zimage_turbo"\s*>Photo · High quality \(Z-Image-Turbo\)</option>', page
-    )
-    assert re.search(r'<option value="animagine"\s*>Anime \(Animagine XL\)</option>', page)
-    assert '<option value="man" selected>Man</option>' in page
-    assert re.search(r'<option value="woman"\s*>Woman</option>', page)
-    order = [page.index(f'<option value="{m}"') for m in ("realvis", "zimage_turbo", "animagine")]
-    assert order == sorted(order)
-    for key in ("style.model", "style.gender"):
-        assert f'<select name="{key}" data-key>' in page, key
-        assert (
-            f'<select name="{key}" data-key data-default=' in client.get("/settings/advanced").text
-        )
+    base = {
+        "style.model": "realvis",
+        "style.player_gender": "in_game",
+        "style.staff_gender": "in_game",
+        "picture.background": "studio",
+        "style.framing": "face",
+    }
 
-    data = client.post("/settings/save", data={"style.model": "animagine", "style.gender": "woman"})
-    assert data.json()["ok"]
-    now = values(config_file)
-    assert (now["style.model"], now["style.gender"]) == ("animagine", "woman")
-    page = unescape(client.get("/settings").text)
-    assert '<option value="animagine" selected>Anime (Animagine XL)</option>' in page
-    for key, value in (("style.model", "flux"), ("style.gender", "other")):
-        bad = client.post("/settings/save", data={key: value}).json()
-        assert not bad["ok"] and key in bad["errors"], key
+    def check(wanted: dict[str, str]) -> None:
+        for path in ("/settings/basic", "/settings/advanced"):
+            page = client.get(path).text
+            assert 'name="style.gender"' not in page
+            for key, value in wanted.items():
+                assert re.findall(rf'name="{re.escape(key)}" value="(\w+)"[^>]* checked', page) == [
+                    value
+                ]
+            assert ('name="picture.aspect"' in page) == path.endswith("advanced")
+
+    check(base)
+    changes = {
+        "style.model": "animagine",
+        "style.player_gender": "female",
+        "style.staff_gender": "male",
+        "style.framing": "varied",
+        "picture.background": "cutout",
+    }
+    assert client.post("/settings/save", data=changes).json()["ok"]
+    check(changes)
+    assert client.post("/settings", data={"action": "undo"}).status_code == 303
+    check(base)
+    assert client.post("/settings", data={"action": "redo"}).status_code == 303
+    check(changes)
     assert client.post("/settings/save", data={"style.model": "zimage_turbo"}).json()["ok"]
     assert values(config_file)["style.model"] == "zimage_turbo"
+    for key in base:
+        bad = client.post("/settings/save", data={key: "unknown"}).json()
+        assert not bad["ok"] and key in bad["errors"]
     korean = unescape(client.get("/settings/basic", headers=KOREAN_WINDOWS).text)
-    for text in (
-        "그림 스타일", "실사·표준 (RealVisXL)", "실사·고퀄 (Z-Image-Turbo)", "애니 (Animagine XL)",
-        "남성", "여성",
-    ):  # fmt: skip
-        assert text in korean, text
+    for label in (
+        "화풍",
+        "실사·표준",
+        "실사·고퀄",
+        "애니",
+        "스튜디오 배경 (기본)",
+        "컷아웃 (투명)",
+        "초상화 구도",
+        "얼굴 중심 (명함샷)",
+        "다양한 구도",
+        "생성 성별",
+        "선수 성별",
+        "스탭·기자 성별",
+        "FM 기본 컷아웃 페이스팩과 어울리게 배경을 제거합니다.",
+        "💡 기존 FM 컷아웃 페이스팩과 통일하려면 얼굴 중심 (명함샷) 구도를 추천합니다.",
+        "화풍·구도·성별 변경은 새로 그리는 초상화부터 적용됩니다.",
+        "인게임 성별",
+        "남성 고정",
+        "여성 고정",
+    ):
+        assert label in korean
 
 
 def test_the_picture_style_says_z_image_turbo_needs_10_gb(client: TestClient) -> None:

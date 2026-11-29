@@ -429,8 +429,8 @@ form.settings legend { font-weight: 600; padding: 0 6px; }
 .field.wide .group-ticks { flex-wrap: nowrap; white-space: nowrap; }
 .field-hint { grid-column: 2 / -1; margin-top: -4px; }
 @media (max-width: 720px) {
-  .field { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px 0; }
-  .field .control > select, .field .control > input[type=text]:not(.band) { max-width: 20rem; }
+  .field, #section-style .field { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px 0; }
+  .field .control > select, .field .control > input[type=text]:not(.band, .cutoff-age) { max-width: 20rem; }
   .field.wide > .control, .field-hint { grid-column: auto; }
   .field-hint { margin-top: 0; }
 }

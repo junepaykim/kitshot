@@ -15,16 +15,21 @@ from support.paths import ROOT
 
 from kitshot.core import presets
 from kitshot.core.classify import MY_CLUB_PARTS, WHERE_TEXT, WHO_TEXT, WHY_CODES, Why
-from kitshot.core.cutoffs import SCOPES as CUTOFF_SCOPES
+from kitshot.core.cutoffs import SCOPES as LEAGUE_SCOPES
 from kitshot.core.domain import JOB_KINDS
 from kitshot.core.problems import KINDS as PROBLEM_KINDS
+from kitshot.core.records import CLUB_CHANGE_NUMBERS
 from kitshot.core.settings_values import (
     ASPECT_CHOICES,
     CUTOFF_MODES,
+    CUTOFF_SCOPES,
     DETAIL_SIZES,
     GENDER_CHOICES,
+    GENERATION_GENDERS,
     LANGUAGE_CHOICES,
     MODEL_CHOICES,
+    PICTURE_BACKGROUNDS,
+    PORTRAIT_FRAMINGS,
     THEME_CHOICES,
 )
 from kitshot.i18n import LANGUAGES, Translator, catalog
@@ -167,17 +172,23 @@ def vocabulary_keys() -> list[str]:
     keys += ["why.met", "why.met_full", "why.met_share"]
     keys += [f"settings.choice.detail_size.{k}" for k in DETAIL_SIZES]
     keys += [f"settings.choice.mode.{k}" for k in CUTOFF_MODES]
+    keys += [f"settings.choice.scope.{k}" for k in CUTOFF_SCOPES]
     keys += [f"settings.choice.aspect.{k}" for k in ASPECT_CHOICES]
     keys += [f"settings.tab.{k}" for k in TABS]
-    keys += [f"cutoffs.found.{k}" for k in CUTOFF_SCOPES]
+    keys += [f"cutoffs.found.{k}" for k in LEAGUE_SCOPES]
     keys += [f"settings.choice.language.{k}" for k in LANGUAGE_CHOICES]
     keys += [f"settings.choice.theme.{k}" for k in THEME_CHOICES]
     keys += [f"settings.choice.model.{k}" for k in MODEL_CHOICES]
     keys += [f"settings.choice.gender.{k}" for k in GENDER_CHOICES]
+    keys += [f"settings.choice.generation_gender.{k}" for k in GENERATION_GENDERS]
+    keys += [f"settings.choice.framing.{k}" for k in PORTRAIT_FRAMINGS]
+    keys += [f"settings.choice.background.{k}" for k in PICTURE_BACKGROUNDS]
+    keys += [f"settings.short_model.{k}" for k in MODEL_CHOICES]
     keys += [f"tag.media.{role}" for role in ("journalist", "press officer")]
     keys += [f"gallery.role.{role}" for role in ("journalist", "press officer")]
     keys += [f"dash.sync.trigger.{k}" for k in ("poller", "sync now", "command")]
-    keys += [f"dash.sync.chip.{k}" for k in SYNC_NUMBERS]
+    keys += [f"dash.sync.chip.{k}" for k in SYNC_NUMBERS if k not in CLUB_CHANGE_NUMBERS]
+    keys += [f"dash.sync.club.{k}" for k in CLUB_CHANGE_NUMBERS]
     keys += [f"dash.worker.generate_now_why.{k}" for k in ("fm", "held", "both")]
     keys += [f"worker.drawing.{k}" for k in JOB_KINDS]
     keys += list(presentation.JS_TEXTS)
@@ -194,7 +205,13 @@ def vocabulary_keys() -> list[str]:
     keys += ["settings.field_tip.banned_traits", "settings.field_tip.fallback_min_unique_id"]
     keys += [
         f"settings.field_tip.{k}"
-        for k in ("continental_competition_ids", "vae_tiling", "unet_cpu_offload")
+        for k in (
+            "continental_competition_ids",
+            "vae_tiling",
+            "unet_cpu_offload",
+            "league_max_age",
+            "max_age",
+        )
     ]
     # Phase 17k: a quiet line under a setting, a box's example and FM27's folders by name.
     keys += ["settings.hint.generate_while_fm_running"]

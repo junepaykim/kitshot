@@ -768,6 +768,7 @@ none = "none"
 skip = "not used"
 share = "top {share}%"
 at_least = "{value}+"
+max_age = "Age {value} or younger"
 
 [settings.error]
 range = "must be from {low} to {high}"
@@ -781,6 +782,7 @@ whole_numbers = "needs whole numbers"
 on_off = "needs on or off"
 band = "needs a whole number, or leave it empty if not used"
 cell = "needs a number, or - to switch it off"
+max_age = "needs a whole number, or leave it empty to switch it off"
 
 [settings.title]
 cutoffs = "My league and continental"
@@ -833,9 +835,12 @@ cutoffs_my_club = "Everyone at my club gets a picture. Youth teams and players I
 age = "The age each look starts at; it lasts until the next one used. An empty cell is a look the column does not use. The grey words are what the picture is drawn with."
 personality = "How much a new character's expression follows their personality. 0: not at all. 1: a fitting expression is twice as likely. 2: three times as likely."
 reference = "When a picture is drawn again (a new kit, an older look, a new picture), the current face guides the new one so the player still looks the same. A stronger reference keeps the face closer but can blur the kit."
-style = "Applies to pictures drawn from now on. Existing pictures stay as they are until they are drawn again."
+style = "Style, framing and gender changes apply to newly drawn portraits."
 
 [settings.field_tip]
+league_max_age = "Uses the player's age in the save. Leave blank for all ages."
+max_age = "Uses the player's age in the save. Leave blank for all ages."
+scope = "Players and staff outside this scope can still be pinned or requested on the Players page."
 vae_tiling = "Decodes the image one tile at a time to use less GPU memory. Generating a picture can take longer."
 unet_cpu_offload = "Moves the SDXL UNet to the CPU only while the text encoder reads the prompt. This helps GPUs with less memory, but moving the model back and forth slows generation."
 include_human_manager = "Also draw your own manager when portraits for your club's staff are enabled."
@@ -850,12 +855,18 @@ generate_while_fm_running = "Off: drawing pauses while FM27 is open."
 continental_competition_ids = "e.g. 1301394, 1301396"
 
 [settings.label]
+max_age = "Maximum age"
+player_gender = "Player gender"
+staff_gender = "Staff and media gender"
+framing = "Portrait framing"
+background = "Background"
+scope = "Automatic portrait scope"
 published_long_edge = "Picture height (px)"
 candidates = "Candidates per picture"
 detail_size = "Detail pass"
 vae_tiling = "VAE tiling"
 unet_cpu_offload = "UNet ↔ CPU offloading"
-model = "Model"
+model = "Art style"
 gender = "Gender"
 first_team = "First team"
 youth = "Youth and reserve teams"
@@ -896,6 +907,7 @@ auto_groups = "Groups drawn automatically"
 
 [settings.label_in]
 "cutoffs.mode" = "My league's cuts"
+"cutoffs.league_max_age" = "Maximum age in my league"
 "cutoffs.light_above" = "{c} pictures for the league above"
 "cutoffs.light_below" = "{c} pictures for the league below"
 "staff.enabled" = "Draw my club's staff"

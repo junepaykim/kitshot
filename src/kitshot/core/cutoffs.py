@@ -200,7 +200,6 @@ class Cutoffs:
     league: Mapping[str, Cut] = field(default_factory=dict)
     """My league's cells by name ("a_ca"); a missing cell picks nobody."""
     other: Mapping[str, Cut] = field(default_factory=dict)
-    scope: str = "all"
     """The other leagues' cells by name ("above_b_ca")."""
     everywhere: Mapping[str, Cut] = field(default_factory=dict)
     """The global cells by name ("a_ca")."""
@@ -208,15 +207,18 @@ class Cutoffs:
     youth: str = "b"
     loans: str = "b"
     academy_alumni: bool = True
+    league_max_age: int | None = None
+    everywhere_max_age: int | None = None
+    scope: str = "all"
 
     def league_cut(self, cell: str) -> Cut:
-        return self.league.get(cell, NO_CUT)
+        return NO_CUT if self.scope == "my_club" else self.league.get(cell, NO_CUT)
 
     def other_cut(self, cell: str) -> Cut:
-        return self.other.get(cell, NO_CUT)
+        return self.other.get(cell, NO_CUT) if self.scope == "all" else NO_CUT
 
     def everywhere_cut(self, cell: str) -> Cut:
-        return self.everywhere.get(cell, NO_CUT)
+        return self.everywhere.get(cell, NO_CUT) if self.scope == "all" else NO_CUT
 
 
 def effective_cutoffs(
@@ -268,6 +270,9 @@ def effective_cutoffs(
         youth=tiers.youth,
         loans=tiers.loans,
         academy_alumni=tiers.academy_alumni,
+        league_max_age=settings.league_max_age,
+        everywhere_max_age=settings.everywhere_max_age,
+        scope=settings.scope,
     )
 
 

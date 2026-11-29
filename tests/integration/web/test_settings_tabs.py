@@ -100,6 +100,40 @@ def test_everywhere_summary_matches_the_saved_cutoffs(client: TestClient) -> Non
     assert f'<summary data-part="everywhere-summary">{summary}</summary>' in page
 
 
+def test_cutoff_max_ages_can_be_set_and_cleared(client: TestClient) -> None:
+    league = "cutoffs.league_max_age"
+    everywhere = "cutoffs.everywhere.max_age"
+
+    page = client.get("/settings/advanced").text
+    for key in (league, everywhere):
+        assert f'name="{key}" data-key data-default="" value="" placeholder="off"' in page
+
+    # The fixture's players are all age 20 in the save.
+    data = save(client, **{league: "19", everywhere: "23"})
+    assert data["ok"] and data["changed"]
+    assert data["fields"][league] == {"value": 19, "text": "19", "changed": True}
+    assert data["fields"][everywhere] == {"value": 23, "text": "23", "changed": True}
+    assert data["effective"]["cutoffs.share.a_ca"] == "–"
+    assert "Age 23 or younger" in data["parts"]["everywhere-summary"]
+    assert "Maximum age in my league" in data["history_html"]
+    assert "Age 19 or younger" in data["history_html"]
+
+    for key, bad in ((league, "101"), (everywhere, "23.5")):
+        rejected = client.post("/settings/save", data={key: bad})
+        assert not rejected.json()["ok"] and key in rejected.json()["errors"]
+
+    page = client.get("/settings/advanced").text
+    assert f'name="{league}" data-key data-default="" value="19"' in page
+    assert f'name="{everywhere}" data-key data-default="" value="23"' in page
+
+    data = save(client, **{league: "", everywhere: "-"})
+    assert data["ok"] and data["changed"]
+    for key in (league, everywhere):
+        assert data["fields"][key] == {"value": "-", "text": "", "changed": False}
+    assert data["effective"]["cutoffs.share.a_ca"] == "≈ CA 150+"
+    assert "Age 23 or younger" not in data["parts"]["everywhere-summary"]
+
+
 def test_five_tabs_each_with_its_own_form_and_the_bar_outside(client: TestClient) -> None:
     page = client.get("/settings/advanced").text
     nav = re.search(r'<nav class="pills".*?</nav>', page, re.DOTALL)
@@ -326,8 +360,8 @@ def test_my_club_tiers_and_the_shape_are_choices(client: TestClient) -> None:
     page = client.get("/settings/advanced").text
     assert re.search(r'<select name="cutoffs.my_club.loans" data-key data-default="b"', page)
     assert '<option value="b" selected>Standard</option>' in page
-    assert '<option value="1:1" selected>1:1 square</option>' in page  # by default (2026-11-22)
-    assert '<option value="3:4" >3:4 portrait</option>' in page
+    assert re.search(r'name="picture.aspect" value="1:1"[^>]* checked><span>1:1 square', page)
+    assert re.search(r'name="picture.aspect" value="3:4"[^>]* ><span>3:4 portrait', page)
     data = save(client, **{"cutoffs.my_club.youth": "c", "picture.aspect": "3:4"})
     assert data["ok"] and "My club · Youth and reserve teams Standard → Light" in data["message"]
     assert MY_CLUB == 100

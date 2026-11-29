@@ -15,22 +15,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from kitshot.core.age import NOT_USED, TABLES, WORDINGS, spread_table
+from kitshot.core.age import AGE_LIMITS, NOT_USED, TABLES, WORDINGS, spread_table
 from kitshot.core.cutoffs import LEAGUE_CELLS, OFF, OTHER_CELLS
 from kitshot.core.settings_values import (
     AGE_MODES,
     ASPECT_CHOICES,
-    CUTOFF_SCOPES,
     CANDIDATE_RANGE,
     CUTOFF_MODES,
+    CUTOFF_SCOPES,
     DETAIL_SIZES,
     EDGE_RANGE,
     FOUND,
-    GENDER_CHOICES,
+    GENERATION_GENDERS,
     GROUP_NAMES,
     LANGUAGE_CHOICES,
     MODEL_CHOICES,
     NOT_SET,
+    PICTURE_BACKGROUNDS,
+    PORTRAIT_FRAMINGS,
     THEME_CHOICES,
     TIER_CHOICES,
     UI,
@@ -78,6 +80,7 @@ SKIP_WORDING = NOT_USED
 """An age table's value for a wording it does not use (Phase 12, user 2026-11-17)."""
 SPREAD_KEYS = frozenset({"mode", "from", "to", "start", "end"})
 """Each age table's keys for its auto mode, beside the looks (staff Phase 16f, all Phase 17l)."""
+_CUTOFF_AGE_KEYS = ("cutoffs.league_max_age", "cutoffs.everywhere.max_age")
 CELL_PREFIXES = ("cutoffs.share.", "cutoffs.manual.", "cutoffs.everywhere.")
 """Cutoff cells: a share or a number, or OFF ("-") to switch the cell off (Phase 16)."""
 
@@ -230,6 +233,8 @@ def check_override(key: str, value: Any, defaults: Mapping[str, Any]) -> Any:
     default = defaults[key]
     if is_age_wording(key):
         ok = _is_int(value) or value == SKIP_WORDING
+    elif is_cutoff_max_age(key):
+        ok = _is_int(value) or value == OFF
     elif is_cut_cell(key):
         share = key.startswith("cutoffs.share.")
         ok = _is_int(value) or (share and isinstance(value, float)) or value == OFF
@@ -299,13 +304,13 @@ def build_settings(
             )
         return round(tenths) / 10
 
-    def number(key: str) -> int | None:
+    def number(key: str, limits: tuple[int, int] = (1, 200)) -> int | None:
         value = v[key]
         if value == OFF:
             return None
         if not _is_int(value):
             raise SettingsError(f"setting {key!r} needs a whole number or {OFF!r}")
-        return _range(key, value, 1, 200)
+        return _range(key, value, *limits)
 
     def one_of(key: str, choices: tuple[str, ...]) -> str:
         if v[key] not in choices:
@@ -429,6 +434,8 @@ def build_settings(
             share={c: share(f"cutoffs.share.{c}") for c in (*LEAGUE_CELLS, *OTHER_CELLS)},
             manual={c: number(f"cutoffs.manual.{c}") for c in LEAGUE_CELLS},
             everywhere={c: number(f"cutoffs.everywhere.{c}") for c in LEAGUE_CELLS},
+            league_max_age=number("cutoffs.league_max_age", AGE_LIMITS),
+            everywhere_max_age=number("cutoffs.everywhere.max_age", AGE_LIMITS),
         ),
         staff=StaffSettings(
             enabled=v["staff.enabled"], include_human_manager=v["staff.include_human_manager"]
@@ -551,9 +558,14 @@ def is_age_wording(key: str) -> bool:
     return key.startswith("age.") and key.rpartition(".")[2] in WORDINGS
 
 
+def is_cutoff_max_age(key: str) -> bool:
+    """A cutoff age cap: a whole number, or OFF to allow all ages."""
+    return key in _CUTOFF_AGE_KEYS
+
+
 def is_cut_cell(key: str) -> bool:
     """A cutoff cell ("cutoffs.share.a_ca"): a share or a number, or OFF to switch it off."""
-    return key.startswith(CELL_PREFIXES)
+    return key.startswith(CELL_PREFIXES) and not is_cutoff_max_age(key)
 
 
 def is_fixed(key: str) -> bool:

@@ -13,7 +13,7 @@
     {# Buttons in a row: one radio each, all with the setting's name, so a change posts as before. #}
     {% set custom = custom_option(fd) %}
     <span class="seg-field" role="radiogroup" aria-label="{{ label or fd.label }}">
-      {% for value, text in fd.choices %}<label><input type="radio" name="{{ fd.key }}" value="{{ value }}" data-key data-default="{{ fd.default_input }}" {{ "checked" if fd.text == value }}{{ " disabled" if off }}><span>{{ text }}</span></label>{% endfor %}
+      {% for value, text in fd.choices %}<label><input type="radio" name="{{ fd.key }}" value="{{ value }}" data-key data-default="{{ fd.default_input }}" {{ "checked" if fd.text == value }}{{ " disabled" if off }}><span{% if fd.key == "style.model" %} title="{{ text }}"{% endif %}>{{ t("settings.short_model." ~ value) if fd.key == "style.model" else text }}</span></label>{% endfor %}
       {% if custom %}<label><input type="radio" name="{{ fd.key }}" value="{{ fd.text }}" data-key data-default="{{ fd.default_input }}" checked{{ " disabled" if off }}><span>{{ custom }}</span></label>{% endif %}
     </span>
   {% elif fd.control == "stepper" %}
@@ -25,7 +25,7 @@
     </span>
   {% elif fd.kind == "choice" or fd.control == "select" %}
     {% set custom = custom_option(fd) %}
-    <select name="{{ fd.key }}" data-key data-default="{{ fd.default_input }}"{% if fd.key.startswith("display.") %} data-reload{% endif %}{% if label %} aria-label="{{ label }}"{% endif %}>
+    <select name="{{ fd.key }}" data-key data-default="{{ fd.default_input }}"{% if fd.key.startswith("display.") %} data-reload{% endif %}{% if label %} aria-label="{{ label }}"{% endif %}{{ " disabled" if off }}>
       {% for value, text in fd.choices %}<option value="{{ value }}" {{ "selected" if fd.text == value }}>{{ text }}</option>{% endfor %}
       {% if custom %}<option value="{{ fd.text }}" selected>{{ custom }}</option>{% endif %}
     </select>
@@ -33,6 +33,8 @@
     <input type="number" name="{{ fd.key }}" data-key data-default="{{ fd.default_input }}" value="{{ fd.text }}" step="1"{% if label %} aria-label="{{ label }}"{% endif %}>
   {% elif fd.kind == "float" %}
     <input type="number" name="{{ fd.key }}" data-key data-default="{{ fd.default_input }}" value="{{ fd.text }}" step="any"{% if label %} aria-label="{{ label }}"{% endif %}>
+  {% elif fd.kind == "max_age" %}
+    <input type="text" class="cutoff-age" inputmode="numeric" name="{{ fd.key }}" data-key data-default="{{ fd.default_input }}" value="{{ fd.text }}" placeholder="{{ tr('settings.value.off') }}"{{ " disabled" if off }}>
   {% elif fd.kind == "band" %}
     {# A look the table does not use is an empty cell, saved as "-" (Phase 17l). #}
     <input type="text" class="band" inputmode="numeric" name="{{ fd.key }}" data-key data-default="{{ fd.default_input }}" value="{{ fd.text }}" placeholder="{{ tr('ages.not_used') }}" aria-label="{{ label or fd.label }}">
@@ -61,11 +63,17 @@
    controls (tick boxes, buttons, a stepper) is a div: a label would pass a click on its name
    to the first of them. The group tick boxes take the control and default columns, on one line
    with their default (Phase 17k). A "settings.hint.<name>" is a quiet line under the control. #}
-{% macro field(fd, errors, off=False) %}
+{% macro scope_attrs(min_scope, unavailable) -%}
+  {%- if min_scope %} data-min-scope="{{ min_scope }}"{% if unavailable %} data-unavailable{% endif %}{% endif -%}
+{%- endmacro %}
+
+{% macro field(fd, errors, off=False, min_scope=None) %}
+  {% set unavailable = off %}
+  {% set off = off or (min_scope and values["cutoffs.scope"] not in (min_scope, "all")) %}
   {% set box = "div" if fd.kind == "groups" or fd.control in ("segmented", "stepper") else "label" %}
   {% set wide = fd.kind == "groups" %}
   {% set name = fd.key.rsplit(".", 1)[-1] %}
-  <{{ box }} class="field {{ 'changed' if fd.changed }} {{ 'error' if fd.key in errors }} {{ 'off' if off }}{{ ' wide' if wide }}" data-field>
+  <{{ box }} class="field {{ 'changed' if fd.changed }} {{ 'error' if fd.key in errors }} {{ 'off' if off }}{{ ' wide' if wide }}" data-field{{ scope_attrs(min_scope, unavailable) }}>
     {% set field_tip = "settings.field_tip." ~ name %}
     <span class="name">{% if fd.label_key %}{{ t(fd.label_key, **fd.label_values) }}{% else %}{{ fd.label }}{% endif %}{% if tr.has(field_tip) %} {{ tip(t(field_tip)) }}{% endif %} <span class="dot" data-dot title="{{ t('settings.default', value=fd.default_text) }}" {{ "hidden" if not fd.changed }}></span></span>
     <span class="control">{{ input(fd, off=off) }}{% if wide %}{{ note(fd, errors, off) }}{% endif %}</span>
@@ -75,8 +83,10 @@
 {% endmacro %}
 
 {# A field inside a table cell: the input, the live value beside it, the default dot and error. #}
-{% macro cell(fd, errors, label, effective=None, off=False) %}
-  <span class="cell-field {{ 'changed' if fd.changed }} {{ 'error' if fd.key in errors }} {{ 'off' if off }}" data-field>
+{% macro cell(fd, errors, label, effective=None, off=False, min_scope=None) %}
+  {% set unavailable = off %}
+  {% set off = off or (min_scope and values["cutoffs.scope"] not in (min_scope, "all")) %}
+  <span class="cell-field {{ 'changed' if fd.changed }} {{ 'error' if fd.key in errors }} {{ 'off' if off }}" data-field{{ scope_attrs(min_scope, unavailable) }}>
     {% if fd.key.startswith("cutoffs.share.") %}<span class="muted small">{{ t("cutoffs.top") }}</span>{% endif %}
     {{ input(fd, label, off) }}{% if fd.key.startswith("cutoffs.share.") %}<span class="muted small">%</span>{% endif %}
     <span class="dot" data-dot title="{{ t('settings.default', value=fd.default_text) }}" {{ "hidden" if not fd.changed }}></span>

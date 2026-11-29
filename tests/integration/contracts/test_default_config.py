@@ -24,7 +24,9 @@ def test_three_groups_draw_and_the_cutoffs_pick():
     cells = ("a_ca", "a_pa", "b_ca", "b_pa", "c_ca", "c_pa")
     others = ("above_b_ca", "above_c_ca", "below_c_ca", "continental_b_ca")
     assert set(cutoffs["share"]) == {*cells, *others}
-    assert set(cutoffs["manual"]) == set(cells) == set(cutoffs["everywhere"])
+    assert set(cutoffs["manual"]) == set(cells)
+    assert set(cutoffs["everywhere"]) == {*cells, "max_age"}
+    assert cutoffs["league_max_age"] == cutoffs["everywhere"]["max_age"] == "-"
     for key, value in cutoffs["share"].items():
         assert value == "-" or (isinstance(value, float) and 0.1 <= value <= 100), key
     for kind in ("manual", "everywhere"):
@@ -48,6 +50,7 @@ def test_the_users_cutoff_table():
     }  # fmt: skip
     assert c["everywhere"] == {
         "a_ca": 165, "a_pa": 180, "b_ca": 145, "b_pa": 160, "c_ca": "-", "c_pa": "-",
+        "max_age": "-",
     }  # fmt: skip
     assert c["my_club"] == {
         "first_team": "a", "youth": "b", "loans": "b", "academy_alumni": True,

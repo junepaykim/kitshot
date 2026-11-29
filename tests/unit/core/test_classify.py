@@ -85,6 +85,64 @@ def test_players_outside_mens_football_are_ignored_even_with_a_pin(cuts: Cutoffs
     assert c.reasons == ("not in men's football",)
 
 
+@pytest.mark.parametrize(
+    ("person", "all_group", "league_group", "club_group"),
+    [
+        (facts(at_my_club=True), Group.A, Group.A, Group.A),
+        (facts(at_my_club=True, youth=True, ca=160), Group.A, Group.A, Group.B),
+        (facts(at_my_club=True, loaned_out=True), Group.B, Group.B, Group.B),
+        (facts(at_my_club=True, is_staff=True), Group.A, Group.A, Group.A),
+        (
+            facts(media="press officer", local_media=True, at_my_club=True),
+            Group.B,
+            Group.B,
+            Group.B,
+        ),
+        (facts(media="journalist", local_media=True), Group.B, None, None),
+        (facts(in_my_league=True, ca=80), Group.B, Group.B, None),
+        (
+            facts(in_my_league=True, is_staff=True, staff_job="manager", photo=False),
+            Group.C,
+            Group.C,
+            None,
+        ),
+        (facts(in_my_league=True, academy=True, ca=20), Group.B, Group.B, None),
+        (facts(academy=True), Group.B, None, None),
+        (facts(league_offset=1, ca=120), Group.B, None, None),
+        (facts(league_offset=-1, ca=70), Group.C, None, None),
+        (facts(in_continental=True, ca=120), Group.B, None, None),
+        (facts(ca=170), Group.A, None, None),
+        (facts(pin="c"), Group.C, Group.C, Group.C),
+    ],
+)
+def test_scope_limits_automatic_selection(
+    cuts: Cutoffs,
+    person: PlayerFacts,
+    all_group: Group | None,
+    league_group: Group | None,
+    club_group: Group | None,
+) -> None:
+    for scope, expected in (
+        ("all", all_group),
+        ("my_league", league_group),
+        ("my_club", club_group),
+    ):
+        result = classify(person, replace(cuts, scope=scope))
+        assert result.group is expected
+        if expected is None:
+            assert result.why == (Why("outside_scope"),)
+            assert not result.tracked
+
+
+def test_only_my_leagues_cutoffs_can_select_a_player_in_overlapping_competitions(
+    cuts: Cutoffs,
+) -> None:
+    person = facts(in_my_league=True, in_continental=True, ca=180)
+    cuts = replace(cuts, league={})
+    assert classify(person, cuts).group is Group.A
+    assert rule_matches(person, replace(cuts, scope="my_league")) == []
+
+
 # --- every number means "at least"; CA and PA joined with OR ----------------------------------
 
 

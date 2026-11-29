@@ -222,7 +222,6 @@ class CutoffSettings:
     everywhere. A cell's None is "-": switched off. See core/cutoffs.py."""
 
     mode: str = "auto"
-    scope: str = "all"
     """A key of CUTOFF_MODES: my league's cells as shares (auto) or numbers (manual)."""
     light_above: bool = True
     """The league above gets Light pictures by its share (`above_c_ca`)."""
@@ -235,6 +234,11 @@ class CutoffSettings:
     """My league's cells as numbers (at least), used in manual mode."""
     everywhere: Mapping[str, int | None] = field(default_factory=dict)
     """The global cells: at least this CA or PA, at any club."""
+    league_max_age: int | None = None
+    """Inclusive in-game age limit on my league, in either mode."""
+    everywhere_max_age: int | None = None
+    """Inclusive in-game age limit on the worldwide cuts."""
+    scope: str = "all"
 
 
 @dataclass(frozen=True, slots=True)

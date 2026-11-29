@@ -7,17 +7,20 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
 from dataclasses import replace
 from datetime import date
 
 import pytest
-from factories import NEWGEN, player, snapshot
+from factories import NEWGEN, media_person, player, snapshot, staff_member
 
 from kitshot.core.records import ClubRecord, CompetitionRules, DivisionList, Gender
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
 from kitshot.persistence import league_stats
 from kitshot.persistence.settings import load_settings, read_overrides
 from kitshot.pipeline import settings_history as history
+from kitshot.pipeline.manual import set_pin
+from kitshot.pipeline.reclassification import reclassify, scope_tier_counts
 from kitshot.pipeline.sync import run_sync
 
 MY_CLUB = 100
@@ -91,6 +94,56 @@ def test_the_sync_stores_the_ladder_and_each_scopes_candidates(conn: sqlite3.Con
     assert stats["league"].newgen_ca.total == 9 and stats["below"].newgen_ca.total == 20
     found = {f.scope: f for f in league_stats.found_leagues(conn, 1)}
     assert found["above"].clubs[0] == "Club 209" and found["above"].club_count == 10
+
+
+@pytest.mark.parametrize("no_photo", [True, False])
+def test_scope_count_previews_match_full_reclassification_from_each_scope(
+    conn: sqlite3.Connection, no_photo: bool
+) -> None:
+    roster = snapshot(
+        [
+            *newgens(),
+            player(981, team_slot=2, pa=195),
+            player(982, ca=195, club_id=None),
+            player(983, pa=195, club_id=None),
+            player(984, club_id=None),
+            player(985, club_id=203, loan_parent=MY_CLUB),
+            player(NEWGEN + 700, ca=190, club_id=101, age=31),
+            player(NEWGEN + 701, home_grown=(MY_CLUB,), club_id=None),
+        ],
+        staff=[staff_member(986), staff_member(987, club_id=101, job="manager")],
+        media=[media_person(988), media_person(989, role="press officer", club_id=MY_CLUB)],
+        clubs=clubs(),
+        tables=(),
+        fixture_counts=fixtures(),
+        competition_rules=RULES,
+    )
+    scan = PhotoScan({"configs": []}, PhotoIndex(frozenset({NEWGEN + 8}), frozenset({982})))
+    run_sync(conn, roster, load_settings(conn), save_file="career.fm", photos=scan)
+    history.save(
+        conn,
+        {
+            "no_photo.enabled": no_photo,
+            "cutoffs.light_below": True,
+            "cutoffs.league_max_age": 23,
+            "cutoffs.everywhere.max_age": 24,
+        },
+    )
+    current = load_settings(conn)
+    set_pin(conn, 1, [984], "c", current)
+    expected = {}
+    for scope in ("my_club", "my_league", "all"):
+        scoped = replace(current, cutoffs=replace(current.cutoffs, scope=scope))
+        result = reclassify(conn, 1, scoped, dry_run=True)
+        counts = Counter(c.group for c in result.classifications.values())
+        expected[scope] = {g: counts[g] for g in ("a", "b", "c")}
+    assert sum(expected["my_club"].values()) < sum(expected["my_league"].values())
+    assert sum(expected["my_league"].values()) < sum(expected["all"].values())
+    for scope in ("my_league", "my_club", "all"):
+        history.save(conn, {"cutoffs.scope": scope})
+        writes = conn.total_changes
+        assert scope_tier_counts(conn, 1, load_settings(conn)) == expected
+        assert conn.total_changes == writes
 
 
 def test_the_saves_own_rules_set_the_levels_and_name_the_leagues(
@@ -185,6 +238,60 @@ def test_a_share_change_reclassifies_without_a_new_save_and_one_undo_restores(
     history.undo(conn)
     history.undo(conn)
     assert groups(conn) == before and read_overrides(conn) == {}
+
+
+def test_max_age_limits_reclassify_and_convert_the_filtered_league(
+    conn: sqlite3.Connection,
+) -> None:
+    limit, younger, older, unknown, mine, global_young, global_old, above = (
+        NEWGEN + i for i in range(1, 9)
+    )
+    outside = ClubRecord(900, "Outside the ladder", Gender.MEN, 2, 5000)
+    roster = snapshot(
+        [
+            player(limit, ca=130, pa=90, club_id=101, age=23),
+            player(younger, ca=120, pa=80, club_id=102, age=22),
+            player(older, ca=140, pa=90, club_id=103, age=24),
+            player(unknown, ca=135, pa=90, club_id=104, age=None),
+            player(mine, ca=160, pa=90, club_id=MY_CLUB, age=24, team_slot=1),
+            player(global_young, ca=175, pa=90, club_id=900, age=22),
+            player(global_old, ca=175, pa=90, club_id=900, age=24),
+            player(above, ca=95, pa=90, club_id=200, age=24),
+        ],
+        clubs=clubs() | {900: outside},
+        tables=(),
+        fixture_counts=fixtures(),
+        competition_rules=RULES,
+    )
+    run_sync(conn, roster, load_settings(conn), save_file="career.fm")
+    before = groups(conn)
+    assert before[mine] == before[global_old] == "a"
+    assert before[above] == "b"
+
+    history.save(conn, {"cutoffs.league_max_age": 23, "cutoffs.everywhere.max_age": 22})
+    capped = groups(conn)
+    assert {uid: capped[uid] for uid in (limit, younger, older, unknown)} == {
+        limit: "a",
+        younger: "c",
+        older: None,
+        unknown: None,
+    }
+    assert capped[mine] == "b"
+    assert capped[global_young] == "a" and capped[global_old] is None
+    assert capped[above] == "b"
+    assert league_stats.load(conn, 1)["league"].newgen_ca.total == 5
+
+    history.save(conn, {"cutoffs.mode": "manual"}, convert=True)
+    assert load_settings(conn).cutoffs.manual["a_ca"] == 130
+    assert groups(conn) == capped
+    history.save(conn, {"cutoffs.manual.a_ca": 100})
+    assert group(conn, younger) == "a"
+    assert group(conn, older) is None
+
+    history.undo(conn)
+    history.undo(conn)
+    history.undo(conn)
+    assert groups(conn) == before
 
 
 def test_auto_manual_auto_is_one_change_each_and_picks_the_same_people(

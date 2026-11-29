@@ -86,6 +86,7 @@ opens (sections: their top section's tab). "ages" is the Age looks tab before Ap
 LABELLED_IN_FULL = frozenset(
     {
         "cutoffs.mode",
+        "cutoffs.league_max_age",
         "cutoffs.light_above",
         "cutoffs.light_below",
         "staff.enabled",
@@ -259,6 +260,8 @@ def input_text(value: Any, key: str = "") -> str:
     an age table leaves out is an empty cell, shown as "Not used" (Phase 17l)."""
     if is_age_wording(key) and value == SKIP_WORDING:
         return ""
+    if is_cutoff_max_age(key) and value == OFF:
+        return ""
     if isinstance(value, list):
         return ", ".join(str(v) for v in value)
     if isinstance(value, float):
@@ -276,6 +279,8 @@ def value_text(value: Any, t: Translator = ENGLISH, key: str = "") -> str:
         return t("settings.value.on") if value else t("settings.value.off")
     if is_age_wording(key) and value == SKIP_WORDING:
         return t("settings.value.skip")
+    if is_cutoff_max_age(key):
+        return t("settings.value.off") if value == OFF else t("settings.value.max_age", value=value)
     if is_cut_cell(key):
         if value == OFF:
             return t("settings.value.off")
@@ -293,6 +298,8 @@ def value_text(value: Any, t: Translator = ENGLISH, key: str = "") -> str:
 def _kind(default: Any, key: str = "") -> str:
     if is_age_wording(key):
         return "band"
+    if is_cutoff_max_age(key):
+        return "max_age"
     if is_cut_cell(key):
         return "cell"
     if key in GROUP_LIST_KEYS:
@@ -454,6 +461,8 @@ def _typed(default: Any, text: str, key: str = "") -> Any:
     kind = _kind(default, key)
     if kind == "band":  # a whole number, or "-" (or nothing) for a wording left out
         return SKIP_WORDING if text in ("", SKIP_WORDING) else int(text)
+    if kind == "max_age":
+        return OFF if text in ("", OFF) else int(text)
     if kind == "cell":  # a share or a number, or "-" (or nothing) to switch the cell off
         if text in ("", OFF):
             return OFF
@@ -477,6 +486,8 @@ def _error(default: Any, t: Translator = ENGLISH, key: str = "") -> str:
     kind = _kind(default, key)
     if kind == "band":
         return t("settings.error.band")
+    if kind == "max_age":
+        return t("settings.error.max_age")
     if kind == "cell":
         return t("settings.error.cell")
     return t("settings.error.whole_numbers" if kind == "list" else "settings.error.number")

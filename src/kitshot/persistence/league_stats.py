@@ -17,6 +17,7 @@ from datetime import date
 from kitshot.core.classify import portrait_protection
 from kitshot.core.cutoffs import SCOPES, Histogram, ScopeStats
 from kitshot.core.leagues import competition_name
+from kitshot.core.settings_values import Settings
 from kitshot.persistence import photo_index
 
 _OFFSET_SCOPES = {"above": 1, "below": -1}
@@ -28,12 +29,14 @@ def collect(
     competitions: Mapping[str, tuple[int, ...]],
     *,
     ignore_at_my_club: bool = False,
+    max_age: int | None = None,
 ) -> dict[str, ScopeStats]:
     """Count each found scope's candidates from the stored people and clubs.
 
     `competitions` names the scopes the sync found ("league", "above", "below", "continental")
     and their competitions; a scope left out was not found and gets no stats. Clubs must already
-    carry `in_my_league`, `continental` and `league_offset` for this sync.
+    carry `in_my_league`, `continental` and `league_offset` for this sync. With a maximum age,
+    players need a known in-game age at or below it.
     """
     status = photo_index.status(conn)
     photos_known = status is not None and status.coverage_known
@@ -42,15 +45,20 @@ def collect(
         scope: {"newgen_ca": [], "newgen_pa": [], "no_photo_ca": [], "no_photo_pa": []}
         for scope in competitions
     }
+    scope_filter = (
+        "c.in_my_league = 1"
+        if competitions.keys() == {"league"}
+        else "(c.in_my_league = 1 OR c.continental = 1 OR c.league_offset IN (1, -1))"
+    )
     rows = conn.execute(
         "SELECT p.ca, p.pa, p.is_newgen, p.at_my_club, ph.game, ph.facepack,"
         " c.in_my_league, c.continental, c.league_offset FROM players p"
         " JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
         " LEFT JOIN photos ph ON ph.unique_id = p.unique_id"
         " WHERE p.career_id = ? AND p.present = 1 AND p.in_scope = 1 AND p.is_staff = 0"
-        " AND p.media_role IS NULL"
-        " AND (c.in_my_league = 1 OR c.continental = 1 OR c.league_offset IN (1, -1))",
-        (career_id,),
+        f" AND p.media_role IS NULL AND {scope_filter}"
+        " AND (? IS NULL OR p.age BETWEEN 0 AND ?)",
+        (career_id, max_age, max_age),
     )
     for r in rows:
         facepack = True if r["facepack"] else (False if facepacks_complete else None)
@@ -130,6 +138,25 @@ def load(conn: sqlite3.Connection, career_id: int) -> dict[str, ScopeStats]:
         )
         for r in conn.execute("SELECT * FROM league_stats WHERE career_id = ?", (career_id,))
     }
+
+
+def load_for_cutoffs(
+    conn: sqlite3.Connection, career_id: int, settings: Settings
+) -> dict[str, ScopeStats]:
+    """Read stored stats, recounting my league at its optional maximum age."""
+    stats = load(conn, career_id)
+    max_age = settings.cutoffs.league_max_age
+    if max_age is not None and "league" in stats:
+        stats.update(
+            collect(
+                conn,
+                career_id,
+                {"league": stats["league"].competitions},
+                ignore_at_my_club=settings.facepacks.ignore_at_my_club,
+                max_age=max_age,
+            )
+        )
+    return stats
 
 
 def refresh_photo_candidates(

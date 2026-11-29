@@ -30,6 +30,7 @@ from kitshot.persistence.settings import (
 
 def test_defaults_load_into_typed_settings() -> None:
     s = load_settings()
+    assert s.cutoffs.scope == "all"
     assert s.cutoffs.everywhere["a_ca"] == 165
     assert s.cutoffs.my_club.academy_alumni is True
     assert s.staff.include_human_manager is False
@@ -45,6 +46,22 @@ def test_defaults_load_into_typed_settings() -> None:
     assert s.eligibility.mens_football_only is True
     assert s.eligibility.continental_competition_ids == frozenset()
     assert s.overridden == frozenset()
+
+
+def test_old_defaults_support_scope_without_rewriting_cutoffs(
+    config_file: Path, conn: sqlite3.Connection
+) -> None:
+    older = config_file.read_text(encoding="utf-8").replace('scope = "all"\n', "")
+    config_file.write_text(older, encoding="utf-8")
+    cells = {"cutoffs.share.a_ca": 5.5, "cutoffs.manual.b_pa": 147, "cutoffs.everywhere.a_pa": "-"}
+    assert set_overrides(conn, cells, config_file).cutoffs.scope == "all"
+    for scope in ("my_club", "my_league", "all"):
+        current = set_overrides(conn, {"cutoffs.scope": scope}, config_file)
+        assert current.cutoffs.scope == scope
+        assert {k: current.values[k] for k in cells} == cells
+    with pytest.raises(SettingsError, match=r"cutoffs\.scope"):
+        set_override(conn, "cutoffs.scope", "my_country", config_file)
+    assert read_overrides(conn) == cells
 
 
 def test_relative_data_dir_resolves_against_the_project() -> None:
@@ -73,6 +90,34 @@ def test_older_defaults_can_opt_in_to_unet_offload(
     assert load_settings(conn, config_file).render.unet_cpu_offload is False
     set_override(conn, "render.unet_cpu_offload", True, config_file)
     assert load_settings(conn, config_file).render.unet_cpu_offload is True
+
+
+def test_age_cutoffs_default_to_off_in_older_custom_configs(
+    config_file: Path, conn: sqlite3.Connection
+) -> None:
+    older = (
+        config_file.read_text(encoding="utf-8")
+        .replace('league_max_age = "-"\n', "")
+        .replace('max_age = "-"\n', "")
+    )
+    config_file.write_text(older, encoding="utf-8")
+    defaults = load_settings(conn, config_file).cutoffs
+    assert defaults.league_max_age is defaults.everywhere_max_age is None
+    settings = set_overrides(
+        conn,
+        {"cutoffs.league_max_age": 23, "cutoffs.everywhere.max_age": 21},
+        config_file,
+    )
+    assert (settings.cutoffs.league_max_age, settings.cutoffs.everywhere_max_age) == (23, 21)
+
+
+@pytest.mark.parametrize("key", ["cutoffs.league_max_age", "cutoffs.everywhere.max_age"])
+def test_age_cutoffs_require_whole_ages_in_range_or_off(conn: sqlite3.Connection, key: str) -> None:
+    for invalid in (True, "23", 23.5, -1, 101):
+        with pytest.raises(SettingsError):
+            set_override(conn, key, invalid)
+    for valid in (0, 100, "-"):
+        assert set_override(conn, key, valid).values[key] == valid
 
 
 # --- FM27's folders: config/local.toml, then found on this PC, then not set (Phase 8) ---------
@@ -528,25 +573,31 @@ def test_a_table_needs_one_wording(conn: sqlite3.Connection) -> None:
 # --- Phase 15: one model and one gender for everyone (user, 2026-11-20) -------------------------
 
 
-def test_the_style_defaults_draw_photos_of_men() -> None:
-    """RealVisXL and men since 0.1.8 (user, 2026-11-25); a database that already held pictures
-    keeps Animagine and women (migration 18, test_db.py)."""
+def test_default_portraits_follow_the_save_and_use_a_studio_headshot() -> None:
     s = load_settings()
-    assert (s.style.model, s.style.gender) == ("realvis", "man")
-    assert {"style.model", "style.gender"} <= set(s.values)
+    assert (s.style.model, s.style.player_gender, s.style.staff_gender) == (
+        "realvis",
+        "in_game",
+        "in_game",
+    )
+    assert (s.style.framing, s.picture.background) == ("face", "studio")
+    assert "style.gender" not in s.values
 
 
 @pytest.mark.parametrize("model", ["animagine", "realvis", "zimage_turbo"])
-@pytest.mark.parametrize("gender", ["woman", "man"])
+@pytest.mark.parametrize("gender", ["female", "male", "in_game"])
 def test_each_model_and_gender_can_be_chosen(
     conn: sqlite3.Connection, model: str, gender: str
 ) -> None:
-    s = set_overrides(conn, {"style.model": model, "style.gender": gender})
-    assert (s.style.model, s.style.gender) == (model, gender)
-    assert load_settings(conn).style == s.style  # stored, read back the same
-    # Only what differs from the defaults is stored as an override.
+    s = set_overrides(conn, {"style.model": model, "style.player_gender": gender})
+    assert (s.style.model, s.style.player_gender, s.style.staff_gender) == (
+        model,
+        gender,
+        "in_game",
+    )
+    assert load_settings(conn).style == s.style
     changed = {"style.model"} if model != "realvis" else set()
-    changed |= {"style.gender"} if gender != "man" else set()
+    changed |= {"style.player_gender"} if gender != "in_game" else set()
     assert s.overridden == frozenset(changed)
 
 
@@ -559,10 +610,11 @@ def test_each_model_and_gender_can_be_chosen(
         ("style.model", ""),
         ("style.model", 1),
         ("style.model", None),
-        ("style.gender", "other"),
-        ("style.gender", "Man"),
-        ("style.gender", "men"),
-        ("style.gender", ["woman", "man"]),  # one gender for everyone
+        ("style.staff_gender", "other"),
+        ("style.player_gender", "Male"),
+        ("style.player_gender", ["female", "male"]),
+        ("style.framing", "landscape"),
+        ("picture.background", "transparent"),
     ],
 )
 def test_a_style_outside_the_choices_is_refused(
@@ -576,6 +628,6 @@ def test_a_style_outside_the_choices_is_refused(
 def test_a_style_change_is_one_transaction(conn: sqlite3.Connection) -> None:
     """Model and gender are saved together or not at all: a bad gender keeps the model."""
     with pytest.raises(SettingsError):
-        set_overrides(conn, {"style.model": "animagine", "style.gender": "other"})
+        set_overrides(conn, {"style.model": "animagine", "style.player_gender": "other"})
     assert load_settings(conn).style.model == "realvis"
     assert conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
