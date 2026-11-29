@@ -12,8 +12,10 @@
 ; fetches them at the first start (asking before the models).
 ; The shortcuts start Start.bat; once the first setup has made .venv, `kitshot launch` points
 ; them at the app itself (desktop/shortcuts.py, refresh), so later starts show no console.
-; Uninstalling leaves FM27's graphics\kitshot\ (graphics\facegen\ before Phase 17o) and
-; Kitshot's data folder unless the user says otherwise, and a silent uninstall keeps both.
+; Uninstalling removes the program and .venv\, then asks in one window what else goes (user,
+; 2026-11-29): FM27's graphics\kitshot\ (graphics\facegen\ before Phase 17o), Kitshot's data
+; folder, its models in the Hugging Face cache and uv's download cache, each with its size
+; (`python -m kitshot.setup.cleanup`). A silent uninstall keeps them all.
 ;
 ; Saved as UTF-8 with a byte-order mark, so Inno Setup reads the Korean texts as UTF-8.
 
@@ -73,16 +75,38 @@ Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
 en.DesktopIcon=Create a desktop shortcut
 en.StartNow=Start Kitshot now (the first start sets up Python and its libraries, about 3 GB)
 en.UpdateShortcut=Update Kitshot
-en.RemovePack=Also remove Kitshot's pictures from FM27?%n%nThis deletes the graphics\kitshot folder in FM27's folder, and FM27 shows its own photos again. Nothing else in FM27's folder is touched.
-en.RemovePackFailed=Kitshot's pictures could not be removed from FM27. You can delete the graphics\kitshot folder in FM27's folder yourself.
-en.RemoveData=Also delete Kitshot's data?%n%n%1 holds the pictures, the database and your settings. Choose No to keep them for a later install.
+en.CleanupTitle=Remove Kitshot
+en.CleanupIntro=Kitshot and its Python setup are being removed. Choose what else to delete.
+en.CleanupPack=Kitshot's pictures in FM27
+en.CleanupPackNote=Only the graphics\kitshot folder. FM27 shows its own photos again.
+en.CleanupData=Pictures, database and settings
+en.CleanupDataNote=%1. Leave it to keep them for a later install.
+en.CleanupModels=Downloaded picture models
+en.CleanupModelsNote=Only Kitshot's models in %1. Other programs' models stay.
+en.CleanupCache=Python download cache (uv)
+en.CleanupCacheNote=%1. Other programs that use uv download their files again when needed.
+en.CleanupContinue=Continue
+en.CleanupChecking=Checking what Kitshot keeps on this PC...
+en.CleanupRunning=Deleting what you chose...
+en.CleanupFailed=These could not be deleted. You can delete them yourself:%n%n%1
 #if FileExists(KoreanIsl)
 ko.DesktopIcon=바탕 화면에 바로 가기 만들기
 ko.StartNow=지금 Kitshot 시작(처음 시작할 때 Python과 라이브러리 약 3GB를 설치합니다)
 ko.UpdateShortcut=Kitshot 업데이트
-ko.RemovePack=FM27에서 Kitshot 그림도 지울까요?%n%nFM27 폴더의 graphics\kitshot 폴더를 지우고, FM27은 원래 사진을 다시 보여 줍니다. FM27 폴더의 다른 파일은 건드리지 않습니다.
-ko.RemovePackFailed=FM27에서 Kitshot 그림을 지우지 못했습니다. FM27 폴더의 graphics\kitshot 폴더를 직접 지우셔도 됩니다.
-ko.RemoveData=Kitshot 데이터도 지울까요?%n%n%1 폴더에 그림, 데이터베이스와 설정이 있습니다. 나중에 다시 설치할 때 쓰려면 '아니요'를 누르세요.
+ko.CleanupTitle=Kitshot 제거
+ko.CleanupIntro=Kitshot과 Python 환경을 지웁니다. 함께 지울 항목을 고르세요.
+ko.CleanupPack=FM27에 넣은 Kitshot 그림
+ko.CleanupPackNote=graphics\kitshot 폴더만 지웁니다. FM27은 원래 사진을 다시 보여 줍니다.
+ko.CleanupData=그림, 데이터베이스와 설정
+ko.CleanupDataNote=%1. 나중에 다시 설치할 때 쓰려면 그대로 두세요.
+ko.CleanupModels=내려받은 그림 모델
+ko.CleanupModelsNote=%1 안의 Kitshot 모델만 지웁니다. 다른 프로그램의 모델은 남습니다.
+ko.CleanupCache=Python 다운로드 캐시(uv)
+ko.CleanupCacheNote=%1. uv를 쓰는 다른 프로그램은 필요할 때 다시 내려받습니다.
+ko.CleanupContinue=계속
+ko.CleanupChecking=Kitshot이 이 PC에 둔 파일을 확인하는 중...
+ko.CleanupRunning=고른 항목을 지우는 중...
+ko.CleanupFailed=다음 항목은 지우지 못했습니다. 직접 지우셔도 됩니다.%n%n%1
 #endif
 
 [Tasks]
@@ -127,35 +151,289 @@ Type: files; Name: "{userdesktop}\facegen.lnk"
 Type: files; Name: "{userprograms}\facegen.lnk"
 
 [Code]
+{ What else the uninstaller deletes (user, 2026-11-29). Kitshot itself lists the items with their
+  sizes (`python -m kitshot.setup.cleanup --out FILE`: one line per item, key TAB size TAB folder)
+  and deletes those ticked but the data folder, which goes here once the program is gone. The
+  pack is only graphics\kitshot (and graphics\facegen), the models only Kitshot's repositories in
+  the Hugging Face cache, the cache uv's whole download cache. Without .venv (a first start that
+  never finished) only the data folder is offered, as before. }
+const
+  PackItem = 0;
+  DataItem = 1;
+  ModelsItem = 2;
+  CacheItem = 3;
+  LastItem = 3;
+
 var
-  RemoveData: Boolean;
+  ItemFound: array[0..3] of Boolean;
+  ItemChosen: array[0..3] of Boolean;
+  ItemSize: array[0..3] of String;
+  ItemWhere: array[0..3] of String;
+
+function ItemKey(I: Integer): String;
+begin
+  case I of
+    PackItem: Result := 'pack';
+    DataItem: Result := 'data';
+    ModelsItem: Result := 'models';
+  else
+    Result := 'python-cache';
+  end;
+end;
+
+function ItemName(I: Integer): String;
+begin
+  case I of
+    PackItem: Result := CustomMessage('CleanupPack');
+    DataItem: Result := CustomMessage('CleanupData');
+    ModelsItem: Result := CustomMessage('CleanupModels');
+  else
+    Result := CustomMessage('CleanupCache');
+  end;
+end;
+
+function ItemNote(I: Integer): String;
+begin
+  case I of
+    PackItem: Result := CustomMessage('CleanupPackNote');
+    DataItem: Result := FmtMessage(CustomMessage('CleanupDataNote'), [ItemWhere[I]]);
+    ModelsItem: Result := FmtMessage(CustomMessage('CleanupModelsNote'), [ItemWhere[I]]);
+  else
+    Result := FmtMessage(CustomMessage('CleanupCacheNote'), [ItemWhere[I]]);
+  end;
+end;
+
+{ The first tab-separated field of S, which loses it. }
+function NextField(var S: String): String;
+var
+  P: Integer;
+begin
+  P := Pos(#9, S);
+  if P = 0 then
+  begin
+    Result := S;
+    S := '';
+  end
+  else
+  begin
+    Result := Copy(S, 1, P - 1);
+    S := Copy(S, P + 1, Length(S));
+  end;
+end;
+
+function KeyIndex(const Key: String): Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  for I := 0 to LastItem do
+    if ItemKey(I) = Key then
+      Result := I;
+end;
+
+procedure SetStatus(const Text: String);
+begin
+  UninstallProgressForm.StatusLabel.Caption := Text;
+end;
+
+{ Kitshot's own list: what is there, how big, and where. }
+procedure ReadItems(const Python, ListFile: String);
+var
+  Lines: TArrayOfString;
+  Line: String;
+  I, K, Code: Integer;
+begin
+  DeleteFile(ListFile);
+  if not Exec(Python, '-m kitshot.setup.cleanup --out "' + ListFile + '"', ExpandConstant('{app}'),
+              SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    Exit;
+  if not LoadStringsFromFile(ListFile, Lines) then
+    Exit;
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    Line := Lines[I];
+    K := KeyIndex(NextField(Line));
+    if K >= 0 then
+    begin
+      ItemFound[K] := True;
+      ItemSize[K] := NextField(Line);
+      ItemWhere[K] := NextField(Line);
+    end;
+  end;
+end;
+
+{ One window of check boxes. Closed with x: nothing optional goes. }
+procedure ChooseItems();
+var
+  Form: TSetupForm;
+  Intro: TNewStaticText;
+  Boxes: array[0..3] of TNewCheckBox;
+  Notes: array[0..3] of TNewStaticText;
+  ContinueButton: TNewButton;
+  I, Y, Inner: Integer;
+  Caption: String;
+begin
+  Form := CreateCustomForm(ScaleX(460), ScaleY(320), False, False);
+  try
+    Form.Caption := CustomMessage('CleanupTitle');
+    Inner := Form.ClientWidth - ScaleX(2 * 16);
+    Intro := TNewStaticText.Create(Form);
+    Intro.Left := ScaleX(16);
+    Intro.Top := ScaleY(16);
+    Intro.WordWrap := True;
+    Intro.Caption := CustomMessage('CleanupIntro');
+    Intro.Width := Inner;
+    Intro.Parent := Form;
+    Intro.AdjustHeight;
+    Y := Intro.Top + Intro.Height + ScaleY(14);
+    for I := 0 to LastItem do
+      if ItemFound[I] then
+      begin
+        Caption := ItemName(I);
+        if ItemSize[I] <> '' then
+          Caption := Caption + ' (' + ItemSize[I] + ')';
+        Boxes[I] := TNewCheckBox.Create(Form);
+        Boxes[I].Left := ScaleX(16);
+        Boxes[I].Top := Y;
+        Boxes[I].Width := Inner;
+        Boxes[I].Height := ScaleY(17);
+        Boxes[I].Caption := Caption;
+        Boxes[I].Checked := ItemChosen[I];
+        Boxes[I].Parent := Form;
+        Y := Y + Boxes[I].Height + ScaleY(2);
+        Notes[I] := TNewStaticText.Create(Form);
+        Notes[I].Left := ScaleX(34);
+        Notes[I].Top := Y;
+        Notes[I].WordWrap := True;
+        Notes[I].Caption := ItemNote(I);
+        Notes[I].Width := Inner - ScaleX(18);
+        Notes[I].Parent := Form;
+        Notes[I].AdjustHeight;
+        Y := Y + Notes[I].Height + ScaleY(12);
+      end;
+    ContinueButton := TNewButton.Create(Form);
+    ContinueButton.Caption := CustomMessage('CleanupContinue');
+    ContinueButton.Height := ScaleY(23);
+    ContinueButton.Width := Form.CalculateButtonWidth([ContinueButton.Caption]);
+    ContinueButton.Left := Form.ClientWidth - ScaleX(16) - ContinueButton.Width;
+    ContinueButton.Top := Y + ScaleY(4);
+    ContinueButton.ModalResult := mrOk;
+    ContinueButton.Default := True;
+    ContinueButton.Parent := Form;
+    Form.ClientHeight := ContinueButton.Top + ContinueButton.Height + ScaleY(16);
+    Form.ActiveControl := ContinueButton;
+    Form.FlipAndCenterIfNeeded(True, UninstallProgressForm, False);
+    if Form.ShowModal() = mrOk then
+    begin
+      { Boxes holds only the items found. }
+      for I := 0 to LastItem do
+        if ItemFound[I] then
+          ItemChosen[I] := Boxes[I].Checked
+        else
+          ItemChosen[I] := False;
+    end
+    else
+    begin
+      for I := 0 to LastItem do
+        ItemChosen[I] := False;
+    end;
+  finally
+    Form.Free();
+  end;
+end;
+
+{ Kitshot deletes the pack, the models and uv's cache; the items it could not delete, named. }
+function RemoveChosen(const Python, ResultFile: String): String;
+var
+  Keys, Line, Where: String;
+  Lines: TArrayOfString;
+  I, K, Code: Integer;
+begin
+  Result := '';
+  Keys := '';
+  for I := 0 to LastItem do
+    if ItemChosen[I] and (I <> DataItem) then
+    begin
+      if Keys <> '' then
+        Keys := Keys + ',';
+      Keys := Keys + ItemKey(I);
+    end;
+  if Keys = '' then
+    Exit;
+  DeleteFile(ResultFile);
+  if Exec(Python, '-m kitshot.setup.cleanup --remove ' + Keys + ' --yes --out "' + ResultFile + '"',
+          ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    Exit;
+  if LoadStringsFromFile(ResultFile, Lines) and (GetArrayLength(Lines) > 0) then
+  begin
+    for I := 0 to GetArrayLength(Lines) - 1 do
+    begin
+      Line := Lines[I];
+      K := KeyIndex(NextField(Line));
+      if (NextField(Line) = 'failed') and (K >= 0) then
+      begin
+        Where := NextField(Line);
+        if Where = '' then
+          Where := ItemWhere[K];
+        Result := Result + ItemName(K) + ': ' + Where + #13#10;
+      end;
+    end;
+  end
+  else
+  begin
+    { Kitshot did not say: name everything it was asked to delete. }
+    for I := 0 to LastItem do
+      if ItemChosen[I] and (I <> DataItem) then
+        Result := Result + ItemName(I) + ': ' + ItemWhere[I] + #13#10;
+  end;
+end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Python: String;
-  Code: Integer;
+  Python, Failed: String;
+  I: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
-    RemoveData := False;
-    { A silent uninstall keeps both. }
+    for I := 0 to LastItem do
+    begin
+      ItemFound[I] := False;
+      ItemChosen[I] := False;
+      ItemSize[I] := '';
+      ItemWhere[I] := '';
+    end;
+    { A silent uninstall keeps them all. }
     if UninstallSilent then
       Exit;
-    { Kitshot itself finds FM27's folder and removes only graphics\kitshot, and graphics\facegen
-      from before Phase 17o (kitshot remove-pack). }
     Python := ExpandConstant('{app}\.venv\Scripts\python.exe');
-    if FileExists(Python) and
-       (MsgBox(CustomMessage('RemovePack'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+    if FileExists(Python) then
     begin
-      if not Exec(Python, '-m kitshot.cli remove-pack --yes', ExpandConstant('{app}'), SW_HIDE,
-                  ewWaitUntilTerminated, Code) or (Code <> 0) then
-        MsgBox(CustomMessage('RemovePackFailed'), mbError, MB_OK);
+      SetStatus(CustomMessage('CleanupChecking'));
+      ReadItems(Python, ExpandConstant('{tmp}\kitshot-cleanup.txt'));
     end;
-    if DirExists(ExpandConstant('{app}\data')) then
-      RemoveData := MsgBox(FmtMessage(CustomMessage('RemoveData'), [ExpandConstant('{app}\data')]),
-                           mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+    if not ItemFound[DataItem] and DirExists(ExpandConstant('{app}\data')) then
+    begin
+      ItemFound[DataItem] := True;
+      ItemWhere[DataItem] := ExpandConstant('{app}\data');
+    end;
+    { User, 2026-11-29 (decisions.md): what can be downloaded again is ticked, the user's
+      pictures are not. }
+    ItemChosen[ModelsItem] := ItemFound[ModelsItem];
+    ItemChosen[CacheItem] := ItemFound[CacheItem];
+    if not (ItemFound[PackItem] or ItemFound[DataItem] or ItemFound[ModelsItem]
+            or ItemFound[CacheItem]) then
+      Exit;
+    ChooseItems();
+    if FileExists(Python) then
+    begin
+      SetStatus(CustomMessage('CleanupRunning'));
+      Failed := RemoveChosen(Python, ExpandConstant('{tmp}\kitshot-cleanup-result.txt'));
+      SetStatus('');
+      if Failed <> '' then
+        MsgBox(FmtMessage(CustomMessage('CleanupFailed'), [Failed]), mbError, MB_OK);
+    end;
   end;
-  if (CurUninstallStep = usPostUninstall) and RemoveData then
+  if (CurUninstallStep = usPostUninstall) and ItemChosen[DataItem] then
   begin
     DelTree(ExpandConstant('{app}\data'), True, True, True);
     DeleteFile(ExpandConstant('{app}\config\local.toml'));

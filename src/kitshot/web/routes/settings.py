@@ -41,6 +41,7 @@ from kitshot.web.messages import report_summary, settings_error_text
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, _safe_next
 from kitshot.web.settings_view import live_parts
+from kitshot.web.storage_view import storage_view
 
 LIVE_PARTS = {
     "tier-summary": "_tier_summary.html",
@@ -304,6 +305,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "photos": photo_index.status(conn),
             },
             update=deps.update_offer(),
+            storage=storage_view(ctx, current.style.model),
             folders=folders_of(request, current, t),
             sections=sections,
             errors=errors or {},

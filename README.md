@@ -463,9 +463,16 @@ next sync or new picture moves them to `graphics\kitshot`. Then choose **Reload 
 ### Uninstall
 
 Remove **Kitshot** from **Windows Settings → Apps** (still listed as **facegen** if it was
-installed before the rename and only updated in the app). The uninstaller lets you keep or remove
-the FM graphics pack and local app data separately. Downloaded models stay in the shared
-Hugging Face cache.
+installed before the rename and only updated in the app). The program and its Python
+environment always go; one window then lists, with sizes, what else to delete: Kitshot's
+pictures in FM27, its pictures, database and settings, its downloaded models (other programs'
+models in the Hugging Face cache stay) and uv's download cache. Settings → Advanced → System
+lists the model files and deletes one the current picture style does not use.
+
+A copy only updated in the app keeps its older uninstaller until the newest installer has run
+once; that one leaves the models in `%USERPROFILE%\.cache\huggingface\hub` (Kitshot's are the
+`models--…` folders of RealVisXL, Z-Image-Turbo, Animagine, IP-Adapter and the WD EVA02
+tagger) and uv's cache in `%LOCALAPPDATA%\uv\cache`.
 
 ---
 

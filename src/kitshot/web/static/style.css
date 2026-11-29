@@ -717,6 +717,12 @@ form.contents { display: contents; }
 .folder-open { align-items: center; margin-top: 4px; }
 .card.folder-row .folder-open { margin: 0; }
 .card.folder-row > p { flex-basis: 100%; margin: 0; }
+/* Storage (2026-11-29): a model's size, then In use or its Delete button. */
+table.storage-models th, table.storage-models td { vertical-align: middle; }
+table.storage-models td { padding-right: 14px; }
+table.storage-models td.storage-action { white-space: nowrap; }
+table.storage-models form { display: inline; margin: 0; }
+table.storage-models span + form { margin-left: 8px; }
 
 /* The picture wall (Phase 12h): bigger cards than the dashboard's, the club under the name. */
 .thumbs.wall { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 14px 12px; }

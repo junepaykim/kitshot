@@ -219,6 +219,7 @@
     </table>
     {% if update %}<form method="post" action="/update/check" class="buttons"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="/settings/advanced#about"><button>{{ t("settings.info.update_check") }}</button></form>{% endif %}
   </div>
+  {% include "_storage.html" %}
   <form method="post" action="/settings" class="settings" data-autosave>{{ form_head("system") }}
     {% for section, title, note, fds in tabs.system %}
       {% if section == "database_ids" %}

@@ -727,6 +727,18 @@ none = "not set, and not found on this PC"
 open_fm = "Open FM27's folder"
 open_pack = "Open pack folder"
 
+[settings.storage]
+title = "Storage"
+in_use = "In use"
+unfinished = "{size} unfinished"
+remove_confirm = "Delete {name} ({size})? Using it again means downloading it again."
+none = "No model files on this PC yet."
+uninstall = "When you uninstall Kitshot, you can choose to delete Python, the models and the pictures too."
+
+[settings.storage.button]
+remove = "Delete"
+partial = "Delete unfinished downloads"
+
 [settings.gpu]
 title = "Graphics card"
 tip = "Auto-configure sets the {a} group's candidate count and detail pass, VAE tiling and UNet CPU offloading for this graphics card."
@@ -1114,6 +1126,14 @@ space = "Not enough free space: {size} and 1 GB to spare are needed in {folder}.
 running = "The download is running already."
 started = "Downloading the models ({size})."
 changed = "The model was changed in Settings: check the download again."
+
+[msg.storage]
+absent = "Model files are not managed by this process."
+downloading = "Wait for the download to finish, then delete."
+in_use = "The selected picture style uses {name}."
+removed = "Deleted {name}: {size} freed."
+partial_removed = "Deleted the unfinished downloads of {name}: {size} freed."
+failed = "{name} could not be deleted completely: Kitshot may still have it open. Quit Kitshot, start it again and try once more."
 
 [msg.player]
 bad_id = "Bad player ID."

@@ -184,6 +184,9 @@ def build_runtime(
         poller,
         models=models.status if download is not None else None,
         download=download,
+        model_cache=(lambda: models.HubCache(models.hub_cache_root()))
+        if download is not None
+        else None,
         hardware=lambda: hardware.probe(gpu.program, config),
         browse=browse,
         open_folder=explorer.open_folder if explorer.available() else None,

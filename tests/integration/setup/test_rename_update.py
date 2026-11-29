@@ -235,7 +235,7 @@ def test_the_app_holds_both_mutexes_and_the_installer_waits_for_either() -> None
     assert "AppMutex=kitshot-app,facegen-app" in iss
     # A new install goes to Kitshot; an upgrade keeps the folder it is in.
     assert r"DefaultDirName={localappdata}\Kitshot" in iss and "UsePreviousAppDir=yes" in iss
-    assert "-m kitshot.cli remove-pack --yes" in iss
+    assert "-m kitshot.setup.cleanup --remove " in iss  # it removes the pack (2026-11-29)
     assert APP_EXE == "kitshot-app.exe" and LEGACY_APP_EXE == "facegen-app.exe"
 
 

@@ -727,6 +727,18 @@ none = "지정되지 않았고 이 PC에서도 찾지 못함"
 open_fm = "FM27 폴더 열기"
 open_pack = "그림 팩 폴더 열기"
 
+[settings.storage]
+title = "저장 공간"
+in_use = "사용 중"
+unfinished = "미완료 {size} 포함"
+remove_confirm = "{name}({size}) 파일을 지울까요? 다시 쓰려면 다시 내려받아야 합니다."
+none = "아직 이 PC에 모델 파일이 없습니다."
+uninstall = "Kitshot을 제거할 때 Python, 모델, 그림도 함께 지울지 고를 수 있습니다."
+
+[settings.storage.button]
+remove = "지우기"
+partial = "미완료 다운로드 지우기"
+
 [settings.gpu]
 title = "그래픽카드"
 tip = "그래픽카드에 맞게 {a} 그룹의 후보 수와 디테일화 후처리, VAE 타일링, UNet CPU 교대 오프로딩을 설정합니다."
@@ -1114,6 +1126,14 @@ space = "공간이 부족합니다. {folder}에 {size}와 여유 1 GB가 필요�
 running = "이미 내려받는 중입니다."
 started = "모델을 내려받는 중입니다({size})."
 changed = "설정에서 모델이 바뀌었습니다. 내려받기를 다시 확인하세요."
+
+[msg.storage]
+absent = "이 프로세스에서는 모델 파일을 관리하지 않습니다."
+downloading = "다운로드가 끝난 뒤에 지우세요."
+in_use = "지금 고른 그림 스타일이 쓰는 파일입니다: {name}"
+removed = "지웠습니다: {name}, {size} 확보"
+partial_removed = "미완료 다운로드를 지웠습니다: {name}, {size} 확보"
+failed = "다 지우지 못했습니다: {name}. Kitshot이 아직 열어 두었을 수 있습니다. Kitshot을 종료하고 다시 시작한 뒤 한 번 더 지우세요."
 
 [msg.player]
 bad_id = "잘못된 선수 ID입니다."

@@ -10,6 +10,7 @@ import argparse
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -21,7 +22,7 @@ from typing import Any
 import pytest
 from support.paths import ROOT
 
-from kitshot.setup import update
+from kitshot.setup import cleanup, update
 from kitshot.setup.update import Release, UpdateError, Updater
 
 
@@ -699,8 +700,15 @@ def test_the_installer_script_agrees_with_the_app() -> None:
     # New installs go to Kitshot; an upgrade keeps the folder it is in (facegen before 17o).
     assert r"DefaultDirName={localappdata}\Kitshot" in text and "UsePreviousAppDir=yes" in text
     assert f"AppMutex={','.join(shell.APP_MUTEXES)}" in text
-    # The uninstaller's command exists, and the shortcut name is the one the app refreshes.
-    assert "-m kitshot.cli remove-pack --yes" in text
+    # The uninstaller's commands exist (its cleanup window, 2026-11-29; remove-pack stays for
+    # the older uninstaller a copy updated in place keeps), its item keys are the cleanup's,
+    # and the shortcut name is the one the app refreshes.
+    assert "'-m kitshot.setup.cleanup --out \"' + ListFile + '\"'" in text
+    assert "'-m kitshot.setup.cleanup --remove ' + Keys + ' --yes --out \"'" in text
+    cleanup.build_parser().parse_args(["--out", "list.txt"])
+    cleanup.build_parser().parse_args(["--remove", ",".join(cleanup.REMOVABLE), "--yes"])
+    keys = re.findall(r"Item: Result := '([a-z-]+)';|Result := '(python-cache)';", text)
+    assert {a or b for a, b in keys} == set(cleanup.KEYS)
     build_parser().parse_args(["remove-pack", "--yes"])
     assert shortcuts.LINK_NAME == "Kitshot.lnk" and r'Name: "{userprograms}\Kitshot";' in text
     # The Kitshot name and icon (Phase 17c); the folder and AppId stay for upgrades.

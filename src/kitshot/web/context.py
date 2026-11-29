@@ -12,7 +12,7 @@ from kitshot.runtime.contracts import SyncControl, WorkerControl
 from kitshot.runtime.poller_service import PollerService
 from kitshot.runtime.update_service import UpdateService
 from kitshot.setup import folder_setup, hardware
-from kitshot.setup.models import DownloadStatus, ModelDownload, ModelsStatus
+from kitshot.setup.models import DownloadStatus, HubCache, ModelDownload, ModelsStatus
 
 
 @dataclass
@@ -41,6 +41,10 @@ class AppContext:
     open_folder: Callable[[Path], None] | None = None
     """Shows a folder in Explorer (platform.explorer, Phase 17i); None where it cannot: WSL,
     Linux and the tests unless they give one."""
+    model_cache: Callable[[], HubCache] | None = None
+    """The Hugging Face cache the model files are in, for Settings' Storage card (user,
+    2026-11-29; last, so the positions above stay); None, as `models`, where no real GPU
+    worker runs."""
 
     def setup(self, settings: Settings) -> SetupState:
         """What first-run setup still needs (Phase 10): FM27's folder, the selected model's

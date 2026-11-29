@@ -68,6 +68,7 @@ TAB_ANCHORS = {
     "folders": "system",
     "graphics-card": "quality",
     "notifications": "system",
+    "storage": "system",
     "newgen": "system",
 }
 """Anchors from before the tabs, or of sections whose settings moved (Phase 17k), and the tab each

@@ -53,6 +53,7 @@ from kitshot.web.queries import (
     SORTS,
     WHERE_FILTERS,
 )
+from kitshot.web.routes.storage import ACTIONS as STORAGE_ACTIONS
 
 WEB = ROOT / "src" / "kitshot" / "web"
 PLURAL = re.compile(r"\.(one|other)$")
@@ -212,6 +213,7 @@ def vocabulary_keys() -> list[str]:
     ]  # fmt: skip
     keys += [f"problem.link.{k}" for k in ("log", "autoconfig", "models", "settings")]
     keys += [f"models.repo.{repo}" for repo in REPOS]
+    keys += [f"settings.storage.button.{action}" for action in STORAGE_ACTIONS]
     keys += [f"settings.basic.{kind}" for kind in presets.KINDS]
     keys += [f"settings.basic.reach_option.{name}" for name in presets.REACH_STEPS]
     keys += [f"settings.basic.quality_option.{name}" for name in presets.QUALITY]

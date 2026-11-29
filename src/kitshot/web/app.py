@@ -21,6 +21,7 @@ from kitshot.web.routes import (
     review,
     settings,
     setup,
+    storage,
     update,
 )
 from kitshot.web.security import install_security
@@ -55,6 +56,7 @@ def create_app(ctx: AppContext) -> FastAPI:
     app.include_router(review.create_router(deps, presentation))
     app.include_router(settings.create_router(deps, presentation))
     app.include_router(update.create_router(deps, presentation))
+    app.include_router(storage.create_router(deps))
     app.include_router(assets.create_router(deps))
     app.include_router(live.create_router(deps))
 

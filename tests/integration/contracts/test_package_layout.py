@@ -201,6 +201,8 @@ def test_app_context_reexport_preserves_positional_constructor() -> None:
         "install_update",
         # Phase 17i, appended likewise.
         "open_folder",
+        # Settings' Storage card (2026-11-29), appended likewise.
+        "model_cache",
     )
     parameters = inspect.signature(AppContext).parameters
     assert tuple(parameters) == names

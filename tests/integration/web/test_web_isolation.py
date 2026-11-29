@@ -110,6 +110,7 @@ def test_http_surface_and_slash_redirects(config_file: Path) -> None:
         (("POST",), "/update/check", "check", "JSONResponse"),
         (("POST",), "/update/later", "later", "JSONResponse"),
         (("POST",), "/update/install", "install", "HTMLResponse"),
+        (("POST",), "/storage/models", "storage_models", "JSONResponse"),
         (("GET",), "/pictures/{image_id}", "picture", "JSONResponse"),
         (("GET",), "/files", "files", "JSONResponse"),
         (("GET",), "/events", "events", "JSONResponse"),
