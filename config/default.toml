@@ -173,11 +173,11 @@ press_officers = true
 enabled = true
 
 [facepacks]
-# By default an external facepack or built-in FM27 photo protects a player or staff
-# member at any club. Kitshot withdraws its published copy and keeps the master.
-# Enable this to allow replacements at the managed club. A group pin allows an
-# individual replacement anywhere. Never draw always withdraws the Kitshot copy.
-ignore_at_my_club = false
+# Allow replacements of external facepack and built-in FM27 photos at the managed club.
+# Turn this off to protect those photos at my club too. Kitshot withdraws its published
+# copy and keeps the master. A group pin allows an individual replacement anywhere.
+# Never draw always withdraws the Kitshot copy.
+ignore_at_my_club = true
 
 [age]
 # Real age (whole years) picks an age wording, W01 (youngest look) to W10 (oldest); the

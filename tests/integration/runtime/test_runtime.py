@@ -90,6 +90,7 @@ def test_startup_checks_for_packs_installed_while_kitshot_was_closed(config_file
     settings = load_settings(defaults_path=config_file)
     uid = 1001
     with closing(db.connect(settings.paths.db_path)) as conn:
+        settings = set_override(conn, "facepacks.ignore_at_my_club", False, config_file)
         run_sync(conn, snapshot([player(uid)]), settings, save_file="career.fm")
         assert conn.execute("SELECT status FROM jobs").fetchone()[0] == "queued"
         mapping = settings.paths.graphics_dir / "new-pack" / "config.xml"

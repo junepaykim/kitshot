@@ -8,12 +8,14 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from html import unescape
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 from factories import NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
+from PIL import Image
 from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
 
 from kitshot.core.job_records import Job
@@ -74,7 +76,15 @@ def test_the_pictures_just_drawn_show_newest_first(drawn: TestClient) -> None:
     assert names[:3] == ["Kid 2", "Kid 1", "Kid 0"]  # my club was drawn first
     assert sorted(names[3:]) == ["Mine 0", "Mine 1", "Mine 2"]
     first = re.search(r'<img src="(/pictures/\d+\?size=192&amp;v=v\d+\.png)"', wall)
-    assert first is not None and drawn.get(first[1].replace("&amp;", "&")).status_code == 200
+    assert first is not None
+    url = unescape(first[1])
+    thumb = drawn.get(url)
+    assert thumb.status_code == 200 and thumb.headers["content-type"] == "image/webp"
+    assert int(thumb.headers["content-length"]) == len(thumb.content)
+    with Image.open(BytesIO(thumb.content)) as image:
+        assert max(image.size) <= 192
+        image.load()
+    assert drawn.get(url, headers={"If-None-Match": thumb.headers["etag"]}).status_code == 304
     # The picture opens in the lightbox (Phase 17b); the name opens the player's page.
     card = re.search(
         r'<a class="thumb-pic" href="/pictures/(\d+)" data-lightbox="recent"'

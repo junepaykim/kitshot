@@ -90,6 +90,11 @@ def test_the_quality_tab_reads_style_quality_rendering_reference(client: TestCli
     assert 'name="style.model"' in style and 'name="picture.aspect"' in style
     assert 'id="section-picture"' not in quality
     assert style.count('role="radiogroup" aria-label="Picture shape"') == 1
+    framing = style.index('name="style.framing"')
+    face = style.index("face-hint")
+    varied = style.index("varied-hint")
+    aspect = style.index('name="picture.aspect"')
+    assert framing < face < varied < aspect
     # How people look moved to the Appearance tab (Phase 17l, D10).
     for gone in ("section-my_club", "section-body", "section-personality"):
         assert f'id="{gone}"' not in quality

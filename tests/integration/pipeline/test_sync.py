@@ -934,10 +934,11 @@ def test_reclassify_with_report_lists_newly_queued_players(
 
 
 def test_my_clubs_players_with_a_facepack_picture_are_left_to_it_unless_ignored(
-    conn: sqlite3.Connection, settings: Settings
+    conn: sqlite3.Connection,
 ) -> None:
     from kitshot.persistence import publication
 
+    settings = set_overrides(conn, {"facepacks.ignore_at_my_club": False})
     scan = photo_scan(set(), {MINE_OLD})
     report = sync(conn, snapshot(photo_world()), settings, photos=scan)
     publication.finish(conn)
@@ -1267,10 +1268,11 @@ def test_an_unchanged_photo_scan_keeps_the_stored_ids(
 
 
 def test_failed_external_scan_defers_players_and_coaches_until_retry(
-    conn: sqlite3.Connection, settings: Settings
+    conn: sqlite3.Connection,
 ) -> None:
     from factories import staff_member
 
+    settings = set_overrides(conn, {"facepacks.ignore_at_my_club": False})
     roster = snapshot(photo_world(), staff=[staff_member(COACH, job="coach")])
     failure = PhotoScan({"retry": True, "facepack_incomplete": True}, None, "read failed")
     sync(conn, roster, settings, photos=failure)

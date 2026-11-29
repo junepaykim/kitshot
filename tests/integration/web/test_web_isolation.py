@@ -36,16 +36,23 @@ def test_concurrent_thumbnail_misses_publish_the_same_complete_image(
     Image.new("RGB", (150, 200), "red").save(source)
     both_saved = threading.Barrier(2)
     save = Image.Image.save
+    replace = Path.replace
+    published = []
 
     def overlapping_save(image, *args, **kwargs):
         save(image, *args, **kwargs)
         both_saved.wait(timeout=5)
 
+    def record_publish(path: Path, dest: Path) -> Path:
+        published.append(dest)
+        return replace(path, dest)
+
     monkeypatch.setattr(Image.Image, "save", overlapping_save)
+    monkeypatch.setattr(Path, "replace", record_publish)
     with ThreadPoolExecutor(max_workers=2) as pool:
         requests = [pool.submit(make_thumb, source, 96, cache) for _ in range(2)]
         first, second = (request.result(timeout=10) for request in requests)
-    assert first == second
+    assert first == second and published == [first]
     with Image.open(first) as thumb:
         thumb.load()
         assert thumb.size == (72, 96) and thumb.format == "WEBP"

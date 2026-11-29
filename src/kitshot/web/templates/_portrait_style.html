@@ -5,9 +5,9 @@
   <p class="portrait-help muted small">{{ t("settings.portrait.background_help") }}</p>
   <div class="cutout-only" data-cutout-status aria-live="polite">{% if values["picture.background"] == "cutout" %}{% include "_cutout_status.html" %}{% endif %}</div>
   {{ field(fields["style.framing"], errors|default({})) }}
-  {% if level == "advanced" %}{{ field(fields["picture.aspect"], errors|default({})) }}{% endif %}
   <p class="portrait-help face-hint muted small">{{ t("settings.portrait.face_help") }}</p>
   <p class="portrait-help varied-hint muted small">{{ t("settings.portrait.varied_help") }}</p>
+  {% if level == "advanced" %}{{ field(fields["picture.aspect"], errors|default({})) }}{% endif %}
   <p class="portrait-help cutout-hint muted small">{{ t("settings.portrait.combination_help") }}</p>
   <div role="group" aria-labelledby="portrait-gender">
     <h3 class="portrait-group" id="portrait-gender">{{ t("settings.portrait.gender") }}</h3>

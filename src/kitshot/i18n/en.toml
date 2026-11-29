@@ -830,6 +830,7 @@ body = "Applies to new characters."
 style = "Z-Image-Turbo needs a graphics card with 10 GB or more."
 
 [settings.tip]
+no_photo = "When enabled, existing players at other clubs with neither a built-in FM27 photo nor a facepack photo can be picked automatically using the same ability cutoffs as newgens."
 cutoffs = "Players at other clubs are picked by their share of a league: top 12% means the best 12% of its newgens and players without a photo, by CA or PA. Shares are measured again at every sync, so they follow promotion and relegation. Manual sets my league's cuts as numbers instead. - switches a cell off."
 cutoffs_my_club = "Everyone at my club gets a picture. Youth teams and players I loaned out reach {a} by my league's or the global {a} cut."
 age = "The age each look starts at; it lasts until the next one used. An empty cell is a look the column does not use. The grey words are what the picture is drawn with."

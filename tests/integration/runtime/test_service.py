@@ -850,9 +850,10 @@ def test_the_watcher_leaves_a_save_alone_while_it_is_being_written(watch: Watch)
 def test_facepack_install_edit_and_removal_publish_without_another_save(watch: Watch) -> None:
     from support.photos import config_xml
 
+    env = watch.env
+    set_overrides(env.conn, {"facepacks.ignore_at_my_club": False}, env.config)
     watch.save()
     watch.poll_until_synced()
-    env = watch.env
     run_until_idle(env.service())
     key = load_career(env.conn).key
     pack = env.settings.paths.graphics_dir / "kitshot" / key
@@ -893,6 +894,7 @@ def test_failed_facepack_read_retries_without_a_save(
     from kitshot.persistence import photo_index
 
     env = watch.env
+    set_overrides(env.conn, {"facepacks.ignore_at_my_club": False}, env.config)
     native = env.settings.paths.fm_install_dir / CATALOG_DIR
     native.mkdir(parents=True)
     (native / CATALOG_HASH).write_text("1")
@@ -929,9 +931,10 @@ def test_syncing_an_older_career_refreshes_the_active_careers_photo_protection(
 ) -> None:
     from support.photos import config_xml
 
+    env = watch.env
+    set_overrides(env.conn, {"facepacks.ignore_at_my_club": False}, env.config)
     watch.save()
     watch.poll_until_synced()
-    env = watch.env
     active = env.cid
     assert MINE in {uid for uid, *_ in env.queued()}
     mapping = env.settings.paths.graphics_dir / "new-pack" / "config.xml"
@@ -953,6 +956,7 @@ def test_first_failed_pack_scan_withdraws_confirmed_native_portrait(
     from kitshot.persistence import photo_index
 
     env = watch.env
+    set_overrides(env.conn, {"facepacks.ignore_at_my_club": False}, env.config)
     run_until_idle(env.service())
     key = load_career(env.conn).key
     assert MINE in mapped(env, key) and photo_index.status(env.conn) is None

@@ -1065,9 +1065,17 @@ def test_photos_on_the_players_pages_and_the_dashboard(env: Env) -> None:
 
 
 def test_the_no_photo_setting_is_on_the_settings_page(env: Env) -> None:
-    text = env.client.get("/settings/advanced").text
-    assert "Pre-existing players without a photo" in text
-    assert 'name="no_photo.enabled"' in text
+    for path, label in (
+        ("/settings", "Existing players with no photo"),
+        ("/settings/advanced", "Pre-existing players without a photo"),
+    ):
+        text = env.client.get(path).text
+        assert label in text
+        assert 'name="no_photo.enabled"' in text
+        assert "can be picked automatically using the same ability cutoffs as newgens" in text
+        assert re.search(
+            r'<input type="checkbox" name="facepacks\.ignore_at_my_club"[^>]*\bchecked\b', text
+        )
 
 
 def test_worker_and_sync_buttons(env: Env) -> None:

@@ -167,7 +167,7 @@ def _load_defaults(path: Path | None) -> tuple[dict[str, Any], dict[str, str]]:
         values.setdefault(key, OFF)
     values.setdefault("cutoffs.scope", "all")
     values.setdefault("staff.include_human_manager", False)
-    values.setdefault("facepacks.ignore_at_my_club", False)
+    values.setdefault("facepacks.ignore_at_my_club", True)
     values.setdefault("render.unet_cpu_offload", False)
     named = f"config/{source.name}" if path is None else str(source)
     origins = {k: named for k in values if k.startswith("paths.") and values[k]}

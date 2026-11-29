@@ -17,7 +17,7 @@ from factories import NEWGEN, media_person, player, snapshot, staff_member
 from kitshot.core.records import ClubRecord, CompetitionRules, DivisionList, Gender
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
 from kitshot.persistence import league_stats
-from kitshot.persistence.settings import load_settings, read_overrides
+from kitshot.persistence.settings import load_settings, read_overrides, set_overrides
 from kitshot.pipeline import settings_history as history
 from kitshot.pipeline.manual import set_pin
 from kitshot.pipeline.reclassification import reclassify, scope_tier_counts
@@ -193,7 +193,8 @@ def test_protected_newgens_do_not_set_other_players_share_cutoffs(conn: sqlite3.
         competition_rules=RULES,
     )
     scan = PhotoScan({"configs": []}, PhotoIndex(frozenset({mine}), frozenset({rival})))
-    run_sync(conn, roster, load_settings(conn), save_file="career.fm", photos=scan)
+    settings = set_overrides(conn, {"facepacks.ignore_at_my_club": False})
+    run_sync(conn, roster, settings, save_file="career.fm", photos=scan)
     assert league_stats.load(conn, 1)["league"].newgen_ca.total == 8
     assert group(conn, rival) is None and group(conn, mine) is None
     assert group(conn, NEWGEN + 8) == "a"

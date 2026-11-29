@@ -299,6 +299,9 @@ def test_remove_picture_brings_back_the_games_photo(env: Env) -> None:
 def test_photo_protection_survives_pin_changes_restart_and_departure(env: Env) -> None:
     from support.photos import config_xml
 
+    env.settings = replace(
+        env.settings, facepacks=replace(env.settings.facepacks, ignore_at_my_club=False)
+    )
     coach = 2005
     targets = [MINE, coach]
     roster = snapshot(world(), staff=[staff_member(coach)])
@@ -390,6 +393,9 @@ def test_never_withdraws_without_a_facepack_and_cancels_an_inflight_redraw(
 def test_a_photo_scan_during_render_stops_only_automatic_jobs(
     env: Env, monkeypatch: pytest.MonkeyPatch, scan_complete: bool, request_kind: str
 ) -> None:
+    env.settings = replace(
+        env.settings, facepacks=replace(env.settings.facepacks, ignore_at_my_club=False)
+    )
     if request_kind == "group pin":
         manual.generate(env.conn, env.cid, [MINE], env.settings, group="a")
     elif request_kind == "manual reroll":

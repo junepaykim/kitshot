@@ -316,7 +316,7 @@ class NoPhotoSettings:
 class FacepackSettings:
     """Whether existing FM27 and facepack portraits may be replaced at the managed club."""
 
-    ignore_at_my_club: bool = False
+    ignore_at_my_club: bool = True
     """Allow automatic portraits over existing photos for current managed-club players and staff.
     An explicit group pin overrides photo protection at any club."""
 

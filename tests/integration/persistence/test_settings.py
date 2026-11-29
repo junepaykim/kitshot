@@ -34,6 +34,7 @@ def test_defaults_load_into_typed_settings() -> None:
     assert s.cutoffs.everywhere["a_ca"] == 165
     assert s.cutoffs.my_club.academy_alumni is True
     assert s.staff.include_human_manager is False
+    assert s.facepacks.ignore_at_my_club is True
     assert s.groups.c.published_long_edge == 512
     assert s.age.b == ((15, "W02"), (19, "W04"), (25, "W07"), (29, "W09"))
     assert (s.reference.enabled, s.reference.scale, s.reference.other_clubs) == (True, 0.1, False)

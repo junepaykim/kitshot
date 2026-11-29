@@ -672,7 +672,10 @@ def test_worker_settings_change_during_staging_cannot_republish_a_protected_face
     ignored = replace(
         pack_settings, facepacks=replace(pack_settings.facepacks, ignore_at_my_club=True)
     )
-    current = iter([ignored, pack_settings])
+    protected = replace(
+        pack_settings, facepacks=replace(pack_settings.facepacks, ignore_at_my_club=False)
+    )
+    current = iter([ignored, protected])
     report = publish_pack(conn, ignored, 1, "k", read_settings=lambda: next(current))
     assert report.withdrawn == 1 and report.mapped == 0
     assert not (report.folder / "7.png").exists()

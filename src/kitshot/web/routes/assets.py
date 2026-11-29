@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
@@ -15,6 +16,7 @@ from kitshot.web.dependencies import AppDependencies
 
 THUMB_SIZES = (96, 192, 384)
 _PICTURE_SUFFIXES = (".png", ".webp")
+_THUMB_PUBLISH_LOCK = Lock()
 _KEEP = "private, max-age=86400"
 """A file addressed by its own path never changes (candidates, references)."""
 _REVALIDATE = "private, no-cache"
@@ -70,12 +72,16 @@ def make_thumb(
             img.save(tmp, format="PNG")
         else:
             img.save(tmp, format="WEBP", quality=85)
-        try:
-            tmp.replace(dest)
-        except PermissionError:
-            # On Windows another request can already be serving the completed thumbnail.
+        # Keep the first completed encode so concurrent misses cannot replace a file
+        # another request is already serving.
+        with _THUMB_PUBLISH_LOCK:
             if not dest.is_file():
-                raise
+                try:
+                    tmp.replace(dest)
+                except PermissionError:
+                    # Another process may have published and opened it on Windows.
+                    if not dest.is_file():
+                        raise
     finally:
         tmp.unlink(missing_ok=True)
     return dest
@@ -102,11 +108,15 @@ def create_router(deps: AppDependencies) -> APIRouter:
         if size is not None or mask is not None:
             path = make_thumb(path, size, thumbs_dir, mask=mask)
         media_type = "image/webp" if path.suffix == ".webp" else "image/png"
-        if if_none_match is None:
-            return FileResponse(path, media_type=media_type, headers={"Cache-Control": _KEEP})
-        headers = {"Cache-Control": _REVALIDATE, "ETag": _etag(path)}
-        if _matches(if_none_match, headers["ETag"]):
-            return Response(status_code=304, headers=headers)
+        headers = {"Cache-Control": _KEEP}
+        if if_none_match is not None:
+            headers = {"Cache-Control": _REVALIDATE, "ETag": _etag(path)}
+            if _matches(if_none_match, headers["ETag"]):
+                return Response(status_code=304, headers=headers)
+        if size is not None:
+            # Read the small thumbnail before sending headers so Content-Length and
+            # the body come from the same bytes.
+            return Response(path.read_bytes(), media_type=media_type, headers=headers)
         return FileResponse(path, media_type=media_type, headers=headers)
 
     @router.get("/pictures/{image_id}")
