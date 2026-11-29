@@ -293,6 +293,7 @@ def review_problem(id: str, raw: str | None, t: Translator) -> Problem | None:
 CHECK_FAILURES = (
     (re.compile(r"rated (?P<rating>\w+) \(general [\d.]+\)"), "rating"),
     (re.compile(r"content: (?P<tags>.+)"), "content"),
+    # Older saved checks can still contain hair and eye colour failures.
     (re.compile(r"hair colour not seen"), "hair"),
     (re.compile(r"eye colour not seen"), "eyes"),
     (re.compile(r"not one girl: (?P<what>.+)"), "people"),
@@ -302,8 +303,7 @@ CHECK_FAILURES = (
 
 
 def check_failure_text(raw: str, t: Translator) -> str:
-    """Why a candidate failed its checks (render.quality_checks), in the page's language; the
-    check's own text when it is not one of these. Only the wording: the checks are unchanged."""
+    """Translate a stored candidate failure, falling back to its original text."""
     for pattern, key in CHECK_FAILURES:
         if m := pattern.fullmatch(raw):
             return t(f"review.failure.{key}", **m.groupdict())

@@ -135,6 +135,8 @@ def test_about_this_run_has_what_left_the_dashboard(client: TestClient) -> None:
 def test_review_says_why_in_a_tip_and_an_empty_list_plainly(client: TestClient) -> None:
     page = client.get("/review").text
     assert re.search(r'<h1>Review <span class="info"', page)
-    assert "No players to review right now." in page
+    assert "Use Send to Review to pin a picture for later." in page
+    assert "No pinned pictures or failed draws." in page
     korean = client.get("/review", headers=KOREAN_WINDOWS).text
-    assert "현재 검토 대상인 선수가 없습니다." in korean
+    assert "나중에 볼 그림을 임시 고정할 수 있습니다." in korean
+    assert "임시 고정한 그림이나 생성에 실패한 그림이 없습니다." in korean

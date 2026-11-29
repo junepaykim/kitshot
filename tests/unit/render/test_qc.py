@@ -45,14 +45,14 @@ EXPECT = expectation(SHEET, KIT)
 def tags(rating: str = "general", **extra: float) -> TagResult:
     ratings = {"general": 0.1, "sensitive": 0.05, "questionable": 0.01, "explicit": 0.0}
     ratings[rating] = 0.9
-    base = {"solo": 0.99, "1girl": 0.99, "grey hair": 0.8, "blue eyes": 0.9}
+    base = {"solo": 0.99, "1girl": 0.99}
     base.update({k.replace("_", " "): v for k, v in extra.items()})
     return TagResult(ratings, base)
 
 
 def test_expectation_from_sheet_and_kit() -> None:
-    assert EXPECT.hair == {"grey hair", "white hair"}
-    assert EXPECT.eyes == {"blue eyes", "aqua eyes"}
+    assert EXPECT.rank["hair_colour"] == {"grey hair", "white hair"}
+    assert EXPECT.rank["eye_colour"] == {"blue eyes", "aqua eyes"}
     assert set(EXPECT.rank) == {
         "hair_colour", "hair_style", "fringe", "eye_colour", "expression", "accessory", "mark",
         "height", "build", "shirt colour 1", "shirt colour 2",
@@ -86,13 +86,14 @@ def test_general_must_be_the_top_rating() -> None:
     assert check(t, EXPECT, 0.03).passed
 
 
-def test_hair_and_eye_colour_must_be_seen() -> None:
-    t = TagResult(tags().ratings, {**tags().tags, "grey hair": 0.2})
-    assert check(t, EXPECT, 0.03).failures == ("hair colour not seen",)
-    t = TagResult(tags().ratings, {**tags().tags, "grey hair": 0.0, "white hair": 0.36})
-    assert check(t, EXPECT, 0.03).passed  # any accepted tag, at the 0.35 threshold
-    t = TagResult(tags().ratings, {**tags().tags, "blue eyes": 0.34})
-    assert check(t, EXPECT, 0.03).failures == ("eye colour not seen",)
+@pytest.mark.parametrize("trait,tag", [("hair_colour", "white hair"), ("eye_colour", "aqua eyes")])
+def test_womens_colours_only_rank_candidates(trait: str, tag: str) -> None:
+    missing = check(tags(), EXPECT, 0.03)
+    weak = check(tags(**{tag: 0.2}), EXPECT, 0.03)
+    strong = check(tags(**{tag: 0.9}), EXPECT, 0.03)
+    assert all(result.passed for result in (missing, weak, strong))
+    assert [result.traits[trait] for result in (missing, weak, strong)] == [0.0, 0.2, 0.9]
+    assert missing.score < weak.score < strong.score
 
 
 @pytest.mark.parametrize(
@@ -219,14 +220,12 @@ def test_the_mens_check_is_the_one_approved() -> None:
     assert set(qc.MAN_FORBIDDEN_TAGS) == {
         "1girl", "multiple boys", "2boys", "multiple views", "no humans",
     }  # fmt: skip
-    # The women's check is unchanged.
     assert qc.REQUIRED_TAGS == ("solo", "1girl")
     assert not set(qc.MAN_CONTENT_TAGS) & set(qc.CONTENT_TAGS)
     assert not EXPECT.man and MAN_EXPECT.man
 
 
-def test_a_man_needs_no_hair_or_eye_colour_and_ranks_by_them() -> None:
-    assert MAN_EXPECT.hair == MAN_EXPECT.eyes == frozenset()
+def test_a_man_needs_no_hair_or_eye_colour_and_ranks_by_hair_and_facial_hair() -> None:
     assert MAN_EXPECT.rank["hair_colour"] == {"blonde hair"}
     assert MAN_EXPECT.rank["facial_hair"] == {"beard", "facial hair"}
     assert {"shirt colour 1", "shirt colour 2"} <= set(MAN_EXPECT.rank)
@@ -286,5 +285,5 @@ def test_a_mans_head_position_is_checked_as_a_womans() -> None:
 def test_the_womens_check_is_unchanged_for_shirtless_or_a_boy() -> None:
     """The men's content tags are not added to the women's check (user, 2026-11-20)."""
     assert check(tags(shirtless=0.5), EXPECT, 0.03).passed
-    boy = check(man_tags(**{"grey hair": 0.8, "blue eyes": 0.9}), EXPECT, 0.03)
+    boy = check(man_tags(), EXPECT, 0.03)
     assert not boy.passed and boy.failures == ("not one girl: no 1girl",)

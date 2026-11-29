@@ -1,21 +1,9 @@
 """Quality and content checks (docs/spec.md section 3; docs/research.md section 5 recipe).
 
-A picture of a woman passes only if all of these hold:
-
-- the tagger's top rating is "general", and none of CONTENT_TAGS (midriff, navel, crop top
-  and the like) is tagged (content rule; never configurable);
-- a hair colour tag and an eye colour tag of the sheet are present (tag threshold 0.35);
-  the eye colour also shows a face is there;
-- `solo` and `1girl` are present and none of `multiple views`, `multiple girls`, `2girls`,
-  `no humans`;
-- the figure's head starts in the top fifth of the picture, as a proxy for face size.
-
-A picture of a man (`style.gender`, on every model) passes the men's check the user approved
-(2026-11-19, decided 2026-11-20; for anime men too, 2026-11-20): the same rating and every
-CONTENT_TAGS entry plus MAN_CONTENT_TAGS; `solo` and `1boy` present and none of
-MAN_FORBIDDEN_TAGS; the same head position. His hair colour only ranks candidates, and no eye
-colour is asked for: on photos the tagger names hair colour less reliably, and a shaved head
-shows none.
+On every model, a passing portrait must be rated "general", depict a single subject, and
+have the figure's head in the top fifth of the picture. A woman's portrait requires `solo`
+and `1girl` and excludes CONTENT_TAGS and FORBIDDEN_TAGS. A man's portrait requires `solo`
+and `1boy` and excludes CONTENT_TAGS, MAN_CONTENT_TAGS and MAN_FORBIDDEN_TAGS.
 
 Kit pattern and logos are not checked. Group A's candidates that pass
 are ranked by `score`: p(general), plus the tagger's mean confidence in the traits, the kit's
@@ -29,14 +17,14 @@ The checks are pure functions of tagger output and the picture. The GPU tagger l
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from statistics import fmean
 from typing import TYPE_CHECKING, Any
 
 from kitshot.core import man_traits
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.prompt import drawn_traits
-from kitshot.core.traits import EYE_COLOUR, HAIR_COLOUR, TRAIT_TABLES, CharacterSheet
+from kitshot.core.traits import TRAIT_TABLES, CharacterSheet
 from kitshot.render import figure
 
 if TYPE_CHECKING:
@@ -91,12 +79,10 @@ def _by_p(item: tuple[str, float]) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Expectation:
-    hair: frozenset[str]
-    eyes: frozenset[str]
-    rank: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    rank: Mapping[str, frozenset[str]]
     """Ranking only: trait or shirt colour name to the tags that show it."""
     man: bool = False
-    """A picture of a man: the men's check, which asks for no hair or eye colour."""
+    """Selects the men's content and single-subject tags."""
 
 
 def man_expectation(sheet: ManSheet, age: int, wear: Wear) -> Expectation:
@@ -111,7 +97,7 @@ def man_expectation(sheet: ManSheet, age: int, wear: Wear) -> Expectation:
     if facial:
         rank["facial_hair"] = facial
     rank.update(wear.rank_tags())
-    return Expectation(hair=frozenset(), eyes=frozenset(), rank=rank, man=True)
+    return Expectation(rank=rank, man=True)
 
 
 def expectation(
@@ -125,11 +111,7 @@ def expectation(
         if tags:
             rank[name] = tags
     rank.update(wear.rank_tags())
-    return Expectation(
-        hair=HAIR_COLOUR[sheet.hair_colour].tags,
-        eyes=EYE_COLOUR[sheet.eye_colour].tags,
-        rank=rank,
-    )
+    return Expectation(rank=rank)
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,11 +158,6 @@ def check(tags: TagResult, expect: Expectation, head_top: float | None) -> Check
     flagged = [t for t in content if tags.present(t)]
     if flagged:
         failures.append("content: " + ", ".join(flagged))
-    if not expect.man:
-        if not any(tags.present(t) for t in expect.hair):
-            failures.append("hair colour not seen")
-        if not any(tags.present(t) for t in expect.eyes):
-            failures.append("eye colour not seen")
     required, forbidden, who = (
         (MAN_REQUIRED_TAGS, MAN_FORBIDDEN_TAGS, "man")
         if expect.man

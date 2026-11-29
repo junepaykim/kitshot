@@ -84,7 +84,7 @@ flowchart LR
     C --> queue
     ui["Web UI<br/>hand picks"] --> queue
     queue --> gpu["GPU worker<br/>Animagine XL or RealVisXL (INT8)<br/>Z-Image-Turbo (NF4)"]
-    gpu --> check{"Checks: content,<br/>hair, eyes, one person"}
+    gpu --> check{"Safe content, one person,<br/>head near the top?"}
     check -->|"pass"| pub["graphics/kitshot/<br/>+ config.xml"]
     check -.->|"fails 3 rounds"| review["Review page"]
     pub --> fm["FM27: Reload Skin"]
@@ -441,8 +441,8 @@ publishes the executable with a SHA-256 checksum. [Release workflow](.github/wor
   shirt templates are drawn as colours without a layout, shorts are left to the model, and
   kits edited in a save are not read. A reference face helps
   preserve a player’s identity across redraws, but the save reader exposes no newgen hair
-  or skin data to match the in-game 3D face. In the photo styles, women are drawn from the
-  anime prompt for now; a photo prompt and check of their own are not done yet.
+  or skin data to match the in-game 3D face. The photo models use the same prompt and QC
+  rules for women as the anime model. Hair and eye colour help rank passing portraits.
 - **Coverage and validation.** League levels were checked on English, Spanish, Italian and
   German pyramids, and careers only in England's fourth to sixth tiers. No test career has
   played in Europe yet, so the continental rule is tested on made-up fixtures only.

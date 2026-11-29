@@ -25,8 +25,8 @@ _TRAIT_TAGS = {
 
 # What the fake tagger says about a picture.
 VERDICTS: dict[str, TagResult] = {
-    # Every hair and eye colour tag present, so any sheet passes.
-    "pass": TagResult(GENERAL, {"solo": 0.99, "1girl": 0.99, **dict.fromkeys(_COLOUR_TAGS, 0.6)}),
+    # A solo woman with no detected colours still passes on every model.
+    "pass": TagResult(GENERAL, {"solo": 0.99, "1girl": 0.99}),
     # Also confident in every trait and shirt colour: ranks above "pass".
     "good": TagResult(
         GENERAL,

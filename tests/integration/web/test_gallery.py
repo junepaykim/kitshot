@@ -259,15 +259,15 @@ def test_send_to_review_from_a_card(env: Env) -> None:
     for url in ("/gallery", "/"):
         form = card_form(unescape(env.client.get(url).text), 1001)
         assert (
-            '<button formaction="/players/1001/flag" title="List it in Review; the picture stays'
-            ' in FM27 until a new one passes">Send to Review</button></form>'
+            '<button formaction="/players/1001/flag" title="Pin this picture in Review for later">'
+            "Send to Review</button></form>"
         ) in form, url
     assert ">검토로 보내기</button>" in env.client.get("/gallery", headers=KOREAN_WINDOWS).text
     career = re.search(r'name="career_id" value="(\d+)"', env.client.get("/gallery").text)[1]
     r = env.client.post("/players/1001/flag", data={"career_id": career}, headers=BY_SCRIPT)
     assert r.json() == {
         "ok": True,
-        "message": "Sent to Review; the picture stays in FM27 until a new one passes.",
+        "message": "Picture pinned to Review.",
         "note": "Sent to Review",
     }
     r = env.client.post(

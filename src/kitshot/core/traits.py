@@ -1,8 +1,8 @@
 """Deterministic character sheets and fixed trait/pose vocabulary (spec section 4).
 
 Choices are hashed separately by career, player ID, sheet version and field, so adding a
-field leaves existing choices unchanged. Hair and eye colour tags are QC pass conditions;
-other tags only rank group A candidates.
+field leaves existing choices unchanged. Confidence in the drawn traits, including hair and
+eye colour, ranks passing candidates.
 """
 
 from __future__ import annotations

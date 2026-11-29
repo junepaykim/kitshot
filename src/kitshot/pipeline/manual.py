@@ -24,9 +24,8 @@ change saved meanwhile is not undone. The worker picks the jobs up.
 - **Pick** shows another candidate of the current picture in FM27 instead of the one the
   check chose. Only a candidate that passed the check can be picked; picking the check's
   own choice again puts its master back.
-- **Send to Review** flags the current picture (Phase 17m, D7): it stays in FM27 and the
-  player is listed in Review, with the usual actions, until another picture becomes current
-  (a replacement that passed, a restore, a pick) or the user keeps it (**Keep picture**).
+- **Send to Review** pins the current picture for later. A replacement, restore or candidate
+  pick clears the pin. **Unpin picture** clears it while keeping the current picture.
   Never draw withdraws the published picture and clears its flag, retaining the master.
 
 Manual jobs run before everything else (spec section 2). Among them the newest request runs

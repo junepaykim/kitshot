@@ -1,5 +1,4 @@
-"""The Review page (Phase 12i): act on many players at once, and compare a player's candidates
-side by side with the picture FM27 shows now."""
+"""Temporary picture pins, failed candidates and optional bulk actions on the Review page."""
 
 from __future__ import annotations
 
@@ -77,7 +76,7 @@ def env(config_file: Path) -> Iterator[Env]:
 
 
 def listed(page: str) -> list[int]:
-    return [int(u) for u in re.findall(r'<input type="checkbox" name="uid" value="(\d+)"', page)]
+    return [int(u) for u in re.findall(r'<section class="card review" id="review-(\d+)">', page)]
 
 
 def review_badge(page: str) -> str | None:
@@ -103,6 +102,9 @@ def test_each_player_can_be_ticked_for_the_bars_buttons(env: Env) -> None:
     page = unescape(env.client.get("/review").text)
     assert sorted(listed(page)) == [ONE, TWO, THREE]
     assert '<form method="post" action="/players/action" id="bulk">' in page
+    ticks = re.findall(r'<input type="checkbox" name="uid" value="(\d+)"', page)
+    assert sorted(int(uid) for uid in ticks) == [ONE, TWO, THREE]
+    assert '<div class="bulk-acts" data-when-ticked>' in page
     for action in ("retry", "new-face", "pin"):
         assert re.search(rf'name="action" value="{action}" data-needs-tick', page), action
     # Each player's own buttons still act on that player alone.
@@ -159,6 +161,7 @@ def test_the_reasons_are_in_plain_words(env: Env) -> None:
     en = Translator("en")
     for raw, said in (
         ("content: nude", "Content not allowed: nude"),
+        # Existing careers can still show colour failures recorded by older versions.
         ("hair colour not seen", "Hair colour not seen"),
         ("eye colour not seen", "Eye colour not seen"),
         ("not one girl: no solo, 2girls", "Not one person: no solo, 2girls"),
@@ -229,40 +232,41 @@ def test_a_picture_sent_here_is_listed_with_its_own_actions(env: Env) -> None:
     env.draw([], frozenset({"a"}))  # Mine Player's picture passes
     r = post_player_action(env.client, f"/players/{MINE}/flag", data={"next": "/review"})
     page = unescape(env.client.get(r.headers["location"]).text)
-    assert "Sent to Review; the picture stays in FM27 until a new one passes." in page
+    assert "Picture pinned to Review." in page
     assert sorted(listed(page)) == sorted([ONE, TWO, THREE, MINE])
     mine = section(page, MINE)
     assert (
         f'<a href="/players/{MINE}">Mine Player</a> <span class="badge tone-accent review-flag"'
-        ' title="You sent this picture here; it stays in FM27 until a new one passes">'
-        "Sent by you</span>"
+        ' title="You pinned this picture for later">Pinned by you</span>'
     ) in mine
     assert f'formaction="/players/{MINE}/new-picture"' in mine  # Redraw, not Retry
-    assert f'formaction="/players/{MINE}/keep"' in mine and ">Keep picture</button>" in mine
+    assert f'<button class="primary" formaction="/players/{MINE}/keep"' in mine
+    assert ">Unpin picture</button>" in mine
     assert f"/players/{MINE}/retry" not in mine and f"/players/{MINE}/pin" in mine
     assert re.search(r'<img src="/pictures/\d+\?size=192"[^>]*alt="Now in FM27">', mine)
     assert '<span class="b ok">Now in FM27</span>' in mine and "data-compare" not in mine
     one = section(page, ONE)  # a failed picture keeps its own
-    assert f"/players/{ONE}/retry" in one and "/keep" not in one and "Sent by you" not in one
+    assert f"/players/{ONE}/retry" in one and "/keep" not in one and "Pinned by you" not in one
     # The bar can redraw while such a picture is listed.
     assert re.search(r'name="action" value="new-picture" data-needs-tick', page)
     korean = env.client.get("/review", headers=KOREAN_WINDOWS).text
-    assert ">직접 보냄</span>" in korean and ">그림 유지</button>" in korean
+    assert ">직접 고정함</span>" in korean and ">그림 고정 해제</button>" in korean
     # The Players list's "in review" filter and the player's page say so too.
     players = unescape(env.client.get("/players?picture=review&shown=everyone").text)
     assert f'href="/players/{MINE}"' in players and ">sent to Review</a>" in players
     own = unescape(env.client.get(f"/players/{MINE}").text)
     assert ">sent to Review</a>" in own and f'action="/players/{MINE}/keep"' in own
 
-    # With only such pictures listed, the bar has nothing to retry.
+    # A single pin only needs its own actions.
     post(env, "new-face", ONE, TWO, THREE)
     page = unescape(env.client.get("/review").text)
     assert listed(page) == [MINE] and 'value="retry"' not in page
-    assert '<button class="primary" name="action" value="new-picture" data-needs-tick' in page
+    assert "data-needs-tick" not in page and "data-tick-all" not in page
+    assert 'name="uid"' not in page and f'formaction="/players/{MINE}/new-picture"' in page
 
     r = post_player_action(env.client, f"/players/{MINE}/keep", data={"next": "/review"})
     page = unescape(env.client.get(r.headers["location"]).text)
-    assert "Picture kept and taken off Review." in page and listed(page) == []
+    assert "Picture unpinned from Review." in page and listed(page) == []
     own = unescape(env.client.get(f"/players/{MINE}").text)
     assert f'action="/players/{MINE}/flag"' in own and ">Send to Review</button>" in own
 
