@@ -729,7 +729,7 @@ open_pack = "Open pack folder"
 
 [settings.gpu]
 title = "Graphics card"
-tip = "Auto-configure sets the {a} group's candidates, the detail pass and VAE tiling for this PC's graphics card."
+tip = "Auto-configure sets the {a} group's candidate count and detail pass, VAE tiling and UNet CPU offloading for this graphics card."
 button = "Auto-configure for my GPU…"
 card = "{name} · {gb} GB"
 
@@ -808,6 +808,8 @@ reference = "When a picture is drawn again (a new kit, an older look, a new pict
 style = "Applies to pictures drawn from now on. Existing pictures stay as they are until they are drawn again."
 
 [settings.field_tip]
+vae_tiling = "Decodes the image one tile at a time to use less GPU memory. Generating a picture can take longer."
+unet_cpu_offload = "Moves the SDXL UNet to the CPU only while the text encoder reads the prompt. This helps GPUs with less memory, but moving the model back and forth slows generation."
 include_human_manager = "Also draw your own manager when portraits for your club's staff are enabled."
 fallback_min_unique_id = "Used only for a career's first sync, if Kitshot cannot tell newgens apart by their IDs."
 banned_traits = "Pictures with these words become much less likely."
@@ -823,7 +825,8 @@ continental_competition_ids = "e.g. 1301394, 1301396"
 published_long_edge = "Picture height (px)"
 candidates = "Candidates per picture"
 detail_size = "Detail pass"
-vae_tiling = "VAE tiling (decode in tiles to save graphics memory)"
+vae_tiling = "VAE tiling"
+unet_cpu_offload = "UNet ↔ CPU offloading"
 model = "Model"
 gender = "Gender"
 first_team = "First team"
@@ -949,6 +952,7 @@ more = "More"
 high = "Best"
 medium = "Balanced"
 low = "Memory saver"
+low_6gb = "Low"
 
 [cutoffs]
 summary = "Now:"
@@ -1047,8 +1051,12 @@ title = "10 to under 12 GB"
 note = "{a} is the best of 3, with a smaller detail pass (1152x1472)."
 
 [hardware.preset.low]
-title = "under 10 GB"
+title = "8 to under 10 GB"
 note = "{a} is the best of 2 with no detail pass, decoded in tiles to save memory. Slower; who gets a picture does not change."
+
+[hardware.preset.low_6gb]
+title = "6–7 GB target (SDXL)"
+note = "For Animagine XL and RealVisXL on smaller cards. {a} uses 2 candidates and skips the detail pass. VAE tiling and UNet CPU offloading save GPU memory, but generation takes longer."
 
 [hardware.preset.none]
 title = "no CUDA graphics card"

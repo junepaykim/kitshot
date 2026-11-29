@@ -131,6 +131,8 @@ class FakeRenderer:
         self.render_sizes: list[tuple[int, int]] = []
         """The size each picture was asked for, in order."""
         self.vae_tiling = False
+        self.unet_cpu_offload = False
+        self.offload_at_encoding: list[bool] = []
 
     # The two stages of prompt encoding (kitshot.prompt_cache), without the cache's size limit.
 
@@ -139,6 +141,7 @@ class FakeRenderer:
         new = {t for p in prompts for t in (p.positive, p.negative)} - self.texts
         if new:
             self.trips.append(prompts)
+            self.offload_at_encoding.append(self.unet_cpu_offload)
             self.texts |= new
         return len(new)
 
@@ -187,6 +190,9 @@ class FakeRenderer:
     def set_vae_tiling(self, on: bool) -> None:
         self.vae_tiling = on
 
+    def set_unet_cpu_offload(self, on: bool) -> None:
+        self.unet_cpu_offload = on
+
     def settings(self) -> dict[str, Any]:
         return {
             "width": 56,
@@ -195,6 +201,7 @@ class FakeRenderer:
             "cfg": 5.5,
             "sampler": "fake",
             "vae_tiling": self.vae_tiling,
+            "unet_cpu_offload": self.unet_cpu_offload,
         }
 
     closed = 0

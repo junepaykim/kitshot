@@ -356,6 +356,9 @@ auto_groups = ["a", "b", "c"]
 # and the blended tiles can change a picture slightly. "Auto-configure for my GPU" on the
 # Settings page turns it on for such a card. Applies from the next picture.
 vae_tiling = false
+# SDXL: move the UNet to system memory while encoding prompts, then return it to the GPU.
+# The Low preset enables this to lower peak graphics memory at the cost of transfer time.
+unet_cpu_offload = false
 
 [picture]
 # The shape of pictures drawn from now on: "3:4" (portrait) or "1:1" (square), for everyone

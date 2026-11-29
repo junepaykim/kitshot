@@ -1012,6 +1012,18 @@ def test_vae_tiling_follows_the_setting_for_each_job(env: Env) -> None:
     assert r.vae_tiling is False
 
 
+def test_unet_offloading_follows_the_setting_before_batch_encoding(env: Env) -> None:
+    low = replace(env.settings, render=replace(env.settings.render, unet_cpu_offload=True))
+    w, r, _ = env.worker(settings=low)
+    first = w.run(EVERY, limit=2, publish=False).done[0]
+    assert len(r.trips[0]) == 2 and r.offload_at_encoding == [True]
+    assert json.loads(env.current(first.job.unique_id)["render"])["unet_cpu_offload"] is True
+    w.settings = env.settings
+    second = w.run(EVERY, limit=1, publish=False).done[0]
+    assert r.offload_at_encoding == [True, False]
+    assert json.loads(env.current(second.job.unique_id)["render"])["unet_cpu_offload"] is False
+
+
 # --- the model and gender settings (Phase 15g) -------------------------------------------------
 
 

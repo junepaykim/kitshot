@@ -79,13 +79,16 @@ def one_cap(
     sheet = sample_sheet("preset-memory", 1, 1)
     man = sample_man_sheet("preset-memory", 1, 1, nation=765) if gender == "man" else None
     kit = Kit(shirt=("blue", "white"), pattern="stripes", shorts="blue")
-    by_name = {p.name: p for p in (hardware.HIGH, hardware.MEDIUM, hardware.LOW)}
+    by_name = {p.name: p for p in (hardware.HIGH, hardware.MEDIUM, hardware.LOW, hardware.LOW_6GB)}
     results = []
     for k, name in enumerate(presets):
         preset = by_name[name]
         candidates = preset.changes["groups.a.candidates"]
         size = detail_size(preset.changes["groups.a.detail_size"], "3:4")
         renderer.set_vae_tiling(preset.changes["render.vae_tiling"])
+        set_offload = getattr(renderer, "set_unet_cpu_offload", None)
+        if set_offload is not None:
+            set_offload(preset.changes["render.unet_cpu_offload"])
         age = AGES[k % 3]
         prompt = portrait_prompt(
             model,
@@ -124,6 +127,7 @@ def one_cap(
             "candidates": candidates,
             "detail_size": list(size) if size else None,
             "vae_tiling": preset.changes["render.vae_tiling"],
+            "unet_cpu_offload": bool(set_offload and preset.changes["render.unet_cpu_offload"]),
             "reference": with_reference,
             "model_load_s": round(load, 1),
         }
@@ -161,12 +165,13 @@ def one_cap(
 
 
 def main() -> int:
+    from kitshot.core.presets import QUALITY
     from kitshot.core.settings_values import GENDER_CHOICES, IMAGE_MODELS, MODEL_CHOICES
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cap", type=float, action="append", help="GiB (default: 8 and 12)")
     parser.add_argument(
-        "--preset", action="append", choices=("high", "medium", "low"), help="default: all three"
+        "--preset", action="append", choices=tuple(QUALITY), help="default: all presets"
     )
     parser.add_argument(
         "--reference", action="store_true", help="each job a re-draw with a reference picture"
@@ -178,7 +183,7 @@ def main() -> int:
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     caps = args.cap or [8.0, 12.0]
-    presets = args.preset or ["high", "medium", "low"]
+    presets = args.preset or list(QUALITY)
     phase_15 = bool(args.model or args.gender)
     models = args.model or ["animagine"]
     genders = args.gender or ["woman"]

@@ -25,8 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import IMAGE_MODELS
-from kitshot.platform.memory import release_free_memory
-from kitshot.render.gpu import on_gpu
+from kitshot.render.gpu import on_cpu, on_gpu
 from kitshot.render.prompt_cache import EmbeddingCache
 from kitshot.render.prompt_cache import prepare as prepare_texts
 from kitshot.render.renderer import (
@@ -231,21 +230,16 @@ class ZImageRenderer:
     def _encoder_on_gpu(self) -> Iterator[None]:
         """The text encoder on the card for one trip; the transformer waits in system memory
         meanwhile, so the two never sit on the card together."""
-        transformer = self.pipe.transformer
-        with self._torch.no_grad():
-            if self.transformer_off_for_encoding:
-                transformer.to("cpu")
-            try:
-                if self.release_text_encoder:
-                    with self._text_encoder_loaded():
-                        yield
-                else:
-                    with on_gpu(self.encoder.text_encoder, enabled=self.offload_text_encoder):
-                        yield
-            finally:
-                if self.transformer_off_for_encoding:
-                    transformer.to("cuda")
-                release_free_memory()  # the transformer's copy in system memory
+        with (
+            self._torch.no_grad(),
+            on_cpu(self.pipe.transformer, enabled=self.transformer_off_for_encoding),
+        ):
+            if self.release_text_encoder:
+                with self._text_encoder_loaded():
+                    yield
+            else:
+                with on_gpu(self.encoder.text_encoder, enabled=self.offload_text_encoder):
+                    yield
 
     def prompt_tokens(self, prompt: Prompt) -> int:
         """The prompt's length in Qwen3 tokens, chat template included; needs no encoder."""

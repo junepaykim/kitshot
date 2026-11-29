@@ -436,14 +436,20 @@ def test_auto_configure_on_a_16_gb_card_changes_nothing(tmp_path: Path) -> None:
     assert env.asked == [1]  # the card is asked once per process
 
 
-def test_auto_configure_on_an_8_gb_card_and_one_undo(tmp_path: Path) -> None:
-    env = make_env(tmp_path, card=Hardware("Fake 8 GB", 8 * GIB - 2**20))
+@pytest.mark.parametrize(
+    ("gb", "title", "changes", "offload"),
+    [(8, "8 to under 10 GB", 3, False), (6, "6–7 GB target (SDXL)", 4, True)],
+)
+def test_auto_configure_on_a_small_card_and_one_undo(
+    tmp_path: Path, gb: int, title: str, changes: int, offload: bool
+) -> None:
+    env = make_env(tmp_path, card=Hardware(f"Fake {gb} GB", gb * GIB - 2**20))
     before = env.settings()
     text = env.client.get("/hardware").text
-    assert "under 10 GB" in text and "Apply these 3 changes" in text
+    assert title in text and f"Apply these {changes} changes" in text
     assert "Detailed group · Candidates per picture" in text
     text = env.follow(env.client.post("/settings/auto-configure"))
-    assert "Auto-configured for the Fake 8 GB (under 10 GB)" in text
+    assert f"Auto-configured for the Fake {gb} GB ({title})" in text
     c = env.conn()
     try:
         s = load_settings(c, env.config)  # with the overrides in the database
@@ -451,6 +457,7 @@ def test_auto_configure_on_an_8_gb_card_and_one_undo(tmp_path: Path) -> None:
         c.close()
     assert s.groups.a.candidates == 2 and s.groups.a.detail_size() is None
     assert s.render.vae_tiling is True
+    assert s.render.unet_cpu_offload is offload
     # Who gets a picture is untouched.
     assert (
         s.cutoffs.everywhere["a_ca"],

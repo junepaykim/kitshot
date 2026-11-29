@@ -36,7 +36,6 @@ from kitshot.runtime.contracts import (
     WATCHER_STATES,
     WORKER_REASONS,
 )
-from kitshot.setup import hardware
 from kitshot.setup.models import REPOS
 from kitshot.web import presentation
 from kitshot.web.forms import TABS, editable_keys, settings_sections
@@ -174,8 +173,6 @@ def vocabulary_keys() -> list[str]:
     keys += [f"settings.choice.theme.{k}" for k in THEME_CHOICES]
     keys += [f"settings.choice.model.{k}" for k in MODEL_CHOICES]
     keys += [f"settings.choice.gender.{k}" for k in GENDER_CHOICES]
-    for preset in (hardware.HIGH, hardware.MEDIUM, hardware.LOW, hardware.NONE):
-        keys += [f"hardware.preset.{preset.name}.title", f"hardware.preset.{preset.name}.note"]
     keys += [f"tag.media.{role}" for role in ("journalist", "press officer")]
     keys += [f"gallery.role.{role}" for role in ("journalist", "press officer")]
     keys += [f"dash.sync.trigger.{k}" for k in ("poller", "sync now", "command")]
@@ -194,7 +191,10 @@ def vocabulary_keys() -> list[str]:
         f"dur.{k}" for k in ("seconds", "minutes", "hours", "hours_minutes", "minutes_seconds")
     ]
     keys += ["settings.field_tip.banned_traits", "settings.field_tip.fallback_min_unique_id"]
-    keys += ["settings.field_tip.continental_competition_ids"]
+    keys += [
+        f"settings.field_tip.{k}"
+        for k in ("continental_competition_ids", "vae_tiling", "unet_cpu_offload")
+    ]
     # Phase 17k: a quiet line under a setting, a box's example and FM27's folders by name.
     keys += ["settings.hint.generate_while_fm_running"]
     keys += ["settings.placeholder.continental_competition_ids"]
@@ -215,7 +215,8 @@ def vocabulary_keys() -> list[str]:
     keys += [f"settings.basic.{kind}" for kind in presets.KINDS]
     keys += [f"settings.basic.reach_option.{name}" for name in presets.REACH_STEPS]
     keys += [f"settings.basic.quality_option.{name}" for name in presets.QUALITY]
-    keys += [f"hardware.preset.{name}.title" for name in presets.QUALITY]
+    for name in (*presets.QUALITY, "none"):
+        keys += [f"hardware.preset.{name}.title", f"hardware.preset.{name}.note"]
     keys += [f"gallery.where_option.{k}" for k in WHERE_FILTERS]
     keys += [f"gallery.sort.{k}" for k in GALLERY_SORTS]
     keys += [f"review.failure.{key}" for _, key in CHECK_FAILURES]

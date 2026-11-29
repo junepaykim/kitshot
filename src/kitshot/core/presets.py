@@ -4,9 +4,8 @@ one Undo reverts (Phase 12g). Pure: the defaults and current values come in as m
 Reach moves every cutoff together, so more or fewer players at other clubs qualify; players at
 my club always get a picture (Phase 16): "fewer" halves every share and raises every number by
 10, "more" takes one and a half times every share (at most 100%) and lowers every number by 10.
-A cell switched off ("-") stays off. Quality is the graphics-card presets (`setup.hardware`,
-measured on the RTX 4080, docs/research.md section 12, and again for every image model in
-section 20).
+A cell switched off ("-") stays off. Quality presets are shared with GPU auto-configuration
+in `setup.hardware`.
 """
 
 from __future__ import annotations
@@ -48,15 +47,22 @@ def _number(value: Any, step: int) -> Any:
 QUALITY: dict[str, dict[str, Any]] = {
     "high": {
         "groups.a.candidates": 3, "groups.a.detail_size": "x1.5", "render.vae_tiling": False,
+        "render.unet_cpu_offload": False,
     },
     "medium": {
         "groups.a.candidates": 3, "groups.a.detail_size": "smaller", "render.vae_tiling": False,
+        "render.unet_cpu_offload": False,
     },
     "low": {
         "groups.a.candidates": 2, "groups.a.detail_size": "off", "render.vae_tiling": True,
+        "render.unet_cpu_offload": False,
+    },
+    "low_6gb": {
+        "groups.a.candidates": 2, "groups.a.detail_size": "off", "render.vae_tiling": True,
+        "render.unet_cpu_offload": True,
     },
 }  # fmt: skip
-"""Named like the card presets: high for 12 GB or more, medium for 10 to 12, low below."""
+"""The existing low setting is Memory saver. Low for 6 GB also offloads the SDXL UNet."""
 
 KINDS = ("reach", "quality")
 

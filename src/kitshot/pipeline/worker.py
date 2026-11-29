@@ -519,6 +519,7 @@ class Worker:
             expect = qc.man_expectation(man, job.age, wear)
         else:
             expect = qc.expectation(sheet, wear, portrait.my_club)
+        self._configure_renderer()
         self._pre_encode(prompt, upcoming)
 
         folder = master_dir(self.data_dir, self.career.key, job.unique_id)
@@ -529,7 +530,6 @@ class Worker:
         cand_dir = folder / f"v{version:03d}-candidates"
         candidates: list[Candidate] = []
         winner: Candidate | None = None
-        self._configure_renderer()
         # The shape of pictures drawn from now on (Phase 16g); the picture keeps it.
         aspect = self.settings.picture.aspect
         ratio, size = ASPECTS[aspect], RENDER_SIZES[aspect]
@@ -745,10 +745,13 @@ class Worker:
         return {**self.renderer.settings(), "width": size[0], "height": size[1]}
 
     def _configure_renderer(self) -> None:
-        """Apply VAE tiling per job rather than only when the renderer loads."""
+        """Apply the job's memory settings before it prepares any prompts."""
         set_tiling = getattr(self.renderer, "set_vae_tiling", None)
         if set_tiling is not None:
             set_tiling(self.settings.render.vae_tiling)
+        set_offload = getattr(self.renderer, "set_unet_cpu_offload", None)
+        if set_offload is not None:
+            set_offload(self.settings.render.unet_cpu_offload)
 
     def _detail(
         self,

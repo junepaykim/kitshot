@@ -351,6 +351,8 @@ class RenderSettings:
     vae_tiling: bool
     """Decode in tiles and one picture at a time (diffusers' VAE tiling and slicing): less
     graphics memory, a little slower."""
+    unet_cpu_offload: bool = False
+    """Move the SDXL UNet to system memory during text encoding."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -146,6 +146,7 @@ def _settings(facts: ReportFacts) -> list[str]:
         f"Drawn automatically: {auto}",
         f"Draw while FM27 runs: {_yes(s.schedule.generate_while_fm_running)}",
         f"VAE tiling: {_yes(s.render.vae_tiling)}",
+        f"SDXL UNet CPU offload during text encoding: {_yes(s.render.unet_cpu_offload)}",
     ]
     return lines
 

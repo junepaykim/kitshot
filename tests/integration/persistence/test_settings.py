@@ -65,6 +65,16 @@ def test_older_defaults_can_opt_in_to_manager_portraits(
     assert load_settings(conn, config_file).staff.include_human_manager is True
 
 
+def test_older_defaults_can_opt_in_to_unet_offload(
+    config_file: Path, conn: sqlite3.Connection
+) -> None:
+    older = config_file.read_text(encoding="utf-8").replace("unet_cpu_offload = false\n", "")
+    config_file.write_text(older, encoding="utf-8")
+    assert load_settings(conn, config_file).render.unet_cpu_offload is False
+    set_override(conn, "render.unet_cpu_offload", True, config_file)
+    assert load_settings(conn, config_file).render.unet_cpu_offload is True
+
+
 # --- FM27's folders: config/local.toml, then found on this PC, then not set (Phase 8) ---------
 
 
@@ -227,6 +237,7 @@ def test_override_of_a_list(conn: sqlite3.Connection) -> None:
         ("cutoffs.share.a_ca", "off"),  # only "-" switches a cell off
         ("groups.a.detail_size", 1),  # int for text
         ("render.vae_tiling", 1),  # int for bool
+        ("render.unet_cpu_offload", 1),
         ("eligibility.continental_competition_ids", [1, "2"]),
         ("paths.data_dir", "/tmp/elsewhere"),  # paths are fixed
     ],
@@ -416,6 +427,7 @@ def test_the_detail_pass_size_and_vae_tiling_defaults() -> None:
     assert s.groups.a.detail_size("1:1") == (1536, 1536)
     assert s.groups.b.detail_size() is None and s.groups.c.detail_size("1:1") is None
     assert s.render.vae_tiling is False
+    assert s.render.unet_cpu_offload is False
     assert "groups.a.detail_pass" not in s.values
 
 

@@ -107,6 +107,19 @@ def test_a_threshold_set_by_hand_shows_no_preset(client: TestClient) -> None:
     assert re.search(r'data-custom="quality" hidden>', page)
 
 
+def test_low_6gb_preset_and_manual_offloading_switch(client: TestClient, config_file: Path) -> None:
+    page = client.get("/settings/basic", headers=KOREAN_WINDOWS).text
+    assert "저사양 (Low)" in page and "SDXL 기준 6~7 GB" in page
+    data = client.post("/settings/save", data={"preset.quality": "low_6gb"}).json()
+    assert data["ok"] and data["presets"]["quality"] == "low_6gb"
+    now = values(config_file)
+    assert now["render.unet_cpu_offload"] is True and now["render.vae_tiling"] is True
+    assert checked(client.get("/settings/basic").text, "quality") == ["low_6gb"]
+    data = client.post("/settings/save", data={"render.unet_cpu_offload": "off"}).json()
+    assert data["ok"] and data["presets"]["quality"] == "low"
+    assert checked(client.get("/settings/basic").text, "quality") == ["low"]
+
+
 def test_basic_switches_and_quality_save_like_advanced_fields(
     client: TestClient, config_file: Path
 ) -> None:

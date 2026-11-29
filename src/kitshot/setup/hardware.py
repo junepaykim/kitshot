@@ -2,15 +2,14 @@
 
 `detect` loads torch lazily and returns failures as reasons. The web process uses `probe`
 (`kitshot hardware --json` in a child), keeping torch out of the server.
-Presets change candidates, detail size and VAE tiling; eligibility thresholds stay fixed.
+Presets set candidates, detail size, VAE tiling and SDXL UNet offloading.
 
 The RTX 4080 measurements (docs/research.md section 12) put reference redraws at 7.70,
 6.66 and 5.00 GiB for high, medium and low, with about 3 GB held by Windows. The defaults
-therefore target 12 GB or more; medium targets 10–11 GB; lower cards use low. No CUDA
-card means no changes. Round reported memory to whole GiB first: 11.99 GiB takes high,
-and a 9 GB card takes low. The same presets serve every model (Phase 15i, research section
-20): RealVisXL peaks as Animagine, and Z-Image-Turbo, which takes no reference, at 6.23,
-6.23 and 5.90 GiB, its render needing about 5.9 in any preset.
+therefore target 12 GB or more. Medium targets 10–11 GB and Memory saver targets 8–9 GB.
+Smaller cards get the Low preset targeting 6 GB on SDXL. Z-Image-Turbo already moves its
+transformer off the card during text encoding and needs about 5.9 GiB for rendering alone
+(research section 20). No CUDA card means no changes.
 """
 
 from __future__ import annotations
@@ -155,7 +154,7 @@ def probe(
 @dataclass(frozen=True, slots=True)
 class Preset:
     name: str
-    """high, medium, low or none."""
+    """The quality preset key, or "none" when no card was found."""
     title: str
     changes: dict[str, Any]
     """Setting key to value; empty for "none"."""
@@ -177,10 +176,17 @@ MEDIUM = Preset(
 )
 LOW = Preset(
     "low",
-    "under 10 GB",
+    "8 to under 10 GB",
     dict(QUALITY["low"]),
-    "Group A is the best of 2 with no detail pass, and the picture is decoded in tiles to save"
-    " memory. Pictures take longer; who gets one does not change.",
+    "Group A uses the best of 2 with no detail pass. Tiled decoding saves graphics memory.",
+)
+LOW_6GB = Preset(
+    "low_6gb",
+    "6–7 GB target (SDXL)",
+    dict(QUALITY["low_6gb"]),
+    "Group A uses the best of 2 with no detail pass. Tiled decoding saves graphics memory."
+    " For RealVisXL and Animagine, the UNet also moves to system memory during text encoding"
+    " to target cards down to 6 GB. These settings can slow generation.",
 )
 NONE = Preset(
     "none",
@@ -201,7 +207,9 @@ def recommend(vram_gib: float | None) -> Preset:
         return HIGH
     if whole >= 10:
         return MEDIUM
-    return LOW
+    if whole >= 8:
+        return LOW
+    return LOW_6GB
 
 
 @dataclass(frozen=True, slots=True)

@@ -13,6 +13,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from kitshot.platform.memory import release_free_memory
+
 _ENV = {
     "HF_HUB_OFFLINE": "1",
     "HF_HUB_DISABLE_TELEMETRY": "1",
@@ -73,6 +75,20 @@ def describe() -> str:
         return (
             f"torch {getattr(torch, '__version__', '?')} (card not readable: {type(exc).__name__})"
         )
+
+
+@contextmanager
+def on_cpu(module: Any, *, enabled: bool) -> Iterator[None]:
+    """Park the denoiser in system memory for a text-encoder trip, then restore it."""
+    if not enabled:
+        yield
+        return
+    try:
+        module.to("cpu")
+        yield
+    finally:
+        module.to("cuda")
+        release_free_memory()
 
 
 @contextmanager

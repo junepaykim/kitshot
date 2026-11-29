@@ -51,7 +51,8 @@ class Model:
 def _sdxl(events: list[str]) -> SdxlRenderer:
     r = object.__new__(SdxlRenderer)
     r._torch = FakeTorch()
-    r.pipe = SimpleNamespace(text_encoder=None, text_encoder_2=None)
+    r.pipe = SimpleNamespace(unet=Model("unet", events), text_encoder=None, text_encoder_2=None)
+    r.unet_cpu_offload = False
     r.release_text_encoders = True
     r.offload_text_encoders = True
     r._texts = EmbeddingCache(TEXT_CACHE_SIZE)
@@ -97,6 +98,45 @@ def test_sdxl_encoders_are_let_go_of_when_the_trip_fails() -> None:
         assert r.pipe.text_encoder is not None
         raise RuntimeError("CUDA out of memory")
     assert r.pipe.text_encoder is None and r.pipe.text_encoder_2 is None
+
+
+def test_sdxl_moves_the_unet_once_per_uncached_trip(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+    r = _sdxl(events)
+
+    class Unet(Model):
+        def to(self, device: str) -> Model:
+            assert r.pipe.text_encoder is None and r.pipe.text_encoder_2 is None
+            return super().to(device)
+
+    r.pipe.unet = Unet("unet", events)
+    r.set_unet_cpu_offload(True)
+    monkeypatch.setattr(sdxl, "_encode_text", lambda pipe, text: text)
+    prompts = [Prompt("one", "neg"), Prompt("two", "neg")]
+    assert r.prepare(prompts) == 4
+    assert events == ["unet to cpu", "load", "unet to cuda"]
+    assert r.prepare(prompts) == 0
+    assert len(events) == 3
+    r.set_unet_cpu_offload(False)
+    assert r.prepare([Prompt("three", "neg")]) == 1
+    assert events[3:] == ["load"]
+
+
+@pytest.mark.parametrize("fail_during_load", [False, True])
+def test_sdxl_restores_offloaded_unet_on_failure(fail_during_load: bool) -> None:
+    events: list[str] = []
+    r = _sdxl(events)
+    r.set_unet_cpu_offload(True)
+
+    def fail() -> None:
+        raise RuntimeError("CUDA out of memory")
+
+    if fail_during_load:
+        r._load_text_encoders = fail  # type: ignore[method-assign, assignment]
+    with pytest.raises(RuntimeError, match="out of memory"), r._encoders_on_gpu():
+        fail()
+    assert r.pipe.text_encoder is None and r.pipe.text_encoder_2 is None
+    assert events[0] == "unet to cpu" and events[-1] == "unet to cuda"
 
 
 def test_sdxl_kept_encoders_stay_when_release_is_off() -> None:

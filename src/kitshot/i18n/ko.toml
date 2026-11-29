@@ -729,7 +729,7 @@ open_pack = "그림 팩 폴더 열기"
 
 [settings.gpu]
 title = "그래픽카드"
-tip = "자동 설정은 이 PC의 그래픽카드에 맞게 {a} 그룹 후보 수, 디테일화 후처리, VAE 타일링을 정합니다."
+tip = "그래픽카드에 맞게 {a} 그룹의 후보 수와 디테일화 후처리, VAE 타일링, UNet CPU 교대 오프로딩을 설정합니다."
 button = "내 GPU에 맞게 자동 설정…"
 card = "{name} · {gb} GB"
 
@@ -808,6 +808,8 @@ reference = "다시 그릴 때(새 유니폼, 나이 변화, 새 그림) 지금 
 style = "앞으로 그리는 그림부터 바뀝니다. 이미 있는 그림은 다시 그릴 때까지 그대로입니다."
 
 [settings.field_tip]
+vae_tiling = "이미지를 작은 타일로 나눠 한 번에 하나씩 처리합니다. GPU 메모리를 덜 쓰지만 생성 시간이 길어질 수 있습니다."
+unet_cpu_offload = "텍스트 인코더가 프롬프트를 읽을 때만 SDXL의 UNet을 CPU로 옮깁니다. GPU 메모리가 적어도 생성하기 쉬워지지만, 모델을 옮기는 만큼 생성 속도가 느려집니다."
 include_human_manager = "내 구단 스태프 그리기를 켰을 때 내가 플레이하는 감독도 함께 그립니다."
 fallback_min_unique_id = "커리어를 처음 동기화할 때, ID로 생성 선수를 구분하지 못한 경우에만 씁니다."
 banned_traits = "금지어에 추가된 키워드를 포함하는 이미지가 생성될 가능성이 대폭 줄어듭니다."
@@ -823,7 +825,8 @@ continental_competition_ids = "예: 1301394, 1301396"
 published_long_edge = "그림 높이(px)"
 candidates = "그림당 후보 수"
 detail_size = "디테일화 후처리"
-vae_tiling = "VAE 타일링(타일로 나눠 그려 그래픽 메모리 절약)"
+vae_tiling = "VAE 타일링"
+unet_cpu_offload = "UNet ↔ CPU 교대 오프로딩"
 model = "모델"
 gender = "성별"
 first_team = "1군"
@@ -949,6 +952,7 @@ more = "많이"
 high = "최고"
 medium = "균형"
 low = "메모리 절약"
+low_6gb = "저사양 (Low)"
 
 [cutoffs]
 summary = "현재:"
@@ -1047,8 +1051,12 @@ title = "10 GB 이상 12 GB 미만"
 note = "{a} 그룹은 후보 3개 중에서 고르고, 디테일화 후처리를 1152x1472로 줄입니다."
 
 [hardware.preset.low]
-title = "10 GB 미만"
+title = "8 GB 이상 10 GB 미만"
 note = "{a} 그룹은 후보 2개 중에서 고르고 디테일화 후처리는 끄며, 메모리를 아끼려고 타일로 나눠 그립니다. 느려지지만 누가 그림을 받는지는 그대로입니다."
+
+[hardware.preset.low_6gb]
+title = "SDXL 기준 6~7 GB"
+note = "메모리가 적은 그래픽카드에서 Animagine XL이나 RealVisXL을 쓸 때를 위한 설정입니다. {a} 그룹은 후보 2개 중에서 고르고 디테일화 후처리는 건너뜁니다. VAE 타일링과 UNet CPU 교대 오프로딩을 켜서 GPU 메모리를 절약하지만 생성 시간은 길어집니다."
 
 [hardware.preset.none]
 title = "CUDA 그래픽카드 없음"

@@ -13,7 +13,7 @@ from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import IMAGE_MODELS
 from kitshot.platform.memory import release_free_memory
 from kitshot.render import quality_checks as qc
-from kitshot.render.gpu import on_gpu
+from kitshot.render.gpu import on_cpu, on_gpu
 from kitshot.render.prompt_cache import EmbeddingCache
 from kitshot.render.prompt_cache import prepare as prepare_texts
 
@@ -311,6 +311,7 @@ class SdxlRenderer:
             raise RuntimeError(f"model not in float16: unet {pipe.unet.dtype}")
         self.detail_strength = spec.detail_strength if detail_strength is None else detail_strength
         self.vae_tiling = False
+        self.unet_cpu_offload = False
         self._texts: EmbeddingCache[TextEmbedding] = EmbeddingCache(TEXT_CACHE_SIZE)
         # The current job's prompt on the GPU, so its renders do not copy it again.
         self._embeds: dict[tuple[str, str], tuple[Any, ...]] = {}
@@ -330,19 +331,20 @@ class SdxlRenderer:
     def _encoders_on_gpu(self) -> Iterator[None]:
         """The text encoders on the card for one trip, as `pipe.text_encoder` and
         `pipe.text_encoder_2`. Released ones are read from disk for it and let go of after."""
-        if not self.release_text_encoders:
-            encoders = (self.pipe.text_encoder, self.pipe.text_encoder_2)
-            with self._torch.no_grad(), on_gpu(*encoders, enabled=self.offload_text_encoders):
-                yield
-            return
         pipe = self.pipe
-        try:
-            pipe.text_encoder, pipe.text_encoder_2 = self._load_text_encoders()
-            with self._torch.no_grad():
+        with self._torch.no_grad(), on_cpu(pipe.unet, enabled=self.unet_cpu_offload):
+            if not self.release_text_encoders:
+                with on_gpu(
+                    pipe.text_encoder, pipe.text_encoder_2, enabled=self.offload_text_encoders
+                ):
+                    yield
+                return
+            try:
+                pipe.text_encoder, pipe.text_encoder_2 = self._load_text_encoders()
                 yield
-        finally:
-            pipe.text_encoder = pipe.text_encoder_2 = None
-            collect_freed(self._torch)
+            finally:
+                pipe.text_encoder = pipe.text_encoder_2 = None
+                collect_freed(self._torch)
 
     def _load_text_encoders(self) -> tuple[Any, Any]:
         """Both text encoders read from disk as the whole checkpoint is read, so they are the
@@ -455,6 +457,10 @@ class SdxlRenderer:
                 )
             self._reference_embeds = {reference.key: embeds}
         return {"ip_adapter_image_embeds": self._reference_embeds[reference.key]}
+
+    def set_unet_cpu_offload(self, on: bool) -> None:
+        """Move the shared UNet to CPU only while encoding previously unseen prompt text."""
+        self.unet_cpu_offload = on
 
     def set_vae_tiling(self, on: bool) -> None:
         """Decode in tiles and one picture at a time (`render.vae_tiling`): less
@@ -573,6 +579,7 @@ class SdxlRenderer:
                 f"{f', {spec.vae_tile}-pixel tiles' if spec.vae_tile else ''})"
             ),
             "vae_tiling": self.vae_tiling,
+            "unet_cpu_offload": self.unet_cpu_offload,
             "prompt_encoding": "75-token chunks",
         }
 

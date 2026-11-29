@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
 
 from kitshot.core.settings_values import CANDIDATE_RANGE, PICTURE_HEIGHTS
+from kitshot.i18n import Translator
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings
 from kitshot.setup.hardware import Hardware
@@ -96,6 +97,22 @@ def test_the_quality_tab_reads_style_quality_rendering_reference(client: TestCli
         re.search(r'data-anchors="([^"]+)"', client.get("/settings/advanced").text)[1]
     )
     assert '"picture": "quality"' in anchors  # an old #section-picture link opens Quality
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_gpu_memory_switches_have_focusable_help(client: TestClient, lang: str) -> None:
+    page = client.get("/settings/advanced", headers=KOREAN_WINDOWS if lang == "ko" else {}).text
+    rows = fields_of(panel(unescape(page), "quality"))
+    tr = Translator(lang)
+    for option in ("vae_tiling", "unet_cpu_offload"):
+        row = next(row for _, row in rows if f'name="render.{option}"' in row)
+        label = tr(f"settings.label.{option}")
+        tip = tr(f"settings.field_tip.{option}")
+        assert f'<span class="name">{label} <span class="info" tabindex="0"' in row
+        assert f'aria-label="{tip}"' in row
+        assert f'<span class="tip" aria-hidden="true">{tip}</span>' in row
+        checkbox = re.search(r'<input type="checkbox"[^>]+>', row)[0]
+        assert "checked" not in checkbox
 
 
 def test_the_quality_table_has_a_height_list_a_stepper_and_short_names(

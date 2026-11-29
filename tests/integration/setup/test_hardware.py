@@ -15,7 +15,7 @@ import pytest
 from kitshot.cli import cmd_hardware
 from kitshot.persistence.settings import load_defaults, load_settings, set_overrides
 from kitshot.setup import hardware
-from kitshot.setup.hardware import HIGH, LOW, MEDIUM, NONE, Hardware, changes, recommend
+from kitshot.setup.hardware import HIGH, LOW, LOW_6GB, MEDIUM, NONE, Hardware, changes, recommend
 
 GIB = 2**30
 
@@ -32,7 +32,9 @@ GIB = 2**30
         (9.99, MEDIUM),  # a 10 GB card that reports a little less
         (9.0, LOW),  # "A 9 GB card falls in the low preset"
         (7.99, LOW),
-        (6.0, LOW),
+        (7.0, LOW_6GB),
+        (5.99, LOW_6GB),
+        (4.0, LOW_6GB),  # the least demanding option is still available below the target
         (None, NONE),
     ],
 )
@@ -42,14 +44,16 @@ def test_the_preset_for_each_card(vram: float | None, preset: hardware.Preset) -
 
 def test_the_presets_change_only_picture_settings() -> None:
     """Never the group thresholds (user, 2026-11-13): who gets a picture does not change."""
-    for preset in (HIGH, MEDIUM, LOW):
+    for preset in (HIGH, MEDIUM, LOW, LOW_6GB):
         assert tuple(preset.changes) == hardware.PRESET_KEYS
     assert NONE.changes == {}
     assert LOW.changes == {
         "groups.a.candidates": 2,
         "groups.a.detail_size": "off",
         "render.vae_tiling": True,
+        "render.unet_cpu_offload": False,
     }
+    assert LOW_6GB.changes == LOW.changes | {"render.unet_cpu_offload": True}
     assert MEDIUM.changes["groups.a.detail_size"] == "smaller"
 
 
@@ -60,9 +64,11 @@ def test_the_high_preset_is_the_defaults() -> None:
 
 
 def test_each_preset_makes_valid_settings(conn: object) -> None:
-    for preset in (HIGH, MEDIUM, LOW):
+    for preset in (LOW_6GB, LOW, MEDIUM, HIGH):
         s = set_overrides(conn, preset.changes)  # type: ignore[arg-type]
         assert s.groups.a.candidates == preset.changes["groups.a.candidates"]
+        assert s.render.unet_cpu_offload is (preset is LOW_6GB)
+        assert s.render.vae_tiling is (preset in (LOW, LOW_6GB))
 
 
 def test_changes_lists_only_what_differs() -> None:
@@ -70,6 +76,7 @@ def test_changes_lists_only_what_differs() -> None:
         "groups.a.candidates": 3,
         "groups.a.detail_size": "1344x1728",
         "render.vae_tiling": False,
+        "render.unet_cpu_offload": False,
     }
     assert [(c.key, c.before, c.after) for c in changes(LOW, current)] == [
         ("groups.a.candidates", 3, 2),
@@ -77,6 +84,7 @@ def test_changes_lists_only_what_differs() -> None:
         ("render.vae_tiling", False, True),
     ]
     assert [c.key for c in changes(MEDIUM, current)] == ["groups.a.detail_size"]
+    assert [c.key for c in changes(LOW_6GB, LOW.changes)] == ["render.unet_cpu_offload"]
 
 
 def test_a_card_as_json_and_back() -> None:

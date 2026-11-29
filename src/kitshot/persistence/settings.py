@@ -149,9 +149,10 @@ def _load_defaults(path: Path | None) -> tuple[dict[str, Any], dict[str, str]]:
     source = path or DEFAULTS_PATH
     with source.open("rb") as f:
         values = flatten(tomllib.load(f))
-    # Custom defaults from older installations predate the manager and facepack switches.
+    # Custom defaults from older installations can predate these switches.
     values.setdefault("staff.include_human_manager", False)
     values.setdefault("facepacks.ignore_at_my_club", False)
+    values.setdefault("render.unet_cpu_offload", False)
     named = f"config/{source.name}" if path is None else str(source)
     origins = {k: named for k in values if k.startswith("paths.") and values[k]}
     local = load_local(values, local_path(path))
@@ -442,7 +443,9 @@ def build_settings(
             generate_while_fm_running=v["schedule.generate_while_fm_running"],
             auto_groups=auto_groups,
         ),
-        render=RenderSettings(vae_tiling=v["render.vae_tiling"]),
+        render=RenderSettings(
+            vae_tiling=v["render.vae_tiling"], unet_cpu_offload=v["render.unet_cpu_offload"]
+        ),
         picture=PictureSettings(aspect=one_of("picture.aspect", ASPECT_CHOICES)),
         style=StyleSettings(
             model=one_of("style.model", MODEL_CHOICES),
