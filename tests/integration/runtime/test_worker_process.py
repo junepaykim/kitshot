@@ -485,6 +485,68 @@ def test_quit_while_a_picture_is_drawn_ends_the_worker_at_once(
         conn.close()
 
 
+def test_pause_while_a_picture_is_drawn_stops_it_until_resume(
+    tmp_path: Path, config_file: Path
+) -> None:
+    from kitshot.runtime.composition import build_runtime
+    from kitshot.runtime.dependencies import Gpu
+
+    settings = load_settings(defaults_path=config_file)
+    conn = db.connect(settings.paths.db_path)
+    try:
+        run_sync(conn, snapshot(world()), settings, save_file="career.fm")
+        marker = tmp_path / "first-render-seed"
+        program = (sys.executable, str(TESTS / "gpu_child.py"), str(marker), "--slow-once")
+        rt = build_runtime(
+            settings, Gpu(program=program), config=config_file, watch=False, echo_stderr=False
+        )
+        p = rt.worker
+        assert p is not None
+        p.start()
+        try:
+            wait_for(lambda: marker.exists() and marker.stat().st_size > 0, timeout=60)
+            wait_for(lambda: p.status().current is not None)
+            seed = int(marker.read_text(encoding="utf-8"))
+            first = p.status().current
+            assert first is not None
+            sheet, skipped, tier, rank = conn.execute(
+                "SELECT traits_version, skipped, tier, rank FROM jobs WHERE id = ?", (first.id,)
+            ).fetchone()
+            assert sheet is not None
+
+            p.pause()
+            wait_for(
+                lambda: p.child_pid is None and p.status().state == "paused",
+                timeout=worker_process.STOP_TIMEOUT,
+            )
+            status = p.status()
+            assert p.starts == 1 and status.paused and status.current is None
+            assert not status.models_loaded and status.last_error is None
+            assert status.done == status.failed == 0
+            assert "Starting a new worker process" not in log_text(p)
+            assert conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 0
+            pack = settings.paths.fm_user_dir / "graphics" / "kitshot"
+            assert not list(pack.glob("*/*.png"))
+            row = conn.execute(
+                "SELECT status, traits_version, skipped, tier, rank FROM jobs WHERE id = ?",
+                (first.id,),
+            ).fetchone()
+            assert tuple(row) == ("queued", sheet, skipped, tier, rank)
+
+            assert p.resume()
+            wait_for(lambda: p.status().state == "idle" and p.status().done > 0, timeout=60)
+            assert p.starts == 2
+            image = conn.execute(
+                "SELECT unique_id, seed, traits_version FROM images ORDER BY id LIMIT 1"
+            ).fetchone()
+            assert tuple(image) == (first.unique_id, seed, sheet)
+            assert job_row(settings.paths.db_path, first.id)["status"] == "done"
+        finally:
+            p.stop(timeout=10)
+    finally:
+        conn.close()
+
+
 def test_skip_while_a_picture_is_drawn_draws_the_next_one_and_keeps_the_job(
     tmp_path: Path, config_file: Path
 ) -> None:

@@ -19,12 +19,11 @@ Commands from parent to child stdin:
     {"cmd": "pause" | "resume" | "generate-now" | "wake" | "stop"}
     {"cmd": "skip", "job": ID}
 
-`stop` and stdin EOF end the child at once while it draws a job (Quit does not wait for the
-picture: the job is drawn again at the next start), otherwise once its loop ends. Pause exits
-after the current job and its publication. `skip` (Phase 17m) queues job ID behind the rest of
-the queue if it is the one being drawn, says `exit` with reason "skipped" and ends the child at
-once; the parent starts another, which draws the next job. The queue remains in SQLite, shared
-with the parent and web app.
+`pause`, `stop` and stdin EOF end the child at once during a GPU job, or let a publication
+finish between jobs. A drawing interrupted by Pause is requeued for Resume. `skip`
+(Phase 17m) queues job ID behind the rest of the queue if it is the one being drawn, says
+`exit` with reason "skipped" and ends the child at once; the parent starts another, which draws
+the next job. The queue remains in SQLite, shared with the parent and web app.
 
 `WorkerProxy` implements runtime.contracts.WorkerControl, starts children unless paused and
 retains log/counters across them. supervision.FailureHistory governs backoff and job review.
@@ -35,6 +34,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -49,7 +49,8 @@ from kitshot.core.kit_values import KitError, KitTable
 from kitshot.core.records import Personality
 from kitshot.core.settings_values import Settings
 from kitshot.datasource.kits import load_kits
-from kitshot.persistence import db, jobs
+from kitshot.persistence import db, jobs, masks
+from kitshot.pipeline.worker import WorkerBusy, worker_lock
 from kitshot.platform import procs
 from kitshot.platform.pipes import (  # noqa: F401 - also used from here by the tests and cli
     PIPE_POLL_SECONDS,
@@ -67,7 +68,7 @@ from kitshot.runtime.contracts import LOG_LEVELS, Exit, LogLevel, LogLine, Worke
 from kitshot.runtime.logging import LOG_LINES, PYTHON_LEVELS, stamp, utc_now
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.runtime.supervision import DEFAULT_POLICY, FailureHistory, RestartPolicy
-from kitshot.runtime.worker_service import WorkerService
+from kitshot.runtime.worker_service import PAUSED_EXIT, WorkerService
 
 STOP_TIMEOUT = 5.0
 """Quit waits this long for the worker process to end, then ends it. A process drawing a job
@@ -217,7 +218,7 @@ def _read_commands(
             message = decode(raw)
             match message.get("cmd") if message else None:
                 case "pause":
-                    svc.pause()
+                    svc.pause(exit_now)
                 case "resume":
                     svc.resume()
                 case "generate-now":
@@ -252,8 +253,7 @@ def serve_child(
     exit_now: Callable[[int], Any] = os._exit,
 ) -> Exit:
     """`kitshot worker`: run the worker loop, talking to the parent, until it ends. Returns
-    why it ended, as told to the parent. A stop while a job is drawn calls `exit_now`
-    (`WorkerService.stop_now`)."""
+    why it ended, as told to the parent. Pause and Quit while a job is drawn call `exit_now`."""
     link = ChildLink(out)
     handler = _ForwardHandler(link)
     saved = logger.level, logger.propagate
@@ -631,9 +631,13 @@ class WorkerProxy:
         return procs.wait_or_kill(child, timeout=REAP_SECONDS)
 
     def _after(self, ended: dict[str, Any] | None, code: int | None, current: Job | None) -> None:
+        reason = ended.get("reason") if ended else None
+        if code == PAUSED_EXIT:
+            self.log("Paused.")
+            self._requeue_interrupted()
+            reason = "paused"
         if self._stop.is_set():
             return
-        reason = ended.get("reason") if ended else None
         message = ended.get("message") if ended else None
         job = current
         if ended and ended.get("job"):
@@ -652,21 +656,36 @@ class WorkerProxy:
                     self._paused = True
                     self._last_error = text
                     self._mark("error", text, "paused_error", error=text)
-            case "paused":
+            case "paused" | "freed" | "stopped" | "skipped":
                 with self._lock:
                     if self._paused:
                         self._mark("paused", "", "paused")
-                    else:  # resumed while the child was ending: start a new one
+                    else:
                         self._respawn_soon()
-            case "freed" | "stopped" | "skipped":
-                with self._lock:
-                    self._respawn_soon()
             case _:  # ended without saying why: a crash outside Python, or killed
                 text = f"the worker process ended unexpectedly ({describe_exit(code)})"
                 self.log(text[0].upper() + text[1:] + ".", "error")
                 if self._stderr_tail:
                     logger.error("worker process's last output:\n%s", "\n".join(self._stderr_tail))
                 self._failed_child(text, job, "the worker process ended unexpectedly", "crash")
+
+    def _requeue_interrupted(self) -> None:
+        """After an immediate pause, put interrupted jobs back in the visible queue."""
+        try:
+            with worker_lock(self.db_path.parent):
+                conn = db.connect(self.db_path)
+                try:
+                    masks.recover(conn)
+                    jobs.requeue_stale(conn)
+                finally:
+                    conn.close()
+        except WorkerBusy:
+            # The worker that won the lock handles stale jobs at startup.
+            pass
+        except (OSError, sqlite3.Error):
+            logger.warning(
+                "Could not requeue interrupted work; will retry on resume", exc_info=True
+            )
 
     def _respawn_soon(self) -> None:
         """Caller holds the lock."""

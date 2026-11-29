@@ -33,6 +33,8 @@ STOPPED_EXIT = 4
 """A worker process's exit code when Quit ended it while it was drawing (`stop_now`)."""
 SKIPPED_EXIT = 5
 """A worker process's exit code when Skip ended it while it was drawing (`skip`)."""
+PAUSED_EXIT = 6
+"""A worker process's exit code when Pause interrupted a drawing (`pause`)."""
 
 IDLE_POLL_SECONDS = 15.0
 """How often an idle worker looks at the queue when nothing wakes it."""
@@ -108,12 +110,16 @@ class WorkerService:
         self.exit: Exit | None = None
         """In a worker process, why the loop ended; None until it does."""
         self._drawing = False
-        """A job is being drawn (models loading, rendering, storing it): Quit ends the worker
-        process at once then (`stop_now`)."""
+        """A GPU job is under way. Pause and Quit can end the worker process immediately."""
 
-    def pause(self) -> None:
+    def pause(self, exit_now: Callable[[int], Any] | None = None) -> None:
+        """Pause between jobs or exit the child immediately if a GPU job is under way."""
         with self._lock:
             self._paused = True
+            drawing = self._drawing
+        if drawing and exit_now is not None:
+            # The parent requeues the interrupted job after the child releases the worker lock.
+            exit_now(PAUSED_EXIT)
         self.log("Paused.")
         self.wake()
 
@@ -440,18 +446,19 @@ class WorkerService:
                 worker, generate_now, lambda: masks.queued_count(conn, worker.career.id)
             ):
                 return FM_POLL_SECONDS
-            task = masks.claim(conn, worker.career.id)
-            if task is not None:
-                with self._lock:
-                    if self._stop.is_set():
-                        return 0.0
-                    self._drawing = True
-                self._set("running", "Removing the portrait background", reason="cutout")
-                try:
+            with self._lock:
+                if self._paused or self._stop.is_set():
+                    return 0.0
+                self._drawing = True
+            try:
+                task = masks.claim(conn, worker.career.id)
+                if task is not None:
+                    self._set("running", "Removing the portrait background", reason="cutout")
                     worker.process_mask(task)
-                finally:
-                    with self._lock:
-                        self._drawing = False
+            finally:
+                with self._lock:
+                    self._drawing = False
+            if task is not None:
                 self._idle_since = None
                 self._unpublished = True
                 if not masks.has_work(conn, worker.career.id):
@@ -502,7 +509,7 @@ class WorkerService:
 
         job = ready[0]
         with self._lock:
-            if self._stop.is_set():  # Quit came while the queue was read: draw nothing
+            if self._paused or self._stop.is_set():  # Pause or Quit while reading the queue
                 return 0.0
             self._drawing = True
         self._set(
