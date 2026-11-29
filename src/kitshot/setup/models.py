@@ -348,6 +348,7 @@ CHILD_ENV = {
     "HF_HUB_DISABLE_TELEMETRY": "1",
 }
 PROGRESS_SECONDS = 1.0
+CACHE_RECHECK_DELAYS = (0.5, 1.0, 2.0)
 
 
 def child_env(base: dict[str, str] | None = None) -> dict[str, str]:
@@ -383,6 +384,17 @@ def hf_fetch(f: ModelFile, on_bytes: Callable[[int], None] | None = None) -> Non
             pass
 
     hf_hub_download(f.repo, f.filename, revision=REVISION, tqdm_class=FileProgress)
+
+
+def _missing_after_download(cache: HubCache, files: Sequence[ModelFile]) -> list[ModelFile]:
+    """Give the cache time to expose the downloaded files through each repo's current main."""
+    left = missing(files, cache.has)
+    for delay in CACHE_RECHECK_DELAYS:
+        if not left:
+            break
+        time.sleep(delay)
+        left = missing(files, cache.has)
+    return left
 
 
 def run_child(
@@ -424,11 +436,19 @@ def run_child(
                 fetch(f)
             finished += f.size
             send({"type": "progress", "done": finished})
+
+        left = _missing_after_download(cache, files)
+        if left:
+            retry_fetch = hf_fetch if fetch is None else fetch
+            for f in left:
+                if not cache.has(f):
+                    logger.warning("Retrying missing model file %s", f.label)
+                    retry_fetch(f)
+            left = _missing_after_download(cache, files)
     except BaseException as exc:  # noqa: BLE001 - say why, then end
         message = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
         send({"type": "error", "message": message[:1000]})
         return 1
-    left = missing(files, cache.has)
     if left:
         names = ", ".join(f.label for f in left[:3])
         send({"type": "error", "message": f"still missing after the download: {names}"})

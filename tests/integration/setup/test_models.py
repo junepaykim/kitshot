@@ -398,6 +398,86 @@ def test_the_child_fetches_only_what_is_missing_and_says_how_far_it_is(tmp_path:
     assert sent[-1] == {"type": "done", "bytes": 1500}
 
 
+def test_the_child_waits_for_the_snapshot_reference_before_retrying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = HubCache(tmp_path)
+    f = SMALL[0]
+    ref = cache.repo_dir(f.repo) / "refs" / "main"
+
+    def download(file: ModelFile) -> None:
+        put(tmp_path, file)
+        ref.unlink()
+
+    fetch = Mock(side_effect=download)
+    sleep = Mock(side_effect=lambda _: ref.write_text(COMMIT, encoding="utf-8"))
+    monkeypatch.setattr(models.time, "sleep", sleep)
+    out = io.StringIO()
+    assert run_child(out, cache=cache, files=[f], fetch=fetch) == 0
+    fetch.assert_called_once_with(f)
+    assert sleep.call_args.args[0] > 0
+    assert messages(out)[-1] == {"type": "done", "bytes": f.size}
+
+
+def test_the_child_retries_only_the_missing_file_and_waits_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cached, delayed, complete = SMALL
+    put(tmp_path, cached)
+    fetched = []
+    waits = []
+
+    def fetch(f: ModelFile) -> None:
+        fetched.append(f)
+        if f == complete:
+            put(tmp_path, f)
+
+    def wait(seconds: float) -> None:
+        assert seconds > 0
+        waits.append(len(fetched))
+        if fetched.count(delayed) == 2:
+            put(tmp_path, delayed)
+
+    monkeypatch.setattr(models.time, "sleep", wait)
+    out = io.StringIO()
+    assert run_child(out, cache=HubCache(tmp_path), files=SMALL, fetch=fetch) == 0
+    assert fetched == [delayed, complete, delayed]
+    assert 2 in waits and 3 in waits
+    sent = messages(out)
+    total = delayed.size + complete.size
+    assert sent[0] == {"type": "plan", "files": 2, "bytes": total}
+    progress = [m["done"] for m in sent if m["type"] == "progress"]
+    assert progress == sorted(progress) and progress[-1] == total
+    assert sent[-1] == {"type": "done", "bytes": total}
+
+
+def test_the_child_reports_every_remaining_miss_after_one_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cached, absent, complete = SMALL
+    cache = HubCache(tmp_path)
+    put(tmp_path, cached)
+    put(tmp_path, complete)
+    calls = []
+
+    def fetch(f: ModelFile) -> None:
+        calls.append(f)
+        if len(calls) == 2:
+            # A new main revision during the retry invalidates a previously cached file too.
+            (cache.repo_dir(cached.repo) / "refs" / "main").write_text("new", encoding="utf-8")
+
+    monkeypatch.setattr(models.time, "sleep", Mock())
+    out = io.StringIO()
+    assert run_child(out, cache=cache, files=SMALL, fetch=fetch) == 1
+    assert calls == [absent, absent]
+    sent = messages(out)
+    assert all(m["type"] != "done" for m in sent)
+    assert sent[-1] == {
+        "type": "error",
+        "message": f"still missing after the download: {cached.label}, {absent.label}",
+    }
+
+
 def test_the_child_reports_an_error_and_a_second_run_resumes(tmp_path: Path) -> None:
     out = io.StringIO()
     fetch = fake_fetch(tmp_path, fail_on="model.safetensors")
