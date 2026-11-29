@@ -1,0 +1,191 @@
+"""An existing Kitshot pack and database from before the press officer ID correction."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from factories import MY_CLUB, media_person, snapshot
+from PIL import Image
+
+from kitshot.core.identity import fingerprint
+from kitshot.persistence import db
+from kitshot.persistence.image_store import ImageStore
+from kitshot.persistence.jobs import load_career
+from kitshot.persistence.settings import load_settings
+from kitshot.pipeline.publish import config_xml, pack_dir, publish_active
+from kitshot.pipeline.sync import run_sync
+
+STORED_ID = 2_002_070_999
+GAME_ID = 2_002_071_000
+
+
+def test_a_press_officer_id_cannot_replace_a_journalist(
+    conn: sqlite3.Connection, config_file: Path
+) -> None:
+    reporter = media_person(GAME_ID)
+    officer = media_person(GAME_ID, role="press officer", club_id=MY_CLUB)
+    settings = load_settings(defaults_path=config_file)
+    run_sync(conn, snapshot(media=[reporter, officer]), settings, save_file="club.fm")
+    role = conn.execute("SELECT media_role FROM players WHERE unique_id = ?", (GAME_ID,))
+    assert role.fetchone()[0] == "journalist"
+
+
+def _legacy_database(path: Path, published: Path, master: Path | str) -> None:
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        for migration in db.MIGRATIONS[:18]:
+            conn.executescript(migration)
+        conn.execute("PRAGMA user_version = 18")
+        conn.executemany(
+            "INSERT INTO careers (id, key, display_name, fingerprint, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, '', '')",
+            [
+                (1, "club", "Club", json.dumps(fingerprint((), None, "club.fm"))),
+                (2, "other", "Other career", "[]"),
+            ],
+        )
+        # The same number can identify a different person in another career.
+        conn.executemany(
+            "INSERT INTO players (career_id, unique_id, name, ca, is_newgen, in_scope,"
+            " at_my_club, in_my_league, in_continental, academy, media_role, pin,"
+            " active_traits_version, first_seen_sync, last_seen_sync)"
+            " VALUES (?, ?, ?, 0, 0, 1, 1, 0, 0, 0, ?, 'b', 1, 1, 1)",
+            [(1, STORED_ID, "Alex Reed", "press officer"), (2, STORED_ID, "Sam Lee", "journalist")],
+        )
+        conn.execute(
+            "INSERT INTO traits (career_id, unique_id, version, base_seed, sheet, created_at)"
+            " VALUES (1, ?, 1, 123, '{}', '')",
+            (STORED_ID,),
+        )
+        conn.execute(
+            "INSERT INTO images (career_id, unique_id, version, reason, group_name, traits_version,"
+            " model, prompt, negative_prompt, seed, master_path, published_path, is_current,"
+            " created_at) VALUES (1, ?, 1, 'initial', 'b', 1, 'm', 'p', '', 123, ?, ?, 1, '')",
+            (STORED_ID, str(master), str(published)),
+        )
+        conn.executemany(
+            "INSERT INTO jobs (career_id, unique_id, kind, group_name, tier, rank, status, manual,"
+            " reason, created_at, updated_at) VALUES (1, ?, ?, 'b', 1, 1, ?, ?, '', '', '')",
+            [(STORED_ID, "initial", "done", 0), (STORED_ID, "redraw", "queued", 1)],
+        )
+
+
+@pytest.mark.parametrize("manually_renamed", [False, True])
+def test_upgrade_keeps_press_officer_portrait_at_its_in_game_id(
+    tmp_path: Path, config_file: Path, manually_renamed: bool
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    folder = pack_dir(tmp_path / "fm", "club")
+    folder.mkdir(parents=True)
+    old = folder / f"{STORED_ID}.png"
+    corrected = folder / f"{GAME_ID}.png"
+    master = tmp_path / "master.png"
+    Image.new("RGB", (48, 64), "red").save(master)
+    old.write_bytes(master.read_bytes())
+    config = folder / "config.xml"
+    config.write_text(config_xml([STORED_ID]), encoding="utf-8")
+    path = tmp_path / "legacy.db"
+    _legacy_database(path, old, master)
+    if manually_renamed:
+        old.rename(corrected)
+        config.write_text(config_xml([GAME_ID]), encoding="utf-8")
+        master.unlink()  # The manually corrected published copy is the only one left.
+
+    officer = replace(
+        media_person(GAME_ID, role="press officer", club_id=MY_CLUB), name="Alex Reed"
+    )
+    snap = snapshot(media=[officer], file_name="club.fm")
+    for _ in range(2):
+        with closing(db.connect(path)) as conn:
+            report = run_sync(conn, snap, settings, save_file="club.fm")
+            assert report.career.id == 1
+            assert publish_active(conn, settings) is not None
+
+            media = conn.execute(
+                "SELECT career_id, unique_id, pin, active_traits_version FROM players"
+                " WHERE media_role IS NOT NULL ORDER BY career_id"
+            )
+            assert list(map(tuple, media)) == [(1, GAME_ID, "b", 1), (2, STORED_ID, "b", 1)]
+            traits = conn.execute("SELECT unique_id, base_seed FROM traits")
+            assert list(map(tuple, traits)) == [(GAME_ID, 123)]
+            jobs = conn.execute("SELECT unique_id, kind, status FROM jobs ORDER BY id")
+            assert list(map(tuple, jobs)) == [
+                (GAME_ID, "initial", "done"),
+                (GAME_ID, "redraw", "queued"),
+            ]
+            images = conn.execute("SELECT unique_id, version, published_path FROM images")
+            assert list(map(tuple, images)) == [(GAME_ID, 1, str(corrected))]
+        assert not old.exists()
+        assert config.read_text(encoding="utf-8") == config_xml([GAME_ID])
+        with Image.open(corrected) as portrait:
+            assert portrait.getpixel((0, 0)) == (255, 0, 0)
+
+
+def test_upgrade_keeps_a_player_already_using_the_corrected_id(
+    tmp_path: Path, config_file: Path
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    folder = pack_dir(tmp_path / "fm", "club")
+    folder.mkdir(parents=True)
+    old = folder / f"{STORED_ID}.png"
+    Image.new("RGB", (48, 64), "red").save(old)
+    config = folder / "config.xml"
+    config.write_text(config_xml([STORED_ID]), encoding="utf-8")
+    path = tmp_path / "legacy.db"
+    _legacy_database(path, old, tmp_path / "officer-master.png")
+    master = tmp_path / "captain.png"
+    Image.new("RGB", (48, 64), "blue").save(master)
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        conn.execute("UPDATE careers SET last_save_mtime = 1 WHERE id = 1")
+        conn.execute(
+            "INSERT INTO players (career_id, unique_id, name, ca, is_newgen, in_scope,"
+            " at_my_club, in_my_league, in_continental, academy, pin)"
+            " VALUES (1, ?, 'Club captain', 150, 0, 1, 1, 1, 0, 0, 'a')",
+            (GAME_ID,),
+        )
+        conn.execute(
+            "INSERT INTO images (career_id, unique_id, version, reason, group_name, model,"
+            " prompt, negative_prompt, seed, master_path, is_current, created_at)"
+            " VALUES (1, ?, 1, 'initial', 'a', 'm', 'captain portrait', '', 456, ?, 1, '')",
+            (GAME_ID, str(master)),
+        )
+    with closing(db.connect(path)) as conn:
+        media = conn.execute(
+            "SELECT unique_id, present, in_scope FROM players WHERE career_id = 1 ORDER BY unique_id"
+        )
+        assert list(map(tuple, media)) == [(STORED_ID, 0, 0), (GAME_ID, 1, 1)]
+        player = conn.execute(
+            "SELECT name, media_role, pin FROM players WHERE career_id = 1 AND unique_id = ?",
+            (GAME_ID,),
+        )
+        assert list(map(tuple, player)) == [("Club captain", None, "a")]
+        pictures = conn.execute(
+            "SELECT unique_id, seed, is_current FROM images WHERE career_id = 1 ORDER BY unique_id"
+        )
+        assert list(map(tuple, pictures)) == [(STORED_ID, 123, 0), (GAME_ID, 456, 1)]
+        jobs = conn.execute("SELECT unique_id, status FROM jobs ORDER BY id")
+        assert list(map(tuple, jobs)) == [(STORED_ID, "done"), (STORED_ID, "cancelled")]
+        assert publish_active(conn, settings) is not None
+    assert config.read_text(encoding="utf-8") == config_xml([GAME_ID])
+    with Image.open(folder / f"{GAME_ID}.png") as portrait:
+        assert portrait.getpixel((0, 0)) == (0, 0, 255)
+
+
+def test_reusing_the_officers_old_id_preserves_its_master(tmp_path: Path) -> None:
+    relative = f"masters/club/{STORED_ID}/v001.png"
+    master = tmp_path / relative
+    master.parent.mkdir(parents=True)
+    Image.new("RGB", (48, 64), "red").save(master)
+    path = tmp_path / "legacy.db"
+    _legacy_database(path, tmp_path / f"{STORED_ID}.png", relative)
+
+    with closing(db.connect(path)) as conn:
+        career = load_career(conn, "club")
+        assert career is not None
+        images = ImageStore(conn, tmp_path, career)
+        assert images.current_reference(GAME_ID)["master_path"] == relative
+        assert images.next_version(STORED_ID) == 2

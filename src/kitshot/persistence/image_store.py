@@ -89,7 +89,19 @@ class ImageStore:
             "SELECT COALESCE(MAX(version), 0) + 1 FROM images WHERE career_id = ? AND unique_id = ?",
             (self.career.id, unique_id),
         ).fetchone()
-        return int(row[0])
+        version = int(row[0])
+        folder = master_dir(self.data_dir, self.career.key, unique_id)
+        if any(folder.glob(f"v{version:03d}*")):
+            # A rekeyed officer's masters and candidates stay in their original folder.
+            # If this UID now owns that folder, allocate past the other person's versions.
+            prefix = self.rel(folder) + "/"
+            reserved = self.conn.execute(
+                "SELECT MAX(version) FROM images WHERE career_id = ? AND unique_id != ?"
+                " AND substr(master_path, 1, ?) = ?",
+                (self.career.id, unique_id, len(prefix), prefix),
+            ).fetchone()[0]
+            version = max(version, (reserved or 0) + 1)
+        return version
 
     def rel(self, path: Path) -> str:
         return path.relative_to(self.data_dir).as_posix()

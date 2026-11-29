@@ -124,6 +124,13 @@ class PersonRecord:
     role: int | None
     """Club people: their role, PRESS_OFFICER_ROLE for the press officer."""
 
+    @property
+    def game_unique_id(self) -> int:
+        """FM27 uses the next ID for a press officer's in-game identity and portrait."""
+        if self.role == PRESS_OFFICER_ROLE:
+            return self.unique_id + 1
+        return self.unique_id
+
 
 def _birth(db: bytes, at: int, latest_year: int) -> date | None:
     packed, year = struct.unpack_from("<HH", db, at)

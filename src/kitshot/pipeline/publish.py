@@ -29,7 +29,7 @@ import os
 import shutil
 import sqlite3
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -131,6 +131,84 @@ def _write_atomic(path: Path, data: bytes) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def _published_png(path: Path) -> bool:
+    from PIL import Image
+
+    if not path.is_file() or _is_link(path):
+        return False
+    try:
+        with Image.open(path) as picture:
+            if picture.format != "PNG":
+                return False
+            picture.verify()
+    except OSError as exc:
+        if exc.errno is not None:
+            raise
+        return False
+    except SyntaxError:
+        return False
+    return True
+
+
+def _repair_officer_pack(
+    conn: sqlite3.Connection, career_id: int, folder: Path, fm_user_dir: Path
+) -> None:
+    """Finish the press officer ID correction before staging pictures at the new paths."""
+    pending = "SELECT 1 FROM press_officer_pack_repairs WHERE career_id = ?"
+    if conn.execute(pending, (career_id,)).fetchone() is None:
+        return
+    if _is_link(folder):
+        raise PublishError(f"refusing to move press officer portraits in a linked pack: {folder}")
+    with nullcontext() if conn.in_transaction else transaction(conn):
+        repairs = conn.execute(
+            "SELECT r.old_uid, r.new_uid, i.id, i.unique_id, i.is_current, i.published_path"
+            " FROM press_officer_pack_repairs r JOIN images i ON i.id = r.image_id"
+            " AND i.career_id = r.career_id WHERE r.career_id = ? ORDER BY r.old_uid DESC",
+            (career_id,),
+        ).fetchall()
+        for row in repairs:
+            old = folder / f"{row['old_uid']}.png"
+            if row["published_path"] != str(old):
+                continue
+            _guard(old, fm_user_dir)
+            claims = conn.execute(
+                "SELECT i.published_path, r.image_id AS moving_here FROM images i"
+                " LEFT JOIN press_officer_pack_repairs r ON r.image_id = i.id"
+                " AND r.career_id = i.career_id AND r.new_uid = i.unique_id"
+                " WHERE i.career_id = ? AND i.is_current = 1 AND i.id != ?"
+                " AND (i.unique_id = ? OR i.published_path = ?)",
+                (career_id, row["id"], row["old_uid"], str(old)),
+            ).fetchall()
+            # With adjacent officers the lower one is moving into this slot. The higher
+            # officer moves out first, but after a rollback the slot may already hold its
+            # new owner's picture. Leave it there when the higher one's destination exists.
+            can_move = all(c["moving_here"] and c["published_path"] != str(old) for c in claims)
+            published = None
+            if row["is_current"] and row["unique_id"] == row["new_uid"]:
+                dest = folder / f"{row['new_uid']}.png"
+                _guard(dest, fm_user_dir)
+                # A user may already have renamed the PNG, or an interrupted publish may
+                # have moved it before its database transaction committed.
+                other = conn.execute(
+                    "SELECT 1 FROM images WHERE career_id = ? AND is_current = 1"
+                    " AND id != ? AND published_path = ?",
+                    (career_id, row["id"], str(dest)),
+                ).fetchone()
+                if other is None and not _is_link(dest):
+                    if _published_png(dest):
+                        published = str(dest)
+                    elif can_move and _published_png(old):
+                        old.replace(dest)
+                        published = str(dest)
+            if not claims and not _is_link(old) and old.is_file():
+                old.unlink()
+            conn.execute(
+                "UPDATE images SET published_path = ? WHERE id = ?", (published, row["id"])
+            )
+        conn.execute("DELETE FROM press_officer_pack_repairs WHERE career_id = ?", (career_id,))
+        mark_pictures_changed(conn, career_id)
 
 
 def write_config(folder: Path, ids: Iterable[int], fm_user_dir: Path) -> bool:
@@ -432,6 +510,7 @@ def stage_pictures(
     """
     assert not conn.in_transaction, "staging records each chunk in a transaction of its own"
     folder = pack_dir(fm_user_dir, career_key)
+    _repair_officer_pack(conn, career_id, folder, fm_user_dir)
     plan = _plan(conn, career_id, folder, fm_user_dir, sizes, data_dir, ignore_at_my_club)
     if not plan.outstanding:
         return frozenset()
@@ -486,6 +565,7 @@ def publish_career(
     written.
     """
     folder = pack_dir(fm_user_dir, career_key)
+    _repair_officer_pack(conn, career_id, folder, fm_user_dir)
     plan = _plan(conn, career_id, folder, fm_user_dir, sizes, data_dir, ignore_at_my_club)
     if plan.outstanding:
         folder.mkdir(parents=True, exist_ok=True)
@@ -741,6 +821,7 @@ def unpublish(
     if fm_user_dir is None:
         raise FolderNotSetError()
     folder = pack_dir(fm_user_dir, career_key)
+    _repair_officer_pack(conn, career_id, folder, fm_user_dir)
     dest = folder / f"{unique_id}.png"
     _guard(dest, fm_user_dir)
     existed = dest.is_file()

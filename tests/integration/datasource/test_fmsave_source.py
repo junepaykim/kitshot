@@ -609,8 +609,9 @@ def test_journalists_press_officers_and_genders(monkeypatch: pytest.MonkeyPatch)
     assert [(m.unique_id, m.role, m.nation_id, m.club_id, m.female) for m in snap.media] == [
         (2002097912, "journalist", 139, None, False),
         (2002097939, "journalist", 140, None, True),
-        (2002076347, "press officer", 139, 1010, True),
+        (2002071000, "press officer", 139, 1010, True),
     ]
+    assert snap.media[2].name == "Lauren Rouse"
     jake = snap.media[0]
     assert (jake.name, jake.age, jake.birth_date) == ("Jake Diaz", 55, date(1970, 10, 24))
     # My club's staff: Emma is a woman's name, Jake a man's.

@@ -87,8 +87,9 @@ def db() -> bytes:
         + journalist(2002097950, 2, 2, born=date(2030, 1, 1))  # born after the game year
         + journalist(2002097951, 2, 2, personality=bytes([30] * 8))  # not a personality
         + journalist(2002097912, 0, 0)  # the same person again: kept once
-        + club_person(2002076347, 12666, PRESS_OFFICER_ROLE, 2, 3)
-        + club_person(2002076346, 12666, 56, 6, 3)  # another role at my club
+        + club_person(2002070998, 12666, 56, 6, 3)
+        + club_person(2002070999, 12666, PRESS_OFFICER_ROLE, 2, 3)
+        + club_person(2002071000, 12666, 54, 0, 0)  # adjacent record has a different name
         + club_person(2002076999, 99, PRESS_OFFICER_ROLE, 1, 3)  # another club's
         + b"\x00" * 300
     )

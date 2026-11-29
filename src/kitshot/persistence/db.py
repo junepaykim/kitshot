@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from kitshot.core.domain import ACTIVE_JOB_STATUSES, JOB_KINDS, JOB_STATUSES
+from kitshot.persistence.publication import mark_pending
 from kitshot.platform.locking import file_lock
 
 
@@ -610,6 +611,73 @@ def rename_settings(conn: sqlite3.Connection) -> int:
     return changed
 
 
+def _press_officer_ids_corrected(conn: sqlite3.Connection) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'press_officer_pack_repairs'"
+        ).fetchone()
+        is not None
+    )
+
+
+def _repair_press_officer_ids(conn: sqlite3.Connection) -> None:
+    """Move each legacy press officer's history to the ID used in FM27's portraits."""
+    # Another process may have finished the repair before we acquired the write lock.
+    if _press_officer_ids_corrected(conn):
+        return
+    conn.execute(
+        "CREATE TABLE press_officer_pack_repairs (career_id INTEGER NOT NULL REFERENCES careers(id),"
+        " old_uid INTEGER NOT NULL, new_uid INTEGER, image_id INTEGER NOT NULL,"
+        " PRIMARY KEY (career_id, old_uid))"
+    )
+    # Descending order frees the next ID first when two legacy officers are adjacent.
+    officers = conn.execute(
+        "SELECT career_id, unique_id FROM players WHERE media_role = 'press officer'"
+        " ORDER BY career_id, unique_id DESC"
+    ).fetchall()
+    tables = ("players", "traits", "images", "jobs")
+    for career_id, old_uid in officers:
+        new_uid = old_uid + 1
+        key = (career_id, old_uid)
+        occupied = any(
+            conn.execute(
+                f"SELECT 1 FROM {table} WHERE career_id = ? AND unique_id = ? LIMIT 1",
+                (career_id, new_uid),
+            ).fetchone()
+            for table in tables
+        )
+        conn.execute(
+            "INSERT INTO press_officer_pack_repairs (career_id, old_uid, new_uid, image_id)"
+            " SELECT career_id, unique_id, ?, id FROM images"
+            " WHERE career_id = ? AND unique_id = ? AND is_current = 1",
+            (None if occupied else new_uid, *key),
+        )
+        if occupied:
+            # Preserve both histories. A different person already owns the game's portrait slot.
+            conn.execute(
+                "UPDATE players SET present = 0, in_scope = 0, group_name = NULL, tracked = 0"
+                " WHERE career_id = ? AND unique_id = ?",
+                key,
+            )
+            conn.execute(
+                "UPDATE images SET is_current = 0 WHERE career_id = ? AND unique_id = ?", key
+            )
+            conn.execute(
+                "UPDATE jobs SET status = 'cancelled', error = 'press officer ID already in use'"
+                " WHERE career_id = ? AND unique_id = ? AND status IN ('queued', 'running')",
+                key,
+            )
+            continue
+        # The stored master and candidate paths still point to the original files.
+        for table in tables:
+            conn.execute(
+                f"UPDATE {table} SET unique_id = ? WHERE career_id = ? AND unique_id = ?",
+                (new_uid, *key),
+            )
+    if conn.execute("SELECT 1 FROM press_officer_pack_repairs LIMIT 1").fetchone():
+        mark_pending(conn)
+
+
 def migration_lock(path: Path) -> Path:
     """The file `connect` locks while it migrates the database at `path`."""
     return path.with_name(path.name + ".migrate.lock")
@@ -640,6 +708,10 @@ def connect(path: Path | str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connect
         if on_disk:
             conn.execute("PRAGMA journal_mode = WAL")  # already, once it has been migrated
         migrate(conn)  # nothing to apply, or a newer schema, which it refuses
+    # Keep the schema version readable by earlier builds that use this database.
+    if not _press_officer_ids_corrected(conn):
+        with transaction(conn):
+            _repair_press_officer_ids(conn)
     rename_settings(conn)
     return conn
 

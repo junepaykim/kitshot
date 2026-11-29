@@ -210,10 +210,11 @@ def convert_media(
     out = []
     for r in found:
         age = _age_on(r.birth_date, game_date) if game_date is not None else None
+        unique_id = r.game_unique_id
         out.append(
             MediaRecord(
-                unique_id=r.unique_id,
-                name=people.display_name(r, *names) or f"{role.capitalize()} {r.unique_id}",
+                unique_id=unique_id,
+                name=people.display_name(r, *names) or f"{role.capitalize()} {unique_id}",
                 birth_date=r.birth_date,
                 age=age,
                 role=role,

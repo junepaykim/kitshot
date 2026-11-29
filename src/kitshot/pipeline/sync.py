@@ -586,6 +586,8 @@ def _media_rows(
     for m in snapshot.media:
         if m.unique_id in taken:
             continue
+        # The reader lists journalists first. Keep their identity if an officer maps to it.
+        taken.add(m.unique_id)
         old = prev.get(m.unique_id)
         at_my_club = my_club is not None and m.club_id == my_club
         local = at_my_club if m.role == "press officer" else m.nation_id == my_nation

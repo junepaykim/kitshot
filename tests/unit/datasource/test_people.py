@@ -68,8 +68,8 @@ def test_journalists_are_found_and_chance_bytes_are_not() -> None:
 
 def test_press_officers_of_my_club_only() -> None:
     found = press_officers(db(), [12666], **SIZES)
-    assert [(r.unique_id, r.club_index, r.role) for r in found] == [
-        (2002076347, 12666, PRESS_OFFICER_ROLE)
+    assert [(r.unique_id, r.game_unique_id, r.club_index, r.role) for r in found] == [
+        (2002070999, 2002071000, 12666, PRESS_OFFICER_ROLE)
     ]
     assert display_name(found[0], first_at, surname_at, common_at) == "Lauren Rouse"
     assert press_officers(db(), [], **SIZES) == []
