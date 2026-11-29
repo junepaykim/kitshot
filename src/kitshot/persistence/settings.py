@@ -20,6 +20,7 @@ from kitshot.core.cutoffs import LEAGUE_CELLS, OFF, OTHER_CELLS
 from kitshot.core.settings_values import (
     AGE_MODES,
     ASPECT_CHOICES,
+    CUTOFF_SCOPES,
     CANDIDATE_RANGE,
     CUTOFF_MODES,
     DETAIL_SIZES,
@@ -416,6 +417,7 @@ def build_settings(
         groups=Groups(a=group("a"), b=group("b"), c=group("c")),
         cutoffs=CutoffSettings(
             mode=one_of("cutoffs.mode", CUTOFF_MODES),
+            scope=one_of("cutoffs.scope", CUTOFF_SCOPES),
             light_above=v["cutoffs.light_above"],
             light_below=v["cutoffs.light_below"],
             my_club=MyClubTiers(

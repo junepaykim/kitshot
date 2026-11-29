@@ -3,12 +3,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const tick = () => new Promise(setImmediate);
-const later = () => new Promise((ok) => setTimeout(ok, 5));
 
 function page({ storage = new Map(), hash = "" } = {}) {
+  const timers = [];
   const listeners = [];
   const clicks = [];
-  const docListeners = { submit: [], keydown: [] };
+  const docListeners = { submit: [], keydown: [], "selection:revision": [] };
   const form = {
     addEventListener(type, fn) {
       if (type === "change") listeners.push(fn);
@@ -16,7 +16,8 @@ function page({ storage = new Map(), hash = "" } = {}) {
     },
     querySelector() { return { value: "token" }; },
     querySelectorAll(selector) {
-      if (selector === "[data-key]") return [mode, cutoff, theme, ...seg, candidates];
+      if (selector === "[data-key]") return [mode, cutoff, theme, ...seg, ...scope, candidates];
+      if (selector === "[data-min-scope]") return scopeFields;
       if (selector === "[data-step-of]") return [minus, plus];
       if (selector === "[data-age-shift]") return [shiftGroup];
       if (selector.includes('name="preset.quality"')) return [preset];
@@ -56,6 +57,21 @@ function page({ storage = new Map(), hash = "" } = {}) {
     name: "personality.weight", value, type: "radio", checked: value === "2", dataset: { default: "2" },
     closest: (s) => s === "[data-field]" ? segField : null, matches: () => false,
   }));
+  const scope = ["my_club", "my_league", "all"].map((value) => ({
+    name: "cutoffs.scope", value, type: "radio", checked: value === "all",
+    closest: () => null, matches: () => false,
+  }));
+  const scopeFields = [["my_league", false], ["all", false], ["all", true]].map(([minScope, unavailable]) => {
+    const control = { disabled: unavailable };
+    return {
+      dataset: { minScope }, hasAttribute: () => unavailable, control,
+      classList: { toggle() {} }, querySelectorAll: () => [control],
+    };
+  });
+  const chooseScope = (value) => {
+    scope.forEach((r) => { r.checked = r.value === value; });
+    for (const fn of listeners) fn({ target: scope.find((r) => r.value === value) });
+  };
   const pick = (value) => {
     seg.forEach((r) => { r.checked = r.value === value; });
     for (const fn of listeners) fn({ target: seg.find((r) => r.value === value) });
@@ -84,6 +100,15 @@ function page({ storage = new Map(), hash = "" } = {}) {
   const allUp = shifter("1");
   const click = (target) => { for (const fn of clicks) fn({ target, preventDefault() {} }); };
   const status = {};
+  const numbers = { innerHTML: "3", dataset: { selectionRev: "original" } };
+  const summary = {
+    querySelector(selector) {
+      if (selector === "[data-tier-numbers]") return numbers;
+      const scope = selector.match(/data-scope-preview="(\w+)"/)?.[1];
+      return scope ? { innerHTML: { all: "3", my_league: "2", my_club: "1" }[scope] } : null;
+    },
+    set innerHTML(confirmed) { numbers.innerHTML = confirmed; },
+  };
   const buttons = {};
   const legend = { hidden: true };
   const opener = {
@@ -100,10 +125,12 @@ function page({ storage = new Map(), hash = "" } = {}) {
     getElementById: (id) => ({ texts, history }[id] || null),
     querySelectorAll(s) {
       if (s === "form[data-autosave]") return [form];
+      if (s === '[data-part="tier-summary"]') return [summary];
       return [];
     },
     querySelector(s) {
       if (s === "form[data-autosave]") return form;
+      if (s === '[data-part="tier-summary"]') return summary;
       if (s === "[data-save-status]") return status;
       if (s === "[data-changed-legend]") return legend;
       if (s === "[data-field].changed") return fields.find((f) => f.changed) || null;
@@ -128,20 +155,56 @@ function page({ storage = new Map(), hash = "" } = {}) {
   class FormData extends Map { append(key, value) { this.set(key, value); } }
   const sessionStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => { storage.set(k, v); } };
   vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), {
-    window, document, fetch, FormData, setInterval() {}, setTimeout, sessionStorage,
+    window, document, fetch, FormData, CSS: { escape: (s) => s }, setInterval() {}, setTimeout(fn) { timers.push(fn); }, sessionStorage,
     location: { pathname: "/settings/advanced", hash, reload() { reloads++; } },
   });
   return {
-    mode, cutoff, preset, theme, requests, status, reloads: () => reloads,
+    mode, cutoff, preset, theme, requests, status, scopeFields, chooseScope, numbers, reloads: () => reloads,
     seg, pick, checked: () => seg.filter((r) => r.checked).map((r) => r.value).join(),
     reset: () => click(useDefault), candidates, minus, plus, step: click, legend, opener, closer, drawer,
-    shiftGroup, allDown, allUp,
+    shiftGroup, allDown, allUp, runTimers: () => timers.splice(0).forEach((fn) => fn()),
     key: (key) => docListeners.keydown.forEach((fn) => fn({ key })),
     submit: (event) => docListeners.submit.forEach((fn) => fn(event)),
+    revision: (rev) => docListeners["selection:revision"].forEach((fn) => fn({ detail: rev })),
   };
 }
 
 async function main() {
+  const otherTab = page();
+  otherTab.revision("new save");
+  otherTab.chooseScope("my_club");
+  assert.equal(otherTab.numbers.innerHTML, "3");  // invalidated until the server replies
+  otherTab.requests[0].reply({ parts: { "tier-summary": "updated" } });
+  await tick();
+  assert.equal(otherTab.numbers.innerHTML, "updated");
+  const scoped = page();
+  const disabled = () => scoped.scopeFields.map((field) => field.control.disabled);
+  scoped.chooseScope("my_club");
+  assert.deepEqual(disabled(), [true, true, true]);
+  assert.equal(scoped.numbers.innerHTML, "1");
+  assert.deepEqual(scoped.requests[0].values, { "cutoffs.scope": "my_club" });
+  scoped.chooseScope("my_league");
+  assert.deepEqual(disabled(), [false, true, true]);
+  assert.equal(scoped.numbers.innerHTML, "2");
+  scoped.requests[0].reply({ parts: { "tier-summary": "committed 1" } });
+  await tick();
+  assert.deepEqual(disabled(), [false, true, true]);
+  assert.equal(scoped.numbers.innerHTML, "2");
+  scoped.requests[1].reply({ parts: { "tier-summary": "committed 2" } });
+  await tick();
+  assert.equal(scoped.numbers.innerHTML, "committed 2");
+  scoped.chooseScope("all");
+  assert.deepEqual(disabled(), [false, false, true]);
+  assert.equal(scoped.numbers.innerHTML, "3");
+  scoped.requests[2].reply({ ok: false, error: "retry" });
+  await tick();
+  assert.equal(scoped.numbers.innerHTML, "committed 2");
+  scoped.cutoff.change("170");
+  scoped.chooseScope("my_club");
+  assert.equal(scoped.numbers.innerHTML, "committed 2");
+  scoped.requests[3].reply({ parts: { "tier-summary": "committed 3" } });
+  await tick();
+  assert.equal(scoped.numbers.innerHTML, "1");
   const p = page();
   p.mode.change("manual");
   p.cutoff.change("170");
@@ -270,7 +333,7 @@ async function main() {
   await tick();
   await tick();
   assert.deepEqual(submitted, []);  // in a task of its own: the click's submit is still on its way
-  await later();
+  s.runTimers();
   assert.deepEqual(submitted, ["undo-through"]);
   assert.equal(next.value, "/settings/advanced#tab-quality");
   const u = page({ storage });

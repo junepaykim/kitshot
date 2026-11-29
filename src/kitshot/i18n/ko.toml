@@ -482,6 +482,7 @@ club = "구단순"
 
 # A player's reasons (Phase 17h): a short chip, and the sentence as its tooltip ([why.full]).
 [why]
+outside_scope = "자동 생성 범위 밖"
 met = "{attr} {at}+"
 met_full = "{attr} {value} ({at}+)"
 met_share = "{attr} {value} (상위 {share}%: {at}+)"
@@ -517,6 +518,7 @@ newgen = "생성 선수"
 no_photo = "사진 없는 기존 선수"
 
 [why.full]
+outside_scope = "자동 생성 대상으로 선택한 범위 밖에 있습니다."
 staff = "내 구단 스태프"
 manager_no_photo = "사진이 없는 내 리그 감독"
 journalist = "내 구단 나라의 기자"
@@ -916,6 +918,11 @@ off = "끔"
 [settings.choice]
 custom = "{value} (직접 정한 값)"
 
+[settings.choice.scope]
+my_club = "내 구단만"
+my_league = "내 리그까지"
+all = "전체"
+
 [settings.choice.mode]
 auto = "자동(상위 %)"
 manual = "직접 입력(숫자)"
@@ -1022,6 +1029,7 @@ low = "메모리 절약"
 low_6gb = "저사양 (Low)"
 
 [cutoffs]
+total = "합계"
 summary = "현재:"
 top = "상위"
 either = "CA {ca} 이상 또는 PA {pa} 이상"
@@ -1030,7 +1038,7 @@ below = "하위 리그"
 continental = "대륙 대회"
 clubs = "{count:,}개 구단"
 none = "없음"
-no_league = "최근 세이브에서 리그를 찾지 못했습니다. 다른 구단 선수는 전체 기준으로만 고릅니다."
+no_league = "최근 세이브에서 내 리그를 찾지 못했습니다."
 not_synced = "세이브를 동기화하면 값이 표시됩니다."
 
 [cutoffs.col]

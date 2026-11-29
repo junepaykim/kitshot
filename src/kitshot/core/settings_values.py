@@ -110,6 +110,8 @@ def detail_size(name: str, aspect: str) -> tuple[int, int] | None:
 
 CUTOFF_MODES = ("auto", "manual")
 """`cutoffs.mode`: my league's cells as shares ("top 6%") or numbers set by hand (Phase 16)."""
+CUTOFF_SCOPES = ("my_club", "my_league", "all")
+"""`cutoffs.scope`: the people and league rules eligible for automatic portraits."""
 TIER_CHOICES = ("a", "b", "c")
 """`cutoffs.my_club.*`: the tier (group) a part of my club is drawn in."""
 AGE_MODES = ("manual", "auto")
@@ -220,6 +222,7 @@ class CutoffSettings:
     everywhere. A cell's None is "-": switched off. See core/cutoffs.py."""
 
     mode: str = "auto"
+    scope: str = "all"
     """A key of CUTOFF_MODES: my league's cells as shares (auto) or numbers (manual)."""
     light_above: bool = True
     """The league above gets Light pictures by its share (`above_c_ca`)."""

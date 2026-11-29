@@ -26,6 +26,7 @@ from factories import (
     manual_cutoffs,
     player,
     snapshot,
+    staff_member,
 )
 
 from kitshot.core.planner import TIER_B, TIER_C
@@ -154,6 +155,103 @@ def test_manual_jobs_refresh_current_targets_and_cancel_when_absent(
         conn.execute("SELECT status FROM jobs WHERE id = ?", (after["id"],)).fetchone()[0]
         == "cancelled"
     )
+
+
+def test_scope_replans_stored_rosters_and_keeps_manual_requests_and_images(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    loan, youth, alumnus = NEWGEN + 100, NEWGEN + 101, NEWGEN + 102
+    coach, manager = 1080, 1081
+    people = snapshot(
+        [
+            *world(),
+            player(loan, club_id=ABROAD, loan_parent=MY_CLUB),
+            player(youth, team_slot=2),
+            player(alumnus, club_id=RIVAL, home_grown=(MY_CLUB,)),
+        ],
+        staff=[staff_member(coach), staff_member(manager, club_id=RIVAL, job="manager")],
+        media=media_world(),
+    )
+    sync(conn, people, settings, photos=photo_scan(set()))
+    all_selected = set(groups(conn))
+    assert {ABROAD_A, STAR_ELSEWHERE, HOME_REPORTER, alumnus, manager} <= all_selected
+    add_image(conn, STAR_ELSEWHERE, "a", ABROAD, "W03")
+    manual.new_picture(conn, 1, STAR_ELSEWHERE, settings)
+    image = conn.execute("SELECT * FROM images WHERE unique_id = ?", (STAR_ELSEWHERE,)).fetchone()
+    league = settings_history.save(conn, {"cutoffs.scope": "my_league"})
+    club_ids = {MINE_OLD, MINE_NEW, loan, youth, coach, MY_PRESS}
+    assert set(groups(conn)) == club_ids | {RIVAL_NEWGEN, RIVAL_C, alumnus, manager}
+    assert set(queued(conn)) == set(groups(conn)) | {STAR_ELSEWHERE}
+    assert league.report and league.report.cancelled > 0
+
+    club = settings_history.save(conn, {"cutoffs.scope": "my_club"})
+    assert set(queued(conn)) == club_ids | {STAR_ELSEWHERE}
+    assert set(groups(conn)) == club_ids
+    assert player_row(conn, alumnus)["tracked"] == 0
+    assert queued(conn)[STAR_ELSEWHERE] == ("redraw", "a")
+    assert player_row(conn, STAR_ELSEWHERE)["pin"] is None
+    assert (
+        conn.execute("SELECT * FROM images WHERE unique_id = ?", (STAR_ELSEWHERE,)).fetchone()
+        == image
+    )
+    assert club.entries[0].keys == ["cutoffs.scope"]
+    assert settings_history.undo(conn).settings.cutoffs.scope == "my_league"
+    assert manager in queued(conn) and ABROAD_A not in queued(conn)
+    assert settings_history.undo(conn).settings.cutoffs.scope == "all"
+    assert set(groups(conn)) == all_selected
+    settings_history.redo(conn)
+    club = settings_history.redo(conn)
+
+    assert manual.set_pin(conn, 1, [ABROAD_A], "c", club.settings).queued == [ABROAD_A]
+    assert manual.generate(conn, 1, [ABROAD_LOW], club.settings, "b").queued == [ABROAD_LOW]
+    sync(conn, people, club.settings)
+    assert set(groups(conn)) == club_ids | {ABROAD_A, ABROAD_LOW}
+    assert set(queued(conn)) == set(groups(conn)) | {STAR_ELSEWHERE}
+    assert queued(conn)[ABROAD_A] == ("initial", "c")
+    assert queued(conn)[ABROAD_LOW] == ("initial", "b")
+    manual.set_pin(conn, 1, [ABROAD_A], None, club.settings)
+    assert ABROAD_A not in queued(conn)
+
+
+def test_scope_applies_to_a_named_inactive_career_queue(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    for name, mtime in (("one", 1000), ("two", 2000)):
+        sync(
+            conn, snapshot(world(), career=name, file_name=f"{name}.fm"), settings, save_mtime=mtime
+        )
+    assert conn.execute("SELECT COUNT(*) FROM careers").fetchone()[0] == 2
+    job = "SELECT COUNT(*) FROM jobs WHERE unique_id = ? AND status = 'queued'"
+    assert conn.execute(job, (ABROAD_A,)).fetchone()[0] == 2
+    settings_history.save(conn, {"cutoffs.scope": "my_league"})
+    assert conn.execute(job, (ABROAD_A,)).fetchone()[0] == 0
+    assert conn.execute(job, (RIVAL_NEWGEN,)).fetchone()[0] == 2
+    settings_history.undo(conn)
+    assert conn.execute(job, (ABROAD_A,)).fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("interruption", ["restart", "release", "skip"])
+def test_an_interrupted_out_of_scope_automatic_job_stays_out_of_the_queue(
+    conn: sqlite3.Connection, settings: Settings, interruption: str
+) -> None:
+    from kitshot.core.job_records import JobFilter
+    from kitshot.persistence import jobs
+
+    sync(conn, snapshot(world()), settings)
+    job = next(j for j in jobs.queued_jobs(conn, 1, JobFilter()) if j.unique_id == ABROAD_A)
+    jobs.claim(conn, 1, job)
+    settings_history.save(conn, {"cutoffs.scope": "my_club"})
+    status = "SELECT status FROM jobs WHERE id = ?"
+    assert conn.execute(status, (job.id,)).fetchone()[0] == "running"
+    if interruption == "restart":
+        assert jobs.requeue_stale(conn) == 0
+    elif interruption == "release":
+        jobs.release(conn, job.id, "interrupted")
+    else:
+        assert jobs.skip(conn, job.id)
+    assert conn.execute(status, (job.id,)).fetchone()[0] == "cancelled"
+    settings_history.undo(conn)
+    assert ABROAD_A in queued(conn)
 
 
 def test_manual_job_is_cancelled_on_transfer_out_of_mens_football(

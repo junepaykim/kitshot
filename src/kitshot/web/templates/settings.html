@@ -58,17 +58,17 @@
             {% for attr in ("ca", "pa") %}
               {% set key = "cutoffs." ~ kind ~ "." ~ g ~ "_" ~ attr %}
               {% set column = tr("cutoffs.col.league_ca") if attr == "ca" else tr("cutoffs.col.league_pa") %}
-              <td data-label="{{ column }}">{{ cell(f[key], errors, tr("group." ~ g) ~ " · " ~ column, ev[key], "league" in off) }}</td>
+              <td data-label="{{ column }}">{{ cell(f[key], errors, tr("group." ~ g) ~ " · " ~ column, ev[key], "league" in off, "my_league") }}</td>
             {% endfor %}
             <td class="others" data-label="{{ tr('cutoffs.col.elsewhere') }}">
               {% if g == "a" %}<span class="muted">–</span>{% endif %}
               {% if g == "b" %}
-                <div><span class="where">{{ t("cutoffs.above") }} CA</span>{{ cell(f["cutoffs.share.above_b_ca"], errors, tr("group.b") ~ " · " ~ tr("cutoffs.above"), ev["cutoffs.share.above_b_ca"], "above" in off) }}</div>
-                <div><span class="where">{{ t("cutoffs.continental") }} CA</span>{{ cell(f["cutoffs.share.continental_b_ca"], errors, tr("group.b") ~ " · " ~ tr("cutoffs.continental"), ev["cutoffs.share.continental_b_ca"]) }}</div>
+                <div><span class="where">{{ t("cutoffs.above") }} CA</span>{{ cell(f["cutoffs.share.above_b_ca"], errors, tr("group.b") ~ " · " ~ tr("cutoffs.above"), ev["cutoffs.share.above_b_ca"], "above" in off, "all") }}</div>
+                <div><span class="where">{{ t("cutoffs.continental") }} CA</span>{{ cell(f["cutoffs.share.continental_b_ca"], errors, tr("group.b") ~ " · " ~ tr("cutoffs.continental"), ev["cutoffs.share.continental_b_ca"], min_scope="all") }}</div>
               {% endif %}
               {% if g == "c" %}
-                <div><span class="where">{{ t("cutoffs.above") }} CA</span>{{ cell(f["cutoffs.share.above_c_ca"], errors, tr("group.c") ~ " · " ~ tr("cutoffs.above"), ev["cutoffs.share.above_c_ca"], "above" in off) }}</div>
-                <div><span class="where">{{ t("cutoffs.below") }} CA</span>{{ cell(f["cutoffs.share.below_c_ca"], errors, tr("group.c") ~ " · " ~ tr("cutoffs.below"), ev["cutoffs.share.below_c_ca"], "below" in off) }}</div>
+                <div><span class="where">{{ t("cutoffs.above") }} CA</span>{{ cell(f["cutoffs.share.above_c_ca"], errors, tr("group.c") ~ " · " ~ tr("cutoffs.above"), ev["cutoffs.share.above_c_ca"], "above" in off, "all") }}</div>
+                <div><span class="where">{{ t("cutoffs.below") }} CA</span>{{ cell(f["cutoffs.share.below_c_ca"], errors, tr("group.c") ~ " · " ~ tr("cutoffs.below"), ev["cutoffs.share.below_c_ca"], "below" in off, "all") }}</div>
               {% endif %}
             </td>
           </tr>
@@ -76,8 +76,8 @@
         </tbody>
       </table>
       </div>
-      {{ field(f["cutoffs.light_above"], errors, "above" in off) }}
-      {{ field(f["cutoffs.light_below"], errors, "below" in off) }}
+      {{ field(f["cutoffs.light_above"], errors, "above" in off, "all") }}
+      {{ field(f["cutoffs.light_below"], errors, "below" in off, "all") }}
       <div class="found-leagues small">
         {% if not cutoffs.synced %}<p class="muted">{{ t("cutoffs.not_synced") }}</p>
         {% elif not cutoffs.leagues %}<p class="muted">{{ t("cutoffs.no_league") }}</p>

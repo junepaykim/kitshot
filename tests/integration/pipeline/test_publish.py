@@ -238,6 +238,32 @@ def test_nothing_to_publish_writes_nothing(conn: sqlite3.Connection, tmp_path: P
     assert not report.changed and not (tmp_path / "fm").exists()
 
 
+def test_scope_change_preserves_both_published_portrait_mappings(
+    conn: sqlite3.Connection, pack_settings: Settings, config_file: Path, tmp_path: Path
+) -> None:
+    from factories import ABROAD, NEWGEN, player, snapshot
+
+    from kitshot.pipeline import settings_history
+    from kitshot.pipeline.sync import run_sync
+
+    people = snapshot([player(NEWGEN, ca=195, club_id=ABROAD)])
+    career = run_sync(conn, people, pack_settings, save_file="career.fm").career
+    master = tmp_path / "master.png"
+    Image.new("RGB", (64, 64), (10, 20, 30)).save(master)
+    _image(conn, NEWGEN, "a", str(master))
+    published = publish_pack(conn, pack_settings, career.id, career.key)
+    png = published.folder / f"{NEWGEN}.png"
+    mappings = published.folder / "config.xml"
+    previous = (master.read_bytes(), png.read_bytes(), mappings.read_bytes())
+    assert mappings.read_text() == config_xml([NEWGEN])
+
+    scope = settings_history.save(conn, {"cutoffs.scope": "my_club"}, defaults_path=config_file)
+    assert scope.report and scope.report.before["a"] == 1 and scope.report.after["a"] == 0
+    later = publish_pack(conn, scope.settings, career.id, career.key)
+    assert later.mapped == later.unchanged == 1
+    assert (master.read_bytes(), png.read_bytes(), mappings.read_bytes()) == previous
+
+
 def test_publish_repairs_old_mappings_without_redrawing_or_reencoding(
     conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

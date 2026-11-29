@@ -17,16 +17,25 @@ from kitshot.core.settings_values import (
     ASPECT_CHOICES,
     CANDIDATE_RANGE,
     CUTOFF_MODES,
+    CUTOFF_SCOPES,
     DETAIL_SIZES,
-    GENDER_CHOICES,
+    GENERATION_GENDERS,
     LANGUAGE_CHOICES,
     MODEL_CHOICES,
+    PICTURE_BACKGROUNDS,
     PICTURE_HEIGHTS,
+    PORTRAIT_FRAMINGS,
     THEME_CHOICES,
     TIER_CHOICES,
 )
 from kitshot.i18n import ENGLISH, Translator
-from kitshot.persistence.settings import SKIP_WORDING, is_age_wording, is_cut_cell, is_fixed
+from kitshot.persistence.settings import (
+    SKIP_WORDING,
+    is_age_wording,
+    is_cut_cell,
+    is_cutoff_max_age,
+    is_fixed,
+)
 from kitshot.web.messages import band_name
 
 # Who is picked first: it is what the page is mostly for (spec section 7). Each section's title
@@ -125,7 +134,9 @@ INT_CHOICES: dict[str, tuple[int, ...]] = {
 """Whole numbers offered as a short list, by the key's last part (Phase 17j). A value's label is
 the catalog's "settings.choice.<name>.<value>" if it has one, else the number. Any value the
 settings accept still is: a stored one outside the list stays selectable, marked as custom."""
-SEGMENTED = frozenset({"age_mode"})
+SEGMENTED = frozenset(
+    {"scope", "age_mode", "model", "generation_gender", "framing", "background", "aspect"}
+)
 """Short lists shown as a row of buttons (a radio group) instead of a drop-down list, by
 `choice_name`."""
 STEPPERS: dict[str, tuple[int, int]] = {"candidates": CANDIDATE_RANGE}

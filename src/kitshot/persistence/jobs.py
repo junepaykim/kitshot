@@ -176,10 +176,20 @@ def require_running(conn: sqlite3.Connection, job_id: int) -> None:
         raise JobGone(f"job {job_id} is no longer running")
 
 
+# A scope change may let a render finish while withdrawing its automatic selection.
+# If it is interrupted, its return to the queue must observe the current classification.
+_INTERRUPTED_STATUS = """
+    CASE WHEN manual OR EXISTS (
+        SELECT 1 FROM players p WHERE p.career_id = jobs.career_id
+        AND p.unique_id = jobs.unique_id AND p.group_name IS NOT NULL
+    ) THEN 'queued' ELSE 'cancelled' END
+"""
+
+
 def release(conn: sqlite3.Connection, job_id: int, error: str) -> None:
     with transaction(conn):
         conn.execute(
-            "UPDATE jobs SET status = 'queued', error = ?, updated_at = ?"
+            f"UPDATE jobs SET status = {_INTERRUPTED_STATUS}, error = ?, updated_at = ?"
             " WHERE id = ? AND status = 'running'",
             (error, now(), job_id),
         )
@@ -188,28 +198,27 @@ def release(conn: sqlite3.Connection, job_id: int, error: str) -> None:
 def requeue_stale(conn: sqlite3.Connection) -> int:
     """Caller holds the worker lock. Preserve the interrupted job's sheet allocation."""
     with transaction(conn):
-        return conn.execute(
-            "UPDATE jobs SET status = 'queued', updated_at = ? WHERE status = 'running'",
+        statuses = conn.execute(
+            f"UPDATE jobs SET status = {_INTERRUPTED_STATUS}, updated_at = ?"
+            " WHERE status = 'running' RETURNING status",
             (now(),),
-        ).rowcount
-
-
-def skip(conn: sqlite3.Connection, job_id: int) -> bool:
-    """Skip current (Phase 17m, D8): the running job goes back to the queue behind every other
-    queued job, and behind the jobs skipped before it. It keeps its kind, group and sheet
-    (`traits_version`), so it is drawn later with the same seeds; a new request for the player
-    (`queue_manual`) brings it forward again. False if the job is no longer running."""
-    with transaction(conn):
-        return (
-            conn.execute(
-                "UPDATE jobs SET status = 'queued', updated_at = ?, skipped ="
-                " (SELECT COALESCE(MAX(s.skipped), 0) + 1 FROM jobs s"
-                " WHERE s.career_id = jobs.career_id)"
-                " WHERE id = ? AND status = 'running'",
-                (now(), job_id),
-            ).rowcount
-            == 1
         )
+        return sum(row[0] == "queued" for row in statuses)
+
+
+def skip(conn: sqlite3.Connection, job_id: int) -> str | None:
+    """Move the running job to the back of the queue with its assigned sheet and seeds.
+    Return its new status, or None if it was no longer running. A withdrawn automatic
+    selection is cancelled instead of being returned to the queue."""
+    with transaction(conn):
+        row = conn.execute(
+            f"UPDATE jobs SET status = {_INTERRUPTED_STATUS}, updated_at = ?, skipped ="
+            " (SELECT COALESCE(MAX(s.skipped), 0) + 1 FROM jobs s"
+            " WHERE s.career_id = jobs.career_id)"
+            " WHERE id = ? AND status = 'running' RETURNING status",
+            (now(), job_id),
+        ).fetchone()
+        return row[0] if row else None
 
 
 def send_to_review(conn: sqlite3.Connection, job_id: int, error: str) -> bool:
@@ -272,6 +281,8 @@ def allocate_sheet(
             strength=job.strength,
             body=body,
             personality=job.personality,
+            fm_skin_tone=job.fm_skin_tone,
+            fm_hair_colour=job.fm_hair_colour,
             personality_weight=personality_weight,
             new_face=job.kind == "reroll",
             activate=False,
@@ -302,6 +313,8 @@ def allocate_man_sheet(
             version,
             nation=job.nation,
             personality=job.personality,
+            fm_skin_tone=job.fm_skin_tone,
+            fm_hair_colour=job.fm_hair_colour,
             personality_weight=personality_weight,
         )
 

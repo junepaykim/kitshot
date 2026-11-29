@@ -1,7 +1,17 @@
 {# Each group's count now, and before the last change where it moved (Phase 16e). #}
-{% set counts = cutoffs.counts %}
+{% macro number(current, previous) -%}
+  {% if current is none %}–{% elif previous is not none and previous != current %}<span class="muted">{{ previous|num }}</span> → <strong>{{ current|num }}</strong>{% else %}<strong>{{ current|num }}</strong>{% endif %}
+{%- endmacro %}
+{% macro summary(counts, before) %}
 <span class="muted small">{{ t("cutoffs.summary") }}</span>
+<span class="tier-count">{{ t("cutoffs.total") }} {{ number(counts.values()|sum if counts is not none else none, before.values()|sum if before else none) }}</span>
+<span class="muted">·</span>
 {% for g in ("a", "b", "c") %}
   <span class="tier-count">{{ grp(g) }}
-  {% if counts is none %}–{% elif counts_before and counts_before[g] != counts[g] %}<span class="muted">{{ counts_before[g]|num }}</span> → <strong>{{ counts[g]|num }}</strong>{% else %}<strong>{{ counts[g]|num }}</strong>{% endif %}</span>{% if not loop.last %}<span class="muted">·</span>{% endif %}
+  {{ number(counts[g] if counts is not none else none, before[g] if before else none) }}</span>{% if not loop.last %}<span class="muted">·</span>{% endif %}
+{% endfor %}
+{% endmacro %}
+<span class="tier-numbers" data-tier-numbers data-selection-rev="{{ selection_rev }}">{{ summary(counts, counts_before) }}</span>
+{% for scope, estimate in scope_counts.items() %}
+  <template data-scope-preview="{{ scope }}">{{ summary(estimate, counts) }}</template>
 {% endfor %}

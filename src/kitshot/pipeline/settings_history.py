@@ -35,7 +35,11 @@ from kitshot.persistence.settings import (
     set_overrides,
 )
 from kitshot.persistence.settings_store import write_overrides
-from kitshot.pipeline.reclassification import ChangeReport, reclassify_with_report
+from kitshot.pipeline.reclassification import (
+    ChangeReport,
+    classify_and_plan,
+    reclassify_with_report,
+)
 
 HISTORY_LIMIT = 20
 
@@ -127,6 +131,8 @@ def _write(conn: sqlite3.Connection, state: Mapping[str, Any]) -> None:
 def _reclassify(
     conn: sqlite3.Connection, settings: Settings, keys: list[str]
 ) -> ChangeReport | None:
+    if "picture.background" in keys and load_career(conn) is not None:
+        publication.mark_pending(conn)
     if not any(k.startswith(_RECLASSIFY_PREFIXES) for k in keys):
         return None
     career = load_career(conn)
@@ -137,6 +143,10 @@ def _reclassify(
             conn, career.id, ignore_at_my_club=settings.facepacks.ignore_at_my_club
         )
         publication.mark_pending(conn)
+    if "cutoffs.scope" in keys:
+        # A named career can be drawn from the CLI before its next save sync.
+        for (other_id,) in conn.execute("SELECT id FROM careers WHERE id != ?", (career.id,)):
+            classify_and_plan(conn, other_id, settings)
     return reclassify_with_report(conn, career.id, settings)
 
 
@@ -202,7 +212,7 @@ def mode_changes(
             pass  # refused by name when the changes are stored
     if switching:
         career = load_career(conn)
-        stats = league_stats.load(conn, career.id) if career is not None else {}
+        stats = league_stats.load_for_cutoffs(conn, career.id, basis) if career else {}
         converted = convert_mode(basis.cutoffs, mode, stats, no_photo=basis.no_photo.enabled)
         out = converted | out
     for key in to_custom:

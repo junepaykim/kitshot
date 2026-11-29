@@ -83,6 +83,8 @@ detail_size = "off"
 # mode: "auto" uses [cutoffs.share] for my league; "manual" uses [cutoffs.manual]. The other
 # leagues' cells are shares in both modes; [cutoffs.everywhere] is numbers in both.
 mode = "auto"
+# Automatic portrait selection: "my_club", "my_league" (including my club), or "all".
+scope = "all"
 # The league above mine and the league below get Light (c) pictures by their share
 # (above_c_ca, below_c_ca), each with its own switch (user, 2026-11-22).
 light_above = true

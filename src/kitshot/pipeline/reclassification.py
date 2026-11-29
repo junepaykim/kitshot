@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import Collection
-from dataclasses import asdict, dataclass
+from collections.abc import Collection, Iterator
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 from typing import Any
 
@@ -22,11 +22,11 @@ from kitshot.core.classify import (
     portrait_protection,
     whys_to_json,
 )
-from kitshot.core.cutoffs import Cutoffs, effective_cutoffs
+from kitshot.core.cutoffs import TIERS, Cutoffs, effective_cutoffs
 from kitshot.core.domain import ACTIVE_JOB_STATUSES
 from kitshot.core.planner import ImageState, JobState, Plan, PlayerPlanState, plan
 from kitshot.core.records import HUMAN_MANAGER_JOB
-from kitshot.core.settings_values import Settings
+from kitshot.core.settings_values import CUTOFF_SCOPES, Settings
 from kitshot.persistence import league_stats, photo_index, publication
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.jobs import apply_plan
@@ -86,7 +86,9 @@ def image_state(r: sqlite3.Row) -> ImageState:
 
 def cutoffs_for(conn: sqlite3.Connection, career_id: int | None, settings: Settings) -> Cutoffs:
     """The numbers in force for a career: the settings over its last sync's candidates."""
-    stats = league_stats.load(conn, career_id) if career_id is not None else {}
+    stats = (
+        league_stats.load_for_cutoffs(conn, career_id, settings) if career_id is not None else {}
+    )
     return effective_cutoffs(settings.cutoffs, stats, no_photo=settings.no_photo.enabled)
 
 
@@ -95,6 +97,104 @@ def _selection(only: Collection[int] | None, column: str) -> tuple[str, tuple[An
     if only is None:
         return "", ()
     return f" AND {column} IN (SELECT value FROM json_each(?))", (json.dumps(sorted(only)),)
+
+
+def _stored_people(
+    conn: sqlite3.Connection, career_id: int, where: str, args: tuple[Any, ...]
+) -> Iterator[tuple[sqlite3.Row, PlayerFacts]]:
+    """Yield the stored facts used by both the queue planner and scope previews."""
+    # Who FM27 shows a photo for is known only once a sync has read its photo list.
+    photo_status = photo_index.status(conn)
+    facepacks_complete = photo_status is None or photo_status.facepack_complete
+    photos_known = photo_status is not None and photo_status.coverage_known
+
+    managed = conn.execute(
+        "SELECT managed_club_id FROM careers WHERE id = ?", (career_id,)
+    ).fetchone()
+    my_club = managed[0] if managed is not None else None
+    for r in conn.execute(
+        "SELECT p.*, ph.unique_id IS NOT NULL AS has_photo, ph.facepack AS has_facepack,"
+        " c.league_offset, c.gender AS club_gender FROM players p"
+        " LEFT JOIN photos ph ON ph.unique_id = p.unique_id"
+        " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
+        " WHERE p.career_id = ?" + where,
+        (career_id, *args),
+    ):
+        uid = r["unique_id"]
+        staff = bool(r["is_staff"])
+        facepack = True if r["has_facepack"] else (False if facepacks_complete else None)
+        facts = PlayerFacts(
+            unique_id=uid,
+            is_newgen=bool(r["is_newgen"]),
+            ca=r["ca"],
+            pa=r["pa"],
+            in_scope=bool(r["in_scope"]),
+            at_my_club=bool(r["at_my_club"]),
+            in_my_league=bool(r["in_my_league"]),
+            in_continental=bool(r["in_continental"]),
+            academy=bool(r["academy"]),
+            pin=r["pin"],
+            is_staff=staff,
+            staff_job=r["staff_job"],
+            photo=True if r["has_photo"] else (False if photos_known else None),
+            youth=bool(r["youth_team"]),
+            media=r["media_role"],
+            local_media=bool(r["local_media"]),
+            league_offset=r["league_offset"],
+            loaned_out=(
+                my_club is not None
+                and r["loan_parent_club_id"] == my_club
+                and r["club_id"] != my_club
+            ),
+            # A facepack's mapping is known from a scan that read it, whether or not
+            # FM27's own photo list could be read.
+            facepack=facepack,
+            age=r["age"],
+        )
+        yield r, facts
+
+
+def scope_tier_counts(
+    conn: sqlite3.Connection, career_id: int, settings: Settings
+) -> dict[str, dict[str, int]]:
+    """Preview each automatic scope with the active career's saved settings and classifications."""
+    current = settings.cutoffs.scope
+    counts = {scope: dict.fromkeys(TIERS, 0) for scope in CUTOFF_SCOPES}
+    cuts = cutoffs_for(conn, career_id, settings)
+    alternatives = [replace(cuts, scope=scope) for scope in CUTOFF_SCOPES if scope != current]
+    rules = Rules.of(settings)
+    if current == "all":
+        # Narrower scopes can only remove a group or lower its tier.
+        where = " AND p.present = 1 AND p.group_name IS NOT NULL"
+        args = ()
+    else:
+        # Shortlist anyone a wider scope could pick. The global cuts can reach people at any
+        # club; the other routes require a club/competition, academy, media or pin relationship.
+        # classify() decides the tier, including photo protection and overlapping rules.
+        def lowest_global(attribute: str) -> int | None:
+            return min(
+                (
+                    cut.value
+                    for cell, cut in cuts.everywhere.items()
+                    if cell.endswith("_" + attribute) and cut.value is not None
+                ),
+                default=None,
+            )
+
+        where = (
+            " AND p.present = 1 AND (p.group_name IS NOT NULL OR p.pin IN ('a','b','c')"
+            " OR p.at_my_club OR p.local_media OR (p.in_my_league AND p.is_staff)"
+            " OR ((p.is_newgen OR (? AND ph.unique_id IS NULL)) AND (p.academy OR p.in_my_league"
+            " OR p.in_continental OR c.league_offset IN (-1,1) OR p.ca >= ? OR p.pa >= ?)))"
+        )
+        args = (rules.no_photo, lowest_global("ca"), lowest_global("pa"))
+    for row, facts in _stored_people(conn, career_id, where, args):
+        if group := row["group_name"]:
+            counts[current][group] += 1
+        for alternative in alternatives:
+            if group := classify(facts, alternative, rules).group:
+                counts[alternative.scope][group.value] += 1
+    return counts
 
 
 def _classify(
@@ -134,61 +234,16 @@ def _classify(
         )
     }
 
-    # Who FM27 shows a photo for is known only once a sync has read its photo list.
-    photo_status = photo_index.status(conn)
-    facepacks_complete = photo_status is None or photo_status.facepack_complete
-    photos_known = photo_status is not None and photo_status.coverage_known
-
     rules = Rules.of(settings)
     cuts = cutoffs_for(conn, career_id, settings)
-    managed = conn.execute(
-        "SELECT managed_club_id FROM careers WHERE id = ?", (career_id,)
-    ).fetchone()
-    my_club = managed[0] if managed is not None else None
     classifications: dict[int, Classification] = {}
     changed: list[tuple[Any, ...]] = []
     moved: list[Move] = []
     states: list[PlayerPlanState] = []
     player_where, player_args = _selection(only, "p.unique_id")
-    for r in conn.execute(
-        "SELECT p.*, ph.unique_id IS NOT NULL AS has_photo, ph.facepack AS has_facepack,"
-        " c.league_offset FROM players p"
-        " LEFT JOIN photos ph ON ph.unique_id = p.unique_id"
-        " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
-        " WHERE p.career_id = ?" + player_where,
-        (career_id, *player_args),
-    ):
-        uid = r["unique_id"]
-        staff = bool(r["is_staff"])
-        facepack = True if r["has_facepack"] else (False if facepacks_complete else None)
+    for r, facts in _stored_people(conn, career_id, player_where, player_args):
+        uid, staff = facts.unique_id, facts.is_staff
         if r["present"]:
-            facts = PlayerFacts(
-                unique_id=uid,
-                is_newgen=bool(r["is_newgen"]),
-                ca=r["ca"],
-                pa=r["pa"],
-                in_scope=bool(r["in_scope"]),
-                at_my_club=bool(r["at_my_club"]),
-                in_my_league=bool(r["in_my_league"]),
-                in_continental=bool(r["in_continental"]),
-                academy=bool(r["academy"]),
-                pin=r["pin"],
-                is_staff=staff,
-                staff_job=r["staff_job"],
-                photo=True if r["has_photo"] else (False if photos_known else None),
-                youth=bool(r["youth_team"]),
-                media=r["media_role"],
-                local_media=bool(r["local_media"]),
-                league_offset=r["league_offset"],
-                loaned_out=(
-                    my_club is not None
-                    and r["loan_parent_club_id"] == my_club
-                    and r["club_id"] != my_club
-                ),
-                # A facepack's mapping is known from a scan that read it, whether or not
-                # FM27's own photo list could be read.
-                facepack=facepack,
-            )
             c = classify(facts, cuts, rules)
         else:
             c = classified(None, False, [Why("left_staff" if staff else "gone")])
@@ -230,13 +285,18 @@ def _classify(
                     at_my_club=bool(r["present"] and r["at_my_club"]),
                     ignore_at_my_club=rules.ignore_facepacks,
                     media=r["media_role"],
-                    facepack=facepack,
+                    facepack=facts.facepack,
                     photo=bool(r["has_photo"]),
                 )
                 is not None,
+                gender=settings.style.portrait_gender(
+                    staff_or_media=staff or who["media"],
+                    female=r["female"],
+                    club_gender=r["club_gender"],
+                ),
             )
         )
-    return PlanResult(plan(states, settings.style.gender), classifications, tuple(moved)), changed
+    return PlanResult(plan(states), classifications, tuple(moved)), changed
 
 
 def classify_and_plan(

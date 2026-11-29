@@ -1,10 +1,13 @@
 {% extends "base.html" %}
 {% from "_icons.html" import info as tip %}
+{% from "_settings_field.html" import input with context %}
 {% set level = "basic" %}
 {% block title %}{{ t("nav.settings") }}{% endblock %}
 {% block head %}{% include "_settings_head.html" %}{% endblock %}
 {% block content %}
 {% include "_settings_bar.html" %}
+<div class="card tier-summary" data-part="tier-summary" role="status" aria-live="polite">{% include "_tier_summary.html" %}</div>
+{% include "_cutout_action.html" %}
 
 {% macro tick(key, text, field_tip="") %}
   <label class="field tick-row" data-field>
@@ -15,11 +18,11 @@
   </label>
 {% endmacro %}
 
-{% macro choose(kind, chosen, names, sub=None) %}
+{% macro choose(kind, chosen, names, sub=None, off=False) %}
   <div class="choices{{ ' rows' if sub }}" role="radiogroup" aria-label="{{ t('settings.basic.' ~ kind) }}">
     {% for name in names %}
     <label class="choice">
-      <input type="radio" name="preset.{{ kind }}" value="{{ name }}" data-preset {{ "checked" if name == chosen }}>
+      <input type="radio" name="preset.{{ kind }}" value="{{ name }}" data-preset {{ "checked" if name == chosen }}{{ " disabled" if off }}>
       <span class="choice-name">{{ t("settings.basic." ~ kind ~ "_option." ~ name) }}{% if kind == "quality" and name == recommended %} <span class="tag ok" data-tip="{{ card.name }}">{{ t("settings.basic.recommended") }}</span>{% endif %}</span>
       {% if sub %}<span class="muted small">{{ t(sub ~ name ~ ".title") }}</span>{% endif %}
     </label>
@@ -34,8 +37,14 @@
     <section class="card" id="who">
       <h2>{{ t("settings.basic.who") }} {{ tip(t("settings.basic.who_tip")) }}</h2>
       <div class="field" data-field>
+        <span class="name">{{ scope_field.label }} {{ tip(t("settings.field_tip.scope")) }}</span>
+        {{ input(scope_field) }}
+        <span class="bad small" data-error></span>
+      </div>
+      {% set club_only = values["cutoffs.scope"] == "my_club" %}
+      <div class="field{{ ' off' if club_only }}" data-field data-min-scope="my_league">
         <span class="name">{{ t("settings.basic.reach") }}</span>
-        {{ choose("reach", reach, reach_options) }}
+        {{ choose("reach", reach, reach_options, off=club_only) }}
         <span class="bad small" data-error></span>
       </div>
       {{ tick("staff.enabled", t("settings.basic.staff")) }}

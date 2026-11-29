@@ -786,6 +786,7 @@ dialog.compare::backdrop { background: rgb(0 0 0 / .55); }
 .tab-panel .cards { margin-bottom: 12px; }
 /* Cutoffs (Phase 16): the groups' counts, the tables of cells and their live values. */
 .tier-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 14px; }
+.tier-numbers { display: contents; }
 .tier-count { display: inline-flex; align-items: center; gap: 6px; }
 .table-scroll { overflow-x: auto; max-width: 100%; }
 table.cutoff-table, table.spec-table, table.looks { border-collapse: collapse; margin: 6px 0 10px; }

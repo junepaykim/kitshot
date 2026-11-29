@@ -482,6 +482,7 @@ club = "Sort by club"
 
 # A player's reasons (Phase 17h): a short chip, and the sentence as its tooltip ([why.full]).
 [why]
+outside_scope = "Outside scope"
 met = "{attr} {at}+"
 met_full = "{attr} {value} ({at}+)"
 met_share = "{attr} {value} (top {share}%: {at}+)"
@@ -517,6 +518,7 @@ newgen = "Newgen"
 no_photo = "Pre-existing, no photo"
 
 [why.full]
+outside_scope = "Outside the selected automatic portrait scope"
 staff = "On my club's staff"
 manager_no_photo = "A manager in my league without a photo"
 journalist = "A journalist from my club's country"
@@ -916,6 +918,11 @@ off = "Off"
 [settings.choice]
 custom = "{value} (custom)"
 
+[settings.choice.scope]
+my_club = "My club only"
+my_league = "Up to my league"
+all = "Everyone"
+
 [settings.choice.mode]
 auto = "Auto (top %)"
 manual = "Manual (numbers)"
@@ -1022,6 +1029,7 @@ low = "Memory saver"
 low_6gb = "Low"
 
 [cutoffs]
+total = "Total"
 summary = "Now:"
 top = "top"
 either = "CA {ca}+ or PA {pa}+"
@@ -1030,7 +1038,7 @@ below = "League below"
 continental = "Continental"
 clubs = { one = "{count:,} club", other = "{count:,} clubs" }
 none = "none"
-no_league = "No league was found in the latest save: only the everywhere cuts pick players at other clubs."
+no_league = "No league was found in the latest save."
 not_synced = "Values show once a save is synced."
 
 [cutoffs.col]

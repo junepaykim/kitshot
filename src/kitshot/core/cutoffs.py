@@ -200,6 +200,7 @@ class Cutoffs:
     league: Mapping[str, Cut] = field(default_factory=dict)
     """My league's cells by name ("a_ca"); a missing cell picks nobody."""
     other: Mapping[str, Cut] = field(default_factory=dict)
+    scope: str = "all"
     """The other leagues' cells by name ("above_b_ca")."""
     everywhere: Mapping[str, Cut] = field(default_factory=dict)
     """The global cells by name ("a_ca")."""

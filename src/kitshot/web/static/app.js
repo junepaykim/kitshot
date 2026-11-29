@@ -229,7 +229,10 @@ const LANG = document.documentElement.lang || undefined;
     source.addEventListener(name, (e) => {
       let data;
       try { data = JSON.parse(e.data); } catch (err) { return; }
-      if (name === "status") sidebar(data);
+      if (name === "status") {
+        sidebar(data);
+        if (data.selection_rev) document.dispatchEvent(new CustomEvent("selection:revision", { detail: data.selection_rev }));
+      }
       if (name === topic && seen[name] !== data.rev) refresh();
       seen[name] = data.rev;
     });
@@ -903,11 +906,51 @@ function localTimes(root) {
     within(`[data-custom="${kind}"]`).forEach((custom) => { custom.hidden = name !== null; });
   };
 
+  const scope = inputs.get("cutoffs.scope");
+  const scopedFields = within("[data-min-scope]");
+  const tierSummary = document.querySelector('[data-part="tier-summary"]');
+  const numbers = () => tierSummary && tierSummary.querySelector("[data-tier-numbers]");
+  let committedCounts = numbers()?.innerHTML;
+  let estimatesValid = true;
+  const showEstimate = () => {
+    if (!scope || !tierSummary) return;
+    const node = numbers();
+    if (!node) return;
+    const value = read(scope);
+    const canPreview = estimatesValid && value !== saved.get(scope.name)
+      && !dirty().some((el) => el !== scope) && !chosen.size && !shifts.size;
+    const preview = canPreview && tierSummary.querySelector(`template[data-scope-preview="${value}"]`);
+    node.innerHTML = preview ? preview.innerHTML : committedCounts;
+  };
+  const invalidateEstimate = () => {
+    estimatesValid = false;
+    showEstimate();
+  };
+  const showScope = () => {
+    if (!scope) return;
+    showEstimate();
+    const current = read(scope);
+    scopedFields.forEach((field) => {
+      const off = field.hasAttribute("data-unavailable")
+        || (current !== "all" && current !== field.dataset.minScope);
+      field.classList.toggle("off", off);
+      field.querySelectorAll("input, select, button").forEach((el) => { el.disabled = off; });
+    });
+  };
+
+  document.addEventListener("selection:revision", (event) => {
+    // A sync or an edit in another window can change the population behind the preview.
+    // Our own in-flight save sends fresh estimates with its committed result.
+    const node = numbers();
+    if (node && !saving && event.detail !== node.dataset.selectionRev) invalidateEstimate();
+  });
+
   async function saveDirty() {
     const fields = dirty();
     const picked = new Map(chosen);
     const moved = new Map(shifts);
     if (!fields.length && !picked.size && !moved.size) return true;
+    if (fields.some((el) => el !== scope) || picked.size || moved.size) invalidateEstimate();
     say(text("js.saving"));
     const body = new FormData();
     const posted = new Map(fields.map((el) => [el.name, read(el)]));
@@ -933,6 +976,7 @@ function localTimes(root) {
         if (radio) showError(radio, data.errors && data.errors[name]);
       });
       if (!data.ok) {
+        invalidateEstimate();
         say(data.error, "bad");
         return false;
       }
@@ -947,6 +991,7 @@ function localTimes(root) {
       }
       syncTicks();
       showSteps();
+      showScope();
       showLegend();
       picked.forEach((value, name) => {
         if (chosen.get(name) === value) chosen.delete(name);
@@ -963,6 +1008,11 @@ function localTimes(root) {
       Object.entries(data.parts || {}).forEach(([name, html]) => {
         document.querySelectorAll(`[data-part="${CSS.escape(name)}"]`).forEach((el) => { el.innerHTML = html; });
       });
+      if (data.parts && "tier-summary" in data.parts) {
+        committedCounts = numbers()?.innerHTML;
+        estimatesValid = true;
+        showEstimate();
+      }
       if (history) {
         history.innerHTML = data.history_html;
         localTimes(history);
@@ -974,6 +1024,7 @@ function localTimes(root) {
       redoButton.disabled = !data.can_redo;
       return true;
     } catch (e) {
+      invalidateEstimate();
       say(text("js.no_answer"), "bad");
       return false;
     }
@@ -1011,6 +1062,7 @@ function localTimes(root) {
         .filter((b) => b.checked).map((b) => b.value).join(", ");
     }, true);
     form.addEventListener("change", (e) => {
+      if (e.target.name === "cutoffs.scope") showScope();
       if (e.target.matches("[data-preset]")) chosen.set(e.target.name, e.target.value);
     }, true);
     form.addEventListener("change", save);
@@ -1043,6 +1095,7 @@ function localTimes(root) {
       e.preventDefault();
       const el = fieldOf(button).querySelector("[data-key]");
       write(el, el.dataset.default);
+      if (el === scope) showScope();
       syncTicks();
       showSteps();
       save();

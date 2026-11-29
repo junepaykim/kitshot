@@ -131,6 +131,7 @@ _TEXT = {
     "press_officer": "my club's press officer",
     "academy": "came through my academy",
     "not_mens": "not in men's football",
+    "outside_scope": "outside the automatic portrait scope",
     "pin_never": "pinned to never",
     "human_manager_off": "automatic portraits for my manager are off",
     "facepack": "the external facepack's picture is kept",
@@ -321,6 +322,18 @@ def _automatic_photo_protection(f: PlayerFacts, rules: Rules) -> str | None:
     )
 
 
+def _automatic_exclusion(f: PlayerFacts, cuts: Cutoffs, rules: Rules) -> str | None:
+    if cuts.scope != "all":
+        if f.media:
+            # The save links press officers to clubs and journalists only to countries.
+            included = f.media == "press officer" and f.local_media
+        else:
+            included = f.at_my_club or (cuts.scope == "my_league" and f.in_my_league)
+        if not included:
+            return "outside_scope"
+    return _automatic_photo_protection(f, rules)
+
+
 def my_club_part(f: PlayerFacts) -> str | None:
     """Which part of my club a player is in: "loans", "youth" or "first_team"; None for
     someone not at my club, staff and media."""
@@ -336,7 +349,7 @@ def rule_matches(
 ) -> list[tuple[Group, Why]]:
     """Every group rule the person meets, with its reason, ignoring pins."""
     matches: list[tuple[Group, Why]] = []
-    if _automatic_photo_protection(f, rules):
+    if _automatic_exclusion(f, cuts, rules):
         return matches
     if f.is_staff:
         if not rules.staff:
@@ -434,14 +447,13 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
     if f.pin == "never":
         return classified(None, False, [Why("pin_never")])
 
-    matches = rule_matches(f, cuts, rules)
     if f.pin is not None:
         group = Group(f.pin)
         whys = [Why("pin", group=group.value)]
-    elif matches:
+    elif matches := rule_matches(f, cuts, rules):
         group = min((m[0] for m in matches), key=GROUP_RANK.__getitem__)
         whys = [why for grp, why in matches if grp is group]
-    elif reason := _automatic_photo_protection(f, rules):
+    elif reason := _automatic_exclusion(f, cuts, rules):
         return classified(None, False, [Why(reason)])
     elif f.is_staff and f.at_my_club:
         reason = "human_manager_off" if rules.staff else "staff_off"

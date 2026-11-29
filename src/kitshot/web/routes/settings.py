@@ -41,7 +41,7 @@ from kitshot.web.forms import (
 from kitshot.web.messages import report_summary, settings_error_text
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, _safe_next
-from kitshot.web.settings_view import live_parts
+from kitshot.web.settings_view import live_parts, tier_summary
 from kitshot.web.storage_view import storage_view
 
 LIVE_PARTS = {
@@ -325,6 +325,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             hardware.recommend(card.vram_gib).name if card is not None and card.has_gpu else None
         )
         values = current.values
+        career = load_career(conn)
         t = deps.translator(request, conn)
         return page(
             request,
@@ -333,11 +334,25 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             folders=folders_of(request, current, t),
             reach=presets.current("reach", values, defaults),
             reach_options=list(presets.REACH_STEPS),
+            scope_field=setting_field(
+                "cutoffs.scope", values["cutoffs.scope"], defaults["cutoffs.scope"], t
+            ),
+            **tier_summary(conn, career.id if career else None, current),
             quality=presets.current("quality", values, defaults),
             quality_options=list(presets.QUALITY),
             recommended=recommended,
             card=card,
-            style_choices={name: choices_of(f"style.{name}", t) for name in ("model", "gender")},
+            fields={
+                key: setting_field(key, values[key], defaults[key], t)
+                for key in (
+                    "style.model",
+                    "picture.background",
+                    "style.framing",
+                    "style.player_gender",
+                    "style.staff_gender",
+                )
+            },
+            **(cutout_context(conn) if values["picture.background"] == "cutout" else {}),
             values=values,
             can_undo=settings_history.can_undo(conn),
             can_redo=settings_history.can_redo(conn),

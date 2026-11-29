@@ -24,6 +24,8 @@ from kitshot.core.settings_values import Settings
 from kitshot.i18n import Translator
 from kitshot.persistence import league_stats
 from kitshot.persistence.league_stats import FoundLeague
+from kitshot.pipeline.reclassification import scope_tier_counts
+from kitshot.web.live import selection_revision
 
 OFF_SCOPES = ("league", "above", "below")
 """The scopes whose cells are shown turned off when the latest sync did not find them: my league
@@ -37,8 +39,6 @@ class CutoffView:
     effective: dict[str, str]
     """Setting key to its value in the latest save, in grey beside the field: a share's cut
     ("≈ CA 84+"), a number's share ("≈ top 12%"); NONE without one."""
-    counts: dict[str, int] | None
-    """Everyone in each group (players, staff, media); None before any sync."""
     leagues: list[FoundLeague] = field(default_factory=list)
     synced: bool = False
     off: tuple[str, ...] = ()
@@ -46,16 +46,17 @@ class CutoffView:
     shown turned off, as their rules pick nobody."""
 
 
-def tier_counts(conn: sqlite3.Connection, career_id: int) -> dict[str, int]:
-    """How many people are in each group now: players, staff and media."""
-    counts = dict.fromkeys(("a", "b", "c"), 0)
-    for group, n in conn.execute(
-        "SELECT group_name, COUNT(*) FROM players WHERE career_id = ? AND present = 1"
-        " AND group_name IS NOT NULL GROUP BY group_name",
-        (career_id,),
-    ):
-        counts[group] = n
-    return counts
+def tier_summary(
+    conn: sqlite3.Connection, career_id: int | None, settings: Settings
+) -> dict[str, Any]:
+    """Saved counts and the alternatives shown immediately when the user picks a scope."""
+    revision = selection_revision(conn, career_id)
+    estimates = scope_tier_counts(conn, career_id, settings) if career_id is not None else {}
+    return {
+        "counts": estimates.get(settings.cutoffs.scope),
+        "scope_counts": estimates,
+        "selection_rev": revision,
+    }
 
 
 def effective_texts(
@@ -97,11 +98,10 @@ def cutoff_view(
     if career_id is None:
         keys = [f"cutoffs.{k}.{c}" for k in ("share", "manual") for c in LEAGUE_CELLS]
         keys += [f"cutoffs.share.{c}" for c in OTHER_CELLS]
-        return CutoffView(dict.fromkeys(keys, NONE), None)
-    stats = league_stats.load(conn, career_id)
+        return CutoffView(dict.fromkeys(keys, NONE))
+    stats = league_stats.load_for_cutoffs(conn, career_id, settings)
     return CutoffView(
         effective_texts(settings, stats, t),
-        tier_counts(conn, career_id),
         league_stats.found_leagues(conn, career_id),
         synced=True,
         off=tuple(scope for scope in OFF_SCOPES if scope not in stats),
@@ -229,7 +229,8 @@ def live_parts(
     ages = age_columns(conn, settings, career_id)
     return {
         "cutoffs": cutoff_view(conn, settings, career_id, t),
-        "counts_before": before,
+        **tier_summary(conn, career_id, settings),
+        "counts_before": {g: before[g] for g in ("a", "b", "c")} if before else None,
         "ages": ages,
         "age_texts": age_texts(ages, t),
     }

@@ -279,8 +279,11 @@ portraits; the published size is the height. With these defaults my test saves h
   edition. When the rules do not place your league, the league above and below switch
   themselves off and show as off in Settings instead of a guess; they come back once a
   later save places it.
-- **One control for most people.** Settings → Basic asks only how far pictures reach at
-  other clubs: fewer, default or more (half or one and a half times every share). Settings
+- **Choose who gets a picture.** In Settings → Basic, pick your club only, your club
+  and league, or everyone (default). Your club includes youth teams and players you
+  loan out. The group counts update as you choose. Narrowing the scope cancels automatic
+  requests outside it and keeps existing pictures, manual requests, group pins and your
+  cutoff settings. When other clubs are included, you can also adjust reach. Settings
   → Advanced → Cutoffs shows each share with the CA or PA it works out to in your latest
   save ("≈ CA 84+") and a live count for each group. Manual mode turns your league's
   shares into fixed numbers, converted from the latest save so the same players stay
