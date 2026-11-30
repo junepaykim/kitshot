@@ -107,8 +107,20 @@ class PlayerPageFilter(player_queries.PlayerFilter):
     """The page lists the picture targets unless asked for everyone (Phase 17h, spec 7)."""
 
     @classmethod
-    def from_query(cls, params: Mapping[str, str]) -> PlayerPageFilter:
-        """From the page's query string; anything malformed falls back to its default."""
+    def from_query(
+        cls, params: Mapping[str, str], *, hide_abilities: bool = False
+    ) -> PlayerPageFilter:
+        """From the page's query string; anything malformed falls back to its default. While
+        CA and PA are hidden (display.hide_abilities) their ranges are ignored and only
+        `player_queries.PLAIN_SORTS` sort, by name unless asked."""
+        f = cls._parse(params)
+        if not hide_abilities:
+            return f
+        sort = _choice(params.get("sort"), player_queries.PLAIN_SORTS, "name")
+        return replace(f, ca_min=None, ca_max=None, pa_min=None, pa_max=None, sort=sort)
+
+    @classmethod
+    def _parse(cls, params: Mapping[str, str]) -> PlayerPageFilter:
         get = params.get
         return cls(
             q=(get("q") or "").strip()[:100],
@@ -365,6 +377,8 @@ GALLERY_SORTS = {
     "name": "p.name COLLATE NOCASE, i.id DESC, i.unique_id",
     "ca": "p.ca DESC, p.pa DESC, i.id DESC, i.unique_id",
 }
+GALLERY_PLAIN_SORTS = {k: v for k, v in GALLERY_SORTS.items() if k != "ca"}
+"""The wall's sorts while CA and PA are hidden (display.hide_abilities)."""
 GALLERY_GROUPS = ("any", "a", "b", "c")
 
 
@@ -380,16 +394,20 @@ class GalleryFilter:
     page: int = 1
 
     @classmethod
-    def from_query(cls, params: Mapping[str, str]) -> GalleryFilter:
-        """From the page's query string; anything malformed falls back to its default."""
+    def from_query(
+        cls, params: Mapping[str, str], *, hide_abilities: bool = False
+    ) -> GalleryFilter:
+        """From the page's query string; anything malformed falls back to its default. No
+        sort by CA while it is hidden (display.hide_abilities)."""
         get = params.get
         group = get("group")
+        sorts = GALLERY_PLAIN_SORTS if hide_abilities else GALLERY_SORTS
         return cls(
             q=(get("q") or "").strip()[:100],
             where=_choice(get("where"), WHERE_FILTERS, "any"),
             group=group if group in GALLERY_GROUPS else "any",
             role=_choice(get("role"), ROLES, "any"),
-            sort=_choice(get("sort"), GALLERY_SORTS, "new"),
+            sort=_choice(get("sort"), sorts, "new"),
             page=_page(get("page")),
         )
 
@@ -631,18 +649,26 @@ class ClubPageFilter(club_queries.ClubFilter):
     """My Club workspace filters with request parsing and URL generation."""
 
     @classmethod
-    def from_query(cls, params: Mapping[str, str]) -> ClubPageFilter:
+    def from_query(
+        cls, params: Mapping[str, str], *, hide_abilities: bool = False
+    ) -> ClubPageFilter:
+        """While CA and PA are hidden (display.hide_abilities), only `PLAIN_SORTS` sort."""
         get = params.get
         tab = get("tab")
         status = get("status")
         origin = get("origin")
         sort = get("sort")
+        sorts, default = (
+            (club_queries.PLAIN_SORTS, club_queries.PLAIN_DEFAULT_SORT)
+            if hide_abilities
+            else (club_queries.SORTS, club_queries.DEFAULT_SORT)
+        )
         return cls(
             tab=tab if tab in club_queries.TABS else "first_team",
             status=status if status in club_queries.STATUS_FILTERS else "all",
             origin=origin if origin in club_queries.ORIGIN_FILTERS else "all",
             q=(get("q") or "").strip()[:100],
-            sort=sort if sort in club_queries.SORTS else club_queries.DEFAULT_SORT,
+            sort=sort if sort in sorts else default,
         )
 
     def params(self, **changes: Any) -> dict[str, Any]:

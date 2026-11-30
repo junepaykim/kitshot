@@ -410,6 +410,9 @@ framing = "face"
 # sidebar change these too, as one change you can undo.
 language = "auto"                   # auto, en (English) or ko (한국어)
 theme = "auto"                      # auto, light or dark
+# No CA or PA anywhere in the window, nor anything that gives them away: no columns, filters
+# or sorting by them, no cut a player met, no league's cut as a number (user, 2026-11-29).
+hide_abilities = true
 
 [notifications]
 # The tray's "New pictures" notification once drawing stops (Windows app). false: not shown;

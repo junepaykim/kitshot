@@ -20,7 +20,11 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from support.web import KOREAN_WINDOWS, client_for, fake_worker, post_player_action, synced
 
+from kitshot.core.classify import Why
+from kitshot.core.cutoffs import Met
+from kitshot.i18n import Translator
 from kitshot.runtime.worker_service import WorkerService
+from kitshot.web.messages import why_chip, why_chips, why_lines, why_sentence
 from kitshot.web.queries import PlayerPageFilter
 
 MINE = 1001
@@ -272,24 +276,50 @@ def test_custom_photo_is_shown_on_both_pages_and_keeps_the_ai_picture_in_history
     assert "Mine Player" in rows(env.client.get("/players?picture=review").text)
 
 
-def test_age_is_visible_and_ca_and_pa_are_hidden_by_default(env: Env) -> None:
+def hide_abilities(env: Env, hide: bool = True) -> None:
+    """Settings' Hide CA/PA (display.hide_abilities), on by default; the tests' world shows them."""
+    reply = env.client.post(
+        "/settings/save", data={"display.hide_abilities": "on" if hide else "off"}
+    )
+    assert reply.json()["ok"]
+
+
+def test_ca_and_pa_show_while_settings_do_not_hide_them(env: Env) -> None:
     page = env.client.get("/players?shown=everyone").text
-    assert 'data-show-player-abilities aria-controls="players-table"' in bulk_bar(page)
-    assert "Show CA/PA" in bulk_bar(page)
+    assert "data-show-player-abilities" not in page and "data-player-ability" not in page
+    head = page[page.index("<thead>") : page.index("</thead>")]
+    assert re.findall(r'<th class="num">([^<]+)</th>', head) == ["Age", "CA", "PA"]
+    row = rows(page)["Famous Striker"]
+    assert re.findall(r'<td class="num">([^<]+)</td>', row)[1:] == ["185", "190"]
+    assert names(filter_form(page)).count("ca_min") == 1
+    assert '<option value="ca" selected>Sort by CA</option>' in page
+    # Best first by default.
+    assert list(rows(page)) == ["Famous Striker", "Rival Kid", "Mine Player"]
+
+
+def test_hidden_ca_and_pa_leave_no_column_filter_or_sort(env: Env) -> None:
+    """Hide CA/PA (user, 2026-11-29): nothing on the page gives them away, and the query string
+    cannot ask for a range or an order by them."""
+    hide_abilities(env)
+    page = env.client.get("/players?shown=everyone").text
     head = page[page.index("<thead>") : page.index("</thead>")]
     assert re.findall(r'<th class="num">([^<]+)</th>', head) == ["Age"]
-    assert re.findall(r'<th class="num" data-player-ability hidden>([^<]+)</th>', head) == [
-        "CA",
-        "PA",
-    ]
-    row = rows(page)["Famous Striker"]
-    assert re.search(r'<td class="num">\d+</td>', row)
-    assert re.findall(r'<td class="num" data-player-ability hidden>([^<]+)</td>', row) == [
-        "185",
-        "190",
-    ]
+    assert ">CA<" not in page and ">PA<" not in page and "185" not in page
+    assert names(filter_form(page)) == [*MAIN, "shown", "league", "origin", "role", "scope"]
+    sorts = re.findall(r'<option value="(\w+)"[^>]*>Sort by', page)
+    assert sorts == ["name", "age", "club"]
+    assert '<option value="name" selected>Sort by name</option>' in page
+    assert list(rows(page)) == ["Famous Striker", "Mine Player", "Rival Kid"]  # by name
+    asked = env.client.get("/players?shown=everyone&sort=ca&ca_min=150").text
+    assert list(rows(asked)) == ["Famous Striker", "Mine Player", "Rival Kid"]
+    # The range is ignored, so no filter is on.
+    assert "filter-clear" not in env.client.get("/players?ca_min=150&pa_max=1").text
+    f = PlayerPageFilter.from_query({"sort": "pa", "pa_min": "1"}, hide_abilities=True)
+    assert (f.sort, f.pa_min, f.folded) == ("name", None, 0)
     korean = env.client.get("/players", headers=KOREAN_WINDOWS).text
-    assert "CA/PA 표시" in bulk_bar(korean)
+    assert "CA 최소" not in korean
+    hide_abilities(env, False)
+    assert ">CA<" in env.client.get("/players?shown=everyone").text
 
 
 def test_the_player_page_says_draw_and_redraw_too(env: Env) -> None:
@@ -377,13 +407,13 @@ def why_cell(row: str) -> str:
     return found[1].strip()
 
 
-def test_why_chips_defer_tooltips_that_reveal_ability_values(env: Env) -> None:
+def test_why_chips_name_the_cut_each_player_met(env: Env) -> None:
     page = rows(env.client.get("/players?shown=everyone").text)
     assert why_cell(page["Mine Player"]) == (
         '<span class="why-chip" title="In my club&#39;s first team">First team</span>'
     )
     assert why_cell(page["Rival Kid"]) == (
-        '<span class="why-chip" data-player-ability-title="Newgen, in my league: PA 152 (151+)">'
+        '<span class="why-chip" title="Newgen, in my league: PA 152 (151+)">'
         "My league · PA 151+</span>"
     )
     assert why_cell(page["Famous Striker"]) == ""  # no rule picks them
@@ -397,23 +427,66 @@ def test_why_chips_defer_tooltips_that_reveal_ability_values(env: Env) -> None:
         why_cell(korean["Mine Player"]) == '<span class="why-chip" title="내 구단 1군">1군</span>'
     )
     assert why_cell(korean["Rival Kid"]) == (
-        '<span class="why-chip" data-player-ability-title="생성 선수, 내 리그: PA 152 (151+)">'
-        "내 리그 · PA 151+</span>"
+        '<span class="why-chip" title="생성 선수, 내 리그: PA 152 (151+)">내 리그 · PA 151+</span>'
     )
     detail = env.client.get(f"/players/{KID}", headers=KOREAN_WINDOWS).text
     assert "생성 선수, 내 리그: PA 152 (151+)" in detail
+    assert "<tr><th>CA / PA</th><td>90 / 152</td></tr>" in detail
 
 
-def test_legacy_reasons_hide_ability_values_by_default(env: Env) -> None:
-    """Rows with older reason text follow the same visibility preference."""
+def test_hidden_ca_and_pa_leave_the_cut_out_of_the_reasons(env: Env) -> None:
+    """ "My league", not "My league · PA 151+"; the player page has no CA / PA either."""
+    hide_abilities(env)
+    page = rows(env.client.get("/players").text)
+    assert why_cell(page["Rival Kid"]) == (
+        '<span class="why-chip" title="Newgen, in my league">My league</span>'
+    )
+    korean = rows(env.client.get("/players", headers=KOREAN_WINDOWS).text)
+    assert why_cell(korean["Rival Kid"]) == (
+        '<span class="why-chip" title="생성 선수, 내 리그">내 리그</span>'
+    )
+    detail = env.client.get(f"/players/{KID}").text
+    assert "Newgen, in my league<" in detail
+    assert "CA / PA" not in detail and "152" not in detail and "151" not in detail
+
+
+def test_hidden_reasons_name_where_and_what_but_no_cut() -> None:
+    en, ko = Translator("en"), Translator("ko")
+    everywhere = Why("cut", met=Met("CA", 170, 165), who="newgen")
+    youth = Why("part_cut", met=Met("PA", 150, 140, share=0.05), part="youth")
+    assert why_chip(everywhere, en) == "CA 165+"
+    assert (why_chip(everywhere, en, True), why_sentence(everywhere, en, True)) == (
+        "Everywhere",
+        "Newgen, everywhere",
+    )
+    assert (why_chip(everywhere, ko, True), why_sentence(everywhere, ko, True)) == (
+        "전체 기준",
+        "생성 선수, 전체 기준",
+    )
+    assert why_chip(youth, en) == "Youth team · PA 140+"
+    assert (why_chip(youth, en, True), why_sentence(youth, en, True)) == (
+        "Youth team",
+        "In my club's youth or reserve team",
+    )
+    # Both cuts in my league: one chip once the numbers are gone.
+    league = [Why("cut", met=Met(a, 120, 110), who="newgen", where="league") for a in ("CA", "PA")]
+    assert len(why_chips({"why": league}, en)) == 2
+    assert why_chips({"why": league}, en, hide=True) == [("My league", "Newgen, in my league")]
+    assert why_lines({"why": league}, en, hide=True) == ["Newgen, in my league"]
+
+
+def test_legacy_reasons_with_ca_or_pa_go_while_they_are_hidden(env: Env) -> None:
+    """Rows with older reason text follow the same setting."""
     with sqlite3.connect(env.db_path) as conn:
         conn.execute("UPDATE players SET why = NULL WHERE unique_id = ?", (KID,))
     stored = "newgen in my league, PA 152 (151+)"
     korean = rows(env.client.get("/players", headers=KOREAN_WINDOWS).text)
-    assert why_cell(korean["Rival Kid"]) == (
-        f'<span class="why-legacy" data-player-ability hidden>{stored}</span>'
-    )
+    assert why_cell(korean["Rival Kid"]) == f'<span class="why-legacy">{stored}</span>'
     assert stored in env.client.get(f"/players/{KID}", headers=KOREAN_WINDOWS).text
+    hide_abilities(env)
+    assert why_cell(rows(env.client.get("/players").text)["Rival Kid"]) == ""
+    assert stored not in env.client.get(f"/players/{KID}").text
+    hide_abilities(env, False)
     with sqlite3.connect(env.db_path) as conn:
         conn.execute('UPDATE players SET why = \'[{"code": "from a later version"}]\'')
     page = rows(env.client.get("/players").text)

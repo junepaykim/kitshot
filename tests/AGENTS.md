@@ -38,6 +38,8 @@ pass without explicit user approval; fix the implementation or raise the conflic
 
 - Root fixtures: `conn` is in-memory SQLite, `config_file` writes under `tmp_path`,
   `settings` loads defaults; autouse `no_folder_detection` blocks real FM discovery.
+  `config_file` draws Animagine women and shows CA/PA (`support/config.py`); tests of the
+  real defaults opt in (`style=True`, `hide_abilities=True`) or save the setting.
 - `factories.py`: plain people/club/snapshot records, stable IDs and career/newgen filler.
 - `fakes.py`: `FakeRenderer`, `FakeTagger`, synthetic figures/backdrops and failure injection.
 - Check preview prompts against `FakeRenderer` in `integration/pipeline/test_worker.py`.

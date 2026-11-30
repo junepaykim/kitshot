@@ -1,6 +1,6 @@
 {# The age looks (Phase 17l): one table with a column per players' table, one more with staff and
-   media. Each row is a look: its number, name and, in small grey, the prompt words it draws (the
-   whole wording on hover). A column's mode is two buttons at its top. An Auto column shows its
+   media. Each row is a look: its number, name and, in small grey, a few of its prompt words
+   without a girl's or woman's (forms.BAND_TAGS). A column's mode is two buttons at its top. An Auto column shows its
    spread's four inputs, then the ages it gives each look, greyed; a Custom column has All −1 and
    All +1 (with the script), then each look's first age, empty for a look it does not use. Staff
    and media also show how many people have each look now. The greyed ages and the counts change
@@ -41,9 +41,9 @@
     </tr>
   </tbody>
   <tbody class="age-looks">
-  {% for look, (tags, wording) in look_words.items() %}
+  {% for look, tags in look_words.items() %}
     <tr>
-      <th scope="row"><span class="look-head"><span class="look-no">{{ loop.index }}</span><span class="look-name">{{ band(look) }}</span></span><span class="look-words muted small" title="{{ wording }}">{{ tags }}</span></th>
+      <th scope="row"><span class="look-head"><span class="look-no">{{ loop.index }}</span><span class="look-name">{{ band(look) }}</span></span><span class="look-words muted small">{{ tags }}</span></th>
       {% for name in tables %}{% set col = ages[name] %}{% set key = "ages." ~ name ~ "." ~ look %}
       <td data-label="{{ tr('ages.col.' ~ name) }}"><span class="age-cell">
         {% if col.auto %}<span class="age-auto{{ ' unused' if not col.cells[look].used }}" data-effective="{{ key }}">{{ age_texts[key] }}</span>

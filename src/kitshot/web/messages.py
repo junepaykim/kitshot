@@ -364,15 +364,21 @@ def _met_sentence(met: Met | None, t: Translator) -> str:
     return t("why.met_full", attr=met.attr, value=met.value, at=met.at)
 
 
-def why_chip(why: Why, t: Translator) -> str:
-    """A reason as a short chip: "My league · CA 98+", "Academy" (Phase 17h)."""
+def why_chip(why: Why, t: Translator, hide: bool = False) -> str:
+    """A reason as a short chip: "My league · CA 98+", "Academy" (Phase 17h). `hide`
+    (display.hide_abilities) leaves out the CA or PA cut: "My league"."""
     match why.code:
         case "cut":
+            where = t(f"why.where.{why.where}") if why.where else t("why.everywhere")
+            if hide:
+                return where
             met = _met_chip(why.met, t)
-            return f"{t(f'why.where.{why.where}')} · {met}" if why.where else met
+            return f"{where} · {met}" if why.where else met
         case "part":
             return t(f"why.part.{why.part}")
         case "part_cut":
+            if hide:
+                return t(f"why.part.{why.part}")
             return f"{t(f'why.part.{why.part}')} · {_met_chip(why.met, t)}"
         case "my_club_manual":
             if why.part:
@@ -381,11 +387,17 @@ def why_chip(why: Why, t: Translator) -> str:
     return t(f"why.{why.code}")
 
 
-def why_sentence(why: Why, t: Translator) -> str:
-    """A reason in full: a chip's tooltip, and a line on the player page."""
+def why_sentence(why: Why, t: Translator, hide: bool = False) -> str:
+    """A reason in full: a chip's tooltip, and a line on the player page. `hide`
+    (display.hide_abilities) leaves out the CA or PA value and its cut."""
     match why.code:
         case "cut":
-            who, met = t(f"why.who.{why.who}"), _met_sentence(why.met, t)
+            who = t(f"why.who.{why.who}")
+            if hide:
+                if why.where is None:
+                    return t("why.full.cut_everywhere_hidden", who=who)
+                return t("why.full.cut_hidden", who=who, where=t(f"why.full.where.{why.where}"))
+            met = _met_sentence(why.met, t)
             if why.where is None:
                 return t("why.full.cut_everywhere", who=who, met=met)
             return t("why.full.cut", who=who, where=t(f"why.full.where.{why.where}"), met=met)
@@ -393,6 +405,8 @@ def why_sentence(why: Why, t: Translator) -> str:
             return t(f"why.full.part.{why.part}")
         case "part_cut":
             part = t(f"why.full.part.{why.part}")
+            if hide:
+                return part
             return t("why.full.part_cut", part=part, met=_met_sentence(why.met, t))
         case "my_club_manual":
             part = t(f"why.part.{why.part}") if why.part else ""
@@ -402,23 +416,34 @@ def why_sentence(why: Why, t: Translator) -> str:
     return t(f"why.full.{why.code}")
 
 
-def why_chips(row: Mapping[str, Any], t: Translator) -> list[tuple[str, str, bool]] | None:
-    """The Players list's Why: chip, tooltip, and whether the tooltip reveals a CA/PA value.
+def legacy_reasons(row: Mapping[str, Any], hide: bool = False) -> list[str]:
+    """An older row's stored English reasons; with `hide`, none that names a CA or PA."""
+    reasons = list(row.get("reasons") or ())
+    if hide:
+        return [r for r in reasons if "CA " not in r and "PA " not in r]
+    return reasons
 
-    Tracking has its own tag. Older rows use their stored English reasons instead.
-    """
+
+def why_chips(
+    row: Mapping[str, Any], t: Translator, hide: bool = False
+) -> list[tuple[str, str]] | None:
+    """The Players list's Why: each chip with its sentence as the tooltip. Tracking has its own
+    tag. Older rows use their stored English reasons instead (None). With `hide`, two cuts in
+    the same place (CA and PA) are one chip."""
     whys = row.get("why")
     if whys is None:
         return None
-    return [(why_chip(w, t), why_sentence(w, t), w.met is not None) for w in whys if not w.tracking]
+    chips = [(why_chip(w, t, hide), why_sentence(w, t, hide)) for w in whys if not w.tracking]
+    return list(dict.fromkeys(chips)) if hide else chips
 
 
-def why_lines(row: Mapping[str, Any], t: Translator) -> list[str]:
+def why_lines(row: Mapping[str, Any], t: Translator, hide: bool = False) -> list[str]:
     """Every reason in full (the player page); the stored English ones for an older row."""
     whys = row.get("why")
     if whys is None:
-        return list(row.get("reasons") or ())
-    return [why_sentence(w, t) for w in whys]
+        return legacy_reasons(row, hide)
+    lines = [why_sentence(w, t, hide) for w in whys]
+    return list(dict.fromkeys(lines)) if hide else lines
 
 
 def why_tracking(row: Mapping[str, Any], t: Translator) -> str:

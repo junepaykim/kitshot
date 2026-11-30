@@ -275,6 +275,21 @@ def test_per_tab_filters_status_origin_search_and_sort(env: Env) -> None:
     ]
 
 
+def test_hidden_ca_and_pa_leave_my_club_rows_and_sorts(env: Env) -> None:
+    """Hide CA/PA (user, 2026-11-29): no CA or PA under a name, no sort by them, by name instead."""
+    page = env.client.get("/club").text
+    assert re.search(r"<span>CA \d+</span>", page)
+    assert '<option value="ca" selected>' in page
+    assert env.client.post("/settings/save", data={"display.hide_abilities": "on"}).json()["ok"]
+    page = env.client.get("/club").text
+    assert not re.search(r"<span>(?:CA|PA) \d+</span>", page)
+    sorts = re.search(r'<select name="sort"[^>]*>(.*?)</select>', page, re.DOTALL)
+    assert sorts and re.findall(r'<option value="(\w+)"', sorts[1]) == ["name", "age"]
+    assert '<option value="name" selected>' in sorts[1]
+    by_name = [FT_APPLIED, FT_PHOTO, FT_UNAPPLIED]
+    assert _row_uids(page) == _row_uids(env.client.get("/club?sort=pa").text) == by_name
+
+
 def test_kit_strip_renders_when_fm_install_dir_is_missing(
     config_file: Path, tmp_path: Path
 ) -> None:

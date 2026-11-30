@@ -64,6 +64,13 @@ SORTS = {
     "age": "p.age, p.name COLLATE NOCASE",
     "club": "c.name COLLATE NOCASE, p.ca DESC",
 }
+PLAIN_SORTS = {
+    "name": SORTS["name"],
+    "age": SORTS["age"],
+    "club": "c.name COLLATE NOCASE, p.name COLLATE NOCASE",
+}
+"""The sorts while CA and PA are hidden (display.hide_abilities): none orders by them, not even
+to break a tie, as the order would give them away."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,16 +266,21 @@ def player_count(conn: sqlite3.Connection, career_id: int, f: PlayerFilter) -> i
 
 
 def players_page(
-    conn: sqlite3.Connection, career_id: int, f: PlayerFilter, per_page: int = PER_PAGE
+    conn: sqlite3.Connection,
+    career_id: int,
+    f: PlayerFilter,
+    per_page: int = PER_PAGE,
+    *,
+    hide_abilities: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """One page and the total number of matches. The unique ID breaks sort ties in both
-    the page of IDs and the final result."""
+    the page of IDs and the final result. `hide_abilities` sorts by PLAIN_SORTS."""
     where, args = _where(f, career_id)
     total = player_count(conn, career_id, f)
     if f.photo == "none" and not total:
         # An incomplete photo scan cannot supply any confirmed blanks.
         return [], 0
-    order = f"{SORTS[f.sort]}, p.unique_id"
+    order = f"{(PLAIN_SORTS if hide_abilities else SORTS)[f.sort]}, p.unique_id"
     window = (
         f"SELECT p.unique_id{_count_from(f'{where} {order}')} WHERE {where}"
         f" ORDER BY {order} LIMIT ? OFFSET ?"

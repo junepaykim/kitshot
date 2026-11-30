@@ -100,6 +100,7 @@ LABELLED_IN_FULL = frozenset(
         "reference.enabled",
         "display.language",
         "display.theme",
+        "display.hide_abilities",
         "notifications.new_pictures",
         "updates.check",
         "updates.show_whats_new",
@@ -153,26 +154,26 @@ GROUP_LIST_KEYS = frozenset({"schedule.auto_groups"})
 
 BAND_TAGS = {
     "W01": "child",
-    "W02": "young girl",
+    "W02": "aged down",
     "W03": "youthful face",
-    "W04": "young teenage girl, round face",
-    "W05": "young teenage girl",
-    "W06": "young adult woman",
-    "W07": "young woman, adult",
-    "W08": "adult woman, mature face",
-    "W09": "mature female, adult woman",
-    "W10": "mature female, older woman",
-    "W11": "middle-aged woman, subtle wrinkles",
-    "W12": "older woman, graceful",
+    "W04": "teenage, round face",
+    "W05": "teenage",
+    "W06": "young adult",
+    "W07": "adult",
+    "W08": "adult, mature face",
+    "W09": "mature, adult",
+    "W10": "mature, older",
+    "W11": "middle-aged, subtle wrinkles",
+    "W12": "older, graceful",
 }
-"""One or two words of each age wording's prompt, shown with its name (core.age.WORDINGS).
-Every table's looks draw these words, staff's and media's too (Phase 17l: they showed none)."""
+"""One or two words of each age wording's prompt, shown with its name (core.age.WORDINGS), with
+no word for a girl, woman or female: men and women are chosen in Settings, so a look's words
+fit both (user, 2026-11-29). The prompt's wording itself is unchanged (ground rule 2)."""
 
 
-def look_words() -> dict[str, tuple[str, str]]:
-    """Each look's short prompt words and its whole wording, for the age tables' rows: shown
-    as they are drawn, never changed here (ground rule 2)."""
-    return {look: (BAND_TAGS[look], wording.text) for look, wording in WORDINGS.items()}
+def look_words() -> dict[str, str]:
+    """Each look's short words, for the age tables' rows."""
+    return {look: BAND_TAGS[look] for look in WORDINGS}
 
 
 def is_age_mode(key: str) -> bool:

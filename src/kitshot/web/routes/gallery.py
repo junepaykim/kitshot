@@ -21,12 +21,16 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
     def wall(request: Request, conn: sqlite3.Connection) -> dict[str, Any]:
         career = load_career(conn)
+        settings = deps.settings_now(conn)
+        hide = settings.display.hide_abilities
         f, rows, total, pages = queries.one_page(
             lambda asked: queries.gallery_page(conn, career.id, asked) if career else ([], 0),
-            GalleryFilter.from_query(request.query_params),
+            GalleryFilter.from_query(request.query_params, hide_abilities=hide),
             queries.GALLERY_PER_PAGE,
         )
         return {
+            "settings": settings,
+            "sorts": queries.GALLERY_PLAIN_SORTS if hide else queries.GALLERY_SORTS,
             "f": f,
             "rows": rows,
             "total": total,
@@ -46,7 +50,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             wheres=queries.WHERE_FILTERS,
             groups=queries.GALLERY_GROUPS,
             roles=queries.ROLES,
-            sorts=queries.GALLERY_SORTS,
             **wall(request, conn),
         )
 

@@ -31,24 +31,29 @@ def save(client: TestClient, **values: str) -> dict:
     return client.post("/settings/save", data=values).json()
 
 
-def test_each_band_tag_is_part_of_its_wording() -> None:
+def test_each_band_tag_is_part_of_its_wording_and_fits_men_and_women() -> None:
+    """Men and women are chosen in Settings, so a look's words name neither (user, 2026-11-29)."""
     assert list(BAND_TAGS) == list(WORDINGS)
+    gendered = {"girl", "boy", "woman", "man", "female", "male"}
     for wording, tags in BAND_TAGS.items():
         for tag in tags.split(", "):
             assert tag in WORDINGS[wording].text, wording
+            assert not gendered & set(tag.split()), wording
 
 
 def test_age_looks_are_named_with_their_words_and_an_empty_cell_is_not_used(
     client: TestClient,
 ) -> None:
-    """Each look is a numbered row with its name and, in grey, the prompt words it draws (the
-    whole wording on hover); a look a table leaves out is an empty cell, "Not used", stored as
-    "-" (Phase 17l; "-" before)."""
+    """Each look is a numbered row with its name and, in grey, a few of its prompt words; a look
+    a table leaves out is an empty cell, "Not used", stored as "-" (Phase 17l; "-" before)."""
     page = unescape(client.get("/settings/advanced").text)
     assert (
         '<span class="look-no">1</span><span class="look-name">Child face</span></span>'
-        f'<span class="look-words muted small" title="{WORDINGS["W01"].text}">child</span>'
+        '<span class="look-words muted small">child</span>'
     ) in page
+    assert '<span class="look-words muted small">young adult</span>' in page
+    for word in ("girl", "woman", "female"):
+        assert word not in page.split('class="age-looks"')[1].split("</tbody>")[0]
     assert '<span class="look-no">6</span><span class="look-name">Young adult</span>' in page
     assert '<span class="look-no">11</span><span class="look-name">Middle-aged look</span>' in page
     assert '<span class="look-no">12</span><span class="look-name">Senior look</span>' in page

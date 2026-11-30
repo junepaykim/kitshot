@@ -38,7 +38,8 @@ NONE = "–"
 class CutoffView:
     effective: dict[str, str]
     """Setting key to its value in the latest save, in grey beside the field: a share's cut
-    ("≈ CA 84+"), a number's share ("≈ top 12%"); NONE without one."""
+    ("≈ CA 84+", "" while CA and PA are hidden), a number's share ("≈ top 12%"); NONE without
+    one."""
     leagues: list[FoundLeague] = field(default_factory=list)
     synced: bool = False
     off: tuple[str, ...] = ()
@@ -62,11 +63,15 @@ def tier_summary(
 def effective_texts(
     settings: Settings, stats: dict[str, ScopeStats], t: Translator
 ) -> dict[str, str]:
-    """Every cutoff cell's live value as text, by setting key."""
+    """Every cutoff cell's live value as text, by setting key. A share's cut is a CA or PA:
+    none while they are hidden (display.hide_abilities)."""
     no_photo = settings.no_photo.enabled
+    hide = settings.display.hide_abilities
     out: dict[str, str] = {}
 
     def cut_text(scope: str, cell: str, share: float | None) -> str:
+        if hide:
+            return ""
         if share is None or scope not in stats:
             return NONE
         _, attribute = split_cell(cell)

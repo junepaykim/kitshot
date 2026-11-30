@@ -364,37 +364,6 @@ clocks();
   }
 })();
 
-// Reveal roster ability values only after opting in, including the Why tooltips.
-(function playerAbilities() {
-  const toggle = document.querySelector("[data-show-player-abilities]");
-  const table = document.getElementById("players-table");
-  if (!toggle || !table) return;
-  const values = table.querySelectorAll("[data-player-ability]");
-  const tips = table.querySelectorAll("[data-player-ability-title]");
-  const empty = table.querySelector("[data-players-empty]");
-  const key = "kitshot.players-show-abilities";
-  const update = () => {
-    const show = toggle.checked;
-    values.forEach((el) => { el.hidden = !show; });
-    tips.forEach((el) => {
-      if (show) el.title = el.dataset.playerAbilityTitle;
-      else el.removeAttribute("title");
-    });
-    if (empty) empty.colSpan = table.tHead.rows[0].querySelectorAll("th:not([hidden])").length;
-  };
-  const restore = () => {
-    try { toggle.checked = sessionStorage.getItem(key) === "1"; } catch (e) { /* no storage */ }
-    update();
-  };
-  toggle.addEventListener("change", () => {
-    try { sessionStorage.setItem(key, toggle.checked ? "1" : "0"); } catch (e) { /* no storage */ }
-    update();
-  });
-  window.addEventListener("pageshow", restore);
-  restore();
-  toggle.closest("label").hidden = false;
-})();
-
 // A table whose box scrolls sideways only when it does not fit (Phase 17g, data-fit): while it
 // fits, the box lets the page scroll it, so its column titles can stay at the top (style.css).
 document.querySelectorAll(".table-wrap[data-fit]").forEach((wrap) => {

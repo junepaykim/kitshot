@@ -25,10 +25,18 @@ def old_style(text: str) -> str:
     return text
 
 
-def write_config(tmp_path: Path, *, style: bool = False) -> Path:
+HIDE_ABILITIES_LINE = "hide_abilities = true"
+"""CA and PA are hidden by default (user, 2026-11-29); the pages' tests were written showing them."""
+
+
+def write_config(tmp_path: Path, *, style: bool = False, hide_abilities: bool = False) -> Path:
     """A defaults file whose FM27 user, FM27 install and data folders are under tmp_path. It
-    draws Animagine women (`old_style`); `style=True` keeps the real picture style."""
+    draws Animagine women (`old_style`); `style=True` keeps the real picture style. It shows
+    CA and PA unless `hide_abilities` keeps the real default."""
     text = DEFAULTS_PATH.read_text(encoding="utf-8")
+    assert text.count(HIDE_ABILITIES_LINE) == 1
+    if not hide_abilities:
+        text = text.replace(HIDE_ABILITIES_LINE, "hide_abilities = false")
     assert FM_USER_LINE in text and FM_INSTALL_LINE in text
     text = text.replace(FM_USER_LINE, f'fm_user_dir = "{(tmp_path / "fm").as_posix()}"')
     text = text.replace(

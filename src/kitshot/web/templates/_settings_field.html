@@ -62,7 +62,8 @@
 {# Label | control | default and ↺, on one grid in every card (Phase 17j). A row with several
    controls (tick boxes, buttons, a stepper) is a div: a label would pass a click on its name
    to the first of them. The group tick boxes take the control and default columns, on one line
-   with their default (Phase 17k). A "settings.hint.<name>" is a quiet line under the control. #}
+   with their default (Phase 17k), and so do the automatic range's buttons, wider than the
+   control column (user, 2026-11-29). A "settings.hint.<name>" is a quiet line under the control. #}
 {% macro scope_attrs(min_scope, unavailable) -%}
   {%- if min_scope %} data-min-scope="{{ min_scope }}"{% if unavailable %} data-unavailable{% endif %}{% endif -%}
 {%- endmacro %}
@@ -71,7 +72,7 @@
   {% set unavailable = off %}
   {% set off = off or (min_scope and values["cutoffs.scope"] not in (min_scope, "all")) %}
   {% set box = "div" if fd.kind == "groups" or fd.control in ("segmented", "stepper") else "label" %}
-  {% set wide = fd.kind == "groups" %}
+  {% set wide = fd.kind == "groups" or fd.key == "cutoffs.scope" %}
   {% set name = fd.key.rsplit(".", 1)[-1] %}
   <{{ box }} class="field {{ 'changed' if fd.changed }} {{ 'error' if fd.key in errors }} {{ 'off' if off }}{{ ' wide' if wide }}" data-field{{ scope_attrs(min_scope, unavailable) }}>
     {% set field_tip = "settings.field_tip." ~ name %}

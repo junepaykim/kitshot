@@ -488,6 +488,7 @@ def build_settings(
         display=DisplaySettings(
             language=one_of("display.language", LANGUAGE_CHOICES),
             theme=one_of("display.theme", THEME_CHOICES),
+            hide_abilities=v["display.hide_abilities"],
         ),
         notifications=NotificationSettings(new_pictures=v["notifications.new_pictures"]),
         updates=UpdateSettings(

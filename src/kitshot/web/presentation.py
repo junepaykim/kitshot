@@ -27,6 +27,7 @@ from kitshot.web.messages import (
     clock,
     drawing_key,
     duration,
+    legacy_reasons,
     side_line,
     why_chips,
     why_lines,
@@ -118,6 +119,7 @@ class HtmlText:
 
 def text_context(tr: Translator, settings: Settings) -> dict[str, Any]:
     """What every template needs to speak the request's language and wear its theme."""
+    hide = settings.display.hide_abilities
     return {
         "t": HtmlText(tr),
         "tr": tr,
@@ -130,9 +132,11 @@ def text_context(tr: Translator, settings: Settings) -> dict[str, Any]:
         "drawing_key": lambda kind: drawing_key(kind, tr, "dash.worker.drawing"),
         "grp": lambda group: group_chip(group, tr),
         "band": lambda wording: band_name(wording, tr),
-        # A player's reasons in the request's language (Phase 17h).
-        "why_chips": lambda row: why_chips(row, tr),
-        "why_lines": lambda row: why_lines(row, tr),
+        # A player's reasons in the request's language (Phase 17h), without CA or PA while
+        # they are hidden (display.hide_abilities).
+        "why_chips": lambda row: why_chips(row, tr, hide),
+        "why_lines": lambda row: why_lines(row, tr, hide),
+        "legacy_reasons": lambda row: legacy_reasons(row, hide),
         "why_tracking": lambda row: why_tracking(row, tr),
     }
 

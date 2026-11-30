@@ -108,7 +108,7 @@ def test_appearance_holds_age_looks_then_how_players_look(client: TestClient) ->
         ]
         assert '<span class="look-name">Veteran look</span>' in html
         assert '<span class="look-name">Senior look</span>' in html
-        assert ">older woman, graceful</span>" in html
+        assert ">older, graceful</span>" in html
     korean = appearance(client, **KOREAN_WINDOWS)
     assert '<h2 class="tab-title">외형</h2>' in korean and "<legend>나이 표현" in korean
 

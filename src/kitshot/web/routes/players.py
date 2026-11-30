@@ -40,11 +40,15 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     @router.get("/players", response_class=HTMLResponse)
     def players(request: Request, conn: sqlite3.Connection = Conn) -> Response:
         career = load_career(conn)
+        settings = settings_now(conn)
+        hide = settings.display.hide_abilities
         f, rows, total, pages = queries.one_page(
             lambda asked: (
-                player_queries.players_page(conn, career.id, asked) if career else ([], 0)
+                player_queries.players_page(conn, career.id, asked, hide_abilities=hide)
+                if career
+                else ([], 0)
             ),
-            PlayerPageFilter.from_query(request.query_params),
+            PlayerPageFilter.from_query(request.query_params, hide_abilities=hide),
             player_queries.PER_PAGE,
         )
         club_name = None
@@ -63,6 +67,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "players.html",
             conn,
             career=career,
+            settings=settings,
             f=f,
             rows=rows,
             total=total,
@@ -78,7 +83,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             scopes=queries.SCOPES,
             shown_options=queries.SHOWN,
             everyone=everyone if everyone and everyone > total else None,
-            sorts=list(queries.SORTS),
+            sorts=list(player_queries.PLAIN_SORTS if hide else queries.SORTS),
             here=str(request.url.path) + ("?" + request.url.query if request.url.query else ""),
         )
 

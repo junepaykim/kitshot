@@ -262,17 +262,25 @@ def test_running_holds_the_notification_and_the_hint(client: TestClient) -> None
     assert "끄면 FM27이 켜져 있는 동안 그리기를 멈춥니다." in korean
 
 
-def test_the_group_ticks_take_one_line_with_their_default(client: TestClient) -> None:
+@pytest.mark.parametrize(
+    ("key", "last"),
+    [("schedule.auto_groups", 'value="c"'), ("cutoffs.scope", 'value="all"')],
+)
+def test_the_group_ticks_and_the_scope_take_one_line_with_their_default(
+    client: TestClient, key: str, last: str
+) -> None:
+    """The automatic range's three buttons too, wider than the control column (user,
+    2026-11-29)."""
     page = client.get("/settings/advanced").text
     ticks = re.search(
-        r'<div class="field[^"]*" data-field>(?:(?!</div>).)*?schedule\.auto_groups.*?</div>',
+        rf'<div class="field[^"]*" data-field>(?:(?!</div>).)*?{re.escape(key)}.*?</div>',
         page,
         re.DOTALL,
     )[0]
     assert re.match(r'<div class="field +wide"', ticks)
     control = re.search(r'<span class="control">(.*)', ticks, re.DOTALL)[1]
-    # The default and ↺ are inside the control's span, after the three ticks.
-    assert control.index('value="c"') < control.index('class="field-note"')
+    # The default and ↺ are inside the control's span, after the last choice.
+    assert control.index(last) < control.index('class="field-note"')
     assert 'class="field-note"' not in ticks.split('<span class="control">')[0]
 
 

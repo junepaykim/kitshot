@@ -126,6 +126,12 @@ def test_filters_and_sorts(env: Env) -> None:
     # Anything malformed falls back to its default.
     f = GalleryFilter.from_query({"where": "moon", "group": "z", "sort": "x", "page": "-3"})
     assert f == GalleryFilter()
+    # No sort by CA while CA and PA are hidden (user, 2026-11-29).
+    assert '<option value="ca"' in env.client.get("/gallery").text
+    assert env.client.post("/settings/save", data={"display.hide_abilities": "on"}).json()["ok"]
+    assert '<option value="ca"' not in env.client.get("/gallery").text
+    assert get("sort=ca") == get("")  # newest first, the default
+    assert GalleryFilter.from_query({"sort": "ca"}, hide_abilities=True).sort == "new"
 
 
 def test_the_search_is_the_players_pages(env: Env) -> None:

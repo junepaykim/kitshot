@@ -48,6 +48,9 @@ SORTS = {
     "age": "p.age, p.name COLLATE NOCASE",
 }
 DEFAULT_SORT = "ca"
+PLAIN_SORTS = {k: v for k, v in SORTS.items() if k not in ("ca", "pa")}
+"""The sorts while CA and PA are hidden (display.hide_abilities)."""
+PLAIN_DEFAULT_SORT = "name"
 
 _BASE = "p.career_id = ? AND p.present = 1 AND p.in_scope = 1"
 _PLAYER = "p.is_staff = 0 AND p.media_role IS NULL"

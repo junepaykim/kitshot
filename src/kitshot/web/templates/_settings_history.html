@@ -18,13 +18,16 @@
     {% endif %}
     {% if h.summary %}<div class="small muted">{{ h.summary }}</div>{% endif %}
     {% if e.report and e.report.changes %}
-    <details><summary>{{ t("history.changed", count=e.report.changed_total) }}{% if e.report.changed_total > e.report.changes|length %}{{ t("history.highest", count=e.report.changes|length) }}{% endif %}</summary>
+    {# Who moved, highest PA first; while CA and PA are hidden (display.hide_abilities) by name,
+       with no PA. #}
+    {% set abilities = not display.hide_abilities %}
+    <details><summary>{{ t("history.changed", count=e.report.changed_total) }}{% if e.report.changed_total > e.report.changes|length %}{{ t("history.highest" if abilities else "history.shown", count=e.report.changes|length) }}{% endif %}</summary>
       <div class="table-wrap"><table class="list compact">
-        <thead><tr><th>{{ t("col.player") }}</th><th class="num">PA</th><th>{{ t("col.group") }}</th></tr></thead>
+        <thead><tr><th>{{ t("col.player") }}</th>{% if abilities %}<th class="num">PA</th>{% endif %}<th>{{ t("col.group") }}</th></tr></thead>
         <tbody>
-        {% for c in e.report.changes %}
+        {% for c in (e.report.changes if abilities else e.report.changes|sort(attribute="name")) %}
           <tr><td><a href="/players/{{ c.unique_id }}">{{ c.name }}</a></td>
-            <td class="num">{{ c.pa if c.pa is not none else "?" }}</td>
+            {% if abilities %}<td class="num">{{ c.pa if c.pa is not none else "?" }}</td>{% endif %}
             <td>{{ grp(c.before) if c.before else "-" }} → {{ grp(c.after) if c.after else "-" }}</td></tr>
         {% endfor %}
         </tbody>

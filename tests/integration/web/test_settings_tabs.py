@@ -27,7 +27,7 @@ from support.web import KOREAN_WINDOWS, client_for, fake_worker
 
 from kitshot.i18n import Translator
 from kitshot.persistence import db
-from kitshot.persistence.settings import load_settings
+from kitshot.persistence.settings import DEFAULTS_PATH, load_settings
 from kitshot.pipeline.sync import run_sync
 from kitshot.platform.procs import run_quiet
 from kitshot.web.forms import describe_key, label_parts
@@ -218,6 +218,30 @@ def test_the_cutoffs_tab_shows_live_values_counts_and_the_leagues(client: TestCl
     page = unescape(client.get("/settings/advanced").text)
     assert 'data-effective="cutoffs.share.c_ca">≈ CA 80+' in page
     assert re.search(r"Light</span>\s*<strong>4</strong>", page)
+
+
+def test_hidden_ca_and_pa_leave_no_cut_number_and_no_pa_of_who_moved(client: TestClient) -> None:
+    """Hide CA/PA (user, 2026-11-29), on by default: a share's cut in the latest save is a CA
+    or PA, so none shows; the recent changes list who moved by name, without their PA. It is on
+    System, under Language and look, and the page loads again once it changes."""
+    assert load_settings(defaults_path=DEFAULTS_PATH).display.hide_abilities is True
+    assert save(client, **{"cutoffs.share.c_ca": "40"})["ok"]  # four players move
+    page = unescape(client.get("/settings/advanced").text)
+    assert '<th class="num">PA</th>' in page
+    display = page[page.index('id="section-display"') :].split("</fieldset>")[0]
+    assert re.search(r'<input type="checkbox" name="display.hide_abilities"[^>]*>', display)
+    assert "Hide CA/PA" in display
+    data = save(client, **{"display.hide_abilities": "on"})
+    assert data["ok"] and data["reload"]
+    assert data["effective"]["cutoffs.share.a_ca"] == data["effective"]["cutoffs.share.c_ca"] == ""
+    page = unescape(client.get("/settings/advanced").text)
+    assert 'data-effective="cutoffs.share.a_ca"></span>' in page and "≈ CA" not in page
+    assert '<th class="num">PA</th>' not in page and "players changed group" in page
+    # A number set by hand still shows its share.
+    data = save(client, **{"cutoffs.mode": "manual"})
+    assert data["ok"] and data["effective"]["cutoffs.manual.b_ca"].startswith("≈ top ")
+    korean = unescape(client.get("/settings/advanced", headers=KOREAN_WINDOWS).text)
+    assert "CA/PA 숨기기" in korean
 
 
 def off(page: str, key: str) -> bool:

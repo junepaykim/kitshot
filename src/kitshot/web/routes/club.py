@@ -144,7 +144,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         t: Translator,
     ) -> dict[str, Any]:
         url = urlsplit(back)
-        filters = ClubPageFilter.from_query(QueryParams(url.query if url.path == "/club" else ""))
+        filters = ClubPageFilter.from_query(
+            QueryParams(url.query if url.path == "/club" else ""),
+            hide_abilities=settings.display.hide_abilities,
+        )
         uid = member["unique_id"]
         count, visible = club_queries.roster_membership(conn, career.id, filters, uid)
         summary = club_queries.club_summary(conn, career.id)
@@ -187,7 +190,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     def club(request: Request, conn: sqlite3.Connection = Conn) -> Response:
         career = load_career(conn)
         settings = settings_now(conn)
-        f = ClubPageFilter.from_query(request.query_params)
+        hide = settings.display.hide_abilities
+        f = ClubPageFilter.from_query(request.query_params, hide_abilities=hide)
+        sorts = list(club_queries.PLAIN_SORTS if hide else club_queries.SORTS)
         photo_status = photo_index.status(conn)
         if career is None:
             return page(
@@ -205,7 +210,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 rows=[],
                 tab_order=club_queries.TABS,
                 origin_filters=club_queries.ORIGIN_FILTERS,
-                sorts=list(club_queries.SORTS),
+                sorts=sorts,
                 tier_choices=MY_CLUB_TIER_CHOICES,
                 photo_status=photo_status,
             )
@@ -234,7 +239,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             rows=rows,
             tab_order=club_queries.TABS,
             origin_filters=club_queries.ORIGIN_FILTERS,
-            sorts=list(club_queries.SORTS),
+            sorts=sorts,
             tier_choices=MY_CLUB_TIER_CHOICES,
             photo_status=photo_status,
         )

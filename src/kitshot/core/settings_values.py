@@ -415,6 +415,8 @@ class DisplaySettings:
 
     language: str
     theme: str
+    hide_abilities: bool = True
+    """No player's CA or PA in the window, nor a cut, sort or filter that gives them away."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -24,7 +24,7 @@
     </div>
     <div class="club-row-meta small muted">
       <span>{{ t("col.age") }} {{ r.age if r.age is not none else "?" }}</span>
-      {% if not r.is_staff and not r.media_role %}
+      {% if not r.is_staff and not r.media_role and not display.hide_abilities %}
       <span>CA {{ r.ca }}</span>
       {% if r.pa is not none %}<span>PA {{ r.pa }}</span>{% endif %}
       {% endif %}
