@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from factories import ABROAD, MANUAL, NEWGEN, RIVAL, player, snapshot
 from fakes import FakeRenderer, FakeTagger
+from support.clock import Clock
 from support.logs import Lines
 from support.paths import ROOT
 
@@ -50,14 +51,6 @@ def world() -> list:
         player(B_NEWGEN, name="B Newgen", ca=90, pa=152, club_id=RIVAL),
         player(A_NEWGEN, name="A Newgen", ca=160, pa=170, club_id=ABROAD),
     ]
-
-
-@dataclass
-class Clock:
-    now: float = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 @dataclass
@@ -409,7 +402,7 @@ def test_an_empty_queue_frees_the_gpu_after_a_while(env: Env) -> None:
     svc = env.service()
     run_until_idle(svc)
     assert svc.status().models_loaded
-    env.clock.now += IDLE_UNLOAD_SECONDS
+    env.clock.advance(IDLE_UNLOAD_SECONDS)
     svc.step()
     assert not svc.status().models_loaded
 
@@ -655,11 +648,11 @@ def test_in_a_worker_process_an_empty_queue_ends_the_loop_after_a_while(env: Env
     svc = env.service(link=RecordingLink())
     run_until_idle(svc)
     assert svc.exit is None
-    env.clock.now += IDLE_UNLOAD_SECONDS
+    env.clock.advance(IDLE_UNLOAD_SECONDS)
     svc.step()
     assert svc.exit is not None and svc.exit.reason == "freed"
     fresh = env.service(link=RecordingLink())
-    env.clock.now += IDLE_UNLOAD_SECONDS
+    env.clock.advance(IDLE_UNLOAD_SECONDS)
     fresh.step()
     fresh.step()
     assert fresh.exit is None  # nothing loaded, nothing to free
@@ -755,7 +748,7 @@ class Watch:
         """Look, wait out the settle time, look again."""
         assert self.poller.step() == 10.0, self.poller.status()
         assert self.poller.status().state == "settling"
-        self.env.clock.now += 10
+        self.env.clock.advance(10)
         self.poller.step()
 
     def runs(self) -> list[sqlite3.Row]:
@@ -836,10 +829,10 @@ def test_the_watcher_syncs_a_new_save_once_and_only_once(watch: Watch) -> None:
 def test_the_watcher_leaves_a_save_alone_while_it_is_being_written(watch: Watch) -> None:
     watch.save(mtime=1_800_000_000)
     assert watch.poller.step() == 10.0
-    watch.env.clock.now += 10
+    watch.env.clock.advance(10)
     watch.save(mtime=1_800_000_005)  # still being written
     assert watch.poller.step() == 10.0 and watch.source.loads == 0
-    watch.env.clock.now += 10
+    watch.env.clock.advance(10)
     watch.poller.step()
     assert watch.source.loads == 1
 
@@ -1042,7 +1035,7 @@ def test_a_save_still_being_copied_is_tried_again(
 def test_the_watcher_waits_for_a_sync_started_by_hand(watch: Watch) -> None:
     watch.save()
     watch.poller.step()
-    watch.env.clock.now += 10
+    watch.env.clock.advance(10)
     assert watch.syncer._claim("sync now")  # "Sync now" is running
     assert watch.poller.step() == 10.0
     assert watch.source.loads == 0 and "by hand" in watch.poller.status().detail

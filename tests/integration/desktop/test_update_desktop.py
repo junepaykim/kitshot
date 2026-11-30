@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.clock import Clock
 from support.desktop import FakeSyncer, FakeWorker
 
 from kitshot.cli import main
@@ -22,14 +23,6 @@ from kitshot.pipeline.publish import packs_root
 from kitshot.platform import procs
 from kitshot.runtime.update_service import UpdateStatus
 from kitshot.setup import launch
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 class Updates:
@@ -58,19 +51,19 @@ def test_the_tray_says_once_per_version_that_a_newer_one_is_out() -> None:
     assert [n for n in c.notices() if n.kind == "update"] == []
     updates.s = offer("1.0.0")
     assert [n for n in c.notices() if n.kind == "update"] == []  # looked a moment ago
-    clock.now += UPDATE_LOOK_SECONDS
+    clock.advance(UPDATE_LOOK_SECONDS)
     (notice,) = [n for n in c.notices() if n.kind == "update"]
     assert notice.title == "Kitshot 1.0.0 is available"
     assert notice.message == "You have 0.9.0. Open the dashboard to update."
     assert len(notice.title) <= NOTICE_TITLE_CHARS
-    clock.now += UPDATE_LOOK_SECONDS
+    clock.advance(UPDATE_LOOK_SECONDS)
     assert [n for n in c.notices() if n.kind == "update"] == []  # said once
     updates.s = offer("1.1.0")
-    clock.now += UPDATE_LOOK_SECONDS
+    clock.advance(UPDATE_LOOK_SECONDS)
     assert [n.title for n in c.notices() if n.kind == "update"] == ["Kitshot 1.1.0 is available"]
     # Put off with Later: not offered, not said.
     updates.s = UpdateStatus(enabled=True, current="0.9.0", latest="1.2.0", available=True)
-    clock.now += UPDATE_LOOK_SECONDS
+    clock.advance(UPDATE_LOOK_SECONDS)
     assert [n for n in c.notices() if n.kind == "update"] == []
 
 

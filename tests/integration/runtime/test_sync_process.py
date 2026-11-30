@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 from factories import ABROAD, NEWGEN, RIVAL, player, snapshot
+from support.clock import Clock
 from support.logs import Lines
 from support.paths import ROOT, TESTS
 from support.processes import has_exited
@@ -265,19 +266,11 @@ def child(tmp_path: Path, config_file: Path) -> Iterator[Child]:
         service.stop(timeout=10)
 
 
-@dataclass
-class Clock:
-    now: float = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 def poll_until_synced(poller: PollerService, clock: Clock) -> None:
     """Look, wait out the settle time, look again."""
     poller.step()
     assert poller.status().state == "settling", poller.status()
-    clock.now += 10
+    clock.advance(10)
     poller.step()
 
 

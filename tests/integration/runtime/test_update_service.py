@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from support.clock import Clock
+
 from kitshot.runtime.update_service import CHECK_EVERY, RETRY_EVERY, UpdateService
 from kitshot.setup import update
 
@@ -42,14 +44,6 @@ class Releases:
             }
             for t in self.tags
         ]
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1_000_000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 def service(tmp_path: Path, releases: Releases, **kw: Any) -> UpdateService:
@@ -124,19 +118,19 @@ def test_a_failed_check_keeps_what_was_known(tmp_path: Path) -> None:
 
 
 def test_a_check_is_due_once_a_day_and_sooner_after_a_failure(tmp_path: Path) -> None:
-    clock = Clock()
+    clock = Clock(now=1_000_000.0)
     releases = Releases("v1.0.0")
     s = service(tmp_path, releases, clock=clock)
     assert s.due()
     s.check_now()
     assert not s.due()
-    clock.now += CHECK_EVERY - 1
+    clock.advance(CHECK_EVERY - 1)
     assert not s.due()
-    clock.now += 1
+    clock.advance(1)
     assert s.due()
     releases.error = "offline"
     s.check_now()
-    clock.now += RETRY_EVERY
+    clock.advance(RETRY_EVERY)
     assert s.due()
 
 

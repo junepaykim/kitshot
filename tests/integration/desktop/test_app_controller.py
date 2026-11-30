@@ -7,6 +7,7 @@ import dataclasses
 import threading
 
 import pytest
+from support.clock import Clock
 from support.desktop import FakeStartup, FakeSyncer, FakeWorker, status
 
 from kitshot.desktop.app_controller import (
@@ -52,14 +53,6 @@ def job(name: str = "Jane Roe", group: str = "a") -> Job:
         strength=None,
         age=20,
     )
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 def controller(worker: FakeWorker | None = None, syncer: FakeSyncer | None = None, **kw):  # type: ignore[no-untyped-def]
@@ -282,20 +275,20 @@ def test_new_pictures_are_announced_once_when_a_run_of_drawing_ends() -> None:
     assert c.notices() == []  # the five from before the tray are not news
     for done in (6, 7, 8):
         w.s = dataclasses.replace(w.s, done=done)
-        clock.now += 20
+        clock.advance(20)
         assert c.notices() == []  # still drawing
     w.s = dataclasses.replace(w.s, state="idle", current=None)
-    clock.now += 5
+    clock.advance(5)
     assert c.notices() == []  # not quiet for long enough yet
-    clock.now += 6
+    clock.advance(6)
     (notice,) = c.notices()
     assert notice.kind == "pictures"
     assert notice.message == "3 new pictures: restart FM27 or reload the skin to see them."
-    clock.now += 60
+    clock.advance(60)
     assert c.notices() == []  # said once
     w.s = dataclasses.replace(w.s, done=9, state="waiting")
     assert c.notices() == []
-    clock.now += 11
+    clock.advance(11)
     assert [n.message for n in c.notices()] == [
         "1 new picture: restart FM27 or reload the skin to see them."
     ]
@@ -305,7 +298,7 @@ def test_the_new_pictures_notice_can_be_switched_off() -> None:
     clock, wanted, asked = Clock(), [False], []
 
     def setting() -> bool:
-        asked.append(clock.now)
+        asked.append(clock())
         return wanted[0]
 
     w = FakeWorker(status("idle", done=0, paused=False))
@@ -314,13 +307,13 @@ def test_the_new_pictures_notice_can_be_switched_off() -> None:
     w.s = dataclasses.replace(w.s, done=2)
     assert c.notices() == []  # seen now; said once quiet for 10 s
     for _ in range(3):
-        clock.now += 11
+        clock.advance(11)
         assert c.notices() == []  # off: those two are not said, now or later
     assert len(asked) == 1  # read only when the notice is due, not every tick
     wanted[0] = True
     w.s = dataclasses.replace(w.s, done=3)
     assert c.notices() == []
-    clock.now += 11
+    clock.advance(11)
     assert [n.message for n in c.notices()] == [
         "1 new picture: restart FM27 or reload the skin to see them."
     ]
@@ -336,7 +329,7 @@ def test_the_new_pictures_notice_is_shown_when_its_setting_cannot_be_read() -> N
     c.notices()
     w.s = dataclasses.replace(w.s, done=1)
     assert c.notices() == []
-    clock.now += 11
+    clock.advance(11)
     assert [n.kind for n in c.notices()] == ["pictures"]
 
 
