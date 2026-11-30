@@ -45,17 +45,15 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from kitshot.core.age import age_wording, audience
 from kitshot.core.classify import GROUP_RANK, Group
 from kitshot.core.settings_values import Settings
-from kitshot.persistence import publication
+from kitshot.persistence import club_queries, jobs, publication
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.image_store import mark_pictures_changed, save_png
-from kitshot.persistence.jobs import queue_manual as _queue
 from kitshot.persistence.sheet_store import select_sheet
 from kitshot.pipeline.publish import (
     PublishReport,
@@ -146,10 +144,6 @@ class ActionResult:
         return ", ".join(parts) or "nothing to do"
 
 
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
-
-
 def request_rank(now: float | None = None, position: int = 0) -> float:
     """Queue rank of a manual request: the newest request runs first.
 
@@ -194,6 +188,8 @@ def _refusal(p: sqlite3.Row) -> str | None:
 def _refused(why: str, **values: Any) -> ManualError:
     """A refusal as an error; with a name, the message names the player."""
     name = values.get("name")
+    if why == REFUSALS["no_failed"] and "name" in values:
+        return ManualError(f"{name} has nothing to retry", "nothing_to_retry", **values)
     return ManualError(f"{name}: {why}" if name else why, REFUSAL_CODES.get(why, ""), **values)
 
 
@@ -201,6 +197,15 @@ def _require_ai_portrait(p: sqlite3.Row) -> None:
     """A stale AI history or remove form must not change the selected custom portrait."""
     if p["custom_portrait"]:
         raise _refused(REFUSALS["custom_portrait"], name=p["name"])
+
+
+def _require_idle(p: sqlite3.Row) -> None:
+    if p["job_status"] == "running":
+        raise ManualError(
+            f"{p['name']} is being drawn right now; try again in a moment",
+            "busy",
+            name=p["name"],
+        )
 
 
 def _set_pin(conn: sqlite3.Connection, career_id: int, uid: int, pin: str | None) -> None:
@@ -263,49 +268,68 @@ def generate(
     )
 
 
-def _redraw_group(conn: sqlite3.Connection, career_id: int, p: sqlite3.Row, kind: str) -> str:
-    """The group a re-draw is drawn at. Raises ManualError(reason) if there can be none; the
-    reason leaves out the player's name, so many players' reasons can be summed up."""
+def _last_failed(conn: sqlite3.Connection, career_id: int, uid: int) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT kind, group_name FROM jobs WHERE career_id = ? AND unique_id = ?"
+        " AND status = 'failed' ORDER BY id DESC LIMIT 1",
+        (career_id, uid),
+    ).fetchone()
+
+
+def _redraw_job(
+    conn: sqlite3.Connection, career_id: int, p: sqlite3.Row, action: str
+) -> tuple[str, str, str]:
+    """Resolve a redraw or retry to its job kind, group and queue reason."""
     if why := _refusal(p):
         raise _refused(why)
     if p["pin"] == "never":
         raise _refused(REFUSALS["never"])
-    if kind == "redraw" and p["image_group"] is None:
+    if action == "redraw" and p["image_group"] is None:
         raise _refused(REFUSALS["no_picture"])
-    last_failed = conn.execute(
-        "SELECT group_name FROM jobs WHERE career_id = ? AND unique_id = ?"
-        " AND status = 'failed' ORDER BY id DESC LIMIT 1",
-        (career_id, p["unique_id"]),
-    ).fetchone()
-    group = p["group_name"] or p["image_group"] or (last_failed[0] if last_failed else None)
+    failed = _last_failed(conn, career_id, p["unique_id"])
+    if action == "retry":
+        if failed is None:
+            raise _refused(REFUSALS["no_failed"])
+        return failed["kind"], failed["group_name"], "requested: retry"
+    group = p["group_name"] or p["image_group"] or (failed["group_name"] if failed else None)
     if group is None:
         raise _refused(REFUSALS["no_group"])
-    return group
+    reason = "requested: new face" if action == "reroll" else "requested: new picture"
+    return action, group, reason
 
 
-def _redraw_reason(kind: str) -> str:
-    return f"requested: {'new face' if kind == 'reroll' else 'new picture'}"
-
-
-def _redraw(
+def _redraw_core(
     conn: sqlite3.Connection,
     career_id: int,
-    uid: int,
+    uids: Iterable[int],
     settings: Settings,
-    kind: str,
+    action: str,
     now: float | None,
     active_only: bool,
     read_settings: SettingsReader | None,
+    *,
+    single: bool = False,
 ) -> ActionResult:
+    """Queue eligible players in order. A refused single request rolls back the action."""
+    result = ActionResult()
+    if now is None and not single:
+        now = time.time()
+    selected = list(dict.fromkeys(uids))
     with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
-        p = _player(conn, career_id, uid)
-        try:
-            group = _redraw_group(conn, career_id, p, kind)
-        except ManualError as exc:
-            raise _refused(str(exc), name=p["name"]) from None
-        _queue(conn, career_id, p, kind, group, request_rank(now), _redraw_reason(kind), current)
-        classify_and_plan(conn, career_id, current, only=(uid,))
-    return ActionResult(queued=[uid])
+        for uid in selected:
+            p = _player(conn, career_id, uid)
+            try:
+                kind, group, reason = _redraw_job(conn, career_id, p, action)
+            except ManualError as exc:
+                if single:
+                    raise _refused(str(exc), name=p["name"]) from None
+                result.skipped.append((uid, str(exc)))
+                continue
+            rank = request_rank(now, len(result.queued))
+            jobs.queue_manual(conn, career_id, p, kind, group, rank, reason, current)
+            result.queued.append(uid)
+        classify_and_plan(conn, career_id, current, only=selected)
+    return result
 
 
 def new_face(
@@ -319,7 +343,9 @@ def new_face(
     read_settings: SettingsReader | None = None,
 ) -> ActionResult:
     """Re-roll the character sheet and draw a picture from the new one."""
-    return _redraw(conn, career_id, uid, settings, "reroll", now, active_only, read_settings)
+    return _redraw_core(
+        conn, career_id, [uid], settings, "reroll", now, active_only, read_settings, single=True
+    )
 
 
 def new_picture(
@@ -333,38 +359,9 @@ def new_picture(
     read_settings: SettingsReader | None = None,
 ) -> ActionResult:
     """Keep the character sheet and draw a new picture."""
-    return _redraw(conn, career_id, uid, settings, "redraw", now, active_only, read_settings)
-
-
-def _redraw_many(
-    conn: sqlite3.Connection,
-    career_id: int,
-    uids: Iterable[int],
-    settings: Settings,
-    kind: str,
-    now: float | None,
-    active_only: bool,
-    read_settings: SettingsReader | None,
-) -> ActionResult:
-    """A re-draw for many players at once; those who cannot have one are skipped with the
-    reason. Players run in the order given."""
-    result = ActionResult()
-    if now is None:
-        now = time.time()
-    selected = list(dict.fromkeys(uids))
-    with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
-        for uid in selected:
-            p = _player(conn, career_id, uid)
-            try:
-                group = _redraw_group(conn, career_id, p, kind)
-            except ManualError as exc:
-                result.skipped.append((uid, str(exc)))
-                continue
-            rank = request_rank(now, len(result.queued))
-            _queue(conn, career_id, p, kind, group, rank, _redraw_reason(kind), current)
-            result.queued.append(uid)
-        classify_and_plan(conn, career_id, current, only=selected)
-    return result
+    return _redraw_core(
+        conn, career_id, [uid], settings, "redraw", now, active_only, read_settings, single=True
+    )
 
 
 def new_pictures(
@@ -378,7 +375,7 @@ def new_pictures(
     read_settings: SettingsReader | None = None,
 ) -> ActionResult:
     """New picture for many players at once (the players page)."""
-    return _redraw_many(conn, career_id, uids, settings, "redraw", now, active_only, read_settings)
+    return _redraw_core(conn, career_id, uids, settings, "redraw", now, active_only, read_settings)
 
 
 def new_faces(
@@ -392,7 +389,7 @@ def new_faces(
     read_settings: SettingsReader | None = None,
 ) -> ActionResult:
     """New face for many players at once (the review page, Phase 12i)."""
-    return _redraw_many(conn, career_id, uids, settings, "reroll", now, active_only, read_settings)
+    return _redraw_core(conn, career_id, uids, settings, "reroll", now, active_only, read_settings)
 
 
 def set_pin(
@@ -443,7 +440,7 @@ def _cancel_generate(conn: sqlite3.Connection, career_id: int, uid: int, reason:
         "UPDATE jobs SET status = 'cancelled', error = ?, updated_at = ?"
         " WHERE career_id = ? AND unique_id = ? AND status = 'queued'"
         " AND manual = 1 AND reason LIKE ?",
-        (reason, _now(), career_id, uid, _generate_reason("%")),
+        (reason, jobs.now(), career_id, uid, _generate_reason("%")),
     )
 
 
@@ -455,18 +452,13 @@ def _pin_never(conn: sqlite3.Connection, career_id: int, uid: int) -> None:
         "UPDATE jobs SET status = 'cancelled', error = 'pinned to never',"
         " updated_at = ? WHERE career_id = ? AND unique_id = ?"
         " AND status IN ('queued', 'running')",
-        (_now(), career_id, uid),
+        (jobs.now(), career_id, uid),
     )
     _clear_flag(conn, career_id, uid)
 
 
 MY_CLUB_PART_FALLBACK = {"first_team": "a", "youth": "b", "loans": "b"}
 """Apply's group for a part of my club set to Manual only ("-")."""
-
-
-def _managed_club_id(conn: sqlite3.Connection, career_id: int) -> int | None:
-    row = conn.execute("SELECT managed_club_id FROM careers WHERE id = ?", (career_id,)).fetchone()
-    return row[0] if row is not None else None
 
 
 def apply_group(p: sqlite3.Row, settings: Settings, managed_club_id: int | None) -> str:
@@ -518,7 +510,7 @@ def apply_players(
     with _pin_transaction(
         conn, career_id, active_only, settings, read_settings, selected
     ) as current:
-        managed = _managed_club_id(conn, career_id) if group is None else None
+        managed = club_queries.managed_club_id(conn, career_id) if group is None else None
         for uid in selected:
             p = _player(conn, career_id, uid)
             if why := _refusal(p):
@@ -550,7 +542,9 @@ def apply_players(
                 result.pinned.append(uid)
                 continue
             rank = request_rank(now, len(result.queued))
-            _queue(conn, career_id, p, kind, target, rank, _generate_reason(target), current)
+            jobs.queue_manual(
+                conn, career_id, p, kind, target, rank, _generate_reason(target), current
+            )
             result.queued.append(uid)
         classify_and_plan(conn, career_id, current, only=selected)
     return result
@@ -648,16 +642,11 @@ def remove_picture(
     ):
         p = _player(conn, career_id, uid)
         _require_ai_portrait(p)
-        if p["job_status"] == "running":
-            raise ManualError(
-                f"{p['name']} is being drawn right now; try again in a moment",
-                "busy",
-                name=p["name"],
-            )
+        _require_idle(p)
         conn.execute(
             "UPDATE jobs SET status = 'cancelled', error = 'picture removed', updated_at = ?"
             " WHERE career_id = ? AND unique_id = ? AND status = 'queued'",
-            (_now(), career_id, uid),
+            (jobs.now(), career_id, uid),
         )
         _set_pin(conn, career_id, uid, "never")
         active = active_career_id(conn) == career_id
@@ -675,39 +664,6 @@ def remove_picture(
     return removed
 
 
-def _queue_retry(
-    conn: sqlite3.Connection,
-    career_id: int,
-    p: sqlite3.Row,
-    settings: Settings,
-    now: float | None,
-    position: int = 0,
-) -> str | None:
-    """Queue the most recent failed job, or return the player's refusal reason."""
-    if why := _refusal(p):
-        return why
-    if p["pin"] == "never":
-        return REFUSALS["never"]
-    failed = conn.execute(
-        "SELECT kind, group_name FROM jobs WHERE career_id = ? AND unique_id = ?"
-        " AND status = 'failed' ORDER BY id DESC LIMIT 1",
-        (career_id, p["unique_id"]),
-    ).fetchone()
-    if failed is None:
-        return REFUSALS["no_failed"]
-    _queue(
-        conn,
-        career_id,
-        p,
-        failed["kind"],
-        failed["group_name"],
-        request_rank(now, position),
-        "requested: retry",
-        settings,
-    )
-    return None
-
-
 def retry(
     conn: sqlite3.Connection,
     career_id: int,
@@ -719,17 +675,9 @@ def retry(
     read_settings: SettingsReader | None = None,
 ) -> ActionResult:
     """Queue the player's job from the review list again; it draws with new seeds."""
-    with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
-        p = _player(conn, career_id, uid)
-        why = _queue_retry(conn, career_id, p, current, now)
-        if why == REFUSALS["no_failed"]:
-            raise ManualError(
-                f"{p['name']} has nothing to retry", "nothing_to_retry", name=p["name"]
-            )
-        if why:
-            raise _refused(why, name=p["name"])
-        classify_and_plan(conn, career_id, current, only=(uid,))
-    return ActionResult(queued=[uid])
+    return _redraw_core(
+        conn, career_id, [uid], settings, "retry", now, active_only, read_settings, single=True
+    )
 
 
 def retry_many(
@@ -744,19 +692,7 @@ def retry_many(
 ) -> ActionResult:
     """`retry` for many players at once (the review page, Phase 12i): each one's failed job
     queued again with new seeds; those who cannot be retried are skipped with the reason."""
-    result = ActionResult()
-    if now is None:
-        now = time.time()
-    selected = list(dict.fromkeys(uids))
-    with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
-        for uid in selected:
-            p = _player(conn, career_id, uid)
-            if why := _queue_retry(conn, career_id, p, current, now, len(result.queued)):
-                result.skipped.append((uid, why))
-            else:
-                result.queued.append(uid)
-        classify_and_plan(conn, career_id, current, only=selected)
-    return result
+    return _redraw_core(conn, career_id, uids, settings, "retry", now, active_only, read_settings)
 
 
 def cancel(
@@ -784,7 +720,7 @@ def cancel(
         conn.execute(
             "UPDATE jobs SET status = 'cancelled', error = 'cancelled in the UI', updated_at = ?"
             " WHERE id = ?",
-            (_now(), job["id"]),
+            (jobs.now(), job["id"]),
         )
         if job["reason"] == _generate_reason(job["group_name"]):
             conn.execute(
@@ -830,7 +766,7 @@ def flag(
             conn.execute(
                 "UPDATE images SET flagged_at = ? WHERE career_id = ? AND unique_id = ?"
                 " AND is_current = 1 AND flagged_at IS NULL",
-                (_now(), career_id, uid),
+                (jobs.now(), career_id, uid),
             ).rowcount
             == 1
         )
@@ -883,12 +819,7 @@ def restore_picture(
     with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
         p = _player(conn, career_id, uid)
         _require_ai_portrait(p)
-        if p["job_status"] == "running":
-            raise ManualError(
-                f"{p['name']} is being drawn right now; try again in a moment",
-                "busy",
-                name=p["name"],
-            )
+        _require_idle(p)
         img = conn.execute(
             "SELECT * FROM images WHERE id = ? AND career_id = ? AND unique_id = ?",
             (image_id, career_id, uid),
@@ -923,7 +854,7 @@ def restore_picture(
             "UPDATE images SET is_current = 1, published_path = NULL, restored_at = ?,"
             " restored_group = ?, restored_club_id = ?, restored_band = ?, flagged_at = NULL"
             " WHERE id = ?",
-            (_now(), group, p["club_id"], band, image_id),
+            (jobs.now(), group, p["club_id"], band, image_id),
         )
         if img["traits_version"] is not None:
             select_sheet(conn, career_id, uid, img["traits_version"])
@@ -974,12 +905,7 @@ def pick_candidate(
     with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
         p = _player(conn, career_id, uid)
         _require_ai_portrait(p)
-        if p["job_status"] == "running":
-            raise ManualError(
-                f"{p['name']} is being drawn right now; try again in a moment",
-                "busy",
-                name=p["name"],
-            )
+        _require_idle(p)
         img = conn.execute(
             "SELECT * FROM images WHERE career_id = ? AND unique_id = ? AND is_current = 1",
             (career_id, uid),

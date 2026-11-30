@@ -264,6 +264,21 @@ def test_new_face_needs_a_group_or_a_picture(env: Env) -> None:
         manual.new_face(env.conn, env.cid, WOMAN, env.settings)
 
 
+def test_single_redraw_refusal_rolls_back_the_action(env: Env) -> None:
+    before = list(env.conn.iterdump())
+
+    def read_settings() -> Settings:
+        # An observable write under the action's lock distinguishes rollback from commit.
+        env.conn.execute("UPDATE jobs SET status = 'running' WHERE unique_id = ?", (A_NEWGEN,))
+        return env.settings
+
+    for action in (manual.new_face, manual.new_picture):
+        with pytest.raises(ManualError) as refused:
+            action(env.conn, env.cid, A_NEWGEN, env.settings, read_settings=read_settings)
+        assert (refused.value.code, refused.value.values) == ("drawing", {"name": "A Newgen"})
+        assert list(env.conn.iterdump()) == before
+
+
 def test_pin_to_never_cancels_and_clearing_the_pin_requeues(env: Env) -> None:
     manual.set_pin(env.conn, env.cid, [A_NEWGEN], "never", env.settings)
     p = env.player(A_NEWGEN)
