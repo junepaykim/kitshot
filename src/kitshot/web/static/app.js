@@ -726,6 +726,19 @@ document.addEventListener("submit", (e) => {
   if (msg && !window.confirm(msg)) e.preventDefault();
 });
 
+async function postForm(url, { token, body }) {
+  const res = await fetch(url, {
+    method: "POST", body,
+    headers: { "X-CSRF-Token": token, "Accept": "application/json" },
+  });
+  const data = await res.json().catch(() => null);
+  return { ok: res.ok, status: res.status, data };
+}
+
+function failText(status) {
+  return text(status === 403 ? "js.quick_reload" : "js.quick_no_answer");
+}
+
 // Quick actions on picture cards (Phase 17f): Redraw, New face and Send to Review (Phase 17m)
 // from the Gallery and the dashboard's latest pictures, sent without leaving the page; the card
 // says what happened (the answer's own short note, else Queued), and keeps saying it through
@@ -746,19 +759,13 @@ document.addEventListener("submit", async (e) => {
   };
   form.setAttribute("aria-busy", "true");
   try {
-    const res = await fetch(url, {
-      method: "POST",
+    const { data, status } = await postForm(url, {
       body: new FormData(form),
-      headers: {
-        "X-CSRF-Token": form.querySelector('input[name="csrf_token"]').value,
-        "Accept": "application/json",
-      },
+      token: form.querySelector('input[name="csrf_token"]').value,
     });
-    let data = null;
-    try { data = await res.json(); } catch (err) { /* not an answer from the route */ }
     if (data && data.ok) say(data.note || text("js.queued"), "ok", data.message);
     else if (data && data.error) say(data.error, "bad");
-    else say(text(res.status === 403 ? "js.quick_reload" : "js.quick_no_answer"), "bad");
+    else say(failText(status), "bad");
   } catch (err) {
     say(text("js.quick_no_answer"), "bad");
   } finally {
@@ -780,21 +787,15 @@ document.addEventListener("submit", async (e) => {
   let data = null;
   let status = 0;
   try {
-    const res = await fetch(form.getAttribute("action"), {
-      method: "POST",
+    ({ data, status } = await postForm(form.getAttribute("action"), {
       body: new URLSearchParams(new FormData(form)),
-      headers: {
-        "X-CSRF-Token": form.querySelector('input[name="csrf_token"]').value,
-        "Accept": "application/json",
-      },
-    });
-    status = res.status;
-    try { data = await res.json(); } catch (err) { /* not an answer from the route */ }
+      token: form.querySelector('input[name="csrf_token"]').value,
+    }));
   } catch (err) { /* Kitshot did not answer */ }
   form.removeAttribute("aria-busy");
   if (data && data.ok) flash(data.message, true);
   else if (data && data.error) flash(data.error, false);
-  else flash(text(status === 403 ? "js.quick_reload" : "js.quick_no_answer"), false);
+  else flash(failText(status), false);
   document.dispatchEvent(new CustomEvent("live:refresh"));
 });
 
@@ -1294,18 +1295,12 @@ document.querySelectorAll("form[data-open-folder]").forEach((form) => {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      const res = await fetch(form.action, {
-        method: "POST",
+      const { data, status } = await postForm(form.action, {
         body: new URLSearchParams(new FormData(form)),
-        headers: {
-          "X-CSRF-Token": form.querySelector('input[name="csrf_token"]').value,
-          "Accept": "application/json",
-        },
+        token: form.querySelector('input[name="csrf_token"]').value,
       });
-      let data = null;
-      try { data = await res.json(); } catch (err) { /* not an answer from the route */ }
       if (data && !data.ok) say(data.error || text("js.quick_reload"));
-      else if (!data) say(text(res.status === 403 ? "js.quick_reload" : "js.quick_no_answer"));
+      else if (!data) say(failText(status));
     } catch (err) {
       say(text("js.quick_no_answer"));
     }
@@ -1353,16 +1348,13 @@ document.querySelectorAll("form[data-autosubmit]").forEach((form) => {
   async function submitClub(form, body) {
     let res;
     try {
-      res = await fetch(form.getAttribute("action"), {
-        method: "POST", body,
-        headers: { "X-CSRF-Token": body.get("csrf_token"), "Accept": "application/json" },
-      });
+      res = await postForm(form.getAttribute("action"), { token: body.get("csrf_token"), body });
     } catch {
       throw new Error(text("js.quick_no_answer"));
     }
-    const data = await res.json().catch(() => null);
+    const { data } = res;
     if (!res.ok || !data?.ok) {
-      throw new Error(data?.error || text(res.status === 403 ? "js.quick_reload" : "js.quick_no_answer"));
+      throw new Error(data?.error || failText(res.status));
     }
     return data;
   }
