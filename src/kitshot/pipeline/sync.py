@@ -10,7 +10,7 @@ import sqlite3
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any, NamedTuple
 
 from kitshot.core.identity import (
@@ -30,6 +30,7 @@ from kitshot.core.leagues import (
 from kitshot.core.records import (
     CLUB_CHANGE_NUMBERS,
     HUMAN_MANAGER_JOB,
+    ClubRecord,
     Gender,
     PlayerRecord,
     Snapshot,
@@ -37,14 +38,10 @@ from kitshot.core.records import (
 from kitshot.core.settings_values import Eligibility, Settings
 from kitshot.core.traits import personality_to_json
 from kitshot.datasource.photos import PhotoScan
-from kitshot.persistence import league_stats, photo_index
+from kitshot.persistence import jobs, league_stats, photo_index
 from kitshot.persistence.db import transaction
 from kitshot.persistence.jobs import QUEUE_ORDER
 from kitshot.pipeline import reclassification
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _iso(d: date | None) -> str | None:
@@ -121,7 +118,7 @@ def resolve_career(
     ).fetchall()
     match = best_career(((r["id"], json.loads(r["fingerprint"])) for r in rows), current)
     detected = detect_newgen_boundary(p.unique_id for p in snapshot.players)
-    now = _now()
+    now = jobs.now()
     display = snapshot.meta.save_name or file_name
 
     if match is None:
@@ -377,6 +374,25 @@ def _count_club_changes(
         counts["loan_arrivals"] += 1
 
 
+def _identity(
+    career: Career,
+    unique_id: int,
+    old: sqlite3.Row | None,
+    first_sync: bool,
+    elig: Eligibility,
+    club: ClubRecord | None,
+) -> tuple[int, int]:
+    newgen = is_newgen(
+        unique_id,
+        career.newgen_min_id,
+        previously_newgen=bool(old and old["is_newgen"]),
+        first_seen_mid_career=old is None and not first_sync,
+    )
+    # Without a known club (for example, a free agent), keep the last scope.
+    in_scope = elig.counts(club.gender) if club is not None else bool(old and old["in_scope"])
+    return int(newgen), int(in_scope)
+
+
 def ingest(
     conn: sqlite3.Connection,
     career: Career,
@@ -427,19 +443,10 @@ def ingest(
     for p in snapshot.players:
         old = prev.get(p.unique_id)
         club = snapshot.clubs.get(p.club_id) if p.club_id is not None else None
-        if club is not None:
-            in_scope = elig.counts(club.gender)
-        else:
-            in_scope = bool(old and old["in_scope"])  # free agent: as last seen
+        newgen, in_scope = _identity(career, p.unique_id, old, first_sync, elig, club)
         at_my_club = my_club is not None and (
             p.club_id == my_club
             or (elig.loaned_out_at_my_club and p.loan_parent_club_id == my_club)
-        )
-        newgen = is_newgen(
-            p.unique_id,
-            career.newgen_min_id,
-            previously_newgen=bool(old and old["is_newgen"]),
-            first_seen_mid_career=old is None and not first_sync,
         )
         # "First seen at my club" only counts for players who appear after the first sync;
         # on the first sync, only home-grown data establishes academy membership.
@@ -506,8 +513,8 @@ def ingest(
                 loan_parent_club_id=p.loan_parent_club_id,
                 home_grown_club_ids=json.dumps(list(p.home_grown_club_ids)),
                 club_since=club_since,
-                is_newgen=int(newgen),
-                in_scope=int(in_scope),
+                is_newgen=newgen,
+                in_scope=in_scope,
                 at_my_club=int(at_my_club),
                 in_my_league=int(p.club_id in league_clubs),
                 in_continental=int(p.club_id in continental_clubs),
@@ -528,7 +535,7 @@ def ingest(
             )
         )
     staff_rows = _staff_rows(
-        career, snapshot, settings, sync_id, prev, first_sync, league_clubs, continental_clubs
+        career, snapshot, elig, sync_id, prev, first_sync, league_clubs, continental_clubs
     )
     staff_arrivals = sum(
         1
@@ -599,7 +606,7 @@ def _club_since(
 def _staff_rows(
     career: Career,
     snapshot: Snapshot,
-    settings: Settings,
+    elig: Eligibility,
     sync_id: int,
     prev: dict[int, sqlite3.Row],
     first_sync: bool,
@@ -615,16 +622,7 @@ def _staff_rows(
             continue  # a player-coach is drawn as a player
         old = prev.get(s.unique_id)
         club = snapshot.clubs.get(s.club_id)
-        if club is not None:
-            in_scope = settings.eligibility.counts(club.gender)
-        else:
-            in_scope = bool(old and old["in_scope"])
-        newgen = is_newgen(
-            s.unique_id,
-            career.newgen_min_id,
-            previously_newgen=bool(old and old["is_newgen"]),
-            first_seen_mid_career=old is None and not first_sync,
-        )
+        newgen, in_scope = _identity(career, s.unique_id, old, first_sync, elig, club)
         # Without the people reader this time, keep what an earlier sync read.
         female = s.female
         if female is None and not snapshot.media_read and old and old["female"] is not None:
@@ -646,8 +644,8 @@ def _staff_rows(
                 loan_parent_club_id=None,
                 home_grown_club_ids="[]",
                 club_since=_club_since(old, s.club_id, s.club_join_date, snapshot.meta.game_date),
-                is_newgen=int(newgen),
-                in_scope=int(in_scope),
+                is_newgen=newgen,
+                in_scope=in_scope,
                 at_my_club=int(my_club is not None and s.club_id == my_club),
                 in_my_league=int(s.club_id in league_clubs),
                 in_continental=int(s.club_id in continental_clubs),
@@ -883,7 +881,7 @@ def run_sync(
             " game_date, trigger) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 career.id,
-                _now(),
+                jobs.now(),
                 save_file,
                 save_mtime,
                 snapshot.meta.build,
@@ -915,7 +913,7 @@ def run_sync(
         counts = _counts(conn, career.id, snapshot)
         conn.execute(
             "UPDATE sync_runs SET finished_at = ?, counts = ? WHERE id = ?",
-            (_now(), json.dumps({**counts, "club_changes": stats.club_changes}), sync_id),
+            (jobs.now(), json.dumps({**counts, "club_changes": stats.club_changes}), sync_id),
         )
 
         managed_id = snapshot.managed_club_id
@@ -977,7 +975,7 @@ def record_failed_sync(
     With `save_mtime`, the save watcher counts that version of the save as dealt with and
     does not try it again until it changes; leave it out for a failure worth retrying.
     """
-    now = _now()
+    now = jobs.now()
     with transaction(conn):
         conn.execute(
             "INSERT INTO sync_runs (started_at, finished_at, save_file, save_mtime, build, error,"
