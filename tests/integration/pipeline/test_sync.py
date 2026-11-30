@@ -1434,6 +1434,36 @@ def test_media_switches_and_reader_failures(conn: sqlite3.Connection, settings: 
     assert HOME_REPORTER not in jobs_of(conn)
 
 
+def test_unread_staff_keep_precedence_over_media_until_a_complete_read(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    from factories import media_person
+
+    overlap = media_person(COACH)
+    sync(conn, snapshot(world(), staff=staff_world(), media=[overlap]), settings)
+    coach_job = jobs_of(conn)[COACH]
+    assert coach_job[:2] == ("initial", "a")
+
+    media = [overlap, media_person(HOME_REPORTER)]
+    report = sync(conn, snapshot(world(), staff_read=False, media=media), settings)
+    coach = player_row(conn, COACH)
+    assert (coach["is_staff"], coach["staff_job"], coach["media_role"]) == (
+        1,
+        "assistant manager",
+        None,
+    )
+    assert (coach["group_name"], coach["tracked"], coach["present"]) == ("a", 1, 1)
+    assert jobs_of(conn)[COACH] == coach_job
+    assert queued(conn)[HOME_REPORTER] == ("initial", "b")
+    assert report.counts["journalists"] == 1
+
+    report = sync(conn, snapshot(world(), media=media), settings)
+    coach = player_row(conn, COACH)
+    assert (coach["is_staff"], coach["media_role"], coach["tracked"]) == (0, "journalist", 0)
+    assert queued(conn)[COACH] == ("initial", "b")
+    assert report.counts["journalists"] == 2
+
+
 def test_a_regular_journalist_pinned_to_a_is_tracked(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:

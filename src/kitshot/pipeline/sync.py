@@ -681,11 +681,13 @@ def _media_rows(
     taken = {p.unique_id for p in snapshot.players} | {s.unique_id for s in snapshot.staff}
     rows = []
     for m in snapshot.media:
-        if m.unique_id in taken:
+        old = prev.get(m.unique_id)
+        if m.unique_id in taken or (
+            not snapshot.staff_read and old is not None and old["is_staff"]
+        ):
             continue
         # The reader lists journalists first. Keep their identity if an officer maps to it.
         taken.add(m.unique_id)
-        old = prev.get(m.unique_id)
         at_my_club = my_club is not None and m.club_id == my_club
         local = at_my_club if m.role == "press officer" else m.nation_id == my_nation
         rows.append(
