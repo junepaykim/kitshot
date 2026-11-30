@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import UTC, date, datetime
+from typing import Any
 
 from kitshot.core.age import age_wording, audience
 from kitshot.core.domain import FinishedStatus, JobKind
 from kitshot.core.job_records import Career, Job, JobFilter
-from kitshot.core.man_traits import ManSheet
+from kitshot.core.man_traits import ManSheet, sample_man_sheet
 from kitshot.core.planner import TIER_MANUAL, Plan
 from kitshot.core.records import is_first_team_manager
 from kitshot.core.settings_values import Settings
-from kitshot.core.traits import BodyThresholds, CharacterSheet, personality_from_json
+from kitshot.core.traits import BodyThresholds, CharacterSheet, personality_from_json, sample_sheet
 from kitshot.persistence.db import ACTIVE_CAREER_ORDER, transaction
 from kitshot.persistence.sheet_store import load_sheet, man_sheet_for, sheet_for
 
@@ -263,6 +264,49 @@ def finish(
         raise JobGone(f"job {job_id} is no longer running")
 
 
+def _sheet_kwargs(job: Job, body: BodyThresholds, personality_weight: int) -> dict[str, Any]:
+    """The job's facts as `sample_sheet` (and `sheet_for`) take them: one mapping for the
+    allocated sheet and its preview, so the two cannot draw different people."""
+    return {
+        "height_cm": job.height_cm,
+        "strength": job.strength,
+        "body": body,
+        "personality": job.personality,
+        "fm_skin_tone": job.fm_skin_tone,
+        "fm_hair_colour": job.fm_hair_colour,
+        "personality_weight": personality_weight,
+        "manager": job.staff and is_first_team_manager(job.staff_job),
+    }
+
+
+def _man_sheet_kwargs(job: Job, personality_weight: int) -> dict[str, Any]:
+    """The job's facts as `sample_man_sheet` (and `man_sheet_for`) take them."""
+    return {
+        "nation": job.nation,
+        "personality": job.personality,
+        "fm_skin_tone": job.fm_skin_tone,
+        "fm_hair_colour": job.fm_hair_colour,
+        "personality_weight": personality_weight,
+    }
+
+
+def preview_sheet(career_key: str, job: Job, version: int, settings: Settings) -> CharacterSheet:
+    """What `allocate_sheet` samples for the job at `version`; reads and stores nothing."""
+    return sample_sheet(
+        career_key,
+        job.unique_id,
+        version,
+        **_sheet_kwargs(job, settings.body, settings.personality.weight),
+    )
+
+
+def preview_man_sheet(career_key: str, job: Job, version: int, settings: Settings) -> ManSheet:
+    """What `allocate_man_sheet` samples for the job at `version`; reads and stores nothing."""
+    return sample_man_sheet(
+        career_key, job.unique_id, version, **_man_sheet_kwargs(job, settings.personality.weight)
+    )
+
+
 def allocate_sheet(
     conn: sqlite3.Connection,
     career: Career,
@@ -287,16 +331,9 @@ def allocate_sheet(
             career.id,
             career.key,
             job.unique_id,
-            height_cm=job.height_cm,
-            strength=job.strength,
-            body=body,
-            personality=job.personality,
-            fm_skin_tone=job.fm_skin_tone,
-            fm_hair_colour=job.fm_hair_colour,
-            personality_weight=personality_weight,
+            **_sheet_kwargs(job, body, personality_weight),
             new_face=job.kind == "reroll",
             activate=False,
-            manager=job.staff and is_first_team_manager(job.staff_job),
         )
         conn.execute("UPDATE jobs SET traits_version = ? WHERE id = ?", (version, job.id))
         return version, sheet
@@ -321,11 +358,7 @@ def allocate_man_sheet(
             career.key,
             job.unique_id,
             version,
-            nation=job.nation,
-            personality=job.personality,
-            fm_skin_tone=job.fm_skin_tone,
-            fm_hair_colour=job.fm_hair_colour,
-            personality_weight=personality_weight,
+            **_man_sheet_kwargs(job, personality_weight),
         )
 
 
