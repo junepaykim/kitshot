@@ -22,7 +22,7 @@ from kitshot.web import live, queries
 from kitshot.web.dependencies import AppDependencies, translator_for
 from kitshot.web.messages import watcher_line
 from kitshot.web.presentation import Presentation
-from kitshot.web.responses import _redirect, _safe_next
+from kitshot.web.responses import _redirect, back_to, wants_json
 
 CARD_WAIT_SECONDS = 15.0
 """How long the report waits for the graphics card's answer when nobody has asked yet."""
@@ -138,13 +138,12 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         name = str(form.get("name") or "")
         if name not in FOLDERS:
             raise HTTPException(404)
-        back = _safe_next(str(form.get("next") or ""), "/log")
-        wants_json = "application/json" in request.headers.get("accept", "")
+        back = back_to(form, "/log")
         t = await run_in_threadpool(deps.translator, request)
         opener = ctx.open_folder
 
         def answer(error: str | None) -> Response:
-            if wants_json:
+            if wants_json(request):
                 return JSONResponse({"ok": error is None, "error": error})
             return _redirect(back, err=error) if error else _redirect(back)
 

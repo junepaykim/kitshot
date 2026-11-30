@@ -17,7 +17,7 @@ from kitshot.web import guide
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import form_of
 from kitshot.web.messages import problem_line
-from kitshot.web.responses import _redirect, _safe_next
+from kitshot.web.responses import _redirect, back_to
 
 
 def create_router(deps: AppDependencies) -> APIRouter:
@@ -85,7 +85,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
     @router.post("/setup/folder")
     async def setup_folder(request: Request) -> Response:
         form = await form_of(request)
-        back = _safe_next(str(form.get("next") or ""), "/")
+        back = back_to(form, "/")
         text = str(form.get("folder") or "")
         t = await run_in_threadpool(deps.translator, request)
         return await run_in_threadpool(use_folder, text, back, t)
@@ -93,7 +93,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
     @router.post("/setup/browse")
     async def setup_browse(request: Request) -> Response:
         form = await form_of(request)
-        back = _safe_next(str(form.get("next") or ""), "/")
+        back = back_to(form, "/")
         t = await run_in_threadpool(deps.translator, request)
         if ctx.browse is None:
             return _redirect(back, err=t("msg.folder.no_browse"))

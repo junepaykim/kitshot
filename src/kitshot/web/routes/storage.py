@@ -18,7 +18,7 @@ from kitshot.setup import cleanup, models
 from kitshot.setup.models import gigabytes
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import form_of
-from kitshot.web.responses import _redirect, _safe_next
+from kitshot.web.responses import _redirect, back_to
 
 logger = logging.getLogger("kitshot")
 
@@ -46,7 +46,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
         action = str(form.get("action") or "")
         if repo not in models.REPOS or action not in ACTIONS:
             raise HTTPException(404)
-        back = _safe_next(str(form.get("next") or ""), STORAGE)
+        back = back_to(form, STORAGE)
         t = await run_in_threadpool(deps.translator, request)
         if ctx.model_cache is None:
             return _redirect(back, err=t("msg.storage.absent"))

@@ -2,7 +2,9 @@
 
 from urllib.parse import quote, urlsplit
 
+from fastapi import Request
 from fastapi.responses import RedirectResponse
+from starlette.datastructures import FormData
 
 
 def _safe_next(target: str | None, fallback: str) -> str:
@@ -13,6 +15,14 @@ def _safe_next(target: str | None, fallback: str) -> str:
     if parts.scheme or parts.netloc or not target.startswith("/") or target.startswith("//"):
         return fallback
     return target
+
+
+def back_to(form: FormData, default: str) -> str:
+    return _safe_next(str(form.get("next") or ""), default)
+
+
+def wants_json(request: Request) -> bool:
+    return "application/json" in request.headers.get("accept", "")
 
 
 def _with_message(url: str, msg: str | None = None, err: str | None = None) -> str:

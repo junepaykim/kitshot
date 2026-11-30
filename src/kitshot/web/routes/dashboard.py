@@ -24,7 +24,7 @@ from kitshot.web.dependencies import AppDependencies, translator_for
 from kitshot.web.forms import describe_key, value_text
 from kitshot.web.messages import problem, seconds_since, worker_sentence
 from kitshot.web.presentation import Presentation
-from kitshot.web.responses import _redirect, _safe_next
+from kitshot.web.responses import _redirect, back_to, wants_json
 
 WAITING_FOR_FM = frozenset({"fm_running", "fm_unknown"})
 
@@ -218,12 +218,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         if action not in ("pause", "resume", "generate-now", "skip"):
             raise HTTPException(404)
         form = await request.form()
-        back = _safe_next(str(form.get("next") or ""), "/")
+        back = back_to(form, "/")
         t = await run_in_threadpool(deps.translator, request)
-        wants_json = "application/json" in request.headers.get("accept", "")
 
         def answer(msg: str | None = None, err: str | None = None) -> Response:
-            if not wants_json:
+            if not wants_json(request):
                 return _redirect(back, msg=msg, err=err)
             if err is not None:
                 return JSONResponse({"ok": False, "error": err})

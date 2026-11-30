@@ -38,9 +38,9 @@ from kitshot.web.forms import (
     tab_anchors,
     value_text,
 )
-from kitshot.web.messages import report_summary, settings_error_text
+from kitshot.web.messages import report_summary, sentence, settings_error_text
 from kitshot.web.presentation import Presentation
-from kitshot.web.responses import _redirect, _safe_next
+from kitshot.web.responses import _redirect, back_to
 from kitshot.web.settings_view import live_parts, tier_summary
 from kitshot.web.storage_view import storage_view
 
@@ -218,8 +218,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             what = t("msg.settings.all_defaults", what=what)
         note = t(f"msg.settings.{verb}", what=what)
         if outcome.report is not None:
-            summary = report_summary(outcome.report, t)
-            note += f" {summary[:1].upper()}{summary[1:]}."
+            note += " " + sentence(report_summary(outcome.report, t))
         if any(k.startswith("eligibility.") for e in outcome.entries for k in e.after):
             note += " " + t("msg.settings.eligibility")
         return note
@@ -273,7 +272,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     @router.post("/settings/cutout/{action}")
     async def cutout_action(action: str, request: Request) -> Response:
         form = await form_of(request)
-        back = _safe_next(str(form.get("next") or ""), BASIC)
+        back = back_to(form, BASIC)
 
         def apply() -> Response:
             conn = deps.connect()
@@ -455,7 +454,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         picture settings: never the group thresholds (user, 2026-11-13). From the dashboard's
         first-run guide it goes back there (`next`)."""
         form = await form_of(request)
-        done = _safe_next(str(form.get("next") or ""), "/settings")
+        done = back_to(form, "/settings")
         found = await run_in_threadpool(graphics_card)
         t = await run_in_threadpool(deps.translator, request)
 
@@ -494,7 +493,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         """The whole form (Save, without the page's script), Reset, Undo and Redo."""
         form = await form_of(request)
         action = form.get("action")
-        back = _safe_next(str(form.get("next") or ""), ADVANCED)
+        back = back_to(form, ADVANCED)
 
         def run() -> Response:
             conn = deps.connect()
@@ -647,7 +646,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 }
                 history = history_context(conn, t)
                 history_html = templates.get_template("_settings_history.html").render(
-                    **presentation.texts(request, outcome.settings), **history
+                    **texts, **history
                 )
                 return JSONResponse(
                     {

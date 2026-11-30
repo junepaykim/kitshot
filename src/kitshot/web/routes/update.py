@@ -18,7 +18,7 @@ from kitshot.web import whats_new
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import form_of
 from kitshot.web.presentation import Presentation
-from kitshot.web.responses import _redirect, _safe_next
+from kitshot.web.responses import _redirect, back_to
 
 ABOUT = "/settings/advanced#about"
 
@@ -31,7 +31,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     async def check(request: Request) -> Response:
         """Ask GitHub now, whatever `updates.check` says: the user asked."""
         form = await form_of(request)
-        back = _safe_next(str(form.get("next") or ""), ABOUT)
+        back = back_to(form, ABOUT)
         t = await run_in_threadpool(deps.translator, request)
         if ctx.updates is None:
             return _redirect(back, err=t("msg.update.absent"))
@@ -45,7 +45,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     @router.post("/update/later")
     async def later(request: Request) -> Response:
         form = await form_of(request)
-        back = _safe_next(str(form.get("next") or ""), "/")
+        back = back_to(form, "/")
         if ctx.updates is not None:
             version = form.get("version")
             await run_in_threadpool(ctx.updates.later, str(version) if version else None)

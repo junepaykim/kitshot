@@ -35,6 +35,10 @@ def manual_summary(result: ActionResult, t: Translator) -> str:
     return t("manual.join").join(parts) or t("manual.nothing")
 
 
+def sentence(text: str) -> str:
+    return f"{text[:1].upper()}{text[1:]}."
+
+
 def report_summary(report: ChangeReport, t: Translator) -> str:
     """The group counts that changed and what happened to the queue, on one line."""
     parts = []
