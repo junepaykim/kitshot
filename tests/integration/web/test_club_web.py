@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from factories import (
@@ -26,12 +28,13 @@ from support.web import BASE, KOREAN_WINDOWS, WorkerWebEnv, client_for, fake_wor
 
 from kitshot.core.records import PlayerRecord
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
-from kitshot.persistence import db
+from kitshot.persistence import db, publication
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import Settings, load_settings, set_overrides
 from kitshot.pipeline.manual import unapply
 from kitshot.pipeline.reclassification import reclassify
 from kitshot.pipeline.sync import run_sync
+from kitshot.runtime.contracts import SyncStatus
 from kitshot.runtime.sync_service import SyncService
 
 FT_APPLIED = 1001
@@ -668,6 +671,42 @@ def test_policy_persists_with_history_undo_and_no_clobber(env: Env) -> None:
         assert env.one("SELECT group_name FROM players WHERE unique_id = ?", ALUMNI_PLAYER) is None
     finally:
         conn.close()
+
+
+def test_policy_publish_failure_commits_and_wakes_recovery(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.web.routes import club
+
+    env.drain(limit=30)  # The new policy must withdraw an existing first-team portrait.
+    publish = Mock(side_effect=OSError("pack unavailable"))
+    monkeypatch.setattr(club, "publish_active", publish)
+    wake = Mock()
+    monkeypatch.setattr(env.worker, "wake", wake)
+    syncer = Mock(spec=SyncService)
+    syncer.status.return_value = SyncStatus()
+    with client_for(env.config, env.db_path, env.worker, syncer=syncer) as client:
+        data = {"career_id": env.career_field("/club"), "cutoffs.my_club.first_team": "-"}
+        headers = {"Accept": "application/json"}
+        failed = client.post("/club/policy", data=data, headers=headers)
+        assert failed.status_code == 500
+        payload = failed.json()
+        assert payload["ok"] is False and payload["changed"] is True
+        assert payload["error"].startswith("Publishing failed:")
+        with closing(env.conn()) as conn:
+            assert load_settings(conn, env.config).cutoffs.my_club.first_team == "-"
+            assert publication.pending(conn)
+        publish.assert_called_once()
+        syncer.recover_if_pending.assert_called_once_with()
+        wake.assert_called_once_with()
+
+        # Reposting the committed setting causes no further publication or wake.
+        repeat = client.post("/club/policy", data=data, headers=headers)
+        assert repeat.status_code == 200
+        assert repeat.json()["ok"] is True and repeat.json()["changed"] is False
+        publish.assert_called_once()
+        syncer.recover_if_pending.assert_called_once_with()
+        wake.assert_called_once_with()
 
 
 def test_csrf_rejection_and_career_mismatch(env: Env) -> None:
