@@ -132,6 +132,7 @@ class FakeRenderer:
         """The size each picture was asked for, in order."""
         self.vae_tiling = False
         self.unet_cpu_offload = False
+        self.sdxl_late_cfg_skip = True
         self.offload_at_encoding: list[bool] = []
 
     # The two stages of prompt encoding (kitshot.prompt_cache), without the cache's size limit.
@@ -193,8 +194,11 @@ class FakeRenderer:
     def set_unet_cpu_offload(self, on: bool) -> None:
         self.unet_cpu_offload = on
 
+    def set_sdxl_late_cfg_skip(self, on: bool) -> None:
+        self.sdxl_late_cfg_skip = on
+
     def settings(self) -> dict[str, Any]:
-        return {
+        settings = {
             "width": 56,
             "height": 72,
             "steps": 1,
@@ -203,6 +207,9 @@ class FakeRenderer:
             "vae_tiling": self.vae_tiling,
             "unet_cpu_offload": self.unet_cpu_offload,
         }
+        if self.key in ("animagine", "realvis"):
+            settings["sdxl_late_cfg_skip"] = self.sdxl_late_cfg_skip
+        return settings
 
     closed = 0
 

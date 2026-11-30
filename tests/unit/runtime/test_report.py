@@ -113,6 +113,8 @@ def test_the_report_says_what_helps_and_hides_the_home_folder(settings: Settings
         "Drawn automatically: A, B, C",
         "Draw while FM27 runs: off",
         "VAE tiling: off",
+        "Keep quality tagger on GPU while drawing: on",
+        "SDXL late CFG skip: on",
         "Career: Sam Lee - Redwood",
         "  Drawing: Mine Two (1002), initial A",
         "  This run: 12 made, 1 sent to review; models loaded",

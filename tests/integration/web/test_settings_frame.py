@@ -5,9 +5,12 @@ order with the picture's shape in Picture style, the default with ↺, and the c
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from html import unescape
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from factories import player
@@ -21,10 +24,13 @@ from support.web import (
     synced,
 )
 
+from kitshot.core.presets import QUALITY
 from kitshot.core.settings_values import CANDIDATE_RANGE, PICTURE_HEIGHTS
 from kitshot.i18n import Translator
 from kitshot.persistence import db
-from kitshot.persistence.settings import load_settings
+from kitshot.persistence.settings import load_settings, read_overrides
+from kitshot.persistence.settings_store import write_overrides
+from kitshot.pipeline import settings_history
 from kitshot.setup.hardware import Hardware
 from kitshot.web.app import AppContext, create_app
 
@@ -104,11 +110,16 @@ def test_the_quality_tab_reads_style_quality_rendering_reference(client: TestCli
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
-def test_gpu_memory_switches_have_focusable_help(client: TestClient, lang: str) -> None:
+def test_render_switches_have_focusable_help(client: TestClient, lang: str) -> None:
     page = client.get("/settings/advanced", headers=KOREAN_WINDOWS if lang == "ko" else {}).text
     rows = fields_of(panel(unescape(page), "quality"))
     tr = Translator(lang)
-    for option in ("vae_tiling", "unet_cpu_offload"):
+    for option, default in [
+        ("vae_tiling", False),
+        ("unet_cpu_offload", False),
+        ("tagger_keep_on_gpu", True),
+        ("sdxl_late_cfg_skip", True),
+    ]:
         row = next(row for _, row in rows if f'name="render.{option}"' in row)
         label = tr(f"settings.label.{option}")
         tip = tr(f"settings.field_tip.{option}")
@@ -116,7 +127,141 @@ def test_gpu_memory_switches_have_focusable_help(client: TestClient, lang: str) 
         assert f'aria-label="{tip}"' in row
         assert f'<span class="tip" aria-hidden="true">{tip}</span>' in row
         checkbox = re.search(r'<input type="checkbox"[^>]+>', row)[0]
+        assert ("checked" in checkbox) == default
+        if option == "tagger_keep_on_gpu":
+            assert "0.6 GiB" in tip
+
+
+def test_render_switches_autosave_and_undo(client: TestClient, config_file: Path) -> None:
+    keys = ("render.sdxl_late_cfg_skip", "render.tagger_keep_on_gpu")
+    assert autosave(client, **dict.fromkeys(keys, "off"))["ok"]
+    assert all(stored(config_file)[key] is False for key in keys)
+    page = panel(client.get("/settings/advanced").text, "quality")
+    for key in keys:
+        checkbox = re.search(rf'<input type="checkbox" name="{re.escape(key)}"[^>]*>', page)[0]
         assert "checked" not in checkbox
+    assert client.post("/settings", data={"action": "undo"}).status_code == 303
+    assert all(stored(config_file)[key] is True for key in keys)
+
+
+def test_history_message_uses_changed_toml_default(client: TestClient, config_file: Path) -> None:
+    key = "groups.a.candidates"
+    assert autosave(client, **{key: "2"})["ok"]
+    assert autosave(client, **{key: "3"})["ok"]  # Reset to the default at save time.
+
+    text = config_file.read_text(encoding="utf-8")
+    assert text.count("candidates = 3") == 1
+    config_file.write_text(text.replace("candidates = 3", "candidates = 4"), encoding="utf-8")
+    for action, before, after in [("undo", 4, 2), ("undo", 2, 4), ("redo", 4, 2), ("redo", 2, 4)]:
+        response = client.post("/settings", data={"action": action})
+        assert response.status_code == 303
+        assert f"Candidates per picture {before} → {after}" in unquote(response.headers["location"])
+        assert stored(config_file)[key] == after
+    history = client.get("/settings/advanced").text
+    assert "3 → <strong>2</strong>" in history
+    assert "2 → <strong>3</strong>" in history
+
+
+def test_undo_repairs_conflict_with_changed_default(client: TestClient, config_file: Path) -> None:
+    key = "body.short_below_cm"
+    assert autosave(client, **{key: "188"})["ok"]
+    text = config_file.read_text(encoding="utf-8")
+    assert "tall_from_cm = 191" in text
+    config_file.write_text(
+        text.replace("tall_from_cm = 191", "tall_from_cm = 185"), encoding="utf-8"
+    )
+
+    response = client.post("/settings", data={"action": "undo"})
+
+    assert response.status_code == 303
+    assert "188 → 174" in unquote(response.headers["location"])
+    assert stored(config_file)[key] == 174
+
+
+@pytest.mark.parametrize("action,after", [("undo", 3), ("redo", 2)])
+def test_history_message_includes_edit_committed_before_write_lock(
+    client: TestClient, config_file: Path, monkeypatch: pytest.MonkeyPatch, action: str, after: int
+) -> None:
+    key = "groups.a.candidates"
+    assert autosave(client, **{key: "2"})["ok"]
+    if action == "redo":
+        assert client.post("/settings", data={"action": "undo"}).status_code == 303
+
+    db_path = load_settings(defaults_path=config_file).paths.db_path
+
+    @contextmanager
+    def transaction_after_edit(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+        with closing(db.connect(db_path)) as other:
+            write_overrides(other, {key: 4}, updated_at="now")
+        with db.transaction(conn) as locked:
+            yield locked
+
+    monkeypatch.setattr(settings_history, "transaction", transaction_after_edit)
+    response = client.post("/settings", data={"action": action})
+    assert response.status_code == 303
+    assert f"Candidates per picture 4 → {after}" in unquote(response.headers["location"])
+    assert stored(config_file)[key] == after
+
+
+def test_upgraded_low_preset_shows_inherited_residency_in_history(
+    client: TestClient, config_file: Path
+) -> None:
+    key = "render.tagger_keep_on_gpu"
+    defaults = load_settings(defaults_path=config_file)
+    old_low = {k: v for k, v in QUALITY["low"].items() if k != key and v != defaults.values[k]}
+    with closing(db.connect(defaults.paths.db_path)) as conn:
+        write_overrides(conn, old_low, updated_at="then")
+        assert key not in read_overrides(conn)
+        assert load_settings(conn, config_file).render.tagger_keep_on_gpu is False
+
+        saved = autosave(client, **{key: "on"})
+        assert saved["ok"] and "Keep the quality tagger on the GPU off → on" in saved["message"]
+        line = "Keep the quality tagger on the GPU: off → <strong>on</strong>"
+        assert line in saved["history_html"]
+        assert read_overrides(conn)[key] is True
+        changed_preset = autosave(client, **{"preset.quality": "high"})
+        assert changed_preset["presets"]["quality"] == "high"
+        assert line in changed_preset["history_html"]
+        assert client.post("/settings", data={"action": "undo"}).status_code == 303
+        assert read_overrides(conn)[key] is True
+        assert client.post("/settings", data={"action": "undo"}).status_code == 303
+        assert key not in read_overrides(conn)
+        assert load_settings(conn, config_file).render.tagger_keep_on_gpu is False
+        assert line in client.get("/settings/advanced").text
+        assert client.post("/settings", data={"action": "redo"}).status_code == 303
+        assert read_overrides(conn)[key] is True
+
+
+@pytest.mark.parametrize("autosaving", [False, True], ids=["apply-some", "autosave"])
+def test_mixed_quality_preset_save_restores_tagger_inheritance(
+    client: TestClient, config_file: Path, autosaving: bool
+) -> None:
+    tagger = "render.tagger_keep_on_gpu"
+    notifications = "notifications.new_pictures"
+    assert autosave(client, **{"preset.quality": "low"})["ok"]
+    db_path = load_settings(defaults_path=config_file).paths.db_path
+    with closing(db.connect(db_path)) as conn:
+        write_overrides(conn, {tagger: False}, updated_at="then")
+        fields = {"preset.quality": "low", notifications: "off"}
+        if autosaving:
+            assert autosave(client, **fields)["ok"]
+        else:
+            response = client.post("/settings", data={"action": "apply-some", **fields})
+            assert response.status_code == 303
+
+        entry = settings_history.entries(conn)[0]
+        assert entry.label == "edit"
+        assert entry.before == {tagger: False, notifications: None}
+        assert entry.after == {tagger: None, notifications: False}
+        assert tagger not in read_overrides(conn)
+        assert load_settings(conn, config_file).render.tagger_keep_on_gpu is False
+
+        assert client.post("/settings", data={"action": "undo"}).status_code == 303
+        assert read_overrides(conn)[tagger] is False
+        assert notifications not in read_overrides(conn)
+        assert client.post("/settings", data={"action": "redo"}).status_code == 303
+        assert tagger not in read_overrides(conn)
+        assert read_overrides(conn)[notifications] is False
 
 
 def test_the_quality_table_has_a_height_list_a_stepper_and_short_names(

@@ -528,6 +528,15 @@ def migrate(conn: sqlite3.Connection) -> int:
             "published INTEGER NOT NULL DEFAULT 0, png BLOB NOT NULL,"
             "PRIMARY KEY (career_id, unique_id))"
         )
+    # Older versions can still restore the raw history and discard its display values on delete.
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE name='settings_history_values'"
+    ).fetchone():
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS settings_history_values ("
+            "id INTEGER PRIMARY KEY REFERENCES settings_history(id) ON DELETE CASCADE,"
+            "inherited_before TEXT NOT NULL, inherited_after TEXT NOT NULL)"
+        )
     return schema_version(conn)
 
 

@@ -8,6 +8,7 @@ import pytest
 from factories import player, snapshot
 from fakes import FakeRenderer, FakeTagger
 from PIL import Image
+from support.tagger import TaggerBackend
 
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import masks
@@ -203,13 +204,26 @@ def test_missing_or_failed_mask_does_not_enqueue_a_redraw(conn, source):
 
 
 @pytest.mark.parametrize("available", [False, True])
-def test_new_passed_portrait_masks_only_when_requested_and_installed(conn, config_file, available):
-    settings = set_overrides(conn, {"picture.background": "cutout"}, config_file)
-    run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
-    calls = []
+def test_new_passed_portrait_masks_only_when_requested_and_installed(
+    conn, config_file, available, tmp_path, monkeypatch
+):
+    settings = set_overrides(
+        conn, {"picture.background": "cutout", "render.tagger_keep_on_gpu": True}, config_file
+    )
+    run_sync(conn, snapshot([player(1001), player(1002)]), settings, save_file="career.fm")
+    tagger = TaggerBackend(monkeypatch, tmp_path)
+    tagger_devices_during_mask = []
+
+    claim = masks.claim
+
+    def claim_with_tagger_offloaded(conn, career_id, image_id=None):
+        assert tagger.device == "cpu"
+        return claim(conn, career_id, image_id)
+
+    monkeypatch.setattr(masks, "claim", claim_with_tagger_offloaded)
 
     def make_mask(image):
-        calls.append(image.size)
+        tagger_devices_during_mask.append(tagger.device)
         return alpha(image)
 
     proc = MaskProcessor(lambda _: make_mask, lambda _: available)
@@ -219,17 +233,22 @@ def test_new_passed_portrait_masks_only_when_requested_and_installed(conn, confi
         conn=conn,
         kits=load_kits(),
         renderer_factory=FakeRenderer,
-        tagger_factory=FakeTagger,
+        tagger_factory=tagger.load,
         mask_processor=proc,
         models_ready=lambda _: True,
         fm_check=lambda: False,
     )
-    assert service.step() == 0
-    assert len(calls) == int(available)
-    assert masks.batch_status(conn, 1, masks.MODEL, settings.paths.data_dir).done == int(available)
+    for completed in (1, 2):
+        assert service.step() == 0
+        status = masks.batch_status(conn, 1, masks.MODEL, settings.paths.data_dir)
+        assert status.done == (completed if available else 0)
+    assert tagger_devices_during_mask == (["cpu", "cpu"] if available else [])
+    # Between inline cutouts, QC for the second portrait restores GPU residency.
+    expected_moves = ["cpu", "cuda", "cpu", "cuda", "cpu"] if available else ["cpu", "cuda", "cpu"]
+    assert tagger.moves == expected_moves
     if not available:
         proc._available = lambda _: True
-        assert service.step() > 0 and not calls
+        assert service.step() > 0 and not tagger_devices_during_mask
 
 
 def test_restoring_a_master_does_not_revive_a_superseded_batch(conn, source):

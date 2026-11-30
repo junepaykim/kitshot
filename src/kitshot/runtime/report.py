@@ -161,6 +161,8 @@ def _settings(facts: ReportFacts) -> list[str]:
         f"Draw while FM27 runs: {_yes(s.schedule.generate_while_fm_running)}",
         f"VAE tiling: {_yes(s.render.vae_tiling)}",
         f"SDXL UNet CPU offload during text encoding: {_yes(s.render.unet_cpu_offload)}",
+        f"Keep quality tagger on GPU while drawing: {_yes(s.render.tagger_keep_on_gpu)}",
+        f"SDXL late CFG skip: {_yes(s.render.sdxl_late_cfg_skip)}",
     ]
     return lines
 

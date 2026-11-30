@@ -1041,11 +1041,17 @@ def _write_pick(
 
     with Image.open(source) as im:
         picture = im.convert("RGB")
+    render = image_checks.json_record(img["render"]) or {}
     meta = {
         "model": img["model"],
         "prompt": img["prompt"],
         "negative": img["negative_prompt"],
         "seed": seed,
         "picked": {"attempt": attempt, "index": index},
+        **{
+            key: render[key]
+            for key in ("sdxl_late_cfg_skip", "tagger_keep_on_gpu")
+            if key in render
+        },
     }
     save_png(dest, picture, meta)

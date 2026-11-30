@@ -372,7 +372,8 @@ def change_lines(
 ) -> list[ChangeLine]:
     """Each key a history entry touched, with its value before and after.
 
-    `before` and `after` hold stored overrides, None for none: then the default applies.
+    Values include the effective settings at save time. Older entries use the TOML
+    default for an absent override (None).
     """
     lines = []
     for key in sorted(after):

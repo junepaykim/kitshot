@@ -77,6 +77,7 @@ from kitshot.platform import platform_info, procs
 from kitshot.platform.locking import LockBusy, file_lock
 from kitshot.platform.memory import release_free_memory
 from kitshot.render import quality_checks as qc
+from kitshot.render.gpu import is_cuda_oom, is_fatal
 from kitshot.render.picture import crop_to_aspect, face_box
 from kitshot.render.renderer import Reference, Renderer, Tagger
 from kitshot.runtime.contracts import LogFn, print_line
@@ -136,6 +137,29 @@ def worker_lock(data_dir: Path) -> Iterator[None]:
         raise WorkerBusy("another Kitshot worker is running") from exc
 
 
+def _handle_cleanup_error(original: BaseException, cleanup: Exception) -> None:
+    """Surface a newly discovered dead CUDA context so the worker stops drawing."""
+    if not is_fatal(original) and is_fatal(cleanup):
+        cleanup.add_note(f"Worker failed before cleanup: {type(original).__name__}: {original}")
+        raise cleanup
+    original.add_note(f"Worker cleanup also failed: {type(cleanup).__name__}: {cleanup}")
+
+
+@contextmanager
+def _on_run_exit(action: Callable[[], None]) -> Iterator[None]:
+    """Run a finalizer, preserving the first failure unless cleanup discovers a GPU fault."""
+    try:
+        yield
+    except BaseException as original:
+        try:
+            action()
+        except Exception as secondary:  # noqa: BLE001 - retain both failures
+            _handle_cleanup_error(original, secondary)
+        raise
+    else:
+        action()
+
+
 @dataclass
 class Candidate:
     attempt: int
@@ -164,6 +188,15 @@ class JobOutcome:
     version: int
     seconds: float
     message: str
+    mask_queued: bool = False
+
+
+class PostCommitError(RuntimeError):
+    """GPU cleanup or mask processing failed after the portrait outcome was committed."""
+
+    def __init__(self, outcome: JobOutcome, cause: Exception) -> None:
+        super().__init__(f"{type(cause).__name__}: {cause}")
+        self.outcome = outcome
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +284,8 @@ class Worker:
         self._renderer_model: str | None = None
         """The `style.model` the loaded renderer was built for."""
         self._tagger: Tagger | None = None
+        # After a render OOM, park the tagger between checks until the renderer reloads.
+        self._tagger_residency_oom = False
         self.fm_check = fm_check
         self.log = log
         self.clock = clock
@@ -267,6 +302,7 @@ class Worker:
         (settings are read again before each job), the old model is unloaded first."""
         model = self.settings.style.model
         if self._renderer is not None and self._renderer_model != model:
+            self.set_tagger_residency(False)
             old, self._renderer, self._renderer_model = self._renderer, None, None
             self.log(f"The image model is now {model}: unloading {old.model}.")
             self._close(old)
@@ -276,6 +312,7 @@ class Worker:
             self.log("Loading the image model...")
             self._renderer = self._renderer_factory(model)
             self._renderer_model = model
+            self._tagger_residency_oom = False
             self.log(f"  loaded in {self.clock() - t0:.0f} s")
         return self._renderer
 
@@ -283,7 +320,37 @@ class Worker:
     def tagger(self) -> Tagger:
         if self._tagger is None:
             self._tagger = self._tagger_factory()
+        self.set_tagger_residency(self.settings.render.tagger_keep_on_gpu)
         return self._tagger
+
+    def set_tagger_residency(self, keep: bool) -> None:
+        """Change placement on the drawing thread without loading an unused tagger."""
+        set_keep = getattr(self._tagger, "set_keep_on_gpu", None)
+        if set_keep is not None:
+            set_keep(keep and not self._tagger_residency_oom)
+
+    def _retry_after_tagger_offload[T, **P](
+        self, stage: str, operation: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+    ) -> T:
+        """Retry the same operation once if offloading the resident tagger can free VRAM."""
+        try:
+            return operation(*args, **kwargs)
+        except RuntimeError as exc:
+            if (
+                not getattr(self._tagger, "gpu_resident", False)
+                or not is_cuda_oom(exc)
+                or is_fatal(exc)
+            ):
+                raise
+        # Leave the failed call's traceback and its tensors behind before reclaiming VRAM.
+        self._tagger_residency_oom = True
+        self.set_tagger_residency(False)
+        release_free_memory()
+        self.log(
+            f"{stage} ran out of VRAM. Retrying with the tagger offloaded between checks.",
+            "warning",
+        )
+        return operation(*args, **kwargs)
 
     @property
     def models_loaded(self) -> bool:
@@ -305,8 +372,8 @@ class Worker:
         release_free_memory()
         return had_cutout or any(m is not None for m in models)
 
-    def _close(self, model: object) -> None:
-        """Free a model already let go of. Never raises."""
+    def _close(self, model: object, *, original: BaseException | None = None) -> None:
+        """Free a discarded model. During error recovery, propagate a new fatal GPU fault."""
         close = getattr(model, "close", None)
         if close is None:
             return
@@ -314,6 +381,8 @@ class Worker:
             close()
         except Exception as exc:  # noqa: BLE001 - report it; the model is gone either way
             self.log(f"  could not free the GPU cleanly: {type(exc).__name__}: {exc}", "warning")
+            if original is not None:
+                _handle_cleanup_error(original, exc)
 
     def runnable(self, f: JobFilter, *, limit: int | None = None) -> list[Job]:
         """Queued jobs that match the filter, in queue order."""
@@ -395,6 +464,11 @@ class Worker:
         generate_now: bool = False,
     ) -> RunSummary:
         summary = RunSummary()
+
+        def publish_completed() -> None:
+            if publish:
+                summary.publish = self.publish()
+
         with worker_lock(self.data_dir):
             stale = self.requeue_stale()
             if stale:
@@ -402,7 +476,10 @@ class Worker:
             total = sum(jobs.queued_counts(self.conn, self.career.id, f).values())
             if limit is not None:
                 total = min(total, limit)
-            try:
+            with (
+                _on_run_exit(publish_completed),
+                _on_run_exit(lambda: self.set_tagger_residency(False)),
+            ):
                 while limit is None or len(summary.done) + len(summary.failed) < limit:
                     n = len(summary.done) + len(summary.failed) + 1
                     batch = (
@@ -434,9 +511,6 @@ class Worker:
                         f"  {outcome.message} ({outcome.seconds:.1f} s)",
                         "info" if outcome.status == "done" else "warning",
                     )
-            finally:
-                if publish:
-                    summary.publish = self.publish()
         return summary
 
     def publish(self) -> PublishReport:
@@ -449,21 +523,44 @@ class Worker:
             read_settings=self._read_settings,
         )
 
-    def run_job(self, job: Job, upcoming: Sequence[Job] = ()) -> JobOutcome:
+    def run_job(
+        self, job: Job, upcoming: Sequence[Job] = (), *, offload_when_idle: bool = True
+    ) -> JobOutcome:
         """Run one job. `upcoming` are the queued jobs expected next, in order: when this
-        job's prompt is not encoded yet, theirs are encoded in the same trip."""
+        job's prompt is not encoded yet, theirs are encoded in the same trip. The service
+        defers idle offload until it has recorded and published the outcome."""
         job = jobs.claim(self.conn, self.career.id, job)
         try:
+            if not self.settings.render.tagger_keep_on_gpu:
+                self.set_tagger_residency(False)
             result = self._run_job(job, upcoming)
         except BaseException as exc:
             # Interrupted, out of memory, model failure: the job is redone next time.
             jobs.release(self.conn, job.id, f"interrupted: {type(exc).__name__}: {exc}"[:500])
+            tagger, self._tagger = self._tagger, None
+            self._close(tagger, original=exc)
             raise
-        if result.status == "done" and self.settings.picture.background == "cutout":
-            task = masks.claim(self.conn, self.career.id, image_id=result.image_id)
-            if task:
-                self.process_mask(task)
+        try:
+            if result.mask_queued or (offload_when_idle and not upcoming):
+                self.offload_tagger()
+            if result.mask_queued:
+                task = masks.claim(self.conn, self.career.id, image_id=result.image_id)
+                if task:
+                    self.process_mask(task)
+        except Exception as exc:
+            raise PostCommitError(result, exc) from exc
         return result
+
+    def offload_tagger(self) -> None:
+        """Park the tagger or discard it if the transfer fails. Propagate fatal GPU faults."""
+        try:
+            self.set_tagger_residency(False)
+        except Exception as exc:
+            if is_fatal(exc):
+                raise
+            tagger, self._tagger = self._tagger, None
+            self._close(tagger, original=exc)
+            self.log(f"  could not offload the tagger: {type(exc).__name__}: {exc}", "warning")
 
     def process_mask(self, task: masks.Task) -> None:
         def publishing_cutouts() -> bool:
@@ -511,7 +608,9 @@ class Worker:
         reference, reference_info = None, None
         scale = self.reference_scale(job)
         if scale is not None:
-            reference, reference_info = self._reference(job, scale, folder, version, gender)
+            reference, reference_info = self._retry_after_tagger_offload(
+                "Reference preparation", self._reference, job, scale, folder, version, gender
+            )
         cand_dir = folder / f"v{version:03d}-candidates"
         candidates: list[Candidate] = []
         winner: Candidate | None = None
@@ -523,7 +622,9 @@ class Worker:
             for k in range(group.candidates):
                 jobs.require_running(self.conn, job.id)
                 seed = picture_seed(sheet.base_seed, version, attempt, k)
-                image = self.renderer.render(prompt, seed, reference, size=size)
+                image = self._retry_after_tagger_offload(
+                    "Candidate render", self.renderer.render, prompt, seed, reference, size=size
+                )
                 batch.append((k, seed, image))
             jobs.require_running(self.conn, job.id)
             tag_results = self.tagger([img for _, _, img in batch])
@@ -621,7 +722,9 @@ class Worker:
             f"chose seed {winner.seed} (score {winner.result.score:.2f}){detail_note}"
             f"{reference_note}"
         )
-        return JobOutcome(job, "done", image_id, version, self.clock() - t0, message)
+        return JobOutcome(
+            job, "done", image_id, version, self.clock() - t0, message, mask_queued=create_mask
+        )
 
     def _finish_job(
         self, job: Job, status: FinishedStatus, attempts: int, error: str | None = None
@@ -737,7 +840,7 @@ class Worker:
                 continue
             if p is not None:
                 prompts.append(p)
-        texts = prepare(prompts)
+        texts = self._retry_after_tagger_offload("Prompt encoding", prepare, prompts)
         if len(prompts) > 1:
             self.log(f"  encoded the prompts of the next {len(prompts)} jobs ({texts} texts)")
 
@@ -748,7 +851,12 @@ class Worker:
         aspect = context["aspect"]
         prompt: Prompt = context["prompt"]
         width, height = RENDER_SIZES[aspect]
-        drawn = {**self.renderer.settings(), "width": width, "height": height}
+        drawn = {
+            **self.renderer.settings(),
+            "width": width,
+            "height": height,
+            "tagger_keep_on_gpu": self.settings.render.tagger_keep_on_gpu,
+        }
         model = self.renderer.model
         self.images.save_master(
             master, crop_to_aspect(image, ASPECTS[aspect]), prompt, seed, model, drawn
@@ -768,13 +876,16 @@ class Worker:
         }
 
     def _configure_renderer(self) -> None:
-        """Apply the job's memory settings before it prepares any prompts."""
+        """Apply this job's render settings before it prepares any prompts."""
         set_tiling = getattr(self.renderer, "set_vae_tiling", None)
         if set_tiling is not None:
             set_tiling(self.settings.render.vae_tiling)
         set_offload = getattr(self.renderer, "set_unet_cpu_offload", None)
         if set_offload is not None:
             set_offload(self.settings.render.unet_cpu_offload)
+        set_cfg_skip = getattr(self.renderer, "set_sdxl_late_cfg_skip", None)
+        if set_cfg_skip is not None:
+            set_cfg_skip(self.settings.render.sdxl_late_cfg_skip)
 
     def _detail(
         self,
@@ -787,7 +898,15 @@ class Worker:
         """The detail pass at the group's `detail_size`. Its result is checked again; a failure
         keeps the original."""
         t0 = self.clock()
-        detailed = self.renderer.detail(winner.image, prompt, winner.seed, reference, size=size)
+        detailed = self._retry_after_tagger_offload(
+            "Detail pass",
+            self.renderer.detail,
+            winner.image,
+            prompt,
+            winner.seed,
+            reference,
+            size=size,
+        )
         tags = self.tagger([detailed])[0]
         result = qc.check(tags, expect, qc.head_top(detailed))
         info: dict[str, Any] = {

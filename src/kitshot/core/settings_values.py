@@ -386,6 +386,10 @@ class RenderSettings:
     graphics memory, a little slower."""
     unet_cpu_offload: bool = False
     """Move the SDXL UNet to system memory during text encoding."""
+    tagger_keep_on_gpu: bool = True
+    """Keep EVA02 on the GPU between quality checks while the worker is drawing."""
+    sdxl_late_cfg_skip: bool = True
+    """Use positive conditioning alone for the last quarter of each SDXL denoising pass."""
 
 
 @dataclass(frozen=True, slots=True)

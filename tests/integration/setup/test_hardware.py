@@ -6,11 +6,17 @@ import argparse
 import builtins
 import io
 import json
+import runpy
+import sqlite3
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+from fakes import FakeRenderer, FakeTagger
+from support.paths import ROOT
 
 from kitshot.cli import cmd_hardware
 from kitshot.persistence.settings import load_defaults, load_settings, set_overrides
@@ -52,6 +58,7 @@ def test_the_presets_change_only_picture_settings() -> None:
         "groups.a.detail_size": "off",
         "render.vae_tiling": True,
         "render.unet_cpu_offload": False,
+        "render.tagger_keep_on_gpu": False,
     }
     assert LOW_6GB.changes == LOW.changes | {"render.unet_cpu_offload": True}
     assert MEDIUM.changes["groups.a.detail_size"] == "smaller"
@@ -63,12 +70,70 @@ def test_the_high_preset_is_the_defaults() -> None:
     assert changes(HIGH, load_settings().values) == []
 
 
-def test_each_preset_makes_valid_settings(conn: object) -> None:
+def test_each_preset_makes_valid_settings(conn: sqlite3.Connection) -> None:
+    set_overrides(conn, {"render.sdxl_late_cfg_skip": False})
     for preset in (LOW_6GB, LOW, MEDIUM, HIGH):
-        s = set_overrides(conn, preset.changes)  # type: ignore[arg-type]
+        s = set_overrides(conn, preset.changes)
         assert s.groups.a.candidates == preset.changes["groups.a.candidates"]
         assert s.render.unet_cpu_offload is (preset is LOW_6GB)
         assert s.render.vae_tiling is (preset in (LOW, LOW_6GB))
+        assert s.render.tagger_keep_on_gpu is (preset in (MEDIUM, HIGH))
+        assert s.render.sdxl_late_cfg_skip is False
+
+
+@pytest.mark.parametrize("cpu_fallback", [False, True])
+@pytest.mark.parametrize("with_reference", [False, True])
+def test_memory_probe_applies_each_presets_tagger_placement(
+    monkeypatch: pytest.MonkeyPatch, cpu_fallback: bool, with_reference: bool
+) -> None:
+    cuda = Mock()
+    cuda.get_device_properties.return_value.total_memory = 16 * GIB
+    cuda.max_memory_allocated.return_value = cuda.max_memory_reserved.return_value = GIB
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+    taggers = []
+
+    class ProbeTagger(FakeTagger):
+        def __init__(self):
+            super().__init__()
+            self.device = "cuda"
+            self.resident = False
+            taggers.append(self)
+
+        def set_keep_on_gpu(self, keep):
+            self.resident = keep
+
+        def __call__(self, images):
+            if cpu_fallback and self is taggers[0]:
+                self.device = "cpu"
+            return super().__call__(images)
+
+    reference_placements = []
+    candidate_placements = []
+
+    class ProbeRenderer(FakeRenderer):
+        def render(self, prompt, seed, reference=None):
+            if with_reference and reference is None:
+                reference_placements.append(taggers[-1].resident)
+            else:
+                candidate_placements.append(taggers[-1].resident)
+            return super().render(prompt, seed, reference)
+
+    monkeypatch.setattr("kitshot.render.tagger.Eva02Tagger", ProbeTagger)
+    monkeypatch.setattr("kitshot.runtime.dependencies.default_renderer", ProbeRenderer)
+    one_cap = runpy.run_path(str(ROOT / "scripts/spikes/preset_memory.py"))["one_cap"]
+
+    rows = one_cap(12, ["high", "low"], with_reference=with_reference)
+
+    assert all(row["ok"] for row in rows)
+    assert reference_placements == ([False, False] if with_reference else [])
+    assert (
+        candidate_placements
+        == [True] * HIGH.changes["groups.a.candidates"]
+        + [False] * LOW.changes["groups.a.candidates"]
+    )
+    assert [row["tagger_device"] for row in rows] == ["cpu" if cpu_fallback else "cuda", "cuda"]
+    assert len(taggers) == (2 if cpu_fallback else 1)
+    assert all(tagger.closed == 1 for tagger in taggers)
 
 
 def test_changes_lists_only_what_differs() -> None:
@@ -77,11 +142,13 @@ def test_changes_lists_only_what_differs() -> None:
         "groups.a.detail_size": "1344x1728",
         "render.vae_tiling": False,
         "render.unet_cpu_offload": False,
+        "render.tagger_keep_on_gpu": True,
     }
     assert [(c.key, c.before, c.after) for c in changes(LOW, current)] == [
         ("groups.a.candidates", 3, 2),
         ("groups.a.detail_size", "1344x1728", "off"),
         ("render.vae_tiling", False, True),
+        ("render.tagger_keep_on_gpu", True, False),
     ]
     assert [c.key for c in changes(MEDIUM, current)] == ["groups.a.detail_size"]
     assert [c.key for c in changes(LOW_6GB, LOW.changes)] == ["render.unet_cpu_offload"]

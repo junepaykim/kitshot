@@ -485,7 +485,7 @@ def test_auto_configure_on_a_16_gb_card_changes_nothing(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("gb", "title", "changes", "offload"),
-    [(8, "8 to under 10 GB", 3, False), (6, "6–7 GB target (SDXL)", 4, True)],
+    [(8, "8 to under 10 GB", 4, False), (6, "6–7 GB target (SDXL)", 5, True)],
 )
 def test_auto_configure_on_a_small_card_and_one_undo(
     tmp_path: Path, gb: int, title: str, changes: int, offload: bool
@@ -495,6 +495,7 @@ def test_auto_configure_on_a_small_card_and_one_undo(
     text = env.client.get("/hardware").text
     assert title in text and f"Apply these {changes} changes" in text
     assert "Detailed group · Candidates per picture" in text
+    assert "Keep the quality tagger on the GPU" in text
     text = env.follow(env.client.post("/settings/auto-configure"))
     assert f"Auto-configured for the Fake {gb} GB ({title})" in text
     c = env.conn()
@@ -505,6 +506,7 @@ def test_auto_configure_on_a_small_card_and_one_undo(
     assert s.groups.a.candidates == 2 and s.groups.a.detail_size() is None
     assert s.render.vae_tiling is True
     assert s.render.unet_cpu_offload is offload
+    assert s.render.tagger_keep_on_gpu is False
     # Who gets a picture is untouched.
     assert (
         s.cutoffs.everywhere["a_ca"],

@@ -47,19 +47,19 @@ def _number(value: Any, step: int) -> Any:
 QUALITY: dict[str, dict[str, Any]] = {
     "high": {
         "groups.a.candidates": 3, "groups.a.detail_size": "x1.5", "render.vae_tiling": False,
-        "render.unet_cpu_offload": False,
+        "render.unet_cpu_offload": False, "render.tagger_keep_on_gpu": True,
     },
     "medium": {
         "groups.a.candidates": 3, "groups.a.detail_size": "smaller", "render.vae_tiling": False,
-        "render.unet_cpu_offload": False,
+        "render.unet_cpu_offload": False, "render.tagger_keep_on_gpu": True,
     },
     "low": {
         "groups.a.candidates": 2, "groups.a.detail_size": "off", "render.vae_tiling": True,
-        "render.unet_cpu_offload": False,
+        "render.unet_cpu_offload": False, "render.tagger_keep_on_gpu": False,
     },
     "low_6gb": {
         "groups.a.candidates": 2, "groups.a.detail_size": "off", "render.vae_tiling": True,
-        "render.unet_cpu_offload": True,
+        "render.unet_cpu_offload": True, "render.tagger_keep_on_gpu": False,
     },
 }  # fmt: skip
 """The existing low setting is Memory saver. Low for 6 GB also offloads the SDXL UNet."""

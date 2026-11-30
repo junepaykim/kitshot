@@ -112,6 +112,213 @@ def test_age_cutoffs_default_to_off_in_older_custom_configs(
     assert (settings.cutoffs.league_max_age, settings.cutoffs.everywhere_max_age) == (23, 21)
 
 
+@pytest.mark.parametrize("option", ["tagger_keep_on_gpu", "sdxl_late_cfg_skip"])
+def test_older_render_configs_accept_the_new_switches(
+    config_file: Path, conn: sqlite3.Connection, option: str
+) -> None:
+    older = config_file.read_text(encoding="utf-8").replace(f"{option} = true\n", "")
+    config_file.write_text(older, encoding="utf-8")
+    assert getattr(load_settings(conn, config_file).render, option) is True
+    set_override(conn, f"render.{option}", False, config_file)
+    assert getattr(load_settings(conn, config_file).render, option) is False
+
+
+@pytest.mark.parametrize("preset", ["low", "low_6gb"])
+def test_old_quality_bundle_and_its_history_preserve_residency(
+    conn: sqlite3.Connection, preset: str
+) -> None:
+    from kitshot.core.presets import QUALITY, current
+    from kitshot.pipeline import settings_history as history
+
+    key = "render.tagger_keep_on_gpu"
+    # A pre-upgrade settings row and history entry contain only old, non-default values.
+    defaults = load_defaults()
+    old = {k: v for k, v in QUALITY[preset].items() if k != key and v != defaults[k]}
+    _store(conn, old)
+    conn.execute(
+        "INSERT INTO settings_history (at, label, before, after) VALUES (?, ?, ?, ?)",
+        ("2026-11-28", f"preset.quality.{preset}", json.dumps(dict.fromkeys(old)), json.dumps(old)),
+    )
+    assert current("quality", load_settings(conn).values, defaults) == preset
+    assert key not in read_overrides(conn)
+    assert history.undo(conn).settings.render.tagger_keep_on_gpu is True
+    assert history.redo(conn).settings.render.tagger_keep_on_gpu is False
+    changed = history.save(conn, {"groups.a.candidates": 1})
+    assert changed.settings.render.tagger_keep_on_gpu is False
+    assert changed.entries[0].before[key] is None and changed.entries[0].after[key] is False
+    assert history.undo(conn).settings.render.tagger_keep_on_gpu is False
+    assert key not in read_overrides(conn)
+    assert history.undo(conn).settings.render.tagger_keep_on_gpu is True
+    assert history.redo(conn).settings.render.tagger_keep_on_gpu is False
+    assert history.redo(conn).settings.render.tagger_keep_on_gpu is False
+    assert history.undo(conn).settings.groups.a.candidates == 2
+
+    assert history.save_defaults(conn).settings.render.tagger_keep_on_gpu is True
+    assert read_overrides(conn) == {}
+    assert history.undo(conn).settings.render.tagger_keep_on_gpu is False
+    changed = history.save(conn, {"render.sdxl_late_cfg_skip": False}).settings.render
+    assert changed.sdxl_late_cfg_skip is False and changed.tagger_keep_on_gpu is False
+    assert load_settings(conn).render.tagger_keep_on_gpu is False
+
+    history.save(conn, {key: True})
+    assert read_overrides(conn)[key] is True
+    assert load_settings(conn).render.tagger_keep_on_gpu is True
+    assert history.undo(conn).settings.render.tagger_keep_on_gpu is False
+    assert history.redo(conn).settings.render.tagger_keep_on_gpu is True
+    assert history.save_defaults(conn).settings.render.tagger_keep_on_gpu is True
+    assert read_overrides(conn) == {}
+    assert history.undo(conn).settings.render.tagger_keep_on_gpu is True
+    assert read_overrides(conn)[key] is True
+    assert history.save(conn, {key: False}).settings.render.tagger_keep_on_gpu is False
+    assert current("quality", load_settings(conn).values, defaults) == preset
+
+
+@pytest.mark.parametrize("upgrade", ["medium", "high"])
+@pytest.mark.parametrize("previous_override", [False, True])
+def test_low_preset_leaves_residency_inheritable_on_a_shared_database(
+    conn: sqlite3.Connection, upgrade: str, previous_override: bool
+) -> None:
+    from kitshot.core.presets import QUALITY
+    from kitshot.pipeline import settings_history as history
+
+    key = "render.tagger_keep_on_gpu"
+    if previous_override:
+        set_override(conn, key, False)
+    applied = history.save(conn, QUALITY["low"], label="preset.quality.low").settings
+    assert applied.render.tagger_keep_on_gpu is False
+    assert key not in applied.overridden
+    assert key not in read_overrides(conn)
+
+    # An older installation updates only the preset keys it knows.
+    defaults = load_defaults()
+    legacy_keys = {k: v for k, v in QUALITY[upgrade].items() if k != key}
+    _store(conn, {k: v if v != defaults[k] else None for k, v in legacy_keys.items()})
+    assert load_settings(conn).render.tagger_keep_on_gpu is True
+
+
+def test_unrelated_edit_keeps_explicit_tagger_override_on_low(conn: sqlite3.Connection) -> None:
+    from kitshot.core.presets import QUALITY
+
+    key = "render.tagger_keep_on_gpu"
+    set_overrides(conn, QUALITY["low"])
+    assert key in set_override(conn, key, False).overridden
+
+    changed = set_overrides(conn, {"display.language": "ko"})
+    assert key in changed.overridden
+    assert read_overrides(conn)[key] is False
+
+    # An older installation selects High without writing the tagger setting.
+    _store(conn, {k: v for k, v in QUALITY["high"].items() if k != key})
+    assert load_settings(conn).render.tagger_keep_on_gpu is False
+
+
+def test_individual_quality_edits_to_low_keep_explicit_residency(conn: sqlite3.Connection) -> None:
+    from kitshot.core.presets import QUALITY
+    from kitshot.pipeline import settings_history as history
+
+    tagger = "render.tagger_keep_on_gpu"
+    history.save(conn, {tagger: False})
+    assert not history.save(conn, {tagger: False}).changed
+    for key in ("groups.a.candidates", "groups.a.detail_size", "render.vae_tiling"):
+        edited = history.save(conn, {key: QUALITY["low"][key]})
+        assert tagger in edited.settings.overridden
+    assert read_overrides(conn)[tagger] is False
+
+    # An older installation switches back to High using only the keys it knows.
+    _store(conn, {k: v for k, v in QUALITY["high"].items() if k != tagger})
+    upgraded = load_settings(conn)
+    assert tagger in upgraded.overridden and upgraded.render.tagger_keep_on_gpu is False
+
+
+@pytest.mark.parametrize("action", ["preset", "defaults"])
+def test_reapplying_matching_settings_restores_residency_inheritance(
+    conn: sqlite3.Connection, action: str
+) -> None:
+    from kitshot.core.presets import QUALITY
+    from kitshot.pipeline import settings_history as history
+
+    key = "render.tagger_keep_on_gpu"
+    if action == "preset":
+        set_overrides(conn, QUALITY["low"])
+        set_override(conn, key, False)
+        outcome = history.save(conn, QUALITY["low"], label="preset.quality.low")
+    else:
+        set_override(conn, key, True)
+        outcome = history.save_defaults(conn)
+
+    assert outcome.entries[0].keys == [key]
+    assert key not in outcome.settings.overridden and key not in read_overrides(conn)
+    restored = history.undo(conn).settings
+    assert key in restored.overridden and restored.values[key] == outcome.settings.values[key]
+
+
+@pytest.mark.parametrize("one_at_a_time", [False, True])
+def test_new_custom_quality_edits_preserve_the_untouched_switch(
+    conn: sqlite3.Connection, one_at_a_time: bool
+) -> None:
+    edits = {"groups.a.candidates": 2, "groups.a.detail_size": "off", "render.vae_tiling": True}
+    if one_at_a_time:
+        for key, value in edits.items():
+            assert set_override(conn, key, value).render.tagger_keep_on_gpu is True
+    else:
+        assert set_overrides(conn, edits).render.tagger_keep_on_gpu is True
+    assert read_overrides(conn)["render.tagger_keep_on_gpu"] is True
+    assert load_settings(conn).render.tagger_keep_on_gpu is True
+
+
+def _write_low_defaults(config_file: Path, setting: str = "") -> None:
+    low = (
+        config_file.read_text(encoding="utf-8")
+        .replace("candidates = 3\n", "candidates = 2\n")
+        .replace('detail_size = "x1.5"\n', 'detail_size = "off"\n')
+        .replace("vae_tiling = false\n", "vae_tiling = true\n")
+        .replace(
+            "tagger_keep_on_gpu = true\n", f"tagger_keep_on_gpu = {setting}\n" if setting else ""
+        )
+    )
+    config_file.write_text(low, encoding="utf-8")
+
+
+@pytest.mark.parametrize("setting,expected", [("", False), ("true", True), ("false", False)])
+def test_low_custom_defaults_inherit_only_a_missing_residency_setting(
+    conn: sqlite3.Connection, config_file: Path, setting: str, expected: bool
+) -> None:
+    _write_low_defaults(config_file, setting)
+    assert load_settings(conn, config_file).render.tagger_keep_on_gpu is expected
+    changed = set_override(conn, "render.sdxl_late_cfg_skip", False, config_file)
+    assert changed.render.tagger_keep_on_gpu is expected
+    assert load_settings(conn, config_file).render == changed.render
+
+
+@pytest.mark.parametrize("preset", ["medium", "high"])
+def test_legacy_low_toml_infers_residency_from_the_saved_preset(
+    config_file: Path, conn: sqlite3.Connection, preset: str
+) -> None:
+    from kitshot.core.presets import QUALITY
+
+    key = "render.tagger_keep_on_gpu"
+    _write_low_defaults(config_file)
+    defaults = load_defaults(config_file)
+    assert defaults[key] is False
+    _store(conn, {k: v for k, v in QUALITY[preset].items() if k != key and v != defaults[k]})
+    assert load_settings(conn, config_file).render.tagger_keep_on_gpu is True
+    assert (
+        set_overrides(conn, {"render.sdxl_late_cfg_skip": False}, config_file).values[key] is True
+    )
+    assert key not in read_overrides(conn)
+
+
+def test_disabled_custom_residency_is_kept_on_an_old_medium_profile(
+    config_file: Path, conn: sqlite3.Connection
+) -> None:
+    text = config_file.read_text(encoding="utf-8")
+    config_file.write_text(
+        text.replace("tagger_keep_on_gpu = true", "tagger_keep_on_gpu = false"), encoding="utf-8"
+    )
+    _store(conn, {"groups.a.detail_size": "smaller"})
+    assert load_settings(conn, config_file).render.tagger_keep_on_gpu is False
+
+
 # A staff table saved by hand before W11 and W12 (2026-11-29): W01-W10 only, the old ages.
 LEGACY_STAFF = {
     "age.staff.mode": "manual",
@@ -387,6 +594,8 @@ def test_override_of_a_list(conn: sqlite3.Connection) -> None:
         ("groups.a.detail_size", 1),  # int for text
         ("render.vae_tiling", 1),  # int for bool
         ("render.unet_cpu_offload", 1),
+        ("render.tagger_keep_on_gpu", 1),
+        ("render.sdxl_late_cfg_skip", "true"),
         ("eligibility.continental_competition_ids", [1, "2"]),
         ("paths.data_dir", "/tmp/elsewhere"),  # paths are fixed
     ],
@@ -577,6 +786,8 @@ def test_the_detail_pass_size_and_vae_tiling_defaults() -> None:
     assert s.groups.b.detail_size() is None and s.groups.c.detail_size("1:1") is None
     assert s.render.vae_tiling is False
     assert s.render.unet_cpu_offload is False
+    assert s.render.tagger_keep_on_gpu is True
+    assert s.render.sdxl_late_cfg_skip is True
     assert "groups.a.detail_pass" not in s.values
 
 

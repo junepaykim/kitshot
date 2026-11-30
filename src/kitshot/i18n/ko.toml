@@ -765,7 +765,7 @@ partial = "미완료 다운로드 지우기"
 
 [settings.gpu]
 title = "그래픽카드"
-tip = "그래픽카드에 맞게 {a} 그룹의 후보 수와 디테일화 후처리, VAE 타일링, UNet CPU 교대 오프로딩을 설정합니다."
+tip = "그래픽카드에 맞게 {a} 그룹의 후보 수와 디테일화 후처리, VAE 타일링, UNet CPU 교대 오프로딩, 품질 검사 모델의 GPU 상주 여부를 설정합니다."
 button = "내 GPU에 맞게 자동 설정…"
 card = "{name} · {gb} GB"
 
@@ -852,6 +852,8 @@ max_age = "저장 파일의 게임 내 나이를 사용합니다. 비워 두면 
 scope = "범위 밖 인물도 선수 페이지에서 직접 요청하거나 그룹에 고정할 수 있습니다."
 vae_tiling = "이미지를 작은 타일로 나눠 한 번에 하나씩 처리합니다. GPU 메모리를 덜 쓰지만 생성 시간이 길어질 수 있습니다."
 unet_cpu_offload = "텍스트 인코더가 프롬프트를 읽을 때만 SDXL의 UNet을 CPU로 옮깁니다. GPU 메모리가 적어도 생성하기 쉬워지지만, 모델을 옮기는 만큼 생성 속도가 느려집니다."
+tagger_keep_on_gpu = "그림을 생성하는 동안 GPU 메모리를 약 0.6 GiB 더 사용해 품질 검사를 빠르게 합니다. 생성이 멈추면 검사 모델을 시스템 메모리로 옮깁니다."
+sdxl_late_cfg_skip = "Animagine과 RealVisXL에서 각 생성 과정의 마지막 25%는 긍정 프롬프트만 사용합니다. 생성 속도가 빨라지고 결과가 조금 달라질 수 있습니다."
 include_human_manager = "내 구단 스태프 그리기를 켰을 때 내가 플레이하는 감독도 함께 그립니다."
 fallback_min_unique_id = "커리어를 처음 동기화할 때, ID로 생성 선수를 구분하지 못한 경우에만 씁니다."
 banned_traits = "금지어에 추가된 키워드를 포함하는 이미지가 생성될 가능성이 대폭 줄어듭니다."
@@ -878,6 +880,8 @@ candidates = "그림당 후보 수"
 detail_size = "디테일화 후처리"
 vae_tiling = "VAE 타일링"
 unet_cpu_offload = "UNet ↔ CPU 교대 오프로딩"
+tagger_keep_on_gpu = "품질 검사 모델을 GPU에 유지"
+sdxl_late_cfg_skip = "마지막 단계의 가이던스 생략 (SDXL)"
 model = "화풍"
 gender = "성별"
 first_team = "1군"
@@ -1151,19 +1155,19 @@ default = "기본값"
 
 [hardware.preset.high]
 title = "12 GB 이상"
-note = "기본값입니다. {a} 그룹은 후보 3개 중에서 고르고, 디테일화 후처리는 1344x1728입니다."
+note = "{a} 그룹은 후보 3개 중에서 고르고 디테일화 후처리를 1.5배 크기로 진행합니다. 그림을 생성하는 동안 품질 검사 모델을 GPU에 유지합니다."
 
 [hardware.preset.medium]
 title = "10 GB 이상 12 GB 미만"
-note = "{a} 그룹은 후보 3개 중에서 고르고, 디테일화 후처리를 1152x1472로 줄입니다."
+note = "{a} 그룹은 후보 3개 중에서 고르고 디테일화 후처리 크기를 줄입니다(세로형 기준 1152x1472). 그림을 생성하는 동안 품질 검사 모델을 GPU에 유지합니다."
 
 [hardware.preset.low]
 title = "8 GB 이상 10 GB 미만"
-note = "{a} 그룹은 후보 2개 중에서 고르고 디테일화 후처리는 끄며, 메모리를 아끼려고 타일로 나눠 그립니다. 느려지지만 누가 그림을 받는지는 그대로입니다."
+note = "{a} 그룹은 후보 2개 중에서 고르고 디테일화 후처리는 건너뜁니다. 이미지를 타일로 나눠 처리하고 품질 검사가 끝날 때마다 검사 모델을 시스템 메모리로 옮겨 GPU 메모리를 절약합니다."
 
 [hardware.preset.low_6gb]
 title = "SDXL 기준 6~7 GB"
-note = "메모리가 적은 그래픽카드에서 Animagine XL이나 RealVisXL을 쓸 때를 위한 설정입니다. {a} 그룹은 후보 2개 중에서 고르고 디테일화 후처리는 건너뜁니다. VAE 타일링과 UNet CPU 교대 오프로딩을 켜서 GPU 메모리를 절약하지만 생성 시간은 길어집니다."
+note = "메모리가 적은 그래픽카드에서 Animagine XL이나 RealVisXL을 쓸 때를 위한 설정입니다. {a} 그룹은 후보 2개 중에서 고르고 디테일화 후처리는 건너뜁니다. VAE 타일링과 UNet CPU 교대 오프로딩을 켜고 품질 검사가 끝날 때마다 검사 모델을 시스템 메모리로 옮깁니다."
 
 [hardware.preset.none]
 title = "CUDA 그래픽카드 없음"

@@ -93,6 +93,7 @@ def _run(conn: sqlite3.Connection, s: Settings, tagger: FakeTagger) -> sqlite3.R
 RENDER_KEYS = {
     # The renderer's settings and the drawn size
     "width", "height", "steps", "cfg", "sampler", "vae_tiling", "unet_cpu_offload",
+    "sdxl_late_cfg_skip", "tagger_keep_on_gpu",
     # The picture's setup (worker context) and timing
     "wording", "framing", "pose", "kit", "kit_known", "kit_source", "backdrop", "shoot",
     "goalkeeper", "staff", "media", "outfit", "my_club", "sheet_version", "man_sheet",
@@ -123,7 +124,11 @@ def test_a_passing_master_keeps_its_prompt_seed_and_model(
     meta = _provenance(row, s.paths.data_dir)
     render = json.loads(row["render"])
     assert set(render) - {"detail"} == RENDER_KEYS
-    assert set(meta) == {"model", "prompt", "negative", "seed", *FakeRenderer().settings()}
+    assert set(meta) == {
+        "model", "prompt", "negative", "seed", "tagger_keep_on_gpu", *FakeRenderer().settings(),
+    }  # fmt: skip
+    for key in ("sdxl_late_cfg_skip", "tagger_keep_on_gpu"):
+        assert meta[key] is render[key] is True
     check = json.loads(row["check_result"])
     assert check["passed"] is True and check["tagger"] == "fake/tagger"
     assert set(check) == {"passed", "attempts", "chosen", "result", "candidates", "tagger"}

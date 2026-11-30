@@ -191,7 +191,7 @@ def test_offloaded_models_keep_peak_vram_under_8_gib(
 
 
 def test_pre_encoded_prompts_draw_bit_for_bit_what_encoding_per_job_drew(
-    gpu: tuple[Any, Any], case: tuple[Any, Any, Any]
+    gpu: tuple[Any, Any], case: tuple[Any, Any, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The prompt cache changes no pixel (user, 2026-11-12). Prompts prepared in one trip,
     kept in system memory and copied back give the very embeddings the renderer encoded per
@@ -233,6 +233,7 @@ def test_pre_encoded_prompts_draw_bit_for_bit_what_encoding_per_job_drew(
             assert a.device == b.device and a.dtype == b.dtype and torch.equal(a, b)
 
     # The picture, against the pipeline given the per-job encoding directly.
+    monkeypatch.setattr(renderer, "sdxl_late_cfg_skip", False)  # full CFG on both draws
     seed = sheet.base_seed
     image = renderer.render(prompts[2], seed)
     pe, pp, ne, npool, _ = expected

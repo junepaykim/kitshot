@@ -20,9 +20,17 @@ from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db, jobs, masks
 from kitshot.persistence.jobs import JobGone, load_career, queued_counts
 from kitshot.persistence.settings import load_settings
-from kitshot.pipeline.masking import FatalMaskError, MaskProcessor
+from kitshot.pipeline.masking import MaskProcessor
 from kitshot.pipeline.publish import RELOAD_HINT, PublishError
-from kitshot.pipeline.worker import PRE_ENCODE_JOBS, Worker, WorkerBusy, fm_running, worker_lock
+from kitshot.pipeline.worker import (
+    PRE_ENCODE_JOBS,
+    JobOutcome,
+    PostCommitError,
+    Worker,
+    WorkerBusy,
+    fm_running,
+    worker_lock,
+)
 from kitshot.render.gpu import describe as describe_gpu
 from kitshot.render.gpu import is_fatal
 from kitshot.render.renderer import Renderer, Tagger
@@ -355,16 +363,25 @@ class WorkerService:
                     self._fault(message)
                     delay = IDLE_POLL_SECONDS
                 else:
-                    self._set(
-                        "error",
-                        f"{message}; trying again shortly",
-                        reason="retrying",
-                        error=message,
-                    )
-                    self.log(f"Worker error: {message}", "error")
-                    delay = FM_POLL_SECONDS
+                    delay = self._prepare_retry(message)
             if delay > 0:
                 self._wait(delay)
+
+    def _prepare_retry(self, message: str) -> float:
+        if self._worker is not None and not self._offload_tagger(self._worker):
+            return IDLE_POLL_SECONDS
+        self._set("error", f"{message}; trying again shortly", reason="retrying", error=message)
+        self.log(f"Worker error: {message}", "error")
+        return FM_POLL_SECONDS
+
+    def _offload_tagger(self, worker: Worker) -> bool:
+        try:
+            worker.offload_tagger()
+        except Exception as exc:  # noqa: BLE001 - offload_tagger propagates fatal GPU faults
+            logger.error("tagger offload failed", exc_info=exc)
+            self._fault(f"{type(exc).__name__}: {exc}")
+            return False
+        return True
 
     def _fault(self, message: str, job: Job | None = None) -> None:
         """A GPU fault: stop drawing for good, let go of the models, say what to do.
@@ -447,6 +464,8 @@ class WorkerService:
         if request is not None and (worker is None or worker.career.id != request.career_id):
             self._finish_generate_now(request)
         if worker is None:
+            if self._worker is not None:  # the previous career is no longer active
+                self._worker.set_tagger_residency(False)
             self._set("idle", "no career yet: sync a save", reason="no_career")
             self._leave_if_paused()
             return IDLE_POLL_SECONDS
@@ -463,9 +482,9 @@ class WorkerService:
             self._set("gpu-fault", GPU_FAULT_ADVICE, reason="gpu_fault", error=error)
             return IDLE_POLL_SECONDS
         if paused:
-            self._publish_pending(worker)
             if worker.unload():
                 self.log("Paused: the GPU is free.")
+            self._publish_pending(worker)
             with self._lock:
                 error = self._last_error
             if error:
@@ -476,6 +495,7 @@ class WorkerService:
             return IDLE_POLL_SECONDS
 
         if masks.has_work(conn, worker.career.id) and worker.cutouts.ready():
+            worker.set_tagger_residency(False)
             if self._waiting_for_fm(
                 worker, generate_now, lambda: masks.queued_count(conn, worker.career.id)
             ):
@@ -505,6 +525,7 @@ class WorkerService:
             f = JobFilter(groups=settings.schedule.auto_groups, manual_always=True)
         ready = worker.runnable(f, limit=PRE_ENCODE_JOBS)
         if not ready:
+            worker.set_tagger_residency(False)
             if request is not None:
                 self._finish_generate_now(request)
             self._publish_pending(worker)
@@ -522,11 +543,11 @@ class WorkerService:
         self._idle_since = None
 
         if self._models_ready is not None and not self._models_ready(settings.style.model):
-            self._publish_pending(worker)
             # The model chosen before may still be loaded: free the GPU while we wait.
             if worker.unload():
                 self.log("The chosen model is not downloaded: the GPU is free.")
                 self._leave("freed")
+            self._publish_pending(worker)
             count = sum(queued_counts(conn, worker.career.id, f).values())
             self._set(
                 "setup",
@@ -541,7 +562,7 @@ class WorkerService:
         ):
             return FM_POLL_SECONDS
 
-        job = ready[0]
+        job, upcoming = ready[0], ready[1:]
         with self._lock:
             if self._paused or self._stop.is_set():  # Pause or Quit while reading the queue
                 return 0.0
@@ -558,29 +579,47 @@ class WorkerService:
         self.log(f"{job.name} ({job.unique_id}), {job.kind} {job.group.upper()}")
         try:
             try:
-                outcome = worker.run_job(job, ready[1:])
+                outcome = worker.run_job(job, upcoming, offload_when_idle=False)
             finally:
                 with self._lock:
                     self._drawing = False
         except JobGone:
             return 0.0  # cancelled or changed meanwhile (a settings change); look again
         except Exception as exc:  # noqa: BLE001 - model load, out of memory: pause and report
-            message = f"{type(exc).__name__}: {exc}"
-            logger.error("job failed: %s (%s)", job.name, job.unique_id, exc_info=exc)
+            if isinstance(exc, PostCommitError):
+                self._record_outcome(exc.outcome)
+                message, failed_job = str(exc), None
+            else:
+                message, failed_job = f"{type(exc).__name__}: {exc}", job
+            logger.error("worker error for %s (%s)", job.name, job.unique_id, exc_info=exc)
             if is_fatal(exc):
-                # A cutout failure happens after the portrait job committed successfully.
-                self._fault(message, None if isinstance(exc, FatalMaskError) else job)
-                return IDLE_POLL_SECONDS
-            with self._lock:
-                self._paused = True
-                self._last_error = f"{job.name}: {message}"
-            worker.unload()
-            self.log(f"  error, worker paused: {message}", "error")
-            self._set(
-                "error", f"{job.name}: {message}", reason="job_error", name=job.name, error=message
-            )
-            self._leave("error", self._last_error, job)
+                self._fault(message, failed_job)
+            else:
+                with self._lock:
+                    self._paused = True
+                    self._last_error = f"{job.name}: {message}"
+                worker.unload()
+                self.log(f"  error, worker paused: {message}", "error")
+                self._set(
+                    "error",
+                    f"{job.name}: {message}",
+                    reason="job_error",
+                    name=job.name,
+                    error=message,
+                )
+                self._leave("error", self._last_error, failed_job)
+            if failed_job is None:
+                self._publish_pending(worker)
             return IDLE_POLL_SECONDS
+        self._record_outcome(outcome)
+        self._publish_pending(worker)
+        if not upcoming and not outcome.mask_queued and not self._offload_tagger(worker):
+            return IDLE_POLL_SECONDS
+        self._set("running", "next job", reason="next_job")
+        return 0.0
+
+    def _record_outcome(self, outcome: JobOutcome) -> None:
+        self._unpublished = True
         with self._lock:
             if outcome.status == "done":
                 self._done += 1
@@ -590,10 +629,6 @@ class WorkerService:
             f"  {outcome.message} ({outcome.seconds:.1f} s)",
             "info" if outcome.status == "done" else "warning",
         )
-        self._unpublished = True
-        self._publish_pending(worker)
-        self._set("running", "next job", reason="next_job")
-        return 0.0
 
     def _waiting_for_fm(
         self, worker: Worker, generate_now: bool, queued: Callable[[], int]
@@ -604,10 +639,10 @@ class WorkerService:
         running = self._fm_check()
         if running is False:
             return False
-        self._publish_pending(worker)
         if worker.unload():
             self.log("FM27 is running: the GPU is free.")
             self._leave("freed")
+        self._publish_pending(worker)
         why = (
             "FM27 is running"
             if running

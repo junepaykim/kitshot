@@ -21,13 +21,13 @@ import contextlib
 import gc
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import IMAGE_MODELS
-from kitshot.render.gpu import on_cpu, on_gpu
+from kitshot.render.gpu import DenoiserOffload, is_cuda_oom, is_fatal, on_gpu
 from kitshot.render.prompt_cache import EmbeddingCache
-from kitshot.render.prompt_cache import prepare as prepare_texts
 from kitshot.render.renderer import (
     DETAIL_STRENGTH,
     HEIGHT,
@@ -48,6 +48,8 @@ GUIDANCE = 0.0
 SAMPLER = "flow_match_euler"
 MAX_TOKENS = 512
 """The pipeline's limit; it would cut a longer prompt silently, so a longer one is an error."""
+ENCODE_BATCH_SIZE = 8
+"""Bound Qwen3 activation memory during a multi-prompt encoding trip."""
 TEXT_SCOPE = "layers."
 """Qwen3-4B's Linear layers stored as INT8: all of them sit in its 36 decoder layers."""
 
@@ -188,6 +190,7 @@ class ZImageRenderer:
             raise RuntimeError(f"model not in bfloat16: transformer {transformer.dtype}")
 
         self.transformer_off_for_encoding = transformer_off_for_encoding and offload_text_encoder
+        self._denoiser_offload = DenoiserOffload()
         self.detail_strength = detail_strength
         self.detail_vae_tiling = detail_vae_tiling
         self.vae_tiling = False
@@ -213,6 +216,9 @@ class ZImageRenderer:
             local_files_only=True,
         )
         text_encoder = part.text_encoder.eval()
+        # This private encoder embeds complete prompts in one pass. Qwen's generation
+        # KV cache would retain 576 MiB of unused keys and values at 8 x 512 tokens.
+        text_encoder.config.use_cache = False
         self.int8_text_layers = quantise_linears(text_encoder, TEXT_SCOPE, "cuda")
         return text_encoder
 
@@ -232,7 +238,9 @@ class ZImageRenderer:
         meanwhile, so the two never sit on the card together."""
         with (
             self._torch.no_grad(),
-            on_cpu(self.pipe.transformer, enabled=self.transformer_off_for_encoding),
+            self._denoiser_offload.on_cpu(
+                self.pipe.transformer, enabled=self.transformer_off_for_encoding
+            ),
         ):
             if self.release_text_encoder:
                 with self._text_encoder_loaded():
@@ -250,24 +258,72 @@ class ZImageRenderer:
             add_generation_prompt=True,
             enable_thinking=True,
         )
-        return len(tokenizer(text).input_ids)
+        ids = tokenizer(text).input_ids
+        # Tokenizing a single string normally gives a flat list. A tensor can include
+        # a singleton batch dimension, which must not disguise an overlong prompt.
+        if hasattr(ids, "tolist"):
+            ids = ids.tolist()
+        if ids and isinstance(ids[0], list):
+            (ids,) = ids
+        return len(ids)
 
-    def _encode(self, text: str) -> Any:
-        """One text's embedding (penultimate hidden state, one row per token), in system
-        memory. The pipeline's own encoding; it pads to MAX_TOKENS and drops the padding."""
-        tokens = self.prompt_tokens(Prompt(text, ""))
-        if tokens > MAX_TOKENS:
-            raise ValueError(f"the prompt is {tokens} tokens; Z-Image-Turbo reads {MAX_TOKENS}")
-        (embedding,) = self.encoder._encode_prompt(
-            [text], device=self._torch.device("cuda"), max_sequence_length=MAX_TOKENS
+    def _cache_batch(self, texts: tuple[str, ...]) -> None:
+        # Diffusers replaces the strings in its input list with their chat templates.
+        # Diffusers pads singles and batches to the same fixed width. Qwen3 uses
+        # arange(width) positions on a fresh forward, including the padding. Each
+        # row's boolean mask hides pad keys and selects the real output tokens.
+        embeddings = self.encoder._encode_prompt(
+            list(texts), device=self._torch.device("cuda"), max_sequence_length=MAX_TOKENS
         )
-        return embedding.cpu()
+        for text, embedding in zip(texts, embeddings, strict=True):
+            self._texts.put(text, embedding.cpu())
+
+    def _cache_with_backoff(self, texts: tuple[str, ...]) -> int:
+        """Cache the batch and return the size that fit for the rest of this trip."""
+        size = len(texts)
+        while texts:
+            batch = texts[:size]
+            try:
+                self._cache_batch(batch)
+            except RuntimeError as exc:
+                if len(batch) == 1 or not is_cuda_oom(exc) or is_fatal(exc):
+                    raise
+                oom_message = str(exc)
+            else:
+                texts = texts[size:]
+                continue
+            # The failed forward's traceback must let go of its tensors before the retry.
+            collect_freed(self._torch, after_oom=oom_message)
+            size = len(batch) // 2
+        return size
+
+    def _prepare_batch(self, texts: tuple[str, ...]) -> int:
+        for i, text in enumerate(texts):
+            try:
+                tokens = self.prompt_tokens(Prompt(text, ""))
+                if tokens > MAX_TOKENS:
+                    raise ValueError(
+                        f"the prompt is {tokens} tokens; Z-Image-Turbo reads {MAX_TOKENS}"
+                    )
+            except Exception:
+                # An invalid queued prompt must still leave its predecessors prepared.
+                if i:
+                    self._cache_with_backoff(texts[:i])
+                raise
+        return self._cache_with_backoff(texts)
 
     def prepare(self, prompts: Iterable[Prompt]) -> int:
         """Encode every prompt not cached yet, in one trip of the text encoder; returns how
-        many texts were encoded (with 0 nothing moved). The negative is not used."""
-        texts = [p.positive for p in prompts]
-        return prepare_texts(self._texts, texts, self._encode, self._encoder_on_gpu)
+        many texts were encoded. The negative is not used."""
+        todo = self._texts.prepare_keys(p.positive for p in prompts)
+        if todo:
+            with self._encoder_on_gpu():
+                remaining = iter(todo)
+                size = ENCODE_BATCH_SIZE
+                while batch := tuple(islice(remaining, size)):
+                    size = self._prepare_batch(batch)
+        self._denoiser_offload.restore()
+        return len(todo)
 
     def encoded(self, prompt: Prompt) -> bool:
         """Whether the prompt is cached, so drawing it moves no text encoder."""
@@ -394,7 +450,7 @@ class ZImageRenderer:
 
     def close(self) -> None:
         """Free the GPU memory the model holds. Never raises (see SdxlRenderer.close)."""
-        self.pipe = self.img2img = self.encoder = None
+        self.pipe = self.img2img = self.encoder = self._denoiser_offload = None
         self._texts.clear()
         self._embeds = {}
         gc.collect()

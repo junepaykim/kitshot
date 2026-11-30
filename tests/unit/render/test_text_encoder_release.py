@@ -17,7 +17,7 @@ import pytest
 
 from kitshot.core.prompt import Prompt
 from kitshot.render import renderer as sdxl
-from kitshot.render.gpu import is_fatal
+from kitshot.render.gpu import DenoiserOffload, is_fatal
 from kitshot.render.prompt_cache import EmbeddingCache
 from kitshot.render.renderer import TEXT_CACHE_SIZE, SdxlRenderer
 from kitshot.render.zimage import ZImageRenderer
@@ -55,6 +55,7 @@ def _sdxl(events: list[str]) -> SdxlRenderer:
     r._torch = FakeTorch()
     r.pipe = SimpleNamespace(unet=Model("unet", events), text_encoder=None, text_encoder_2=None)
     r.unet_cpu_offload = False
+    r._denoiser_offload = DenoiserOffload()
     r.release_text_encoders = True
     r.offload_text_encoders = True
     r._texts = EmbeddingCache(TEXT_CACHE_SIZE)
@@ -155,14 +156,18 @@ def test_sdxl_kept_encoders_stay_when_release_is_off() -> None:
 
 
 @pytest.mark.parametrize("fail_on", ["transfer", "encode"])
-def test_sdxl_preparation_offloads_attempted_encoders_and_preserves_oom(
-    monkeypatch: pytest.MonkeyPatch, fail_on: str
+@pytest.mark.parametrize(
+    "fatal_cleanup", [False, True], ids=["recoverable-cleanup", "fatal-cleanup"]
+)
+def test_sdxl_preparation_offloads_attempted_encoders_after_oom(
+    monkeypatch: pytest.MonkeyPatch, fail_on: str, fatal_cleanup: bool
 ) -> None:
     events: list[str] = []
     renderer = _sdxl(events)
     renderer.release_text_encoders = False
     monkeypatch.setitem(sys.modules, "torch", renderer._torch)
     oom = RuntimeError("CUDA out of memory")
+    cleanup = RuntimeError("CUDA error in cleanup" if fatal_cleanup else "encoder cleanup failed")
 
     class Encoder(Model):
         def to(self, device: str) -> Model:
@@ -171,7 +176,7 @@ def test_sdxl_preparation_offloads_attempted_encoders_and_preserves_oom(
                 if fail_on == "transfer" and device == "cuda":
                     raise oom  # some parameters are on the card already
                 if device == "cpu":
-                    raise RuntimeError("CUDA error in cleanup")
+                    raise cleanup
             return self
 
     def encode(pipe: Any, text: str) -> str:
@@ -185,15 +190,17 @@ def test_sdxl_preparation_offloads_attempted_encoders_and_preserves_oom(
     prompt = Prompt("player", "neg")
     with pytest.raises(RuntimeError) as caught:
         renderer.prepare([prompt])
-    assert caught.value is oom and not is_fatal(caught.value)
+    assert caught.value is (cleanup if fatal_cleanup else oom)
+    assert is_fatal(caught.value) is fatal_cleanup
     assert events[:2] == ["clip-l to cuda", "clip-g to cuda"]
     assert sorted(events[2:]) == ["clip-g to cpu", "clip-l to cpu"]
     assert renderer._torch.emptied == 1
 
-    fail_on = ""
-    assert renderer.prepare([prompt]) == 3
-    assert renderer.encoded(prompt)
-    assert renderer._torch.emptied == 2
+    if not fatal_cleanup:
+        fail_on = ""
+        assert renderer.prepare([prompt]) == 3
+        assert renderer.encoded(prompt)
+        assert renderer._torch.emptied == 2
 
 
 def _zimage(events: list[str]) -> ZImageRenderer:
@@ -203,6 +210,7 @@ def _zimage(events: list[str]) -> ZImageRenderer:
     r.release_text_encoder = True
     r.offload_text_encoder = True
     r.transformer_off_for_encoding = True
+    r._denoiser_offload = DenoiserOffload()
     r._texts = EmbeddingCache(TEXT_CACHE_SIZE)
 
     class Transformer(Model):
@@ -227,13 +235,15 @@ def test_zimage_encoder_is_read_for_a_trip_and_gone_before_the_transformer_retur
     r = _zimage(events)
     seen: list[weakref.ref[Model]] = []
 
-    def encode(text: str) -> str:
+    def encode(texts: list[str], **kwargs: Any) -> list[Any]:
         encoder = r.encoder.text_encoder
         assert encoder is not None
-        seen.append(weakref.ref(encoder))
-        return f"emb({text})"
+        seen.extend(weakref.ref(encoder) for _ in texts)
+        return [SimpleNamespace(cpu=lambda value=text: f"emb({value})") for text in texts]
 
-    r._encode = encode  # type: ignore[method-assign]
+    r.prompt_tokens = lambda prompt: 1  # type: ignore[method-assign]
+    r._torch.device = str
+    r.encoder._encode_prompt = encode
     assert r.prepare([Prompt("p1", ""), Prompt("p2", "")]) == 2
     assert events == ["transformer to cpu", "load", "qwen3 to cuda", "transformer to cuda"]
     assert r.encoder.text_encoder is None
@@ -251,3 +261,45 @@ def test_zimage_encoder_is_let_go_of_when_the_trip_fails() -> None:
         raise ValueError("the prompt is 600 tokens; Z-Image-Turbo reads 512")
     assert r.encoder.text_encoder is None
     assert events[-1] == "transformer to cuda"
+
+
+@pytest.mark.parametrize("model", ["sdxl", "zimage"])
+def test_cached_retry_restores_denoiser_after_oom(
+    model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+    if model == "sdxl":
+        renderer = _sdxl(events)
+        renderer.set_unet_cpu_offload(True)
+        monkeypatch.setattr(sdxl, "_encode_text", lambda pipe, text: text)
+        denoiser = renderer.pipe.unet
+    else:
+        renderer = _zimage(events)
+        renderer.prompt_tokens = lambda prompt: 1
+        renderer._torch.device = str
+        renderer.encoder._encode_prompt = lambda texts, **kw: [
+            SimpleNamespace(cpu=lambda text=text: text) for text in texts
+        ]
+        denoiser = renderer.pipe.transformer
+
+    tagger_resident = True
+    move = denoiser.to
+
+    def move_with_tagger(device: str) -> Model:
+        if device == "cuda" and tagger_resident:
+            raise RuntimeError("CUDA out of memory restoring denoiser")
+        return move(device)
+
+    monkeypatch.setattr(denoiser, "to", move_with_tagger)
+    prompts = [Prompt("one", "neg"), Prompt("two", "neg")]
+    with pytest.raises(RuntimeError, match="CUDA out of memory restoring denoiser"):
+        renderer.prepare(prompts)
+    assert all(renderer.encoded(prompt) for prompt in prompts)
+    assert events[0] == f"{denoiser.name} to cpu"
+
+    tagger_resident = False
+    previous = events.copy()
+    assert renderer.prepare(prompts) == 0
+    assert events == [*previous, f"{denoiser.name} to cuda"]
+    assert renderer.prepare(prompts) == 0
+    assert events == [*previous, f"{denoiser.name} to cuda"]

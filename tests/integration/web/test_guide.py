@@ -82,7 +82,7 @@ def test_the_card_is_fine_needs_a_change_or_cannot_draw() -> None:
     small = guide.build(facts(card=Hardware("Fake 8 GB", 8 * GIB)))
     step = next(s for s in small.steps if s.key == "gpu")  # type: ignore[union-attr]
     assert step.state == "ask" and {c.key for c in step.data["changes"]} == {
-        "groups.a.candidates", "groups.a.detail_size", "render.vae_tiling",
+        "groups.a.candidates", "groups.a.detail_size", "render.vae_tiling", "render.tagger_keep_on_gpu",
     }  # fmt: skip
     none = guide.build(facts(card=Hardware(reason="no CUDA device")))
     assert states(none)["gpu"] == "problem"
@@ -208,7 +208,7 @@ def test_the_cards_suggestion_is_applied_from_the_guide(tmp_path: Path) -> None:
         page = client.get("/status").text
         if "should change" in page:
             break
-    assert "Fake 8 GB, 8 GB: 3 settings should change for this card." in page
+    assert "Fake 8 GB, 8 GB: 4 settings should change for this card." in page
     assert 'action="/settings/auto-configure"' in page and 'name="next" value="/"' in page
     r = client.post("/settings/auto-configure", data={"next": "/"})
     assert r.status_code == 303 and r.headers["location"].startswith("/?msg=")

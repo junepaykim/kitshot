@@ -44,6 +44,19 @@ class EmbeddingCache[V]:
         """The texts not cached, each once, in their first order."""
         return [t for t in dict.fromkeys(texts) if t not in self._entries]
 
+    def prepare_keys(self, texts: Iterable[str]) -> list[str]:
+        """Mark hits recently used and return misses in order for this encoding trip."""
+        needed = dict.fromkeys(texts)
+        if len(needed) > self.capacity:
+            raise ValueError(f"{len(needed)} prompt texts, but the cache holds {self.capacity}")
+        todo = []
+        for text in needed:
+            if text in self:
+                self._entries.move_to_end(text)
+            else:
+                todo.append(text)
+        return todo
+
     def clear(self) -> None:
         self._entries.clear()
 
@@ -61,15 +74,7 @@ def prepare[V](
     new ones cannot push them out. More distinct texts than the cache holds is an error:
     the first ones would be dropped before they were used.
     """
-    needed = list(dict.fromkeys(texts))
-    if len(needed) > cache.capacity:
-        raise ValueError(f"{len(needed)} prompt texts, but the cache holds {cache.capacity}")
-    todo = []
-    for text in needed:
-        if text in cache:
-            cache.get(text)
-        else:
-            todo.append(text)
+    todo = cache.prepare_keys(texts)
     if todo:
         with session():
             for text in todo:

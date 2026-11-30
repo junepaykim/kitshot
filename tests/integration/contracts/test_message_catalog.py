@@ -224,6 +224,8 @@ def vocabulary_keys() -> list[str]:
             "continental_competition_ids",
             "vae_tiling",
             "unet_cpu_offload",
+            "tagger_keep_on_gpu",
+            "sdxl_late_cfg_skip",
             "league_max_age",
             "max_age",
         )

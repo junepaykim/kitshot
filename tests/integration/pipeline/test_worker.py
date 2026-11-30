@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from factories import (
@@ -23,9 +24,10 @@ from factories import (
 )
 from fakes import FakeRenderer, FakeTagger
 from PIL import Image
+from support.tagger import TaggerBackend
 
 from kitshot.core.job_records import JobFilter
-from kitshot.core.prompt import CONTENT_NEGATIVE, YOUNG_NEGATIVE
+from kitshot.core.prompt import CONTENT_NEGATIVE, YOUNG_NEGATIVE, Prompt
 from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
 from kitshot.core.traits import personality_to_json, sample_sheet
 from kitshot.datasource.kits import load_kits
@@ -246,6 +248,37 @@ def test_changed_selection_is_rejected_then_fresh_job_runs(env: Env) -> None:
     assert w.run_job(fresh).job.kind == "reroll"
 
 
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "wrapped"])
+def test_fatal_tagger_offload_while_cleaning_up_cancelled_job(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrapped: bool
+) -> None:
+    from kitshot.persistence.jobs import JobGone
+    from kitshot.render.gpu import is_fatal
+
+    settings = replace(env.settings, render=replace(env.settings.render, tagger_keep_on_gpu=True))
+    worker, _, _ = env.worker(settings=settings)
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    tagger = backend.load()
+    monkeypatch.setattr(worker, "_tagger_factory", lambda: tagger)
+    job = worker.runnable(MINE)[0]
+    assert worker.tagger is tagger and tagger.gpu_resident
+    cancelled = JobGone("job cancelled while drawing")
+    monkeypatch.setattr(worker, "_run_job", Mock(side_effect=cancelled))
+    fault = RuntimeError("CUDA error: an illegal memory access was encountered")
+    cleanup = fault
+    if wrapped:
+        cleanup = RuntimeError("tagger offload failed")
+        cleanup.__cause__ = fault
+    backend.empty_cache.side_effect = cleanup
+
+    with pytest.raises(RuntimeError) as caught:
+        worker.run_job(job)
+    assert caught.value is cleanup and is_fatal(caught.value)
+    assert caught.value.__cause__ is (fault if wrapped else None)
+    assert any(str(cancelled) in note for note in caught.value.__notes__)
+    assert not worker.models_loaded and env.jobs()[job.unique_id] == "queued"
+
+
 def test_same_request_replaced_in_same_second_invalidates_selection(env: Env) -> None:
     from kitshot.persistence.jobs import JobGone
     from kitshot.pipeline import manual
@@ -452,6 +485,57 @@ def test_my_club_run_generates_publishes_and_a_rerun_changes_nothing(env: Env) -
     assert {p.name: p.stat().st_mtime_ns for p in env.pack.iterdir()} == before
     report = run_sync(env.conn, snapshot(world()), env.settings, save_file="career.fm")
     assert not report.enqueued and not report.updated and not report.cancelled
+
+
+@pytest.mark.parametrize("fm_check_fails", [False, True])
+@pytest.mark.parametrize("fatal_cleanup", [False, True])
+def test_run_publishes_completed_jobs_when_tagger_cleanup_fails(
+    env: Env, fm_check_fails: bool, fatal_cleanup: bool
+) -> None:
+    cleanup_error = RuntimeError(
+        "CUDA error: illegal memory access" if fatal_cleanup else "tagger offload failed"
+    )
+    run_error = OSError("FM process check failed")
+
+    class FailingOffloadTagger(FakeTagger):
+        offloads = 0
+
+        def set_keep_on_gpu(self, keep: bool) -> None:
+            if not keep:
+                self.offloads += 1
+                raise cleanup_error
+
+    tagger = FailingOffloadTagger()
+    worker, _, _ = env.worker(tagger=tagger)
+    first, second = worker.runnable(MINE)
+    # The first job commits. Before the second job, FM starts or the check itself fails.
+    worker.fm_check = Mock(side_effect=[False, run_error if fm_check_fails else True])
+    expected = run_error if fm_check_fails and not fatal_cleanup else cleanup_error
+    with pytest.raises(type(expected)) as caught:
+        worker.run(MINE)
+    assert caught.value is expected
+    assert tagger.offloads == 1
+    assert env.jobs()[first.unique_id] == "done" and env.jobs()[second.unique_id] == "queued"
+    assert (env.pack / f"{first.unique_id}.png").is_file()
+    assert f'from="{first.unique_id}"' in (env.pack / "config.xml").read_text()
+
+
+def test_run_counts_and_publishes_the_last_job_after_a_tagger_offload_error(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tagger = FakeTagger()
+    worker, _, _ = env.worker(tagger=tagger)
+
+    def fail_offload(keep: bool) -> None:
+        if not keep:
+            raise RuntimeError("tagger offload failed")
+
+    monkeypatch.setattr(tagger, "set_keep_on_gpu", fail_offload, raising=False)
+    summary = worker.run(MINE, limit=1)
+    assert len(summary.done) == 1 and not summary.failed
+    assert tagger.closed == 1
+    assert summary.publish is not None and summary.publish.written == 1
+    assert (env.pack / f"{summary.done[0].job.unique_id}.png").is_file()
 
 
 def test_same_job_gives_the_same_seeds_and_prompt(env: Env, tmp_path: Path) -> None:
@@ -829,6 +913,31 @@ def test_one_trip_of_the_text_encoders_serves_the_whole_queue(env: Env) -> None:
     assert r.trips[0] == list(dict.fromkeys(r.prompts))
 
 
+def test_prompt_encoding_oom_offloads_resident_tagger_and_retries_the_batch(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = replace(env.settings, render=replace(env.settings.render, tagger_keep_on_gpu=True))
+    worker, renderer, _ = env.worker(settings=settings)
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    monkeypatch.setattr(worker, "_tagger_factory", backend.load)
+    monkeypatch.setattr("kitshot.pipeline.worker.PRE_ENCODE_JOBS", 2)
+    attempts = []
+    prepare = renderer.prepare
+
+    def encode(prompts: list[Prompt]) -> int:
+        if not renderer.encoded(prompts[0]):
+            attempts.append((prompts, backend.device))
+            if backend.device == "cuda":
+                raise RuntimeError("CUDA out of memory")
+        return prepare(prompts)
+
+    monkeypatch.setattr(renderer, "prepare", encode)
+    assert len(worker.run(EVERY, publish=False).done) == 4
+    first, second = renderer.trips
+    assert len(first) == len(second) == 2
+    assert attempts == [(first, "cpu"), (second, "cuda"), (second, "cpu")]
+
+
 def test_the_trips_follow_the_window_and_the_run_limit(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1093,6 +1202,24 @@ def test_unet_offloading_follows_the_setting_before_batch_encoding(env: Env) -> 
     second = w.run(EVERY, limit=1, publish=False).done[0]
     assert r.offload_at_encoding == [True, False]
     assert json.loads(env.current(second.job.unique_id)["render"])["unet_cpu_offload"] is False
+
+
+def test_sdxl_and_tagger_preferences_reach_each_master_after_an_edit(env: Env) -> None:
+    worker, renderer, _ = env.worker()
+    for enabled in (False, True):
+        worker.settings = replace(
+            env.settings,
+            render=replace(
+                env.settings.render, sdxl_late_cfg_skip=enabled, tagger_keep_on_gpu=enabled
+            ),
+        )
+        outcome = worker.run(MINE, limit=1, publish=False).done[0]
+        assert renderer.sdxl_late_cfg_skip is enabled
+        row = env.current(outcome.job.unique_id)
+        with Image.open(env.data / row["master_path"]) as master:
+            metadata = json.loads(master.info["facegen"])
+        for key in ("sdxl_late_cfg_skip", "tagger_keep_on_gpu"):
+            assert json.loads(row["render"])[key] is metadata[key] is enabled
 
 
 # --- the model and gender settings (Phase 15g) -------------------------------------------------
@@ -1383,6 +1510,8 @@ def test_women_use_the_same_prompt_and_pass_without_colours_on_every_model(
     for uid in (OLD_HAND, KEEPER):
         image = env.current(uid)
         assert image is not None and image["gender"] == "woman"
+        render = json.loads(image["render"])
+        assert render.get("sdxl_late_cfg_skip") is (True if photo_model == "realvis" else None)
         result = json.loads(image["check_result"])["result"]
         assert (
             result["passed"]

@@ -380,6 +380,11 @@ vae_tiling = false
 # SDXL: move the UNet to system memory while encoding prompts, then return it to the GPU.
 # The Low preset enables this to lower peak graphics memory at the cost of transfer time.
 unet_cpu_offload = false
+# Keep the quality-check model on the GPU between checks while drawing (about 0.6 GiB).
+# The 6–9 GB presets move it back to the CPU after each check.
+tagger_keep_on_gpu = true
+# Animagine and RealVisXL use positive conditioning alone for the final quarter of each pass.
+sdxl_late_cfg_skip = true
 
 [picture]
 # The shape of pictures drawn from now on: "3:4" (portrait) or "1:1" (square), for everyone

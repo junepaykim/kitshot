@@ -765,7 +765,7 @@ partial = "Delete unfinished downloads"
 
 [settings.gpu]
 title = "Graphics card"
-tip = "Auto-configure sets the {a} group's candidate count and detail pass, VAE tiling and UNet CPU offloading for this graphics card."
+tip = "Auto-configure sets the {a} group's candidate count and detail pass, VAE tiling, UNet CPU offloading and whether the quality tagger stays on this graphics card."
 button = "Auto-configure for my GPU…"
 card = "{name} · {gb} GB"
 
@@ -852,6 +852,8 @@ max_age = "Uses the player's age in the save. Leave blank for all ages."
 scope = "Players and staff outside this scope can still be pinned or requested on the Players page."
 vae_tiling = "Decodes the image one tile at a time to use less GPU memory. Generating a picture can take longer."
 unet_cpu_offload = "Moves the SDXL UNet to the CPU only while the text encoder reads the prompt. This helps GPUs with less memory, but moving the model back and forth slows generation."
+tagger_keep_on_gpu = "Uses about 0.6 GiB more GPU memory while drawing to speed up portrait checks. The tagger returns to system memory when drawing stops."
+sdxl_late_cfg_skip = "Animagine and RealVisXL use only the positive prompt for the last quarter of each pass. This speeds up drawing and can slightly change the result."
 include_human_manager = "Also draw your own manager when portraits for your club's staff are enabled."
 fallback_min_unique_id = "Used only for a career's first sync, if Kitshot cannot tell newgens apart by their IDs."
 banned_traits = "Pictures with these words become much less likely."
@@ -878,6 +880,8 @@ candidates = "Candidates per picture"
 detail_size = "Detail pass"
 vae_tiling = "VAE tiling"
 unet_cpu_offload = "UNet ↔ CPU offloading"
+tagger_keep_on_gpu = "Keep the quality tagger on the GPU"
+sdxl_late_cfg_skip = "Skip late guidance (SDXL)"
 model = "Art style"
 gender = "Gender"
 first_team = "First team"
@@ -1151,19 +1155,19 @@ default = "Default"
 
 [hardware.preset.high]
 title = "12 GB or more"
-note = "The defaults: {a} is the best of 3 candidates, with the detail pass at 1344x1728."
+note = "{a} uses the best of 3 candidates with a full detail pass. The quality tagger stays on the GPU while drawing."
 
 [hardware.preset.medium]
 title = "10 to under 12 GB"
-note = "{a} is the best of 3, with a smaller detail pass (1152x1472)."
+note = "{a} uses the best of 3 candidates with a smaller detail pass (1152x1472 in portrait format). The quality tagger stays on the GPU while drawing."
 
 [hardware.preset.low]
 title = "8 to under 10 GB"
-note = "{a} is the best of 2 with no detail pass, decoded in tiles to save memory. Slower; who gets a picture does not change."
+note = "{a} uses the best of 2 candidates and skips the detail pass. Tiled decoding and moving the tagger to system memory between checks save GPU memory."
 
 [hardware.preset.low_6gb]
 title = "6–7 GB target (SDXL)"
-note = "For Animagine XL and RealVisXL on smaller cards. {a} uses 2 candidates and skips the detail pass. VAE tiling and UNet CPU offloading save GPU memory, but generation takes longer."
+note = "For Animagine XL and RealVisXL on smaller cards. {a} uses 2 candidates and skips the detail pass. Tiled decoding, UNet CPU offloading and moving the tagger to system memory between checks save GPU memory."
 
 [hardware.preset.none]
 title = "no CUDA graphics card"

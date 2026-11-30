@@ -85,6 +85,10 @@ def one_cap(
         preset = by_name[name]
         candidates = preset.changes["groups.a.candidates"]
         size = detail_size(preset.changes["groups.a.detail_size"], "3:4")
+        if tagger.device == "cpu":  # CPU fallback is sticky for the life of a tagger.
+            tagger.close()
+            tagger = Eva02Tagger()
+        tagger.set_keep_on_gpu(False)  # Release the previous preset's weights before setup.
         renderer.set_vae_tiling(preset.changes["render.vae_tiling"])
         set_offload = getattr(renderer, "set_unet_cpu_offload", None)
         if set_offload is not None:
@@ -133,6 +137,7 @@ def one_cap(
         }
         t1 = time.perf_counter()
         try:
+            tagger.set_keep_on_gpu(preset.changes["render.tagger_keep_on_gpu"])
             renderer.prepare([prompt])
             images = [
                 renderer.render(prompt, sheet.base_seed + i, reference) for i in range(candidates)
@@ -155,6 +160,7 @@ def one_cap(
             row["ok"] = False
             row["error"] = f"out of memory: {str(exc).splitlines()[0][:200]}"
         row["job_s"] = round(time.perf_counter() - t1, 2)
+        row["tagger_device"] = tagger.device
         row["peak_reserved_gib"] = round(torch.cuda.max_memory_reserved() / 2**30, 2)
         row["peak_allocated_gib"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
         results.append(row)
@@ -226,12 +232,13 @@ def main() -> int:
     out.write_text(json.dumps(rows, indent=1), encoding="utf-8")
     print(
         f"\n{'cap':>5} {'model':<13} {'gender':<6} {'ref':<4} {'preset':<7} {'ok':<4}"
-        f" {'reserved':>9} {'allocated':>10} {'job s':>7} {'passed':>7}"
+        f" {'tagger':<6} {'reserved':>9} {'allocated':>10} {'job s':>7} {'passed':>7}"
     )
     for r in rows:
         print(
             f"{r['cap_gib']:>5.0f} {r.get('model', 'animagine'):<13} {r.get('gender', 'woman'):<6}"
             f" {'yes' if r['reference'] else 'no':<4} {r['preset']:<7} {'yes' if r['ok'] else 'OOM':<4}"
+            f" {r.get('tagger_device', '-'):<6}"
             f" {r['peak_reserved_gib']:>9.2f} {r['peak_allocated_gib']:>10.2f} {r['job_s']:>7.1f}"
             f" {r.get('passed', '-')!s:>7}"
         )

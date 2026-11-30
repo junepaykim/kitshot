@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from io import StringIO
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 from factories import MANUAL, MY_CLUB, NEWGEN, RIVAL, media_person, player, snapshot, staff_member
 
 from kitshot.cli import main
+from kitshot.core.presets import QUALITY
 from kitshot.core.records import Snapshot
 from kitshot.persistence import db
 from kitshot.persistence.settings import (
@@ -47,10 +49,46 @@ def test_a_save_is_stored_and_recorded(conn: sqlite3.Connection) -> None:
     assert out.report is None  # no career yet: nothing to re-classify
 
 
+@pytest.mark.parametrize(
+    "old,new,shown_before", [(None, True, False), (True, None, True), (False, None, False)]
+)
+def test_a_legacy_single_toggle_recovers_its_missing_display_value(
+    conn: sqlite3.Connection, old: bool | None, new: bool | None, shown_before: bool
+) -> None:
+    key = "render.tagger_keep_on_gpu"
+    conn.execute(
+        "INSERT INTO settings_history (at, label, before, after) VALUES ('then', 'edit', ?, ?)",
+        (json.dumps({key: old}), json.dumps({key: new})),
+    )
+    (entry,) = history.entries(conn)
+    assert entry.before == {key: old} and entry.after == {key: new}
+    assert entry.display_before == {key: shown_before}
+    assert entry.display_after == {key: not shown_before}
+
+
 def test_values_already_in_force_are_not_a_change(conn: sqlite3.Connection) -> None:
     out = history.save(conn, {"cutoffs.everywhere.a_ca": 165})  # the default
     assert not out.changed and history.entries(conn) == []
     assert read_overrides(conn) == {}
+
+
+def test_unchanged_quality_edit_preserves_explicit_tagger_and_redo(
+    conn: sqlite3.Connection,
+) -> None:
+    tagger = "render.tagger_keep_on_gpu"
+    low = QUALITY["low"]
+    set_overrides(conn, low)
+    set_override(conn, tagger, False)
+    history.save(conn, {tagger: True})
+    undone = history.undo(conn)
+    assert read_overrides(conn)[tagger] is False
+
+    saved = history.save(conn, low, label="edit")
+
+    assert not saved.changed
+    assert read_overrides(conn)[tagger] is False
+    assert history.entries(conn) == list(undone.entries)
+    assert history.redo(conn).settings.render.tagger_keep_on_gpu is True
 
 
 def test_an_invalid_change_stores_nothing(conn: sqlite3.Connection) -> None:
@@ -67,6 +105,7 @@ def test_undo_and_redo_walk_the_history(conn: sqlite3.Connection) -> None:
     assert history.can_undo(conn) and not history.can_redo(conn)
 
     out = history.undo(conn)
+    assert out.before_values["cutoffs.everywhere.a_ca"] == 140
     assert [e.after for e in out.entries] == [
         {"cutoffs.everywhere.a_ca": 140, "cutoffs.everywhere.a_pa": 160}
     ]
@@ -80,7 +119,7 @@ def test_undo_and_redo_walk_the_history(conn: sqlite3.Connection) -> None:
     assert read_overrides(conn) == {} and not history.can_undo(conn)
     assert not history.undo(conn).changed  # nothing left to undo
 
-    history.redo(conn)
+    assert history.redo(conn).before_values["cutoffs.everywhere.a_ca"] == 165
     assert a_bar(conn) == 150
     history.redo(conn)
     assert a_bar(conn) == 140 and not history.can_redo(conn)
@@ -104,6 +143,28 @@ def test_history_restores_explicit_overrides_even_when_defaults_change(
     assert read_overrides(conn) == {key: 150}  # Redo must not normalize through new defaults.
     history.undo(conn, defaults_path=config_file)
     assert read_overrides(conn) == {key: 165}
+
+
+def test_undo_repairs_an_override_invalidated_by_changed_defaults(
+    conn: sqlite3.Connection, config_file: Path
+) -> None:
+    short, tall = "body.short_below_cm", "body.tall_from_cm"
+    history.save(conn, {short: 188}, defaults_path=config_file)
+    text = config_file.read_text(encoding="utf-8")
+    config_file.write_text(
+        text.replace("tall_from_cm = 191", "tall_from_cm = 185"), encoding="utf-8"
+    )
+    with pytest.raises(SettingsError, match="short_below_cm"):
+        load_settings(conn, config_file)
+
+    undone = history.undo(conn, defaults_path=config_file)
+    assert (undone.before_values[short], undone.before_values[tall]) == (188, 185)
+    assert (undone.settings.values[short], undone.settings.values[tall]) == (174, 185)
+    assert undone.entries[0].undone and read_overrides(conn) == {}
+
+    with pytest.raises(SettingsError, match="short_below_cm"):
+        history.redo(conn, defaults_path=config_file)
+    assert history.can_redo(conn) and read_overrides(conn) == {}
 
 
 def test_failed_undo_rolls_back_override_writes_and_history(
@@ -173,6 +234,29 @@ def test_reset_to_defaults_is_one_undoable_change(conn: sqlite3.Connection) -> N
     history.redo(conn)
     assert read_overrides(conn) == {}
     assert not history.save_defaults(conn).changed  # already all defaults
+
+
+def test_reset_includes_preset_committed_before_write_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.db"
+    preset = QUALITY["low"]
+
+    @contextmanager
+    def transaction_after_preset(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+        with closing(db.connect(path)) as editor:
+            set_overrides(editor, preset)
+        with db.transaction(conn) as locked:
+            yield locked
+
+    with closing(db.connect(path)) as conn:
+        with monkeypatch.context() as patch:
+            patch.setattr(history, "transaction", transaction_after_preset)
+            reset = history.save_defaults(conn)
+        assert read_overrides(conn) == {}
+        assert reset.entries[0].label == "defaults"
+        restored = history.undo(conn).settings
+        assert {key: restored.values[key] for key in preset} == preset
 
 
 def test_changes_reclassify_and_say_what_they_did(conn: sqlite3.Connection) -> None:

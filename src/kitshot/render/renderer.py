@@ -13,7 +13,7 @@ from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import IMAGE_MODELS
 from kitshot.platform.memory import release_free_memory
 from kitshot.render import quality_checks as qc
-from kitshot.render.gpu import on_cpu, on_gpu
+from kitshot.render.gpu import DenoiserOffload, is_fatal, on_gpu
 from kitshot.render.prompt_cache import EmbeddingCache
 from kitshot.render.prompt_cache import prepare as prepare_texts
 
@@ -206,14 +206,16 @@ def pair_embeddings(
     return padded(positive), positive.pooled, padded(negative), negative.pooled, n
 
 
-def collect_freed(torch: Any) -> None:
-    """Free the memory of models just let go of: their card memory goes back to the driver
-    and, on Linux, the heap's free pages back to the OS. Never raises: after a CUDA fault
-    even `empty_cache` fails, and this runs in `finally` blocks."""
-    gc.collect()
-    with contextlib.suppress(Exception):
-        torch.cuda.empty_cache()
-    release_free_memory()
+def collect_freed(torch: Any, *, after_oom: str | None = None) -> None:
+    """Return unused GPU and heap memory. During OOM backoff, propagate a fatal fault
+    before retrying. During final cleanup, preserve the original exception."""
+    for release in (gc.collect, lambda: torch.cuda.empty_cache(), release_free_memory):
+        try:
+            release()
+        except Exception as exc:
+            if after_oom is not None and is_fatal(exc):
+                exc.add_note(f"Original batch OOM: {after_oom}")
+                raise
 
 
 INT8_SCOPE = "transformer_blocks"
@@ -312,6 +314,8 @@ class SdxlRenderer:
         self.detail_strength = spec.detail_strength if detail_strength is None else detail_strength
         self.vae_tiling = False
         self.unet_cpu_offload = False
+        self._denoiser_offload = DenoiserOffload()
+        self.sdxl_late_cfg_skip = True
         self._texts: EmbeddingCache[TextEmbedding] = EmbeddingCache(TEXT_CACHE_SIZE)
         # The current job's prompt on the GPU, so its renders do not copy it again.
         self._embeds: dict[tuple[str, str], tuple[Any, ...]] = {}
@@ -332,7 +336,10 @@ class SdxlRenderer:
         """The text encoders on the card for one trip, as `pipe.text_encoder` and
         `pipe.text_encoder_2`. Released ones are read from disk for it and let go of after."""
         pipe = self.pipe
-        with self._torch.no_grad(), on_cpu(pipe.unet, enabled=self.unet_cpu_offload):
+        with (
+            self._torch.no_grad(),
+            self._denoiser_offload.on_cpu(pipe.unet, enabled=self.unet_cpu_offload),
+        ):
             if not self.release_text_encoders:
                 with on_gpu(
                     pipe.text_encoder, pipe.text_encoder_2, enabled=self.offload_text_encoders
@@ -371,12 +378,14 @@ class SdxlRenderer:
         so their renders and detail passes need no trip of their own. Returns how many texts
         were encoded; with 0 the encoders did not move.
         """
-        return prepare_texts(
+        count = prepare_texts(
             self._texts,
             self._texts_of(prompts),
             lambda text: _encode_text(self.pipe, text),
             self._encoders_on_gpu,
         )
+        self._denoiser_offload.restore()
+        return count
 
     def encoded(self, prompt: Prompt) -> bool:
         """Whether the prompt is cached, so drawing it moves no text encoder."""
@@ -407,15 +416,31 @@ class SdxlRenderer:
         12.9 GiB of the 16 GB that Windows also uses (docs/research.md section 5).
         """
         unet = self.pipe.unet
-        self._plain_processors = dict(unet.attn_processors)
-        self.pipe.load_ip_adapter(
-            IPA_REPO,
-            subfolder=IPA_SUBFOLDER,
-            weight_name=IPA_WEIGHT,
-            image_encoder_folder=IPA_ENCODER,
-        )
-        self.pipe.image_encoder.to("cpu")
-        self._adapter = (dict(unet.attn_processors), unet.encoder_hid_proj)
+        plain_processors = dict(unet.attn_processors)
+        projection = unet.encoder_hid_proj
+        projection_type = unet.config.encoder_hid_dim_type
+        image_encoder = self.pipe.image_encoder
+        feature_extractor = self.pipe.feature_extractor
+        try:
+            self.pipe.load_ip_adapter(
+                IPA_REPO,
+                subfolder=IPA_SUBFOLDER,
+                weight_name=IPA_WEIGHT,
+                image_encoder_folder=IPA_ENCODER,
+            )
+            self.pipe.image_encoder.to("cpu")
+            adapter = (dict(unet.attn_processors), unet.encoder_hid_proj)
+        except Exception:
+            # The projection contributes its own processors. Restore it first so the
+            # processor names match, and drop any encoder registered by the failed load.
+            unet.encoder_hid_proj = projection
+            unet.config.encoder_hid_dim_type = projection_type
+            unet.set_attn_processor(plain_processors)
+            self.pipe.image_encoder = image_encoder
+            self.pipe.feature_extractor = feature_extractor
+            raise
+        self._adapter = adapter
+        self._plain_processors = plain_processors
         self._adapter_on = True
 
     def _switch_adapter(self, on: bool) -> None:
@@ -462,6 +487,9 @@ class SdxlRenderer:
         """Move the shared UNet to CPU only while encoding previously unseen prompt text."""
         self.unet_cpu_offload = on
 
+    def set_sdxl_late_cfg_skip(self, on: bool) -> None:
+        self.sdxl_late_cfg_skip = on
+
     def set_vae_tiling(self, on: bool) -> None:
         """Decode in tiles and one picture at a time (`render.vae_tiling`): less
         graphics memory on a small card, a little slower. The worker sets it before each job
@@ -499,6 +527,78 @@ class SdxlRenderer:
         finally:
             matmul.allow_fp16_accumulation = before
 
+    @contextmanager
+    def _cfg_schedule(self, reference: Reference | None) -> Iterator[dict[str, Any]]:
+        """Use positive conditioning alone for the last floor(N/4) UNet evaluations.
+
+        Diffusers sets num_timesteps after shortening the detail schedule for strength.
+        Its step-end callback changes the *next* evaluation.
+        """
+        if not self.sdxl_late_cfg_skip:
+            yield {}
+            return
+
+        def positive_reference(_projection: Any, args: tuple[Any, ...]) -> tuple[list[Any]]:
+            # The SDXL callbacks expose text conditioning only. The UNet passes the
+            # prepared [negative, positive] image batches to the IP-Adapter projection
+            # on every step. Slice its input without changing the saved reference.
+            return ([emb.chunk(2)[1] for emb in args[0]],)
+
+        with contextlib.ExitStack() as cleanup:
+
+            def on_step_end(
+                pipe: Any, step: int, _timestep: Any, tensors: dict[str, Any]
+            ) -> dict[str, Any]:
+                tail = pipe.num_timesteps // 4
+                if (
+                    tail
+                    and step + 1 == pipe.num_timesteps - tail
+                    and pipe.do_classifier_free_guidance
+                ):
+                    cleanup.callback(setattr, pipe, "_guidance_scale", pipe.guidance_scale)
+                    pipe._guidance_scale = 1.0
+                    if reference is not None:
+                        projection = pipe.unet.encoder_hid_proj
+                        cleanup.enter_context(
+                            projection.register_forward_pre_hook(positive_reference)
+                        )
+                    return {name: value.chunk(2)[1] for name, value in tensors.items()}
+                return tensors
+
+            yield {
+                "callback_on_step_end": on_step_end,
+                "callback_on_step_end_tensor_inputs": [
+                    "prompt_embeds",
+                    "add_text_embeds",
+                    "add_time_ids",
+                ],
+            }
+
+    def _draw(
+        self,
+        pipe: Any,
+        prompt: Prompt,
+        seed: int,
+        reference: Reference | None,
+        **kwargs: Any,
+    ) -> Image:
+        pe, pp, ne, npool, _ = self._embeddings(prompt)
+        extra = self._conditioning(reference)
+        generator = self._torch.Generator("cuda").manual_seed(seed)
+        with self._torch.no_grad(), self._fp16_accumulation(), self._cfg_schedule(reference) as cfg:
+            return pipe(
+                prompt_embeds=pe,
+                pooled_prompt_embeds=pp,
+                negative_prompt_embeds=ne,
+                negative_pooled_prompt_embeds=npool,
+                num_inference_steps=self.spec.steps,
+                guidance_scale=self.spec.cfg,
+                generator=generator,
+                **extra,
+                **cfg,
+                **kwargs,
+            ).images[0]
+
     def render(
         self,
         prompt: Prompt,
@@ -507,22 +607,7 @@ class SdxlRenderer:
         *,
         size: tuple[int, int] = (WIDTH, HEIGHT),
     ) -> Image:
-        pe, pp, ne, npool, _ = self._embeddings(prompt)
-        extra = self._conditioning(reference)
-        generator = self._torch.Generator("cuda").manual_seed(seed)
-        with self._torch.no_grad(), self._fp16_accumulation():
-            return self.pipe(
-                prompt_embeds=pe,
-                pooled_prompt_embeds=pp,
-                negative_prompt_embeds=ne,
-                negative_pooled_prompt_embeds=npool,
-                width=size[0],
-                height=size[1],
-                num_inference_steps=self.spec.steps,
-                guidance_scale=self.spec.cfg,
-                generator=generator,
-                **extra,
-            ).images[0]
+        return self._draw(self.pipe, prompt, seed, reference, width=size[0], height=size[1])
 
     def detail(
         self,
@@ -541,22 +626,9 @@ class SdxlRenderer:
         if width % 64 or height % 64:
             raise ValueError(f"the detail size must be multiples of 64, got {width}x{height}")
         big = image.resize((width, height), PILImage.Resampling.LANCZOS)
-        pe, pp, ne, npool, _ = self._embeddings(prompt)
-        extra = self._conditioning(reference)
-        generator = self._torch.Generator("cuda").manual_seed(seed)
-        with self._torch.no_grad(), self._fp16_accumulation():
-            return self.img2img(
-                prompt_embeds=pe,
-                pooled_prompt_embeds=pp,
-                negative_prompt_embeds=ne,
-                negative_pooled_prompt_embeds=npool,
-                image=big,
-                strength=self.detail_strength,
-                num_inference_steps=self.spec.steps,
-                guidance_scale=self.spec.cfg,
-                generator=generator,
-                **extra,
-            ).images[0]
+        return self._draw(
+            self.img2img, prompt, seed, reference, image=big, strength=self.detail_strength
+        )
 
     def settings(self) -> dict[str, Any]:
         spec = self.spec
@@ -565,6 +637,7 @@ class SdxlRenderer:
             "height": HEIGHT,
             "steps": spec.steps,
             "cfg": spec.cfg,
+            "sdxl_late_cfg_skip": self.sdxl_late_cfg_skip,
             "sampler": spec.sampler,
             "dtype": "float16",
             "matmul_accumulation": "float16" if self.fp16_accumulation else "float32",
@@ -595,7 +668,7 @@ class SdxlRenderer:
     def close(self) -> None:
         """Free the GPU memory the model holds. Never raises: after a CUDA fault even
         `empty_cache` fails, and the references are dropped all the same."""
-        self.pipe = self.img2img = None
+        self.pipe = self.img2img = self._denoiser_offload = None
         self._texts.clear()
         self._embeds = {}
         self._adapter = None

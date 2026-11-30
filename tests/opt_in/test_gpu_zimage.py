@@ -180,21 +180,21 @@ def test_group_a_job_keeps_peak_vram_under_8_gib(gpu: tuple[Any, Any]) -> None:
 def test_cached_prompts_draw_bit_for_bit_what_direct_encoding_draws(
     gpu: tuple[Any, Any],
 ) -> None:
-    """The prompt cache changes no pixel: an embedding prepared in one trip, kept in system
-    memory and copied back equals the pipeline's own encoding, and draws the same bytes. The
-    trip's text encoder, read from disk for it and let go of after (user, 2026-11-24), is the
-    INT8 encoder the renderer kept before: the whole encoder pipeline's load."""
+    """Each row of a cached batch must match its single-prompt reference, and drawing
+    with the cached portrait prompt must reproduce the reference pixels."""
     import torch
     from diffusers import ZImagePipeline
 
+    from kitshot.core.prompt import Prompt
     from kitshot.render.quantise import quantise_linears
     from kitshot.render.renderer import HEIGHT, WIDTH
     from kitshot.render.zimage import GUIDANCE, MAX_TOKENS, STEPS, TEXT_SCOPE, ZIMAGE_REPO
 
     renderer, _ = gpu
     prompt = _prompt(31)
-    renderer.prepare([prompt])
-    assert renderer.encoded(prompt) and renderer.encoder.text_encoder is None
+    prompts = [prompt, Prompt("Studio portrait of a footballer wearing a green kit.", "")]
+    assert renderer.prepare(prompts) == len(prompts)
+    assert all(renderer.encoded(p) for p in prompts) and renderer.encoder.text_encoder is None
     transformer = renderer.pipe.transformer
     transformer.to("cpu")  # the two together would pass 8 GiB
     try:
@@ -204,21 +204,25 @@ def test_cached_prompts_draw_bit_for_bit_what_direct_encoding_draws(
         quantise_linears(kept.text_encoder.eval(), TEXT_SCOPE, "cuda")
         kept.text_encoder.to("cuda")
         with torch.no_grad():
-            (expected,) = kept._encode_prompt(
-                [prompt.positive], device=torch.device("cuda"), max_sequence_length=MAX_TOKENS
-            )
+            expected = [
+                kept._encode_prompt(
+                    [p.positive], device=torch.device("cuda"), max_sequence_length=MAX_TOKENS
+                )[0]
+                for p in prompts
+            ]
         del kept
         torch.cuda.empty_cache()
     finally:
         transformer.to("cuda")
-    (got,) = renderer._embeddings(prompt)
-    assert got.device == expected.device and got.dtype == expected.dtype
-    assert torch.equal(got, expected)
+    for p, ref in zip(prompts, expected, strict=True):
+        (got,) = renderer._embeddings(p)
+        assert got.device == ref.device and got.dtype == ref.dtype == torch.bfloat16
+        assert torch.equal(got, ref)
 
     image = renderer.render(prompt, SEED)
     with torch.no_grad():
         direct = renderer.pipe(
-            prompt_embeds=[expected],
+            prompt_embeds=[expected[0]],
             width=WIDTH,
             height=HEIGHT,
             num_inference_steps=STEPS,

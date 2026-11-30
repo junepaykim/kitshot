@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import csv
+import logging
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kitshot.render.gpu import is_cuda_oom, is_fatal
 from kitshot.render.quality_checks import TagResult
 
 if TYPE_CHECKING:
@@ -34,9 +36,10 @@ class Eva02Tagger:
 
         self._torch = torch
         self.device = device
-        self.offload = offload and device != "cpu"
+        self.offload = device != "cpu"
+        self._dtype = torch.float16
         model = timm.create_model(f"hf-hub:{TAGGER_REPO}", pretrained=True)
-        self.model = model.eval().to("cpu" if self.offload else device, torch.float16)
+        self.model = model.eval().to("cpu", self._dtype)
         config = timm.data.resolve_data_config(model.pretrained_cfg, model=model)
         self.transform = timm.data.create_transform(**config)
         with open(hf_hub_download(TAGGER_REPO, "selected_tags.csv"), newline="") as f:
@@ -45,25 +48,76 @@ class Eva02Tagger:
         categories = [int(r["category"]) for r in rows]
         self.rating_idx = [i for i, c in enumerate(categories) if c == 9]
         self.general_idx = [i for i, c in enumerate(categories) if c == 0]
+        if not offload:
+            self.set_keep_on_gpu(True)
+
+    @property
+    def gpu_resident(self) -> bool:
+        """Whether the weights occupy GPU memory between tagging calls."""
+        return self.device != "cpu" and not self.offload
+
+    def set_keep_on_gpu(self, keep: bool) -> None:
+        """Keep weights on the card across tagging calls, or park them until the next call."""
+        if self.device == "cpu" or keep == (not self.offload):
+            return
+        if not keep:
+            self.model.to("cpu")
+            self.offload = True
+            self._torch.cuda.empty_cache()
+            return
+        try:
+            self.model.to(self.device)
+        except RuntimeError as exc:
+            if not is_cuda_oom(exc) or is_fatal(exc):
+                raise
+        else:
+            self.offload = False
+            return
+        self._use_cpu()
+
+    def _use_cpu(self) -> None:
+        """Recover even if only some parameters made it onto the card."""
+        logging.getLogger("kitshot").warning("Tagging ran out of VRAM; using CPU for this worker.")
+        self.device, self.offload, self._dtype = "cpu", False, self._torch.float32
+        self.model.to(self.device, self._dtype)
+        self._torch.cuda.empty_cache()
 
     def close(self) -> None:
         """Free the GPU memory the tagger holds."""
         import contextlib
         import gc
 
-        self.model = None
-        gc.collect()
-        with contextlib.suppress(Exception):  # after a CUDA fault this fails too
-            self._torch.cuda.empty_cache()
+        try:
+            self.set_keep_on_gpu(False)
+        finally:
+            self.model = None
+            gc.collect()
+            with contextlib.suppress(Exception):  # after a CUDA fault this fails too
+                self._torch.cuda.empty_cache()
 
     def __call__(self, images: Sequence[Image]) -> list[TagResult]:
         from kitshot.render.gpu import on_gpu
 
         torch = self._torch
         batch = torch.stack([self.transform(im.convert("RGB")) for im in images])
-        x = batch[:, [2, 1, 0]].to(self.device, torch.float16)  # the model wants BGR
-        with torch.no_grad(), on_gpu(self.model, device=self.device, enabled=self.offload):
-            probs = torch.sigmoid(self.model(x)).float().cpu().tolist()
+        try:
+            with on_gpu(self.model, device=self.device, enabled=self.offload):
+                probs = self._predict(batch)
+        except RuntimeError as exc:
+            if self.device == "cpu" or not is_cuda_oom(exc) or is_fatal(exc):
+                raise
+        else:
+            return self._tags(probs)
+        # Outside the exception scope so tensors in the failed forward's frames are freed.
+        self._use_cpu()
+        return self._tags(self._predict(batch))
+
+    def _predict(self, batch: Any) -> list[list[float]]:
+        with self._torch.no_grad():
+            x = batch[:, [2, 1, 0]].to(self.device, self._dtype)  # the model wants BGR
+            return self._torch.sigmoid(self.model(x)).float().cpu().tolist()
+
+    def _tags(self, probs: list[list[float]]) -> list[TagResult]:
         out = []
         for row in probs:
             ratings = {self.names[i]: row[i] for i in self.rating_idx}

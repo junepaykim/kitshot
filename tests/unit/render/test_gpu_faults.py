@@ -1,10 +1,14 @@
-"""gpu.is_fatal: which errors end the process's use of the GPU. No torch needed."""
+"""Fatal GPU faults and their propagation through cleanup. No torch needed."""
 
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
-from kitshot.render.gpu import describe, is_fatal
+from kitshot.render.gpu import describe, is_fatal, on_gpu
 
 
 class AcceleratorError(RuntimeError):
@@ -59,6 +63,25 @@ def test_an_error_raised_from_a_fatal_one_is_fatal() -> None:
             raise ValueError("could not draw") from inner
     except ValueError as outer:
         assert is_fatal(outer)
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "wrapped"])
+def test_on_gpu_propagates_fatal_cleanup_after_oom(monkeypatch, wrapped) -> None:
+    oom = OutOfMemoryError("CUDA out of memory")
+    fatal = RuntimeError(SEEN)
+    cleanup = RuntimeError("Failed to clear cache") if wrapped else fatal
+    if wrapped:
+        cleanup.__cause__ = fatal
+    cuda = SimpleNamespace(empty_cache=Mock(side_effect=cleanup))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+
+    with pytest.raises(RuntimeError) as caught, on_gpu():
+        raise oom
+
+    assert caught.value is cleanup
+    assert cleanup.__cause__ is (fatal if wrapped else None)
+    assert is_fatal(caught.value)
+    assert any(str(oom) in note for note in cleanup.__notes__)
 
 
 def test_a_cycle_of_causes_ends() -> None:

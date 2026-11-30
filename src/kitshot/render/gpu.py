@@ -31,6 +31,15 @@ def prepare_environment() -> None:
         print("warning: torch was imported before the GPU environment was set", file=sys.stderr)
 
 
+def is_cuda_oom(exc: RuntimeError) -> bool:
+    """PyTorch's allocator exception or a CUDA driver out-of-memory message."""
+    cuda = getattr(sys.modules.get("torch"), "cuda", None)
+    message = str(exc).lower()
+    return isinstance(exc, getattr(cuda, "OutOfMemoryError", ())) or (
+        "cuda" in message and "out of memory" in message
+    )
+
+
 _FATAL_TYPES = frozenset({"AcceleratorError"})
 _FATAL_TEXT = (
     "cuda error",
@@ -77,18 +86,30 @@ def describe() -> str:
         )
 
 
-@contextmanager
-def on_cpu(module: Any, *, enabled: bool) -> Iterator[None]:
-    """Park the denoiser in system memory for a text-encoder trip, then restore it."""
-    if not enabled:
-        yield
-        return
-    try:
-        module.to("cpu")
-        yield
-    finally:
-        module.to("cuda")
-        release_free_memory()
+class DenoiserOffload:
+    """Park the denoiser for encoding and remember an interrupted CUDA transfer."""
+
+    def __init__(self) -> None:
+        self._parked: Any | None = None
+
+    @contextmanager
+    def on_cpu(self, module: Any, *, enabled: bool) -> Iterator[None]:
+        if not enabled:
+            yield
+            return
+        self._parked = module
+        try:
+            module.to("cpu")
+            yield
+        finally:
+            self.restore()
+
+    def restore(self) -> None:
+        if self._parked is not None:
+            # A failed transfer can leave only some parameters on CUDA.
+            self._parked.to("cuda")
+            self._parked = None
+            release_free_memory()
 
 
 @contextmanager
@@ -115,6 +136,9 @@ def on_gpu(*modules: Any, device: str = "cuda", enabled: bool = True) -> Iterato
         except BaseException as original:
             try:
                 cleanup.close()
-            except Exception as secondary:  # noqa: BLE001 - preserve the transfer or inference error
+            except Exception as secondary:
+                if not is_fatal(original) and is_fatal(secondary):
+                    secondary.add_note(f"Original GPU error: {type(original).__name__}: {original}")
+                    raise
                 original.add_note(f"GPU cleanup also failed: {secondary}")
             raise

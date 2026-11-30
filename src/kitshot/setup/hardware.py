@@ -2,7 +2,7 @@
 
 `detect` loads torch lazily and returns failures as reasons. The web process uses `probe`
 (`kitshot hardware --json` in a child), keeping torch out of the server.
-Presets set candidates, detail size, VAE tiling and SDXL UNet offloading.
+Presets set candidates, detail size, VAE tiling, SDXL UNet offloading and tagger residency.
 
 The RTX 4080 measurements (docs/research.md section 12) put reference redraws at 7.70,
 6.66 and 5.00 GiB for high, medium and low, with about 3 GB held by Windows. The defaults
@@ -163,26 +163,29 @@ HIGH = Preset(
     "high",
     "12 GB or more",
     dict(QUALITY["high"]),
-    "The defaults: group A is the best of 3 candidates, with the detail pass at 1.5 times the"
-    " render.",
+    "Group A uses the best of 3 candidates with a 1.5x detail pass."
+    " The quality tagger stays on the GPU while drawing.",
 )
 MEDIUM = Preset(
     "medium",
     "10 to under 12 GB",
     dict(QUALITY["medium"]),
-    "Group A is the best of 3, with a smaller detail pass, which needs less memory.",
+    "Group A uses the best of 3 candidates with a smaller detail pass."
+    " The quality tagger stays on the GPU while drawing.",
 )
 LOW = Preset(
     "low",
     "8 to under 10 GB",
     dict(QUALITY["low"]),
-    "Group A uses the best of 2 with no detail pass. Tiled decoding saves graphics memory.",
+    "Group A uses the best of 2 with no detail pass. Tiled decoding and moving the tagger"
+    " to system memory between checks save graphics memory.",
 )
 LOW_6GB = Preset(
     "low_6gb",
     "6–7 GB target (SDXL)",
     dict(QUALITY["low_6gb"]),
-    "Group A uses the best of 2 with no detail pass. Tiled decoding saves graphics memory."
+    "Group A uses the best of 2 with no detail pass. Tiled decoding and moving the tagger"
+    " to system memory between checks save graphics memory."
     " For RealVisXL and Animagine, the UNet also moves to system memory during text encoding"
     " to target cards down to 6 GB. These settings can slow generation.",
 )

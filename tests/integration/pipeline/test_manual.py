@@ -795,7 +795,10 @@ def test_pick_shows_another_candidate_and_the_automatic_pick_comes_back(env: Env
 
     with Image.open(data / row["master_path"]) as im, Image.open(data / other["path"]) as cand:
         assert im.format == "PNG" and im.size == cand.size
-        assert json.loads(im.info["facegen"])["seed"] == other["seed"]
+        metadata = json.loads(im.info["facegen"])
+        assert metadata["seed"] == other["seed"]
+        for key in ("sdxl_late_cfg_skip", "tagger_keep_on_gpu"):
+            assert metadata[key] is json.loads(v2["render"])[key] is True
     check = _check(row)
     assert check["chosen"] == {
         "attempt": other["attempt"],

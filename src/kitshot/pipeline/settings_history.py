@@ -2,9 +2,9 @@
 
 The settings page saves each change as soon as it is made; there is no Apply step. Every save
 is one entry in `settings_history`: for each key it touched, the stored override before and
-after (None: no override, so the default applies). Undo puts back an entry's `before` for its
-keys, redo its `after`; both re-classify at once, as the change itself did. Pictures are never
-deleted by any of them.
+after (None: no override). A companion row records the values inherited at save time for
+display. Undo restores the raw `before` overrides, redo the raw `after` overrides. Both
+re-classify at once, as the change itself did. Pictures are never deleted by any of them.
 
 The history is a stack. A new change drops the entries that were undone (no redo past a new
 change), and only the latest HISTORY_LIMIT entries are kept.
@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from kitshot.core import presets
 from kitshot.core.age import TABLES, WORDINGS, shift_table
 from kitshot.core.cutoffs import convert_mode
 from kitshot.core.settings_values import Settings
@@ -30,6 +31,7 @@ from kitshot.persistence.settings import (
     SettingsError,
     load_defaults,
     load_settings,
+    load_settings_values,
     merge_overrides,
     read_overrides,
     set_overrides,
@@ -43,6 +45,11 @@ from kitshot.pipeline.reclassification import (
 )
 
 HISTORY_LIMIT = 20
+_TAGGER = "render.tagger_keep_on_gpu"
+_SELECT_ENTRIES = (
+    "SELECT h.*, v.inherited_before, v.inherited_after FROM settings_history h "
+    "LEFT JOIN settings_history_values v USING (id)"
+)
 
 _RECLASSIFY_PREFIXES = ("cutoffs.", "age.", "staff.", "no_photo.", "facepacks.", "media.")
 _CLUB_PART_KEYS = {f"cutoffs.my_club.{part}" for part in ("first_team", "youth", "loans")}
@@ -60,6 +67,9 @@ class Entry:
     before: dict[str, Any]
     """Key to its stored override before the change; None for no override."""
     after: dict[str, Any]
+    display_before: dict[str, Any]
+    display_after: dict[str, Any]
+    """Effective values for display. None uses the TOML default for older history entries."""
     undone: bool
     report: ChangeReport | None
     """What the change did to the groups and the queue; None when it re-classified nothing."""
@@ -74,6 +84,8 @@ class Outcome:
     """The result of a save, an undo or a redo."""
 
     settings: Settings
+    before_values: Mapping[str, Any]
+    """Effective settings at the start of the write transaction."""
     entries: tuple[Entry, ...] = ()
     """The entries saved, undone or redone; empty when nothing changed."""
     report: ChangeReport | None = None
@@ -88,14 +100,27 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _display_values(
+    raw: dict[str, Any], inherited_json: str | None, opposite: dict[str, Any], label: str
+) -> dict[str, Any]:
+    inherited = json.loads(inherited_json) if inherited_json else {}
+    if inherited_json is None and label == "edit" and len(raw) == len(opposite) == 1:
+        # A lone boolean edit that predates snapshots passed the no-op filter in save().
+        inherited = {key: not value for key, value in opposite.items() if isinstance(value, bool)}
+    return {key: inherited.get(key) if value is None else value for key, value in raw.items()}
+
+
 def _entry(r: sqlite3.Row) -> Entry:
     report = json.loads(r["report"]) if r["report"] else None
+    before, after = json.loads(r["before"]), json.loads(r["after"])
     return Entry(
         id=r["id"],
         at=r["at"],
         label=r["label"],
-        before=json.loads(r["before"]),
-        after=json.loads(r["after"]),
+        before=before,
+        after=after,
+        display_before=_display_values(before, r["inherited_before"], after, r["label"]),
+        display_after=_display_values(after, r["inherited_after"], before, r["label"]),
         undone=bool(r["undone"]),
         report=ChangeReport.from_json(report) if report else None,
     )
@@ -103,9 +128,7 @@ def _entry(r: sqlite3.Row) -> Entry:
 
 def entries(conn: sqlite3.Connection, limit: int = HISTORY_LIMIT) -> list[Entry]:
     """The latest entries, newest first, undone ones included (they can be redone)."""
-    rows = conn.execute(
-        "SELECT * FROM settings_history ORDER BY id DESC LIMIT ?", (limit,)
-    ).fetchall()
+    rows = conn.execute(f"{_SELECT_ENTRIES} ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     return [_entry(r) for r in rows]
 
 
@@ -243,6 +266,7 @@ def save(
     changes: Mapping[str, Any],
     *,
     label: str = "edit",
+    preset_keys: Collection[str] = (),
     defaults_path: Path | None = None,
     convert: bool = False,
     shifts: Mapping[str, int] | None = None,
@@ -252,7 +276,8 @@ def save(
 
     The changes are checked together (settings.set_overrides) and nothing is stored unless all
     are valid: SettingsError otherwise. Values equal to the current ones are left out; a value
-    equal to its default removes the override. With `convert` (an edit on the page), a mode
+    equal to its default removes the override. `preset_keys` identifies settings supplied by
+    a preset even when other edits share its entry. With `convert` (an edit on the page), a mode
     switch also converts the values it switches between (`mode_changes`), in the same entry.
     `shifts` moves every used age of the named custom tables by its years (`shifted_ages`),
     after the changes, in the same entry; one table's shift alone is named in the history.
@@ -269,49 +294,83 @@ def save(
             if not changes and len(shifts) == 1:
                 label = shift_label(*next(iter(shifts.items())))
             changes = dict(changes) | shifted_ages(dict(current.values) | dict(changes), shifts)
-        # An unknown key is kept, so set_overrides refuses it by name.
-        changes = {
-            k: v for k, v in changes.items() if k not in current.values or v != current.values[k]
-        }
-        if not changes:
-            return Outcome(current)
-        before = read_overrides(conn)
-        applied = set_overrides(conn, changes, defaults_path)
-        after = read_overrides(conn)
-        keys = sorted(changes)
-        report = _reclassify(conn, applied, keys)
-        conn.execute("DELETE FROM settings_history WHERE undone = 1")
-        cur = conn.execute(
-            "INSERT INTO settings_history (at, label, before, after, report) VALUES (?, ?, ?, ?, ?)",
-            (
-                _now(),
-                label,
-                json.dumps({k: before.get(k) for k in keys}),
-                json.dumps({k: after.get(k) for k in keys}),
-                json.dumps(report.to_json()) if report else None,
-            ),
-        )
-        conn.execute(
-            "DELETE FROM settings_history WHERE id NOT IN"
-            " (SELECT id FROM settings_history ORDER BY id DESC LIMIT ?)",
-            (HISTORY_LIMIT,),
-        )
-        row = conn.execute(
-            "SELECT * FROM settings_history WHERE id = ?", (cur.lastrowid,)
-        ).fetchone()
-        return Outcome(applied, (_entry(row),), report)
+        return _record_save(conn, current, changes, label, defaults_path, preset_keys=preset_keys)
 
 
 def save_defaults(conn: sqlite3.Connection, *, defaults_path: Path | None = None) -> Outcome:
     """Every setting the UI can change back to its default, as one undoable entry."""
     defaults = load_defaults(defaults_path)
-    current = load_settings(conn, defaults_path)
-    return save(
-        conn,
-        {k: defaults[k] for k in current.overridden},
-        label="defaults",
-        defaults_path=defaults_path,
+    with transaction(conn):
+        current = load_settings(conn, defaults_path)
+        changes = {k: defaults[k] for k in current.overridden | {_TAGGER}}
+        return _record_save(conn, current, changes, "defaults", defaults_path)
+
+
+def _record_save(
+    conn: sqlite3.Connection,
+    current: Settings,
+    changes: Mapping[str, Any],
+    label: str,
+    defaults_path: Path | None,
+    *,
+    preset_keys: Collection[str] = (),
+) -> Outcome:
+    """Apply changes and record their effects inside the caller's write transaction."""
+    inherit_tagger = (
+        _TAGGER in preset_keys
+        or label == "auto-configure"
+        or presets.parse_label(label) is not None
     )
+    # An unknown key is kept, so set_overrides refuses it by name.
+    changes = {
+        k: v
+        for k, v in changes.items()
+        if k not in current.values
+        or v != current.values[k]
+        # A preset can return an explicit residency choice to inheritance even
+        # when both show the same value.
+        or (k in current.overridden and (label == "defaults" or (k == _TAGGER and inherit_tagger)))
+    }
+    if not changes:
+        return Outcome(current, current.values)
+    before = read_overrides(conn)
+    applied = set_overrides(conn, changes, defaults_path)
+    after = read_overrides(conn)
+    # Crossing an old quality preset can also materialize the visible tagger
+    # setting as a new override. Undo must remove it along with the edit.
+    keys = sorted(
+        {k for k in changes if current.values[k] != applied.values[k]}
+        | (before.keys() ^ after.keys())
+    )
+    if not keys:
+        return Outcome(applied, current.values)
+    report = _reclassify(conn, applied, keys)
+    conn.execute("DELETE FROM settings_history WHERE undone = 1")
+    cur = conn.execute(
+        "INSERT INTO settings_history (at, label, before, after, report) VALUES (?, ?, ?, ?, ?)",
+        (
+            _now(),
+            label,
+            json.dumps({k: before.get(k) for k in keys}),
+            json.dumps({k: after.get(k) for k in keys}),
+            json.dumps(report.to_json()) if report else None,
+        ),
+    )
+    inherited_before = {k: current.values[k] for k in keys if k not in before}
+    inherited_after = {k: applied.values[k] for k in keys if k not in after}
+    if inherited_before or inherited_after:
+        conn.execute(
+            "INSERT INTO settings_history_values (id, inherited_before, inherited_after)"
+            " VALUES (?, ?, ?)",
+            (cur.lastrowid, json.dumps(inherited_before), json.dumps(inherited_after)),
+        )
+    conn.execute(
+        "DELETE FROM settings_history WHERE id NOT IN"
+        " (SELECT id FROM settings_history ORDER BY id DESC LIMIT ?)",
+        (HISTORY_LIMIT,),
+    )
+    row = conn.execute(f"{_SELECT_ENTRIES} WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return Outcome(applied, current.values, (_entry(row),), report)
 
 
 def _step(
@@ -322,6 +381,10 @@ def _step(
     Runs in the caller's transaction. The result is checked as a whole: SettingsError (and
     nothing kept) if it no longer makes valid settings, say after the defaults file changed.
     """
+    if not targets:
+        current = load_settings(conn, defaults_path)
+        return Outcome(current, current.values)
+    before_values, _, _ = load_settings_values(conn, defaults_path)
     for r in targets:
         _write(conn, json.loads(r["before"] if undo else r["after"]))
         conn.execute("UPDATE settings_history SET undone = ? WHERE id = ?", (int(undo), r["id"]))
@@ -330,10 +393,10 @@ def _step(
     report = _reclassify(conn, settings, keys)
     ids = [r["id"] for r in targets]
     rows = conn.execute(
-        f"SELECT * FROM settings_history WHERE id IN ({', '.join('?' * len(ids))})", ids
+        f"{_SELECT_ENTRIES} WHERE id IN ({', '.join('?' * len(ids))})", ids
     ).fetchall()
     by_id = {r["id"]: r for r in rows}
-    return Outcome(settings, tuple(_entry(by_id[i]) for i in ids), report)
+    return Outcome(settings, before_values, tuple(_entry(by_id[i]) for i in ids), report)
 
 
 def undo(
@@ -354,8 +417,6 @@ def undo(
                 "SELECT * FROM settings_history WHERE undone = 0 AND id >= ? ORDER BY id DESC",
                 (through,),
             ).fetchall()
-        if not targets:
-            return Outcome(load_settings(conn, defaults_path))
         return _step(conn, targets, undo=True, defaults_path=defaults_path)
 
 
@@ -365,6 +426,4 @@ def redo(conn: sqlite3.Connection, *, defaults_path: Path | None = None) -> Outc
         targets = conn.execute(
             "SELECT * FROM settings_history WHERE undone = 1 ORDER BY id LIMIT 1"
         ).fetchall()
-        if not targets:
-            return Outcome(load_settings(conn, defaults_path))
         return _step(conn, targets, undo=False, defaults_path=defaults_path)

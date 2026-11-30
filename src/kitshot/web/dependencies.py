@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
+from contextlib import closing
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
@@ -16,7 +17,7 @@ from kitshot.core.settings_values import Settings
 from kitshot.i18n import Translator, negotiate
 from kitshot.persistence import db
 from kitshot.persistence.jobs import load_career
-from kitshot.persistence.settings import load_settings
+from kitshot.persistence.settings import load_settings, load_settings_values
 from kitshot.pipeline.manual import CareerChanged
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.setup.hardware import Hardware
@@ -148,14 +149,12 @@ class AppDependencies:
         return load_settings(conn, self.ctx.defaults_path)
 
     def translator(self, request: Request, conn: sqlite3.Connection | None = None) -> Translator:
-        """The request's language; opens and closes a connection of its own if given none."""
-        if conn is not None:
-            return translator_for(request, self.settings_now(conn))
-        own = self.connect()
-        try:
-            return translator_for(request, self.settings_now(own))
-        finally:
-            own.close()
+        """Read the language even when Undo needs to repair another setting."""
+        if conn is None:
+            with closing(self.connect()) as own:
+                return self.translator(request, own)
+        values, _, _ = load_settings_values(conn, self.ctx.defaults_path)
+        return _translator_for_language(request, values["display.language"])
 
     def wake(self) -> None:
         if self.ctx.worker is not None:
@@ -171,7 +170,11 @@ class AppDependencies:
 
 def translator_for(request: Request, settings: Settings) -> Translator:
     """The request's language: the setting, or for "auto" the window's (Accept-Language)."""
-    return Translator(negotiate(settings.display.language, request.headers.get("accept-language")))
+    return _translator_for_language(request, settings.display.language)
+
+
+def _translator_for_language(request: Request, language: str) -> Translator:
+    return Translator(negotiate(language, request.headers.get("accept-language")))
 
 
 def need_career(conn: sqlite3.Connection, t: Translator | None = None) -> Career:

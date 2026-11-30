@@ -16,6 +16,7 @@ from fakes import FakeRenderer, FakeTagger
 from support.clock import Clock
 from support.logs import Lines
 from support.paths import ROOT
+from support.tagger import TaggerBackend
 
 from kitshot.core.records import Personality, Snapshot
 from kitshot.datasource.kits import load_kits
@@ -312,6 +313,195 @@ def test_pause_frees_the_gpu_and_resume_goes_on(env: Env) -> None:
     svc.resume()
     svc.step()
     assert len(env.drawn()) == 2 and len(env.gpu.renderers) == 2  # loaded again
+
+
+@pytest.fixture
+def tagging(env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    monkeypatch.setattr(env.gpu, "tagger", backend.load)
+    set_overrides(env.conn, {"render.tagger_keep_on_gpu": True}, env.config)
+    svc = env.service()
+    for _ in range(2):
+        assert svc.step() == 0
+    # Both group A jobs checked candidates and detail. One weight transfer covered all four.
+    assert backend.batches == [("cuda", 3), ("cuda", 1)] * 2
+    assert backend.moves == ["cpu", "cuda"]
+    backend.empty_cache.assert_not_called()
+    return svc, backend
+
+
+def test_idle_offloads_tagger_and_the_next_job_reuses_it(env: Env, tagging) -> None:
+    svc, backend = tagging
+    # Lookahead is advisory: cancellation can empty the queue between service passes.
+    env.conn.execute("UPDATE jobs SET status = 'cancelled' WHERE status = 'queued'")
+    assert svc.step() > 0 and svc.status().state == "idle" and svc.status().models_loaded
+    assert backend.device == "cpu" and backend.empty_cache.called
+    manual.new_face(env.conn, env.cid, MINE, env.settings)
+    assert svc.step() == 0
+    assert backend.moves == ["cpu", "cuda", "cpu", "cuda", "cpu"]
+
+
+def test_tagger_residency_can_be_disabled_before_the_next_job(env: Env, tagging) -> None:
+    svc, backend = tagging
+    set_overrides(env.conn, {"render.tagger_keep_on_gpu": False}, env.config)
+    assert svc.step() == 0
+    assert backend.moves[2:] == ["cpu", "cuda", "cpu", "cuda", "cpu"]
+    assert backend.device == "cpu" and backend.empty_cache.called
+
+
+def test_switching_renderers_releases_tagger_memory_during_reload(env: Env, tagging) -> None:
+    svc, backend = tagging
+    set_overrides(env.conn, {"style.model": "realvis"}, env.config)
+    assert svc.step() == 0
+    assert [r.key for r in env.gpu.renderers] == ["animagine", "realvis"]
+    assert backend.moves[2:] == ["cpu", "cuda"]
+
+
+@pytest.mark.parametrize("transition", ["pause", "fm", "stop", "error"])
+def test_tagger_offloads_and_clears_gpu_on_worker_exit(env: Env, tagging, monkeypatch, transition):
+    svc, backend = tagging
+    if transition == "pause":
+        svc.pause()
+        assert svc.step() > 0 and svc.status().state == "paused"
+    elif transition == "fm":
+        env.fm[0] = True
+        assert svc.step() > 0 and svc.status().reason == "fm_running"
+    elif transition == "stop":
+        step = svc.step
+
+        def stop_after_next_job():
+            delay = step()
+            svc.stop()
+            return delay
+
+        monkeypatch.setattr(svc, "step", stop_after_next_job)
+        svc.run()
+        assert svc.status().state == "stopped"
+    else:
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("render error")
+
+        monkeypatch.setattr(env.gpu.renderers[0], "render", fail)
+        assert svc.step() > 0 and svc.status().state == "error"
+    assert backend.device == "cpu" and backend.empty_cache.called
+
+
+def test_cli_run_offloads_the_tagger_when_fm_interrupts_a_batch(env: Env, tagging) -> None:
+    from kitshot.core.job_records import JobFilter
+
+    svc, backend = tagging
+    worker = svc._worker_for(env.conn)
+    checks = iter([False, True])
+    worker.fm_check = lambda: next(checks)
+    summary = worker.run(JobFilter())
+    assert len(summary.done) == 1 and "FM27 is running" in summary.stopped
+    assert backend.device == "cpu" and backend.empty_cache.called
+
+
+@pytest.mark.parametrize("oom_at", ["transfer", "inference"])
+@pytest.mark.parametrize("sensitive", [False, True])
+def test_tagger_oom_completes_the_job_with_strict_cpu_qc(
+    env: Env, tmp_path, monkeypatch, oom_at, sensitive
+):
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    backend.oom_at, backend.sensitive = oom_at, sensitive
+    monkeypatch.setattr(env.gpu, "tagger", backend.load)
+    set_overrides(env.conn, {"render.tagger_keep_on_gpu": True}, env.config)
+    svc = env.service()
+    assert svc.step() == 0 and not svc.status().paused
+    assert backend.device == "cpu" and backend.empty_cache.called
+    status, current, published = env.conn.execute(
+        "SELECT jobs.status, images.is_current, images.published_path "
+        "FROM jobs JOIN images USING (career_id, unique_id) WHERE images.unique_id = ?",
+        (MINE_2,),
+    ).fetchone()
+    cpu_batches = [size for device, size in backend.batches if device == "cpu"]
+    if sensitive:
+        assert (status, current, published) == ("failed", 0, None)
+        assert cpu_batches == [3, 3, 3]
+    else:
+        assert (status, current) == ("done", 1) and published
+        assert cpu_batches == [3, 1]
+
+
+@pytest.mark.parametrize("retry_fails", [False, True])
+def test_detail_oom_offloads_resident_tagger_and_retries_once(
+    env: Env, tmp_path, monkeypatch, retry_fails
+):
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    monkeypatch.setattr(env.gpu, "tagger", backend.load)
+    set_overrides(env.conn, {"render.tagger_keep_on_gpu": True}, env.config)
+    attempts = []
+    releases = []
+    monkeypatch.setattr(
+        "kitshot.pipeline.worker.release_free_memory", lambda: releases.append(backend.device)
+    )
+    draw = FakeRenderer.detail
+
+    def detail(renderer, image, prompt, seed, reference, *, size):
+        attempts.append((seed, backend.device))
+        if len(attempts) == 1:
+            raise RuntimeError("CUDA out of memory")
+        if len(attempts) == 2:
+            assert releases == ["cpu"]
+            backend.empty_cache.assert_called_once()
+            if retry_fails:
+                raise RuntimeError("CUDA out of memory again")
+        return draw(renderer, image, prompt, seed, reference, size=size)
+
+    monkeypatch.setattr(FakeRenderer, "detail", detail)
+    svc = env.service()
+    assert (svc.step() > 0) is retry_fails
+    seed = attempts[0][0]
+    assert attempts == [(seed, "cuda"), (seed, "cpu")]
+    if retry_fails:
+        assert svc.status().paused and "out of memory again" in (svc.status().last_error or "")
+        assert not env.drawn() and env.queued()[0][0] == MINE_2
+    else:
+        assert not svc.status().paused and env.drawn() == [(MINE_2, "initial")]
+        # Subsequent QC still runs on the GPU, then offloads before the next detail pass.
+        assert svc.step() == 0
+        assert len(attempts) == 3 and attempts[2][1] == "cpu"
+        assert backend.batches == [("cuda", 3), ("cuda", 1)] * 2
+
+
+@pytest.mark.parametrize("stage", ["render", "_reference"])
+def test_redraw_retries_candidate_or_reference_oom_after_offloading_tagger(
+    env: Env, tagging, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    import json
+
+    svc, backend = tagging
+    previous_image = current_pictures(env)[MINE]["id"]
+    manual.new_picture(env.conn, env.cid, MINE, env.settings)
+    target = env.gpu.renderers[0] if stage == "render" else svc._worker_for(env.conn)
+    original = getattr(target, stage)
+    attempts = []
+    releases = []
+    monkeypatch.setattr(
+        "kitshot.pipeline.worker.release_free_memory", lambda: releases.append(backend.device)
+    )
+
+    def fail_once(*args, **kwargs):
+        attempts.append((args, kwargs))
+        if len(attempts) == 1:
+            assert backend.device == "cuda"
+            raise RuntimeError("CUDA out of memory")
+        if len(attempts) == 2:
+            assert backend.device == "cpu" and releases == ["cpu"]
+            backend.empty_cache.assert_called_once()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(target, stage, fail_once)
+    assert svc.step() == 0 and not svc.status().paused
+    # render's arguments include the prompt, seed, reference and size.
+    assert attempts[0] == attempts[1]
+    assert len(attempts) == (env.settings.groups.a.candidates + 1 if stage == "render" else 2)
+    redrawn = current_pictures(env)[MINE]
+    assert redrawn["reason"] == "redraw" and redrawn["published_path"]
+    assert json.loads(redrawn["render"])["reference"]["image_id"] == previous_image
+    assert backend.device == "cpu"  # later QC also released the tagger
 
 
 def test_an_error_pauses_the_worker_and_keeps_the_job(env: Env) -> None:
@@ -653,6 +843,97 @@ def test_in_a_worker_process_a_job_error_ends_the_loop(env: Env) -> None:
     assert env.queued()[0][0] == MINE_2
 
 
+@pytest.mark.parametrize("fatal", [False, True])
+def test_tagger_offload_failure_while_retrying_a_worker_pass(
+    env: Env, monkeypatch: pytest.MonkeyPatch, fatal: bool
+) -> None:
+    set_overrides(env.conn, {"render.tagger_keep_on_gpu": True}, env.config)
+    link = RecordingLink()
+    svc = env.service(link=link)
+    assert svc.step() == 0
+
+    def fail_offload(keep: bool) -> None:
+        assert not keep
+        raise _illegal_access() if fatal else RuntimeError("tagger offload failed")
+
+    monkeypatch.setattr(env.gpu.taggers[0], "set_keep_on_gpu", fail_offload, raising=False)
+    step = svc.step
+    passes = 0
+
+    def fail_first_pass() -> float:
+        nonlocal passes
+        passes += 1
+        if passes == 1:
+            raise sqlite3.OperationalError("database is locked")
+        try:
+            return step()
+        finally:
+            svc.stop()
+
+    monkeypatch.setattr(svc, "step", fail_first_pass)
+    svc.wake()  # skip the retry delay
+    svc.run()
+
+    retries = [status for status in link.statuses if status.reason == "retrying"]
+    if fatal:
+        assert svc.exit is not None and svc.exit.reason == "fault" and svc.exit.job is None
+        assert "illegal memory access" in (svc.exit.message or "")
+        assert not retries and passes == 1 and svc.status().done == 1
+    else:
+        assert svc.exit is None and passes == 2 and svc.status().done == 2
+        assert retries and "database is locked" in retries[0].values["error"]
+        assert any("tagger offload failed" in line.text for line in link.lines)
+        assert len(env.gpu.taggers) == 2 and env.gpu.taggers[0].closed == 1
+
+
+@pytest.mark.parametrize("interrupt", ["pause", "error", "fault"])
+def test_last_job_is_counted_and_published_before_idle_tagger_offload(
+    env: Env, monkeypatch: pytest.MonkeyPatch, interrupt: str
+) -> None:
+    set_overrides(env.conn, {"render.tagger_keep_on_gpu": True}, env.config)
+    svc = env.service(link=RecordingLink())
+    # The first job clears the pending publication. The second is the last job in the queue.
+    assert svc.step() == 0
+    env.conn.execute(
+        "UPDATE jobs SET status = 'cancelled' WHERE status = 'queued' AND unique_id != ?", (MINE,)
+    )
+
+    at_offload = []
+    exit_codes = []
+
+    def interrupt_offload(keep: bool) -> None:
+        if not keep:
+            path = env.conn.execute(
+                "SELECT published_path FROM images WHERE unique_id = ? AND is_current", (MINE,)
+            ).fetchone()[0]
+            at_offload.append((svc._drawing, svc.status().done, path))
+            if interrupt == "pause":
+                svc.pause(exit_codes.append)
+            elif interrupt == "fault":
+                raise _illegal_access()
+            else:
+                raise RuntimeError("tagger offload failed")
+
+    monkeypatch.setattr(env.gpu.taggers[0], "set_keep_on_gpu", interrupt_offload, raising=False)
+    assert (svc.step() > 0) == (interrupt == "fault")
+    job_status, published = env.conn.execute(
+        "SELECT jobs.status, images.published_path FROM jobs JOIN images USING (career_id, unique_id)"
+        " WHERE images.unique_id = ? AND images.is_current",
+        (MINE,),
+    ).fetchone()
+    assert job_status == "done" and Path(published).is_file()
+    assert at_offload == [(False, 2, published)]
+    assert (svc.status().done, svc.status().failed) == (2, 0)
+    if interrupt == "pause":
+        assert not exit_codes and svc.status().paused
+        assert svc.step() > 0 and svc.exit is not None and svc.exit.reason == "paused"
+    elif interrupt == "fault":
+        assert svc.exit is not None and svc.exit.reason == "fault" and svc.exit.job is None
+    else:
+        assert svc.exit is None and not svc.status().paused
+        assert any("tagger offload failed" in line.text for line in svc.status().log)
+
+
 def test_in_a_worker_process_pause_publishes_and_ends_the_loop(env: Env) -> None:
     svc = env.service(link=RecordingLink())
     assert svc.step() == 0.0 and svc.exit is None
@@ -691,6 +972,38 @@ def test_in_a_worker_process_freeing_the_gpu_ends_the_loop(env: Env) -> None:
     fresh = env.service(link=RecordingLink())
     assert fresh.step() == FM_POLL_SECONDS
     assert fresh.exit is None and fresh.status().state == "waiting"
+
+
+@pytest.mark.parametrize("reason", ["models_missing", "fm_running"])
+def test_freeing_the_gpu_survives_a_transient_publication_error(
+    env: Env, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    ready = True
+    svc = env.service(link=RecordingLink(), models_ready=lambda _: ready)
+    worker = svc._worker_for(env.conn)
+    assert worker is not None
+
+    def locked():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(worker, "publish", locked)
+    # Commit a portrait, leaving its publication pending while the database is locked.
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        svc.step()
+    assert svc.status().models_loaded
+
+    ready = reason != "models_missing"
+    env.fm[0] = reason == "fm_running"
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        svc.step()
+    assert svc.exit is not None and svc.exit.reason == "freed"
+    assert not svc.status().models_loaded
+
+    fresh = env.service(link=RecordingLink(), models_ready=lambda _: ready)
+    assert fresh.step() == FM_POLL_SECONDS and fresh.exit is None
+    assert fresh.status().reason == reason
+    published = env.conn.execute("SELECT published_path FROM images").fetchone()[0]
+    assert Path(published).is_file()
 
 
 def test_in_a_worker_process_an_empty_queue_ends_the_loop_after_a_while(env: Env) -> None:

@@ -188,7 +188,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 {
                     "entry": e,
                     "title": entry_title(e.label, t),
-                    "lines": change_lines(e.before, e.after, defaults, t),
+                    "lines": change_lines(e.display_before, e.display_after, defaults, t),
                     "summary": report_summary(e.report, t) if e.report else "",
                 }
                 for e in entries
@@ -203,16 +203,21 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         `verb` is saved, undone or redone. A preset is named, not listed key by key."""
         defaults = load_defaults(ctx.defaults_path)
         parts: list[str] = []
+        reported: set[str] = set()
         for e in outcome.entries:
             if presets.parse_label(e.label) or settings_history.parse_shift_label(e.label):
                 parts.append(entry_title(e.label, t))
                 continue
-            parts += [
+            after = {
+                key: outcome.settings.values[key]
+                for key in e.after.keys() - reported
+                if key in outcome.settings.values
+            }
+            reported.update(after)
+            parts.extend(
                 f"{line.label} {line.before} → {line.after}"
-                if verb != "undone"
-                else f"{line.label} {line.after} → {line.before}"
-                for line in change_lines(e.before, e.after, defaults, t)
-            ]
+                for line in change_lines(outcome.before_values, after, defaults, t)
+            )
         what = "; ".join(parts)
         if any(e.label == "defaults" for e in outcome.entries):
             what = t("msg.settings.all_defaults", what=what)
@@ -522,6 +527,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                                 conn,
                                 chosen | values,
                                 label=labels[0] if labels and not values else "edit",
+                                preset_keys=chosen.keys(),
                                 defaults_path=ctx.defaults_path,
                                 convert=True,
                             )
@@ -586,6 +592,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         conn,
                         values,
                         label=label,
+                        preset_keys=chosen.keys(),
                         defaults_path=ctx.defaults_path,
                         convert=True,
                         shifts=shifts,

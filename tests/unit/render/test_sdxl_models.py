@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from kitshot.render.renderer import ANIMAGINE, REALVIS
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from kitshot.render.renderer import ANIMAGINE, REALVIS, SdxlRenderer
 
 
 def test_realvis_decodes_in_tiles_of_animagines_size() -> None:
@@ -11,3 +16,88 @@ def test_realvis_decodes_in_tiles_of_animagines_size() -> None:
     (Phase 15i, docs/research.md section 20). Animagine keeps its own config (512)."""
     assert REALVIS.vae_tile == 512 and REALVIS.vae_upcast_off
     assert ANIMAGINE.vae_tile is None and not ANIMAGINE.vae_upcast_off
+
+
+@pytest.mark.parametrize("fail_at", ["load", "offload"])
+def test_adapter_load_restores_unet_before_retry(fail_at: str) -> None:
+    original_projection = object()
+    original_processors = {"block": object()}
+    unet = SimpleNamespace(
+        attn_processors=original_processors.copy(),
+        encoder_hid_proj=original_projection,
+        config=SimpleNamespace(encoder_hid_dim_type="original"),
+    )
+
+    def set_processors(processors: dict[str, object]) -> None:
+        assert unet.encoder_hid_proj is original_projection
+        unet.attn_processors = {"block": processors.pop("block")}
+        assert not processors  # diffusers consumes this mapping
+
+    unet.set_attn_processor = set_processors
+    pipe = SimpleNamespace(unet=unet, image_encoder=None, feature_extractor=None)
+    renderer = object.__new__(SdxlRenderer)
+    renderer.pipe = pipe
+    renderer._adapter = None
+    renderer._adapter_on = False
+    renderer._plain_processors = {}
+    adapter_processors = {"block": object(), "projection.block": object()}
+    adapter_projection = object()
+    failed = RuntimeError("CUDA out of memory")
+    encoder = Mock()
+
+    def load(*args: object, **kwargs: object) -> None:
+        assert unet.attn_processors == original_processors
+        assert unet.config.encoder_hid_dim_type == "original"
+        assert pipe.image_encoder is None and pipe.feature_extractor is None
+        unet.attn_processors.update(adapter_processors)
+        unet.encoder_hid_proj = adapter_projection
+        unet.config.encoder_hid_dim_type = "ip_image_proj"
+        pipe.image_encoder = encoder
+        pipe.feature_extractor = object()
+        if pipe.load_ip_adapter.call_count == 1 and fail_at == "load":
+            raise failed
+
+    pipe.load_ip_adapter = Mock(side_effect=load)
+    if fail_at == "offload":
+        encoder.to.side_effect = [failed, None]
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        renderer._load_adapter()
+    assert renderer._adapter is None and not renderer._adapter_on
+    assert renderer._plain_processors == {}
+    assert unet.encoder_hid_proj is original_projection
+
+    renderer._load_adapter()
+    assert renderer._adapter == (adapter_processors, adapter_projection)
+    assert renderer._adapter_on and renderer._plain_processors == original_processors
+    encoder.to.assert_called_with("cpu")
+
+
+@pytest.mark.parametrize(
+    ("steps", "guided"),
+    [(28, 21), (30, 23), (9, 7), (10, 8), (3, 3), (1, 1)],
+)
+def test_cfg_cutoff_uses_the_number_of_executed_steps(steps: int, guided: int) -> None:
+    renderer = object.__new__(SdxlRenderer)
+    renderer.set_sdxl_late_cfg_skip(True)
+    pipe = SimpleNamespace(
+        num_timesteps=steps,
+        do_classifier_free_guidance=True,
+        guidance_scale=5.0,
+        _guidance_scale=5.0,
+    )
+    scales = []
+    with renderer._cfg_schedule(None) as schedule:
+        names = schedule["callback_on_step_end_tensor_inputs"]
+        assert set(names) == {"prompt_embeds", "add_text_embeds", "add_time_ids"}
+        pair = SimpleNamespace(chunk=lambda n: ("negative", "positive"))
+        tensors = dict.fromkeys(names, pair)
+        for step in range(steps):
+            scales.append(pipe._guidance_scale)
+            assert all(x == (pair if step < guided else "positive") for x in tensors.values())
+            tensors = schedule["callback_on_step_end"](pipe, step, None, tensors)
+    assert scales == [5.0] * guided + [1.0] * (steps - guided)
+    assert pipe._guidance_scale == 5.0
+
+    renderer.set_sdxl_late_cfg_skip(False)
+    with renderer._cfg_schedule(None) as schedule:
+        assert schedule == {}
