@@ -726,10 +726,13 @@ document.addEventListener("submit", (e) => {
   if (msg && !window.confirm(msg)) e.preventDefault();
 });
 
-async function postForm(url, { token, body }) {
+async function postForm(url, form, body) {
   const res = await fetch(url, {
     method: "POST", body,
-    headers: { "X-CSRF-Token": token, "Accept": "application/json" },
+    headers: {
+      "X-CSRF-Token": form.querySelector('input[name="csrf_token"]').value,
+      "Accept": "application/json",
+    },
   });
   const data = await res.json().catch(() => null);
   return { ok: res.ok, status: res.status, data };
@@ -759,10 +762,7 @@ document.addEventListener("submit", async (e) => {
   };
   form.setAttribute("aria-busy", "true");
   try {
-    const { data, status } = await postForm(url, {
-      body: new FormData(form),
-      token: form.querySelector('input[name="csrf_token"]').value,
-    });
+    const { data, status } = await postForm(url, form, new FormData(form));
     if (data && data.ok) say(data.note || text("js.queued"), "ok", data.message);
     else if (data && data.error) say(data.error, "bad");
     else say(failText(status), "bad");
@@ -787,10 +787,8 @@ document.addEventListener("submit", async (e) => {
   let data = null;
   let status = 0;
   try {
-    ({ data, status } = await postForm(form.getAttribute("action"), {
-      body: new URLSearchParams(new FormData(form)),
-      token: form.querySelector('input[name="csrf_token"]').value,
-    }));
+    const body = new URLSearchParams(new FormData(form));
+    ({ data, status } = await postForm(form.getAttribute("action"), form, body));
   } catch (err) { /* Kitshot did not answer */ }
   form.removeAttribute("aria-busy");
   if (data && data.ok) flash(data.message, true);
@@ -1295,10 +1293,8 @@ document.querySelectorAll("form[data-open-folder]").forEach((form) => {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      const { data, status } = await postForm(form.action, {
-        body: new URLSearchParams(new FormData(form)),
-        token: form.querySelector('input[name="csrf_token"]').value,
-      });
+      const body = new URLSearchParams(new FormData(form));
+      const { data, status } = await postForm(form.action, form, body);
       if (data && !data.ok) say(data.error || text("js.quick_reload"));
       else if (!data) say(failText(status));
     } catch (err) {
@@ -1348,7 +1344,7 @@ document.querySelectorAll("form[data-autosubmit]").forEach((form) => {
   async function submitClub(form, body) {
     let res;
     try {
-      res = await postForm(form.getAttribute("action"), { token: body.get("csrf_token"), body });
+      res = await postForm(form.getAttribute("action"), form, body);
     } catch {
       throw new Error(text("js.quick_no_answer"));
     }
