@@ -258,18 +258,18 @@ def test_run_dry_run_prints_prompts_and_draws_nothing(env: dict[str, Path]) -> N
     assert "jobs    queued 2" in status and "pictures 0 current" in status
 
 
-def test_run_publish_gallery_and_status(env: dict[str, Path]) -> None:
+def test_run_publish_and_status(env: dict[str, Path]) -> None:
     run(env, "sync")
     code, text = run_gpu(env, "run", "--group", "a", "--my-club")
     assert code == 0, text
     assert "Done        1 pictures, 0 sent to review" in text
     assert "Published   1 pictures" in text and "Reload Skin" in text
-    assert "Gallery" in text
     packs = list((env["games"].parent / "graphics" / "kitshot").iterdir())
     assert len(packs) == 1 and sorted(p.name for p in packs[0].iterdir()) == [
         "1001.png",
         "config.xml",
     ]
+    assert not (env["data"] / "masters" / packs[0].name / "index.html").exists()
     _, status = run(env, "status")
     assert "pictures 1 current, 1 published" in status and "done 1" in status
 
@@ -278,8 +278,6 @@ def test_run_publish_gallery_and_status(env: dict[str, Path]) -> None:
     assert code == 0 and "Done        0 pictures" in text and "nothing changed" in text
     code, text = run(env, "publish")
     assert code == 0 and "nothing changed" in text
-    code, text = run(env, "gallery")
-    assert code == 0 and text.strip().endswith("index.html")
 
 
 def test_run_stops_while_fm27_runs(env: dict[str, Path]) -> None:

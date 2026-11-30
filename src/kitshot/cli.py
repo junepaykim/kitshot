@@ -3,7 +3,6 @@
 kitshot sync [--save PATH] [--dry-run] [--show N] [--csv PATH]
 kitshot run [--group a|b|c ...] [--my-club] [--limit N] [--no-publish] [--now] [--dry-run]
 kitshot publish
-kitshot gallery
 kitshot status
 kitshot serve [--port N] [--paused] [--no-worker] [--no-watch]
 kitshot worker [--generate-now]   (started by serve: the GPU worker in its own process)
@@ -44,7 +43,6 @@ from kitshot.persistence.settings import (
     load_saved_settings,
     load_settings,
 )
-from kitshot.pipeline.gallery import write_gallery
 from kitshot.pipeline.publish import (
     RELOAD_HINT,
     PublishError,
@@ -470,8 +468,6 @@ def cmd_run(
             print(line, file=out)
     elif summary.done:
         print("Not published (--no-publish). Run `kitshot publish` when ready.", file=out)
-    page = write_gallery(conn, career.id, career.key, career.display_name, settings.paths.data_dir)
-    print(f"Gallery     {page}", file=out)
     return 5 if summary.stopped else 0
 
 
@@ -494,17 +490,6 @@ def cmd_publish(
         return 3
     for line in format_publish(report):
         print(line, file=out)
-    return 0
-
-
-def cmd_gallery(
-    args: argparse.Namespace, settings: Settings, conn: sqlite3.Connection, out: TextIO
-) -> int:
-    career = _career(conn, args.career, out)
-    if career is None:
-        return 2
-    page = write_gallery(conn, career.id, career.key, career.display_name, settings.paths.data_dir)
-    print(page, file=out)
     return 0
 
 
@@ -734,8 +719,6 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--kits", type=Path, help="kit table (default: config/kits.toml)")
     for p in (r, sub.add_parser("publish", help="write current pictures and config.xml")):
         p.add_argument("--career", metavar="KEY", help="career key (default: last synced)")
-    g = sub.add_parser("gallery", help="write the local page of generated pictures")
-    g.add_argument("--career", metavar="KEY", help="career key (default: last synced)")
     v = sub.add_parser("serve", help="the web UI on 127.0.0.1, with the worker in the background")
     v.add_argument("--port", type=int, help="port (default: ui.port in the settings)")
     v.add_argument("--paused", action="store_true", help="start with the worker paused")
@@ -849,8 +832,6 @@ def main(
             return cmd_run(args, settings, conn, gpu or Gpu(), out)
         if args.command == "publish":
             return cmd_publish(args, settings, conn, out)
-        if args.command == "gallery":
-            return cmd_gallery(args, settings, conn, out)
         if args.command == "serve":
             conn.close()  # the server's threads open their own connections
             return cmd_serve(

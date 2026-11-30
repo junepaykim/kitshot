@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import json
 import sqlite3
 from dataclasses import dataclass, replace
@@ -29,7 +28,6 @@ from kitshot.core.traits import personality_to_json, sample_sheet
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence.settings import Paths, PersonalitySettings, Settings, set_overrides
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
-from kitshot.pipeline.gallery import write_gallery
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import (
     MAX_ATTEMPTS,
@@ -709,44 +707,6 @@ def test_no_publish_leaves_fm_untouched(env: Env) -> None:
     assert report.written == 2 and (env.pack / "config.xml").is_file()
 
 
-def test_gallery_lists_pictures_and_review(env: Env) -> None:
-    w, _, _ = env.worker(tagger=FakeTagger(["sensitive"] * 9))
-    w.run(MINE)
-    career = load_career(env.conn)
-    assert career is not None
-    page = write_gallery(env.conn, career.id, career.key, "Test career", env.data)
-    text = page.read_text()
-    assert page.parent == env.data / "masters" / career.key
-    assert "Old Hand" in text and "Keeper" in text
-    assert "1 current pictures, 1 sent to review" in text
-    assert 'src="masters/' not in text  # links are relative to the page
-
-
-def test_gallery_describes_the_detail_pass_of_the_current_pick(env: Env) -> None:
-    from kitshot.pipeline.manual import pick_candidate
-
-    worker, _, _ = env.worker()
-    worker.run(MINE, limit=1)
-    career = worker.career
-    row = env.conn.execute("SELECT * FROM images WHERE is_current = 1").fetchone()
-    check = json.loads(row["check_result"])
-    chosen = check["chosen"]
-    other = next(c for c in check["candidates"] if c["passed"] and c["index"] != chosen["index"])
-    for pick, manual in ((other, True), (chosen, False)):
-        pick_candidate(
-            env.conn,
-            career.id,
-            career.key,
-            row["unique_id"],
-            pick["attempt"],
-            pick["index"],
-            env.settings,
-        )
-        page = write_gallery(env.conn, career.id, career.key, "Test", env.data).read_text("utf-8")
-        assert ("detail pass: used" in page) is (not manual)
-        assert ("picked by hand" in page) is manual
-
-
 # -- the prompts encoded ahead (kitshot.prompt_cache) --
 
 EVERY = JobFilter()
@@ -1188,8 +1148,6 @@ def test_fm_colours_apply_to_a_new_face_while_redraw_keeps_the_stored_sheet(
     assert detail["sheet"]["fields"]["hair_colour"] == drawn.hair_shade
     assert detail["sheet"]["fields"]["skin"] == skin_shade(tone)
     assert drawn.hair_shade in drawn.describe() and skin_shade(tone) in drawn.describe()
-    page = write_gallery(env.conn, cid, worker.career.key, "Test career", env.data)
-    assert html.escape(drawn.describe()) in page.read_text(encoding="utf-8")
 
 
 def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env) -> None:
@@ -1227,8 +1185,7 @@ def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env) ->
 
 
 def test_a_mans_details_show_the_mens_sheet_he_was_drawn_from(env: Env) -> None:
-    """The player page and the gallery describe a man by his men's sheet, not the women's sheet
-    stored with the same version."""
+    """The player page describes the man from the sheet stored for this picture."""
     from kitshot.core.man_traits import ManSheet
     from kitshot.web.queries import player_detail
 
@@ -1245,8 +1202,6 @@ def test_a_mans_details_show_the_mens_sheet_he_was_drawn_from(env: Env) -> None:
     assert detail is not None and detail["sheet"]["man"] is True
     assert detail["sheet"]["fields"]["facial_hair"] == man.facial_hair
     assert detail["sheet"]["version"] == detail["current"]["traits_version"]
-    page = write_gallery(env.conn, career.id, career.key, "Test career", env.data)
-    assert html.escape(man.describe()) in page.read_text(encoding="utf-8")
 
 
 def test_a_mans_look_stays_when_his_nation_changes(env: Env) -> None:
