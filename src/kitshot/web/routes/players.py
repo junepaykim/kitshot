@@ -21,12 +21,13 @@ from kitshot.pipeline.manual import CareerChanged, ManualError
 from kitshot.pipeline.publish import PublishError
 from kitshot.runtime.logging import logger
 from kitshot.web import queries
+from kitshot.web.actions import BULK_ACTIONS, run_bulk
 from kitshot.web.dependencies import AppDependencies, form_career, need_career, translator_for
 from kitshot.web.forms import form_of
 from kitshot.web.messages import manual_error_text, manual_summary, problem_line, review_problem
 from kitshot.web.presentation import Presentation, portrait_gender, uses_reference
 from kitshot.web.queries import PlayerPageFilter
-from kitshot.web.responses import _redirect, _safe_next
+from kitshot.web.responses import _redirect, back_to, wants_json
 
 
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
@@ -84,13 +85,12 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             shown_options=queries.SHOWN,
             everyone=everyone if everyone and everyone > total else None,
             sorts=list(player_queries.PLAIN_SORTS if hide else queries.SORTS),
-            here=str(request.url.path) + ("?" + request.url.query if request.url.query else ""),
         )
 
     @router.post("/players/action")
     async def players_action(request: Request) -> Response:
         form = await form_of(request)
-        back = _safe_next(str(form.get("next") or ""), "/players")
+        back = back_to(form, "/players")
         t = await run_in_threadpool(deps.translator, request)
         try:
             uids = [int(x) for x in form.getlist("uid")]
@@ -105,6 +105,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             try:
                 career = form_career(conn, form.get("career_id"), t)
                 settings = settings_now(conn)
+                if action in BULK_ACTIONS:
+                    _, message = run_bulk(conn, career.id, uids, settings, action, settings_now, t)
+                    return message
                 # Read again under the write lock, so a settings change saved meanwhile stands.
                 fresh = partial(settings_now, conn)
                 if action == "generate":
@@ -121,21 +124,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     return t(
                         "msg.bulk.generate", group=t(f"group.{group}"), summary=manual_summary(r, t)
                     )
-                if action == "new-picture":
-                    r = manual.new_pictures(
-                        conn, career.id, uids, settings, active_only=True, read_settings=fresh
-                    )
-                    return t("msg.bulk.new_picture", summary=manual_summary(r, t))
-                if action == "retry":  # the review page (Phase 12i)
-                    r = manual.retry_many(
-                        conn, career.id, uids, settings, active_only=True, read_settings=fresh
-                    )
-                    return t("msg.bulk.retry", summary=manual_summary(r, t))
-                if action == "new-face":
-                    r = manual.new_faces(
-                        conn, career.id, uids, settings, active_only=True, read_settings=fresh
-                    )
-                    return t("msg.bulk.new_face", summary=manual_summary(r, t))
                 if action == "pin":
                     pin = str(form.get("pin") or "")
                     r = manual.set_pin(
@@ -218,10 +206,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         t = await run_in_threadpool(deps.translator, request)
         # The picture cards' quick actions (Phase 17f) post by script and show the answer in
         # place: JSON instead of a redirect with a message.
-        wants_json = "application/json" in request.headers.get("accept", "")
+        is_json = wants_json(request)
 
         def answer(to: str, msg: str | None = None, err: str | None = None) -> Response:
-            if not wants_json:
+            if not is_json:
                 return _redirect(to, msg=msg, err=err)
             if err is not None:
                 return JSONResponse({"ok": False, "error": err})
@@ -377,26 +365,23 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         try:
             message = await run_in_threadpool(run)
         except CareerChanged as exc:
-            target = _safe_next(str(form.get("next") or ""), "/players")
-            return answer(target, err=manual_error_text(exc, t))
+            return answer(back_to(form, "/players"), err=manual_error_text(exc, t))
         except ManualError as exc:
-            target = _safe_next(str(form.get("next") or ""), back)
-            return answer(target, err=manual_error_text(exc, t))
+            return answer(back_to(form, back), err=manual_error_text(exc, t))
         except HTTPException as exc:
-            target = _safe_next(str(form.get("next") or ""), back)
-            return answer(target, err=str(exc.detail))
+            return answer(back_to(form, back), err=str(exc.detail))
         except (PublishError, OSError) as exc:
             if action not in {"pick", "restore", "remove", "generate", "pin", "cancel"}:
-                if wants_json:
+                if is_json:
                     return failed(exc)
                 raise
             logger.error("publishing failed for player %s", uid, exc_info=exc)
             return answer(back, err=t("msg.player.publish_failed", error=problem_line(str(exc), t)))
         except Exception as exc:
-            if wants_json:
+            if is_json:
                 return failed(exc)
             raise
         wake()
-        return answer(_safe_next(str(form.get("next") or ""), back), msg=message)
+        return answer(back_to(form, back), msg=message)
 
     return router
