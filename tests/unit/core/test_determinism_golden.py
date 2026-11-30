@@ -1,0 +1,193 @@
+# AGENT INVARIANT: Do not weaken or bypass these assertions to make implementation changes pass without explicit user approval.
+"""Refactoring guards (Wave 0): sheets, seeds and prompts are the same in any process, the
+core loads nothing but the standard library and itself, and only the save adapter imports
+fmsave, which stays pinned exactly.
+
+The golden digest covers a fixed matrix: 3 models x 2 genders x 6 roles x versions 1
+(face framing) and 8 (varied framing) x with and without FM's hair, skin, nation and
+personality. A change to it means every existing career would draw different people.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import os
+import re
+import sys
+import tomllib
+from importlib import metadata
+from pathlib import Path
+
+from support.paths import ROOT
+
+from kitshot.platform import procs
+
+SOURCE = ROOT / "src"
+CORE = SOURCE / "kitshot" / "core"
+
+GOLDEN_SHA256 = "72511f8cd4faba4629a857146dfdf9386edac5715c169e971c6cdf293dbedc39"
+"""The canonical JSON of the matrix, measured at 13e0b96 before any refactoring."""
+GOLDEN_CASES = 144
+
+ONLY_CORE = """
+import importlib.abc
+import sys
+
+class OnlyCore(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        top = fullname.split('.')[0]
+        if top in sys.stdlib_module_names or top == '__future__':
+            return None
+        if fullname in ('kitshot', 'kitshot.core') or fullname.startswith('kitshot.core.'):
+            return None
+        raise AssertionError('core loaded ' + fullname)
+
+sys.meta_path.insert(0, OnlyCore())
+"""
+
+GOLDEN = (
+    ONLY_CORE
+    + """
+import dataclasses
+import json
+from datetime import date
+
+from kitshot.core.kit_values import Kit
+from kitshot.core.man_traits import sample_man_sheet
+from kitshot.core.records import Personality, is_first_team_manager
+from kitshot.core.settings_values import IMAGE_MODELS, MAN, WOMAN
+from kitshot.core.shoot import DEFAULT_BACKDROP, HAIR_FAMILIES, clothes_families, pick_backdrop, shoot_for
+from kitshot.core.style import portrait_prompt, shoot_hair
+from kitshot.core.traits import pick_pose, picture_seed, sample_sheet
+from kitshot.core.wardrobe import media_pose, outfit_for
+
+HOME = Kit(("red", "white"), "stripes", shorts="black", trim="white")
+KEEPER = Kit(("green",), shorts="green", gloves="black", goalkeeper=True)
+GAME_DATE = date(2027, 1, 15)
+PERSONALITY = Personality(14, 18, 6, 12, 19, 9, 4, 15)
+# role: (unique ID, age, wording, staff job, media role)
+ROLES = {
+    "player": (2002064401, 17, "W02", None, None),
+    "goalkeeper": (2002064402, 24, "W06", None, None),
+    "manager": (2002064403, 52, "W10", "Manager", None),
+    "coach": (2002064404, 44, "W09", "First Team Coach", None),
+    "journalist": (2002064405, 35, "W08", None, "journalist"),
+    "press officer": (2002064406, 40, "W08", None, "press officer"),
+}
+
+cases = []
+for model in IMAGE_MODELS:
+    for gender in (WOMAN, MAN):
+        for role, (uid, age, wording, job, media) in ROLES.items():
+            for version, framing in ((1, "face"), (8, "varied")):
+                for fm in (False, True):
+                    hair, skin = (11, 12) if fm else (None, None)
+                    personality = PERSONALITY if fm else None
+                    sheet = sample_sheet(
+                        "golden-career", uid, version, height_cm=183, strength=13,
+                        personality=personality, manager=is_first_team_manager(job),
+                        fm_hair_colour=hair, fm_skin_tone=skin,
+                    )
+                    man = None
+                    if gender == MAN:
+                        man = sample_man_sheet(
+                            "golden-career", uid, version, nation=5 if fm else None,
+                            personality=personality, fm_hair_colour=hair, fm_skin_tone=skin,
+                        )
+                    if job or media:
+                        wear = outfit_for(HOME, media or job, age, sheet.base_seed, version)
+                        if media or is_first_team_manager(job):
+                            pose = media_pose(wear, sheet.base_seed, version)
+                        else:
+                            pose = pick_pose(sheet.base_seed, version)
+                        backdrop = DEFAULT_BACKDROP
+                        if framing == "varied":
+                            avoid = clothes_families(HOME) | HAIR_FAMILIES.get(sheet.hair_colour, frozenset())
+                            backdrop = pick_backdrop(sheet.base_seed, version, avoid)
+                    else:
+                        kit = KEEPER if role == "goalkeeper" else HOME
+                        shoot = shoot_for(
+                            kit, shoot_hair(sheet, man, age), sheet.base_seed, version,
+                            home=HOME, age=age, game_date=GAME_DATE,
+                        )
+                        wear, pose, backdrop = shoot.wear, shoot.pose, shoot.backdrop
+                    if framing == "face":
+                        pose = ""
+                    prompt = portrait_prompt(
+                        model, gender, sheet=sheet, man=man, wording=wording, age=age,
+                        wear=wear, pose=pose, backdrop=backdrop, framing=framing,
+                        image_version=version,
+                    )
+                    cases.append({
+                        "case": [model, gender, role, version, fm],
+                        "sheet": dataclasses.asdict(sheet),
+                        "man": man.to_json() if man else None,
+                        "wear": wear.describe(),
+                        "pose": pose if isinstance(pose, str) else pose.describe(),
+                        "backdrop": backdrop.describe(),
+                        "seeds": [picture_seed(sheet.base_seed, version, a, c) for a, c in ((0, 0), (1, 2), (9, 9))],
+                        "positive": prompt.positive,
+                        "negative": prompt.negative,
+                    })
+print(json.dumps(cases, sort_keys=True, ensure_ascii=True))
+"""
+)
+
+
+def _run(script: str, cwd: Path, **env: str) -> str:
+    result = procs.run_quiet(
+        [sys.executable, "-B", "-S", "-c", script],
+        cwd=cwd,
+        env={**os.environ, "PYTHONPATH": str(SOURCE), **env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_sheets_seeds_and_prompts_match_the_golden_digest(tmp_path: Path) -> None:
+    one = _run(GOLDEN, tmp_path, PYTHONHASHSEED="1", LC_ALL="C")
+    two = _run(GOLDEN, tmp_path, PYTHONHASHSEED="99991", LC_ALL="C.UTF-8")
+    assert one == two
+    cases = json.loads(one)
+    assert len(cases) == GOLDEN_CASES
+    assert len({json.dumps(c["case"]) for c in cases}) == GOLDEN_CASES
+    assert all(c["positive"] for c in cases)
+    # The model drawing without guidance stores no negative prompt (core/style.py).
+    assert {bool(c["negative"]) for c in cases if c["case"][0] == "zimage_turbo"} == {False}
+    assert hashlib.sha256(one.strip().encode("ascii")).hexdigest() == GOLDEN_SHA256
+
+
+def test_every_core_module_loads_only_the_standard_library_and_core(tmp_path: Path) -> None:
+    modules = sorted(p.stem for p in CORE.glob("*.py") if p.stem != "__init__")
+    assert len(modules) >= 25
+    script = ONLY_CORE + "".join(f"import kitshot.core.{m}\n" for m in modules)
+    _run(script, tmp_path)
+
+
+def test_only_the_save_adapter_imports_fmsave() -> None:
+    found = []
+    for path in sorted(SOURCE.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module]
+            else:
+                continue
+            if any(n == "fmsave" or n.startswith("fmsave.") for n in names):
+                found.append(path.relative_to(SOURCE).as_posix())
+    assert found and set(found) == {"kitshot/datasource/fmsave_source.py"}
+
+
+def test_fmsave_is_pinned_exactly_and_installed_at_the_pin() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pins = [d for d in project["project"]["dependencies"] if re.match(r"fmsave\b", d)]
+    assert len(pins) == 1
+    match = re.fullmatch(r"fmsave==(\d+\.\d+\.\d+)", pins[0])
+    assert match is not None, pins[0]
+    assert metadata.version("fmsave") == match[1]
