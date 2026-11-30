@@ -984,7 +984,7 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .kit-sep { width: 1px; height: 14px; background: var(--line); }
 .club-summary-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .club-chip { text-decoration: none; border: 1px solid transparent; }
-.club-chip:hover { border-color: var(--accent); text-decoration: none; }
+.club-chip:hover, .club-filter-chip:hover { border-color: var(--accent); text-decoration: none; }
 .club-chip.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .club-callout { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
                 gap: 8px 12px; background: var(--warnbg); color: var(--warn);
@@ -1002,7 +1002,6 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .club-filters { gap: 6px 8px; }
 .club-status-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .club-filter-chip { color: var(--fg); font-size: 12px; text-decoration: none; }
-.club-filter-chip:hover { border-color: var(--accent); text-decoration: none; }
 .club-filter-chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent);
                        font-weight: 600; }
 
@@ -1032,11 +1031,10 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
                  font-variant-numeric: tabular-nums; }
 .club-uid { display: inline; margin: 0; }
 .club-row-tags { display: flex; flex-wrap: wrap; gap: 3px; }
-.club-row-tags .tag { margin-left: 0; }
 .club-row-state { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
-.club-row-state .tag { margin-left: 0; }
+.club-row-tags .tag, .club-row-state .tag { margin-left: 0; }
 .club-row-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-.club-toggle-form { margin: 0; }
+.club-toggle-form, .club-group-picker form, .club-quick-btns form { margin: 0; }
 
 /* Primary Apply / Unapply Toggle Switch */
 .toggle-switch { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 6px;
@@ -1061,14 +1059,12 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
                     gap: 4px 6px; }
 .club-group-picker { display: inline-flex; border: 1px solid var(--line); border-radius: 6px;
                      overflow: hidden; background: var(--card); }
-.club-group-picker form { margin: 0; }
 .grp-pick { padding: 2px 7px; border: 0; border-radius: 0; background: none; color: var(--muted);
             font-size: 11px; font-weight: 700; min-width: 24px; }
 .club-group-picker form + form .grp-pick { border-left: 1px solid var(--line); }
 .grp-pick:hover:not(:disabled) { background: var(--row); color: var(--fg); }
 .grp-pick.on { background: var(--accent-soft); color: var(--accent); }
 .club-quick-btns { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.club-quick-btns form { margin: 0; }
 .club-quick-btns button { padding: 2px 7px; font-size: 11px; }
 
 @media (max-width: 900px) {
