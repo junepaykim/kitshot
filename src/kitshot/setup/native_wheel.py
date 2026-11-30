@@ -18,7 +18,6 @@ import re
 import shutil
 import sys
 import tempfile
-import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,8 +91,7 @@ def parse_sums(text: str) -> dict[str, str]:
 
 def native_version(pyproject_text: str) -> str:
     """The version in native/pyproject.toml."""
-    errors = (tomllib.TOMLDecodeError, KeyError)
-    return net.project_version(pyproject_text, WheelError, "native/pyproject.toml", errors=errors)
+    return net.project_version(pyproject_text, WheelError, "native/pyproject.toml")
 
 
 @dataclass(frozen=True, slots=True)

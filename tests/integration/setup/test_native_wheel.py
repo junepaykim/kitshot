@@ -379,6 +379,18 @@ def test_native_command_leaves_an_extension_in_use_alone(
     assert code == 0 and "Nothing to install" in text and fetched == [] and installed == []
 
 
+@pytest.mark.parametrize(("args", "code"), [([], 0), (["--install"], 3)])
+def test_native_command_reports_non_table_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], code: int
+) -> None:
+    monkeypatch.setattr(native_wheel, "NATIVE_DIR", tmp_path)
+    (tmp_path / "pyproject.toml").write_text('project = "invalid"', encoding="utf-8")
+
+    out = io.StringIO()
+    assert main(["native", *args], out=out) == code
+    assert "Wheel       native/pyproject.toml has no project version:" in out.getvalue()
+
+
 def test_native_command_needs_no_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     opened: list[object] = []

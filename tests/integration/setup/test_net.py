@@ -78,7 +78,7 @@ def test_each_callers_version_error() -> None:
         native_wheel.native_version("[project]\n")
     with pytest.raises(update.UpdateError):
         update.project_version('project = "x"\n')
-    with pytest.raises(TypeError):  # the wheel's reader names only TOML and missing keys
+    with pytest.raises(native_wheel.WheelError, match="^native/pyproject.toml has no project"):
         native_wheel.native_version('project = "x"\n')
     with pytest.raises(tomllib.TOMLDecodeError):
         net.project_version("not toml [", Failed, errors=(KeyError,))
