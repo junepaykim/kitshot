@@ -29,7 +29,7 @@ from kitshot.core.age import age_wording
 from kitshot.core.domain import FinishedStatus
 from kitshot.core.job_records import Career, Job, JobFilter
 from kitshot.core.kit_values import Kit, KitSource, KitTable
-from kitshot.core.man_traits import ManSheet, sample_man_sheet
+from kitshot.core.man_traits import ManSheet
 from kitshot.core.planner import reference_scale
 from kitshot.core.prompt import Prompt, Wear
 from kitshot.core.records import is_first_team_manager
@@ -54,12 +54,7 @@ from kitshot.core.shoot import (
     shoot_for,
 )
 from kitshot.core.style import portrait_prompt, shoot_hair
-from kitshot.core.traits import (
-    CharacterSheet,
-    pick_pose,
-    picture_seed,
-    sample_sheet,
-)
+from kitshot.core.traits import CharacterSheet, pick_pose, picture_seed
 from kitshot.core.wardrobe import Outfit, media_pose, outfit_for
 from kitshot.persistence import jobs, masks
 from kitshot.persistence.db import transaction
@@ -383,34 +378,13 @@ class Worker:
         man = None
         if found is None or (job.kind == "reroll" and job.traits_version is None):
             sheet_version = next_sheet_version(self.conn, self.career.id, job.unique_id)
-            sheet = sample_sheet(
-                self.career.key,
-                job.unique_id,
-                sheet_version,
-                height_cm=job.height_cm,
-                strength=job.strength,
-                body=self.settings.body,
-                personality=job.personality,
-                fm_skin_tone=job.fm_skin_tone,
-                fm_hair_colour=job.fm_hair_colour,
-                personality_weight=self.settings.personality.weight,
-                manager=job.staff and is_first_team_manager(job.staff_job),
-            )
+            sheet = jobs.preview_sheet(self.career.key, job, sheet_version, self.settings)
         else:
             sheet_version, sheet = found
             if gender == MAN:
                 man = load_man_sheet(self.conn, self.career.id, job.unique_id, sheet_version)
         if gender == MAN and man is None:
-            man = sample_man_sheet(
-                self.career.key,
-                job.unique_id,
-                sheet_version,
-                nation=job.nation,
-                personality=job.personality,
-                fm_skin_tone=job.fm_skin_tone,
-                fm_hair_colour=job.fm_hair_colour,
-                personality_weight=self.settings.personality.weight,
-            )
+            man = jobs.preview_man_sheet(self.career.key, job, sheet_version, self.settings)
         portrait = self._prepare_portrait(job, sheet, man, gender)
         setup = portrait.setup
         scale = (
@@ -551,9 +525,7 @@ class Worker:
         portrait = self._prepare_portrait(job, sheet, man, gender)
         version, wording, prompt = portrait.version, portrait.wording, portrait.prompt
         if wording is None or prompt is None:
-            return self._finish_failed(
-                job, version, sheet_version, None, [], t0, "age unknown", portrait.gender
-            )
+            return self._finish_failed(job, version, None, [], t0, "age unknown", portrait.gender)
         setup = portrait.setup
         wear = setup.wear
         if man is not None and job.age is not None:  # a man has a prompt only with his age
@@ -626,7 +598,7 @@ class Worker:
         }
         if winner is None:
             return self._finish_failed(
-                job, version, sheet_version, context, candidates, t0, gender=portrait.gender
+                job, version, context, candidates, t0, gender=portrait.gender
             )
 
         final, detail_info = winner.image, None
@@ -636,19 +608,9 @@ class Worker:
             final, detail_info = self._detail(winner, prompt, expect, reference, detail_size)
         jobs.require_running(self.conn, job.id)
         master = folder / f"v{version:03d}.png"
-        drawn = self._render_settings(size)
-        self.images.save_master(
-            master,
-            crop_to_aspect(final, ratio),
-            prompt,
-            winner.seed,
-            self.renderer.model,
-            drawn,
+        record = self._save_master_record(
+            master, final, winner.seed, {"detail": detail_info, **context}, t0
         )
-        render = {**drawn, **_model_extras(self.renderer, prompt)}
-        render["detail"] = detail_info
-        render.update({k: v for k, v in context.items() if k != "prompt"})
-        render["seconds"] = round(self.clock() - t0, 2)  # the dashboard's estimate (Phase 12c)
         check_result = {
             "passed": True,
             "attempts": winner.attempt + 1,
@@ -667,17 +629,10 @@ class Worker:
             image_id = self.images.insert_image(
                 job,
                 version,
-                sheet_version,
-                wording,
-                prompt,
-                winner.seed,
-                master,
-                render,
-                check_result,
+                **record,
+                check_result=check_result,
                 current=True,
-                model=self.renderer.model,
                 gender=portrait.gender,
-                aspect=aspect,
             )
             if create_mask:
                 masks.enqueue_new(self.conn, image_id, self.images.rel(master))
@@ -803,9 +758,31 @@ class Worker:
         if len(prompts) > 1:
             self.log(f"  encoded the prompts of the next {len(prompts)} jobs ({texts} texts)")
 
-    def _render_settings(self, size: tuple[int, int]) -> dict[str, Any]:
-        """The renderer's settings as recorded with a picture, at the size it was drawn."""
-        return {**self.renderer.settings(), "width": size[0], "height": size[1]}
+    def _save_master_record(
+        self, master: Path, image: Image, seed: int, context: dict[str, Any], t0: float
+    ) -> dict[str, Any]:
+        """Write the PNG and return its fields for insert_image in the caller's transaction."""
+        aspect = context["aspect"]
+        prompt: Prompt = context["prompt"]
+        width, height = RENDER_SIZES[aspect]
+        drawn = {**self.renderer.settings(), "width": width, "height": height}
+        model = self.renderer.model
+        self.images.save_master(
+            master, crop_to_aspect(image, ASPECTS[aspect]), prompt, seed, model, drawn
+        )
+        render = {**drawn, **_model_extras(self.renderer, prompt)}
+        render.update({k: v for k, v in context.items() if k != "prompt"})
+        render["seconds"] = round(self.clock() - t0, 2)
+        return {
+            "sheet_version": context["sheet_version"],
+            "wording": context["wording"],
+            "prompt": prompt,
+            "seed": seed,
+            "master": master,
+            "render": render,
+            "model": model,
+            "aspect": aspect,
+        }
 
     def _configure_renderer(self) -> None:
         """Apply the job's memory settings before it prepares any prompts."""
@@ -844,7 +821,6 @@ class Worker:
         self,
         job: Job,
         version: int,
-        sheet_version: int,
         context: dict[str, Any] | None,
         candidates: list[Candidate],
         t0: float,
@@ -861,39 +837,19 @@ class Worker:
             if best is not None and context is not None:
                 folder = master_dir(self.data_dir, self.career.key, job.unique_id)
                 master = folder / f"v{version:03d}-rejected.png"
-                prompt: Prompt = context["prompt"]
-                aspect = context["aspect"]
-                drawn = self._render_settings(RENDER_SIZES[aspect])
-                self.images.save_master(
-                    master,
-                    crop_to_aspect(best.image, ASPECTS[aspect]),
-                    prompt,
-                    best.seed,
-                    self.renderer.model,
-                    drawn,
-                )
-                render = {**drawn, **_model_extras(self.renderer, prompt)}
-                render.update({k: v for k, v in context.items() if k != "prompt"})
-                render["seconds"] = round(self.clock() - t0, 2)
+                record = self._save_master_record(master, best.image, best.seed, context, t0)
                 image_id = self.images.insert_image(
                     job,
                     version,
-                    sheet_version,
-                    context["wording"],
-                    prompt,
-                    best.seed,
-                    master,
-                    render,
-                    {
+                    **record,
+                    check_result={
                         "passed": False,
                         "attempts": MAX_ATTEMPTS,
                         "failures": reasons,
                         "candidates": [c.to_json() for c in candidates],
                     },
                     current=False,
-                    model=self.renderer.model,
                     gender=gender,
-                    aspect=aspect,
                 )
             jobs.finish(self.conn, job.id, "failed", MAX_ATTEMPTS if candidates else 0, error[:500])
         return JobOutcome(
