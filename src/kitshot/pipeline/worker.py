@@ -68,7 +68,11 @@ from kitshot.persistence.sheet_store import (
 )
 from kitshot.pipeline.masking import MaskProcessor
 from kitshot.pipeline.publish import PublishReport, publish_pack
-from kitshot.pipeline.reclassification import reconcile_facepacks, reconcile_human_managers
+from kitshot.pipeline.reclassification import (
+    classify_and_plan,
+    reconcile_facepacks,
+    reconcile_human_managers,
+)
 from kitshot.platform import platform_info, procs
 from kitshot.platform.locking import LockBusy, file_lock
 from kitshot.platform.memory import release_free_memory
@@ -600,7 +604,7 @@ class Worker:
             if create_mask:
                 masks.enqueue_new(self.conn, image_id, self.images.rel(master))
             select_sheet(self.conn, self.career.id, job.unique_id, sheet_version)
-            jobs.finish(self.conn, job.id, "done", winner.attempt + 1)
+            self._finish_job(job, "done", winner.attempt + 1)
         passed = sum(1 for c in candidates if c.result.passed)
         detail_note = ""
         if detail_info is not None:
@@ -618,6 +622,22 @@ class Worker:
             f"{reference_note}"
         )
         return JobOutcome(job, "done", image_id, version, self.clock() - t0, message)
+
+    def _finish_job(
+        self, job: Job, status: FinishedStatus, attempts: int, error: str | None = None
+    ) -> None:
+        """Close the running job and plan for any new kit in the same image transaction."""
+        jobs.finish(self.conn, job.id, status, attempts, error)
+        # Sync cannot queue a second job while this one is running. Check the latest
+        # club under the same write lock, once the player's queue slot is free.
+        transferred = self.conn.execute(
+            "SELECT 1 FROM players WHERE career_id = ? AND unique_id = ?"
+            " AND tracked AND media_role IS NULL AND club_id IS NOT NULL AND club_id IS NOT ?",
+            (self.career.id, job.unique_id, job.target_club_id),
+        ).fetchone()
+        if transferred:
+            settings = self._read_settings() if self._read_settings else self.settings
+            classify_and_plan(self.conn, self.career.id, settings, only=[job.unique_id])
 
     def _prepare_portrait(
         self, job: Job, sheet: CharacterSheet, man: ManSheet | None, gender: str
@@ -814,7 +834,7 @@ class Worker:
                     current=False,
                     gender=gender,
                 )
-            jobs.finish(self.conn, job.id, "failed", MAX_ATTEMPTS if candidates else 0, error[:500])
+            self._finish_job(job, "failed", MAX_ATTEMPTS if candidates else 0, error[:500])
         return JobOutcome(
             job, "failed", image_id, version, self.clock() - t0, f"to review: {error}"
         )

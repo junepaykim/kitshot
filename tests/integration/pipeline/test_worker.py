@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from factories import (
     NEWGEN,
     PLAIN_PERSONALITY,
     RIVAL,
+    RIVAL_2,
     manual_cutoffs,
     player,
     snapshot,
@@ -69,6 +71,7 @@ class Env:
         tagger: FakeTagger | None = None,
         fm: bool | None = False,
         settings: Settings | None = None,
+        read_settings: Callable[[], Settings] | None = None,
     ) -> tuple[Worker, FakeRenderer, FakeTagger]:
         s = settings or self.settings
         # The fake tagger sees whom the settings draw: one girl, or one man.
@@ -85,6 +88,7 @@ class Env:
             tagger_factory=lambda: t,
             fm_check=lambda: fm,
             log=lambda *_: None,
+            read_settings=read_settings,
         )
         return w, r, t
 
@@ -124,6 +128,107 @@ def env(conn: sqlite3.Connection, settings: Settings, tmp_path: Path) -> Env:
     )
     run_sync(conn, snapshot(world()), s, save_file="career.fm")
     return Env(conn, s, tmp_path / "fm", tmp_path / "data")
+
+
+def transfer_during_first_render(
+    env: Env, renderer: FakeRenderer, monkeypatch: pytest.MonkeyPatch, uid: int, club: int | None
+) -> None:
+    render = renderer.render
+
+    def transfer(*args, **kwargs):
+        if not renderer.calls:
+            people = [replace(p, club_id=club) if p.unique_id == uid else p for p in world()]
+            run_sync(env.conn, snapshot(people), env.settings, save_file="career.fm")
+            assert env.jobs()[uid] == "running"
+        return render(*args, **kwargs)
+
+    monkeypatch.setattr(renderer, "render", transfer)
+
+
+@pytest.mark.parametrize(
+    ("uid", "club", "followup"),
+    [
+        (STAR, MY_CLUB, "kit"),  # remains tracked
+        (LEAGUE_B, MY_CLUB, "upgrade"),  # promoted on arrival: one A job covers the kit too
+        (STAR, None, None),  # a tracked free agent waits for a kit
+        (LEAGUE_B, RIVAL_2, None),  # untracked at the new club
+        (STAR, RIVAL, None),  # repeated sync without a transfer
+    ],
+)
+def test_transfer_during_render_plans_once_for_latest_target(
+    env: Env, monkeypatch: pytest.MonkeyPatch, uid: int, club: int | None, followup: str | None
+) -> None:
+    worker, renderer, _ = env.worker(read_settings=lambda: env.settings)
+    job = next(j for j in worker.runnable(JobFilter()) if j.unique_id == uid)
+    # A new age policy applies to the follow-up, even though the worker drew using the old one.
+    env.settings = replace(env.settings, age=replace(env.settings.age, a_my_club=((15, "W05"),)))
+    transfer_during_first_render(env, renderer, monkeypatch, uid, club)
+    assert worker.run_job(job).status == "done"
+    first = env.current(uid)
+    assert (first["version"], first["club_id"]) == (1, RIVAL)
+    history = "SELECT kind, status, target_club_id FROM jobs WHERE unique_id = ? ORDER BY id"
+    expected = [("initial", "done", RIVAL)]
+    if followup:
+        expected.append((followup, "queued", club))
+    assert [tuple(row) for row in env.conn.execute(history, (uid,))] == expected
+
+    if followup:
+        (next_job,) = [j for j in worker.runnable(JobFilter()) if j.unique_id == uid]
+        assert (next_job.manual, next_job.group, next_job.target_band) == (False, "a", "W05")
+        assert worker.run_job(next_job).status == "done"
+        second = env.current(uid)
+        assert (second["version"], second["club_id"], second["traits_version"]) == (
+            2,
+            club,
+            first["traits_version"],
+        )
+        assert [tuple(row) for row in env.conn.execute(history, (uid,))] == [
+            ("initial", "done", RIVAL),
+            (followup, "done", club),
+        ]
+
+
+def test_qc_failure_during_transfer_replans_only_for_the_new_club(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker, renderer, _ = env.worker(tagger=FakeTagger(default="sensitive"))
+    job = next(j for j in worker.runnable(JobFilter()) if j.unique_id == STAR)
+    transfer_during_first_render(env, renderer, monkeypatch, STAR, MY_CLUB)
+    assert worker.run_job(job).status == "failed"
+    (followup,) = [j for j in worker.runnable(JobFilter()) if j.unique_id == STAR]
+    assert (followup.kind, followup.target_club_id) == ("initial", MY_CLUB)
+    assert worker.run_job(followup).status == "failed"
+    assert env.current(STAR) is None
+    history = env.conn.execute(
+        "SELECT status, target_club_id FROM jobs WHERE unique_id = ? ORDER BY id", (STAR,)
+    )
+    assert [tuple(row) for row in history] == [("failed", RIVAL), ("failed", MY_CLUB)]
+
+
+def test_transfer_followup_insert_failure_rolls_back_completion(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = [replace(p, club_id=MY_CLUB) if p.unique_id == STAR else p for p in world()]
+    run_sync(env.conn, snapshot(before), env.settings, save_file="career.fm")
+    worker, renderer, _ = env.worker()
+    job = next(j for j in worker.runnable(JobFilter()) if j.unique_id == STAR)
+    assert job.target_club_id == MY_CLUB
+    transfer_during_first_render(env, renderer, monkeypatch, STAR, RIVAL)
+    env.conn.execute(
+        "CREATE TEMP TRIGGER refuse_kit BEFORE INSERT ON jobs WHEN NEW.kind = 'kit'"
+        " BEGIN SELECT RAISE(ABORT, 'failed to queue kit'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="failed to queue kit"):
+        worker.run_job(job)
+    assert env.conn.execute("SELECT id FROM images WHERE unique_id = ?", (STAR,)).fetchall() == []
+    rows = env.conn.execute("SELECT id, status FROM jobs WHERE unique_id = ?", (STAR,))
+    assert [tuple(row) for row in rows] == [(job.id, "queued")]
+
+    env.conn.execute("DROP TRIGGER refuse_kit")
+    (retry,) = [j for j in worker.runnable(JobFilter()) if j.unique_id == STAR]
+    assert retry.id == job.id and worker.run_job(retry).status == "done"
+    (followup,) = [j for j in worker.runnable(JobFilter()) if j.unique_id == STAR]
+    assert (followup.kind, followup.target_club_id) == ("kit", RIVAL)
 
 
 def test_changed_selection_is_rejected_then_fresh_job_runs(env: Env) -> None:
@@ -546,7 +651,14 @@ def test_only_one_worker_at_a_time(env: Env) -> None:
         w.run(MINE)
 
 
-def _queue_job(env: Env, uid: int, kind: str, club: int | None, band: str) -> None:
+def _queue_job(env: Env, uid: int, kind: str, club: int, band: str) -> None:
+    # These reference tests start after the transfer: a target at another club is
+    # already on its roster. Old Hand remains our player on loan for my-club references.
+    loan_parent = MY_CLUB if uid == OLD_HAND and club != MY_CLUB else None
+    env.conn.execute(
+        "UPDATE players SET club_id = ?, loan_parent_club_id = ? WHERE unique_id = ?",
+        (club, loan_parent, uid),
+    )
     env.conn.execute(
         "INSERT INTO jobs (career_id, unique_id, kind, group_name, tier, rank, status,"
         " target_club_id, target_band, reason, created_at, updated_at)"
@@ -605,7 +717,7 @@ def test_a_redraw_elsewhere_or_with_the_reference_off_uses_none(env: Env) -> Non
     group_a = JobFilter(groups=frozenset({"a"}))
     w, _, _ = env.worker()
     w.run(group_a)  # STAR, group A at another club, too
-    _queue_job(env, STAR, "kit", MY_CLUB + 50, "W03")
+    _queue_job(env, STAR, "kit", RIVAL_2, "W03")
     w2, r2, _ = env.worker()
     assert [o.job.unique_id for o in w2.run(group_a).done] == [STAR]
     assert set(r2.references) == {None}  # other_clubs is off by default
@@ -620,7 +732,7 @@ def test_a_redraw_elsewhere_or_with_the_reference_off_uses_none(env: Env) -> Non
     on_everywhere = replace(
         env.settings, reference=replace(env.settings.reference, other_clubs=True)
     )
-    _queue_job(env, STAR, "age", MY_CLUB + 50, "W04")
+    _queue_job(env, STAR, "age", RIVAL_2, "W04")
     w4, r4, _ = env.worker(settings=on_everywhere)
     assert [o.job.unique_id for o in w4.run(group_a).done] == [STAR]
     assert r4.references[0] is not None and r4.references[0].scale == 0.1
@@ -1218,7 +1330,7 @@ def test_a_mans_look_stays_when_his_nation_changes(env: Env) -> None:
     w2, r2, _ = env.worker(renderer=FakeRenderer("realvis"), settings=men)
     preview = w2.preview(MINE)[0]
     assert preview.man == first
-    w2.run(MINE, publish=False)
+    assert [o.job.id for o in w2.run(MINE, publish=False).done] == [preview.job.id]
     assert stored() == first and r2.prompts[0] == preview.prompt
     assert env.conn.execute("SELECT COUNT(*) FROM traits").fetchone()[0] == 2  # no new face
 
