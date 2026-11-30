@@ -18,7 +18,7 @@ uv run --no-sync python scripts/spikes/kit_coverage.py --help
   renderer or runtime services here.
 - `fmsave_source.py` imports fmsave inside `load`, translates its exceptions and always
   closes the save.
-- `records.py` and package record exports alias `core.records`; do not redefine records.
+- Package record exports alias `core.records`; do not redefine records.
 - Club UIDs are save-local: normalize through `uid_map`. Competition keys prefer the
   database ID and encode absent IDs as `-(local_id + 1)`.
 - Unknown potential stays unknown; missing/repeated player unique IDs are skipped.

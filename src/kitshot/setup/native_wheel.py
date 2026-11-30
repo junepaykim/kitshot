@@ -19,13 +19,13 @@ import shutil
 import sys
 import tempfile
 import tomllib
-import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from kitshot import locations
 from kitshot.platform import procs
+from kitshot.setup import net
 
 PROJECT_ROOT = locations.PROJECT_ROOT
 NATIVE_DIR = locations.NATIVE_DIR
@@ -92,10 +92,8 @@ def parse_sums(text: str) -> dict[str, str]:
 
 def native_version(pyproject_text: str) -> str:
     """The version in native/pyproject.toml."""
-    try:
-        return str(tomllib.loads(pyproject_text)["project"]["version"])
-    except (tomllib.TOMLDecodeError, KeyError) as exc:
-        raise WheelError(f"native/pyproject.toml has no project version: {exc}") from exc
+    errors = (tomllib.TOMLDecodeError, KeyError)
+    return net.project_version(pyproject_text, WheelError, "native/pyproject.toml", errors=errors)
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,17 +187,8 @@ def sha256_of(path: Path) -> str:
 def download(url: str, dest: Path, *, timeout: float = DOWNLOAD_TIMEOUT) -> None:
     """Fetch `url` into `dest`. Sends a plain request with a generic client name, nothing
     about this PC or its user."""
-    request = urllib.request.Request(url, headers={"User-Agent": "kitshot"})
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response, dest.open("wb") as f:
-            total = 0
-            while block := response.read(1 << 16):
-                total += len(block)
-                if total > MAX_BYTES:
-                    raise WheelError(f"{url}: larger than {MAX_BYTES // (1 << 20)} MB")
-                f.write(block)
-    except OSError as exc:  # urllib's errors are OSErrors: no network, 404, a timeout
-        raise WheelError(f"could not download {url}: {exc}") from exc
+    too_large = f"{url}: larger than {MAX_BYTES // (1 << 20)} MB"
+    net.download_capped(url, dest, MAX_BYTES, WheelError, too_large, timeout=timeout)
 
 
 def find_uv(env: Mapping[str, str] = os.environ) -> str | None:

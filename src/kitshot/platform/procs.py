@@ -2,7 +2,8 @@
 
 All launches go through `run_quiet` or `popen_quiet`, which add CREATE_NO_WINDOW on Windows
 and use ordinary subprocess behavior elsewhere. `windows_tool` finds System32 tools when
-PATH omits them, using %SystemRoot% on Windows and the C: drive from WSL.
+PATH omits them, using %SystemRoot% on Windows and the C: drive from WSL. `cli_command` is
+kitshot's own command line for a child; `drain_to_log` reads a child's stderr into the log.
 """
 
 from __future__ import annotations
@@ -11,10 +12,13 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TextIO
 
+from kitshot.platform.pipes import drain_lines
 from kitshot.platform.platform_info import Kind
 
 CREATE_NO_WINDOW = 0x08000000
@@ -83,6 +87,13 @@ def popen_json(
     )
 
 
+def cli_command(program: Sequence[str] | None, *args: str, config: Path | None = None) -> list[str]:
+    """A `kitshot` command line: this Python with `-m kitshot.cli` unless `program` says (the
+    tests give a script), then `--config` when given, then `args`."""
+    base = list(program) if program else [sys.executable, "-m", "kitshot.cli"]
+    return [*base, *(["--config", str(config)] if config else []), *args]
+
+
 def start_console(
     program: str,
     arguments: str,
@@ -110,6 +121,29 @@ def close_streams(*streams: TextIO | None) -> None:
                 stream.close()
         except OSError:
             pass
+
+
+def drain_to_log(
+    child: subprocess.Popen[str],
+    tail: deque[str],
+    log: Callable[..., None],
+    prefix: str,
+    *,
+    echo: bool = False,
+) -> None:
+    """Read a child's stderr to its end: keep the last lines in `tail` (up to its maxlen) for
+    a crash report, log each as `prefix` and the line, and with `echo` print it to this
+    process's stderr too, when there is one."""
+    assert child.stderr is not None
+    message = prefix.replace("%", "%%") + "%s"
+
+    def receive(line: str) -> None:
+        tail.append(line)
+        log(message, line)
+        if echo and sys.stderr is not None:
+            print(line, file=sys.stderr, flush=True)
+
+    drain_lines(child.stderr, receive)
 
 
 def wait_or_kill(

@@ -21,7 +21,6 @@ import logging
 import os
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -505,8 +504,7 @@ def run_child(
 def child_command(program: Sequence[str] | None = None) -> list[str]:
     """The command line that starts the download process: this Python, unless `program`.
     `ModelDownload.start` adds `--model KEY`."""
-    base = list(program) if program else [sys.executable, "-m", "kitshot.cli"]
-    return [*base, "models", "--child"]
+    return procs.cli_command(program, "models", "--child")
 
 
 @dataclass

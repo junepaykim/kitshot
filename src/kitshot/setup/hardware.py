@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -113,8 +112,7 @@ def detect() -> Hardware:
 
 def command(program: Sequence[str] | None = None, config: Path | None = None) -> list[str]:
     """The command line of `kitshot hardware --json`: this Python, unless `program` says."""
-    base = list(program) if program else [sys.executable, "-m", "kitshot.cli"]
-    return [*base, *(["--config", str(config)] if config else []), "hardware", "--json"]
+    return procs.cli_command(program, "hardware", "--json", config=config)
 
 
 def probe(

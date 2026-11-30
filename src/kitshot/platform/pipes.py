@@ -47,6 +47,33 @@ class JsonWriter:
             out.flush()
 
 
+class PipeLink:
+    """A child's messages to its parent; a parent that stopped reading is not an error.
+
+    Messages are encoded before the lock, so one that cannot be encoded raises. `_lock` is
+    the writer's reentrant lock: a caller may hold it to read state and send it in order.
+    The first OSError or ValueError (a broken pipe, a closed stream) sets `broken`, and
+    later messages are dropped.
+    """
+
+    def __init__(self, out: TextIO) -> None:
+        self._out = out
+        self._writer = JsonWriter()
+        self._lock = self._writer.lock
+        self.broken = False
+        """The parent stopped reading."""
+
+    def send(self, message: dict[str, Any]) -> None:
+        text = encode(message)
+        with self._lock:
+            if self.broken:
+                return
+            try:
+                self._writer.send_encoded(self._out, text)
+            except (OSError, ValueError):
+                self.broken = True
+
+
 def drain_lines(stream: Iterable[str], receive: Callable[[str], None]) -> None:
     """Drain a text stream, stripping line endings only; the caller owns logging and errors."""
     for raw in stream:

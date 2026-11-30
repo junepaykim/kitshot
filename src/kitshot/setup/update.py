@@ -23,7 +23,6 @@ import json
 import os
 import re
 import shutil
-import tomllib
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
@@ -32,6 +31,7 @@ from typing import Any
 
 from kitshot.locations import PROJECT_ROOT
 from kitshot.platform.locking import LockBusy, installation_lock
+from kitshot.setup import net
 from kitshot.setup.install_transaction import Applied, apply_payload, recover_update
 from kitshot.setup.release_payload import UpdateError, in_payload, unpack_payload  # noqa: F401 (installer API)
 
@@ -39,8 +39,8 @@ REPOSITORY = "junepaykim/kitshot"
 RELEASES_API = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"
 RELEASES_PAGE = f"https://github.com/{REPOSITORY}/releases"
 ARCHIVE_URL = "https://github.com/{repository}/archive/refs/tags/{tag}.zip"
-USER_AGENT = "kitshot"
-"""The only header that says anything: the program's name, not its version or the PC's."""
+HEADERS = {"User-Agent": net.USER_AGENT, "Accept": "application/vnd.github+json"}
+"""Every request to GitHub sends these and nothing else."""
 CHECK_TIMEOUT = 20.0
 DOWNLOAD_TIMEOUT = 120.0
 MAX_LIST_BYTES = 2 * 1024 * 1024
@@ -59,10 +59,7 @@ def parse_version(text: str | None) -> Version | None:
 
 
 def project_version(pyproject_text: str) -> str:
-    try:
-        return str(tomllib.loads(pyproject_text)["project"]["version"])
-    except (tomllib.TOMLDecodeError, KeyError, TypeError) as exc:
-        raise UpdateError(f"pyproject.toml has no project version: {exc}") from exc
+    return net.project_version(pyproject_text, UpdateError)
 
 
 def installed_version(root: Path = PROJECT_ROOT) -> str:
@@ -111,9 +108,7 @@ def is_newer(release: Release | None, current: str) -> bool:
 
 
 def _request(url: str) -> urllib.request.Request:
-    return urllib.request.Request(
-        url, headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
-    )
+    return urllib.request.Request(url, headers=HEADERS)
 
 
 def fetch_json(url: str, *, timeout: float = CHECK_TIMEOUT) -> Any:
@@ -187,19 +182,10 @@ def save_record(data_dir: Path, record: CheckRecord) -> None:
 def download(url: str, dest: Path, *, timeout: float = DOWNLOAD_TIMEOUT) -> None:
     """Fetch the release's source archive into `dest` (at most MAX_ARCHIVE_BYTES)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with (
-            urllib.request.urlopen(_request(url), timeout=timeout) as response,
-            dest.open("wb") as f,
-        ):
-            total = 0
-            while block := response.read(1 << 16):
-                total += len(block)
-                if total > MAX_ARCHIVE_BYTES:
-                    raise UpdateError("the archive is larger than Kitshot's source can be")
-                f.write(block)
-    except OSError as exc:
-        raise UpdateError(f"could not download {url}: {exc}") from exc
+    too_large = "the archive is larger than Kitshot's source can be"
+    net.download_capped(
+        url, dest, MAX_ARCHIVE_BYTES, UpdateError, too_large, timeout=timeout, headers=HEADERS
+    )
 
 
 def archive_url(tag: str, repository: str = REPOSITORY) -> str:
