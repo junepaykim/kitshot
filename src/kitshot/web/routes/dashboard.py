@@ -17,10 +17,11 @@ from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.i18n import Translator
 from kitshot.persistence import photo_index
 from kitshot.persistence.jobs import load_career
+from kitshot.pipeline.manual import CareerChanged
 from kitshot.runtime.contracts import ERROR_REASONS, SYNC_NUMBERS, SyncStatus, WorkerStatus
 from kitshot.web import guide, live, queries
 from kitshot.web.context import SetupState
-from kitshot.web.dependencies import AppDependencies, translator_for
+from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.forms import describe_key, value_text
 from kitshot.web.messages import problem, seconds_since, worker_sentence
 from kitshot.web.presentation import Presentation
@@ -67,15 +68,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         """What the worker is doing and when the queue will be done (Phase 12c)."""
         model = IMAGE_MODELS[settings.style.model].repo  # the model drawing from now on
         per_picture = seconds_per_picture(queries.drawn_times(conn), model)
-        estimate = (
-            estimate_queue(
-                queries.queued_by_group(conn, career.id),
-                per_picture,
-                settings.schedule.auto_groups,
+        estimate = None
+        if career:
+            queued = queries.queued_by_group(conn, career.id)
+            groups = (
+                queued.keys() if worker and worker.generate_now else settings.schedule.auto_groups
             )
-            if career
-            else None
-        )
+            estimate = estimate_queue(queued, per_picture, groups)
         drawing = None
         if worker is not None and worker.current is not None and career is not None:
             job = worker.current
@@ -150,7 +149,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         career = load_career(conn)
         settings = settings_now(conn)
         t = translator_for(request, settings)
-        worker = ctx.worker.status() if ctx.worker else None
+        worker = ctx.worker_status_for(career)
         counts = queries.counts(conn, career.id) if career else None
         last_sync = queries.last_sync(conn)
         live_numbers = sync.numbers if sync else {}
@@ -210,7 +209,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         )
 
     @router.post("/worker/{action}")
-    async def worker_action(action: str, request: Request) -> Response:
+    async def worker_action(
+        action: str, request: Request, conn: sqlite3.Connection = Conn
+    ) -> Response:
         """Pause, Resume and Generate now, from the dashboard or the sidebar's card (Phase
         17d), and Skip from the dashboard (Phase 17m): back to the page the button was on
         ("next"). app.js posts them by script and the page stays: JSON instead of a redirect,
@@ -219,13 +220,15 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             raise HTTPException(404)
         form = await request.form()
         back = back_to(form, "/")
-        t = await run_in_threadpool(deps.translator, request)
+        t = await run_in_threadpool(deps.translator, request, conn)
 
-        def answer(msg: str | None = None, err: str | None = None) -> Response:
+        def answer(
+            msg: str | None = None, err: str | None = None, status_code: int = 200
+        ) -> Response:
             if not wants_json(request):
                 return _redirect(back, msg=msg, err=err)
             if err is not None:
-                return JSONResponse({"ok": False, "error": err})
+                return JSONResponse({"ok": False, "error": err}, status_code=status_code)
             return JSONResponse({"ok": True, "message": msg})
 
         worker = ctx.worker
@@ -252,9 +255,16 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 case "resume":
                     return worker.resume()
                 case _:
-                    return worker.generate_now()
+                    career = form_career(conn, form.get("career_id"), t)
+                    return worker.generate_now(career.id)
 
-        if not await run_in_threadpool(act):
+        try:
+            accepted = await run_in_threadpool(act)
+        except CareerChanged:
+            return answer(err=t("manual.error.career_changed"), status_code=409)
+        except HTTPException as exc:
+            return answer(err=str(exc.detail), status_code=exc.status_code)
+        if not accepted:
             return answer(err=t("msg.gpu_fault_advice"))
         return answer()
 

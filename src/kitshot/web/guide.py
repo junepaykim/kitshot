@@ -124,6 +124,8 @@ def _pictures_step(f: Facts, models_done: bool) -> Step | None:
     if reason == "drawing":
         return Step("pictures", WORKING, {"name": w.values.get("name")})
     if reason in ("fm_running", "fm_unknown", "held"):
+        if w.generate_now:
+            return Step("pictures", WORKING, {"name": None})
         return Step("pictures", ASK, {"why": reason})
     if reason == "paused":
         return Step("pictures", ASK, {"why": reason})

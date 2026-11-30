@@ -1,7 +1,7 @@
 """`kitshot worker` with a fake GPU, for the Phase 7 exit test: `kitshot serve` starts this
 in place of the real worker process (cli.Gpu.program).
 
-    python gpu_child.py MARKER [--slow | --slow-once] [--config X] worker [--generate-now]
+    python gpu_child.py MARKER [--slow | --slow-once | --fm-running] [--config X] worker
 
 The renderer raises a fatal CUDA error on the first picture of its third job, and freeing
 it fails too, as on 2026-11-13. That happens once: MARKER records it, so the next process
@@ -9,6 +9,7 @@ draws normally.
 
 With `--slow` the renderer writes the seed to MARKER and takes a minute over each picture.
 `--slow-once` only delays the first picture, so a restarted worker can finish it.
+`--fm-running` reports FM27 open throughout the test.
 """
 
 from __future__ import annotations
@@ -65,6 +66,9 @@ class Slow(FakeRenderer):
 if __name__ == "__main__":
     marker = Path(sys.argv[1])
     args = sys.argv[2:]
+    fm_running = "--fm-running" in args
+    if fm_running:
+        args.remove("--fm-running")
     slow = args[0] if args and args[0] in {"--slow", "--slow-once"} else None
     if slow:
         args = args[1:]
@@ -73,6 +77,6 @@ if __name__ == "__main__":
             Slow(marker, once=slow == "--slow-once") if slow else FaultOnThirdJob(marker)
         ),
         tagger=FakeTagger,
-        fm_check=lambda: False,
+        fm_check=lambda: fm_running,
     )
     raise SystemExit(main(args, gpu=gpu))

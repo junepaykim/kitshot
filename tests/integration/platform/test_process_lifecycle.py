@@ -90,7 +90,7 @@ def test_worker_reaps_a_child_still_alive_after_stdout_eof(
     child = ChildAfterEOF()
     worker = WorkerProxy(child.args, db_path=tmp_path / "unused.db", echo_stderr=False)
     monkeypatch.setattr(worker_process, "REAP_SECONDS", 0.05)
-    monkeypatch.setattr(worker, "_spawn", lambda generate_now: child.process)
+    monkeypatch.setattr(worker, "_spawn", lambda: child.process)
     ended: list[int | None] = []
     monkeypatch.setattr(worker, "_after", lambda message, code, current: ended.append(code))
     reader = Background(worker._run_child)

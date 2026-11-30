@@ -60,6 +60,13 @@ def no_log(line: str, level: LogLevel = "info", /) -> None:
 
 
 @dataclass(frozen=True, slots=True)
+class GenerateNow:
+    career_id: int
+    request_id: int = 0
+    """The supervisor numbers clicks so only the matching completion clears a request."""
+
+
+@dataclass(frozen=True, slots=True)
 class WorkerStatus:
     """What the dashboard shows about the worker."""
 
@@ -87,6 +94,9 @@ class WorkerStatus:
     since: str | None = None
     """When this state and reason began (UTC, ISO 8601): for a job, when it started."""
 
+    generate_now_career_id: int | None = None
+    """Local dashboard context. The supervisor owns the target across child restarts."""
+
 
 WORKER_REASONS = (
     "starting", "no_career", "queue_empty", "held", "paused", "paused_error", "models_missing",
@@ -111,6 +121,9 @@ class Link(Protocol):
         """The status changed: `read` gives it. The link reads and sends in one step, so
         two threads cannot send theirs in the wrong order."""
 
+    def generate_now_finished(self, request_id: int) -> None:
+        """The requested queue emptied or its career is no longer active."""
+
     def exit(self, ex: Exit) -> None:
         """Why the loop ends, said last (Skip says it before the process ends at once)."""
 
@@ -121,7 +134,7 @@ class WorkerControl(Protocol):
 
     def pause(self) -> None: ...
     def resume(self) -> bool: ...
-    def generate_now(self) -> bool: ...
+    def generate_now(self, career_id: int | None = None) -> bool: ...
     def skip(self, job_id: int) -> bool:
         """Stop drawing this job and queue it behind the rest (Phase 17m); False if it is not
         the one being drawn."""

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from kitshot.core.job_records import Career
 from kitshot.core.settings_values import Settings
 from kitshot.platform import platform_info
-from kitshot.runtime.contracts import SyncControl, WorkerControl
+from kitshot.runtime.contracts import SyncControl, WorkerControl, WorkerStatus
 from kitshot.runtime.poller_service import PollerService
 from kitshot.runtime.update_service import UpdateService
 from kitshot.setup import folder_setup, hardware
@@ -45,6 +46,18 @@ class AppContext:
     """The Hugging Face cache the model files are in, for Settings' Storage card (user,
     2026-11-29; last, so the positions above stay); None, as `models`, where no real GPU
     worker runs."""
+
+    def worker_status_for(self, career: Career | None) -> WorkerStatus | None:
+        """Reflect a sync's career switch even before the worker reads the next queue."""
+        status = self.worker.status() if self.worker else None
+        if (
+            status
+            and status.generate_now
+            and status.generate_now_career_id is not None
+            and (career is None or career.id != status.generate_now_career_id)
+        ):
+            return replace(status, generate_now=False)
+        return status
 
     def setup(self, settings: Settings) -> SetupState:
         """What first-run setup still needs (Phase 10): FM27's folder, the selected model's

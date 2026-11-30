@@ -927,7 +927,7 @@ def test_worker_and_sync_buttons(env: Env) -> None:
     assert env.worker.status().paused
     follow(env, env.client.post("/worker/resume"))
     assert not env.worker.status().paused
-    follow(env, env.client.post("/worker/generate-now"))
+    follow(env, env.client.post("/worker/generate-now", data={"career_id": env.career_field()}))
     assert env.worker.status().generate_now
     assert env.client.post("/worker/explode").status_code == 404
 
@@ -935,7 +935,9 @@ def test_worker_and_sync_buttons(env: Env) -> None:
 def test_after_a_gpu_fault_the_buttons_are_refused_with_what_to_do(env: Env) -> None:
     env.worker._fault("AcceleratorError: CUDA error: an illegal memory access was encountered")
     for action in ("resume", "generate-now"):
-        page = follow(env, env.client.post(f"/worker/{action}"))
+        page = follow(
+            env, env.client.post(f"/worker/{action}", data={"career_id": env.career_field()})
+        )
         assert "start it again" in page
     status = env.worker.status()
     assert status.gpu_fault and status.paused and not status.generate_now

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import json
 import logging
 import os
 import re
@@ -13,6 +14,7 @@ import sqlite3
 import sys
 import time
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -364,10 +366,42 @@ def test_generate_now_reaches_the_next_child(fake: Fake) -> None:
     p.start()
     time.sleep(0.2)
     assert p.starts == 0 and p.status().state == "paused"
-    assert p.generate_now()
-    wait_for(lambda: p.status().state == "idle")
-    assert fake.starts() == ["--generate-now"] and p.status().generate_now
+    with closing(db.connect(fake.db_path)) as conn:
+        career = db.active_career_id(conn)
+    assert career is not None and p.generate_now()
+    wait_for(lambda: bool(fake.commands()) and p.status().generate_now)
+    sent = json.loads(fake.commands()[0])
+    assert fake.starts() == [""]
+    assert sent["cmd"] == "generate-now" and sent["career_id"] == career
+    assert isinstance(sent["request_id"], int)
     assert "Generate now" in log_text(p)
+
+
+def test_overtaken_generate_now_commands_and_completions_leave_the_latest_click(
+    fake: Fake,
+) -> None:
+    from unittest.mock import Mock, call
+
+    from kitshot.runtime.worker_service import WorkerService
+
+    p = fake.proxy("idle")
+    p.start()
+    wait_for(lambda: p.status().state == "idle")
+    assert p.generate_now(11) and p.generate_now(22)
+    wait_for(lambda: len(fake.commands()) == 2)
+    earlier, latest = map(json.loads, fake.commands())
+    assert latest["request_id"] > earlier["request_id"]
+
+    # Concurrent clicks can reach the child's pipe in the opposite order.
+    svc = Mock(spec=WorkerService)
+    worker_process._read_commands([encode(latest), encode(earlier), encode(latest)], svc)
+    assert svc.generate_now.call_args_list == [call(22, latest["request_id"])]
+
+    # The first job can also finish while the newer click is travelling to the child.
+    p._receive({"type": "generate-now-finished", "request_id": earlier["request_id"]})
+    assert p.status().generate_now_career_id == 22
+    p._receive({"type": "generate-now-finished", "request_id": latest["request_id"]})
+    assert not p.status().generate_now
 
 
 def test_a_child_that_freed_the_gpu_is_replaced_without_counting_a_failure(fake: Fake) -> None:
@@ -417,6 +451,48 @@ def test_wake_and_resume_reach_a_running_child(fake: Fake) -> None:
 
 
 # -- the exit test ----------------------------------------------------------------------------
+
+
+def test_generate_now_keeps_the_clicked_career_across_worker_start(
+    config_file: Path, tmp_path: Path
+) -> None:
+    from support.web import client_for
+
+    settings = load_settings(defaults_path=config_file)
+    db_path = settings.paths.db_path
+    program = (sys.executable, str(TESTS / "gpu_child.py"), str(tmp_path / "fault"), "--fm-running")
+    p = WorkerProxy(worker_command(program, config_file), db_path=db_path, policy=FAST)
+    with closing(db.connect(db_path)) as conn, client_for(config_file, db_path, p) as client:
+        first = run_sync(
+            conn, snapshot([player(1001)]), settings, save_file="one.fm", save_mtime=1
+        ).career.id
+        action = "/worker/generate-now"
+        client.headers["Accept"] = "application/json"
+        assert client.post(action, data={"career_id": first}).json()["ok"]
+
+        # A new save becomes active after the click and before the child can read its pipe.
+        second = run_sync(
+            conn, snapshot(world(), career="two"), settings, save_file="two.fm", save_mtime=2
+        ).career.id
+        assert first != second and db.active_career_id(conn) == second
+        p.start()
+        try:
+            wait_for(lambda: p.status().reason == "fm_running" and not p.status().generate_now)
+            page = client.get("/status").text
+            assert f'action="{action}"' in page and f'name="career_id" value="{second}"' in page
+            assert conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 0
+
+            assert client.post(action, data={"career_id": second}).json()["ok"]
+            wait_for(lambda: p.status().reason == "queue_empty" and not p.status().generate_now)
+            # The fake renderer faults on its third job. The replacement child keeps B's click.
+            assert (tmp_path / "fault").is_file() and p.starts == 2 and p.status().done == 3
+            rows = conn.execute(
+                "SELECT career_id, status, COUNT(*) FROM jobs GROUP BY 1, 2 ORDER BY 1"
+            )
+            assert list(map(tuple, rows)) == [(first, "queued", 1), (second, "done", 3)]
+            assert f'action="{action}"' not in client.get("/status").text
+        finally:
+            p.stop(timeout=10)
 
 
 def test_skip_ends_the_child_drawing_that_job_and_starts_another(fake: Fake) -> None:

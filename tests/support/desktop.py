@@ -44,7 +44,7 @@ class FakeWorker:
             self.s = dataclasses.replace(self.s, paused=False, state="idle")
         return self.resume_ok
 
-    def generate_now(self) -> bool:
+    def generate_now(self, career_id: int | None = None) -> bool:
         return True
 
     def wake(self) -> None:

@@ -98,7 +98,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             settings=settings,
             models_ready=ctx.models(settings.style.model).ready if ctx.models else None,
             career=career.display_name if career else None,
-            worker=ctx.worker.status() if ctx.worker else None,
+            worker=ctx.worker_status_for(career),
             poller=ctx.poller.status() if ctx.poller else None,
             watching=ctx.poller is not None,
             last_sync=last_sync,

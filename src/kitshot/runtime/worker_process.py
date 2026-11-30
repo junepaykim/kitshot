@@ -10,13 +10,15 @@ Child stdout messages:
     {"type": "line", "time": "HH:MM:SS", "text": "...", "level": "warning"}
                                                a Log page line; "level" only when not info
     {"type": "log", "level": 40, "text": "..."}   logger record, including traceback
+    {"type": "generate-now-finished", "request_id": ID}   the scoped override expired
     {"type": "exit", "reason": "...", "message": "..." | null, "job": {...} | null}
 
 `exit` comes last; reasons are defined by runtime.contracts.ExitReason.
 
 Commands from parent to child stdin:
 
-    {"cmd": "pause" | "resume" | "generate-now" | "wake" | "stop"}
+    {"cmd": "pause" | "resume" | "wake" | "stop"}
+    {"cmd": "generate-now", "career_id": ID, "request_id": ID}
     {"cmd": "skip", "job": ID}
 
 `pause`, `stop` and stdin EOF end the child at once during a GPU job, or let a publication
@@ -63,11 +65,11 @@ from kitshot.platform.pipes import (  # noqa: F401 - also used from here by the 
 )
 from kitshot.platform.procs import describe_exit
 from kitshot.render.renderer import Renderer, Tagger
-from kitshot.runtime.contracts import LOG_LEVELS, Exit, LogLevel, LogLine, WorkerStatus
+from kitshot.runtime.contracts import LOG_LEVELS, Exit, GenerateNow, LogLevel, LogLine, WorkerStatus
 from kitshot.runtime.logging import LOG_LINES, PYTHON_LEVELS, stamp, utc_now
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.runtime.supervision import DEFAULT_POLICY, FailureHistory, RestartPolicy
-from kitshot.runtime.worker_service import PAUSED_EXIT, WorkerService
+from kitshot.runtime.worker_service import PAUSED_EXIT, WorkerService, current_queue_career
 
 STOP_TIMEOUT = 5.0
 """Quit waits this long for the worker process to end, then ends it. A process drawing a job
@@ -174,6 +176,9 @@ class ChildLink(PipeLink):
                 self._last_status = data
                 self.send({"type": "status", "status": data})
 
+    def generate_now_finished(self, request_id: int) -> None:
+        self.send({"type": "generate-now-finished", "request_id": request_id})
+
     def exit(self, ex: Exit) -> None:
         self.send(
             {"type": "exit", "reason": ex.reason, "message": ex.message, "job": job_to_json(ex.job)}
@@ -198,6 +203,7 @@ class _ForwardHandler(logging.Handler):
 def _read_commands(
     commands: Iterable[str], svc: WorkerService, exit_now: Callable[[int], Any] = os._exit
 ) -> None:
+    last_request_id = 0
     try:
         for raw in commands:
             message = decode(raw)
@@ -207,7 +213,15 @@ def _read_commands(
                 case "resume":
                     svc.resume()
                 case "generate-now":
-                    svc.generate_now()
+                    career_id, request_id = message.get("career_id"), message.get("request_id")
+                    # Concurrent clicks can reach the pipe in the opposite order.
+                    if (
+                        type(career_id) is int
+                        and type(request_id) is int
+                        and request_id > last_request_id
+                    ):
+                        last_request_id = request_id
+                        svc.generate_now(career_id, request_id)
                 case "wake":
                     svc.wake()
                 case "skip":
@@ -330,10 +344,8 @@ class WorkerProxy:
         self._values: dict[str, Any] = {}
         self._since: str | None = utc_now()
         self._restart_at: float | None = None
-        self._generate_now = False
-        self._generate_now_seen = False
-        """A child has reported generate now on since it was asked for: its going off then
-        means the queue was drawn."""
+        self._generate_now: GenerateNow | None = None
+        self._last_request_id = 0
         self._done = 0
         self._failed = 0
         self._last_error: str | None = None
@@ -362,15 +374,21 @@ class WorkerProxy:
         self._wake.set()
         return True
 
-    def generate_now(self) -> bool:
-        """Draw the whole current queue, every group, even while FM27 runs (spec section 6)."""
+    def generate_now(self, career_id: int | None = None) -> bool:
+        """Deliver this click to the running child, or keep it for the next child."""
+        if career_id is None:
+            career_id = current_queue_career(self.db_path)
+            if career_id is None:
+                return False
         with self._lock:
-            self._generate_now = True
-            self._generate_now_seen = False
+            self._last_request_id += 1
+            request = GenerateNow(career_id, self._last_request_id)
+            self._generate_now = request
+            child = self._child
             self._paused = False
             self._restart_at = None
             self._starting_again()
-        if not self._send("generate-now"):
+        if not self._send_to(child, "generate-now", **dataclasses.asdict(request)):
             self.log("Generate now: drawing the whole queue, every group, even if FM27 is running.")
         self._wake.set()
         return True
@@ -417,7 +435,8 @@ class WorkerProxy:
                 current=current,
                 paused=self._paused,
                 gpu_fault=False,  # a new process can always be started
-                generate_now=self._generate_now,
+                generate_now=self._generate_now is not None,
+                generate_now_career_id=self._generate_now.career_id if self._generate_now else None,
                 models_loaded=models,
                 done=self._done + done,
                 failed=self._failed + failed,
@@ -449,6 +468,9 @@ class WorkerProxy:
         """Send a command to the child; False if there is none to send it to."""
         with self._lock:
             child = self._child
+        return self._send_to(child, cmd, **fields)
+
+    def _send_to(self, child: subprocess.Popen[str] | None, cmd: str, **fields: Any) -> bool:
         if child is None or child.stdin is None:
             return False
         try:
@@ -520,10 +542,9 @@ class WorkerProxy:
                 return max(0.0, self._restart_at - self._clock())
             return 0.0
 
-    def _spawn(self, generate_now: bool) -> subprocess.Popen[str]:
-        command = [*self._command, *(["--generate-now"] if generate_now else [])]
+    def _spawn(self) -> subprocess.Popen[str]:
         return procs.popen_json(
-            command,
+            self._command,
             detached=True,  # Ctrl+C belongs to the parent, which sends "stop".
             env={**os.environ, **CHILD_ENV},
         )
@@ -533,14 +554,16 @@ class WorkerProxy:
             if self._stop.is_set() or self._paused:
                 return
             try:
-                child = self._spawn(self._generate_now)
+                child = self._spawn()
             except OSError as exc:
                 failed: OSError | None = exc
             else:
                 failed = None
+                if self._generate_now is not None:
+                    # Deliver startup intent on the new pipe before a later Pause can reach it.
+                    self._send_to(child, "generate-now", **dataclasses.asdict(self._generate_now))
                 self._child, self._child_status = child, None
                 self._restart_at = None
-                self._generate_now_seen = False
                 self._mark("starting", "starting the worker process", "starting")
                 self.starts += 1
         if failed is not None:
@@ -589,10 +612,13 @@ class WorkerProxy:
                 status = status_from_json(message["status"])
                 with self._lock:
                     self._child_status = status
-                    if status.generate_now:
-                        self._generate_now_seen = True
-                    elif self._generate_now_seen:
-                        self._generate_now = self._generate_now_seen = False
+            case "generate-now-finished":
+                with self._lock:
+                    if (
+                        self._generate_now is not None
+                        and self._generate_now.request_id == message.get("request_id")
+                    ):
+                        self._generate_now = None
             case "line":
                 line = line_from_json(message)
                 with self._lock:

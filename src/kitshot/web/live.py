@@ -95,12 +95,12 @@ def snapshot(
     Cheap on purpose: the services' status in memory and a few MAX/COUNT lookups, about once
     a second for each open page. The initial dashboard supplies the sync status it renders.
     """
-    worker = ctx.worker.status() if ctx.worker else None
     if sync is None and ctx.syncer is not None:
         sync = ctx.syncer.status()
     download = ctx.download.status() if ctx.download else None
     poller = ctx.poller.status() if ctx.poller else None
     career = load_career(conn)
+    worker = ctx.worker_status_for(career)
     db = list(
         conn.execute(
             "SELECT (SELECT MAX(id) FROM images), (SELECT MAX(updated_at) FROM jobs),"

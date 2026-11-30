@@ -92,6 +92,41 @@ def test_batch_is_explicit_deduplicated_and_masks_without_rendering(
     assert masks.enqueue_batch(conn, 1, masks.MODEL, data) == 1
 
 
+def test_generate_now_for_previous_career_cannot_process_active_careers_mask(
+    conn, config_file, source
+):
+    data, _, _ = source
+    settings = load_settings(conn, config_file)
+    assert masks.enqueue_batch(conn, 1, masks.MODEL, data) == 1
+    first = run_sync(
+        conn, snapshot(career="two", file_name="two.fm"), settings, save_file="two.fm", save_mtime=1
+    ).career.id
+    masker = MaskProcessor(lambda _: alpha, lambda _: True)
+    service = WorkerService(
+        settings.paths.db_path,
+        defaults_path=config_file,
+        conn=conn,
+        kits=load_kits(),
+        renderer_factory=FakeRenderer,
+        tagger_factory=FakeTagger,
+        mask_processor=masker,
+        fm_check=lambda: True,
+    )
+    assert service.generate_now(first)
+    active = run_sync(
+        conn, snapshot([player(1001)]), settings, save_file="career.fm", save_mtime=2
+    ).career.id
+    assert active == 1 and active != first
+
+    assert service.step() > 0
+    assert service.status().reason == "fm_running" and not service.status().generate_now
+    assert masks.batch_status(conn, active, masks.MODEL, data).queued == 1
+    assert not masker.loaded
+    assert service.generate_now(active)
+    assert service.step() == 0
+    assert masks.batch_status(conn, active, masks.MODEL, data).done == 1
+
+
 def test_interrupt_resume_and_pick_during_mask_never_attaches_to_another_source(conn, source):
     data, master, image_id = source
     masks.enqueue_batch(conn, 1, masks.MODEL, data)

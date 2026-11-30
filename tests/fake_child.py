@@ -1,7 +1,7 @@
 """A stand-in for `kitshot worker` that speaks the pipe protocol (worker_process) by a plan,
 so WorkerProxy can be tested without a worker loop.
 
-    python fake_child.py STATE_DIR PLAN [--generate-now]
+    python fake_child.py STATE_DIR PLAN
 
 PLAN has one step per process start, comma-separated; the last step repeats:
 
@@ -63,7 +63,7 @@ def status(state: str, detail: str = "", job_id: int | None = None, **extra: obj
                 "current": job_to_json(job),
                 "paused": False,
                 "gpu_fault": False,
-                "generate_now": "--generate-now" in sys.argv,
+                "generate_now": False,
                 "models_loaded": bool(extra.get("models", False)),
                 "done": int(extra.get("done", 0)),  # type: ignore[call-overload]
                 "failed": 0,
@@ -85,7 +85,10 @@ def obey(state: Path, *, hang: bool = False, drawing: int | None = None) -> None
         message = json.loads(raw)
         cmd = message["cmd"]
         with (state / "commands").open("a") as f:
-            f.write((f"{cmd} {message['job']}" if "job" in message else cmd) + "\n")
+            if cmd == "generate-now":
+                f.write(raw)
+            else:
+                f.write((f"{cmd} {message['job']}" if "job" in message else cmd) + "\n")
         if hang:
             continue
         if cmd == "skip" and message["job"] == drawing:

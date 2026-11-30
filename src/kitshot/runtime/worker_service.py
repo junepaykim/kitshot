@@ -10,6 +10,7 @@ import time
 import traceback
 from collections import deque
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,15 @@ from kitshot.pipeline.worker import PRE_ENCODE_JOBS, Worker, WorkerBusy, fm_runn
 from kitshot.render.gpu import describe as describe_gpu
 from kitshot.render.gpu import is_fatal
 from kitshot.render.renderer import Renderer, Tagger
-from kitshot.runtime.contracts import Exit, ExitReason, Link, LogLevel, LogLine, WorkerStatus
+from kitshot.runtime.contracts import (
+    Exit,
+    ExitReason,
+    GenerateNow,
+    Link,
+    LogLevel,
+    LogLine,
+    WorkerStatus,
+)
 from kitshot.runtime.logging import LOG_LINES, PYTHON_LEVELS, logger, stamp, utc_now
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS, FM_POLL_SECONDS
 
@@ -49,6 +58,14 @@ GPU_FAULT_ADVICE = (
     "Close Kitshot and start it again to continue; the queue is kept."
 )
 CHILD_FAULT_DETAIL = "the graphics driver reported an error; this worker process ends"
+
+
+def current_queue_career(db_path: Path, conn: sqlite3.Connection | None = None) -> int | None:
+    """Bind a direct Generate now call to the active queue on the calling thread."""
+    if conn is not None:  # explicitly supplied connection, e.g. an in-memory database
+        return db.active_career_id(conn)
+    with closing(db.connect(db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)) as own:
+        return db.active_career_id(own)
 
 
 class WorkerService:
@@ -95,7 +112,8 @@ class WorkerService:
         self._since: str | None = utc_now()
         self._current: Job | None = None
         self._paused = start_paused
-        self._generate_now = generate_now
+        career_id = current_queue_career(db_path, conn) if generate_now else None
+        self._generate_now = GenerateNow(career_id) if career_id is not None else None
         self._done = 0
         self._failed = 0
         self._last_error: str | None = None
@@ -134,19 +152,29 @@ class WorkerService:
         self.wake()
         return True
 
-    def generate_now(self) -> bool:
-        """Draw the whole current queue, every group, even while FM27 runs (spec section 6).
+    def generate_now(self, career_id: int | None = None, request_id: int = 0) -> bool:
+        """Draw this career's current queue, every group, even while FM27 runs.
 
-        False, with nothing changed, after a GPU fault.
+        A direct call without a target binds to the active career at the time of the call.
         """
+        if career_id is None:
+            career_id = current_queue_career(self.db_path, None if self._owns_conn else self._conn)
         with self._lock:
-            if self._gpu_fault:
+            if self._gpu_fault or career_id is None:
                 return False
-            self._generate_now = True
+            self._generate_now = GenerateNow(career_id, request_id)
             self._paused = False
         self.log("Generate now: drawing the whole queue, every group, even if FM27 is running.")
         self.wake()
         return True
+
+    def _finish_generate_now(self, request: GenerateNow) -> None:
+        with self._lock:
+            if self._generate_now is not request:  # a newer click arrived during this pass
+                return
+            self._generate_now = None
+        if self._link is not None:
+            self._link.generate_now_finished(request.request_id)
 
     def skip(self, job_id: int, exit_now: Callable[[int], Any] | None = None) -> bool:
         """Skip current (Phase 17m, D8): the job being drawn goes back to the queue behind the
@@ -188,7 +216,8 @@ class WorkerService:
                 current=self._current,
                 paused=self._paused,
                 gpu_fault=self._gpu_fault,
-                generate_now=self._generate_now,
+                generate_now=self._generate_now is not None,
+                generate_now_career_id=self._generate_now.career_id if self._generate_now else None,
                 models_loaded=self._worker is not None and self._worker.models_loaded,
                 done=self._done,
                 failed=self._failed,
@@ -349,7 +378,7 @@ class WorkerService:
             self._last_error = f"{job.name}: {message}" if job else message
             if not leaving:
                 self._paused = True
-                self._generate_now = False
+                self._generate_now = None
         if self._worker is not None:
             self._worker.unload()
         self.log(
@@ -412,14 +441,19 @@ class WorkerService:
     def step(self) -> float:
         """One pass of the loop: run at most one job. Returns seconds to wait (0: go on)."""
         conn = self._connection()
+        with self._lock:
+            request = self._generate_now
         worker = self._worker_for(conn)
+        if request is not None and (worker is None or worker.career.id != request.career_id):
+            self._finish_generate_now(request)
         if worker is None:
             self._set("idle", "no career yet: sync a save", reason="no_career")
             self._leave_if_paused()
             return IDLE_POLL_SECONDS
         settings = worker.settings
         with self._lock:
-            paused, generate_now = self._paused, self._generate_now
+            paused = self._paused
+            generate_now = request is not None and request is self._generate_now
             gpu_fault = self._gpu_fault
 
         if gpu_fault:
@@ -471,8 +505,8 @@ class WorkerService:
             f = JobFilter(groups=settings.schedule.auto_groups, manual_always=True)
         ready = worker.runnable(f, limit=PRE_ENCODE_JOBS)
         if not ready:
-            with self._lock:
-                self._generate_now = False
+            if request is not None:
+                self._finish_generate_now(request)
             self._publish_pending(worker)
             if self._reload_hint:
                 self._reload_hint = False

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from html import unescape
@@ -13,14 +14,23 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from factories import NEWGEN, RIVAL, player
+from factories import NEWGEN, RIVAL, player, snapshot
 from fastapi.testclient import TestClient
 from PIL import Image
-from support.web import KOREAN_WINDOWS, StubWorker, client_for, fake_worker, synced
+from support.web import (
+    KOREAN_WINDOWS,
+    StubWorker,
+    client_for,
+    fake_worker,
+    post_player_action,
+    synced,
+)
 
 from kitshot.core.job_records import Job
 from kitshot.i18n import Translator
 from kitshot.persistence import db
+from kitshot.persistence.settings import load_settings
+from kitshot.pipeline.sync import run_sync
 from kitshot.runtime.contracts import SyncControl, SyncStatus, WorkerStatus
 from kitshot.web.messages import clock, duration, worker_sentence
 
@@ -111,9 +121,17 @@ def test_the_queue_is_how_many_are_left_and_when_it_is_done(drawn: TestClient) -
 def test_groups_not_drawn_automatically_wait_for_generate_now(env: Env, drawn: TestClient) -> None:
     r = drawn.post("/settings/save", data={"schedule.auto_groups": "a"})
     assert r.json()["ok"]
+    assert post_player_action(drawn, f"/players/{MINE[0]}/new-picture").status_code == 303
     status = drawn.get("/status").text
     assert "3 of them wait for Generate now" in status
     assert 'class="qseg qseg-b held"' in status
+    assert "about 20 s" in status  # only the group A redraw
+    with closing(db.connect(env.db_path)) as conn:
+        career_id = db.active_career_id(conn)
+    assert drawn.post("/worker/generate-now", data={"career_id": str(career_id)}).status_code == 303
+    status = drawn.get("/status").text
+    assert "about 41 s" in status  # including all three group B jobs at 7 seconds each
+    assert 'class="qseg qseg-b held"' not in status
 
 
 def test_waiting_for_fm27_is_said_in_plain_words(env: Env) -> None:
@@ -258,13 +276,70 @@ def test_generate_now_while_waiting_for_fm27(env: Env) -> None:
     assert generate_now(client.get("/status").text) == "Generate now, even while FM27 is running"
     assert client.post("/settings/save", data={"schedule.auto_groups": "a"}).json()["ok"]
     worker.step()
-    assert generate_now(client.get("/status").text) == (
+    page = client.get("/status").text
+    assert generate_now(page) == (
         "Generate the whole queue now, every group, even while FM27 is running"
     )
-    # Pressed: it shows no more while it does its work.
-    assert worker.generate_now()
-    assert generate_now(client.get("/status").text) is None
+    # The first-run guide and worker card both identify the queue shown when clicked.
+    forms = re.findall(r'<form method="post" action="/worker/generate-now">(.*?)</form>', page)
+    with closing(db.connect(env.db_path)) as conn:
+        career_id = db.active_career_id(conn)
+    assert len(forms) == 2
+    assert all(f'name="career_id" value="{career_id}"' in form for form in forms)
+    reply = client.post(
+        "/worker/generate-now",
+        data={"career_id": str(career_id)},
+        headers={"Accept": "application/json"},
+    )
+    assert reply.json()["ok"] and worker.status().generate_now
+    after = client.get("/status").text
+    assert 'action="/worker/generate-now"' not in after and "wait for Generate now" not in after
     client.close()
+
+
+def test_generate_now_rejects_a_stale_or_missing_career(env: Env) -> None:
+    worker = fake_worker(env.config, env.db_path, fm_check=lambda: True)
+    worker.step()
+    with client_for(env.config, env.db_path, worker) as client:
+        assert client.post("/settings/save", data={"schedule.auto_groups": "a"}).json()["ok"]
+        page = client.get("/status").text
+        field = re.search(r'data-career="(\d+)"', page)
+        assert field is not None
+        reply = client.post("/worker/generate-now", data={"career_id": field[1]})
+        assert reply.status_code == 303 and worker.status().generate_now
+        with closing(db.connect(env.db_path)) as conn:
+            run_sync(
+                conn,
+                snapshot(world(), career="two"),
+                load_settings(conn, env.config),
+                save_file="two.fm",
+                save_mtime=1_800_000_000.0,
+            )
+            new_career = db.active_career_id(conn)
+            assert new_career is not None and str(new_career) != field[1]
+
+        # The switch reaches the dashboard before the worker's next poll.
+        page = client.get("/status").text
+        assert (
+            generate_now(page)
+            == "Generate the whole queue now, every group, even while FM27 is running"
+        )
+        assert "6 of them wait for Generate now" in page
+        forms = re.findall(r'<form method="post" action="/worker/generate-now">(.*?)</form>', page)
+        assert len(forms) == 2
+        assert all(f'name="career_id" value="{new_career}"' in form for form in forms)
+        message = Translator("en")("manual.error.career_changed")
+        for data in ({"career_id": field[1]}, {}):
+            reply = client.post(
+                "/worker/generate-now", data=data, headers={"Accept": "application/json"}
+            )
+            assert reply.status_code == 409
+            assert reply.json() == {"ok": False, "error": message}
+        redirect = client.post("/worker/generate-now", data={"career_id": field[1]})
+        assert redirect.status_code == 303
+        assert message in client.get(redirect.headers["location"]).text
+        worker.step()
+        assert worker.status().reason == "fm_running" and not worker.status().generate_now
 
 
 def test_paused_with_nothing_held_offers_resume_only(env: Env) -> None:

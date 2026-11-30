@@ -76,7 +76,7 @@
           {% elif s.data.why == "nobody" %}
             <p><a class="button" href="/settings/basic#who">{{ t("problem.link.settings") }}</a></p>
           {% else %}
-            <form method="post" action="/worker/generate-now"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><div class="buttons"><button class="primary">{{ t("dash.worker.generate_now") }}</button></div></form>
+            <form method="post" action="/worker/generate-now"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="career_id" value="{{ career.id }}"><div class="buttons"><button class="primary">{{ t("dash.worker.generate_now") }}</button></div></form>
           {% endif %}
         {% elif s.key == "pictures" and s.state == "problem" %}
           {% if worker_problem %}{{ problem(worker_problem) }}{% endif %}

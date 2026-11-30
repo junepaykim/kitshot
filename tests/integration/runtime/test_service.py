@@ -230,6 +230,43 @@ def test_waits_while_fm27_runs_and_generate_now_overrides(env: Env) -> None:
     assert env.gpu.renderers[0].closed == 1
 
 
+def test_generate_now_does_not_follow_a_newer_career(env: Env) -> None:
+    env.fm[0] = True
+    svc = env.service()
+    svc.generate_now()
+    assert svc.step() == 0 and svc.status().generate_now
+
+    other = snapshot(world(), career="two", file_name="two.fm")
+    run_sync(env.conn, other, env.settings, save_file="two.fm", save_mtime=100)
+    assert svc.step() == FM_POLL_SECONDS
+    assert svc.status().reason == "fm_running" and not svc.status().generate_now
+    assert len(env.drawn()) == 1
+    assert svc.generate_now()
+    assert svc.step() == 0 and len(env.drawn()) == 2
+
+
+def test_empty_queue_read_cannot_consume_a_concurrent_generate_now(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.pipeline.worker import Worker
+
+    set_overrides(env.conn, {"schedule.auto_groups": []}, env.config)
+    svc = env.service()
+    runnable = Worker.runnable
+
+    def click_after_queue_read(worker, *args, **kwargs):
+        ready = runnable(worker, *args, **kwargs)
+        assert not ready
+        svc.generate_now()
+        return ready
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Worker, "runnable", click_after_queue_read)
+        svc.step()
+    assert svc.status().generate_now
+    assert svc.step() == 0 and len(env.drawn()) == 1
+
+
 def test_a_threshold_change_requeues_and_a_new_face_is_drawn_next(env: Env) -> None:
     """Phase 3 exit test, without the browser: both while the worker is running."""
     svc = env.service()
@@ -415,9 +452,18 @@ def test_no_career_yet(config_file: Path) -> None:
         tagger_factory=FakeTagger,
         defaults_path=config_file,
         kits=load_kits(),
+        fm_check=lambda: True,
+        generate_now=True,  # worker --generate-now started before the first sync
     )
     assert svc.step() > 0
     assert svc.status().detail == "no career yet: sync a save"
+    assert not svc.generate_now() and not svc.status().generate_now
+    conn = db.connect(settings.paths.db_path)
+    try:
+        run_sync(conn, snapshot(world()), settings, save_file="first.fm")
+    finally:
+        conn.close()
+    assert svc.step() == FM_POLL_SECONDS and svc.status().reason == "fm_running"
 
 
 def _wait_for(check, timeout: float = 10.0) -> None:  # type: ignore[no-untyped-def]
@@ -571,6 +617,9 @@ class RecordingLink:
 
     def status(self, read) -> None:  # type: ignore[no-untyped-def]
         self.statuses.append(read())
+
+    def generate_now_finished(self, request_id: int) -> None:
+        pass
 
     def exit(self, ex: Exit) -> None:
         self.exits.append(ex)
