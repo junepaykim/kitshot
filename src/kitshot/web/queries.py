@@ -99,8 +99,32 @@ def page_count(total: int, per_page: int) -> int:
     return max(1, -(-total // per_page))
 
 
+class _FilterParamsMixin:
+    __slots__ = ()
+    _omit_values = (None, "")
+    _keep_on_clear = ("sort",)
+
+    def params(self, **changes: Any) -> dict[str, Any]:
+        """Non-default fields for query strings and pager inputs, in dataclass order."""
+        values = asdict(replace(self, **changes))
+        default = type(self)()
+        return {
+            key: value
+            for key, value in values.items()
+            if value != getattr(default, key) and value not in self._omit_values
+        }
+
+    def query(self, **changes: Any) -> str:
+        return urlencode(self.params(**changes))
+
+    def cleared(self) -> str:
+        """The Clear link retains the sort and, for My Club, the current tab."""
+        keep = {key: getattr(self, key) for key in self._keep_on_clear}
+        return type(self)(**keep).query()
+
+
 @dataclass(frozen=True, slots=True)
-class PlayerPageFilter(player_queries.PlayerFilter):
+class PlayerPageFilter(player_queries.PlayerFilter, _FilterParamsMixin):
     """Roster filters with request parsing and URL generation for the Players page."""
 
     shown: str = "targets"
@@ -142,21 +166,6 @@ class PlayerPageFilter(player_queries.PlayerFilter):
             page=_page(get("page")),
         )
 
-    def params(self, **changes: Any) -> dict[str, Any]:
-        """This filter's fields with some changed, defaults left out: the query string's
-        fields, and the pager's hidden ones."""
-        f = replace(self, **changes)
-        default = PlayerPageFilter()
-        return {
-            k: v
-            for k, v in asdict(f).items()
-            if v != getattr(default, k) and v is not None and v != ""
-        }
-
-    def query(self, **changes: Any) -> str:
-        """The query string for this filter with some fields changed; defaults are left out."""
-        return urlencode(self.params(**changes))
-
     @property
     def active(self) -> bool:
         """Whether any filter other than the page and sort is set."""
@@ -175,10 +184,6 @@ class PlayerPageFilter(player_queries.PlayerFilter):
         lists = sum(getattr(self, name) != getattr(default, name) for name in FOLDED_FILTERS)
         ranges = (self.ca_min, self.ca_max), (self.pa_min, self.pa_max)
         return lists + sum(low is not None or high is not None for low, high in ranges)
-
-    def cleared(self) -> str:
-        """The query string without the filters, keeping the sort (the Clear button)."""
-        return PlayerPageFilter(sort=self.sort).query()
 
 
 def player_detail(
@@ -383,8 +388,10 @@ GALLERY_GROUPS = ("any", "a", "b", "c")
 
 
 @dataclass(frozen=True, slots=True)
-class GalleryFilter:
+class GalleryFilter(_FilterParamsMixin):
     """The picture wall's filters (Phase 12h): everyone's current picture."""
+
+    _omit_values = ()  # Gallery links omit only defaults.
 
     q: str = ""
     where: str = "any"
@@ -411,24 +418,10 @@ class GalleryFilter:
             page=_page(get("page")),
         )
 
-    def params(self, **changes: Any) -> dict[str, Any]:
-        """The fields with some changed, defaults left out (the query string, the pager)."""
-        f = replace(self, **changes)
-        default = GalleryFilter()
-        return {k: v for k, v in asdict(f).items() if v != getattr(default, k)}
-
-    def query(self, **changes: Any) -> str:
-        """The query string with some fields changed; defaults are left out."""
-        return urlencode(self.params(**changes))
-
     @property
     def active(self) -> bool:
         """Whether any filter other than the page and sort is set."""
         return replace(self, page=1, sort="new") != GalleryFilter()
-
-    def cleared(self) -> str:
-        """The query string without the filters, keeping the sort (the Clear button)."""
-        return GalleryFilter(sort=self.sort).query()
 
 
 def one_page[PageFilter: (PlayerPageFilter, GalleryFilter)](
@@ -633,8 +626,6 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
     return items
 
 
-KIT_SOURCES = ("table", "game_db", "probe", "bundled", "fallback")
-"""Kit provenance labels for the My Club kit strip."""
 _KIT_SOURCE_MAP: dict[str, str] = {
     "table": "table",
     "game": "game_db",
@@ -642,11 +633,15 @@ _KIT_SOURCE_MAP: dict[str, str] = {
     "bundled": "bundled",
     "fallback": "fallback",
 }
+KIT_SOURCES = tuple(dict.fromkeys(_KIT_SOURCE_MAP.values()))
+"""Kit provenance labels for the My Club kit strip."""
 
 
 @dataclass(frozen=True, slots=True)
-class ClubPageFilter(club_queries.ClubFilter):
+class ClubPageFilter(club_queries.ClubFilter, _FilterParamsMixin):
     """My Club workspace filters with request parsing and URL generation."""
+
+    _keep_on_clear = ("tab", "sort")
 
     @classmethod
     def from_query(
@@ -671,24 +666,9 @@ class ClubPageFilter(club_queries.ClubFilter):
             sort=sort if sort in sorts else default,
         )
 
-    def params(self, **changes: Any) -> dict[str, Any]:
-        f = replace(self, **changes)
-        default = ClubPageFilter()
-        return {
-            k: v
-            for k, v in asdict(f).items()
-            if v != getattr(default, k) and v is not None and v != ""
-        }
-
-    def query(self, **changes: Any) -> str:
-        return urlencode(self.params(**changes))
-
     @property
     def active(self) -> bool:
         return bool(self.q) or self.status != "all" or self.origin != "all"
-
-    def cleared(self) -> str:
-        return ClubPageFilter(tab=self.tab, sort=self.sort).query()
 
 
 def managed_club_kit(club_id: int | None, settings: Settings) -> dict[str, Any]:
