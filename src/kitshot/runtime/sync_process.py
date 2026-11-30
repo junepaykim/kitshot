@@ -45,7 +45,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, TextIO
 
 from kitshot.platform import procs
-from kitshot.platform.pipes import JsonWriter, decode, drain_lines, encode
+from kitshot.platform.pipes import JsonWriter, PipeLink, decode
 from kitshot.runtime.contracts import (
     FAILED,
     LOG_LEVELS,
@@ -92,8 +92,7 @@ child_logger = logging.getLogger("kitshot.child")
 def sync_command(program: Sequence[str] | None = None) -> list[str]:
     """The command line that starts `kitshot sync-process`: this Python, unless `program`
     says. The request names the database and the defaults file, so no `--config`."""
-    base = list(program) if program else [sys.executable, "-m", "kitshot.cli"]
-    return [*base, "sync-process"]
+    return procs.cli_command(program, "sync-process")
 
 
 # -- the messages ------------------------------------------------------------------------------
@@ -140,24 +139,7 @@ def result_from_json(data: dict[str, Any]) -> SyncResult:
 # -- the child ---------------------------------------------------------------------------------
 
 
-class _Link:
-    """The child's messages to the parent; a parent that stopped reading is not an error."""
-
-    def __init__(self, out: TextIO) -> None:
-        self._out = out
-        self._writer = JsonWriter()
-        self.broken = False
-
-    def send(self, message: dict[str, Any]) -> None:
-        text = encode(message)
-        with self._writer.lock:
-            if self.broken:
-                return
-            try:
-                self._writer.send_encoded(self._out, text)
-            except (OSError, ValueError):
-                self.broken = True
-
+class _Link(PipeLink):
     def line(self, text: str, level: LogLevel = "info", /) -> None:
         self.send({"type": "line", "text": text, **({"level": level} if level != "info" else {})})
 
@@ -301,7 +283,11 @@ class SyncProcess:
         logger.info("sync process %d started: %s", child.pid, " ".join(child.args))
         tail: deque[str] = deque(maxlen=STDERR_LINES)
         reader = threading.Thread(
-            target=self._drain_stderr, args=(child, tail), name="kitshot-sync-stderr", daemon=True
+            target=procs.drain_to_log,
+            args=(child, tail, child_logger.info, "sync stderr: "),
+            kwargs={"echo": self._echo_stderr},
+            name="kitshot-sync-stderr",
+            daemon=True,
         )
         reader.start()
         result: SyncResult | None = None
@@ -395,14 +381,3 @@ class SyncProcess:
         except (OSError, ValueError):  # the child has gone, or its stdin is closed
             return False
         return True
-
-    def _drain_stderr(self, child: subprocess.Popen[str], tail: deque[str]) -> None:
-        assert child.stderr is not None
-
-        def receive(line: str) -> None:
-            tail.append(line)
-            child_logger.info("sync stderr: %s", line)
-            if self._echo_stderr and sys.stderr is not None:
-                print(line, file=sys.stderr, flush=True)
-
-        drain_lines(child.stderr, receive)

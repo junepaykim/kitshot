@@ -36,7 +36,6 @@ import logging
 import os
 import sqlite3
 import subprocess
-import sys
 import threading
 import time
 from collections import deque
@@ -55,8 +54,8 @@ from kitshot.platform import procs
 from kitshot.platform.pipes import (  # noqa: F401 - also used from here by the tests and cli
     PIPE_POLL_SECONDS,
     JsonWriter,
+    PipeLink,
     decode,
-    drain_lines,
     encode,
     fd_lines,
     pipe_reader,
@@ -157,26 +156,12 @@ def line_from_json(data: dict[str, Any]) -> LogLine:
     )
 
 
-class ChildLink:
+class ChildLink(PipeLink):
     """The child's runtime.contracts.Link implementation: messages to the parent."""
 
     def __init__(self, out: TextIO) -> None:
-        self._out = out
-        self._writer = JsonWriter()
-        self._lock = self._writer.lock
+        super().__init__(out)
         self._last_status: dict[str, Any] | None = None
-        self.broken = False
-        """The parent stopped reading; the end of stdin will stop the loop."""
-
-    def send(self, message: dict[str, Any]) -> None:
-        text = encode(message)
-        with self._lock:
-            if self.broken:
-                return
-            try:
-                self._writer.send_encoded(self._out, text)
-            except (OSError, ValueError):
-                self.broken = True
 
     def line(self, line: LogLine) -> None:
         self.send(line_to_json(line))
@@ -301,8 +286,7 @@ def serve_child(
 
 def worker_command(program: Sequence[str] | None = None, config: Path | None = None) -> list[str]:
     """The command line that starts `kitshot worker`: this Python, unless `program` says."""
-    base = list(program) if program else [sys.executable, "-m", "kitshot.cli"]
-    return [*base, *(["--config", str(config)] if config else []), "worker"]
+    return procs.cli_command(program, "worker", config=config)
 
 
 def _times(n: int) -> str:
@@ -566,7 +550,11 @@ class WorkerProxy:
             return
         logger.info("worker process %d started: %s", child.pid, " ".join(child.args))
         reader = threading.Thread(
-            target=self._drain_stderr, args=(child,), name="kitshot-child-stderr", daemon=True
+            target=procs.drain_to_log,
+            args=(child, self._stderr_tail, child_logger.info, "stderr: "),
+            kwargs={"echo": self._echo_stderr},
+            name="kitshot-child-stderr",
+            daemon=True,
         )
         reader.start()
         ended: dict[str, Any] | None = None
@@ -613,18 +601,6 @@ class WorkerProxy:
                 child_logger.log(int(message["level"]), "%s", message["text"])
             case _:
                 logger.warning("worker process: unknown message %r", message)
-
-    def _drain_stderr(self, child: subprocess.Popen[str]) -> None:
-        assert child.stderr is not None
-
-        def receive(line: str) -> None:
-            self._stderr_tail.append(line)
-            # Library notices, mostly; a crash's last words are logged again as an error.
-            child_logger.info("stderr: %s", line)
-            if self._echo_stderr and sys.stderr is not None:
-                print(line, file=sys.stderr, flush=True)
-
-        drain_lines(child.stderr, receive)
 
     def _reap(self, child: subprocess.Popen[str]) -> int:
         """The exit code; a child that keeps running after closing its output is ended."""
