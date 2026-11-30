@@ -64,6 +64,7 @@ from kitshot.core.settings_values import (
 )
 from kitshot.core.traits import BANNABLE, BodyThresholds
 from kitshot.locations import CONFIG_DIR, PROJECT_ROOT
+from kitshot.persistence.db import check_database_path
 from kitshot.persistence.settings_store import write_overrides
 from kitshot.platform import fm_paths, platform_info
 
@@ -274,6 +275,30 @@ def _range(key: str, value: int, low: int, high: int) -> int:
     return value
 
 
+def load_paths(defaults_path: Path | None = None) -> Paths:
+    """Resolve the fixed paths before opening a database for its saved settings."""
+    return _build_paths(*_load_defaults(defaults_path))
+
+
+def _build_paths(v: Mapping[str, Any], origins: Mapping[str, str] | None) -> Paths:
+    data_dir = Path(v["paths.data_dir"])
+    if not data_dir.is_absolute():
+        data_dir = PROJECT_ROOT / data_dir
+
+    paths = Paths(
+        fm_user_dir=Path(v["paths.fm_user_dir"]) if v["paths.fm_user_dir"] else None,
+        data_dir=data_dir,
+        fm_install_dir=Path(v["paths.fm_install_dir"]) if v["paths.fm_install_dir"] else None,
+        origins=dict(origins or {}),
+    )
+    try:
+        check_database_path(paths.db_path, paths.fm_user_dir)
+        fm_paths.require_outside_fm(paths.fm_user_dir, paths.snapshots_dir)
+    except fm_paths.UnsafeOutputPath as exc:
+        raise SettingsError(f"paths.data_dir: {exc}") from exc
+    return paths
+
+
 def build_settings(
     values: Mapping[str, Any],
     overridden: frozenset[str] = frozenset(),
@@ -326,10 +351,6 @@ def build_settings(
                 f"setting {key!r} must be one of {', '.join(choices)}, got {v[key]!r}"
             )
         return v[key]
-
-    data_dir = Path(v["paths.data_dir"])
-    if not data_dir.is_absolute():
-        data_dir = PROJECT_ROOT / data_dir
 
     def age_table(name: str) -> tuple[tuple[int, str], ...]:
         prefix = f"age.{name}."
@@ -415,12 +436,7 @@ def build_settings(
         raise SettingsError("body.slim_strength_at_most must be below body.muscular_strength_from")
 
     return Settings(
-        paths=Paths(
-            fm_user_dir=Path(v["paths.fm_user_dir"]) if v["paths.fm_user_dir"] else None,
-            data_dir=data_dir,
-            fm_install_dir=Path(v["paths.fm_install_dir"]) if v["paths.fm_install_dir"] else None,
-            origins=dict(origins or {}),
-        ),
+        paths=_build_paths(v, origins),
         eligibility=Eligibility(
             football=one_of("eligibility.football", FOOTBALL_CHOICES),
             continental_competition_ids=frozenset(v["eligibility.continental_competition_ids"]),

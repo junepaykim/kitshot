@@ -132,6 +132,28 @@ def test_a_windows_path_on_linux_is_refused() -> None:
     assert native_path("/home/me/fm", "linux") == "/home/me/fm"
 
 
+def test_guard_checks_the_fm_folder_itself_and_intermediate_mkdirs(tmp_path: Path) -> None:
+    fm = tmp_path / "fm"
+    fm.mkdir()
+    with pytest.raises(fm_paths.UnsafeOutputPath):
+        fm_paths.require_outside_fm(fm, fm)
+    with pytest.raises(fm_paths.UnsafeOutputPath):
+        fm_paths.require_outside_fm(fm, fm / "new" / ".." / ".." / "export.csv")
+    assert not (fm / "new").exists()
+    fm_paths.require_outside_fm(fm, fm / ".." / "fm-backup" / "export.csv")
+
+
+def test_guard_compares_windows_drive_mounts_and_extended_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(fm_paths.platform_info, "current", lambda: "wsl")
+    root = fm_paths._comparison_path(PurePosixPath("/mnt/q/Synthetic/FM"))
+    for name in (PurePosixPath("/mnt/q/synthetic/fm/games"), win(r"\\?\Q:\synthetic\fm\games")):
+        assert fm_paths._comparison_path(name).is_relative_to(root)
+    assert fm_paths._comparison_path(win(r"\\?\UNC\host\share\FM")) == win(r"\\host\share\fm")
+    assert fm_paths._comparison_path(PurePosixPath("/tmp/FM")) != PurePosixPath("/tmp/fm")
+
+
 # --- what Windows says ------------------------------------------------------------------------
 
 

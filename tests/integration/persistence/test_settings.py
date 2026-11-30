@@ -263,6 +263,43 @@ def test_a_wsl_path_in_local_toml_on_windows_is_an_error_that_says_what_to_write
         load_settings()
 
 
+def test_relative_data_dir_is_checked_against_discovered_fm_before_db_open(
+    config_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.cli import main
+
+    fm = tmp_path / "found-fm"
+    config_file.with_name("local.toml").write_text(
+        "[paths]\nfm_user_dir = ''\ndata_dir = 'found-fm/skins/state'\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(settings_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(settings_module, "detect_folder", lambda key: fm)
+    with pytest.raises(SettingsError, match=r"paths\.data_dir.*outside FM27"):
+        main(["--config", str(config_file), "status"])
+    assert not fm.exists()
+
+
+@pytest.mark.parametrize(
+    "leaf", ["facegen.db", "facegen.db.migrate.lock", "facegen.db-wal", "snapshots"]
+)
+def test_derived_data_path_cannot_link_into_fm(
+    config_file: Path, tmp_path: Path, leaf: str
+) -> None:
+    from kitshot.cli import main
+
+    data = tmp_path / "data"
+    data.mkdir()
+    dest = tmp_path / "fm" / "games" / "target"
+    try:
+        (data / leaf).symlink_to(dest, target_is_directory=leaf == "snapshots")
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
+    with pytest.raises(SettingsError, match=r"paths\.data_dir.*outside FM27"):
+        main(["--config", str(config_file), "status"])
+    assert list(data.iterdir()) == [data / leaf]
+    assert not dest.parent.exists()
+
+
 def test_a_windows_path_in_double_quotes_gets_a_hint(pc: dict[str, Any]) -> None:
     """TOML reads \\U in double quotes as an escape: the file cannot be read."""
     pc["local"].write_text('[paths]\nfm_user_dir = "C:\\Users\\me"\n', encoding="utf-8")

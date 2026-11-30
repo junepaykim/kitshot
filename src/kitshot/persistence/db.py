@@ -18,6 +18,7 @@ from typing import Any
 
 from kitshot.core.domain import ACTIVE_JOB_STATUSES, JOB_KINDS, JOB_STATUSES
 from kitshot.persistence.publication import mark_pending
+from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 
@@ -753,6 +754,19 @@ def _repair_press_officer_ids(conn: sqlite3.Connection) -> None:
 def migration_lock(path: Path) -> Path:
     """The file `connect` locks while it migrates the database at `path`."""
     return path.with_name(path.name + ".migrate.lock")
+
+
+def check_database_path(path: Path, fm_user_dir: Path | None) -> None:
+    """Opening SQLite may create its parent, migration lock, journal and WAL files."""
+    if fm_user_dir is None or str(path) == ":memory:":
+        return
+
+    def sidecars(base: Path) -> tuple[Path, ...]:
+        return tuple(Path(f"{base}{suffix}") for suffix in ("-journal", "-wal", "-shm"))
+
+    require_outside_fm(fm_user_dir, path.parent, path, migration_lock(path), *sidecars(path))
+    if path.is_symlink():  # SQLite may use the resolved DB name for its sidecars.
+        require_outside_fm(fm_user_dir, *sidecars(path.resolve()))
 
 
 def connect(path: Path | str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connection:

@@ -110,6 +110,55 @@ def native_path(text: str, kind: Kind, mount_root: str = WSL_MOUNT_ROOT) -> str:
     return text
 
 
+class UnsafeOutputPath(ValueError):
+    """A non-pack output would write into FM27's user folder, or cannot be checked."""
+
+
+def _comparison_path(path: PurePath) -> PurePath:
+    """Compare native and extended Windows names alike, including drive mounts on WSL."""
+    if isinstance(path, PureWindowsPath):
+        name = str(path)
+        if name[:4] in ("\\\\?\\", "\\\\.\\"):
+            tail = name[4:]
+            if tail[:4].upper() == "UNC\\":
+                return PureWindowsPath("\\\\" + tail[4:])
+            return PureWindowsPath(tail)
+        return path
+    if platform_info.current() == "wsl" and (windows := windows_path_of_wsl(str(path))):
+        return PureWindowsPath(windows)
+    return path
+
+
+def _mkdir_candidates(path: Path) -> Iterable[Path]:
+    yield path
+    if ".." in path.parts:
+        # mkdir(parents=True) can create an intermediate folder even before a '..'.
+        for part in (path, *path.parents):
+            if part.name == ".." and not part.parent.is_dir():
+                yield part.parent
+
+
+def require_outside_fm(fm_user_dir: Path | None, *paths: Path) -> None:
+    """Keep ordinary outputs outside FM's user tree, including links and missing targets."""
+    if fm_user_dir is None:
+        return
+    try:
+        roots = {
+            _comparison_path(Path(os.path.abspath(fm_user_dir))),
+            _comparison_path(fm_user_dir.resolve()),
+        }
+        for path in paths:
+            for candidate in _mkdir_candidates(path):
+                named = _comparison_path(Path(os.path.abspath(candidate)))
+                resolved = _comparison_path(candidate.resolve())
+                if any(p.is_relative_to(root) for root in roots for p in (named, resolved)):
+                    raise UnsafeOutputPath(
+                        f"{path} must be outside FM27's user folder ({fm_user_dir})"
+                    )
+    except (OSError, RuntimeError) as exc:  # resolve can fail on a link loop
+        raise UnsafeOutputPath(f"cannot check output against FM27's user folder: {exc}") from exc
+
+
 @dataclass(frozen=True, slots=True)
 class WindowsInfo:
     """What Windows says about the user's folders. Paths are as Windows writes them."""

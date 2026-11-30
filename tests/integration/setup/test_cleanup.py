@@ -343,6 +343,52 @@ def test_list_writes_the_uninstallers_file(world: dict[str, Path], tmp_path: Pat
     ]
 
 
+@pytest.mark.parametrize("folder", ["games", "skins", "graphics/other-pack", "graphics/facegen"])
+def test_list_preserves_files_under_the_fm_folder(world: dict[str, Path], folder: str) -> None:
+    target = world["fm"] / folder / "sentinel"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"keep")
+
+    assert cleanup.main(["--out", str(target)], places=places_for(world)) == 2
+    assert target.read_bytes() == b"keep"
+
+
+def test_list_rechecks_a_report_redirected_during_inventory(world: dict[str, Path]) -> None:
+    report = world["tmp"] / "list.txt"
+    save = world["fm"] / "games" / "career.fm"
+
+    def find_uv() -> None:
+        try:
+            report.symlink_to(save)
+        except OSError as exc:
+            pytest.skip(f"cannot create a symbolic link on this system: {exc}")
+
+    places = Places(places_for(world).paths, world["root"], lambda: world["hub"], uv=find_uv)
+    assert cleanup.main(["--out", str(report)], places=places) == 2
+    assert save.read_bytes() == b"save"
+
+
+def test_remove_checks_its_report_before_removing_the_pack(
+    config_file: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pack = tmp_path / "fm" / "graphics" / "kitshot"
+    pack.mkdir(parents=True)
+    portrait = pack / "1001.png"
+    portrait.write_bytes(b"portrait")
+    report = pack / "result.txt"
+
+    assert (
+        cleanup.main(
+            ["--config", str(config_file), "--remove", "pack", "--yes", "--out", str(report)]
+        )
+        == 2
+    )
+    assert "--out" in capsys.readouterr().out
+    assert portrait.read_bytes() == b"portrait"
+    assert not report.exists()
+    assert not (tmp_path / "data").exists()  # the pack removal lock lives here
+
+
 def test_remove_asks_first_unless_yes(world: dict[str, Path], tmp_path: Path) -> None:
     out = tmp_path / "result.txt"
     places = places_for(world)

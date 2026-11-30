@@ -153,6 +153,62 @@ def test_sync_writes_the_player_table(env: dict[str, Path], tmp_path: Path) -> N
     assert (star["group"], star["is_newgen"], star["club"]) == ("A", "True", f"Club {ABROAD}")
 
 
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "games/Career.fm",
+        "skins/theme.txt",
+        "graphics/other/config.xml",
+        "graphics/facegen/old.png",
+        "graphics/kitshot/config.xml",
+    ],
+)
+def test_sync_refuses_csv_in_fm_before_opening_db(env: dict[str, Path], filename: str) -> None:
+    target = env["games"].parent / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"preserve me")
+
+    code, text = run(env, "sync", "--csv", str(target))
+
+    assert code == 2 and "--csv" in text
+    assert target.read_bytes() == b"preserve me"
+    assert not env["data"].exists()
+
+
+def test_sync_refuses_csv_directory_link_into_fm(env: dict[str, Path], tmp_path: Path) -> None:
+    alias = tmp_path / "exports"
+    try:
+        alias.symlink_to(env["games"], target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot create a directory symlink: {exc}")
+    code, text = run(env, "sync", "--dry-run", "--csv", str(alias / "new" / "table.csv"))
+    assert code == 2 and "--csv" in text
+    assert not (env["games"] / "new").exists()
+    assert not env["data"].exists()
+
+
+def test_sync_rechecks_csv_after_reading_the_save(env: dict[str, Path], tmp_path: Path) -> None:
+    alias = tmp_path / "exports"
+    try:
+        alias.symlink_to(tmp_path, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot create a directory symlink: {exc}")
+
+    class ReroutingSource(FakeSource):
+        def load(self, path: Path) -> Snapshot:
+            alias.unlink()
+            alias.symlink_to(env["games"], target_is_directory=True)
+            return super().load(path)
+
+    target = alias / env["save"].name
+    original = env["save"].read_bytes()
+    code, text = run(
+        env, "sync", "--dry-run", "--csv", str(target), source=ReroutingSource(world())
+    )
+    assert code == 2 and "--csv" in text
+    assert env["save"].read_bytes() == original
+
+
 def test_sync_with_an_explicit_save(env: dict[str, Path], tmp_path: Path) -> None:
     other = tmp_path / "elsewhere" / "Other.fm"
     other.parent.mkdir()

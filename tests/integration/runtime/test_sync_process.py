@@ -300,6 +300,37 @@ def test_sync_now_runs_in_a_child_and_reports_as_before(child: Child) -> None:
     assert (syncer.status().notice or "").startswith("FM27 has not saved since career.fm")
 
 
+@pytest.mark.parametrize("exists", [False, True])
+def test_real_child_refuses_request_db_inside_fm_before_opening_it(
+    config_file: Path, tmp_path: Path, exists: bool
+) -> None:
+    games = tmp_path / "fm" / "games"
+    target = games / "new" / "state.db"
+    if exists:
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"")  # SQLite would initialize an empty file on connect.
+
+    request = SyncRequest(str(target), str(config_file), trigger="publish recovery")
+    result = sync_process.SyncProcess(sync_command()).run(request)
+
+    assert result.outcome == FAILED and "outside FM27" in (result.error or "")
+    if exists:
+        assert target.read_bytes() == b"" and list(target.parent.iterdir()) == [target]
+    else:
+        assert not games.exists()
+    assert not (tmp_path / "data").exists()
+
+
+def test_real_child_accepts_a_separate_request_db_outside_fm(
+    config_file: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "other" / "state.db"
+    request = SyncRequest(str(target), str(config_file), trigger="publish recovery")
+
+    assert sync_process.SyncProcess(sync_command()).run(request).outcome == SYNCED
+    assert target.is_file() and not (tmp_path / "data").exists()
+
+
 def test_the_save_watcher_syncs_once_over_the_child(child: Child) -> None:
     clock = Clock()
     syncer = child.syncer("world")

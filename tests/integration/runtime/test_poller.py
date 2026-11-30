@@ -45,6 +45,42 @@ def test_copy_snapshot_copies_and_keeps_the_mtime(tmp_path: Path) -> None:
     assert src.read_bytes() == b"x" * 1000
 
 
+def test_copy_snapshot_recovers_an_interrupted_copy(tmp_path: Path) -> None:
+    source = make(tmp_path / "games" / "career.fm", b"current save")
+    partial = make(tmp_path / "snapshots" / "career.fm.part", b"incomplete")
+
+    dest = poller.copy_snapshot(source, partial.parent)
+
+    assert dest.read_bytes() == b"current save"
+    assert not partial.exists()
+
+
+@pytest.mark.parametrize("link", ["symlink", "dangling", "hardlink"])
+def test_copy_snapshot_refuses_a_linked_partial(tmp_path: Path, link: str) -> None:
+    source = make(tmp_path / "games" / "career.fm", b"current save")
+    target = source.with_name("other.fm")
+    if link != "dangling":
+        make(target, b"original save")
+    dest = make(tmp_path / "snapshots" / "career.fm", b"previous snapshot")
+    partial = dest.with_suffix(".fm.part")
+    try:
+        if link == "hardlink":
+            partial.hardlink_to(target)
+        else:
+            partial.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"cannot create {link}: {exc}")
+
+    with pytest.raises(SaveReadError, match="snapshot temporary file"):
+        poller.copy_snapshot(source, partial.parent)
+
+    assert dest.read_bytes() == b"previous snapshot"
+    if link == "dangling":
+        assert not target.exists()
+    else:
+        assert target.read_bytes() == b"original save"
+
+
 def test_copy_snapshot_keeps_the_time_it_checked_not_a_later_save(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

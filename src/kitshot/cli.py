@@ -59,7 +59,7 @@ from kitshot.pipeline.sync_operation import (
     sync_save,
 )
 from kitshot.pipeline.worker import Worker, WorkerBusy
-from kitshot.platform import native
+from kitshot.platform import fm_paths, native
 from kitshot.platform.output import utf8_output
 from kitshot.runtime.dependencies import Gpu
 from kitshot.runtime.dependencies import default_source as _default_source
@@ -147,7 +147,8 @@ def format_report(r: SyncReport) -> str:
     return "\n".join(lines)
 
 
-def write_csv(rows: list[dict[str, object]], path: Path) -> None:
+def write_csv(rows: list[dict[str, object]], path: Path, fm_user_dir: Path | None) -> None:
+    fm_paths.require_outside_fm(fm_user_dir, path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as f:
         if not rows:
@@ -190,7 +191,11 @@ def cmd_sync(
         return 3
     print(format_report(report), file=out)
     if args.csv is not None:
-        write_csv(report.table, args.csv)
+        try:
+            write_csv(report.table, args.csv, settings.paths.fm_user_dir)
+        except fm_paths.UnsafeOutputPath as exc:
+            print(f"--csv: {exc}", file=out)
+            return 2
         print(f"\nWrote {len(report.table):,} players to {args.csv}", file=out)
     if not args.dry_run:
         # The newest save decides which career's pack FM27 is shown (spec section 8).
@@ -819,6 +824,12 @@ def main(
 
         return cmd_update(args, out)
     paths = load_settings(defaults_path=args.config).paths
+    if args.command == "sync" and args.csv is not None:
+        try:
+            fm_paths.require_outside_fm(paths.fm_user_dir, args.csv)
+        except fm_paths.UnsafeOutputPath as exc:
+            print(f"--csv: {exc}", file=out)
+            return 2
     if args.command == "shortcuts":
         return cmd_shortcuts(args, paths.data_dir, out)
     if args.command == "remove-pack":

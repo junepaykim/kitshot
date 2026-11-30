@@ -40,7 +40,7 @@ from typing import Any, TextIO
 
 from kitshot.core.settings_values import Paths
 from kitshot.locations import PROJECT_ROOT
-from kitshot.platform import procs
+from kitshot.platform import fm_paths, procs
 from kitshot.setup import models
 from kitshot.setup.models import HubCache, gigabytes
 
@@ -412,10 +412,13 @@ def remove(keys: Collection[str], places: Places) -> list[Outcome]:
 # --- the command --------------------------------------------------------------------------
 
 
-def _write(lines: Sequence[str], out_file: Path | None, out: TextIO) -> None:
+def _write(
+    lines: Sequence[str], out_file: Path | None, out: TextIO, fm_user_dir: Path | None
+) -> None:
     """The uninstaller's file: UTF-8 without a byte-order mark, one item per line, fields
     separated by tabs (Inno Setup's LoadStringsFromFile reads it)."""
     if out_file is not None:
+        fm_paths.require_outside_fm(fm_user_dir, out_file)
         out_file.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
     else:
         for line in lines:
@@ -448,16 +451,33 @@ def main(
     ask: Callable[[str], str] = input,
 ) -> int:
     """List (key, size, folder) or remove. Exit 1 when something was not removed, 2 for a
-    wrong key."""
+    wrong key or unsafe output path."""
     out = out or sys.stdout
     args = build_parser().parse_args(argv)
     if places is None:
         from kitshot.persistence.settings import load_settings
 
         places = Places(load_settings(defaults_path=args.config).paths)
+    try:
+        if args.out is not None:
+            fm_paths.require_outside_fm(places.paths.fm_user_dir, args.out)
+        return _list_or_remove(args, places, out, ask)
+    except fm_paths.UnsafeOutputPath as exc:
+        print(f"--out: {exc}", file=out)
+        return 2
+
+
+def _list_or_remove(
+    args: argparse.Namespace, places: Places, out: TextIO, ask: Callable[[str], str]
+) -> int:
     if args.remove is None:
         items = inventory(places)
-        _write([f"{i.key}\t{gigabytes(i.size)}\t{i.where}" for i in items], args.out, out)
+        _write(
+            [f"{i.key}\t{gigabytes(i.size)}\t{i.where}" for i in items],
+            args.out,
+            out,
+            places.paths.fm_user_dir,
+        )
         return 0
     keys = [k.strip() for k in args.remove.split(",") if k.strip()]
     if not keys or set(keys) - set(REMOVABLE):
@@ -476,6 +496,7 @@ def main(
         ],
         args.out,
         out,
+        places.paths.fm_user_dir,
     )
     return 0 if all(o.removed for o in outcomes) else 1
 

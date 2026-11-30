@@ -18,7 +18,7 @@ from kitshot.datasource import snapshots as snapshots_io
 from kitshot.datasource.base import DataSource, SaveBusyError, SaveReadError, UnsupportedSaveError
 from kitshot.datasource.snapshots import SaveVersion, find_latest_save
 from kitshot.persistence import db, photo_index, publication
-from kitshot.persistence.settings import folder_not_set_message, load_settings
+from kitshot.persistence.settings import folder_not_set_message, load_paths, load_settings
 from kitshot.pipeline.publish import PublishError, PublishReport, publish_active
 from kitshot.pipeline.sync import (
     SyncReport,
@@ -256,8 +256,14 @@ def execute_sync(
     warnings: list[str] = []
     notice = None
     numbers: dict[str, int] = {}
-    conn = db.connect(Path(request.db_path), busy_timeout_ms=BUSY_TIMEOUT_MS)
+    conn = None
     try:
+        # The parent names the DB independently of the defaults. Opening it creates the
+        # parent directory, applies migrations and may create SQLite sidecar files.
+        paths = load_paths(defaults_path)
+        db_path = Path(request.db_path)
+        db.check_database_path(db_path, paths.fm_user_dir)
+        conn = db.connect(db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)
         settings = load_settings(conn, defaults_path)
         recovering = trigger == "publish recovery"
         if recovering:
@@ -314,7 +320,8 @@ def execute_sync(
         error = f"sync failed: {type(exc).__name__}: {exc}"
         log(error, "error")
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
         result = SyncResult(
             outcome=outcome,
             message=message,

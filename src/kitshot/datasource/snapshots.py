@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from kitshot.datasource.base import SaveBusyError
+from kitshot.datasource.base import SaveBusyError, SaveReadError
 
 # FM27 keeps the previous save under this name when one is overwritten.
 _BACKUP_PREFIX = "last save overwrite backup"
@@ -58,6 +60,13 @@ def copy_snapshot(
         raise ValueError("the snapshot would overwrite its source")
     partial = dest.with_name(dest.name + ".part")
     for attempt in range(attempts):
+        # Reuse a regular partial left by an interrupted copy only if it is our own file.
+        with suppress(FileNotFoundError):
+            info = partial.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+                raise SaveReadError(
+                    f"cannot overwrite linked or non-regular snapshot temporary file: {partial}"
+                )
         before = _signature(source)
         shutil.copyfile(source, partial)
         after = _signature(source)
