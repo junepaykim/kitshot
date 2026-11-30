@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from factories import MANUAL_MODE, MY_CLUB, media_person, player, snapshot, staff_member
 from fastapi.testclient import TestClient
-from support.web import KOREAN_WINDOWS, client_for, fake_worker
+from support.web import KOREAN_WINDOWS, autosave, client_for, fake_worker
 
 from kitshot.core.age import TABLES
 from kitshot.i18n import Translator
@@ -52,12 +52,6 @@ def client(config_file: Path) -> Iterator[TestClient]:
     c = client_for(config_file, db_path, fake_worker(config_file, db_path))
     yield c
     c.close()
-
-
-def save(client: TestClient, **values: str) -> dict:
-    r = client.post("/settings/save", data=values)
-    assert r.status_code == 200, r.text
-    return r.json()
 
 
 def appearance(client: TestClient, **headers: str) -> str:
@@ -145,7 +139,7 @@ def test_players_tables_are_custom_and_the_media_table_is_spread(client: TestCli
 
 
 def test_a_players_table_switched_to_auto_and_back(client: TestClient) -> None:
-    data = save(client, **{"age.a_my_club.mode": "auto"})
+    data = autosave(client, **{"age.a_my_club.mode": "auto"})
     assert data["ok"] and data["reload"]
     # The player of 19 moves from W03 to W02 (17-19): re-drawn, and the message says so.
     assert "1 queued (1 for a new age look)" in data["message"]
@@ -156,14 +150,14 @@ def test_a_players_table_switched_to_auto_and_back(client: TestClient) -> None:
     assert shown(tab, "ages.a_my_club.W10") == "34 and over"
     assert 'data-shift="a_my_club"' not in tab
     # A spread input changes the greyed ages in place.
-    data = save(client, **{"age.a_my_club.end": "40"})
+    data = autosave(client, **{"age.a_my_club.end": "40"})
     assert data["ok"] and not data["reload"]
     assert data["effective"]["ages.a_my_club.W10"] == "40 and over"
     # History names the table and its mode in its own words.
     page = unescape(client.get("/settings/advanced").text)
     assert "Age looks: Detailed at my club · Ages: Custom → <strong>Auto</strong>" in page
 
-    back = save(client, **{"age.a_my_club.mode": "manual"})
+    back = autosave(client, **{"age.a_my_club.mode": "manual"})
     assert back["ok"] and back["reload"]
     # The spread copied: W02 stays at 17, W03 starts at 20 (16-40 since the edit above).
     assert "age.a_my_club.W02" not in back["fields"]
@@ -173,7 +167,7 @@ def test_a_players_table_switched_to_auto_and_back(client: TestClient) -> None:
 
 def test_all_minus_one_is_one_change_with_its_own_name(client: TestClient) -> None:
     before = load_settings_values(client)
-    data = save(client, **{"shift.age.b": "-1"})
+    data = autosave(client, **{"shift.age.b": "-1"})
     assert data["ok"] and data["changed"]
     assert data["message"].startswith("Saved: Standard: every age -1.")
     assert data["fields"]["age.b.W02"] == {"value": 14, "text": "14", "changed": True}
@@ -185,8 +179,8 @@ def test_all_minus_one_is_one_change_with_its_own_name(client: TestClient) -> No
     assert undone.status_code == 303
     assert load_settings_values(client) == before
     # A spread table has nothing to shift; a shift that is not a whole number is refused.
-    assert not save(client, **{"shift.age.media": "1"})["changed"]
-    bad = save(client, **{"shift.age.b": "soon"})
+    assert not autosave(client, **{"shift.age.media": "1"})["changed"]
+    bad = autosave(client, **{"shift.age.b": "soon"})
     assert not bad["ok"] and "shift.age.b" in bad["errors"]
     korean = client.post("/settings/save", data={"shift.age.c": "1"}, headers=KOREAN_WINDOWS).json()
     assert korean["message"].startswith("저장함: 간편: 모든 나이 +1.")

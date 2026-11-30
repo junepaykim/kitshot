@@ -14,12 +14,11 @@ from unittest.mock import Mock
 import pytest
 from factories import NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
-from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
+from support.web import KOREAN_WINDOWS, client_for, fake_worker, synced
 
 from kitshot.persistence import db
 from kitshot.runtime.contracts import SyncControl, SyncStatus, WorkerControl, WorkerStatus
 from kitshot.runtime.worker_service import WorkerService
-from kitshot.web.app import AppContext, create_app
 
 PAGES = ("/", "/club", "/gallery", "/players", "/review", "/log", "/settings", "/settings/advanced")
 
@@ -71,10 +70,6 @@ def status(state: str, reason: str, **kw: Any) -> WorkerStatus:
         models_loaded=False, done=0, failed=0, last_error=None, log=(), reason=reason,
     )  # fmt: skip
     return replace(base, **kw)
-
-
-def client_with(config_file: Path, db_path: Path, **ctx: Any) -> TestClient:
-    return TestClient(create_app(AppContext(db_path, config_file, **ctx)), base_url=BASE)
 
 
 @pytest.mark.parametrize("url", PAGES)
@@ -129,7 +124,7 @@ def test_pause_and_resume_from_the_card_come_back_to_the_page(
 def test_the_card_hides_its_button_after_a_gpu_fault(config_file: Path, db_path: Path) -> None:
     worker = Mock(spec=WorkerControl)
     worker.status.return_value = status("gpu-fault", "gpu_fault", gpu_fault=True, paused=True)
-    with client_with(config_file, db_path, worker=worker) as client:
+    with client_for(config_file, db_path, worker, token_path=None, follow_redirects=True) as client:
         part = card(client.get("/players").text)
     assert not shown(part, "data-side-pause") and not shown(part, "data-side-resume")
     assert "data-side-text>Graphics error ·" in part
@@ -138,7 +133,7 @@ def test_the_card_hides_its_button_after_a_gpu_fault(config_file: Path, db_path:
 def test_without_a_worker_or_a_career(config_file: Path, tmp_path: Path) -> None:
     empty = tmp_path / "empty.db"
     db.connect(empty).close()
-    with client_with(config_file, empty) as client:
+    with client_for(config_file, empty, token_path=None, follow_redirects=True) as client:
         page = client.get("/gallery").text
     part = card(page)
     assert '<p class="side-career muted">no career yet</p>' in part
@@ -172,7 +167,9 @@ def test_review_badge_only_from_one(setup: tuple[TestClient, WorkerService]) -> 
 def test_log_gets_a_dot_when_the_last_sync_went_wrong(config_file: Path, db_path: Path) -> None:
     syncer = Mock(spec=SyncControl)
     syncer.status.return_value = SyncStatus(message="Sync finished.")
-    with client_with(config_file, db_path, syncer=syncer) as client:
+    with client_for(
+        config_file, db_path, syncer=syncer, token_path=None, follow_redirects=True
+    ) as client:
         assert not shown(side(client.get("/log").text), "data-sync-warn")
         syncer.status.return_value = SyncStatus(warnings=["a club could not be read"])
         nav = side(client.get("/log").text)
@@ -195,7 +192,9 @@ def test_the_dashboard_reads_the_sync_state_once_for_the_sidebar_too(
 ) -> None:
     syncer = Mock(spec=SyncControl)
     syncer.status.return_value = SyncStatus(error="the save is still being written")
-    with client_with(config_file, db_path, syncer=syncer) as client:
+    with client_for(
+        config_file, db_path, syncer=syncer, token_path=None, follow_redirects=True
+    ) as client:
         page = client.get("/").text
     syncer.status.assert_called_once_with()
     assert shown(side(page), "data-sync-warn")

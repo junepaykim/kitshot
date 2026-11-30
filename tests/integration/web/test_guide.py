@@ -13,13 +13,11 @@ from threading import Event
 
 import pytest
 from factories import player, snapshot
-from fakes import FakeRenderer, FakeTagger
 from fastapi.testclient import TestClient
 from support.config import old_style
-from support.web import BASE, KOREAN_WINDOWS
+from support.web import KOREAN_WINDOWS, client_for, fake_worker
 
 from kitshot.core.records import Snapshot
-from kitshot.datasource.kits import load_kits
 from kitshot.persistence.settings import DEFAULTS_PATH, load_defaults, load_settings
 from kitshot.runtime.contracts import WorkerStatus
 from kitshot.runtime.sync_service import SyncService
@@ -27,7 +25,6 @@ from kitshot.runtime.worker_service import WorkerService
 from kitshot.setup.hardware import Hardware
 from kitshot.setup.models import ModelsStatus, files_for
 from kitshot.web import guide
-from kitshot.web.app import AppContext, create_app
 
 GIB = 2**30
 NOW = datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
@@ -141,21 +138,18 @@ def make_client(
     config.parent.mkdir()
     config.write_text(text, encoding="utf-8")
     settings = load_settings(defaults_path=config)
-    worker = WorkerService(
-        settings.paths.db_path, renderer_factory=FakeRenderer, tagger_factory=FakeTagger,
-        defaults_path=config, kits=load_kits(), fm_check=lambda: False,
-    )  # fmt: skip
+    worker = fake_worker(config, settings.paths.db_path)
     syncer = SyncService(settings.paths.db_path, Source, defaults_path=config)
-    ctx = AppContext(
-        settings.paths.db_path, config, worker, syncer,
+    client = client_for(
+        config,
+        settings.paths.db_path,
+        worker,
+        syncer=syncer,
         hardware=detect,
+        token_path="/settings/advanced",
         # Real temporary folders: this system's path rules (Linux's on Linux and WSL).
         platform="windows" if os.name == "nt" else "linux",
-    )  # fmt: skip
-    client = TestClient(create_app(ctx), base_url=BASE, follow_redirects=False)
-    token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/settings/advanced").text)
-    assert token is not None
-    client.headers["X-CSRF-Token"] = token[1]
+    )
     return client, settings.paths.data_dir, worker
 
 

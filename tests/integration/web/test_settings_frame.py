@@ -10,9 +10,16 @@ from html import unescape
 from pathlib import Path
 
 import pytest
-from factories import NEWGEN, RIVAL, player
+from factories import player
 from fastapi.testclient import TestClient
-from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
+from support.web import (
+    BASE,
+    KOREAN_WINDOWS,
+    autosave,
+    client_for,
+    settings_client,
+    synced,
+)
 
 from kitshot.core.settings_values import CANDIDATE_RANGE, PICTURE_HEIGHTS
 from kitshot.i18n import Translator
@@ -26,17 +33,9 @@ GIB = 2**30
 
 @pytest.fixture
 def client(config_file: Path) -> Iterator[TestClient]:
-    world = [player(1001, name="Mine"), player(NEWGEN + 2, ca=90, pa=152, club_id=RIVAL)]
-    db_path = synced(config_file, world)
-    c = client_for(config_file, db_path, fake_worker(config_file, db_path))
+    c = settings_client(config_file)
     yield c
     c.close()
-
-
-def save(client: TestClient, **values: str) -> dict:
-    r = client.post("/settings/save", data=values)
-    assert r.status_code == 200, r.text
-    return r.json()
 
 
 def stored(config_file: Path) -> dict:
@@ -142,16 +141,16 @@ def test_the_quality_table_has_a_height_list_a_stepper_and_short_names(
     korean = unescape(client.get("/settings/advanced", headers=KOREAN_WINDOWS).text)
     assert ">1.5배(최고 품질)</option>" in korean and ">작게(VRAM 절약)</option>" in korean
 
-    data = save(client, **{"groups.b.candidates": "2", "groups.c.published_long_edge": "1024"})
+    data = autosave(client, **{"groups.b.candidates": "2", "groups.c.published_long_edge": "1024"})
     assert data["ok"] and data["fields"]["groups.b.candidates"]["text"] == "2"
     assert "Candidates per picture 1 → 2" in data["message"]
     assert "Picture height (px) 512 → 1024" in data["message"]
-    too_many = save(client, **{"groups.b.candidates": str(high + 1)})
+    too_many = autosave(client, **{"groups.b.candidates": str(high + 1)})
     assert not too_many["ok"] and "groups.b.candidates" in too_many["errors"]
 
 
 def test_a_stored_value_outside_the_list_stays_selectable(client: TestClient) -> None:
-    data = save(client, **{"groups.a.published_long_edge": "900"})
+    data = autosave(client, **{"groups.a.published_long_edge": "900"})
     assert data["ok"] and data["fields"]["groups.a.published_long_edge"]["text"] == "900"
     page = client.get("/settings/advanced").text
     heights = re.search(r'<select name="groups.a.published_long_edge".*?</select>', page, re.DOTALL)
@@ -160,7 +159,7 @@ def test_a_stored_value_outside_the_list_stays_selectable(client: TestClient) ->
     korean = client.get("/settings/advanced", headers=KOREAN_WINDOWS).text
     assert '<option value="900" selected>900 (직접 정한 값)</option>' in korean
     # Picking a listed height again leaves the custom one behind.
-    assert save(client, **{"groups.a.published_long_edge": "1024"})["ok"]
+    assert autosave(client, **{"groups.a.published_long_edge": "1024"})["ok"]
     assert "(custom)" not in client.get("/settings/advanced").text
 
 
@@ -178,7 +177,7 @@ def test_the_default_is_quiet_and_a_reset_button_puts_it_back(client: TestClient
         shape,
     )
     assert "use default</button>" not in page.lower()
-    save(client, **{"picture.aspect": "3:4"})
+    autosave(client, **{"picture.aspect": "3:4"})
     page = client.get("/settings/advanced").text
     shape = re.search(
         r'<div class="field[^"]*" data-field>\s*<span class="name">Picture shape.*?</div>',
@@ -199,7 +198,7 @@ def test_the_legend_shows_only_while_a_setting_differs(
     plain.post("/settings", data={"action": "defaults"})
     page = plain.get("/settings/advanced").text
     assert re.search(r'<span class="changed-legend" data-changed-legend hidden>', page)
-    save(plain, **{"render.vae_tiling": "on"})
+    autosave(plain, **{"render.vae_tiling": "on"})
     page = plain.get("/settings/advanced").text
     assert re.search(
         r'<span class="changed-legend" data-changed-legend >Changed from the default:', page
@@ -237,7 +236,7 @@ def test_recent_changes_open_from_the_bar_and_stay_below_without_script(
     assert drawer > page.index('id="tab-system"')
     assert '<h2 id="history-title">Recent changes</h2>' in page
     assert re.search(r'data-history-close aria-label="Close" title="Close" hidden>×</button>', page)
-    data = save(client, **{"render.vae_tiling": "on"})
+    data = autosave(client, **{"render.vae_tiling": "on"})
     assert data["history_count"] == count + 1
     assert "Recent changes" not in data["history_html"]  # the drawer keeps its title
     assert "render.vae_tiling" not in data["history_html"] and "VAE tiling" in data["history_html"]

@@ -9,14 +9,13 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from support.web import BASE, KOREAN_WINDOWS
+from support.web import KOREAN_WINDOWS, client_for, response_form_token
 
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import settings_history
 from kitshot.runtime.update_service import UpdateService
 from kitshot.web import whats_new
-from kitshot.web.app import AppContext, create_app
 
 DIALOG = re.compile(r'<dialog class="whats-new" id="whats-new"[^>]*>', re.DOTALL)
 
@@ -41,12 +40,11 @@ class Env:
 
     def client(self, *, token: bool = True) -> TestClient:
         updates = UpdateService(self.data_dir, lambda: False, root=self.root, fetch=lambda url: [])
-        ctx = AppContext(self.db_path, self.config, updates=updates)
-        client = TestClient(create_app(ctx), base_url=BASE, follow_redirects=False)
+        client = client_for(self.config, self.db_path, updates=updates, token_path=None)
         if token:
-            m = re.search(r'id="csrf" value="([^"]+)"', client.get("/settings").text)
-            assert m is not None
-            client.headers["X-CSRF-Token"] = m[1]
+            client.headers["X-CSRF-Token"] = response_form_token(
+                client.get("/settings"), script=True
+            )
         return client
 
     def connect(self):  # type: ignore[no-untyped-def]

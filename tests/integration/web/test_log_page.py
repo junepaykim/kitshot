@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -15,11 +15,10 @@ import pytest
 from factories import NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
 from support.desktop import FakeWorker, status
-from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
+from support.web import KOREAN_WINDOWS, Opener, client_for, fake_worker, synced
 
 from kitshot.persistence.settings import load_settings
 from kitshot.runtime.contracts import LogLine, PollerStatus
-from kitshot.web.app import AppContext, create_app
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
 LINES = (
@@ -38,17 +37,6 @@ class StubPoller:
         return self.s
 
 
-@dataclass
-class Opener:
-    opened: list[Path] = field(default_factory=list)
-    fail: bool = False
-
-    def __call__(self, path: Path) -> None:
-        if self.fail:
-            raise OSError("no shell")
-        self.opened.append(path)
-
-
 @pytest.fixture
 def db_path(config_file: Path) -> Path:
     return synced(config_file, [player(1001, name="Mine"), player(NEWGEN + 2, club_id=RIVAL)])
@@ -56,12 +44,7 @@ def db_path(config_file: Path) -> Path:
 
 def client(config_file: Path, db_path: Path, **kw: Any) -> TestClient:
     kw.setdefault("worker", FakeWorker(status("running", log=LINES)))
-    app = create_app(AppContext(db_path, config_file, **kw))
-    c = TestClient(app, base_url=BASE, follow_redirects=False)
-    token = re.search(r'name="csrf_token" value="([^"]+)"', c.get("/settings").text)
-    assert token is not None
-    c.headers["X-CSRF-Token"] = token[1]
-    return c
+    return client_for(config_file, db_path, **kw)
 
 
 @pytest.fixture

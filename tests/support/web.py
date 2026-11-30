@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from factories import MANUAL_MODE, snapshot
+from factories import MANUAL_MODE, NEWGEN, RIVAL, player, snapshot
 from fakes import FakeRenderer, FakeTagger
 from fastapi.testclient import TestClient
 from httpx import Response
@@ -17,6 +18,7 @@ from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings, set_overrides
 from kitshot.pipeline.sync import run_sync
+from kitshot.runtime.contracts import WorkerStatus
 from kitshot.runtime.worker_service import WorkerService
 from kitshot.web.app import AppContext, create_app
 
@@ -49,14 +51,70 @@ def fake_worker(config_file: Path, db_path: Path, **kw: Any) -> WorkerService:
     )
 
 
-def client_for(config_file: Path, db_path: Path, worker: Any = None) -> TestClient:
-    """A loopback client holding the app's form token. The caller closes it."""
-    app = create_app(AppContext(db_path, config_file, worker))
-    client = TestClient(app, base_url=BASE, follow_redirects=False)
-    token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/settings").text)
-    assert token is not None
-    client.headers["X-CSRF-Token"] = token[1]
+def response_form_token(page: Response, *, script: bool = False) -> str:
+    """Read the token from the HTML form, or the hidden input used by fetch requests."""
+    assert page.status_code == 200, page.text
+    field = 'id="csrf"' if script else 'name="csrf_token"'
+    match = re.search(rf'{field} value="([^"]+)"', page.text)
+    assert match is not None, page.url
+    return match[1]
+
+
+def form_token(client: TestClient, path: str = "/settings") -> str:
+    return response_form_token(client.get(path))
+
+
+def client_for(
+    config_file: Path,
+    db_path: Path,
+    worker: Any = None,
+    *,
+    token_path: str | None = "/settings",
+    follow_redirects: bool = False,
+    **ctx_kw: Any,
+) -> TestClient:
+    """A loopback client; by default it sends the app's form token. The caller closes it."""
+    app = create_app(AppContext(db_path, config_file, worker, **ctx_kw))
+    client = TestClient(app, base_url=BASE, follow_redirects=follow_redirects)
+    if token_path is not None:
+        client.headers["X-CSRF-Token"] = form_token(client, token_path)
     return client
+
+
+def settings_client(config_file: Path, **ctx_kw: Any) -> TestClient:
+    world = [player(1001, name="Mine"), player(NEWGEN + 2, ca=90, pa=152, club_id=RIVAL)]
+    db_path = synced(config_file, world)
+    return client_for(config_file, db_path, fake_worker(config_file, db_path), **ctx_kw)
+
+
+def autosave(
+    client: TestClient, *, headers: dict[str, str] | None = None, **values: str
+) -> dict[str, Any]:
+    response = client.post("/settings/save", data=values, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@dataclass
+class StubWorker:
+    current_status: WorkerStatus
+
+    def status(self) -> WorkerStatus:
+        return self.current_status
+
+    def wake(self) -> None:
+        pass
+
+
+@dataclass
+class Opener:
+    opened: list[Path] = field(default_factory=list)
+    fail: bool = False
+
+    def __call__(self, path: Path) -> None:
+        if self.fail:
+            raise OSError("no shell")
+        self.opened.append(path)
 
 
 def post_player_action(

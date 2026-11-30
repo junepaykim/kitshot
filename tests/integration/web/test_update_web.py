@@ -12,14 +12,13 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
-from support.web import BASE, KOREAN_WINDOWS
+from support.web import KOREAN_WINDOWS, client_for
 
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import settings_history
 from kitshot.runtime.update_service import UpdateService
 from kitshot.setup import update
-from kitshot.web.app import AppContext, create_app
 
 
 class Releases:
@@ -65,14 +64,15 @@ class Env:
         )
 
     def client(self, *, can_install: bool = False) -> TestClient:
-        ctx = AppContext(self.db_path, self.config, updates=self.updates)
-        if can_install:
-            ctx.install_update = lambda: self.installs.append("Start.bat --update")
-        client = TestClient(create_app(ctx), base_url=BASE, follow_redirects=False)
-        token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/settings").text)
-        assert token is not None
-        client.headers["X-CSRF-Token"] = token[1]
-        return client
+        def install() -> None:
+            self.installs.append("Start.bat --update")
+
+        return client_for(
+            self.config,
+            self.db_path,
+            updates=self.updates,
+            install_update=install if can_install else None,
+        )
 
 
 @pytest.fixture
@@ -207,11 +207,8 @@ def test_check_now_asks_and_says_what_it_found(env: Env) -> None:
 
 def test_check_now_without_a_checker_says_so(config_file: Path) -> None:
     settings = load_settings(defaults_path=config_file)
-    app = create_app(AppContext(settings.paths.db_path, config_file))
-    with TestClient(app, base_url=BASE, follow_redirects=False) as client:
-        token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/").text)
-        assert token is not None
-        response = client.post("/update/check", headers={"X-CSRF-Token": token[1]})
+    with client_for(config_file, settings.paths.db_path, token_path="/") as client:
+        response = client.post("/update/check")
         assert "does not look for updates" in unquote(response.headers["location"])
         page = unescape(client.get("/settings/advanced").text)
         assert "Check for updates now" not in page and 'id="update"' not in client.get("/").text

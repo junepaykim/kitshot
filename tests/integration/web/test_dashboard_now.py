@@ -16,13 +16,12 @@ import pytest
 from factories import NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
 from PIL import Image
-from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
+from support.web import KOREAN_WINDOWS, StubWorker, client_for, fake_worker, synced
 
 from kitshot.core.job_records import Job
 from kitshot.i18n import Translator
 from kitshot.persistence import db
 from kitshot.runtime.contracts import SyncControl, SyncStatus, WorkerStatus
-from kitshot.web.app import AppContext, create_app
 from kitshot.web.messages import clock, duration, worker_sentence
 
 MINE = [1001, 1002, 1003]  # my club: group A
@@ -133,19 +132,6 @@ def test_waiting_for_fm27_is_said_in_plain_words(env: Env) -> None:
     client.close()
 
 
-class StubWorker:
-    """A worker caught in the middle of a picture."""
-
-    def __init__(self, status: WorkerStatus) -> None:
-        self.s = status
-
-    def status(self) -> WorkerStatus:
-        return self.s
-
-    def wake(self) -> None:
-        pass
-
-
 def drawing(
     uid: int, name: str, seconds_ago: float, kind: str = "redraw", group: str = "a"
 ) -> WorkerStatus:
@@ -186,7 +172,11 @@ def test_the_picture_being_drawn_with_how_far_it_is(env: Env, drawn: TestClient)
         r"<span data-elapsed>(\d+) s</span> / avg 20 s</span>",
         status,
     )
-    assert timing is not None and timing[1] == worker.s.since and 10 <= int(timing[2]) <= 12
+    assert (
+        timing is not None
+        and timing[1] == worker.current_status.since
+        and 10 <= int(timing[2]) <= 12
+    )
     korean = client.get("/status", headers=KOREAN_WINDOWS).text
     assert re.search(r"<span data-elapsed>\d+초</span> / 평균 20초", korean)
     assert "생성 중" in korean and '<span class="badge now-label">현재 그림</span>' in korean
@@ -321,7 +311,9 @@ def test_the_clock_counts_whole_seconds_gone(seconds: float, en: str, ko: str) -
 def synced_client(env: Env, status: SyncStatus) -> TestClient:
     syncer = Mock(spec=SyncControl)
     syncer.status.return_value = status
-    return TestClient(create_app(AppContext(env.db_path, env.config, syncer=syncer)), base_url=BASE)
+    return client_for(
+        env.config, env.db_path, syncer=syncer, token_path=None, follow_redirects=True
+    )
 
 
 def facts(page: str) -> str:
@@ -521,10 +513,12 @@ def test_skip_shows_while_drawing_with_another_picture_to_draw(env: Env, drawn: 
     # The rest wait for Generate now: the skipped picture would come straight back.
     assert client.post("/settings/save", data={"schedule.auto_groups": "a"}).json()["ok"]
     assert skip_button(client.get("/status").text) is None
-    worker.s = replace(worker.s, generate_now=True)
+    worker.current_status = replace(worker.current_status, generate_now=True)
     assert skip_button(client.get("/status").text) is not None
     # Not drawing: nothing to skip.
-    worker.s = replace(worker.s, state="idle", current=None, reason="held")
+    worker.current_status = replace(
+        worker.current_status, state="idle", current=None, reason="held"
+    )
     assert skip_button(client.get("/status").text) is None
     client.close()
 
@@ -549,7 +543,7 @@ def test_skip_asks_for_the_job_the_page_showed(env: Env, drawn: TestClient) -> N
 
 class PausingWorker(SkippingWorker):
     def pause(self) -> None:
-        self.s = replace(self.s, paused=True)
+        self.current_status = replace(self.current_status, paused=True)
 
 
 def test_the_worker_buttons_answer_the_script_and_the_page_stays(
@@ -570,7 +564,7 @@ def test_the_worker_buttons_answer_the_script_and_the_page_stays(
     assert r.json() == {"ok": False, "error": "Not skipped: that picture is already finished."}
     assert worker.skipped == [99]
     r = client.post("/worker/pause", data={"next": "/gallery"}, headers=script)
-    assert r.json() == {"ok": True, "message": None} and worker.s.paused
+    assert r.json() == {"ok": True, "message": None} and worker.current_status.paused
     page = client.get(re.search(r'src="(/static/app.js[^"]*)"', client.get("/").text)[1]).text
     assert 'form[method="post"][action^="/worker/"]' in page
     client.close()

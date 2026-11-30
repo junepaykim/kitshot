@@ -19,12 +19,11 @@ from typing import Any
 
 import pytest
 from factories import player, snapshot
-from fakes import FakeRenderer, FakeTagger
 from fastapi.testclient import TestClient
 from support.config import old_style
+from support.web import client_for, fake_worker
 
 from kitshot.core.records import Snapshot
-from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db, masks
 from kitshot.persistence.settings import DEFAULTS_PATH, load_settings, set_overrides
 from kitshot.runtime.sync_service import SyncService
@@ -32,9 +31,7 @@ from kitshot.runtime.worker_service import WorkerService
 from kitshot.setup import models
 from kitshot.setup.hardware import Hardware
 from kitshot.setup.models import DownloadStatus, HubCache, files_for
-from kitshot.web.app import AppContext, create_app
 
-BASE = "http://127.0.0.1:8765"
 GIB = 2**30
 
 
@@ -136,14 +133,7 @@ def make_env(
 ) -> Env:
     config = write_config(tmp)
     settings = load_settings(defaults_path=config)
-    worker = WorkerService(
-        settings.paths.db_path,
-        renderer_factory=FakeRenderer,
-        tagger_factory=FakeTagger,
-        defaults_path=config,
-        kits=load_kits(),
-        fm_check=lambda: False,
-    )
+    worker = fake_worker(config, settings.paths.db_path)
     syncer = SyncService(settings.paths.db_path, FakeSource, defaults_path=config)
     poller = Poller()
     asked: list[int] = []
@@ -153,24 +143,21 @@ def make_env(
         assert card is not None
         return card
 
-    ctx = AppContext(
-        settings.paths.db_path,
+    client = client_for(
         config,
+        settings.paths.db_path,
         worker,
-        syncer,
-        poller,  # type: ignore[arg-type]
+        syncer=syncer,
+        poller=poller,
+        token_path="/",
         models=models_status,
-        download=download,  # type: ignore[arg-type]
+        download=download,
         hardware=ask if card is not None else None,
         browse=browse,
         # The folders are real temporary ones, so this system's path rules (Windows's on
         # Windows); Linux's elsewhere, WSL included, as before.
         platform="windows" if os.name == "nt" else "linux",
     )
-    client = TestClient(create_app(ctx), base_url=BASE, follow_redirects=False)
-    token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/").text)
-    assert token is not None
-    client.headers["X-CSRF-Token"] = token[1]
     return Env(client, config, tmp, syncer, poller, asked)
 
 

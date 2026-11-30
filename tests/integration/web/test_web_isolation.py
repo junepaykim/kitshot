@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -17,6 +16,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from support.config import write_config
 from support.desktop import FakeSyncer, FakeWorker
+from support.web import BASE, form_token
 
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings
@@ -25,8 +25,6 @@ from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.setup.hardware import Hardware
 from kitshot.web.app import AppContext, create_app
 from kitshot.web.routes.assets import make_thumb
-
-BASE = "http://127.0.0.1:8765"
 
 
 def test_concurrent_thumbnail_misses_publish_the_same_complete_image(
@@ -57,14 +55,6 @@ def test_concurrent_thumbnail_misses_publish_the_same_complete_image(
         thumb.load()
         assert thumb.size == (72, 96) and thumb.format == "WEBP"
     assert list(cache.iterdir()) == [first]
-
-
-def token(client: TestClient) -> str:
-    response = client.get("/")
-    assert response.status_code == 200
-    match = re.search(r'name="csrf_token" value="([^"]+)"', response.text)
-    assert match is not None
-    return match[1]
 
 
 def test_http_surface_and_slash_redirects(config_file: Path) -> None:
@@ -135,7 +125,7 @@ def test_http_surface_and_slash_redirects(config_file: Path) -> None:
         (("GET",), "/events", "events", "JSONResponse"),
     ]
     with TestClient(app, base_url=BASE, follow_redirects=False) as client:
-        client.headers["X-CSRF-Token"] = token(client)
+        client.headers["X-CSRF-Token"] = form_token(client, "/")
         for method, path in (
             ("GET", "/club"),
             ("GET", "/gallery"),
@@ -208,7 +198,7 @@ def test_apps_keep_tokens_data_services_and_hardware_separate(tmp_path: Path) ->
                 stack.enter_context(TestClient(app, base_url=BASE, follow_redirects=False))
             )
 
-        tokens = [token(client) for client in clients]
+        tokens = [form_token(client, "/") for client in clients]
         assert tokens[0] != tokens[1]
         for index, client in enumerate(clients):
             client.headers["X-CSRF-Token"] = tokens[index]
@@ -248,7 +238,7 @@ def test_apps_keep_tokens_data_services_and_hardware_separate(tmp_path: Path) ->
         assert "Second card 1" in clients[1].get("/hardware").text
         assert [probe.calls for probe in probes] == [2, 1]
         # Constructing/rendering the second app must not replace the first template token.
-        assert [token(client) for client in clients] == tokens
+        assert [form_token(client, "/") for client in clients] == tokens
 
 
 def test_request_connections_close_after_reads_mutations_and_errors(
@@ -268,7 +258,7 @@ def test_request_connections_close_after_reads_mutations_and_errors(
 
     monkeypatch.setattr(db, "connect", tracked_connect)
     with TestClient(app, base_url=BASE, follow_redirects=False) as client:
-        client.headers["X-CSRF-Token"] = token(client)
+        client.headers["X-CSRF-Token"] = form_token(client, "/")
         for method, path, data, expected in (
             ("GET", "/status", None, 200),
             ("GET", "/players/1001", None, 409),

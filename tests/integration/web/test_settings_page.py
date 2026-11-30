@@ -10,9 +10,8 @@ from html import unescape
 from pathlib import Path
 
 import pytest
-from factories import NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
-from support.web import KOREAN_WINDOWS, client_for, fake_worker, synced
+from support.web import KOREAN_WINDOWS, autosave, settings_client
 
 from kitshot.core.age import WORDINGS
 from kitshot.web.forms import BAND_TAGS
@@ -20,15 +19,9 @@ from kitshot.web.forms import BAND_TAGS
 
 @pytest.fixture
 def client(config_file: Path) -> Iterator[TestClient]:
-    world = [player(1001, name="Mine"), player(NEWGEN + 2, ca=90, pa=152, club_id=RIVAL)]
-    db_path = synced(config_file, world)
-    c = client_for(config_file, db_path, fake_worker(config_file, db_path))
+    c = settings_client(config_file)
     yield c
     c.close()
-
-
-def save(client: TestClient, **values: str) -> dict:
-    return client.post("/settings/save", data=values).json()
 
 
 def test_each_band_tag_is_part_of_its_wording_and_fits_men_and_women() -> None:
@@ -65,19 +58,19 @@ def test_age_looks_are_named_with_their_words_and_an_empty_cell_is_not_used(
     assert '<span class="look-name">중년 외형</span>' in korean
     assert '<span class="look-name">장년 외형</span>' in korean
     assert 'placeholder="사용 안 함"' in korean
-    data = save(client, **{"age.b.W03": "17"})
+    data = autosave(client, **{"age.b.W03": "17"})
     assert data["ok"] and data["fields"]["age.b.W03"]["text"] == "17"
     assert "Age looks: Standard · Late teens not used → 17" in data["message"]
-    back = save(client, **{"age.b.W03": ""})
+    back = autosave(client, **{"age.b.W03": ""})
     assert back["ok"] and back["fields"]["age.b.W03"] == {
         "value": "-", "text": "", "changed": False,
     }  # fmt: skip
     assert "Age looks: Standard · Late teens 17 → not used" in back["message"]
     # "-" is still taken, and shown empty.
-    save(client, **{"age.b.W03": "17"})
-    dash = save(client, **{"age.b.W03": "-"})
+    autosave(client, **{"age.b.W03": "17"})
+    dash = autosave(client, **{"age.b.W03": "-"})
     assert dash["ok"] and dash["fields"]["age.b.W03"]["text"] == ""
-    bad = save(client, **{"age.b.W03": "soon"})
+    bad = autosave(client, **{"age.b.W03": "soon"})
     assert not bad["ok"] and "leave it empty if not used" in bad["errors"]["age.b.W03"]
 
 
@@ -99,7 +92,7 @@ def test_groups_drawn_automatically_are_tick_boxes(client: TestClient) -> None:
     assert '<input type="hidden" name="schedule.auto_groups" data-key' in page
     for group in "abc":
         assert f'data-group-of="schedule.auto_groups" value="{group}" checked' in page
-    data = save(client, **{"schedule.auto_groups": "a, c"})
+    data = autosave(client, **{"schedule.auto_groups": "a, c"})
     assert data["ok"]
     assert (
         "Groups drawn automatically Detailed, Standard, Light → Detailed, Light"

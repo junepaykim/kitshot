@@ -23,7 +23,7 @@ from factories import (
 )
 from fastapi.testclient import TestClient
 from support.paths import ROOT
-from support.web import KOREAN_WINDOWS, client_for, fake_worker
+from support.web import KOREAN_WINDOWS, autosave, client_for, fake_worker
 
 from kitshot.i18n import Translator
 from kitshot.persistence import db
@@ -86,14 +86,8 @@ def client(config_file: Path) -> Iterator[TestClient]:
     c.close()
 
 
-def save(client: TestClient, **values: str) -> dict:
-    r = client.post("/settings/save", data=values)
-    assert r.status_code == 200, r.text
-    return r.json()
-
-
 def test_everywhere_summary_matches_the_saved_cutoffs(client: TestClient) -> None:
-    data = save(client, **{"cutoffs.everywhere.a_ca": "175"})
+    data = autosave(client, **{"cutoffs.everywhere.a_ca": "175"})
     summary = data["parts"]["everywhere-summary"]
     assert "CA 175+ or PA 180+" in summary
     page = client.get("/settings/advanced").text
@@ -109,7 +103,7 @@ def test_cutoff_max_ages_can_be_set_and_cleared(client: TestClient) -> None:
         assert f'name="{key}" data-key data-default="" value="" placeholder="off"' in page
 
     # The fixture's players are all age 20 in the save.
-    data = save(client, **{league: "19", everywhere: "23"})
+    data = autosave(client, **{league: "19", everywhere: "23"})
     assert data["ok"] and data["changed"]
     assert data["fields"][league] == {"value": 19, "text": "19", "changed": True}
     assert data["fields"][everywhere] == {"value": 23, "text": "23", "changed": True}
@@ -126,7 +120,7 @@ def test_cutoff_max_ages_can_be_set_and_cleared(client: TestClient) -> None:
     assert f'name="{league}" data-key data-default="" value="19"' in page
     assert f'name="{everywhere}" data-key data-default="" value="23"' in page
 
-    data = save(client, **{league: "", everywhere: "-"})
+    data = autosave(client, **{league: "", everywhere: "-"})
     assert data["ok"] and data["changed"]
     for key in (league, everywhere):
         assert data["fields"][key] == {"value": "-", "text": "", "changed": False}
@@ -207,7 +201,7 @@ def test_the_cutoffs_tab_shows_live_values_counts_and_the_leagues(client: TestCl
 
     # Light: top 80% is CA 80+ (four players: CA 80-110, the rest are Detailed or Standard by
     # PA 160+ and 180+ everywhere); top 40% is CA 120+ (none left).
-    data = save(client, **{"cutoffs.share.c_ca": "40"})
+    data = autosave(client, **{"cutoffs.share.c_ca": "40"})
     assert data["ok"] and data["changed"]
     assert data["effective"]["cutoffs.share.c_ca"] == "≈ CA 120+"
     assert "Light 4 → 0" in data["message"]
@@ -225,20 +219,20 @@ def test_hidden_ca_and_pa_leave_no_cut_number_and_no_pa_of_who_moved(client: Tes
     or PA, so none shows; the recent changes list who moved by name, without their PA. It is on
     System, under Language and look, and the page loads again once it changes."""
     assert load_settings(defaults_path=DEFAULTS_PATH).display.hide_abilities is True
-    assert save(client, **{"cutoffs.share.c_ca": "40"})["ok"]  # four players move
+    assert autosave(client, **{"cutoffs.share.c_ca": "40"})["ok"]  # four players move
     page = unescape(client.get("/settings/advanced").text)
     assert '<th class="num">PA</th>' in page
     display = page[page.index('id="section-display"') :].split("</fieldset>")[0]
     assert re.search(r'<input type="checkbox" name="display.hide_abilities"[^>]*>', display)
     assert "Hide CA/PA" in display
-    data = save(client, **{"display.hide_abilities": "on"})
+    data = autosave(client, **{"display.hide_abilities": "on"})
     assert data["ok"] and data["reload"]
     assert data["effective"]["cutoffs.share.a_ca"] == data["effective"]["cutoffs.share.c_ca"] == ""
     page = unescape(client.get("/settings/advanced").text)
     assert 'data-effective="cutoffs.share.a_ca"></span>' in page and "≈ CA" not in page
     assert '<th class="num">PA</th>' not in page and "players changed group" in page
     # A number set by hand still shows its share.
-    data = save(client, **{"cutoffs.mode": "manual"})
+    data = autosave(client, **{"cutoffs.mode": "manual"})
     assert data["ok"] and data["effective"]["cutoffs.manual.b_ca"].startswith("≈ top ")
     korean = unescape(client.get("/settings/advanced", headers=KOREAN_WINDOWS).text)
     assert "CA/PA 숨기기" in korean
@@ -292,7 +286,7 @@ def test_my_league_is_off_when_its_season_conflicts_with_another(config_file: Pa
 
 
 def test_switching_to_manual_converts_and_redraws_the_page(client: TestClient) -> None:
-    data = save(client, **{"cutoffs.mode": "manual"})
+    data = autosave(client, **{"cutoffs.mode": "manual"})
     assert data["ok"] and data["reload"]
     # The top 12% are the two highest players. CA 131 already selects them, PA 151 selects four.
     assert "cutoffs.manual.b_ca" not in data["fields"]
@@ -301,7 +295,7 @@ def test_switching_to_manual_converts_and_redraws_the_page(client: TestClient) -
     page = client.get("/settings/advanced").text
     assert re.search(r'name="cutoffs.manual.b_ca"[^>]* value="131"', page)
     assert 'name="cutoffs.share.b_ca"' not in page
-    back = save(client, **{"cutoffs.mode": "auto"})
+    back = autosave(client, **{"cutoffs.mode": "auto"})
     assert back["ok"] and back["reload"]
     assert 'name="cutoffs.share.b_ca"' in client.get("/settings/advanced").text
 
@@ -338,11 +332,11 @@ def test_the_staff_looks_list_ages_and_counts_and_auto_spreads_them(client: Test
     )  # fmt: skip
     assert shown(page, "ages.staff.W01") == "Not used"
     assert 'name="age.staff.start"' in page and 'name="age.staff.W03"' not in page
-    refused = save(client, **{"age.staff.end": "32"})  # 3 years for 9 looks between
+    refused = autosave(client, **{"age.staff.end": "32"})  # 3 years for 9 looks between
     assert not refused["ok"] and "age.staff.end" in refused["errors"]
 
     # Custom: the spread is copied into the looks, as one change.
-    data = save(client, **{"age.staff.mode": "manual"})
+    data = autosave(client, **{"age.staff.mode": "manual"})
     assert data["ok"] and data["reload"]
     assert data["fields"]["age.staff.W03"]["value"] == 29
     assert data["fields"]["age.staff.W12"]["value"] == 64
@@ -353,7 +347,7 @@ def test_the_staff_looks_list_ages_and_counts_and_auto_spreads_them(client: Test
     page = unescape(client.get("/settings/advanced").text)
     assert 'name="age.staff.W03"' in page and 'name="age.staff.start"' not in page
     assert shown(page, "ages.staff.W03.n") == "2 now"  # counted in Custom too
-    data = save(client, **{"age.staff.W03": "25"})  # a look's first age, set by hand
+    data = autosave(client, **{"age.staff.W03": "25"})  # a look's first age, set by hand
     assert (data["effective"]["ages.staff.W02"], data["effective"]["ages.staff.W02.n"]) == (
         "24 and under", "0 now",
     )  # fmt: skip
@@ -387,6 +381,6 @@ def test_my_club_tiers_and_the_shape_are_choices(client: TestClient) -> None:
     assert '<option value="b" selected>Standard</option>' in page
     assert re.search(r'name="picture.aspect" value="1:1"[^>]* checked><span>1:1 square', page)
     assert re.search(r'name="picture.aspect" value="3:4"[^>]* ><span>3:4 portrait', page)
-    data = save(client, **{"cutoffs.my_club.youth": "c", "picture.aspect": "3:4"})
+    data = autosave(client, **{"cutoffs.my_club.youth": "c", "picture.aspect": "3:4"})
     assert data["ok"] and "My club · Youth and reserve teams Standard → Light" in data["message"]
     assert MY_CLUB == 100

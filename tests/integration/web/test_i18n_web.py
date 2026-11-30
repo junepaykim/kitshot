@@ -10,7 +10,14 @@ from pathlib import Path
 import pytest
 from factories import NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
-from support.web import KOREAN_WINDOWS, client_for, fake_worker, post_player_action, synced
+from support.web import (
+    KOREAN_WINDOWS,
+    autosave,
+    client_for,
+    fake_worker,
+    post_player_action,
+    synced,
+)
 
 MINE = 1001
 KID = NEWGEN + 2
@@ -27,12 +34,6 @@ def client(config_file: Path) -> Iterator[TestClient]:
     c = client_for(config_file, db_path, fake_worker(config_file, db_path))
     yield c
     c.close()
-
-
-def save(client: TestClient, **values: str) -> dict:
-    r = client.post("/settings/save", data=values, headers={"Accept": "application/json"})
-    assert r.status_code == 200
-    return r.json()
 
 
 def test_english_by_default_and_korean_for_a_korean_window(client: TestClient) -> None:
@@ -58,7 +59,7 @@ def test_every_page_renders_in_korean_without_raw_keys(client: TestClient, url: 
 
 
 def test_the_language_switch_wins_over_the_window_and_can_be_undone(client: TestClient) -> None:
-    data = save(client, **{"display.language": "ko"})
+    data = autosave(client, headers={"Accept": "application/json"}, **{"display.language": "ko"})
     assert data["ok"] and data["changed"] and data["reload"]
     assert ">대시보드<" in client.get("/").text  # no Accept-Language: the setting decides
     assert ">대시보드<" in client.get("/", headers={"Accept-Language": "en-US"}).text
@@ -109,13 +110,15 @@ def test_settings_errors_and_outcomes_are_worded_in_the_language(client: TestCli
 
 def test_display_settings_are_checked(client: TestClient) -> None:
     for key, value in (("display.language", "fr"), ("display.theme", "blue")):
-        data = save(client, **{key: value})
+        data = autosave(client, headers={"Accept": "application/json"}, **{key: value})
         assert not data["ok"] and key in data["errors"]
     assert '<html lang="en" data-theme="auto">' in client.get("/").text
 
 
 def test_the_theme_setting(client: TestClient) -> None:
-    assert save(client, **{"display.theme": "dark"})["reload"]
+    assert autosave(client, headers={"Accept": "application/json"}, **{"display.theme": "dark"})[
+        "reload"
+    ]
     assert 'data-theme="dark"' in client.get("/").text
     settings = client.get("/settings/advanced").text
     assert re.search(r'<option value="dark" selected>Dark</option>', settings)

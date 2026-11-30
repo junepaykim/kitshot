@@ -13,13 +13,11 @@ from typing import Any
 from urllib.parse import unquote
 
 import pytest
-from factories import NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
-from support.web import BASE, KOREAN_WINDOWS, fake_worker, synced
+from support.web import KOREAN_WINDOWS, settings_client
 
 from kitshot.setup import models
 from kitshot.setup.models import DownloadStatus, HubCache
-from kitshot.web.app import AppContext, create_app
 
 
 def make_repo(hub: Path, repo: str, size: int, *, partial: int = 0) -> Path:
@@ -53,17 +51,6 @@ def hub(tmp_path: Path) -> Path:
     return root
 
 
-def make_client(config_file: Path, **kw: Any) -> TestClient:
-    world = [player(1001, name="Mine"), player(NEWGEN + 2, ca=90, pa=152, club_id=RIVAL)]
-    db_path = synced(config_file, world)
-    ctx = AppContext(db_path, config_file, fake_worker(config_file, db_path), **kw)
-    c = TestClient(create_app(ctx), base_url=BASE, follow_redirects=False)
-    token = re.search(r'name="csrf_token" value="([^"]+)"', c.get("/settings").text)
-    assert token is not None
-    c.headers["X-CSRF-Token"] = token[1]
-    return c
-
-
 @pytest.fixture
 def download() -> FakeDownload:
     return FakeDownload()
@@ -71,7 +58,7 @@ def download() -> FakeDownload:
 
 @pytest.fixture
 def client(config_file: Path, hub: Path, download: FakeDownload) -> Iterator[TestClient]:
-    c = make_client(config_file, model_cache=lambda: HubCache(hub), download=download)
+    c = settings_client(config_file, model_cache=lambda: HubCache(hub), download=download)
     yield c
     c.close()
 
@@ -123,7 +110,7 @@ def test_the_card_is_in_korean_on_korean_windows(client: TestClient) -> None:
 
 
 def test_no_card_where_this_process_has_no_model_files(config_file: Path) -> None:
-    with make_client(config_file) as c:
+    with settings_client(config_file) as c:
         assert 'id="storage"' not in c.get("/settings/advanced").text
 
 

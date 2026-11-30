@@ -16,7 +16,7 @@ from factories import MY_CLUB, NEWGEN, RIVAL, player, snapshot
 from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 from support.config import write_config
-from support.web import BASE, client_for, synced
+from support.web import BASE, client_for, form_token, synced
 
 from kitshot.persistence import db
 from kitshot.persistence.settings import DEFAULTS_PATH, load_settings
@@ -43,9 +43,7 @@ def app_client(config_file: Path) -> Iterator[tuple[TestClient, str, list[str]]]
     app = create_app(AppContext(settings.paths.db_path, config_file))
     paths = _unsafe_paths(app)
     with TestClient(app, base_url=BASE, follow_redirects=False) as client:
-        found = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/").text)
-        assert found is not None
-        yield client, found[1], paths
+        yield client, form_token(client, "/"), paths
 
 
 def test_every_unsafe_route_refuses_a_request_without_the_pages_token(

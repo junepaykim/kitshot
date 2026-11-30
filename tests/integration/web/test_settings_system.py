@@ -7,20 +7,16 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
-from typing import Any
 
 import pytest
-from factories import NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
-from support.web import BASE, KOREAN_WINDOWS, fake_worker, synced
+from support.web import KOREAN_WINDOWS, Opener, settings_client
 
 from kitshot.i18n import Translator
 from kitshot.persistence.db import RENAMED_SETTINGS
 from kitshot.persistence.settings import load_defaults, load_settings
-from kitshot.web.app import AppContext, create_app
 from kitshot.web.forms import KEY_SECTIONS, describe_key, settings_sections, settings_tabs
 
 MOVED = (
@@ -32,28 +28,9 @@ MOVED = (
 )
 
 
-@dataclass
-class Opener:
-    opened: list[Path] = field(default_factory=list)
-
-    def __call__(self, path: Path) -> None:
-        self.opened.append(path)
-
-
-def make_client(config_file: Path, **kw: Any) -> TestClient:
-    world = [player(1001, name="Mine"), player(NEWGEN + 2, ca=90, pa=152, club_id=RIVAL)]
-    db_path = synced(config_file, world)
-    ctx = AppContext(db_path, config_file, fake_worker(config_file, db_path), **kw)
-    c = TestClient(create_app(ctx), base_url=BASE, follow_redirects=False)
-    token = re.search(r'name="csrf_token" value="([^"]+)"', c.get("/settings").text)
-    assert token is not None
-    c.headers["X-CSRF-Token"] = token[1]
-    return c
-
-
 @pytest.fixture
 def client(config_file: Path) -> Iterator[TestClient]:
-    c = make_client(config_file)
+    c = settings_client(config_file)
     yield c
     c.close()
 
@@ -194,7 +171,7 @@ def test_a_folder_not_set_and_where_one_came_from_in_korean(config_file: Path) -
     install = re.search(r"fm_install_dir = .*", text)
     assert install is not None
     config_file.write_text(text.replace(install[0], 'fm_install_dir = ""'), encoding="utf-8")
-    with make_client(config_file) as c:
+    with settings_client(config_file) as c:
         page = c.get("/settings/advanced").text
         assert (
             '<th>Install</th><td><span class="muted small origin">'
@@ -210,11 +187,11 @@ def test_a_folder_not_set_and_where_one_came_from_in_korean(config_file: Path) -
 
 
 def test_open_folder_only_where_explorer_opens(config_file: Path) -> None:
-    with make_client(config_file) as c:  # WSL's `kitshot serve`, Linux: no Explorer
+    with settings_client(config_file) as c:  # WSL's `kitshot serve`, Linux: no Explorer
         for url in ("/settings/advanced", "/settings/basic"):
             assert "/folders/open" not in c.get(url).text, url
     opener = Opener()
-    with make_client(config_file, open_folder=opener) as c:
+    with settings_client(config_file, open_folder=opener) as c:
         page = c.get("/settings/advanced").text
         card = re.search(r'<div class="card" id="folders" data-notes>.*?\n</div>', page, re.DOTALL)[
             0

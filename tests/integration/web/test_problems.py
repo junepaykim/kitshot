@@ -11,7 +11,15 @@ from pathlib import Path
 import pytest
 from factories import NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
-from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, post_player_action, synced
+from support.web import (
+    BASE,
+    KOREAN_WINDOWS,
+    StubWorker,
+    client_for,
+    fake_worker,
+    post_player_action,
+    synced,
+)
 
 from kitshot.persistence import db
 from kitshot.runtime.contracts import WorkerStatus
@@ -39,17 +47,6 @@ class Env:
 def env(config_file: Path) -> Env:
     world = [player(MINE, name="Mine"), player(KID, name="Kid", ca=90, pa=152, club_id=RIVAL)]
     return Env(config_file, synced(config_file, world))
-
-
-class StubWorker:
-    def __init__(self, status: WorkerStatus) -> None:
-        self.s = status
-
-    def status(self) -> WorkerStatus:
-        return self.s
-
-    def wake(self) -> None:
-        pass
 
 
 def paused_by(reason: str, error: str, **values: object) -> WorkerStatus:
@@ -89,7 +86,7 @@ def test_an_attribute_error_is_unexpected_and_folded(
     stub: tuple[TestClient, StubWorker],
 ) -> None:
     client, worker = stub
-    worker.s = paused_by("paused_error", ATTRIBUTE)
+    worker.current_status = paused_by("paused_error", ATTRIBUTE)
     status = client.get("/status").text
     seen = outside_details(status)
     assert "AttributeError" not in seen and "NoneType" not in seen
