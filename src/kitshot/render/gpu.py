@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from typing import Any
 
 from kitshot.platform.memory import release_free_memory
@@ -102,13 +102,19 @@ def on_gpu(*modules: Any, device: str = "cuda", enabled: bool = True) -> Iterato
     if not enabled:
         yield
         return
-    for m in modules:
-        m.to(device)
-    try:
-        yield
-    finally:
-        for m in modules:
-            m.to("cpu")
-        import torch  # loaded already: the models are torch modules
+    import torch  # loaded already: the models are torch modules
 
-        torch.cuda.empty_cache()
+    with ExitStack() as cleanup:
+        cleanup.callback(torch.cuda.empty_cache)
+        try:
+            for module in modules:
+                # A single module may move some parameters before it runs out of VRAM.
+                cleanup.callback(module.to, "cpu")
+                module.to(device)
+            yield
+        except BaseException as original:
+            try:
+                cleanup.close()
+            except Exception as secondary:  # noqa: BLE001 - preserve the transfer or inference error
+                original.add_note(f"GPU cleanup also failed: {secondary}")
+            raise

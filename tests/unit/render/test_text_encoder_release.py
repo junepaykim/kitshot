@@ -6,6 +6,7 @@ kept before is checked on the GPU (tests/opt_in) and in docs/research.md."""
 from __future__ import annotations
 
 import gc
+import sys
 import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -16,6 +17,7 @@ import pytest
 
 from kitshot.core.prompt import Prompt
 from kitshot.render import renderer as sdxl
+from kitshot.render.gpu import is_fatal
 from kitshot.render.prompt_cache import EmbeddingCache
 from kitshot.render.renderer import TEXT_CACHE_SIZE, SdxlRenderer
 from kitshot.render.zimage import ZImageRenderer
@@ -150,6 +152,48 @@ def test_sdxl_kept_encoders_stay_when_release_is_off() -> None:
     with r._encoders_on_gpu():
         pass
     assert (r.pipe.text_encoder, r.pipe.text_encoder_2) == kept and events == []
+
+
+@pytest.mark.parametrize("fail_on", ["transfer", "encode"])
+def test_sdxl_preparation_offloads_attempted_encoders_and_preserves_oom(
+    monkeypatch: pytest.MonkeyPatch, fail_on: str
+) -> None:
+    events: list[str] = []
+    renderer = _sdxl(events)
+    renderer.release_text_encoders = False
+    monkeypatch.setitem(sys.modules, "torch", renderer._torch)
+    oom = RuntimeError("CUDA out of memory")
+
+    class Encoder(Model):
+        def to(self, device: str) -> Model:
+            super().to(device)
+            if fail_on and self.name == "clip-g":
+                if fail_on == "transfer" and device == "cuda":
+                    raise oom  # some parameters are on the card already
+                if device == "cpu":
+                    raise RuntimeError("CUDA error in cleanup")
+            return self
+
+    def encode(pipe: Any, text: str) -> str:
+        if fail_on == "encode":
+            raise oom
+        return text
+
+    renderer.pipe.text_encoder = Encoder("clip-l", events)
+    renderer.pipe.text_encoder_2 = Encoder("clip-g", events)
+    monkeypatch.setattr(sdxl, "_encode_text", encode)
+    prompt = Prompt("player", "neg")
+    with pytest.raises(RuntimeError) as caught:
+        renderer.prepare([prompt])
+    assert caught.value is oom and not is_fatal(caught.value)
+    assert events[:2] == ["clip-l to cuda", "clip-g to cuda"]
+    assert sorted(events[2:]) == ["clip-g to cpu", "clip-l to cpu"]
+    assert renderer._torch.emptied == 1
+
+    fail_on = ""
+    assert renderer.prepare([prompt]) == 3
+    assert renderer.encoded(prompt)
+    assert renderer._torch.emptied == 2
 
 
 def _zimage(events: list[str]) -> ZImageRenderer:

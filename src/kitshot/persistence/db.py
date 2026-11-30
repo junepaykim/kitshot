@@ -796,7 +796,11 @@ def transaction(
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
-    except BaseException:
-        conn.execute("ROLLBACK")
+        conn.execute("ROLLBACK" if rollback else "COMMIT")
+    except BaseException as original:
+        try:
+            if conn.in_transaction:  # SQLite can roll back a failed statement itself.
+                conn.execute("ROLLBACK")
+        except sqlite3.Error as cleanup:
+            original.add_note(f"Rolling back the transaction also failed: {cleanup}")
         raise
-    conn.execute("ROLLBACK" if rollback else "COMMIT")

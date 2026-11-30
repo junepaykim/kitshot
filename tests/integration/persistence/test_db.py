@@ -201,6 +201,48 @@ def test_transaction_rolls_back_on_error(with_career: sqlite3.Connection) -> Non
     assert with_career.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
 
 
+def test_failed_commit_releases_write_lock_and_connection(tmp_path: Path) -> None:
+    path = tmp_path / "state.db"
+    with closing(db.connect(path)) as conn, closing(db.connect(path, busy_timeout_ms=0)) as other:
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"), db.transaction(conn):
+            conn.execute("PRAGMA defer_foreign_keys = ON")
+            _job(conn, "done")  # missing career is detected only at COMMIT
+
+        assert not conn.in_transaction
+        with db.transaction(other):
+            assert other.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
+        with db.transaction(conn):
+            assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
+
+
+def test_sqlite_automatic_rollback_preserves_constraint_error(conn: sqlite3.Connection) -> None:
+    conn.execute("CREATE TABLE probe (value INTEGER UNIQUE ON CONFLICT ROLLBACK)")
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"), db.transaction(conn):
+        conn.executemany("INSERT INTO probe VALUES (?)", [(1,), (1,)])
+    assert not conn.in_transaction
+    assert conn.execute("SELECT * FROM probe").fetchall() == []
+
+
+def test_rollback_failure_preserves_commit_error(conn: sqlite3.Connection) -> None:
+    def deny_rollback(action, arg, *unused):
+        if action == sqlite3.SQLITE_TRANSACTION and arg == "ROLLBACK":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(deny_rollback)
+    try:
+        with (
+            pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY") as error,
+            db.transaction(conn),
+        ):
+            conn.execute("PRAGMA defer_foreign_keys = ON")
+            _job(conn, "done")
+        assert any("not authorized" in note for note in error.value.__notes__)
+    finally:
+        conn.set_authorizer(None)
+        conn.rollback()
+
+
 def test_phase_4_migration_backfills_each_careers_newest_save() -> None:
     """A database from Phase 3 learns which career's save is newest from its sync history."""
     conn = sqlite3.connect(":memory:", isolation_level=None)

@@ -67,28 +67,44 @@ def test_device_falls_back_when_windows_torchvision_has_no_cuda_kernel(monkeypat
     assert _matting_device() == "cuda"
 
 
-def test_cuda_oom_retries_same_image_on_cpu_and_stays_there(monkeypatch):
+@pytest.mark.parametrize("oom_at", ["transfer", "prediction"])
+def test_cuda_oom_retries_same_image_on_cpu_and_stays_there(monkeypatch, oom_at):
+    import sys
     from contextlib import nullcontext
-    from unittest.mock import Mock
+    from types import SimpleNamespace
+    from unittest.mock import Mock, call
 
-    from kitshot.render import cutout
+    class OutOfMemoryError(RuntimeError):
+        pass
 
-    torch = pytest.importorskip("torch")
+    torch = SimpleNamespace(
+        inference_mode=nullcontext,
+        float32=object(),
+        cuda=SimpleNamespace(OutOfMemoryError=OutOfMemoryError, empty_cache=Mock()),
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+
+    def move(device, *, dtype=None):
+        if device == "cuda" and oom_at == "transfer":
+            raise OutOfMemoryError("out of memory")
+        if device == "cpu" and dtype is None:
+            raise RuntimeError("could not offload after OOM")
+
     net = Mock()
+    net.to.side_effect = move
     worker = PortraitMasker(net, device="cuda")
     inputs = []
 
     def predict(image):
         inputs.append((worker.device, image.size))
         if worker.device == "cuda":
-            raise torch.cuda.OutOfMemoryError("out of memory")
+            raise OutOfMemoryError("out of memory")
         return Image.new("L", image.size, 128)
 
     monkeypatch.setattr(worker, "_predict", predict)
-    monkeypatch.setattr(cutout, "on_gpu", lambda *a, **kw: nullcontext())
-    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     image = Image.new("RGB", (16, 20))
     assert worker(image).getextrema() == (128, 128)
     assert worker(image).size == image.size
-    assert inputs == [("cuda", image.size), ("cpu", image.size), ("cpu", image.size)]
-    net.to.assert_called_once_with("cpu", dtype=torch.float32)
+    devices = (["cuda"] if oom_at == "prediction" else []) + ["cpu", "cpu"]
+    assert inputs == [(device, image.size) for device in devices]
+    assert net.to.call_args_list == [call("cuda"), call("cpu"), call("cpu", dtype=torch.float32)]
