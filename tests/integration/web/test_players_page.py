@@ -9,21 +9,30 @@ import json
 import re
 import sqlite3
 from collections.abc import Iterator
-from dataclasses import dataclass
+from contextlib import closing
 from html import unescape
 from io import BytesIO
 from pathlib import Path
 
 import pytest
-from factories import ABROAD, NEWGEN, RIVAL, player
-from fastapi.testclient import TestClient
+from factories import ABROAD, NEWGEN, RIVAL, player, snapshot
 from PIL import Image
-from support.web import KOREAN_WINDOWS, client_for, fake_worker, post_player_action, synced
+from support.web import (
+    KOREAN_WINDOWS,
+    WorkerWebEnv,
+    client_for,
+    fake_worker,
+    players_world,
+    post_player_action,
+    synced,
+)
 
 from kitshot.core.classify import Why
 from kitshot.core.cutoffs import Met
+from kitshot.core.records import PlayerRecord
 from kitshot.i18n import Translator
-from kitshot.runtime.worker_service import WorkerService
+from kitshot.persistence.settings import load_settings
+from kitshot.pipeline.sync import run_sync
 from kitshot.web.messages import why_chip, why_chips, why_lines, why_sentence
 from kitshot.web.queries import PlayerPageFilter
 
@@ -39,20 +48,34 @@ MAIN = ("q", "club", "group", "picture", "photo", "sort")
 FOLDED = ("shown", "league", "ca_min", "ca_max", "pa_min", "pa_max", "origin", "role", "scope")
 
 
-@dataclass
-class Env:
-    client: TestClient
-    worker: WorkerService
-    db_path: Path
+def roster_env(config_file: Path, world: list[PlayerRecord]) -> Iterator[WorkerWebEnv]:
+    db_path = synced(config_file, world)
+    worker = fake_worker(config_file, db_path)
+    client = client_for(config_file, db_path, worker)
+    try:
+        yield WorkerWebEnv(client, db_path, worker)
+    finally:
+        client.close()
 
 
 @pytest.fixture
-def env(config_file: Path) -> Iterator[Env]:
-    db_path = synced(config_file, WORLD)
-    worker = fake_worker(config_file, db_path)
-    client = client_for(config_file, db_path, worker)
-    yield Env(client, worker, db_path)
-    client.close()
+def env(config_file: Path) -> Iterator[WorkerWebEnv]:
+    yield from roster_env(config_file, WORLD)
+
+
+@pytest.fixture
+def filter_env(config_file: Path) -> Iterator[WorkerWebEnv]:
+    yield from roster_env(config_file, players_world())
+
+
+@pytest.fixture
+def trial_players(filter_env: WorkerWebEnv, config_file: Path) -> list[tuple[str, str]]:
+    people = [player(2000 - i, name=f"Trial player {i:03d}", club_id=ABROAD) for i in range(101)]
+    with closing(filter_env.conn()) as conn:
+        run_sync(
+            conn, snapshot(people), load_settings(defaults_path=config_file), save_file="career.fm"
+        )
+    return [(str(p.unique_id), p.name) for p in people]
 
 
 def filter_form(page: str) -> str:
@@ -70,7 +93,111 @@ def names(html: str) -> list[str]:
     return re.findall(r'<(?:input|select) [^>]*name="(\w+)"', html)
 
 
-def test_the_main_filters_come_first_and_the_rest_fold_away(env: Env) -> None:
+def test_players_list_filters(filter_env: WorkerWebEnv) -> None:
+    def names(query: str) -> set[str]:
+        text = filter_env.client.get(f"/players?shown=everyone&{query}").text
+        return set(re.findall(r'<a href="/players/\d+">([^<]+)</a>', text))
+
+    # By default only the picture targets (Phase 17h): in a group or queued here.
+    listed = filter_env.client.get("/players").text
+    assert set(re.findall(r'<a href="/players/\d+">([^<]+)</a>', listed)) == {
+        "Mine Player",
+        "Rival Kid",
+    }
+    assert names("") == {"Mine Player", "Famous Striker", "Rival Kid", "Abroad Kid"}
+    assert names("scope=all") >= {"Womens Player"}
+    assert names("q=striker") == {"Famous Striker"}
+    assert names(f"q={STAR}") == {"Famous Striker"}
+    assert names("origin=newgen") == {"Rival Kid", "Abroad Kid"}
+    assert names("origin=existing") == {"Mine Player", "Famous Striker"}
+    assert names("league=mine") == {"Mine Player", "Rival Kid"}
+    assert names("league=other") == {"Famous Striker", "Abroad Kid"}
+    assert names(f"club_id={ABROAD}") == {"Famous Striker", "Abroad Kid"}
+    assert names(f"club=Club {RIVAL}") == {"Rival Kid"}
+    assert names("ca_min=100&ca_max=150") == {"Abroad Kid"}
+    assert names("pa_min=150&pa_max=160") == {"Rival Kid"}
+    assert names("group=a") == {"Mine Player"}
+    assert names("group=none") == {"Famous Striker", "Abroad Kid"}
+    assert names("picture=queued") == {"Mine Player", "Rival Kid"}
+    assert names("picture=yes") == set()
+    assert names("sort=name&page=99") == names("")  # past the last page: the last (Phase 17b)
+    assert filter_env.client.get("/players?ca_min=abc&league=bogus").status_code == 200
+
+
+def test_players_pager_preserves_filter_and_sort(
+    filter_env: WorkerWebEnv, trial_players: list[tuple[str, str]]
+) -> None:
+    first_url = "/players?q=Trial+player&shown=everyone&sort=name"
+    second_url = f"{first_url}&page=2"
+    rows = r'<a href="/players/(\d+)">([^<]+)</a>'
+    first = unescape(filter_env.client.get(first_url).text)
+    assert "101 players" in first
+    assert page_boxes(first) == [("jump-top", "2", "1"), ("jump-bottom", "2", "1")]
+    assert re.findall(rows, first) == trial_players[:100]
+    assert f'href="{second_url}" rel="next"' in first and 'rel="prev"' not in first
+    second = unescape(filter_env.client.get(second_url).text)
+    assert page_boxes(second) == [("jump-top", "2", "2"), ("jump-bottom", "2", "2")]
+    assert re.findall(rows, second) == trial_players[100:]
+    assert f'href="{first_url}" rel="prev"' in second and 'rel="next"' not in second
+
+
+def page_boxes(page: str) -> list[tuple[str, str, str]]:
+    """Each pager's page box on a page: its form, the last page and the page shown."""
+    return re.findall(
+        r'<input type="number" name="page" form="([^"]+)" min="1" max="(\d+)" value="(\d+)"', page
+    )
+
+
+def test_players_pager_jumps_to_a_typed_page(
+    filter_env: WorkerWebEnv, trial_players: list[tuple[str, str]]
+) -> None:
+    """Phase 17b: ‹ [ 1 ] / 2 › beside the count and under the list. The page box belongs to a
+    GET form carrying the filters, outside the bulk form (forms cannot nest); a page past the
+    last shows the last one, and one below the first the first."""
+    rows = r'<a href="/players/(\d+)">([^<]+)</a>'
+    page = unescape(
+        filter_env.client.get("/players?q=Trial+player&sort=name&group=any&shown=everyone").text
+    )
+    forms = dict(
+        re.findall(
+            r'<form id="(jump-\w+)" method="get" action="/players" novalidate data-pager hidden>'
+            r"(.*?)</form>",
+            page,
+        )
+    )
+    assert set(forms) == {"jump-top", "jump-bottom"}
+    hidden = r'<input type="hidden" name="([^"]+)" value="([^"]*)">'
+    for fields in forms.values():  # the filters as set, defaults left out, no page
+        assert re.findall(hidden, fields) == [
+            ("q", "Trial player"),
+            ("shown", "everyone"),
+            ("sort", "name"),
+        ]
+    bulk = page.index('id="bulk"')
+    assert page.index('<form id="jump-top"') < bulk < page.index('form="jump-top"')
+    assert page.index("</form>", bulk) < page.index('<form id="jump-bottom"')
+    assert re.search(r'101 players</span>\s*<nav class="pager"', page)
+
+    def jump(number: str) -> tuple[list[tuple[str, str]], list[tuple[str, str, str]]]:
+        typed = dict(re.findall(hidden, forms["jump-top"]), page=number)
+        text = unescape(filter_env.client.get("/players", params=typed).text)
+        return re.findall(rows, text), page_boxes(text)
+
+    assert jump("2") == (trial_players[100:], [("jump-top", "2", "2"), ("jump-bottom", "2", "2")])
+    assert jump("9999") == jump("2")  # past the last page: the last
+    assert jump("100001")[0] == trial_players[100:]
+    assert jump("0")[0] == trial_players[:100] and jump("-4")[0] == trial_players[:100]
+    assert jump("x")[0] == trial_players[:100]
+    # One page: no pager.
+    single = filter_env.client.get("/players?q=Trial+player+000&shown=everyone").text
+    assert "1 players" in single and page_boxes(single) == [] and "data-pager" not in single
+    korean = filter_env.client.get(
+        "/players?q=Trial+player&shown=everyone", headers=KOREAN_WINDOWS
+    ).text
+    assert 'aria-label="다음 쪽"' in korean and 'aria-label="쪽 번호"' in korean
+
+
+def test_the_main_filters_come_first_and_the_rest_fold_away(env: WorkerWebEnv) -> None:
     form = filter_form(env.client.get("/players").text)
     main, fold = form.split('<details class="filters-more">', 1)
     assert names(main) == list(MAIN)
@@ -96,7 +223,7 @@ def test_the_main_filters_come_first_and_the_rest_fold_away(env: Env) -> None:
     ],
 )
 def test_more_filters_opens_while_one_is_set_and_counts_them(
-    env: Env, query: str, count: int
+    env: WorkerWebEnv, query: str, count: int
 ) -> None:
     form = filter_form(env.client.get(f"/players?{query}").text)
     assert '<details class="filters-more" open>' in form
@@ -107,7 +234,7 @@ def test_more_filters_opens_while_one_is_set_and_counts_them(
     assert PlayerPageFilter.from_query(dict(p.split("=") for p in query.split("&"))).folded == count
 
 
-def test_folded_filters_keep_their_values(env: Env) -> None:
+def test_folded_filters_keep_their_values(env: WorkerWebEnv) -> None:
     form = filter_form(env.client.get("/players?ca_min=100&scope=all&league=mine").text)
     fold = form.split('<details class="filters-more" open>', 1)[1]
     assert re.search(r'name="ca_min" min="0" max="200" value="100"', fold)
@@ -115,7 +242,7 @@ def test_folded_filters_keep_their_values(env: Env) -> None:
     assert re.search(r'<option value="mine" selected>My league</option>', fold)
 
 
-def test_clear_is_a_button_while_a_filter_is_on_and_keeps_the_sort(env: Env) -> None:
+def test_clear_is_a_button_while_a_filter_is_on_and_keeps_the_sort(env: WorkerWebEnv) -> None:
     for query in ("", "?sort=name", "?page=2"):
         assert "filter-clear" not in env.client.get(f"/players{query}").text, query
     cleared = {
@@ -136,7 +263,7 @@ def test_clear_is_a_button_while_a_filter_is_on_and_keeps_the_sort(env: Env) -> 
     assert "상세 필터" in korean
 
 
-def test_the_bulk_bar_has_two_groups_shown_once_a_player_is_ticked(env: Env) -> None:
+def test_the_bulk_bar_has_two_groups_shown_once_a_player_is_ticked(env: WorkerWebEnv) -> None:
     bar = unescape(bulk_bar(env.client.get("/players").text))
     # The count alone until a tick: the actions and Clear selection are hidden (app.js).
     assert '<span class="ticked" data-ticked>0 ticked</span>' in bar
@@ -180,7 +307,7 @@ def test_the_bulk_bar_has_two_groups_shown_once_a_player_is_ticked(env: Env) -> 
         assert words in korean, words
 
 
-def test_draw_and_redraw_say_what_they_did(env: Env) -> None:
+def test_draw_and_redraw_say_what_they_did(env: WorkerWebEnv) -> None:
     env.worker.step()  # Mine Player (my club, group A) gets a picture
     r = post_player_action(
         env.client,
@@ -213,7 +340,7 @@ def rows(page: str) -> dict[str, str]:
     return {re.search(r'<a href="/players/\d+">([^<]+)</a>', r)[1]: r for r in found}
 
 
-def test_each_name_has_its_unique_id_to_copy(env: Env) -> None:
+def test_each_name_has_its_unique_id_to_copy(env: WorkerWebEnv) -> None:
     page = env.client.get("/players?shown=everyone").text
     for uid, row in ((MINE, rows(page)["Mine Player"]), (STAR, rows(page)["Famous Striker"])):
         assert re.search(
@@ -235,7 +362,7 @@ def texts(page: str) -> dict[str, str]:
     return json.loads(found[1])
 
 
-def test_no_picture_yet_shows_an_outline(env: Env) -> None:
+def test_no_picture_yet_shows_an_outline(env: WorkerWebEnv) -> None:
     page = env.client.get("/players").text
     outline = (
         '<span class="face none" role="img" title="No picture yet" aria-label="No picture yet">'
@@ -248,7 +375,9 @@ def test_no_picture_yet_shows_an_outline(env: Env) -> None:
     assert 'aria-label="아직 그림 없음"' in env.client.get("/players", headers=KOREAN_WINDOWS).text
 
 
-def test_custom_photo_is_shown_on_both_pages_and_keeps_the_ai_picture_in_history(env: Env) -> None:
+def test_custom_photo_is_shown_on_both_pages_and_keeps_the_ai_picture_in_history(
+    env: WorkerWebEnv,
+) -> None:
     env.worker.step()
     assert post_player_action(env.client, f"/players/{MINE}/flag").status_code == 303
     base = f"/custom-portraits/{MINE}"
@@ -276,7 +405,7 @@ def test_custom_photo_is_shown_on_both_pages_and_keeps_the_ai_picture_in_history
     assert "Mine Player" in rows(env.client.get("/players?picture=review").text)
 
 
-def hide_abilities(env: Env, hide: bool = True) -> None:
+def hide_abilities(env: WorkerWebEnv, hide: bool = True) -> None:
     """Settings' Hide CA/PA (display.hide_abilities), on by default; the tests' world shows them."""
     reply = env.client.post(
         "/settings/save", data={"display.hide_abilities": "on" if hide else "off"}
@@ -284,7 +413,7 @@ def hide_abilities(env: Env, hide: bool = True) -> None:
     assert reply.json()["ok"]
 
 
-def test_ca_and_pa_show_while_settings_do_not_hide_them(env: Env) -> None:
+def test_ca_and_pa_show_while_settings_do_not_hide_them(env: WorkerWebEnv) -> None:
     page = env.client.get("/players?shown=everyone").text
     assert "data-show-player-abilities" not in page and "data-player-ability" not in page
     head = page[page.index("<thead>") : page.index("</thead>")]
@@ -297,7 +426,7 @@ def test_ca_and_pa_show_while_settings_do_not_hide_them(env: Env) -> None:
     assert list(rows(page)) == ["Famous Striker", "Rival Kid", "Mine Player"]
 
 
-def test_hidden_ca_and_pa_leave_no_column_filter_or_sort(env: Env) -> None:
+def test_hidden_ca_and_pa_leave_no_column_filter_or_sort(env: WorkerWebEnv) -> None:
     """Hide CA/PA (user, 2026-11-29): nothing on the page gives them away, and the query string
     cannot ask for a range or an order by them."""
     hide_abilities(env)
@@ -322,7 +451,7 @@ def test_hidden_ca_and_pa_leave_no_column_filter_or_sort(env: Env) -> None:
     assert ">CA<" in env.client.get("/players?shown=everyone").text
 
 
-def test_the_player_page_says_draw_and_redraw_too(env: Env) -> None:
+def test_the_player_page_says_draw_and_redraw_too(env: WorkerWebEnv) -> None:
     """Draw and Redraw on a player's page as on the list's bar (Phase 17g, at the user's
     request); the Gallery's cards say Redraw too (test_gallery.py)."""
     page = unescape(env.client.get(f"/players/{STAR}").text)  # no picture yet
@@ -364,7 +493,9 @@ def listed(page: str) -> set[str]:
     return set(rows(page))
 
 
-def test_the_list_shows_the_picture_targets_and_everyone_is_one_choice_away(env: Env) -> None:
+def test_the_list_shows_the_picture_targets_and_everyone_is_one_choice_away(
+    env: WorkerWebEnv,
+) -> None:
     """D6: by default the people this app draws; a pre-existing star abroad with no group
     (Famous Striker) only under "Everyone in the save", which a search offers with its count."""
     page = env.client.get("/players").text
@@ -407,7 +538,7 @@ def why_cell(row: str) -> str:
     return found[1].strip()
 
 
-def test_why_chips_name_the_cut_each_player_met(env: Env) -> None:
+def test_why_chips_name_the_cut_each_player_met(env: WorkerWebEnv) -> None:
     page = rows(env.client.get("/players?shown=everyone").text)
     assert why_cell(page["Mine Player"]) == (
         '<span class="why-chip" title="In my club&#39;s first team">First team</span>'
@@ -434,7 +565,7 @@ def test_why_chips_name_the_cut_each_player_met(env: Env) -> None:
     assert "<tr><th>CA / PA</th><td>90 / 152</td></tr>" in detail
 
 
-def test_hidden_ca_and_pa_leave_the_cut_out_of_the_reasons(env: Env) -> None:
+def test_hidden_ca_and_pa_leave_the_cut_out_of_the_reasons(env: WorkerWebEnv) -> None:
     """ "My league", not "My league · PA 151+"; the player page has no CA / PA either."""
     hide_abilities(env)
     page = rows(env.client.get("/players").text)
@@ -475,7 +606,7 @@ def test_hidden_reasons_name_where_and_what_but_no_cut() -> None:
     assert why_lines({"why": league}, en, hide=True) == ["Newgen, in my league"]
 
 
-def test_legacy_reasons_with_ca_or_pa_go_while_they_are_hidden(env: Env) -> None:
+def test_legacy_reasons_with_ca_or_pa_go_while_they_are_hidden(env: WorkerWebEnv) -> None:
     """Rows with older reason text follow the same setting."""
     with sqlite3.connect(env.db_path) as conn:
         conn.execute("UPDATE players SET why = NULL WHERE unique_id = ?", (KID,))

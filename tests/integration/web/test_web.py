@@ -3,29 +3,38 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
 from typing import Any
 
 import pytest
 from factories import (
-    ABROAD,
     MANUAL_MODE,
     NEWGEN,
-    PLAIN_PERSONALITY,
-    RIVAL,
-    WOMENS,
     player,
     snapshot,
 )
 from fakes import FakeRenderer, FakeTagger
-from fastapi.testclient import TestClient
 from support.paths import ROOT
-from support.web import KOREAN_WINDOWS, post_player_action
+from support.web import (
+    ABROAD_KID,
+    B_NEWGEN,
+    BASE,
+    KOREAN_WINDOWS,
+    MINE,
+    STAR,
+    WOMAN,
+    WorkerWebEnv,
+    autosave,
+    client_for,
+    fake_worker,
+    players_world,
+    post_player_action,
+    response_form_token,
+)
 
 from kitshot.core.job_records import JobFilter
 from kitshot.core.records import Snapshot
@@ -43,64 +52,19 @@ from kitshot.persistence.settings import (
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import Worker
 from kitshot.runtime.sync_service import SyncService
-from kitshot.runtime.worker_service import WorkerService
-from kitshot.web.app import AppContext, SetupState, create_app
-
-MINE = 1001  # my club: A
-STAR = 1002  # pre-existing at another club: hand-picked only
-B_NEWGEN = NEWGEN + 2  # rival in my league, CA 90, PA 152: B
-WOMAN = NEWGEN + 6  # women's club
-ABROAD_KID = NEWGEN + 8  # abroad, CA 120: in no group until B's bar drops
-
-BASE = "http://127.0.0.1:8765"
-
-
-def world() -> list:
-    return [
-        player(MINE, name="Mine Player", age=29),
-        player(
-            STAR,
-            name="Famous Striker",
-            ca=185,
-            pa=190,
-            club_id=ABROAD,
-            personality=replace(PLAIN_PERSONALITY, pressure=17, temperament=4),
-        ),
-        player(B_NEWGEN, name="Rival Kid", ca=90, pa=152, club_id=RIVAL),
-        player(WOMAN, name="Womens Player", ca=100, pa=190, club_id=WOMENS),
-        player(ABROAD_KID, name="Abroad Kid", ca=120, pa=130, club_id=ABROAD),
-    ]
+from kitshot.web.app import AppContext, SetupState
 
 
 class FakeSource:
     def load(self, path: Path) -> Snapshot:
-        return snapshot(world(), file_name="career.fm")
+        return snapshot(players_world(), file_name="career.fm")
 
 
 @dataclass
-class Env:
-    client: TestClient
-    worker: WorkerService
+class Env(WorkerWebEnv):
     syncer: SyncService
     settings: Settings
     config: Path
-
-    def conn(self) -> sqlite3.Connection:
-        return db.connect(self.settings.paths.db_path)
-
-    def one(self, sql: str, *args: Any) -> Any:
-        c = self.conn()
-        try:
-            row = c.execute(sql, args).fetchone()
-            return None if row is None else row[0]
-        finally:
-            c.close()
-
-    def drain(self) -> None:
-        for _ in range(20):
-            if self.worker.step() > 0:
-                return
-        raise AssertionError("the worker never went idle")
 
 
 def make_env(config: Path, *, synced: bool) -> Env:
@@ -109,23 +73,14 @@ def make_env(config: Path, *, synced: bool) -> Env:
         conn = db.connect(settings.paths.db_path)
         # My league's cutoffs as numbers: the made-up league holds too few candidates for shares.
         set_overrides(conn, MANUAL_MODE, config)
-        run_sync(conn, snapshot(world()), load_settings(conn, config), save_file="career.fm")
+        run_sync(
+            conn, snapshot(players_world()), load_settings(conn, config), save_file="career.fm"
+        )
         conn.close()
-    worker = WorkerService(
-        settings.paths.db_path,
-        renderer_factory=FakeRenderer,
-        tagger_factory=FakeTagger,
-        defaults_path=config,
-        kits=load_kits(),
-        fm_check=lambda: False,
-    )
+    worker = fake_worker(config, settings.paths.db_path)
     syncer = SyncService(settings.paths.db_path, FakeSource, defaults_path=config)
-    app = create_app(AppContext(settings.paths.db_path, config, worker, syncer))
-    client = TestClient(app, base_url=BASE, follow_redirects=False)
-    token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/").text)
-    assert token is not None
-    client.headers["X-CSRF-Token"] = token[1]
-    return Env(client, worker, syncer, settings, config)
+    client = client_for(config, settings.paths.db_path, worker, syncer=syncer, token_path="/")
+    return Env(client, settings.paths.db_path, worker, syncer, settings, config)
 
 
 @pytest.fixture
@@ -183,119 +138,6 @@ def test_dashboard(env: Env) -> None:
     # Group A, then group B: both drawn without a request since Phase 4.
     assert "Mine Player" in text and "Latest pictures" in text
     assert "2 made, 0 sent to review" in env.client.get("/settings/advanced").text
-
-
-def test_players_list_filters(env: Env) -> None:
-    def names(query: str) -> set[str]:
-        text = env.client.get(f"/players?shown=everyone&{query}").text
-        return set(re.findall(r'<a href="/players/\d+">([^<]+)</a>', text))
-
-    # By default only the picture targets (Phase 17h): in a group or queued here.
-    listed = env.client.get("/players").text
-    assert set(re.findall(r'<a href="/players/\d+">([^<]+)</a>', listed)) == {
-        "Mine Player",
-        "Rival Kid",
-    }
-    assert names("") == {"Mine Player", "Famous Striker", "Rival Kid", "Abroad Kid"}
-    assert names("scope=all") >= {"Womens Player"}
-    assert names("q=striker") == {"Famous Striker"}
-    assert names(f"q={STAR}") == {"Famous Striker"}
-    assert names("origin=newgen") == {"Rival Kid", "Abroad Kid"}
-    assert names("origin=existing") == {"Mine Player", "Famous Striker"}
-    assert names("league=mine") == {"Mine Player", "Rival Kid"}
-    assert names("league=other") == {"Famous Striker", "Abroad Kid"}
-    assert names(f"club_id={ABROAD}") == {"Famous Striker", "Abroad Kid"}
-    assert names(f"club=Club {RIVAL}") == {"Rival Kid"}
-    assert names("ca_min=100&ca_max=150") == {"Abroad Kid"}
-    assert names("pa_min=150&pa_max=160") == {"Rival Kid"}
-    assert names("group=a") == {"Mine Player"}
-    assert names("group=none") == {"Famous Striker", "Abroad Kid"}
-    assert names("picture=queued") == {"Mine Player", "Rival Kid"}
-    assert names("picture=yes") == set()
-    assert names("sort=name&page=99") == names("")  # past the last page: the last (Phase 17b)
-    assert env.client.get("/players?ca_min=abc&league=bogus").status_code == 200
-
-
-def test_players_pager_preserves_filter_and_sort(env: Env) -> None:
-    people = [player(2000 - i, name=f"Trial player {i:03d}", club_id=ABROAD) for i in range(101)]
-    conn = env.conn()
-    try:
-        run_sync(conn, snapshot(people), env.settings, save_file="career.fm")
-    finally:
-        conn.close()
-
-    first_url = "/players?q=Trial+player&shown=everyone&sort=name"
-    second_url = f"{first_url}&page=2"
-    rows = r'<a href="/players/(\d+)">([^<]+)</a>'
-    expected = [(str(p.unique_id), p.name) for p in people]
-    first = unescape(env.client.get(first_url).text)
-    assert "101 players" in first
-    assert page_boxes(first) == [("jump-top", "2", "1"), ("jump-bottom", "2", "1")]
-    assert re.findall(rows, first) == expected[:100]
-    assert f'href="{second_url}" rel="next"' in first and 'rel="prev"' not in first
-    second = unescape(env.client.get(second_url).text)
-    assert page_boxes(second) == [("jump-top", "2", "2"), ("jump-bottom", "2", "2")]
-    assert re.findall(rows, second) == expected[100:]
-    assert f'href="{first_url}" rel="prev"' in second and 'rel="next"' not in second
-
-
-def page_boxes(page: str) -> list[tuple[str, str, str]]:
-    """Each pager's page box on a page: its form, the last page and the page shown."""
-    return re.findall(
-        r'<input type="number" name="page" form="([^"]+)" min="1" max="(\d+)" value="(\d+)"', page
-    )
-
-
-def test_players_pager_jumps_to_a_typed_page(env: Env) -> None:
-    """Phase 17b: ‹ [ 1 ] / 2 › beside the count and under the list. The page box belongs to a
-    GET form carrying the filters, outside the bulk form (forms cannot nest); a page past the
-    last shows the last one, and one below the first the first."""
-    people = [player(2000 - i, name=f"Trial player {i:03d}", club_id=ABROAD) for i in range(101)]
-    conn = env.conn()
-    try:
-        run_sync(conn, snapshot(people), env.settings, save_file="career.fm")
-    finally:
-        conn.close()
-    rows = r'<a href="/players/(\d+)">([^<]+)</a>'
-    expected = [(str(p.unique_id), p.name) for p in people]
-    page = unescape(
-        env.client.get("/players?q=Trial+player&sort=name&group=any&shown=everyone").text
-    )
-    forms = dict(
-        re.findall(
-            r'<form id="(jump-\w+)" method="get" action="/players" novalidate data-pager hidden>'
-            r"(.*?)</form>",
-            page,
-        )
-    )
-    assert set(forms) == {"jump-top", "jump-bottom"}
-    hidden = r'<input type="hidden" name="([^"]+)" value="([^"]*)">'
-    for fields in forms.values():  # the filters as set, defaults left out, no page
-        assert re.findall(hidden, fields) == [
-            ("q", "Trial player"),
-            ("shown", "everyone"),
-            ("sort", "name"),
-        ]
-    bulk = page.index('id="bulk"')
-    assert page.index('<form id="jump-top"') < bulk < page.index('form="jump-top"')
-    assert page.index("</form>", bulk) < page.index('<form id="jump-bottom"')
-    assert re.search(r'101 players</span>\s*<nav class="pager"', page)
-
-    def jump(number: str) -> tuple[list[tuple[str, str]], list[tuple[str, str, str]]]:
-        typed = dict(re.findall(hidden, forms["jump-top"]), page=number)
-        text = unescape(env.client.get("/players", params=typed).text)
-        return re.findall(rows, text), page_boxes(text)
-
-    assert jump("2") == (expected[100:], [("jump-top", "2", "2"), ("jump-bottom", "2", "2")])
-    assert jump("9999") == jump("2")  # past the last page: the last
-    assert jump("100001")[0] == expected[100:]
-    assert jump("0")[0] == expected[:100] and jump("-4")[0] == expected[:100]
-    assert jump("x")[0] == expected[:100]
-    # One page: no pager.
-    single = env.client.get("/players?q=Trial+player+000&shown=everyone").text
-    assert "1 players" in single and page_boxes(single) == [] and "data-pager" not in single
-    korean = env.client.get("/players?q=Trial+player&shown=everyone", headers=KOREAN_WINDOWS).text
-    assert 'aria-label="다음 쪽"' in korean and 'aria-label="쪽 번호"' in korean
 
 
 # A link to a whole picture: the master by image ID or a file (candidate, reference).
@@ -403,7 +245,7 @@ def test_stale_player_form_never_writes_to_either_career(env: Env, detail: bool)
     try:
         run_sync(
             conn,
-            snapshot(world(), career="two", file_name="two.fm"),
+            snapshot(players_world(), career="two", file_name="two.fm"),
             env.settings,
             save_file="two.fm",
             save_mtime=1_800_000_000.0,
@@ -829,13 +671,6 @@ def _settings_form(env: Env, **changes: Any) -> dict[str, Any]:
     return form
 
 
-def autosave(env: Env, **fields: str) -> dict[str, Any]:
-    """What the settings page's script posts when fields change, and the JSON answer."""
-    r = env.client.post("/settings/save", data=fields)
-    assert r.status_code == 200, r.text
-    return r.json()
-
-
 def test_settings_are_saved_as_they_change(env: Env) -> None:
     page = env.client.get("/settings/advanced").text
     assert 'name="cutoffs.everywhere.a_ca"' in page and 'name="ui.host"' not in page
@@ -856,7 +691,7 @@ def test_settings_are_saved_as_they_change(env: Env) -> None:
     assert page.count("data-autosave") == 5
     assert re.search(r"data-undo\s+disabled", page)  # nothing to undo yet
 
-    data = autosave(env, **{"cutoffs.everywhere.a_ca": "85"})
+    data = autosave(env.client, **{"cutoffs.everywhere.a_ca": "85"})
     assert data["ok"] and data["changed"]
     assert data["message"].startswith("Saved: Everywhere · Detailed CA 165+ → 85+.")
     # Rival Kid's queued B job becomes an A job, and Abroad Kid (CA 120) is queued at A.
@@ -876,7 +711,7 @@ def test_settings_are_saved_as_they_change(env: Env) -> None:
     assert env.one("SELECT group_name FROM jobs WHERE unique_id = ?", B_NEWGEN) == "a"
     assert load_settings(env.conn(), env.config).cutoffs.everywhere["a_ca"] == 85
 
-    again = autosave(env, **{"cutoffs.everywhere.a_ca": "85"})
+    again = autosave(env.client, **{"cutoffs.everywhere.a_ca": "85"})
     assert again["ok"] and not again["changed"] and again["message"] == "Nothing changed."
     # The page lists the change and offers to undo it.
     page = env.client.get("/settings/advanced").text
@@ -885,39 +720,39 @@ def test_settings_are_saved_as_they_change(env: Env) -> None:
 
 
 def test_autosave_refuses_bad_values_and_names_the_field(env: Env) -> None:
-    data = autosave(env, **{"cutoffs.everywhere.a_ca": "999"})
+    data = autosave(env.client, **{"cutoffs.everywhere.a_ca": "999"})
     assert not data["ok"] and data["errors"]["cutoffs.everywhere.a_ca"] == "must be from 1 to 200"
-    data = autosave(env, **{"cutoffs.everywhere.a_ca": "many"})
+    data = autosave(env.client, **{"cutoffs.everywhere.a_ca": "many"})
     assert data["errors"]["cutoffs.everywhere.a_ca"] == "needs a number, or - to switch it off"
-    data = autosave(env, **{"groups.b.candidates": "two"})
+    data = autosave(env.client, **{"groups.b.candidates": "two"})
     assert data["errors"] == {"groups.b.candidates": "needs a number"}
     # Values that only fail together blame the fields named; nothing is stored.
-    data = autosave(env, **{"body.short_below_cm": "200"})
+    data = autosave(env.client, **{"body.short_below_cm": "200"})
     assert list(data["errors"]) == ["body.short_below_cm"]
-    data = autosave(env, **{"age.staff.W03": "17"})  # below W02's 18
+    data = autosave(env.client, **{"age.staff.W03": "17"})  # below W02's 18
     assert list(data["errors"]) == ["age.staff.W03"]
     assert "must start at an older age than the one before" in data["error"]
     assert env.one("SELECT COUNT(*) FROM settings WHERE key != 'cutoffs.mode'") == 0
     # Fixing the field that blocked another saves both in one change.
-    data = autosave(env, **{"age.staff.W02": "16", "age.staff.W03": "17"})
+    data = autosave(env.client, **{"age.staff.W02": "16", "age.staff.W03": "17"})
     assert data["ok"] and env.one("SELECT COUNT(*) FROM settings_history") == 1
     # A checkbox is posted either way: empty is off.
-    autosave(env, **{"reference.enabled": ""})
+    autosave(env.client, **{"reference.enabled": ""})
     assert load_settings(env.conn(), env.config).reference.enabled is False
-    autosave(env, **{"reference.enabled": "on"})
+    autosave(env.client, **{"reference.enabled": "on"})
     assert load_settings(env.conn(), env.config).reference.enabled is True
-    assert not autosave(env, **{"reference.enabled": "maybe"})["ok"]
+    assert not autosave(env.client, **{"reference.enabled": "maybe"})["ok"]
     # The detail pass size is one of a few choices (Phase 10c).
-    data = autosave(env, **{"groups.a.detail_size": "smaller"})
+    data = autosave(env.client, **{"groups.a.detail_size": "smaller"})
     assert data["ok"] and data["fields"]["groups.a.detail_size"]["text"] == "smaller"
     assert load_settings(env.conn(), env.config).groups.a.detail_size() == (1152, 1472)
-    data = autosave(env, **{"groups.a.detail_size": "1152x1472"})
+    data = autosave(env.client, **{"groups.a.detail_size": "1152x1472"})
     assert not data["ok"] and "x1.5, smaller, off" in data["errors"]["groups.a.detail_size"]
 
 
 def test_undo_redo_and_undo_back_several_steps(env: Env) -> None:
-    autosave(env, **{"cutoffs.everywhere.a_ca": "150"})  # moves nobody in this world
-    autosave(env, **{"cutoffs.everywhere.b_ca": "110"})  # Abroad Kid (CA 120) joins B
+    autosave(env.client, **{"cutoffs.everywhere.a_ca": "150"})  # moves nobody in this world
+    autosave(env.client, **{"cutoffs.everywhere.b_ca": "110"})  # Abroad Kid (CA 120) joins B
     assert env.one("SELECT group_name FROM players WHERE unique_id = ?", ABROAD_KID) == "b"
 
     text = follow(env, env.client.post("/settings", data={"action": "undo"}))
@@ -965,7 +800,9 @@ def test_my_clubs_staff_on_the_players_pages(env: Env) -> None:
     conn = env.conn()
     run_sync(
         conn,
-        snapshot(world(), staff=[staff_member(NEWGEN + 100, name="Coach Rowe", job="coach")]),
+        snapshot(
+            players_world(), staff=[staff_member(NEWGEN + 100, name="Coach Rowe", job="coach")]
+        ),
         env.settings,
         save_file="career.fm",
     )
@@ -986,7 +823,7 @@ def test_youth_and_media_on_the_players_pages(env: Env) -> None:
     run_sync(
         conn,
         snapshot(
-            [*world(), player(1050, name="Kid Hale", age=17, team_slot=2)],
+            [*players_world(), player(1050, name="Kid Hale", age=17, team_slot=2)],
             staff=[staff_member(NEWGEN + 100, name="Coach Rowe", job="coach", female=False)],
             media=[media_person(2_002_097_912, female=False)],
         ),
@@ -1024,7 +861,7 @@ def test_photos_on_the_players_pages_and_the_dashboard(env: Env) -> None:
         state={"catalog": "v1", "configs": [], "folders": {}},
         index=PhotoIndex(frozenset({MINE}), frozenset({ABROAD_KID})),
     )
-    run_sync(conn, snapshot(world()), env.settings, save_file="career.fm", photos=scan)
+    run_sync(conn, snapshot(players_world()), env.settings, save_file="career.fm", photos=scan)
     conn.close()
 
     assert names("photo=game") == {"Mine Player"}
@@ -1056,7 +893,9 @@ def test_photos_on_the_players_pages_and_the_dashboard(env: Env) -> None:
         index=None,
         error="config unreadable",
     )
-    run_sync(conn, snapshot(world()), env.settings, save_file="career.fm", photos=incomplete)
+    run_sync(
+        conn, snapshot(players_world()), env.settings, save_file="career.fm", photos=incomplete
+    )
     conn.close()
     assert names("photo=facepack") == {"Abroad Kid"}
     assert names("photo=none") == set()
@@ -1148,7 +987,7 @@ def test_csrf_is_required_even_with_no_origin_or_same_origin(env: Env) -> None:
         assert env.client.post("/worker/pause", headers=headers).status_code == 403
     assert not env.worker.status().paused
     page = env.client.get("/")
-    token = re.search(r'name="csrf_token" value="([^"]+)"', page.text)[1]
+    token = response_form_token(page)
     assert page.headers["X-Frame-Options"] == "DENY"
     assert page.headers["Cache-Control"] == "no-store"
     # Real browser form submission, including downstream body parsing, without a header.

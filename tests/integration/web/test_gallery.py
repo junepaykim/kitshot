@@ -13,14 +13,12 @@ from typing import Any
 
 import pytest
 from factories import ABROAD, NEWGEN, RIVAL, player, snapshot
-from fastapi.testclient import TestClient
-from support.web import KOREAN_WINDOWS, client_for, fake_worker, synced
+from support.web import KOREAN_WINDOWS, WorkerWebEnv, client_for, fake_worker, synced
 
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import manual
 from kitshot.pipeline.sync import run_sync
-from kitshot.runtime.worker_service import WorkerService
 from kitshot.web import live, queries
 from kitshot.web.app import AppContext
 from kitshot.web.queries import GalleryFilter
@@ -34,18 +32,12 @@ WORLD = [
 
 
 @dataclass
-class Env:
-    client: TestClient
-    worker: WorkerService
-    db_path: Path
+class Env(WorkerWebEnv):
     config: Path
 
     def draw(self, n: int) -> None:
         for _ in range(n):
             self.worker.step()
-
-    def conn(self):
-        return db.connect(self.db_path)
 
     def jobs(self, uid: int) -> list[tuple[Any, ...]]:
         """The player's requested jobs still waiting, in every career."""
@@ -65,7 +57,7 @@ def env(config_file: Path) -> Iterator[Env]:
     db_path = synced(config_file, WORLD)
     worker = fake_worker(config_file, db_path)
     client = client_for(config_file, db_path, worker)
-    yield Env(client, worker, db_path, config_file)
+    yield Env(client, db_path, worker, config_file)
     client.close()
 
 

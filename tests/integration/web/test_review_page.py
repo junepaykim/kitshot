@@ -11,13 +11,11 @@ from pathlib import Path
 import pytest
 from factories import NEWGEN, RIVAL, player
 from fakes import FakeRenderer, FakeTagger
-from fastapi.testclient import TestClient
-from support.web import KOREAN_WINDOWS, client_for, post_player_action, synced
+from support.web import KOREAN_WINDOWS, WebEnv, client_for, post_player_action, synced
 
 from kitshot.core.job_records import JobFilter
 from kitshot.datasource.kits import load_kits
 from kitshot.i18n import Translator
-from kitshot.persistence import db
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import manual
@@ -35,15 +33,13 @@ WORLD = [
 
 
 @dataclass
-class Env:
-    client: TestClient
+class Env(WebEnv):
     config: Path
-    db_path: Path
 
     def draw(self, verdicts: list[str], groups: frozenset[str] = frozenset({"b"})) -> None:
         """Run the jobs of these groups (B) with the tagger answering these verdicts, then
         "pass"."""
-        conn = db.connect(self.db_path)
+        conn = self.conn()
         try:
             career = load_career(conn)
             assert career is not None
@@ -57,7 +53,7 @@ class Env:
             conn.close()
 
     def jobs(self, uid: int) -> list[tuple[str, str]]:
-        conn = db.connect(self.db_path)
+        conn = self.conn()
         try:
             rows = conn.execute(
                 "SELECT kind, status FROM jobs WHERE unique_id = ? ORDER BY id", (uid,)
@@ -71,7 +67,7 @@ class Env:
 def env(config_file: Path) -> Iterator[Env]:
     db_path = synced(config_file, WORLD)
     client = client_for(config_file, db_path)
-    e = Env(client, config_file, db_path)
+    e = Env(client, db_path, config_file)
     e.draw(["sensitive"] * 9)  # every candidate of the three kids fails, three times each
     yield e
     client.close()
@@ -141,7 +137,7 @@ def test_retry_new_face_and_never_for_many_at_once(env: Env) -> None:
     assert f'href="/players/{THREE}"' in players and f'href="/players/{ONE}"' not in players
     own = unescape(env.client.get(f"/players/{ONE}").text)
     assert ">in review</a>" not in own and "pinned: Never draw" in own
-    conn = db.connect(env.db_path)
+    conn = env.conn()
     try:
         assert conn.execute("SELECT pin FROM players WHERE unique_id = ?", (ONE,)).fetchone()[
             0
@@ -199,7 +195,7 @@ def test_the_candidates_side_by_side_with_the_picture_fm27_shows(env: Env) -> No
     # A new picture for a player who has one fails its checks: the current one is shown too.
     post(env, "retry", ONE)
     env.draw([])  # passes
-    conn = db.connect(env.db_path)
+    conn = env.conn()
     try:
         career = load_career(conn)
         assert career is not None

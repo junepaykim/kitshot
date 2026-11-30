@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from contextlib import closing
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from factories import MANUAL_MODE, NEWGEN, RIVAL, player, snapshot
+from factories import (
+    ABROAD,
+    MANUAL_MODE,
+    NEWGEN,
+    PLAIN_PERSONALITY,
+    RIVAL,
+    WOMENS,
+    player,
+    snapshot,
+)
 from fakes import FakeRenderer, FakeTagger
 from fastapi.testclient import TestClient
 from httpx import Response
@@ -24,6 +35,30 @@ from kitshot.web.app import AppContext, create_app
 
 BASE = "http://127.0.0.1:8765"
 KOREAN_WINDOWS = {"Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"}
+
+
+MINE = 1001  # my club: A
+STAR = 1002  # pre-existing at another club: hand-picked only
+B_NEWGEN = NEWGEN + 2  # rival in my league, CA 90, PA 152: B
+WOMAN = NEWGEN + 6  # women's club
+ABROAD_KID = NEWGEN + 8  # abroad, CA 120: in no group until B's bar drops
+
+
+def players_world() -> list[PlayerRecord]:
+    return [
+        player(MINE, name="Mine Player", age=29),
+        player(
+            STAR,
+            name="Famous Striker",
+            ca=185,
+            pa=190,
+            club_id=ABROAD,
+            personality=replace(PLAIN_PERSONALITY, pressure=17, temperament=4),
+        ),
+        player(B_NEWGEN, name="Rival Kid", ca=90, pa=152, club_id=RIVAL),
+        player(WOMAN, name="Womens Player", ca=100, pa=190, club_id=WOMENS),
+        player(ABROAD_KID, name="Abroad Kid", ca=120, pa=130, club_id=ABROAD),
+    ]
 
 
 def synced(config_file: Path, world: Sequence[PlayerRecord], *, shares: bool = False) -> Path:
@@ -117,10 +152,44 @@ class Opener:
         self.opened.append(path)
 
 
+def _career_field(client: TestClient, path: str) -> str:
+    field = re.search(r'name="career_id" value="(\d+)"', client.get(path).text)
+    assert field is not None, path
+    return field[1]
+
+
+@dataclass
+class WebEnv:
+    client: TestClient
+    db_path: Path
+
+    def conn(self) -> sqlite3.Connection:
+        """Open a connection owned by the caller."""
+        return db.connect(self.db_path)
+
+    def one(self, sql: str, *args: Any) -> Any:
+        with closing(self.conn()) as conn:
+            row = conn.execute(sql, args).fetchone()
+            return None if row is None else row[0]
+
+    def career_field(self, path: str = "/players") -> str:
+        return _career_field(self.client, path)
+
+
+@dataclass
+class WorkerWebEnv(WebEnv):
+    worker: WorkerService
+
+    def drain(self, limit: int = 20) -> None:
+        for _ in range(limit):
+            if self.worker.step() > 0:
+                return
+        raise AssertionError("worker never went idle")
+
+
 def post_player_action(
     client: TestClient, path: str, *, data: dict[str, Any] | None = None, **kwargs: Any
 ) -> Response:
     """Submit the career field from this client's player list, as its forms do."""
-    field = re.search(r'name="career_id" value="(\d+)"', client.get("/players").text)
-    assert field is not None
-    return client.post(path, data={"career_id": field[1], **(data or {})}, **kwargs)
+    career = _career_field(client, "/players")
+    return client.post(path, data={"career_id": career, **(data or {})}, **kwargs)

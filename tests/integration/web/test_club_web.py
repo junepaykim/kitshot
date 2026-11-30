@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
-from typing import Any
 
 import pytest
 from factories import (
@@ -24,8 +22,7 @@ from factories import (
     snapshot,
     staff_member,
 )
-from fastapi.testclient import TestClient
-from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker
+from support.web import BASE, KOREAN_WINDOWS, WorkerWebEnv, client_for, fake_worker, form_token
 
 from kitshot.core.records import PlayerRecord
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
@@ -36,8 +33,6 @@ from kitshot.pipeline.manual import unapply
 from kitshot.pipeline.reclassification import reclassify
 from kitshot.pipeline.sync import run_sync
 from kitshot.runtime.sync_service import SyncService
-from kitshot.runtime.worker_service import WorkerService
-from kitshot.web.app import AppContext, create_app
 
 FT_APPLIED = 1001
 FT_PHOTO = 1002
@@ -95,35 +90,11 @@ def club_snapshot(*, career: str = "one", file_name: str = "career.fm"):
 
 
 @dataclass
-class Env:
-    client: TestClient
-    worker: WorkerService
+class Env(WorkerWebEnv):
     settings: Settings
     config: Path
     career_id: int
     career_key: str
-
-    def conn(self) -> sqlite3.Connection:
-        return db.connect(self.settings.paths.db_path)
-
-    def one(self, sql: str, *args: Any) -> Any:
-        c = self.conn()
-        try:
-            row = c.execute(sql, args).fetchone()
-            return None if row is None else row[0]
-        finally:
-            c.close()
-
-    def career_id_from_page(self, path: str = "/club") -> str:
-        field = re.search(r'name="career_id" value="(\d+)"', self.client.get(path).text)
-        assert field is not None
-        return field[1]
-
-    def drain(self) -> None:
-        for _ in range(30):
-            if self.worker.step() > 0:
-                return
-        raise AssertionError("worker never went idle")
 
 
 @pytest.fixture
@@ -150,7 +121,7 @@ def env(config_file: Path) -> Iterator[Env]:
 
     worker = fake_worker(config_file, settings.paths.db_path)
     client = client_for(config_file, settings.paths.db_path, worker)
-    yield Env(client, worker, updated, config_file, career.id, career.key)
+    yield Env(client, settings.paths.db_path, worker, updated, config_file, career.id, career.key)
     client.close()
 
 
@@ -333,13 +304,13 @@ def test_kit_strip_renders_when_fm_install_dir_is_missing(
 
 def test_toggle_json_and_form_with_publish_and_unpublish(env: Env) -> None:
     # Draw FT_APPLIED first so a master and published PNG + config.xml mapping exist.
-    env.drain()
+    env.drain(limit=30)
     pack_dir = env.settings.paths.fm_user_dir / "graphics" / "kitshot" / env.career_key
     assert (pack_dir / f"{FT_APPLIED}.png").is_file()
     person_map = f'to="graphics/pictures/person/{FT_APPLIED}/portrait"'
     assert person_map in (pack_dir / "config.xml").read_text(encoding="utf-8")
 
-    cid = env.career_id_from_page()
+    cid = env.career_field("/club")
     # 1. JSON unapply: removes published PNG + mapping, keeps master, updates counts.
     r = env.client.post(
         f"/club/player/{FT_APPLIED}/toggle",
@@ -431,7 +402,7 @@ def test_toggle_json_and_form_with_publish_and_unpublish(env: Env) -> None:
 
 
 def test_redraw_controls_and_kit_banner_match_page_after_reapply(env: Env) -> None:
-    env.drain()
+    env.drain(limit=30)
     uid = FT_APPLIED
     conn = env.conn()
     try:
@@ -469,7 +440,7 @@ def test_redraw_controls_and_kit_banner_match_page_after_reapply(env: Env) -> No
         assert reply.status_code == 200
         assert reply.json()["state"] == "queued"
         assert reply.json()["row_html"].strip() in env.client.get(destination).text
-        env.drain()
+        env.drain(limit=30)
 
 
 def test_running_job_disables_toggle_button(env: Env) -> None:
@@ -493,7 +464,7 @@ def test_running_job_disables_toggle_button(env: Env) -> None:
     assert "is-running" in row_match[0]
     assert 'role="switch" aria-checked="true" disabled' in row_match[0]
 
-    cid = env.career_id_from_page()
+    cid = env.career_field("/club")
     r = env.client.post(
         f"/club/player/{FT_APPLIED}/toggle",
         data={"career_id": cid, "mode": "apply", "group": "b"},
@@ -504,7 +475,7 @@ def test_running_job_disables_toggle_button(env: Env) -> None:
 
 
 def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
-    cid = env.career_id_from_page()
+    cid = env.career_field("/club")
 
     # Bulk unapply
     r = env.client.post(
@@ -542,7 +513,7 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
     assert env.one("SELECT pin FROM players WHERE unique_id = ?", FT_PHOTO) is None
 
     # Draw queued portraits, then test bulk new-picture & new-face
-    env.drain()
+    env.drain(limit=30)
     r = env.client.post(
         "/club/action",
         data={"career_id": cid, "action": "new-picture", "uid": [str(FT_APPLIED)]},
@@ -553,7 +524,7 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
         == "redraw"
     )
 
-    env.drain()
+    env.drain(limit=30)
     r = env.client.post(
         "/club/action",
         data={"career_id": cid, "action": "new-face", "uid": [str(FT_APPLIED)]},
@@ -565,7 +536,7 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
     )
 
     # Simulate old-kit portrait ONLY on FT_APPLIED and verify banner + redraw-old-kit
-    env.drain()
+    env.drain(limit=30)
     conn = env.conn()
     try:
         conn.execute(
@@ -609,7 +580,7 @@ def test_policy_persists_with_history_undo_and_no_clobber(env: Env) -> None:
     finally:
         conn.close()
 
-    cid = env.career_id_from_page()
+    cid = env.career_field("/club")
 
     # 1. JSON save on first_team tab: set manual only "-" and ignore_at_my_club = on
     r = env.client.post(
@@ -700,7 +671,7 @@ def test_policy_persists_with_history_undo_and_no_clobber(env: Env) -> None:
 
 
 def test_csrf_rejection_and_career_mismatch(env: Env) -> None:
-    cid = env.career_id_from_page()
+    cid = env.career_field("/club")
 
     # Missing or wrong CSRF token -> 403 on all three POST endpoints
     saved_token = env.client.headers.pop("X-CSRF-Token")
@@ -763,7 +734,7 @@ def test_csrf_rejection_and_career_mismatch(env: Env) -> None:
 
 def test_en_and_ko_locales_render_club_and_settings_without_missing_keys(env: Env) -> None:
     # Switch first_team to "-" so Manual only text appears too.
-    cid = env.career_id_from_page()
+    cid = env.career_field("/club")
     assert (
         env.client.post(
             "/club/policy",
@@ -862,7 +833,7 @@ def test_native_policy_form_from_old_tab_preserves_other_edits(env: Env) -> None
 
 
 def test_row_responses_follow_filters_and_reflect_quick_actions(env: Env) -> None:
-    env.drain()
+    env.drain(limit=30)
     cid = str(env.career_id)
     data = {"career_id": cid, "uid": str(FT_APPLIED), "next": "/club?status=applied"}
     headers = {"Accept": "application/json"}
@@ -883,7 +854,7 @@ def test_row_responses_follow_filters_and_reflect_quick_actions(env: Env) -> Non
 
 
 def test_manual_policy_withdraws_pack_and_history_restores_it(env: Env) -> None:
-    env.drain()
+    env.drain(limit=30)
     uid = FT_APPLIED
     pack = env.settings.paths.fm_user_dir / "graphics" / "kitshot" / env.career_key
     png = pack / f"{uid}.png"
@@ -932,9 +903,8 @@ def test_manual_policy_withdraws_pack_and_history_restores_it(env: Env) -> None:
         raise AssertionError("pack reconciliation should not load a save")
 
     syncer = SyncService(env.settings.paths.db_path, no_save_read, defaults_path=env.config)
-    app = create_app(AppContext(env.settings.paths.db_path, env.config, syncer=syncer))
-    with TestClient(app, base_url=BASE, follow_redirects=False) as client:
-        token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/settings").text)[1]
+    with client_for(env.config, env.db_path, syncer=syncer, token_path=None) as client:
+        token = form_token(client)
         for action, expected in (("undo", True), ("redo", False)):
             assert (
                 client.post("/settings", data={"action": action, "csrf_token": token}).status_code
