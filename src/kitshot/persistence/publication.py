@@ -14,7 +14,7 @@ def mark_pending(conn: sqlite3.Connection) -> None:
 
 
 def first_portrait_policy_check(conn: sqlite3.Connection, career_id: int) -> bool:
-    """Check the on-disk pack once on upgrading. v0.2.0 could disagree with published_path.
+    """Check the on-disk pack once per policy revision, including stale copies without a path.
 
     Store this revision in the same transaction that queues the repair. The normal pending
     publication retry handles a crash before the replacement pack is written.
@@ -25,7 +25,7 @@ def first_portrait_policy_check(conn: sqlite3.Connection, career_id: int) -> boo
         " revision INTEGER NOT NULL, PRIMARY KEY (career_id, revision))"
     )
     added = conn.execute(
-        "INSERT OR IGNORE INTO portrait_policy_revisions (career_id, revision) VALUES (?, 1)",
+        "INSERT OR IGNORE INTO portrait_policy_revisions (career_id, revision) VALUES (?, 2)",
         (career_id,),
     )
     return (

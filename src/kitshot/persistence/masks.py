@@ -10,6 +10,7 @@ from pathlib import Path
 
 from kitshot.core.settings_values import CUTOUT_MODEL
 from kitshot.persistence.db import active_career_id, transaction
+from kitshot.persistence.image_checks import PASSED_SQL
 from kitshot.persistence.image_store import mark_pictures_changed
 from kitshot.persistence.publication import mark_pending
 
@@ -85,7 +86,7 @@ LEFT JOIN image_masks m ON m.image_id=i.id AND m.master_path=i.master_path AND m
 WHERE i.career_id=? AND i.is_current=1 AND i.master_path IS NOT NULL
       AND {_WITHOUT_CUSTOM}
       AND i.master_path NOT LIKE '%-rejected.png'
-      AND CASE WHEN json_valid(i.check_result) THEN json_extract(i.check_result,'$.passed') END=1
+      AND {PASSED_SQL}
 ORDER BY i.id
 """
 

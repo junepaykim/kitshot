@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sqlite3
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -190,13 +191,21 @@ def _career(conn: sqlite3.Connection) -> None:
     )
 
 
-def _image(conn: sqlite3.Connection, uid: int, group: str, master: str, current: int = 1) -> None:
+def _image(
+    conn: sqlite3.Connection,
+    uid: int,
+    group: str,
+    master: str,
+    current: int = 1,
+    *,
+    passed: bool = True,
+) -> None:
     conn.execute(
         "INSERT INTO images (career_id, unique_id, version, reason, group_name, model, prompt,"
-        " negative_prompt, seed, master_path, is_current, created_at)"
+        " negative_prompt, seed, master_path, is_current, created_at, check_result)"
         " VALUES (1, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM images WHERE unique_id = ?),"
-        " 'initial', ?, 'm', 'p', 'n', 1, ?, ?, '')",
-        (uid, uid, group, master, current),
+        " 'initial', ?, 'm', 'p', 'n', 1, ?, ?, '', ?)",
+        (uid, uid, group, master, current, json.dumps({"passed": passed})),
     )
 
 
@@ -209,7 +218,7 @@ def test_publish_career_is_idempotent(conn: sqlite3.Connection, tmp_path: Path) 
     _image(conn, 10, "a", "masters/a.png")
     _image(conn, 20, "b", "masters/b.png")
     _image(conn, 30, "a", "masters/missing.png")
-    _image(conn, 40, "a", "masters/a.png", current=0)  # a rejected picture: never published
+    _image(conn, 40, "a", "masters/a.png", current=0, passed=False)
 
     first = publish_career(conn, 1, "k", fm, SIZES, data_dir=data)
     folder = fm / "graphics" / "kitshot" / "k"
@@ -411,8 +420,9 @@ def _two_careers(conn: sqlite3.Connection, data: Path) -> None:
     _image(conn, 11, "b", "masters/a.png")
     conn.execute(
         "INSERT INTO images (career_id, unique_id, version, reason, group_name, model, prompt,"
-        " negative_prompt, seed, master_path, is_current, created_at)"
-        " VALUES (2, 10, 1, 'initial', 'a', 'm', 'p', 'n', 1, 'masters/a.png', 1, '')"
+        " negative_prompt, seed, master_path, is_current, created_at, check_result)"
+        " VALUES (2, 10, 1, 'initial', 'a', 'm', 'p', 'n', 1, 'masters/a.png', 1, '',"
+        " '{\"passed\":true}')"
     )
 
 

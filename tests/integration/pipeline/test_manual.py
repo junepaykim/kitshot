@@ -27,7 +27,7 @@ from PIL import Image
 from kitshot.core.job_records import JobFilter
 from kitshot.datasource import photos
 from kitshot.datasource.kits import load_kits
-from kitshot.persistence import photo_index, publication
+from kitshot.persistence import image_checks, photo_index, publication
 from kitshot.persistence.db import transaction
 from kitshot.persistence.image_store import ImageStore
 from kitshot.persistence.jobs import load_career
@@ -803,7 +803,13 @@ def test_pick_shows_another_candidate_and_the_automatic_pick_comes_back(env: Env
         "seed": other["seed"],
     }
     assert check["auto"]["master"] == v2["master_path"] and check["auto"]["seed"] == v2["seed"]
-    assert manual.restorable(row["master_path"], check)
+    assert image_checks.restorable(
+        row["master_path"],
+        check,
+        version=row["version"],
+        seed=row["seed"],
+        render=json.loads(row["render"]),
+    )
 
     # Picking the check's own choice again puts its master (the detail pass) back.
     manual.pick_candidate(

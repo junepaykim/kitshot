@@ -76,6 +76,8 @@ def test_state_migration_preserves_history_constraints_and_restored_sheet() -> N
     db.migrate(conn)
     images_after = [tuple(r) for r in conn.execute("SELECT * FROM images ORDER BY id")]
     assert [r[: len(images_before[0])] for r in images_after] == images_before
+    qc = conn.execute("SELECT json_type(check_result, '$.passed') FROM images ORDER BY id")
+    assert [r[0] for r in qc] == ["true", "true"]
     assert [r[len(images_before[0]) :] for r in images_after] == [
         ("woman", "3:4", None, "studio"),
         ("woman", "3:4", None, "studio"),
@@ -281,9 +283,8 @@ def test_active_career_falls_back_to_the_last_synced(with_career: sqlite3.Connec
     assert db.active_career_id(conn) == 1  # a known save time beats none
 
 
-def test_phase_5_migration_republishes_square_pictures_and_can_record_a_restore() -> None:
-    """Every picture before Phase 5 is square: they are marked unpublished, so the next
-    publish writes them again as 3:4 crops."""
+def test_phase_5_migration_marks_square_pictures_unpublished_and_adds_restore_fields() -> None:
+    """The square remains in history with the QC evidence the older database recorded."""
     conn = sqlite3.connect(":memory:", isolation_level=None)
     conn.row_factory = sqlite3.Row
     for script in db.MIGRATIONS[:4]:
@@ -302,6 +303,7 @@ def test_phase_5_migration_republishes_square_pictures_and_can_record_a_restore(
     assert db.migrate(conn) == len(db.MIGRATIONS)
     row = conn.execute("SELECT * FROM images").fetchone()
     assert row["published_path"] is None and row["is_current"] == 1
+    assert row["check_result"] is None  # No migration supplies QC evidence for a legacy row.
     assert row["restored_at"] is None and row["restored_group"] is None
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE images SET restored_group = 'x'")

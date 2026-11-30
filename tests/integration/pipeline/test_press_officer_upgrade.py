@@ -64,7 +64,8 @@ def _legacy_database(path: Path, published: Path, master: Path | str) -> None:
         conn.execute(
             "INSERT INTO images (career_id, unique_id, version, reason, group_name, traits_version,"
             " model, prompt, negative_prompt, seed, master_path, published_path, is_current,"
-            " created_at) VALUES (1, ?, 1, 'initial', 'b', 1, 'm', 'p', '', 123, ?, ?, 1, '')",
+            " created_at, check_result) VALUES (1, ?, 1, 'initial', 'b', 1, 'm', 'p', '',"
+            " 123, ?, ?, 1, '', '{\"passed\":true}')",
             (STORED_ID, str(master), str(published)),
         )
         conn.executemany(
@@ -149,8 +150,9 @@ def test_upgrade_keeps_a_player_already_using_the_corrected_id(
         )
         conn.execute(
             "INSERT INTO images (career_id, unique_id, version, reason, group_name, model,"
-            " prompt, negative_prompt, seed, master_path, is_current, created_at)"
-            " VALUES (1, ?, 1, 'initial', 'a', 'm', 'captain portrait', '', 456, ?, 1, '')",
+            " prompt, negative_prompt, seed, master_path, is_current, created_at, check_result)"
+            " VALUES (1, ?, 1, 'initial', 'a', 'm', 'captain portrait', '', 456, ?, 1, '',"
+            " '{\"passed\":true}')",
             (GAME_ID, str(master)),
         )
     with closing(db.connect(path)) as conn:

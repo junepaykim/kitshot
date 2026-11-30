@@ -18,10 +18,9 @@ from kitshot.core.settings_values import Settings
 from kitshot.core.swatch import skin_shade
 from kitshot.core.traits import CharacterSheet, personality_from_json, personality_leans
 from kitshot.datasource import kits
-from kitshot.persistence import club_queries, photo_index, player_queries
+from kitshot.persistence import club_queries, image_checks, photo_index, player_queries
 from kitshot.persistence.jobs import QUEUE_ORDER
 from kitshot.persistence.player_queries import SORTS
-from kitshot.pipeline.manual import restorable
 
 LEAGUES = {
     "any": "any league",
@@ -198,7 +197,7 @@ def player_detail(
     personality = personality_from_json(player.pop("personality", None))
     player["personality"] = None if personality is None else asdict(personality)
     images = [
-        _image(row)
+        _image(row, data_dir)
         for row in conn.execute(
             "SELECT i.*, c.name AS club FROM images i"
             " LEFT JOIN clubs c ON c.career_id = i.career_id AND c.club_id = i.club_id"
@@ -210,7 +209,7 @@ def player_detail(
         image["restorable"] = (
             data_dir is not None
             and not image["is_current"]
-            and restorable(image["master_path"], image["check"])
+            and image["qc_passed"]
             and (data_dir / image["master_path"]).is_file()
         )
     # The sheet the current picture was drawn from (its version, and the men's sheet for a man);
@@ -266,10 +265,15 @@ def player_detail(
     }
 
 
-def _image(row: sqlite3.Row) -> dict[str, Any]:
+def _image(row: sqlite3.Row, data_dir: Path | None = None) -> dict[str, Any]:
     image = dict(row)
-    image["check"] = json.loads(image.pop("check_result") or "{}")
-    image["render"] = json.loads(image.get("render") or "{}")
+    check = image_checks.json_record(image.pop("check_result"))
+    render = image_checks.json_record(image["render"])
+    image["qc_passed"] = image_checks.selected_master_passed(
+        row, check, render, data_dir, restoring=not row["is_current"]
+    )
+    image["check"] = check or {}
+    image["render"] = render or {}
     image["rejected"] = bool(
         image["master_path"] and image["master_path"].endswith("-rejected.png")
     )

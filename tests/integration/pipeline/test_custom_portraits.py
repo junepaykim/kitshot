@@ -123,8 +123,8 @@ def test_register_replace_clear_preserves_ai_history_and_external_pack(
     Image.new("RGB", (30, 40), "blue").save(master)
     conn.execute(
         "INSERT INTO images (career_id, unique_id, version, reason, group_name, model, prompt,"
-        " negative_prompt, seed, master_path, is_current, created_at)"
-        " VALUES (1,42,1,'initial','c','m','p','n',1,?,1,'')",
+        " negative_prompt, seed, master_path, is_current, created_at, check_result)"
+        " VALUES (1,42,1,'initial','c','m','p','n',1,?,1,'','{\"passed\":true}')",
         (str(master),),
     )
     publish.publish_active(conn, s)

@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING
 
 from kitshot.core.classify import portrait_protection, whys_from_json
 from kitshot.core.settings_values import ASPECTS
-from kitshot.persistence import masks, publication
+from kitshot.persistence import image_checks, masks, publication
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.image_store import mark_pictures_changed
 from kitshot.platform import native
@@ -352,7 +352,7 @@ class PublishReport:
     facepack_kept: int = 0
     """People whose Kitshot portrait is left out in favor of an external facepack."""
     withdrawn: int = 0
-    """Kitshot copies removed for a protected photo or a Never draw pin."""
+    """Kitshot copies removed because the generated portrait can no longer be published."""
 
     @property
     def changed(self) -> bool:
@@ -415,6 +415,10 @@ def _current_pictures(
         params += (json.dumps(list(selected)),)
     return conn.execute(
         "SELECT i.id, i.unique_id, i.group_name, i.master_path, i.published_path, i.aspect,"
+        " i.version, i.seed, i.render, i.model, i.prompt, i.negative_prompt,"
+        " EXISTS (SELECT 1 FROM custom_portraits cp"
+        " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id) AS custom,"
+        f" CASE WHEN {image_checks.PASSED_SQL} THEN i.check_result END AS accepted_check,"
         " i.published_background, m.status AS mask_status, m.source_sha256,"
         " CASE WHEN m.status='done' THEN m.mask_path END AS mask_path,"
         " m.source_size, m.source_mtime_ns,"
@@ -426,8 +430,6 @@ def _current_pictures(
         " LEFT JOIN players p ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
         " LEFT JOIN photos ph ON ph.unique_id = i.unique_id"
         " WHERE i.career_id = ? AND i.is_current = 1"
-        " AND NOT EXISTS (SELECT 1 FROM custom_portraits cp"
-        " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id)"
         + (" AND i.published_path IS NOT NULL" if published_only else "")
         + where
         + " ORDER BY i.unique_id",
@@ -435,7 +437,18 @@ def _current_pictures(
     )
 
 
-def _protection(row: sqlite3.Row, ignore_at_my_club: bool) -> str | None:
+def _withheld_reason(
+    row: sqlite3.Row, ignore_at_my_club: bool, data_dir: Path | None
+) -> str | None:
+    if not image_checks.selected_master_passed(
+        row,
+        image_checks.json_record(row["accepted_check"]),
+        image_checks.json_record(row["render"]),
+        data_dir,
+    ):
+        return "quality_check"
+    if row["custom"]:
+        return "custom"
     # Other exclusions (such as leaving the managed club) retain historical portraits.
     if (
         row["at_my_club"]
@@ -459,15 +472,17 @@ def publication_needs_reconciliation(
     ignore_at_my_club: bool,
     *,
     selected: Collection[int] | None = None,
+    data_dir: Path | None = None,
 ) -> bool:
     """On startup check already published copies for withdrawals. After a pin action,
     check the selected people for both withdrawals and restorations of their masters.
     """
     rows = _current_pictures(conn, career_id, published_only=selected is None, selected=selected)
-    return any(
-        (row["published_path"] is not None) != (_protection(row, ignore_at_my_club) is None)
-        for row in rows
-    )
+    for row in rows:
+        reason = _withheld_reason(row, ignore_at_my_club, data_dir)
+        if reason != "custom" and (row["published_path"] is not None) != (reason is None):
+            return True
+    return False
 
 
 @lru_cache(maxsize=4096)
@@ -509,7 +524,9 @@ def _plan(
     kept: list[tuple[int, int, str | None]] = []
     facepack_kept = 0
     for r in _current_pictures(conn, career_id):
-        if reason := _protection(r, ignore_at_my_club):
+        if reason := _withheld_reason(r, ignore_at_my_club, data_dir):
+            if reason == "custom":
+                continue  # Keep a valid generated copy for when the user clears the override.
             kept.append((r["id"], r["unique_id"], r["published_path"]))
             facepack_kept += reason == "facepack"
             continue
@@ -1012,6 +1029,7 @@ def unpublish(
     *,
     active: bool = True,
     ignore_at_my_club: bool = False,
+    data_dir: Path | None = None,
 ) -> bool:
     """Remove a player's published picture and mapping; FM27 then shows its own photo again.
 
@@ -1037,7 +1055,7 @@ def unpublish(
     ids = [
         r["unique_id"]
         for r in _current_pictures(conn, career_id, published_only=True)
-        if not _protection(r, ignore_at_my_club)
+        if not _withheld_reason(r, ignore_at_my_club, data_dir)
     ]
     changed = write_config(folder, ids if active else (), fm_user_dir) if folder.exists() else False
     return existed or changed

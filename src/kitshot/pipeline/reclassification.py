@@ -371,7 +371,7 @@ def reconcile_facepacks(conn: sqlite3.Connection, settings: Settings) -> bool:
             classify_and_plan(conn, career_id, settings, only=ids)
     if active is not None and (
         publication.first_portrait_policy_check(conn, active)
-        or publication_needs_reconciliation(conn, active, ignore)
+        or publication_needs_reconciliation(conn, active, ignore, data_dir=settings.paths.data_dir)
     ):
         publication.mark_pending(conn)
         return True

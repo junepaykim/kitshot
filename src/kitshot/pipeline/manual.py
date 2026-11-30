@@ -51,7 +51,7 @@ from typing import Any
 from kitshot.core.age import age_wording, audience
 from kitshot.core.classify import GROUP_RANK, Group
 from kitshot.core.settings_values import Settings
-from kitshot.persistence import club_queries, jobs, publication
+from kitshot.persistence import club_queries, image_checks, jobs, publication
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.image_store import mark_pictures_changed, save_png
 from kitshot.persistence.sheet_store import select_sheet
@@ -227,7 +227,11 @@ def _pin_transaction(
     with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
         yield current
         republish = publication_needs_reconciliation(
-            conn, career_id, current.facepacks.ignore_at_my_club, selected=selected
+            conn,
+            career_id,
+            current.facepacks.ignore_at_my_club,
+            selected=selected,
+            data_dir=current.paths.data_dir,
         )
         if republish:
             publication.mark_pending(conn)
@@ -659,6 +663,7 @@ def remove_picture(
             fm_user_dir,
             active=active,
             ignore_at_my_club=current.facepacks.ignore_at_my_club,
+            data_dir=current.paths.data_dir,
         )
         classify_and_plan(conn, career_id, current, only=(uid,))
     return removed
@@ -833,15 +838,23 @@ def restore_picture(
             raise ManualError(
                 f"v{version} is already the current picture", "already_current", version=version
             )
-        if not restorable(img["master_path"], json.loads(img["check_result"] or "{}")):
+        check = image_checks.json_record(img["check_result"])
+        render = image_checks.json_record(img["render"])
+        if (
+            img["master_path"]
+            and not (data_dir / img["master_path"]).is_file()
+            and image_checks.restorable(
+                img["master_path"], check, version=version, seed=img["seed"], render=render
+            )
+        ):
+            raise ManualError(
+                f"v{version}'s picture file is missing from data/", "file_missing", version=version
+            )
+        if not image_checks.selected_master_passed(img, check, render, data_dir, restoring=True):
             raise ManualError(
                 f"v{version} failed the quality check; it is never published",
                 "failed_check",
                 version=version,
-            )
-        if not (data_dir / img["master_path"]).is_file():
-            raise ManualError(
-                f"v{version}'s picture file is missing from data/", "file_missing", version=version
             )
         group = p["group_name"] or img["group_name"]
         band = age_wording(p["age"], group, bool(p["at_my_club"]), current.age, **audience(p))
@@ -919,27 +932,33 @@ def pick_candidate(
                 version=img["version"],
             )
         version = img["version"]
-        check = json.loads(img["check_result"] or "{}")
-        cand = next(
-            (
-                c
-                for c in check.get("candidates", [])
-                if c.get("attempt") == attempt and c.get("index") == index
-            ),
-            None,
-        )
+        check = image_checks.json_record(img["check_result"]) or {}
+        cand = image_checks.candidate(check, attempt, index)
         if cand is None:
             raise ManualError(
                 f"v{version} has no candidate {attempt}/{index}", "no_candidate", version=version
             )
-        if not cand.get("passed") or not restorable(img["master_path"], check):
+        master = img["master_path"]
+        source = image_checks.source_path(master, version, cand) if master else None
+        if (
+            not image_checks.passed(check)
+            or not image_checks.passed(cand)
+            or not source
+            or master.endswith("-rejected.png")
+        ):
             raise ManualError(
                 "that candidate failed the quality check; it is never published",
                 "candidate_failed",
             )
-        chosen = check.get("chosen") or {}
+        chosen = check.get("chosen")
+        if not isinstance(chosen, dict) or chosen.get("seed") != img["seed"]:
+            raise ManualError("invalid selected candidate", "candidate_failed")
         if (chosen.get("attempt"), chosen.get("index")) != (attempt, index):
-            _choose(conn, data_dir, img, check, cand, attempt, index)
+            _choose(conn, data_dir, img, check, cand, source)
+        elif not image_checks.selected_master_passed(
+            img, check, image_checks.json_record(img["render"]), data_dir
+        ):
+            raise ManualError("the selected master failed the quality check", "candidate_failed")
         elif img["published_path"] is not None:
             raise ManualError(
                 f"that candidate is already v{version}'s picture",
@@ -956,49 +975,56 @@ def _choose(
     img: sqlite3.Row,
     check: dict[str, Any],
     cand: dict[str, Any],
-    attempt: int,
-    index: int,
+    source: str,
 ) -> None:
-    """Make the candidate the picture's master, waiting to be published (in the caller's
-    transaction)."""
+    """Select the checked base candidate or the original (possibly detailed) automatic master."""
     version = img["version"]
-    chosen = check.get("chosen") or {}
+    attempt, index, seed = cand["attempt"], cand["index"], cand["seed"]
+    folder = Path(source).parent.parent
+    original = (folder / f"v{version:03d}.png").as_posix()
     auto = check.get("auto")
-    if auto is not None and (auto.get("attempt"), auto.get("index")) == (attempt, index):
-        master, seed = auto["master"], auto["seed"]
+    if auto is None:
+        if img["master_path"].replace("\\", "/") != original:
+            raise ManualError("invalid automatic master", "candidate_failed")
+        auto = {**check["chosen"], "master": original}
+    if not isinstance(auto, dict):
+        raise ManualError("invalid automatic pick", "candidate_failed")
+    automatic = (auto.get("attempt"), auto.get("index")) == (attempt, index)
+    if automatic:
+        recorded = auto.get("master")
+        if (
+            not isinstance(recorded, str)
+            or recorded.replace("\\", "/") != original
+            or auto.get("seed") != seed
+        ):
+            raise ManualError("invalid automatic pick", "candidate_failed")
+        master = original
+        check.pop("auto")
+    else:
+        master = (folder / f"v{version:03d}-pick-a{attempt}c{index}.png").as_posix()
+        check["auto"] = auto
+    check["chosen"] = {"attempt": attempt, "index": index, "seed": seed}
+    if not image_checks.restorable(
+        master, check, version=version, seed=seed, render=image_checks.json_record(img["render"])
+    ):
+        raise ManualError("the selected master failed the quality check", "candidate_failed")
+    if automatic:
         if not (data_dir / master).is_file():
             raise ManualError(
-                f"v{version}'s picture file is missing from data/",
-                "file_missing",
-                version=version,
+                f"v{version}'s picture file is missing from data/", "file_missing", version=version
             )
-        del check["auto"]
-    else:
-        folder = Path(img["master_path"]).parent
-        master = (folder / f"v{version:03d}-pick-a{attempt}c{index}.png").as_posix()
-        seed = int(cand["seed"])
-        if not (data_dir / master).is_file():
-            source = Path(str(cand.get("path") or ""))
-            if (
-                source.is_absolute()
-                or ".." in source.parts
-                or source.parts[:1] != ("masters",)
-                or not (data_dir / source).is_file()
-            ):
-                raise ManualError(
-                    f"v{version}'s candidate file is missing from data/",
-                    "candidate_missing",
-                    version=version,
-                )
-            _write_pick(data_dir / source, data_dir / master, img, seed, attempt, index)
-        if auto is None:
-            check["auto"] = {
-                "attempt": chosen.get("attempt"),
-                "index": chosen.get("index"),
-                "seed": img["seed"],
-                "master": img["master_path"],
-            }
-    check["chosen"] = {"attempt": attempt, "index": index, "seed": seed}
+        if not image_checks.png_matches(data_dir / master, img, seed, None):
+            raise ManualError("invalid automatic master", "candidate_failed")
+    elif (data_dir / source).is_file():
+        _write_pick(data_dir / source, data_dir / master, img, seed, attempt, index)
+    elif not image_checks.png_matches(
+        data_dir / master, img, seed, {"attempt": attempt, "index": index}
+    ):
+        raise ManualError(
+            f"v{version}'s candidate file is missing from data/",
+            "candidate_missing",
+            version=version,
+        )
     conn.execute(
         "UPDATE images SET master_path = ?, seed = ?, published_path = NULL,"
         " check_result = ?, flagged_at = NULL WHERE id = ?",
@@ -1023,10 +1049,3 @@ def _write_pick(
         "picked": {"attempt": attempt, "index": index},
     }
     save_png(dest, picture, meta)
-
-
-def restorable(master_path: str | None, check: dict) -> bool:
-    """Whether a picture passed its check and so may be shown in FM27 again."""
-    if not master_path or master_path.endswith("-rejected.png"):
-        return False
-    return bool(check.get("passed"))
