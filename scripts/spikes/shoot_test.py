@@ -102,7 +102,7 @@ def main() -> None:
     prepare_environment()
     from PIL import Image, ImageDraw
 
-    from kitshot.pipeline.worker import AnimagineRenderer
+    from kitshot.render.renderer import AnimagineRenderer
 
     RUN.mkdir(parents=True, exist_ok=True)
     settings = load_settings()

@@ -171,7 +171,7 @@ def quantised_unet(kind: str) -> tuple[torch.nn.Module, int]:
     """A second UNet with its transformer-block Linear layers in FP8 or INT8, on the GPU."""
     from diffusers import UNet2DConditionModel
 
-    from kitshot.pipeline.worker import MODEL_REPO
+    from kitshot.render.renderer import MODEL_REPO
 
     unet = UNet2DConditionModel.from_pretrained(
         MODEL_REPO, subfolder="unet", dtype=torch.float16, use_safetensors=True
@@ -194,8 +194,8 @@ def weight_only_unet() -> tuple[torch.nn.Module, int]:
     """A second UNet quantised exactly as AnimagineRenderer does by default."""
     from diffusers import UNet2DConditionModel
 
-    from kitshot.pipeline.worker import INT8_SCOPE, MODEL_REPO
     from kitshot.render.quantise import quantise_linears
+    from kitshot.render.renderer import INT8_SCOPE, MODEL_REPO
 
     unet = UNet2DConditionModel.from_pretrained(
         MODEL_REPO, subfolder="unet", dtype=torch.float16, use_safetensors=True
@@ -208,7 +208,7 @@ def bf16_unet() -> torch.nn.Module:
     """A second UNet in bf16, casting the pipeline's fp16 inputs and its output."""
     from diffusers import UNet2DConditionModel
 
-    from kitshot.pipeline.worker import MODEL_REPO
+    from kitshot.render.renderer import MODEL_REPO
 
     unet = UNet2DConditionModel.from_pretrained(
         MODEL_REPO, subfolder="unet", dtype=torch.bfloat16, use_safetensors=True
@@ -285,7 +285,7 @@ def render(name: str) -> None:
         sys.exit(f"render the baseline first: {sys.argv[0]} render {BASE}")
     from PIL import Image
 
-    from kitshot.pipeline.worker import AnimagineRenderer
+    from kitshot.render.renderer import AnimagineRenderer
 
     out_dir = RUN / name
     out_dir.mkdir(parents=True, exist_ok=True)

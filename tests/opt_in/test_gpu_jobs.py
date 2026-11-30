@@ -86,7 +86,8 @@ def _env(conn: sqlite3.Connection, settings: Any, tmp_path: Path, model: str, ge
 
 def _worker(conn: sqlite3.Connection, s: Any, model: str, renderer: Any, tagger: Any) -> Any:
     from kitshot.datasource.kits import load_kits
-    from kitshot.pipeline.worker import Worker, load_career
+    from kitshot.persistence.jobs import load_career
+    from kitshot.pipeline.worker import Worker
 
     def built(key: str) -> Any:
         assert key == model  # the worker asks for the model the settings name
@@ -125,7 +126,7 @@ def _denoiser(renderer: Any) -> Any:
 
 def _run_one(w: Any, gender: str) -> tuple[Any, sqlite3.Row]:
     """Runs the queued job of UID; returns its preview and the picture it made current."""
-    from kitshot.pipeline.worker import JobFilter
+    from kitshot.core.job_records import JobFilter
 
     mine = JobFilter(groups=frozenset({"a"}), my_club_only=True)
     (preview,) = [p for p in w.preview(mine) if p.job.unique_id == UID]

@@ -763,7 +763,7 @@ def test_the_active_career_is_the_one_with_the_newest_save(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:
     from kitshot.persistence.db import active_career_id
-    from kitshot.pipeline.worker import load_career
+    from kitshot.persistence.jobs import load_career
 
     one = sync(conn, snapshot(world(), career="one"), settings, save_mtime=2_000.0).career
     # Career two is synced later, from an older save (say `kitshot sync --save`).

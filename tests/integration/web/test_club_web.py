@@ -30,11 +30,11 @@ from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker
 from kitshot.core.records import PlayerRecord
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
 from kitshot.persistence import db
+from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import Settings, load_settings, set_overrides
 from kitshot.pipeline.manual import unapply
 from kitshot.pipeline.reclassification import reclassify
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import load_career
 from kitshot.runtime.sync_service import SyncService
 from kitshot.runtime.worker_service import WorkerService
 from kitshot.web.app import AppContext, create_app

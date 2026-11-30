@@ -59,7 +59,7 @@ from kitshot.core.wardrobe import Outfit, media_pose, outfit_for
 from kitshot.persistence import jobs, masks
 from kitshot.persistence.db import transaction
 from kitshot.persistence.image_store import ImageStore, master_dir, reference_problem
-from kitshot.persistence.jobs import JobGone, load_career, queued_jobs
+from kitshot.persistence.jobs import JobGone, queued_jobs
 from kitshot.persistence.sheet_store import (
     load_man_sheet,
     load_sheet,
@@ -74,50 +74,13 @@ from kitshot.platform.locking import LockBusy, file_lock
 from kitshot.platform.memory import release_free_memory
 from kitshot.render import quality_checks as qc
 from kitshot.render.picture import crop_to_aspect, face_box
-from kitshot.render.renderer import (
-    HEIGHT,
-    INT8_SCOPE,
-    MODEL_REPO,
-    WIDTH,
-    AnimagineRenderer,
-    Reference,
-    Renderer,
-    Tagger,
-)
+from kitshot.render.renderer import Reference, Renderer, Tagger
 from kitshot.runtime.contracts import LogFn, print_line
 
 MAX_ATTEMPTS = 3
 PRE_ENCODE_JOBS = 32
 """How many jobs' prompts one trip of the text encoders encodes: the job about to run and
 the next ones in the queue (`Renderer.prepare`, `prompt_cache`)."""
-
-# Compatibility exports for CLI, tests and experiments.
-__all__ = [
-    "HEIGHT",
-    "INT8_SCOPE",
-    "MAX_ATTEMPTS",
-    "MODEL_REPO",
-    "PRE_ENCODE_JOBS",
-    "WIDTH",
-    "AnimagineRenderer",
-    "Career",
-    "Job",
-    "JobFilter",
-    "JobGone",
-    "JobOutcome",
-    "Preview",
-    "Reference",
-    "Renderer",
-    "RunSummary",
-    "Tagger",
-    "Worker",
-    "WorkerBusy",
-    "fm_running",
-    "load_career",
-    "master_dir",
-    "queued_jobs",
-    "worker_lock",
-]
 
 if TYPE_CHECKING:
     from PIL.Image import Image

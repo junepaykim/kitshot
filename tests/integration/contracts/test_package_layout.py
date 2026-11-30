@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import ast
-import importlib
 import inspect
 import os
 import subprocess
@@ -118,68 +117,6 @@ runpy.run_module('kitshot.venv_check', run_name='__main__')
     assert not list(package.iterdir())
 
 
-WEB_EXPORTS = [
-    ("age", "core.age", "WORDINGS audience table_name"),
-    ("classify", "core.classify", "Group"),
-    ("db", "persistence.db", "ACTIVE_CAREER_ORDER connect"),
-    (
-        "folder_setup",
-        "setup.folder_setup",
-        "LocalFileError RealDisk check_folder value_to_write write_local_path",
-    ),
-    ("hardware", "setup.hardware", "Hardware changes recommend"),
-    (
-        "manual",
-        "pipeline.manual",
-        (
-            "DEFAULT_GROUP ManualError cancel generate new_face new_picture new_pictures "
-            "remove_picture restorable restore_picture retry set_pin"
-        ),
-    ),
-    ("models", "setup.models", "DownloadStatus ModelDownload ModelsStatus REPOS gigabytes"),
-    ("native", "platform.native", "status"),
-    ("photos", "persistence.photo_index", "player_counts status"),
-    ("planner", "core.planner", "REFERENCE_KINDS reference_scale"),
-    ("platform_info", "platform.platform_info", "Kind current"),
-    ("poller", "runtime.poller", "UNSUPPORTED_ADVICE"),
-    ("publish", "pipeline.publish", "PublishError RELOAD_HINT"),
-    (
-        "settings",
-        "persistence.settings",
-        (
-            "DETAIL_SIZES Settings SettingsError folder_not_set_message is_fixed "
-            "load_defaults load_settings local_label local_path"
-        ),
-    ),
-    (
-        "settings_history",
-        "pipeline.settings_history",
-        "Outcome can_redo can_undo entries redo save save_defaults undo",
-    ),
-    (
-        "traits",
-        "core.traits",
-        "CharacterSheet TRAIT_TABLES eyes_drawn_round personality_from_json personality_leans",
-    ),
-    ("worker", "pipeline.worker", "Career load_career"),
-    ("service", "runtime.policy", "BUSY_TIMEOUT_MS"),
-    ("service", "runtime.worker_service", "GPU_FAULT_ADVICE"),
-    ("service", "runtime.poller_service", "PollerService"),
-    ("service", "runtime.sync_service", "SyncService"),
-    ("service", "runtime.contracts", "WorkerControl"),
-]
-
-
-@pytest.mark.parametrize(("legacy", "canonical", "names"), WEB_EXPORTS)
-def test_web_compatibility_exports_keep_the_canonical_objects(
-    legacy: str, canonical: str, names: str
-) -> None:
-    facade = importlib.import_module("kitshot." + legacy)
-    implementation = importlib.import_module("kitshot." + canonical)
-    for name in names.split():
-        assert getattr(facade, name) is getattr(implementation, name), name
-
-
 def test_app_context_reexport_preserves_positional_constructor() -> None:
     from kitshot.web.app import AppContext
     from kitshot.web.context import AppContext as CanonicalContext
@@ -218,35 +155,81 @@ def test_app_context_reexport_preserves_positional_constructor() -> None:
     assert all(getattr(minimal, name) is None for name in names[1:])
 
 
-def test_web_imports_canonical_modules_and_keeps_composition_out_of_handlers() -> None:
-    """Include imports inside functions and TYPE_CHECKING, including relative imports."""
-    web = ROOT / "src" / "kitshot" / "web"
-    facades = {f"kitshot.{legacy}" for legacy, _, _ in WEB_EXPORTS}
+WEB = ROOT / "src" / "kitshot" / "web"
+# Root packages lead to their domain implementations. Only locations and package
+# metadata live in root modules that the web app may use directly.
+WEB_ROOT_IMPORTS = {path.parent.name for path in WEB.parent.glob("*/__init__.py")} | {
+    "locations",
+    "__init__",
+}
+
+
+def web_import_violations(path: Path, source: str) -> list[str]:
+    """Walk nested and type-only imports and resolve them in the module's own package."""
+    package = ".".join(path.parent.relative_to(ROOT / "src").parts)
     violations = []
-    for path in sorted(web.rglob("*.py")):
-        package = ".".join(path.parent.relative_to(ROOT / "src").parts)
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                base = node.module or ""
-                if node.level:
-                    base = resolve_name("." * node.level + base, package)
-                names = [base, *(f"{base}.{alias.name}" for alias in node.names)]
-            else:
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                base = resolve_name("." * node.level + base, package)
+            names = [base]
+            for alias in node.names:
+                if base == "kitshot" and alias.name == "__version__":
+                    continue  # Package metadata supplied by kitshot.__getattr__.
+                names.append(f"{base}.{alias.name}")
+        else:
+            continue
+        for name in names:
+            parts = name.split(".")
+            if len(parts) < 2 or parts[0] != "kitshot":
                 continue
-            for name in names:
-                forbidden = any(
-                    name == facade or name.startswith(facade + ".") for facade in facades
-                )
-                if path != web / "app.py":
-                    forbidden |= name == "kitshot.web.app" or name.startswith("kitshot.web.app.")
-                    if "routes" not in path.relative_to(web).parts:
-                        forbidden |= name == "kitshot.web.routes" or name.startswith(
-                            "kitshot.web.routes."
-                        )
-                if forbidden:
-                    violations.append(f"{path.relative_to(ROOT)}:{node.lineno}: imports {name}")
+            forbidden = parts[1] not in WEB_ROOT_IMPORTS
+            if path != WEB / "app.py":
+                forbidden |= parts[1:3] == ["web", "app"]
+                if "routes" not in path.relative_to(WEB).parts:
+                    forbidden |= parts[1:3] == ["web", "routes"]
+            if forbidden:
+                violations.append(f"{path.relative_to(ROOT)}:{node.lineno}: imports {name}")
+    return violations
+
+
+def test_web_imports_canonical_modules_and_keeps_composition_out_of_handlers() -> None:
+    violations = [
+        violation
+        for path in sorted(WEB.rglob("*.py"))
+        for violation in web_import_violations(path, path.read_text(encoding="utf-8"))
+    ]
     assert not violations, "Web imports must follow the dependency boundaries:\n" + "\n".join(
         violations
     )
+
+
+@pytest.mark.parametrize(
+    ("file", "source", "forbidden"),
+    [
+        ("routes/example.py", "import kitshot.cli as launcher", "kitshot.cli"),
+        ("routes/example.py", "from ... import app_window", "kitshot.app_window"),
+        (
+            "example.py",
+            "if TYPE_CHECKING:\n    from kitshot import future_facade",
+            "kitshot.future_facade",
+        ),
+        ("routes/example.py", "def lazy():\n    from ..app import create_app", "kitshot.web.app"),
+        ("example.py", "from . import routes", "kitshot.web.routes"),
+    ],
+)
+def test_web_boundary_rejects_forbidden_imports(file: str, source: str, forbidden: str) -> None:
+    violations = web_import_violations(WEB / file, source)
+    assert any(message.endswith("imports " + forbidden) for message in violations)
+
+
+def test_web_boundary_allows_package_metadata_locations_and_domain_imports() -> None:
+    source = """
+from kitshot import __version__, locations
+from kitshot.locations import PROJECT_ROOT
+from kitshot.persistence import db
+"""
+    assert web_import_violations(WEB / "routes" / "example.py", source) == []

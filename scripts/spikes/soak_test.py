@@ -43,11 +43,11 @@ sys.path.insert(0, str(ROOT / "tests"))  # the made-up players' builders
 from factories import NEWGEN, RIVAL, player, snapshot
 
 from kitshot.persistence import db
+from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import DEFAULTS_PATH, load_settings
 from kitshot.pipeline import manual
 from kitshot.pipeline.manual import ManualError
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import load_career
 from kitshot.runtime.logging import log_to_file
 from kitshot.runtime.worker_process import WorkerProxy, worker_command
 

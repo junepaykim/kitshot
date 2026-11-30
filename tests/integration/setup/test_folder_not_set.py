@@ -18,8 +18,10 @@ from kitshot.persistence import db
 from kitshot.persistence.settings import DEFAULTS_PATH, Paths, Settings, load_settings
 from kitshot.pipeline.publish import FolderNotSetError as PublishFolderNotSet
 from kitshot.pipeline.publish import PublishError, publish_pack, unpublish
+from kitshot.runtime.contracts import FAILED
 from kitshot.runtime.poller import FolderNotSetError, NoSaveError, sync_save
-from kitshot.service import FAILED, PollerService, SyncService
+from kitshot.runtime.poller_service import PollerService
+from kitshot.runtime.sync_service import SyncService
 
 NOT_SET = "FM27's folder is not set and was not found on this PC"
 

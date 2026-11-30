@@ -99,12 +99,14 @@ def draw(model: str, gender: str, cases: list[Case], tagger: Any) -> list[dict[s
     """Draws one model's cases through the worker; returns a row per current picture."""
     from factories import NEWGEN, club, player, snapshot
 
+    from kitshot.core.job_records import JobFilter
     from kitshot.core.settings_values import PictureSettings, StyleSettings
     from kitshot.datasource.kits import load_kits
     from kitshot.persistence import db
+    from kitshot.persistence.jobs import load_career
     from kitshot.persistence.settings import Paths, load_settings
     from kitshot.pipeline.sync import run_sync
-    from kitshot.pipeline.worker import JobFilter, Worker, load_career
+    from kitshot.pipeline.worker import Worker
     from kitshot.platform.memory import release_free_memory
     from kitshot.runtime.dependencies import default_renderer
 

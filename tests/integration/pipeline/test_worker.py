@@ -22,21 +22,16 @@ from factories import (
 from fakes import FakeRenderer, FakeTagger
 from PIL import Image
 
+from kitshot.core.job_records import JobFilter
 from kitshot.core.prompt import CONTENT_NEGATIVE, YOUNG_NEGATIVE
 from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
 from kitshot.core.traits import personality_to_json, sample_sheet
 from kitshot.datasource.kits import load_kits
+from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import Paths, PersonalitySettings, Settings, set_overrides
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import (
-    MAX_ATTEMPTS,
-    JobFilter,
-    Worker,
-    WorkerBusy,
-    load_career,
-    worker_lock,
-)
+from kitshot.pipeline.worker import MAX_ATTEMPTS, Worker, WorkerBusy, worker_lock
 
 OLD_HAND = 1001  # my club, 29: W08
 KEEPER = 1002  # my club goalkeeper, 17: W02 (under 18)
@@ -132,8 +127,8 @@ def env(conn: sqlite3.Connection, settings: Settings, tmp_path: Path) -> Env:
 
 
 def test_changed_selection_is_rejected_then_fresh_job_runs(env: Env) -> None:
+    from kitshot.persistence.jobs import JobGone
     from kitshot.pipeline import manual
-    from kitshot.pipeline.worker import JobGone
 
     w, renderer, _ = env.worker()
     selected = next(j for j in w.runnable(MINE) if j.unique_id == OLD_HAND)
@@ -147,8 +142,8 @@ def test_changed_selection_is_rejected_then_fresh_job_runs(env: Env) -> None:
 
 
 def test_same_request_replaced_in_same_second_invalidates_selection(env: Env) -> None:
+    from kitshot.persistence.jobs import JobGone
     from kitshot.pipeline import manual
-    from kitshot.pipeline.worker import JobGone
 
     w, renderer, _ = env.worker()
     manual.new_face(env.conn, w.career.id, OLD_HAND, env.settings, now=123)
@@ -161,7 +156,7 @@ def test_same_request_replaced_in_same_second_invalidates_selection(env: Env) ->
 
 @pytest.mark.parametrize("column,value", [("present", 0), ("in_scope", 0), ("pin", "never")])
 def test_claim_rechecks_player_eligibility(env: Env, column: str, value: object) -> None:
-    from kitshot.pipeline.worker import JobGone
+    from kitshot.persistence.jobs import JobGone
 
     w, renderer, _ = env.worker()
     selected = w.runnable(MINE)[0]

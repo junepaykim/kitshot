@@ -18,7 +18,7 @@ from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
 
 from kitshot.persistence import db
 from kitshot.runtime.contracts import SyncControl, SyncStatus, WorkerControl, WorkerStatus
-from kitshot.service import WorkerService
+from kitshot.runtime.worker_service import WorkerService
 from kitshot.web.app import AppContext, create_app
 
 PAGES = ("/", "/club", "/gallery", "/players", "/review", "/log", "/settings", "/settings/advanced")

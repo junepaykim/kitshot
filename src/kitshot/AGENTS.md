@@ -17,9 +17,9 @@ Use the web/datasource guides for HTTP, adapters and bundled kit data; use
 
 ## Package boundaries
 
-- Implement in the domain packages. Top-level `db.py`, `manual.py`, `hardware.py`, etc.
-  are compatibility exports for remaining consumers; preserve their canonical object
-  identity until those consumers move. Do not put new behavior in those facades.
+- Import implementations from their owning domain packages. Keep the root for package
+  metadata, shared locations and launcher entry points. Web modules may use package
+  metadata and `locations`; routes and helpers must keep app composition in `web/app.py`.
 - `persistence/` owns SQLite, settings loading and image/sheet storage; `pipeline/`
   orchestrates sync, manual actions, rendering jobs and publication. Keep UI/CLI imports
   out of those layers; runtime composition connects them to the front ends.
@@ -63,7 +63,7 @@ Use the web/datasource guides for HTTP, adapters and bundled kit data; use
   Restore commits its sheet/image selection before publishing. Keep both numeric and
   `r-` FM portrait mappings for each published person.
 - `datasource/photos.py` scans FM files. Read stored photo counts and scan status from
-  `persistence/photo_index.py`, the source for the `kitshot.photos` compatibility exports.
+  `persistence/photo_index.py`.
 
 ## Runtime and rendering gotchas
 

@@ -56,7 +56,7 @@ MODES = ("per-job", "batch", "resident")
 
 
 def main(args: list[str]) -> None:
-    from kitshot.pipeline.worker import AnimagineRenderer, Reference
+    from kitshot.render.renderer import AnimagineRenderer, Reference
 
     mode = args[0] if args else ""
     tag = args[args.index("--tag") + 1] if "--tag" in args else "after"

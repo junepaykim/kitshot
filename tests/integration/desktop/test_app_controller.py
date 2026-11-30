@@ -20,7 +20,7 @@ from kitshot.desktop.app_controller import (
     dot_for,
 )
 from kitshot.persistence.jobs import Job
-from kitshot.service import SyncStatus
+from kitshot.runtime.contracts import SyncStatus
 
 STATES = (
     "starting",

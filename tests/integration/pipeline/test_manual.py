@@ -24,11 +24,13 @@ from factories import (
 from fakes import FakeRenderer, FakeTagger
 from PIL import Image
 
+from kitshot.core.job_records import JobFilter
 from kitshot.datasource import photos
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import photo_index, publication
 from kitshot.persistence.db import transaction
 from kitshot.persistence.image_store import ImageStore
+from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import Paths, Settings, set_overrides
 from kitshot.pipeline import manual
 from kitshot.pipeline.custom_portraits import clear_portrait, normalize_picture, set_portrait
@@ -36,7 +38,7 @@ from kitshot.pipeline.manual import ManualError
 from kitshot.pipeline.publish import publish_active
 from kitshot.pipeline.reclassification import reclassify, reconcile_facepacks
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import JobFilter, Worker, load_career
+from kitshot.pipeline.worker import Worker
 from kitshot.web import queries
 
 MINE = 1001  # pre-existing at my club: A

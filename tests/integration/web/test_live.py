@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
 
 from kitshot.runtime.contracts import SyncControl, SyncStatus
-from kitshot.service import WorkerService
+from kitshot.runtime.worker_service import WorkerService
 from kitshot.web import live
 from kitshot.web.app import AppContext, close_streams, create_app
 

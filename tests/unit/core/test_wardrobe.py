@@ -30,7 +30,7 @@ from kitshot.core.wardrobe import (
     track_jacket_words,
 )
 from kitshot.datasource.kits import Kit, load_kits
-from kitshot.qc import expectation
+from kitshot.render.quality_checks import expectation
 
 COLCHESTER = Kit(shirt=("blue", "white"), pattern="stripes", shorts="blue")
 RED = Kit(shirt=("red",), shorts="white")

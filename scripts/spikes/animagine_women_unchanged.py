@@ -49,12 +49,14 @@ def run(src: Path, out: Path) -> None:
     assert Path(kitshot.__file__).resolve().is_relative_to(src.resolve() / "src"), kitshot.__file__
     from factories import RIVAL, media_person, player, snapshot, staff_member
 
+    from kitshot.core.job_records import JobFilter
     from kitshot.datasource.kits import load_kits
     from kitshot.persistence import db
+    from kitshot.persistence.jobs import load_career
     from kitshot.persistence.settings import Paths, load_settings
     from kitshot.pipeline import manual
     from kitshot.pipeline.sync import run_sync
-    from kitshot.pipeline.worker import JobFilter, Worker, load_career
+    from kitshot.pipeline.worker import Worker
     from kitshot.render.renderer import AnimagineRenderer
     from kitshot.render.tagger import Eva02Tagger
 

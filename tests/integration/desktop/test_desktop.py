@@ -489,7 +489,7 @@ def test_a_crash_is_logged_and_shown_with_the_logs_path(
 
 
 def test_a_crash_goes_to_the_log_file_once_there_is_one(tmp_path: Path) -> None:
-    from kitshot.service import log_to_file
+    from kitshot.runtime.logging import log_to_file
 
     log = log_to_file(tmp_path)
     shown: list[str] = []

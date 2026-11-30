@@ -22,7 +22,8 @@ from kitshot.core.records import Snapshot
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence.settings import DEFAULTS_PATH, load_defaults, load_settings
 from kitshot.runtime.contracts import WorkerStatus
-from kitshot.service import SyncService, WorkerService
+from kitshot.runtime.sync_service import SyncService
+from kitshot.runtime.worker_service import WorkerService
 from kitshot.setup.hardware import Hardware
 from kitshot.setup.models import ModelsStatus, files_for
 from kitshot.web import guide

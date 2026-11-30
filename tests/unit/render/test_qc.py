@@ -9,12 +9,12 @@ from fakes import BACKDROPS, backdrop
 from fakes import figure as figure_on
 from PIL import Image, ImageDraw
 
-from kitshot import qc
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.traits import CharacterSheet
 from kitshot.datasource.kits import Kit
 from kitshot.persistence.settings import MyClubSettings
-from kitshot.qc import (
+from kitshot.render import quality_checks as qc
+from kitshot.render.quality_checks import (
     CheckResult,
     TagResult,
     best,

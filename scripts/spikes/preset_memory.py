@@ -63,9 +63,9 @@ def one_cap(
     from kitshot.core.style import portrait_prompt
     from kitshot.core.traits import sample_sheet
     from kitshot.datasource.kits import Kit
-    from kitshot.pipeline.worker import Reference
     from kitshot.render import quality_checks as qc
     from kitshot.render.picture import crop_to_aspect, face_box
+    from kitshot.render.renderer import Reference
     from kitshot.render.tagger import Eva02Tagger
     from kitshot.runtime.dependencies import default_renderer
     from kitshot.setup import hardware

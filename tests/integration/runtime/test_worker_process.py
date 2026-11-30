@@ -25,7 +25,7 @@ from kitshot.persistence.jobs import Job
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.sync import run_sync
 from kitshot.runtime import worker_process
-from kitshot.runtime.contracts import LogLine
+from kitshot.runtime.contracts import Exit, LogLine, WorkerStatus
 from kitshot.runtime.supervision import RestartPolicy
 from kitshot.runtime.worker_process import (
     ChildLink,
@@ -37,7 +37,6 @@ from kitshot.runtime.worker_process import (
     status_to_json,
     worker_command,
 )
-from kitshot.service import Exit, WorkerStatus
 
 FAST = RestartPolicy(backoff=(0.05,))
 

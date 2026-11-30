@@ -156,8 +156,7 @@ def test_every_model_the_settings_offer_has_a_list() -> None:
 
 
 def test_the_files_are_those_the_code_loads() -> None:
-    from kitshot import qc
-    from kitshot.render import renderer, zimage
+    from kitshot.render import renderer, tagger, zimage
 
     image_repo = {
         "animagine": renderer.ANIMAGINE.repo,
@@ -167,7 +166,7 @@ def test_the_files_are_those_the_code_loads() -> None:
     for model, repo in image_repo.items():
         names = {f.label for f in files_for(model)}
         assert files_for(model)[0].repo == repo
-        assert f"{qc.TAGGER_REPO}/selected_tags.csv" in names
+        assert f"{tagger.TAGGER_REPO}/selected_tags.csv" in names
         adapter = f"{renderer.IPA_REPO}/{renderer.IPA_SUBFOLDER}/{renderer.IPA_WEIGHT}"
         encoder = f"{renderer.IPA_REPO}/{renderer.IPA_ENCODER}/model.safetensors"
         takes_reference = IMAGE_MODELS[model].reference

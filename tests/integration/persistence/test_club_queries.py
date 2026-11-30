@@ -26,12 +26,12 @@ from PIL import Image
 
 from kitshot.core.classify import Why
 from kitshot.persistence import club_queries as cq
+from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import Paths, Settings, set_overrides
 from kitshot.pipeline import manual
 from kitshot.pipeline.custom_portraits import normalize_picture, set_portrait
 from kitshot.pipeline.reclassification import reclassify
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import load_career
 
 
 def _setup_world(

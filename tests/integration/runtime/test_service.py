@@ -20,21 +20,18 @@ from kitshot.core.records import Personality, Snapshot
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db
 from kitshot.persistence.db import transaction
+from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import Settings, load_settings, set_overrides
 from kitshot.pipeline import manual
 from kitshot.pipeline.publish import RELOAD_HINT
 from kitshot.pipeline.reclassification import classify_and_plan
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import load_career, worker_lock
-from kitshot.runtime.contracts import WORKER_REASONS, Exit, LogLine
-from kitshot.service import (
-    FM_POLL_SECONDS,
-    IDLE_UNLOAD_SECONDS,
-    PollerService,
-    SyncService,
-    WorkerService,
-    WorkerStatus,
-)
+from kitshot.pipeline.worker import worker_lock
+from kitshot.runtime.contracts import WORKER_REASONS, Exit, LogLine, WorkerStatus
+from kitshot.runtime.policy import FM_POLL_SECONDS
+from kitshot.runtime.poller_service import PollerService
+from kitshot.runtime.sync_service import SyncService
+from kitshot.runtime.worker_service import IDLE_UNLOAD_SECONDS, WorkerService
 
 MINE = 1001  # my club: A
 MINE_2 = 1002  # my club: A, arrived later, so drawn first
@@ -370,7 +367,7 @@ def test_a_gpu_fault_outside_a_job_is_not_retried(env: Env) -> None:
 def test_worker_errors_reach_the_log_file_with_their_traceback(env: Env) -> None:
     import logging
 
-    from kitshot.service import log_to_file
+    from kitshot.runtime.logging import log_to_file
 
     path = log_to_file(env.settings.paths.data_dir)
     assert log_to_file(env.settings.paths.data_dir) == path  # asked twice: one handler

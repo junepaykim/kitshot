@@ -15,11 +15,13 @@ from factories import MANUAL, manual_cutoffs, player, snapshot
 from fakes import FakeRenderer, FakeTagger
 from PIL import Image
 
+from kitshot.core.job_records import JobFilter
 from kitshot.datasource.kits import load_kits
+from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import Paths, Settings, set_overrides
 from kitshot.pipeline.publish import config_xml
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import MAX_ATTEMPTS, JobFilter, Worker, load_career
+from kitshot.pipeline.worker import MAX_ATTEMPTS, Worker
 from kitshot.render import quality_checks as qc
 
 UID = 1001  # at my club

@@ -22,7 +22,7 @@ class NoAdapters(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         blocked = {
             'kitshot.persistence.settings', 'kitshot.persistence.settings_store', 'kitshot.persistence.sheet_store',
-            'kitshot.datasource.kits', 'kitshot.qc', 'kitshot.render.tagger', 'kitshot.render.renderer',
+            'kitshot.datasource.kits', 'kitshot.render.tagger', 'kitshot.render.renderer',
             'kitshot.persistence.db', 'kitshot.platform.fm_paths', 'kitshot.platform.platform_info',
             'sqlite3', 'fmsave', 'torch', 'timm', 'huggingface_hub',
         }
@@ -59,7 +59,6 @@ assert TagResult({'general': 1.0}, {}).rating == 'general'
 
 
 def test_compatibility_exports_keep_the_same_values_and_types() -> None:
-    from kitshot import qc
     from kitshot.core import kit_values, settings_values
     from kitshot.datasource import kits
     from kitshot.persistence import settings
@@ -71,7 +70,5 @@ def test_compatibility_exports_keep_the_same_values_and_types() -> None:
     assert kits.Kit is kit_values.Kit
     assert kits.KitTable is kit_values.KitTable
     assert kits.COLOURS is kit_values.COLOURS
-    assert qc.TagResult is quality_checks.TagResult
-    assert qc.check is quality_checks.check
-    assert qc.Eva02Tagger is tagger.Eva02Tagger
-    assert qc.TAGGER_REPO == tagger.TAGGER_REPO
+    assert tagger.TagResult is quality_checks.TagResult
+    assert tagger.Eva02Tagger.name == tagger.TAGGER_REPO

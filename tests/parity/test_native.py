@@ -19,9 +19,9 @@ from PIL import Image, ImageChops, ImageDraw
 
 from kitshot.pipeline.publish import published_bytes, published_pictures
 from kitshot.platform import native
-from kitshot.qc import head_top
 from kitshot.render.figure import PyGrid, grid
 from kitshot.render.picture import face_box
+from kitshot.render.quality_checks import head_top
 
 if native.ext is None:
     if os.environ.get("KITSHOT_REQUIRE_NATIVE"):

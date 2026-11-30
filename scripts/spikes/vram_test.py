@@ -42,7 +42,7 @@ GIB = 2**30
 
 
 def main(args: list[str]) -> None:
-    from kitshot.pipeline.worker import AnimagineRenderer, Reference
+    from kitshot.render.renderer import AnimagineRenderer, Reference
 
     mode = args[0] if args else ""
     if mode not in ("resident", "offload") or not set(args[1:]) <= {"--fp16-weights"}:

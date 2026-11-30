@@ -27,7 +27,8 @@ from kitshot.core.records import Snapshot
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db, masks
 from kitshot.persistence.settings import DEFAULTS_PATH, load_settings, set_overrides
-from kitshot.service import SyncService, WorkerService
+from kitshot.runtime.sync_service import SyncService
+from kitshot.runtime.worker_service import WorkerService
 from kitshot.setup import models
 from kitshot.setup.hardware import Hardware
 from kitshot.setup.models import DownloadStatus, HubCache, files_for

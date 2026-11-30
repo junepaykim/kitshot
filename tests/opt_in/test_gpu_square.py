@@ -82,7 +82,8 @@ def _setup(conn: sqlite3.Connection, settings: Any, tmp_path: Path, model: str) 
 
 def _worker(conn: sqlite3.Connection, s: Any, renderer: Any, tagger: Any) -> Any:
     from kitshot.datasource.kits import load_kits
-    from kitshot.pipeline.worker import Worker, load_career
+    from kitshot.persistence.jobs import load_career
+    from kitshot.pipeline.worker import Worker
 
     career = load_career(conn)
     assert career is not None
@@ -99,7 +100,7 @@ def _worker(conn: sqlite3.Connection, s: Any, renderer: Any, tagger: Any) -> Any
 
 
 def _run_one(w: Any) -> sqlite3.Row:
-    from kitshot.pipeline.worker import JobFilter
+    from kitshot.core.job_records import JobFilter
 
     summary = w.run(JobFilter(groups=frozenset({"a"}), my_club_only=True))
     assert not summary.failed, [o.message for o in summary.failed]

@@ -14,12 +14,14 @@ from fakes import FakeRenderer, FakeTagger
 from fastapi.testclient import TestClient
 from support.web import KOREAN_WINDOWS, client_for, post_player_action, synced
 
+from kitshot.core.job_records import JobFilter
 from kitshot.datasource.kits import load_kits
 from kitshot.i18n import Translator
 from kitshot.persistence import db
+from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import manual
-from kitshot.pipeline.worker import JobFilter, Worker, load_career
+from kitshot.pipeline.worker import Worker
 from kitshot.web.messages import check_failure_text
 
 ONE, TWO, THREE = NEWGEN + 2, NEWGEN + 4, NEWGEN + 6

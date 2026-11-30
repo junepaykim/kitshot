@@ -27,10 +27,12 @@ from fastapi.testclient import TestClient
 from support.paths import ROOT
 from support.web import KOREAN_WINDOWS, post_player_action
 
+from kitshot.core.job_records import JobFilter
 from kitshot.core.records import Snapshot
 from kitshot.datasource.kits import load_kits
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
 from kitshot.persistence import db
+from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import (
     Settings,
     is_fixed,
@@ -39,8 +41,9 @@ from kitshot.persistence.settings import (
     set_overrides,
 )
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import JobFilter, Worker, load_career
-from kitshot.service import SyncService, WorkerService
+from kitshot.pipeline.worker import Worker
+from kitshot.runtime.sync_service import SyncService
+from kitshot.runtime.worker_service import WorkerService
 from kitshot.web.app import AppContext, SetupState, create_app
 
 MINE = 1001  # my club: A

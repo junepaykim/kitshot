@@ -15,9 +15,8 @@ import pytest
 
 from kitshot.desktop.app_window import WindowProcess
 from kitshot.platform.pipes import JsonWriter
-from kitshot.runtime.contracts import LogLine
+from kitshot.runtime.contracts import LogLine, WorkerStatus
 from kitshot.runtime.worker_process import ChildLink, WorkerProxy
-from kitshot.service import WorkerStatus
 from kitshot.setup import models
 
 

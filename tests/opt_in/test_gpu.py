@@ -25,8 +25,8 @@ pytestmark = [
 
 @pytest.fixture(scope="module")
 def gpu() -> Iterator[tuple[Any, Any]]:
-    from kitshot.pipeline.worker import AnimagineRenderer
-    from kitshot.qc import Eva02Tagger
+    from kitshot.render.renderer import AnimagineRenderer
+    from kitshot.render.tagger import Eva02Tagger
 
     renderer = AnimagineRenderer()
     tagger = Eva02Tagger()
@@ -54,9 +54,9 @@ def _difference(a: Any, b: Any) -> float:
 
 
 def test_render_check_and_detail(gpu: tuple[Any, Any], case: tuple[Any, Any, Any]) -> None:
-    from kitshot import qc
-    from kitshot.pipeline.worker import HEIGHT, WIDTH
+    from kitshot.render import quality_checks as qc
     from kitshot.render.picture import crop_to_aspect
+    from kitshot.render.renderer import HEIGHT, WIDTH
 
     renderer, tagger = gpu
     sheet, kit, prompt = case
@@ -79,12 +79,12 @@ def test_render_check_and_detail(gpu: tuple[Any, Any], case: tuple[Any, Any, Any
 def test_a_man_through_the_mens_check(gpu: tuple[Any, Any]) -> None:
     """A man as the worker prompts Animagine for him: his seeded sheet in tags at his age, in
     his shoot's kit (core/style.py), judged by the men's check (Phase 15h, 15k)."""
-    from kitshot import qc
     from kitshot.core.man_traits import sample_man_sheet
     from kitshot.core.shoot import shoot_for
     from kitshot.core.style import portrait_prompt, shoot_hair
     from kitshot.core.traits import sample_sheet
     from kitshot.datasource.kits import Kit
+    from kitshot.render import quality_checks as qc
 
     renderer, tagger = gpu
     age = 24
@@ -117,9 +117,9 @@ def test_a_man_through_the_mens_check(gpu: tuple[Any, Any]) -> None:
 def test_reference_picture(gpu: tuple[Any, Any], case: tuple[Any, Any, Any]) -> None:
     """IP-Adapter loads on the first reference, draws with it, and switches out again so a
     picture without a reference is the plain model's."""
-    from kitshot import qc
-    from kitshot.pipeline.worker import Reference
+    from kitshot.render import quality_checks as qc
     from kitshot.render.picture import crop_to_aspect, face_box
+    from kitshot.render.renderer import Reference
 
     renderer, tagger = gpu
     sheet, kit, prompt = case
@@ -160,8 +160,8 @@ def test_offloaded_models_keep_peak_vram_under_8_gib(
     import torch
 
     from kitshot.core.prompt import build_prompt
-    from kitshot.pipeline.worker import Reference
     from kitshot.render.picture import face_box
+    from kitshot.render.renderer import Reference
 
     renderer, tagger = gpu
     sheet, kit, _ = case
