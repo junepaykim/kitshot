@@ -173,7 +173,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         keys = {key for entry in outcome.entries for key in entry.after}
         if keys - {"picture.background"}:
             wake()
-        if "picture.background" in keys:
+        if settings_history.changes_publication(keys):
             deps.wake_publication()
 
     # Each change is saved as it is made (the page's script posts to /settings/save) and can

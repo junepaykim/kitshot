@@ -5,13 +5,18 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from statistics import median
+from statistics import fmean
+
+from kitshot.core.settings_values import IMAGE_MODELS
 
 MAX_GAP_SECONDS = 600.0
 """Two pictures this close were drawn one after the other; a longer gap is a pause."""
 RECENT = 30
-"""Pictures per group the estimate looks at: recent ones follow a settings change."""
+"""Pictures per group and model the estimate looks at: recent ones follow a settings change."""
 MIN_SAMPLES = 3
+MODEL_SPEEDS: dict[str, float] = {m.repo: m.speed for m in IMAGE_MODELS.values()}
+"""How long each model takes against Animagine (`ImageModel.speed`), by the model stored with
+each picture."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,18 +28,30 @@ class Drawn:
     """When it was stored, ISO 8601."""
     seconds: float | None
     """How long it took, measured since Phase 12c; None for older pictures."""
+    model: str = ""
+    """The image model it was drawn with (`images.model`)."""
 
 
 def seconds_per_picture(
-    drawn: Iterable[Drawn], *, recent: int = RECENT, min_samples: int = MIN_SAMPLES
+    drawn: Iterable[Drawn],
+    model: str = "",
+    *,
+    recent: int = RECENT,
+    min_samples: int = MIN_SAMPLES,
+    speeds: Mapping[str, float] = MODEL_SPEEDS,
 ) -> dict[str, float]:
-    """The typical seconds per picture of each group: the median of its latest pictures.
+    """The typical seconds per picture of each group drawn with `model`: the mean of its
+    latest pictures drawn with it. Models draw at very different speeds, so each counts only
+    its own pictures. The mean rather than the median, because the queue takes the sum of its
+    pictures' times, the slow ones included (the first after the model loads, a retry).
 
     A picture from before the time was measured counts the gap since the picture before it,
     if that is under MAX_GAP_SECONDS (the worker went straight on from one to the next). A
-    group with fewer than `min_samples` pictures has no estimate.
+    group with fewer than `min_samples` pictures of `model` borrows another model's time, of
+    the one with the most pictures in the group, scaled by the two models' `speeds`; with
+    none, or for a model `speeds` does not know, the group has no estimate.
     """
-    samples: dict[str, list[float]] = {}
+    samples: dict[tuple[str, str], list[float]] = {}
     previous: datetime | None = None
     for picture in sorted(drawn, key=lambda d: datetime.fromisoformat(d.at)):
         at = datetime.fromisoformat(picture.at)
@@ -44,8 +61,19 @@ def seconds_per_picture(
             value = gap if 0 < gap < MAX_GAP_SECONDS else None
         previous = at
         if value is not None and value > 0:
-            samples.setdefault(picture.group, []).append(value)
-    return {g: median(v[-recent:]) for g, v in samples.items() if len(v) >= min_samples}
+            samples.setdefault((picture.model, picture.group), []).append(value)
+    typical = {key: fmean(v[-recent:]) for key, v in samples.items() if len(v) >= min_samples}
+    out = {
+        group: seconds for (drawn_with, group), seconds in typical.items() if drawn_with == model
+    }
+    if model not in speeds:
+        return out
+    for group in sorted({g for _, g in typical} - out.keys()):
+        others = [(len(samples[(m, g)]), m) for m, g in typical if g == group and m in speeds]
+        if others:
+            other = max(others)[1]
+            out[group] = typical[(other, group)] * speeds[model] / speeds[other]
+    return out
 
 
 @dataclass(frozen=True, slots=True)

@@ -13,6 +13,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from kitshot.pipeline import settings_history
+from kitshot.web import whats_new
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import form_of
 from kitshot.web.presentation import Presentation
@@ -48,6 +50,33 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             version = form.get("version")
             await run_in_threadpool(ctx.updates.later, str(version) if version else None)
         return _redirect(back)
+
+    @router.post("/whats-new/seen")
+    async def whats_new_seen(request: Request) -> Response:
+        """The What's new window was closed: this version is seen (app state, not a setting).
+        `auto` (sent only when its box changed) turns `updates.show_whats_new` on or off."""
+        form = await form_of(request)
+        if ctx.updates is None:
+            return Response(status_code=204)
+        auto = form.get("auto")
+        current = ctx.updates.current
+
+        def work() -> None:
+            whats_new.mark_seen(deps.data_dir, current)
+            if auto not in ("0", "1"):
+                return
+            conn = deps.connect()
+            try:
+                settings_history.save(
+                    conn,
+                    {"updates.show_whats_new": auto == "1"},
+                    defaults_path=ctx.defaults_path,
+                )
+            finally:
+                conn.close()
+
+        await run_in_threadpool(work)
+        return Response(status_code=204)
 
     @router.post("/update/install", response_class=HTMLResponse)
     async def install(request: Request) -> Response:

@@ -232,3 +232,12 @@ def test_a_number_set_by_hand_becomes_the_share_that_gives_it() -> None:
 def test_without_a_synced_save_only_the_mode_changes() -> None:
     assert convert_mode(DEFAULT, "manual", {}) == {"cutoffs.mode": "manual"}
     assert convert_mode(DEFAULT, "auto", {"league": stats(hist(1))}) == {"cutoffs.mode": "auto"}
+
+
+def test_effective_cutoffs_preserves_manual_only_my_club_tiers() -> None:
+    manual_club = replace(
+        DEFAULT,
+        my_club=replace(DEFAULT.my_club, first_team="-", youth="-", loans="-"),
+    )
+    cuts = effective_cutoffs(manual_club, {})
+    assert (cuts.first_team, cuts.youth, cuts.loans) == ("-", "-", "-")

@@ -82,7 +82,7 @@ def test_newgen_below_every_cut_gets_nothing(cuts: Cutoffs) -> None:
 def test_players_outside_mens_football_are_ignored_even_with_a_pin(cuts: Cutoffs) -> None:
     c = classify(facts(in_scope=False, at_my_club=True, ca=190, pin="a"), cuts)
     assert c.group is None
-    assert c.reasons == ("not in men's football",)
+    assert c.reasons == ("not in the chosen football",)
 
 
 @pytest.mark.parametrize(
@@ -628,3 +628,81 @@ def test_stored_codes_this_version_cannot_word_are_not_read(stored: str | None) 
 
 def test_no_reason_at_all_reads_as_none_given() -> None:
     assert whys_from_json("[]") == ()
+
+
+# --- manual-only parts at my club -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("part", "override"),
+    [
+        ("first_team", {"first_team": "-"}),
+        ("youth", {"youth": "-"}),
+        ("loans", {"loans": "-"}),
+    ],
+)
+def test_manual_only_my_club_part_suppresses_all_automatic_cuts(
+    cuts: Cutoffs, part: str, override: dict[str, str]
+) -> None:
+    manual_cuts = replace(cuts, **override)
+    base = {
+        "at_my_club": True,
+        "in_my_league": True,
+        "in_continental": True,
+        "is_newgen": True,
+        "academy": True,
+        "ca": 195,
+        "pa": 200,
+        "youth": part == "youth",
+        "loaned_out": part == "loans",
+    }
+    p = facts(**base)
+    assert rule_matches(p, manual_cuts) == []
+    c = classify(p, manual_cuts)
+    assert (c.group, c.tracked, c.why) == (None, False, (Why("my_club_manual", part=part),))
+    assert whys_from_json(whys_to_json(c.why)) == c.why
+
+    # Also photo-protected: both manual-only and photo protection reasons are reported.
+    protected = classify(facts(**base, photo=True), manual_cuts)
+    assert (protected.group, protected.tracked, protected.why) == (
+        None,
+        False,
+        (Why("my_club_manual", part=part), Why("game_photo")),
+    )
+
+    # A group pin overrides both manual-only and photo protection, tracking while at my club.
+    pinned = classify(facts(**base, photo=True, pin="b"), manual_cuts)
+    assert pinned.group is Group.B and pinned.tracked is True
+    assert pinned.why == (Why("pin", group="b"), Why("tracked_academy"))
+    non_academy_pinned = classify(
+        facts(**{**base, "academy": False}, photo=True, pin="b"), manual_cuts
+    )
+    assert non_academy_pinned.why == (
+        Why("pin", group="b"),
+        Why("tracked_loan" if part == "loans" else "tracked_at_club"),
+    )
+
+    # Pin to never still wins over everything.
+    never = classify(facts(**base, pin="never"), manual_cuts)
+    assert (never.group, never.tracked, never.why) == (None, False, (Why("pin_never"),))
+
+
+def test_manual_only_parts_do_not_affect_staff_media_or_departed_players(cuts: Cutoffs) -> None:
+    all_manual = replace(cuts, first_team="-", youth="-", loans="-")
+    staff = classify(facts(at_my_club=True, is_staff=True, is_newgen=False), all_manual)
+    assert staff.group is Group.A and staff.tracked is True
+    po = classify(media("press officer", local_media=True, at_my_club=True), all_manual)
+    assert po.group is Group.B and po.tracked is False
+    alumni = classify(facts(at_my_club=False, is_newgen=True, academy=True, ca=40), all_manual)
+    assert alumni.group is Group.B and alumni.tracked is True
+
+
+def test_my_club_manual_why_validation() -> None:
+    assert Why("my_club_manual", part="first_team").complete is True
+    assert Why("my_club_manual", part="youth").complete is True
+    assert Why("my_club_manual", part="loans").complete is True
+    assert Why("my_club_manual", part="staff").complete is False
+    assert whys_from_json('[{"code": "my_club_manual", "part": "bench"}]') is None
+    assert whys_from_json('[{"code": "my_club_manual", "part": "loans"}]') == (
+        Why("my_club_manual", part="loans"),
+    )

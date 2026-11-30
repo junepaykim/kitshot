@@ -857,6 +857,7 @@ class Worker:
         error = f"failed the quality check {MAX_ATTEMPTS} times: {reasons}" if not why else why
         image_id = 0
         with transaction(self.conn):
+            jobs.require_running(self.conn, job.id)
             if best is not None and context is not None:
                 folder = master_dir(self.data_dir, self.career.key, job.unique_id)
                 master = folder / f"v{version:03d}-rejected.png"

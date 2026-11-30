@@ -6,6 +6,15 @@
 <section id="wall-grid" data-pictures>
   <div class="thumbs wall">
     {% for r in rows %}
+    {% if r.digest %}
+    {% set photo = "/custom-portraits/" ~ r.unique_id ~ "/image?career_id=" ~ career.id %}
+    <div class="thumb-card" data-id="custom-{{ r.unique_id }}-{{ r.digest }}">
+      <div class="thumb-frame"><a class="thumb-pic" href="{{ photo }}" data-lightbox="wall" data-caption="{{ r.name or r.unique_id }} · {{ t('custom.badge') }}"{% if r.name %} data-player="/players/{{ r.unique_id }}"{% endif %}><img src="{{ photo }}&amp;size=192" loading="lazy" alt="{{ r.name or r.unique_id }}"></a></div>
+      {% if r.name %}<a class="thumb-name" href="/players/{{ r.unique_id }}">{{ r.name }}</a>{% else %}<span class="thumb-name">{{ r.unique_id }}</span>{% endif %}
+      {% if r.club %}<span class="thumb-club muted small">{{ r.club }}</span>{% endif %}
+      <span class="thumb-meta"><span class="badge tone-accent" title="{{ tr('custom.locked') }}">{{ t("custom.badge") }}</span>{% if r.name %} {{ role(r) }}{% endif %}</span>
+    </div>
+    {% else %}
     {% set version = r.master_path|picture_filename %}
     <div class="thumb-card" data-id="{{ r.id }}:{{ version }}">
       {# When it was made: the picture's tooltip and the lightbox's caption, in local time. #}
@@ -14,6 +23,7 @@
       <span class="thumb-club muted small">{% if r.club %}{{ r.club }}{% elif r.media_role %}{{ t("players.media_local" if r.local_media else "players.media_elsewhere") }}{% else %}{{ t("common.free_agent") }}{% endif %}</span>
       <span class="thumb-meta">{{ grp(r.group_name) }} {{ role(r) }}</span>
     </div>
+    {% endif %}
     {% endfor %}
   </div>
 </section>

@@ -2,7 +2,7 @@
 
 A sync writes them after storing the clubs and people and before classifying; a settings
 change, Undo and Redo read them, so new shares apply without a new save. Candidates are counted
-from the stored people: present players in men's football (not staff or media), newgens and
+from the stored people: present players in the chosen football (not staff or media), newgens and
 pre-existing players without a photo apart (core/cutoffs.py `ScopeStats`).
 """
 

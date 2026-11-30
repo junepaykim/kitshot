@@ -26,9 +26,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -36,7 +37,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kitshot.core.classify import portrait_protection
+from kitshot.core.classify import portrait_protection, whys_from_json
 from kitshot.core.settings_values import ASPECTS
 from kitshot.persistence import masks, publication
 from kitshot.persistence.db import active_career_id, transaction
@@ -66,6 +67,8 @@ class FolderNotSetError(PublishError):
 
 PACKS = "kitshot"
 """Our folder in FM27's graphics folder (AGENTS.md rule 2)."""
+CUSTOM_PACK = "!Kitshot_Custom"
+"""The first pack inside graphics/kitshot/, showing only the active career's custom pictures."""
 LEGACY_PACKS = "facegen"
 """Our folder's name before Phase 17o: removed once the active pack is in PACKS."""
 
@@ -81,7 +84,12 @@ def legacy_packs_root(fm_user_dir: Path) -> Path:
 def pack_dir(fm_user_dir: Path, career_key: str) -> Path:
     """This career's pack folder. Refuses any key that would leave graphics/kitshot/."""
     root = packs_root(fm_user_dir)
-    if not career_key or career_key in (".", "..") or any(c in career_key for c in "/\\:"):
+    if (
+        not career_key
+        or career_key in (".", "..")
+        or career_key.casefold() == CUSTOM_PACK.casefold()
+        or any(c in career_key for c in "/\\:")
+    ):
         raise PublishError(f"bad career key {career_key!r}")
     folder = root / career_key
     _guard(folder, fm_user_dir)
@@ -96,17 +104,18 @@ def _guard(path: Path, fm_user_dir: Path) -> None:
         raise PublishError(f"refusing to write outside {root}: {path}")
 
 
-def config_xml(ids: Iterable[int]) -> str:
+def config_xml(ids: Iterable[int], *, custom_names: Mapping[int, str] | None = None) -> str:
     """Map each picture in both FM person namespaces.
 
     Database people use the numeric ID; generated players and staff use ``r-<ID>``.
     The save adapter does not expose an authoritative graphics-ID flag, and the
     eligibility ``is_newgen`` flag is not one (staff can be first seen mid-career).
     Keep both aliases to the same PNG rather than guess from age, role or ID range.
-    ``from`` is always the numeric filename, without an ``r-`` prefix.
+    Both records point to the same filename, including content-versioned custom pictures.
     """
     records = "".join(
-        f'\t\t<record from="{i}" to="graphics/pictures/person/{prefix}{i}/portrait"/>\n'
+        f'\t\t<record from="{custom_names[i] if custom_names else i}"'
+        f' to="graphics/pictures/person/{prefix}{i}/portrait"/>\n'
         for i in sorted(set(ids))
         for prefix in ("", "r-")
     )
@@ -213,11 +222,17 @@ def _repair_officer_pack(
         mark_pictures_changed(conn, career_id)
 
 
-def write_config(folder: Path, ids: Iterable[int], fm_user_dir: Path) -> bool:
+def write_config(
+    folder: Path,
+    ids: Iterable[int],
+    fm_user_dir: Path,
+    *,
+    custom_names: Mapping[int, str] | None = None,
+) -> bool:
     """Write config.xml if its content would change. Returns whether it was written."""
     path = folder / "config.xml"
     _guard(path, fm_user_dir)
-    text = config_xml(ids).encode("utf-8")
+    text = config_xml(ids, custom_names=custom_names).encode("utf-8")
     if path.is_file() and path.read_bytes() == text:
         return False
     folder.mkdir(parents=True, exist_ok=True)
@@ -404,12 +419,15 @@ def _current_pictures(
         " CASE WHEN m.status='done' THEN m.mask_path END AS mask_path,"
         " m.source_size, m.source_mtime_ns,"
         " p.pin, (p.present AND p.at_my_club) AS at_my_club, p.media_role,"
+        " CASE WHEN p.group_name IS NULL AND p.pin IS NULL THEN p.why END AS excluded_why,"
         " ph.facepack, ph.game FROM images i"
         " LEFT JOIN image_masks m ON m.image_id = i.id AND m.master_path = i.master_path"
         " AND m.model = ?"
         " LEFT JOIN players p ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
         " LEFT JOIN photos ph ON ph.unique_id = i.unique_id"
         " WHERE i.career_id = ? AND i.is_current = 1"
+        " AND NOT EXISTS (SELECT 1 FROM custom_portraits cp"
+        " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id)"
         + (" AND i.published_path IS NOT NULL" if published_only else "")
         + where
         + " ORDER BY i.unique_id",
@@ -418,6 +436,13 @@ def _current_pictures(
 
 
 def _protection(row: sqlite3.Row, ignore_at_my_club: bool) -> str | None:
+    # Other exclusions (such as leaving the managed club) retain historical portraits.
+    if (
+        row["at_my_club"]
+        and row["excluded_why"]
+        and any(w.code == "my_club_manual" for w in whys_from_json(row["excluded_why"]) or ())
+    ):
+        return "my_club_manual"
     return portrait_protection(
         pin=row["pin"],
         at_my_club=bool(row["at_my_club"]),
@@ -635,6 +660,68 @@ def stage_pictures(
     return frozenset(recorded)
 
 
+_CUSTOM_NAME = re.compile(r"[0-9]+-[a-f0-9]{64}")
+
+
+def _prepare_custom(
+    conn: sqlite3.Connection, career_id: int, fm_user_dir: Path
+) -> tuple[dict[int, str], set[str]]:
+    """Stage missing custom PNGs without a long write transaction when restoring a pack."""
+    folder = packs_root(fm_user_dir) / CUSTOM_PACK
+    names = {
+        uid: f"{uid}-{digest}"
+        for uid, digest in conn.execute(
+            "SELECT unique_id, digest FROM custom_portraits WHERE career_id = ?", (career_id,)
+        )
+    }
+    if not names and not folder.exists():
+        return {}, set()
+    _guard(folder, fm_user_dir)
+    if _is_link(folder):
+        raise PublishError(f"refusing to write to a linked custom pack: {folder}")
+    folder.mkdir(parents=True, exist_ok=True)
+    written: set[str] = set()
+    for uid, name in names.items():
+        if not _CUSTOM_NAME.fullmatch(name):
+            raise PublishError(f"invalid digest for custom portrait {uid}")
+        dest = folder / f"{name}.png"
+        if _is_link(dest):
+            raise PublishError(f"refusing a linked custom picture: {dest}")
+        if not dest.is_file():
+            _guard(dest, fm_user_dir)
+            # The row can change while staging, before SQLite's write lock is taken.
+            row = conn.execute(
+                "SELECT png FROM custom_portraits WHERE career_id=? AND unique_id=? AND digest=?",
+                (career_id, uid, name.partition("-")[2]),
+            ).fetchone()
+            if row is not None:
+                _write_atomic(dest, row[0])
+                written.add(name)
+    return names, written
+
+
+def _publish_custom(
+    conn: sqlite3.Connection, career_id: int, fm_user_dir: Path, staged: Collection[str]
+) -> tuple[int, int, bool, int]:
+    """Switch both aliases together, then remove old content-versioned PNGs."""
+    names, written = _prepare_custom(conn, career_id, fm_user_dir)
+    folder = packs_root(fm_user_dir) / CUSTOM_PACK
+    if not names and not folder.exists():
+        return 0, 0, False, 0
+    changed = write_config(folder, names, fm_user_dir, custom_names=names)
+    current = set(names.values())
+    removed = 0
+    for path in folder.glob("*.png"):
+        if _CUSTOM_NAME.fullmatch(path.stem) and path.stem not in current:
+            _guard(path, fm_user_dir)
+            path.unlink()
+            removed += 1
+    conn.execute(
+        "UPDATE custom_portraits SET published=1 WHERE career_id=? AND published=0", (career_id,)
+    )
+    return len(written | current.intersection(staged)), len(names), changed, removed
+
+
 def publish_career(
     conn: sqlite3.Connection,
     career_id: int,
@@ -647,6 +734,7 @@ def publish_career(
     background: str = "studio",
     active: bool = True,
     staged: Collection[int] = (),
+    staged_custom: Collection[str] = (),
 ) -> PublishReport:
     """Bring the career's pack in line with its current pictures.
 
@@ -677,16 +765,19 @@ def publish_career(
     config_changed = (
         write_config(folder, shown, fm_user_dir) if plan.mapped or folder.exists() else False
     )
+    custom_written, custom_count, custom_changed, custom_removed = (
+        _publish_custom(conn, career_id, fm_user_dir, staged_custom) if active else (0, 0, False, 0)
+    )
     return PublishReport(
         folder,
-        len(plan.outstanding) + restaged,
-        len(plan.in_place) - restaged,
+        len(plan.outstanding) + restaged + custom_written,
+        len(plan.in_place) - restaged + custom_count - custom_written,
         plan.missing,
-        config_changed,
-        len(shown),
+        config_changed or custom_changed,
+        len(shown) + custom_count,
         active,
         facepack_kept=plan.facepack_kept,
-        withdrawn=withdrawn,
+        withdrawn=withdrawn + custom_removed,
     )
 
 
@@ -700,7 +791,11 @@ def deactivate_packs(fm_user_dir: Path, keep: str | None) -> tuple[str, ...]:
         return ()
     changed = []
     for folder in sorted(root.iterdir()):
-        if folder.name == keep or folder.is_symlink() or not folder.is_dir():
+        if (
+            (keep is not None and folder.name in (keep, CUSTOM_PACK))
+            or folder.is_symlink()
+            or not folder.is_dir()
+        ):
             continue
         if (folder / "config.xml").is_file() and write_config(folder, (), fm_user_dir):
             changed.append(folder.name)
@@ -766,11 +861,17 @@ def _fm_user_dir(settings: Settings) -> Path:
     return fm_user_dir
 
 
+@dataclass(frozen=True, slots=True)
+class _Staged:
+    images: frozenset[int] = frozenset()
+    custom: frozenset[str] = frozenset()
+
+
 def _stage(
     conn: sqlite3.Connection, settings: Settings, career_id: int, career_key: str
-) -> frozenset[int]:
-    """`stage_pictures` for a career with these settings, before the publish transaction."""
-    return stage_pictures(
+) -> _Staged:
+    """Stage both kinds of pictures for this career before the publish transaction."""
+    images = stage_pictures(
         conn,
         career_id,
         career_key,
@@ -780,6 +881,10 @@ def _stage(
         background=settings.picture.background,
         ignore_at_my_club=settings.facepacks.ignore_at_my_club,
     )
+    custom = set()
+    if active_career_id(conn) == career_id:
+        _, custom = _prepare_custom(conn, career_id, _fm_user_dir(settings))
+    return _Staged(images, frozenset(custom))
 
 
 def _publish_locked(
@@ -789,7 +894,7 @@ def _publish_locked(
     career_key: str,
     *,
     active: bool,
-    staged: Collection[int] = (),
+    staged: _Staged,
 ) -> PublishReport:
     """The pack brought in line inside the publish transaction: pictures staged before it are
     already in place, so it reads, checks and writes mappings, and writes only pictures that
@@ -805,7 +910,8 @@ def _publish_locked(
         background=settings.picture.background,
         ignore_at_my_club=settings.facepacks.ignore_at_my_club,
         active=active,
-        staged=staged,
+        staged=staged.images,
+        staged_custom=staged.custom,
     )
     if active:
         report = replace(report, deactivated=deactivate_packs(fm_user_dir, career_key))
@@ -874,7 +980,7 @@ def publish_active(
 
     with publish_lock(settings.paths.data_dir):
         before = active_career()
-        staged: frozenset[int] = frozenset()
+        staged = _Staged()
         if before is not None:
             current = read_settings() if read_settings is not None else settings
             staged = _stage(conn, current, before["id"], before["key"])
@@ -889,7 +995,7 @@ def publish_active(
             if read_settings is not None:
                 settings = read_settings()
             if before is None or row["id"] != before["id"]:
-                staged = frozenset()
+                staged = _Staged()
             report = _publish_locked(
                 conn, settings, row["id"], row["key"], active=True, staged=staged
             )

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
-from kitshot.core.cutoffs import Cut, Cutoffs, Met
+from kitshot.core.cutoffs import OFF, Cut, Cutoffs, Met
 from kitshot.core.records import HUMAN_MANAGER_JOB, is_first_team_manager
 
 if TYPE_CHECKING:
@@ -49,7 +49,7 @@ class PlayerFacts:
     ca: int
     pa: int | None
     in_scope: bool
-    """In men's football (or whatever the eligibility settings allow)."""
+    """In the chosen football (`eligibility.football`)."""
     at_my_club: bool
     in_my_league: bool
     in_continental: bool
@@ -126,13 +126,16 @@ _PART_REASON = {
 }
 _PART_SHORT = {"first_team": "first team", "youth": "youth team", "loans": "on loan"}
 MY_CLUB_PARTS = tuple(_PART_REASON)
+MY_CLUB_MANUAL = OFF
+"""A part of my club's tier (`cutoffs.my_club.*`) set to Manual only: nobody in it is drawn
+unless hand-picked or pinned."""
 _TEXT = {
     "staff": "on my club's staff",
     "manager_no_photo": "manager in my league without a photo",
     "journalist": "journalist from my club's country",
     "press_officer": "my club's press officer",
     "academy": "came through my academy",
-    "not_mens": "not in men's football",
+    "not_mens": "not in the chosen football",
     "outside_scope": "outside the automatic portrait scope",
     "pin_never": "pinned to never",
     "human_manager_off": "automatic portraits for my manager are off",
@@ -147,7 +150,7 @@ _TEXT = {
     "left_staff": "no longer on my club's staff",
     "gone": "not in the latest save",
 }
-WHY_CODES = (*_TEXT, "part", "part_cut", "cut", "pin")
+WHY_CODES = (*_TEXT, "part", "part_cut", "cut", "pin", "my_club_manual")
 """Every reason's code: the pages word each as `why.<code>` (Phase 17h)."""
 
 
@@ -164,7 +167,8 @@ class Why:
     where: str | None = None
     """Where the cut applies ("cut"): a WHERE_TEXT key, None for everywhere."""
     part: str | None = None
-    """The part of my club ("part", "part_cut"): "first_team", "youth" or "loans"."""
+    """The part of my club ("part", "part_cut", "my_club_manual"): "first_team", "youth" or
+    "loans"."""
     group: str | None = None
     """The group a person is pinned to ("pin")."""
 
@@ -184,6 +188,8 @@ class Why:
                 return f"{who}{sep}{WHERE_TEXT[self.where]}, {met}"
             case "pin":
                 return f"pinned to {(self.group or '').upper()}"
+            case "my_club_manual":
+                return f"{_PART_SHORT[self.part or '']}: manual portraits only"
         return _TEXT[self.code]
 
     @property
@@ -193,7 +199,7 @@ class Why:
             return True
         part = self.part in _PART_REASON
         match self.code:
-            case "part":
+            case "part" | "my_club_manual":
                 return part
             case "part_cut":
                 return part and self.met is not None
@@ -346,6 +352,12 @@ def my_club_part(f: PlayerFacts) -> str | None:
     return "youth" if f.youth else "first_team"
 
 
+def my_club_manual_part(f: PlayerFacts, cuts: Cutoffs) -> str | None:
+    """The player's part of my club when that part is set to Manual only, else None."""
+    part = my_club_part(f)
+    return part if part is not None and getattr(cuts, part) == MY_CLUB_MANUAL else None
+
+
 def _within_max_age(age: int | None, maximum: int | None) -> bool:
     return maximum is None or (age is not None and 0 <= age <= maximum)
 
@@ -381,7 +393,12 @@ def rule_matches(
     in_my_league = f.in_my_league and league_age_ok
     part = my_club_part(f)
     if part is not None:
-        tier = Group(getattr(cuts, part))
+        configured = getattr(cuts, part)
+        if configured == MY_CLUB_MANUAL:
+            # Manual only (spec section 2): no my-club tier and none of the league, adjacent,
+            # continental or everywhere cuts either; only a pin draws them.
+            return matches
+        tier = Group(configured)
         matches.append((tier, Why("part", part=part)))
         if tier is not Group.A:
             # Youth, loanees (and a first team set lower) reach A by my league's or the global
@@ -442,6 +459,8 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
 
     - Players outside the eligible football (women's clubs) are ignored, pins included.
     - A pin overrides the rules: "never" excludes the person, a group sets it exactly.
+    - A part of my club set to Manual only ("-") gets no automatic group, whatever the cuts
+      say; its reasons say so ("my_club_manual"). A group pin still draws and tracks them.
     - Otherwise the person takes the highest group any rule gives.
     - Group A players are tracked; so is a player at my club while there (a loanee while I
       hold the contract), and an academy newgen, for good.
@@ -468,6 +487,11 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
     elif matches := rule_matches(f, cuts, rules):
         group = min((m[0] for m in matches), key=GROUP_RANK.__getitem__)
         whys = [why for grp, why in matches if grp is group]
+    elif (manual := my_club_manual_part(f, cuts)) is not None:
+        manual_whys = [Why("my_club_manual", part=manual)]
+        if reason := _automatic_exclusion(f, cuts, rules):
+            manual_whys.append(Why(reason))
+        return classified(None, False, manual_whys)
     elif reason := _automatic_exclusion(f, cuts, rules):
         return classified(None, False, [Why(reason)])
     elif f.is_staff and f.at_my_club:

@@ -39,15 +39,17 @@
   <h2 class="tab-title">{{ t("settings.tab.cutoffs") }}</h2>
   <div class="card tier-summary" data-part="tier-summary" role="status" aria-live="polite">{% include "_tier_summary.html" %}</div>
   <form method="post" action="/settings" class="settings" data-autosave>{{ form_head("cutoffs") }}
-    {# Who counts at all, then my club, with loaned-out players beside their group (Phase 17k). #}
-    {% for section, title, note, fds in tabs.cutoffs if section == "eligibility" %}{{ section_box(section, title, note, fds) }}{% endfor %}
+    {# My club, with loaned-out players beside their group (Phase 17k); who counts at all sits
+       with the automatic range in the selection card (user, 2026-11-29). #}
     <fieldset id="section-cutoffs-my_club">
       <legend>{{ t("settings.title.cutoffs.my_club") }} {{ tip(t("settings.tip.cutoffs_my_club")) }}</legend>
       {% for key in ("cutoffs.my_club.first_team", "cutoffs.my_club.youth", "cutoffs.my_club.loans", "eligibility.loaned_out_at_my_club", "cutoffs.my_club.academy_alumni") %}{{ field(f[key], errors, min_scope="my_league" if key.endswith(".academy_alumni") else none) }}{% endfor %}
+      <p class="muted small"><a href="/club">{{ t("settings.open_my_club") }}</a></p>
     </fieldset>
 
     <fieldset id="section-cutoffs">
       <legend>{{ t("settings.title.cutoffs") }} {{ tip(t("settings.tip.cutoffs")) }}</legend>
+      {{ field(f["eligibility.football"], errors) }}
       {{ field(f["cutoffs.scope"], errors) }}
       {{ field(f["cutoffs.mode"], errors, min_scope="my_league") }}
       {{ field(f["cutoffs.league_max_age"], errors, min_scope="my_league") }}

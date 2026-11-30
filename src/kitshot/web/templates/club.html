@@ -1,0 +1,164 @@
+{% extends "base.html" %}
+{% from "_page.html" import page_head %}
+{% from "_icons.html" import icon %}
+{% block title %}{{ t("club.title") }}{% endblock %}
+{% block head %}{{ page_head(club_name or t("club.title")) }}{% endblock %}
+{% block content %}
+{% if not career %}
+<section class="card club-empty">
+  <h2>{{ t("club.empty_title") }}</h2>
+  <p class="muted">{{ t("club.empty_body") }}</p>
+  <div class="buttons"><a class="button primary" href="/">{{ t("club.to_dashboard") }}</a></div>
+</section>
+{% else %}
+{% set photos_known = photo_status and photo_status.coverage_known %}
+<div class="club-page" data-club-page
+  data-tpl-applied="{{ tr.template('club.summary_applied') }}"
+  data-tpl-queued="{{ tr.template('club.summary_queued') }}"
+  data-tpl-unapplied="{{ tr.template('club.summary_unapplied') }}"
+  data-tpl-review="{{ tr.template('club.summary_review') }}">
+
+  {# 1. Club Header, Summary Chips & Compact Kit Strip #}
+  <section class="card club-header">
+    <div class="club-header-top">
+      <div class="club-title-meta">
+        <strong>{{ club_name }}</strong>
+        {% if game_date %}<span class="muted small">{{ game_date }}</span>{% endif %}
+      </div>
+      {% if kit %}
+      <div class="club-kit-strip" aria-label="{{ tr('club.kit_home') }}">
+        <span class="kit-item">
+          <span class="muted small">{{ t("club.kit_home") }}</span>
+          <span class="kit-swatches">{% for c in kit.home_colours %}<span class="kit-swatch kit-c-{{ c }}" title="{{ tr('club.kit_colour.' ~ c) }}"></span>{% endfor %}</span>
+          <span class="small">{% for c in kit.home_colours %}{{ t("club.kit_colour." ~ c) }}{% if not loop.last %} / {% endif %}{% endfor %}{% if kit.home_pattern != "plain" %} · {{ t("club.kit_pattern." ~ kit.home_pattern) }}{% endif %}</span>
+        </span>
+        <span class="kit-sep" aria-hidden="true"></span>
+        <span class="kit-item">
+          <span class="muted small">{{ t("club.kit_gk") }}</span>
+          <span class="kit-swatches">{% for c in kit.gk_colours %}<span class="kit-swatch kit-c-{{ c }}" title="{{ tr('club.kit_colour.' ~ c) }}"></span>{% endfor %}</span>
+          <span class="small">{% for c in kit.gk_colours %}{{ t("club.kit_colour." ~ c) }}{% if not loop.last %} / {% endif %}{% endfor %}{% if kit.gk_pattern != "plain" %} · {{ t("club.kit_pattern." ~ kit.gk_pattern) }}{% endif %}</span>
+        </span>
+        <span class="badge">{{ t("club.kit_source." ~ kit.source) }}</span>
+      </div>
+      {% endif %}
+    </div>
+    <div class="club-summary-chips">
+      <a class="badge tone-ok club-chip{{ ' on' if f.status == 'applied' }}" href="/club?{{ f.query(status='applied') }}" data-summary-chip="applied">{{ t("club.summary_applied", count=summary.applied) }}</a>
+      <a class="badge tone-warn club-chip{{ ' on' if f.status == 'queued' }}" href="/club?{{ f.query(status='queued') }}" data-summary-chip="queued">{{ t("club.summary_queued", count=summary.queued) }}</a>
+      <a class="badge club-chip{{ ' on' if f.status == 'unapplied' }}" href="/club?{{ f.query(status='unapplied') }}" data-summary-chip="unapplied">{{ t("club.summary_unapplied", count=summary.unapplied) }}</a>
+      <a class="badge{{ ' tone-bad' if summary.review else '' }} club-chip{{ ' on' if f.status == 'review' }}" href="/club?{{ f.query(status='review') }}" data-summary-chip="review">{{ t("club.summary_review", count=summary.review) }}</a>
+    </div>
+  </section>
+
+  <div data-club-old-kit>{% include "_club_old_kit.html" %}</div>
+
+  <div class="club-toast" data-club-toast role="status" aria-live="polite" hidden></div>
+
+  {# 2. Sub-tab Bar #}
+  <nav class="pills club-tabs" aria-label="{{ tr('club.tabs_label') }}">
+    {% for tab_key in tab_order %}
+    {% set tc = tabs[tab_key] %}
+    {% set tab_q = f.query(tab=tab_key, status='all', origin='all', q='') %}
+    <a href="/club{{ '?' ~ tab_q if tab_q }}" class="{{ 'on' if f.tab == tab_key }}"{% if f.tab == tab_key %} aria-current="page"{% endif %} data-club-tab="{{ tab_key }}">{{ t("club.tab." ~ tab_key) }} <span class="club-tab-count">(<span data-tab-applied="{{ tab_key }}">{{ tc.applied|num }}</span>/<span data-tab-total="{{ tab_key }}">{{ tc.total|num }}</span>)</span></a>
+    {% endfor %}
+  </nav>
+
+  {# 3. Context-sensitive Inline Policy Bar #}
+  {% set policy_keys = ({
+      "staff": ("staff.enabled", "staff.include_human_manager", "facepacks.ignore_at_my_club"),
+      "alumni": ("cutoffs.my_club.academy_alumni",),
+    }).get(f.tab, ("cutoffs.my_club." ~ f.tab, "facepacks.ignore_at_my_club")) %}
+  <form class="card club-policy" method="post" action="/club/policy" data-club-policy>
+    {% include "_player_action_fields.html" %}
+    <input type="hidden" name="next" value="{{ here }}">
+    {% for key in policy_keys %}
+    <input type="hidden" name="original.{{ key }}" value="{{ 'on' if values[key] is sameas true else 'off' if values[key] is sameas false else values[key] }}">
+    {% endfor %}
+    <div class="club-policy-controls">
+      {% if f.tab in ("first_team", "youth", "loans") %}
+      {% set tier_key = "cutoffs.my_club." ~ f.tab %}
+      <label class="club-policy-field">
+        <span class="club-policy-label">{{ t("club.policy_tier") }}</span>
+        <select name="{{ tier_key }}" data-policy-input>
+          {% for val in tier_choices %}
+          <option value="{{ val }}" {{ "selected" if values[tier_key] == val }}>{{ tr("settings.choice.my_club_manual") if val == "-" else tr("group." ~ val) }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="club-policy-check">
+        <input type="hidden" name="facepacks.ignore_at_my_club" value="off">
+        <input type="checkbox" name="facepacks.ignore_at_my_club" value="on" data-policy-input {{ "checked" if values["facepacks.ignore_at_my_club"] is sameas true }}>
+        <span>{{ t("club.policy_replace_photos") }}</span>
+      </label>
+      {% elif f.tab == "staff" %}
+      <label class="club-policy-check">
+        <input type="hidden" name="staff.enabled" value="off">
+        <input type="checkbox" name="staff.enabled" value="on" data-policy-input {{ "checked" if values["staff.enabled"] is sameas true }}>
+        <span>{{ t("club.policy_staff_enabled") }}</span>
+      </label>
+      <label class="club-policy-check">
+        <input type="hidden" name="staff.include_human_manager" value="off">
+        <input type="checkbox" name="staff.include_human_manager" value="on" data-policy-input {{ "checked" if values["staff.include_human_manager"] is sameas true }}>
+        <span>{{ t("club.policy_human_manager") }}</span>
+      </label>
+      <label class="club-policy-check">
+        <input type="hidden" name="facepacks.ignore_at_my_club" value="off">
+        <input type="checkbox" name="facepacks.ignore_at_my_club" value="on" data-policy-input {{ "checked" if values["facepacks.ignore_at_my_club"] is sameas true }}>
+        <span>{{ t("club.policy_replace_photos") }}</span>
+      </label>
+      {% elif f.tab == "alumni" %}
+      <label class="club-policy-check">
+        <input type="hidden" name="cutoffs.my_club.academy_alumni" value="off">
+        <input type="checkbox" name="cutoffs.my_club.academy_alumni" value="on" data-policy-input {{ "checked" if values["cutoffs.my_club.academy_alumni"] is sameas true }}>
+        <span>{{ t("club.policy_alumni") }}</span>
+      </label>
+      {% endif %}
+      <noscript><button class="primary">{{ t("club.policy_save") }}</button></noscript>
+      <span class="save-status small" data-club-policy-status role="status"></span>
+      <a class="club-policy-link small muted" href="/settings/advanced#cutoffs">{{ t("club.policy_more") }} →</a>
+    </div>
+  </form>
+
+  {# 4. Filter Bar #}
+  <form class="filters club-filters" method="get" action="/club" data-autosubmit>
+    {% if f.tab != "first_team" %}<input type="hidden" name="tab" value="{{ f.tab }}">{% endif %}
+    {% if f.status != "all" %}<input type="hidden" name="status" value="{{ f.status }}">{% endif %}
+    <input type="search" name="q" value="{{ f.q }}" placeholder="{{ tr('club.filter_search') }}" aria-label="{{ tr('club.filter_search') }}">
+    <div class="club-status-chips" role="group" aria-label="{{ tr('club.filter_status') }}">
+      {% for st in ("all", "applied", "unapplied", "photo_protected", "no_picture", "queued", "review", "old_kit") %}
+      {% set sq = f.query(status=st) %}
+      <a class="chip club-filter-chip{{ ' on' if f.status == st }}" href="/club{{ '?' ~ sq if sq }}">{{ t("club.status." ~ st) }}</a>
+      {% endfor %}
+    </div>
+    <select name="origin" aria-label="{{ tr('club.filter_origin') }}">{% for k in origin_filters %}<option value="{{ k }}" {{ "selected" if f.origin == k }}>{{ t("club.origin." ~ k) }}</option>{% endfor %}</select>
+    <select name="sort" aria-label="{{ tr('club.filter_sort') }}">{% for k in sorts %}<option value="{{ k }}" {{ "selected" if f.sort == k }}>{{ t("club.sort." ~ k) }}</option>{% endfor %}</select>
+    <noscript><button class="primary">{{ t("players.filter.apply") }}</button></noscript>
+    {% if f.active %}<a class="button filter-clear" href="/club{{ '?' ~ f.cleared() if f.cleared() }}">{{ t("players.filter.clear") }}</a>{% endif %}
+  </form>
+
+  {# Sticky Bulk Action Bar (uses HTML5 form="club-bulk" so row forms stay unnested) #}
+  <form method="post" action="/club/action" id="club-bulk" class="bulk sticky bulk-players" data-club-bulk-bar>
+    {% include "_player_action_fields.html" %}
+    <input type="hidden" name="next" value="{{ here }}">
+    <label class="tick-all"><input type="checkbox" data-club-tick-all aria-label="{{ tr('players.tick_all') }}"> <span class="ticked" data-club-ticked>{{ t("js.ticked", count=0) }}</span></label>
+    <button type="button" class="link" data-club-clear-ticks hidden>{{ t("players.bulk.clear_selection") }}</button>
+    <div class="bulk-acts" data-club-when-ticked hidden>
+      <button class="primary" name="action" value="apply" data-club-needs-tick>{{ t("club.bulk_apply") }}</button>
+      <button name="action" value="unapply" data-club-needs-tick>{{ t("club.bulk_unapply") }}</button>
+      <button name="action" value="auto" data-club-needs-tick>{{ t("club.bulk_auto") }}</button>
+      <span class="sep" aria-hidden="true"></span>
+      <button name="action" value="new-picture" data-club-needs-tick>{{ t("club.bulk_redraw") }}</button>
+      <button name="action" value="new-face" data-club-needs-tick>{{ t("club.bulk_new_face") }}</button>
+    </div>
+    <noscript><style>.bulk-acts[data-club-when-ticked][hidden] { display: flex !important; }</style></noscript>
+    <span class="muted grow small" data-club-row-count>{{ t("club.total", count=rows|length) }}</span>
+  </form>
+
+  {# 5. Squad Roster Rows #}
+  <div class="club-roster" data-club-roster>
+    {% for r in rows %}{% include "_club_row.html" %}{% endfor %}
+  </div>
+  <p class="muted card" data-club-empty{{ " hidden" if rows }}>{{ t("club.empty_tab") }}</p>
+</div>
+{% endif %}
+{% endblock %}

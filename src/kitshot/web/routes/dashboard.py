@@ -7,13 +7,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from kitshot.core.estimate import QueueEstimate, estimate_queue, seconds_per_picture
 from kitshot.core.job_records import Career
 from kitshot.core.records import CLUB_CHANGE_NUMBERS
-from kitshot.core.settings_values import Settings
+from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.i18n import Translator
 from kitshot.persistence import photo_index
 from kitshot.persistence.jobs import load_career
@@ -65,7 +65,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         t: Translator,
     ) -> dict[str, Any]:
         """What the worker is doing and when the queue will be done (Phase 12c)."""
-        per_picture = seconds_per_picture(queries.drawn_times(conn))
+        model = IMAGE_MODELS[settings.style.model].repo  # the model drawing from now on
+        per_picture = seconds_per_picture(queries.drawn_times(conn), model)
         estimate = (
             estimate_queue(
                 queries.queued_by_group(conn, career.id),
@@ -212,27 +213,37 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     async def worker_action(action: str, request: Request) -> Response:
         """Pause, Resume and Generate now, from the dashboard or the sidebar's card (Phase
         17d), and Skip from the dashboard (Phase 17m): back to the page the button was on
-        ("next")."""
+        ("next"). app.js posts them by script and the page stays: JSON instead of a redirect,
+        with the message the redirect would carry."""
         if action not in ("pause", "resume", "generate-now", "skip"):
             raise HTTPException(404)
         form = await request.form()
         back = _safe_next(str(form.get("next") or ""), "/")
         t = await run_in_threadpool(deps.translator, request)
+        wants_json = "application/json" in request.headers.get("accept", "")
+
+        def answer(msg: str | None = None, err: str | None = None) -> Response:
+            if not wants_json:
+                return _redirect(back, msg=msg, err=err)
+            if err is not None:
+                return JSONResponse({"ok": False, "error": err})
+            return JSONResponse({"ok": True, "message": msg})
+
         worker = ctx.worker
         if worker is None:
-            return _redirect(back, err=t("msg.worker_absent"))
+            return answer(err=t("msg.worker_absent"))
         if action == "skip":
             # The job the page showed: a picture finished meanwhile is not skipped instead.
             try:
                 job_id = int(str(form.get("job") or ""))
             except ValueError:
-                return _redirect(back, err=t("msg.skip_gone"))
+                return answer(err=t("msg.skip_gone"))
             current = worker.status().current
             if current is None or current.id != job_id:
-                return _redirect(back, err=t("msg.skip_gone"))
+                return answer(err=t("msg.skip_gone"))
             if not await run_in_threadpool(worker.skip, job_id):
-                return _redirect(back, err=t("msg.skip_gone"))
-            return _redirect(back, msg=t("msg.skipped", name=current.name))
+                return answer(err=t("msg.skip_gone"))
+            return answer(msg=t("msg.skipped", name=current.name))
 
         def act() -> bool:
             match action:
@@ -245,8 +256,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     return worker.generate_now()
 
         if not await run_in_threadpool(act):
-            return _redirect(back, err=t("msg.gpu_fault_advice"))
-        return _redirect(back)
+            return answer(err=t("msg.gpu_fault_advice"))
+        return answer()
 
     @router.post("/sync")
     def sync_now(request: Request) -> Response:

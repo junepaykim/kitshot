@@ -2,6 +2,7 @@
 {% from "_icons.html" import info as tip %}
 {% from "_problem.html" import problem %}
 {% from "_page.html" import page_head %}
+{% from "_custom_portraits.html" import target, change_button, editor with context %}
 {% block title %}{{ p.name }}{% endblock %}
 {% block head %}{% set title %}{{ p.name }}{% if p.is_goalkeeper %} <span class="tag">GK</span>{% endif %}{% if p.is_staff %} <span class="tag">{{ p.staff_job or t("tag.staff") }}</span>{% endif %}{% if p.media_role %} <span class="tag">{{ t("tag.media." ~ p.media_role) if tr.has("tag.media." ~ p.media_role) else p.media_role }}</span>{% endif %}{% if p.youth_team %} <span class="tag">{{ t("tag.youth_team") }}</span>{% endif %}{% endset %}{{ page_head(title) }}{% endblock %}
 {% block content %}
@@ -9,11 +10,20 @@
 {% set portrait_gender = cur.gender if cur else next_portrait_gender %}
 <div class="player-head">
   <div class="portrait">
-    {% if cur %}
+    <div class="portrait-target detail-portrait" {{ target(p) }}>
+    {% if p.custom_override %}
+      <a href="/custom-portraits/{{ p.unique_id }}/image?career_id={{ career.id }}" data-lightbox="versions" data-caption="{{ p.name }}"><img src="/custom-portraits/{{ p.unique_id }}/image?career_id={{ career.id }}" alt="{{ tr('player.current_alt', name=p.name) }}"></a>
+    {% elif cur %}
       <a href="/pictures/{{ cur.id }}" data-lightbox="versions" data-caption="{{ p.name }} · v{{ cur.version }}"><img src="/pictures/{{ cur.id }}?size=384" alt="{{ t('player.current_alt', name=p.name) }}"></a>
-      <p class="muted small">v{{ cur.version }} · {{ t("kind." ~ cur.reason) }} · {{ grp(cur.group_name) }} · {{ band(cur.age_band) }}{% if cur.restored_at %} · {{ t("player.restored_on", date=cur.restored_at[:10]) }}{% endif %} · {{ t("status.published" if cur.published_path else "player.not_published") }}</p>
     {% else %}
       <div class="portrait-none">{{ t("player.no_picture") }}</div>
+    {% endif %}
+    {{ change_button() }}
+    </div>
+    {% if p.custom_override %}
+      <div class="portrait-custom-status" {{ target(p) }}><span class="badge tone-accent" title="{{ tr('custom.locked') }}">{{ t("custom.badge") }}</span><button type="button" class="link" data-remove-portrait>{{ t("custom.unlock") }}</button></div>
+    {% elif cur %}
+      <p class="muted small">v{{ cur.version }} · {{ t("kind." ~ cur.reason) }} · {{ grp(cur.group_name) }} · {{ band(cur.age_band) }}{% if cur.restored_at %} · {{ t("player.restored_on", date=cur.restored_at[:10]) }}{% endif %} · {{ t("status.published" if cur.published_path else "player.not_published") }}</p>
     {% endif %}
   </div>
 
@@ -35,10 +45,11 @@
       {% if not p.media_role %}<tr><th>CA / PA</th><td>{{ p.ca if p.ca or not p.is_staff else "?" }} / {{ p.pa if p.pa is not none else "?" }}</td></tr>{% endif %}
       <tr><th>{{ t("player.personality") }}</th><td>{% if p.personality %}{% for k, v in p.personality.items() %}{{ k|capitalize }} {{ v }}{{ " · " if not loop.last }}{% endfor %}{% else %}<span class="muted">{{ t("player.personality_unknown") }}</span>{% endif %}</td></tr>
       <tr><th>{{ t("col.group") }}</th><td>{% if p.group_name %}{{ grp(p.group_name) }}{% else %}{{ t("common.none") }}{% endif %}
-        {% if p.tracked %}<span class="tag">{{ t("tag.tracked") }}</span>{% endif %}{% if p.pin %}<span class="tag">{{ t("tag.pinned_to", pin=tr("group." ~ p.pin) if p.pin in ("a", "b", "c") else tr("player.pin_never")) }}</span>{% endif %}</td></tr>
+        {% if p.tracked and not p.custom_override %}<span class="tag">{{ t("tag.tracked") }}</span>{% endif %}{% if p.pin %}<span class="tag">{{ t("tag.pinned_to", pin=tr("group." ~ p.pin) if p.pin in ("a", "b", "c") else tr("player.pin_never")) }}</span>{% endif %}</td></tr>
       <tr><th>{{ t("col.why") }}</th><td>{{ why_lines(p)|join("; ") or t("player.no_rule") }}</td></tr>
       <tr><th>{{ t("player.now") }}</th><td>
-        {% if p.job_status == "running" %}<span class="st run">{{ t("player.drawing", kind=t("kind." ~ p.job_kind)) }}</span>
+        {% if p.custom_override %}<span>{{ t("custom.locked") }}</span>
+        {% elif p.job_status == "running" %}<span class="st run">{{ t("player.drawing", kind=t("kind." ~ p.job_kind)) }}</span>
         {% elif p.job_status == "queued" %}<span class="st q">{{ t("status.queued", kind=t("kind." ~ p.job_kind)) }}{{ t("player.requested") if p.job_manual }}</span>
           {% if redraw_reference and p.job_kind in reference_kinds %}<span class="tag">{{ t("player.with_reference") }}</span>{% endif %}
         {% elif p.latest_job == "failed" and p.pin != "never" %}<a class="st bad" href="/review">{{ t("status.in_review") }}</a>
@@ -47,7 +58,7 @@
     </table>
 
     <div class="actions">
-      {% if p.present and p.in_scope and p.job_status != "running" %}
+      {% if not p.custom_override and p.present and p.in_scope and p.job_status != "running" %}
         {% if not cur %}
         <form method="post" action="/players/{{ p.unique_id }}/generate" class="inline">{% include "_player_action_fields.html" %}
           <label>{{ t("players.draw_in") }} <select name="group">{% for g in groups %}<option value="{{ g }}" {{ "selected" if g == (p.group_name or "b") }}>{{ tr("group." ~ g) }}</option>{% endfor %}</select></label>
@@ -67,7 +78,7 @@
       {% if p.job_status == "queued" and p.job_manual %}
         <form method="post" action="/players/{{ p.unique_id }}/cancel">{% include "_player_action_fields.html" %}<button>{{ t("player.cancel_request") }}</button></form>
       {% endif %}
-      {% if cur %}{# Send to Review, or keep a picture sent there (Phase 17m) #}
+      {% if cur and not p.custom_override %}{# Send to Review, or keep a picture sent there (Phase 17m) #}
         {% if cur.flagged_at %}<form method="post" action="/players/{{ p.unique_id }}/keep">{% include "_player_action_fields.html" %}<button title="{{ t('review.keep_title') }}">{{ t("review.keep") }}</button></form>
         {% else %}<form method="post" action="/players/{{ p.unique_id }}/flag">{% include "_player_action_fields.html" %}<button title="{{ t('player.flag_title') }}">{{ t("player.flag") }}</button></form>{% endif %}
         <form method="post" action="/players/{{ p.unique_id }}/remove" data-confirm="{{ tr('player.remove_confirm', name=p.name) }}">{% include "_player_action_fields.html" %}<button class="danger">{{ t("player.remove") }}</button></form>
@@ -105,7 +116,7 @@
   </div>
 </div>
 
-{% if cur %}
+{% if cur and not p.custom_override %}
 <section class="card">
   {% set pickable_any = p.job_status != "running" and (cur.check.candidates or [])|selectattr("passed")|list|length > 1 %}
   <h2>{{ t("player.current") }}{% if pickable_any %} {{ tip(t("player.pick_tip_detail" if cur.render.detail and cur.render.detail.used else "player.pick_tip")) }}{% endif %}</h2>
@@ -152,7 +163,7 @@ negative: {{ cur.negative_prompt }}</pre></details>
 </section>
 {% endif %}
 
-{% if d.images|length > (1 if cur else 0) %}
+{% if d.images|length > (1 if cur and not p.custom_override else 0) %}
 <section class="card">
   <h2>{{ t("player.history") }} {{ tip(t("player.history_tip")) }}</h2>
   <div class="table-wrap">
@@ -164,9 +175,9 @@ negative: {{ cur.negative_prompt }}</pre></details>
         <td>{% if im.master_path %}<a href="/pictures/{{ im.id }}" data-lightbox="versions" data-caption="{{ p.name }} · v{{ im.version }}"><img class="thumb" src="/pictures/{{ im.id }}?size=96" loading="lazy" alt="v{{ im.version }}"></a>{% endif %}</td>
         <td>v{{ im.version }}</td><td>{{ t("kind." ~ im.reason) }}{% if im.render.reference and im.render.reference.used %} <span class="muted small">{{ t("player.reference_version", version=im.render.reference.version) }}</span>{% endif %}</td><td>{{ grp(im.group_name) }}</td>
         <td>{{ im.club or "-" }}</td><td>{{ band(im.age_band) }}</td>
-        <td>{% if im.is_current %}<span class="st ok">{{ t("player.state_current_restored" if im.restored_at else "player.state_current") }}</span>{% elif im.rejected %}<span class="st bad">{{ t("player.state_failed") }}</span>{% else %}<span class="muted">{{ t("player.state_replaced") }}</span>{% endif %}</td>
+        <td>{% if im.is_current and p.custom_override %}<span class="muted">{{ t("custom.previous_ai") }}</span>{% elif im.is_current %}<span class="st ok">{{ t("player.state_current_restored" if im.restored_at else "player.state_current") }}</span>{% elif im.rejected %}<span class="st bad">{{ t("player.state_failed") }}</span>{% else %}<span class="muted">{{ t("player.state_replaced") }}</span>{% endif %}</td>
         <td>{{ im.created_at[:16]|replace("T", " ") }}</td>
-        <td>{% if im.restorable and p.job_status != "running" %}
+        <td>{% if not p.custom_override and im.restorable and p.job_status != "running" %}
           <form method="post" action="/players/{{ p.unique_id }}/restore" data-confirm="{{ tr('player.restore_confirm', version=im.version) }}">{% include "_player_action_fields.html" %}<input type="hidden" name="image_id" value="{{ im.id }}"><button>{{ t("player.restore") }}</button></form>
         {% endif %}</td>
       </tr>
@@ -176,6 +187,8 @@ negative: {{ cur.negative_prompt }}</pre></details>
   </div>
 </section>
 {% endif %}
+
+{{ editor(career) }}
 
 {% if d.jobs %}
 <section class="card">

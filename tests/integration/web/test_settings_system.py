@@ -24,7 +24,7 @@ from kitshot.web.app import AppContext, create_app
 from kitshot.web.forms import KEY_SECTIONS, describe_key, settings_sections, settings_tabs
 
 MOVED = (
-    "eligibility.mens_football_only",
+    "eligibility.football",
     "eligibility.loaned_out_at_my_club",
     "eligibility.continental_competition_ids",
     "newgen.fallback_min_unique_id",
@@ -83,14 +83,14 @@ def test_moved_settings_keep_their_keys_and_are_shown_where_they_belong() -> Non
     defaults = load_defaults()
     sections = settings_sections(dict(defaults), defaults)
     where = {f.key: section for section, _, _, fs in sections for f in fs}
-    assert where["eligibility.mens_football_only"] == "eligibility"
+    assert where["eligibility.football"] == "cutoffs"
     assert where["eligibility.loaned_out_at_my_club"] == "cutoffs.my_club"
     assert where["notifications.new_pictures"] == "schedule"
     assert where["eligibility.continental_competition_ids"] == "database_ids"
     assert where["newgen.fallback_min_unique_id"] == "database_ids"
     tabs = settings_tabs(sections)
     in_tab = {f.key: tab for tab, secs in tabs.items() for _, _, _, fs in secs for f in fs}
-    assert in_tab["eligibility.mens_football_only"] == "cutoffs"
+    assert in_tab["eligibility.football"] == "cutoffs"
     assert in_tab["eligibility.loaned_out_at_my_club"] == "cutoffs"
     assert in_tab["notifications.new_pictures"] == "system"
     assert in_tab["newgen.fallback_min_unique_id"] == "system"
@@ -114,15 +114,23 @@ def test_who_counts_opens_cutoffs_and_loaned_out_sits_by_its_group(client: TestC
     for key in MOVED:
         assert (
             page.count(f'type="checkbox" name="{key}"')
+            + min(page.count(f'type="radio" name="{key}"'), 1)
             + page.count(f'type="text" name="{key}"')
             + page.count(f'type="number" name="{key}"')
             == 1
         ), key
-    # Who counts is the Cutoffs form's first card, with its note; nothing of it stays in System.
-    first = re.search(r"<fieldset id=\"([^\"]+)\">\s*<legend>([^<]*)", cutoffs)
-    assert first is not None and first.groups() == ("section-eligibility", "Who counts")
-    assert "Applies from the next sync." in cutoffs.split("</fieldset>")[0]
-    assert 'name="eligibility.mens_football_only"' in cutoffs.split("</fieldset>")[0]
+    # Who counts has no card of its own (user, 2026-11-29): the football choice is a row of
+    # buttons right above the automatic range, with its note as a hint; nothing stays in System.
+    assert 'id="section-eligibility"' not in cutoffs
+    selection = re.search(r'<fieldset id="section-cutoffs">.*?</fieldset>', cutoffs, re.DOTALL)[0]
+    names = re.findall(r'name="((?:cutoffs|eligibility)\.\w+)"', selection)
+    assert list(dict.fromkeys(names))[:2] == ["eligibility.football", "cutoffs.scope"]
+    assert re.findall(r'type="radio" name="eligibility.football" value="(\w+)"', selection) == [
+        "men",
+        "women",
+        "all",
+    ]
+    assert "Applies from the next sync." in selection
     assert "eligibility." not in system.split('id="section-database_ids"')[0]
     # My club: loaned-out players right after "Players I loaned out".
     my_club = re.search(
@@ -151,7 +159,7 @@ def test_a_moved_setting_saves_from_its_new_tab(client: TestClient) -> None:
             "action": "apply-some",
             "next": "/settings/advanced#tab-cutoffs",
             "eligibility.loaned_out_at_my_club": "on",
-            "eligibility.mens_football_only": "on",
+            "eligibility.football": "men",
         },
     )
     assert r.status_code == 303 and r.headers["location"].startswith("/settings/advanced?msg=")
@@ -249,7 +257,7 @@ def test_running_holds_the_notification_and_the_hint(client: TestClient) -> None
     assert 'id="section-notifications"' not in page and "<legend>Notifications" not in page
     hint = '<span class="field-hint muted small">Off: drawing pauses while FM27 is open.</span>'
     assert hint in row(page, "schedule.generate_while_fm_running")
-    assert page.count("field-hint") == 1
+    assert page.count("field-hint") == 2  # and the football choice's
     korean = client.get("/settings/advanced", headers=KOREAN_WINDOWS).text
     assert "끄면 FM27이 켜져 있는 동안 그리기를 멈춥니다." in korean
 

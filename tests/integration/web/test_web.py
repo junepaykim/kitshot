@@ -352,10 +352,10 @@ def test_every_picture_opens_in_the_lightbox(env: Env) -> None:
 
 def test_only_outside_pages_open_in_the_web_browser() -> None:
     """Phase 17b: in the app's window a target="_blank" link opens the web browser; only the
-    update's "What's new" (on GitHub) may do that."""
+    update's "What's new" and the What's new window's release notes (both on GitHub) may."""
     templates = ROOT / "src" / "kitshot" / "web" / "templates"
     blank = {p.name for p in templates.glob("*.html") if "_blank" in p.read_text(encoding="utf-8")}
-    assert blank == {"_update.html"}
+    assert blank == {"_update.html", "base.html"}
 
 
 def test_find_tick_and_generate_a_pre_existing_player(env: Env) -> None:
@@ -436,7 +436,7 @@ def test_generate_needs_a_tick_and_skips_womens_players(env: Env) -> None:
         "/players/action",
         data={"uid": [str(WOMAN)], "action": "generate", "group": "a"},
     )
-    assert "not in men&#39;s football" in follow(env, r)
+    assert "not in the chosen football" in follow(env, r)
 
 
 def test_bulk_pin(env: Env) -> None:
@@ -1073,7 +1073,9 @@ def test_the_no_photo_setting_is_on_the_settings_page(env: Env) -> None:
         assert label in text
         assert 'name="no_photo.enabled"' in text
         assert "can be picked automatically using the same ability cutoffs as newgens" in text
-        assert re.search(
+        assert "When disabled, they are not drawn automatically" in text
+        assert 'name="facepacks.ignore_at_my_club"' in text
+        assert not re.search(
             r'<input type="checkbox" name="facepacks\.ignore_at_my_club"[^>]*\bchecked\b', text
         )
 

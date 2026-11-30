@@ -12,10 +12,8 @@ from starlette.concurrency import run_in_threadpool
 
 from kitshot.core.age import audience, table_name
 from kitshot.core.classify import Group
-from kitshot.core.job_records import Career
 from kitshot.core.planner import REFERENCE_KINDS
 from kitshot.core.traits import eyes_drawn_round
-from kitshot.i18n import Translator
 from kitshot.persistence import photo_index, player_queries
 from kitshot.persistence.jobs import load_career
 from kitshot.pipeline import manual
@@ -23,19 +21,12 @@ from kitshot.pipeline.manual import CareerChanged, ManualError
 from kitshot.pipeline.publish import PublishError
 from kitshot.runtime.logging import logger
 from kitshot.web import queries
-from kitshot.web.dependencies import AppDependencies, need_career, translator_for
+from kitshot.web.dependencies import AppDependencies, form_career, need_career, translator_for
 from kitshot.web.forms import form_of
 from kitshot.web.messages import manual_error_text, manual_summary, problem_line, review_problem
 from kitshot.web.presentation import Presentation, portrait_gender, uses_reference
 from kitshot.web.queries import PlayerPageFilter
 from kitshot.web.responses import _redirect, _safe_next
-
-
-def _form_career(conn: sqlite3.Connection, posted_id: object, t: Translator) -> Career:
-    career = need_career(conn, t)
-    if posted_id != str(career.id):
-        raise CareerChanged()
-    return career
 
 
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
@@ -107,7 +98,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         def run() -> str:
             conn = deps.connect()
             try:
-                career = _form_career(conn, form.get("career_id"), t)
+                career = form_career(conn, form.get("career_id"), t)
                 settings = settings_now(conn)
                 # Read again under the write lock, so a settings change saved meanwhile stands.
                 fresh = partial(settings_now, conn)
@@ -237,7 +228,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         def run() -> str:
             conn = deps.connect()
             try:
-                career = _form_career(conn, form.get("career_id"), t)
+                career = form_career(conn, form.get("career_id"), t)
                 settings = settings_now(conn)
                 # Read again under the write lock, so a settings change saved meanwhile stands.
                 fresh = partial(settings_now, conn)

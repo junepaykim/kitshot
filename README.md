@@ -52,6 +52,11 @@ So this tool does the chore:
   or Z-Image-Turbo) or anime (Animagine XL). Players and staff/media each follow the in-game
   gender by default and can be set independently to always male or always female. Choose a
   head-and-shoulders portrait or varied framing for future pictures.
+- **Use your own portrait.** Drop a JPEG, PNG or WebP onto a portrait in Players, or find
+  someone by name or FM ID. Position the square crop, preview it at thumbnail size and
+  optionally remove the background. Saving publishes the PNG and its FM mappings immediately.
+  The custom photo stays locked through redraws and aging. Remove it to resume the player's
+  usual generation rules. If FM27 is open, reload the skin once after your edits.
 - **Studio or transparent background.** Choose Cutout and click Download to install the
   optional background removal model (about 89 MB). New portraits can then publish with a
   transparent background. To convert existing portraits in the active career, use the batch

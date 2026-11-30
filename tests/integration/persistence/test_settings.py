@@ -34,7 +34,7 @@ def test_defaults_load_into_typed_settings() -> None:
     assert s.cutoffs.everywhere["a_ca"] == 165
     assert s.cutoffs.my_club.academy_alumni is True
     assert s.staff.include_human_manager is False
-    assert s.facepacks.ignore_at_my_club is True
+    assert s.facepacks.ignore_at_my_club is False
     assert s.groups.c.published_long_edge == 512
     assert s.age.b == ((15, "W02"), (19, "W04"), (25, "W07"), (29, "W09"))
     assert (s.reference.enabled, s.reference.scale, s.reference.other_clubs) == (True, 0.1, False)
@@ -44,7 +44,7 @@ def test_defaults_load_into_typed_settings() -> None:
     assert s.personality.weight == 2
     assert s.my_club.round_eyes == 0.2
     assert s.age.a_my_club[0] == (15, "W01") and s.age.a_my_club[-1] == (34, "W10")
-    assert s.eligibility.mens_football_only is True
+    assert s.eligibility.football == "men"
     assert s.eligibility.continental_competition_ids == frozenset()
     assert s.overridden == frozenset()
 
@@ -110,6 +110,72 @@ def test_age_cutoffs_default_to_off_in_older_custom_configs(
         config_file,
     )
     assert (settings.cutoffs.league_max_age, settings.cutoffs.everywhere_max_age) == (23, 21)
+
+
+# A staff table saved by hand before W11 and W12 (2026-11-29): W01-W10 only, the old ages.
+LEGACY_STAFF = {
+    "age.staff.mode": "manual",
+    "age.staff.W03": 25, "age.staff.W04": 32, "age.staff.W05": 39, "age.staff.W06": 46,
+    "age.staff.W07": 53, "age.staff.W08": 61, "age.staff.W09": 68, "age.staff.W10": 75,
+}  # fmt: skip
+
+
+def _store(conn: sqlite3.Connection, values: dict[str, Any]) -> None:
+    from kitshot.persistence.settings_store import write_overrides
+
+    write_overrides(conn, values, updated_at="2026-11-28T00:00:00+00:00")
+
+
+def test_a_table_saved_with_only_w01_to_w10_still_loads(conn: sqlite3.Connection) -> None:
+    """The newer looks a saved table cannot take are left out of it; its own ages stay, and
+    nothing is written for the newer looks."""
+    _store(conn, LEGACY_STAFF)
+    s = load_settings(conn)
+    assert s.age.staff[-1] == (75, "W10")
+    assert {w for _, w in s.age.staff}.isdisjoint({"W11", "W12"})
+    assert s.values["age.staff.W11"] == s.values["age.staff.W12"] == "-"
+    assert not {"age.staff.W11", "age.staff.W12"} & set(read_overrides(conn))
+    # The other tables keep the new defaults, W11 and W12 among them.
+    assert s.age.media == load_settings().age.media
+    # Saving another setting, or another age of the same table, still works.
+    assert set_override(conn, "age.staff.W03", 26).age.staff[1] == (26, "W03")
+    assert set_overrides(conn, {"age.b.W04": 20}).age.b[1] == (20, "W04")
+    assert not {"age.staff.W11", "age.staff.W12"} & set(read_overrides(conn))
+    # Choosing a first age for a newer look by hand stores it.
+    after = set_overrides(conn, {"age.staff.W11": 80, "age.staff.W12": 90})
+    assert after.age.staff[-2:] == ((80, "W11"), (90, "W12"))
+
+
+def test_a_saved_table_keeps_a_newer_look_that_fits_above_its_ages(
+    conn: sqlite3.Connection,
+) -> None:
+    _store(conn, LEGACY_STAFF | {"age.staff.W08": 55, "age.staff.W09": 57, "age.staff.W10": 60})
+    assert load_settings(conn).age.staff[-3:] == ((60, "W10"), (66, "W11"), (71, "W12"))
+    _store(conn, {"age.staff.W10": 68})  # W11's default 66 no longer fits, W12's 71 does
+    assert load_settings(conn).age.staff[-2:] == ((68, "W10"), (71, "W12"))
+
+
+def test_undo_back_to_a_table_saved_before_the_newer_looks(conn: sqlite3.Connection) -> None:
+    from kitshot.pipeline import settings_history as history
+
+    _store(conn, LEGACY_STAFF)
+    before = load_settings(conn).age.staff
+    history.save(conn, {"age.staff.W03": 27})
+    assert load_settings(conn).age.staff[1] == (27, "W03")
+    assert history.undo(conn).settings.age.staff == before
+    assert history.redo(conn).settings.age.staff[1] == (27, "W03")
+
+
+def test_older_custom_defaults_without_the_newer_looks_load(
+    config_file: Path, conn: sqlite3.Connection
+) -> None:
+    lines = config_file.read_text(encoding="utf-8").splitlines(keepends=True)
+    older = "".join(line for line in lines if not line.startswith(("W11 ", "W12 ")))
+    older = older.replace('to = "W12"', 'to = "W10"')
+    config_file.write_text(older, encoding="utf-8")
+    s = load_settings(conn, config_file)
+    assert s.values["age.staff.W11"] == "-" and s.age.staff[-1][1] == "W10"
+    assert set_override(conn, "age.staff.W11", 70, config_file).values["age.staff.W11"] == 70
 
 
 @pytest.mark.parametrize("key", ["cutoffs.league_max_age", "cutoffs.everywhere.max_age"])
@@ -550,6 +616,14 @@ def test_a_left_out_wording_is_skipped_and_can_be_switched_on(conn: sqlite3.Conn
     after = set_override(conn, "age.b.W03", 17).age.b  # between W02 (15) and W04 (19)
     assert after[:3] == ((15, "W02"), (17, "W03"), (19, "W04"))
     assert set_override(conn, "age.b.W03", "-").age.b == before  # left out again
+
+
+def test_my_club_tiers_accept_manual_only_and_keep_defaults(conn: sqlite3.Connection) -> None:
+    defaults = load_settings(conn).cutoffs.my_club
+    assert (defaults.first_team, defaults.youth, defaults.loans) == ("a", "b", "b")
+    assert set_override(conn, "cutoffs.my_club.first_team", "-").cutoffs.my_club.first_team == "-"
+    assert set_override(conn, "cutoffs.my_club.youth", "-").cutoffs.my_club.youth == "-"
+    assert set_override(conn, "cutoffs.my_club.loans", "-").cutoffs.my_club.loans == "-"
 
 
 def test_my_clubs_table_has_w06_back(conn: sqlite3.Connection) -> None:

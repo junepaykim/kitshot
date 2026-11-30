@@ -11,11 +11,13 @@ import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
 from html import unescape
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from factories import ABROAD, NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
+from PIL import Image
 from support.web import KOREAN_WINDOWS, client_for, fake_worker, post_player_action, synced
 
 from kitshot.runtime.worker_service import WorkerService
@@ -240,6 +242,34 @@ def test_no_picture_yet_shows_an_outline(env: Env) -> None:
     row = rows(env.client.get("/players").text)["Mine Player"]
     assert outline not in row and '<img class="face"' in row
     assert 'aria-label="아직 그림 없음"' in env.client.get("/players", headers=KOREAN_WINDOWS).text
+
+
+def test_custom_photo_is_shown_on_both_pages_and_keeps_the_ai_picture_in_history(env: Env) -> None:
+    env.worker.step()
+    assert post_player_action(env.client, f"/players/{MINE}/flag").status_code == 303
+    base = f"/custom-portraits/{MINE}"
+    photo = BytesIO()
+    Image.new("RGB", (72, 90), "green").save(photo, format="JPEG")
+    response = env.client.post(base, params={"career_id": 1}, content=photo.getvalue())
+    assert response.status_code == 200
+    roster = env.client.get("/players").text
+    assert 'id="portrait-lookup"' in roster and 'id="portrait-editor"' in roster
+    row = rows(roster)["Mine Player"]
+    assert f'data-portrait-target="{MINE}"' in row and 'data-locked="true"' in row
+    assert f'src="{base}/image?career_id=1&amp;size=96"' in row and ">Custom</span>" in row
+    assert "Mine Player" not in rows(env.client.get("/players?picture=review").text)
+    assert "Mine Player" not in env.client.get("/review").text
+    gallery = env.client.get("/gallery?q=Mine").text
+    assert f'data-id="custom-{MINE}-' in gallery and "data-quick" not in gallery
+    detail = env.client.get(f"/players/{MINE}").text
+    assert f'src="{base}/image?career_id=1"' in detail and "data-remove-portrait" in detail
+    assert ">Last AI portrait</span>" in detail
+    assert f'action="/players/{MINE}/new-picture"' not in detail
+    assert env.client.post(base + "/remove", params={"career_id": 1}).status_code == 200
+    restored = env.client.get(f"/players/{MINE}").text
+    assert "data-remove-portrait" not in restored.split('id="portrait-editor"')[0]
+    assert f'action="/players/{MINE}/new-picture"' in restored
+    assert "Mine Player" in rows(env.client.get("/players?picture=review").text)
 
 
 def test_age_is_visible_and_ca_and_pa_are_hidden_by_default(env: Env) -> None:

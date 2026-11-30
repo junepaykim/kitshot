@@ -111,6 +111,18 @@ def test_tracked_player_is_redrawn_on_a_new_age_band() -> None:
     assert "W02 to W04" in want.reason
 
 
+def test_custom_portrait_prevents_aging_and_supersedes_running_manual_requests() -> None:
+    img = ImageState(Group.A, club_id=10, age_band="W02")
+    locked = state(A, image=img, age_band="W04", custom_portrait=True)
+    assert desired_job(locked) is None and plan_player(locked) is None
+    for status in ("queued", "running"):
+        for manual in (False, True):
+            active = job("age", Group.A, status=status, manual=manual)
+            assert plan_player(replace(locked, active_job=active)) == Cancel(
+                active.job_id, locked.unique_id, "custom portrait", status
+            )
+
+
 def test_unknown_age_band_does_not_trigger_a_redraw() -> None:
     img = ImageState(Group.A, club_id=10, age_band="W02")
     assert kind_of(state(A, image=img, age_band=None)) is None

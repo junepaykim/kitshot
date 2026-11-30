@@ -934,10 +934,10 @@ def test_a_man_on_the_staff_is_drawn_and_checked_as_a_woman(
     )
     w, _renderer, _tagger = env.worker()
     job = next(j for j in w.runnable(MINE) if j.unique_id == scout)
-    assert job.target_band == "W06"
+    assert job.target_band == "W07"
     w.run_job(job)
     image = env.current(scout)
-    assert image is not None and image["age_band"] == "W06"
+    assert image is not None and image["age_band"] == "W07"
     assert image["prompt"].startswith(SUBJECT + ", ")
     assert COMPOSITION_NEGATIVE in image["negative_prompt"]
     assert json.loads(image["check_result"])["attempts"] == 1
@@ -957,7 +957,7 @@ def test_a_journalist_is_dressed_for_work_on_the_chosen_backdrop(
     )
     w, renderer, _ = env.worker()
     job = next(j for j in w.runnable(JobFilter()) if j.unique_id == reporter)
-    assert (job.media_role, job.group, job.target_band) == ("journalist", "b", "W09")  # 55-59
+    assert (job.media_role, job.group, job.target_band) == ("journalist", "b", "W11")  # 56-59
     w.run_job(job)
     image = env.current(reporter)
     render = json.loads(image["render"])

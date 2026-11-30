@@ -1,0 +1,349 @@
+"""Integration tests for My Club workspace queries (persistence/club_queries.py)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import replace
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+from factories import (
+    ABROAD,
+    MANUAL,
+    MY_CLUB,
+    NEWGEN,
+    RIVAL,
+    WOMENS,
+    manual_cutoffs,
+    media_person,
+    player,
+    snapshot,
+    staff_member,
+)
+from PIL import Image
+
+from kitshot.core.classify import Why
+from kitshot.persistence import club_queries as cq
+from kitshot.persistence.settings import Paths, Settings, set_overrides
+from kitshot.pipeline import manual
+from kitshot.pipeline.custom_portraits import normalize_picture, set_portrait
+from kitshot.pipeline.reclassification import reclassify
+from kitshot.pipeline.sync import run_sync
+from kitshot.pipeline.worker import load_career
+
+
+def _setup_world(
+    conn: sqlite3.Connection, settings: Settings, tmp_path: Path
+) -> tuple[int, dict[str, int]]:
+    set_overrides(conn, MANUAL)
+    s = replace(
+        manual_cutoffs(settings),  # type: ignore[arg-type]
+        paths=Paths(
+            fm_user_dir=tmp_path / "fm",
+            data_dir=tmp_path / "data",
+            fm_install_dir=tmp_path / "fm-install",
+        ),
+    )
+    ids = {
+        "ft_applied": 1001,
+        "ft_photo": 1002,
+        "ft_unapplied": 1003,
+        "ft_old_kit": 1004,
+        "ft_custom": 1005,
+        "youth_newgen": NEWGEN + 10,
+        "youth_manual": NEWGEN + 11,
+        "loan_player": 1020,
+        "staff_coach": 1030,
+        "press_officer": 1031,
+        "journalist": 1032,
+        "rival_staff": 1033,
+        "alumni_newgen": NEWGEN + 20,
+        "alumni_existing": 1040,
+        "gone_player": 1050,
+        "womens_player": 1060,
+    }
+    roster = snapshot(
+        [
+            player(ids["ft_applied"], name="Alpha First", ca=150, pa=160, age=25),
+            player(ids["ft_photo"], name="Beta Protected", ca=145, pa=155, age=24),
+            player(ids["ft_unapplied"], name="Gamma Unapplied", ca=140, pa=150, age=22),
+            player(ids["ft_old_kit"], name="Delta_Kit", ca=135, pa=145, age=27),
+            player(ids["ft_custom"], name="Epsilon Custom", ca=130, pa=140, age=21),
+            player(ids["youth_newgen"], name="Youth Newgen", ca=80, pa=140, age=18, team_slot=1),
+            player(ids["youth_manual"], name="Youth Manual", ca=70, pa=110, age=17, team_slot=1),
+            player(
+                ids["loan_player"],
+                name="Loaned Out",
+                club_id=RIVAL,
+                loan_parent=MY_CLUB,
+                ca=110,
+                pa=130,
+                age=20,
+            ),
+            player(
+                ids["alumni_newgen"],
+                name="Academy Grad",
+                club_id=ABROAD,
+                home_grown=(MY_CLUB,),
+                ca=120,
+                pa=140,
+                age=23,
+            ),
+            player(
+                ids["alumni_existing"],
+                name="Not Newgen HG",
+                club_id=ABROAD,
+                home_grown=(MY_CLUB,),
+                ca=120,
+                pa=140,
+                age=26,
+            ),
+            player(ids["womens_player"], name="Women Player", club_id=WOMENS, ca=150, pa=160),
+            player(ids["gone_player"], name="Departed", club_id=MY_CLUB, ca=120, pa=130),
+        ],
+        staff=[
+            staff_member(ids["staff_coach"], name="Coach One", ca=60, age=44),
+            staff_member(ids["rival_staff"], name="Rival Coach", club_id=RIVAL, ca=80, age=50),
+        ],
+        media=[
+            media_person(ids["press_officer"], role="press officer", club_id=MY_CLUB, age=38),
+            media_person(ids["journalist"], role="journalist", nation=1, age=41),
+        ],
+    )
+    run_sync(conn, roster, s, save_file="career.fm")  # type: ignore[arg-type]
+    # Mark gone_player absent (`present = 0`).
+    career = load_career(conn)
+    assert career is not None
+    cid = career.id
+
+    # Mark ft_photo and ft_old_kit with FM photos; ignore_at_my_club=False so ft_photo is photo_protected.
+    conn.execute(
+        "INSERT INTO photos (unique_id, game, facepack) VALUES (?, 1, 0), (?, 0, 1)",
+        (ids["ft_photo"], ids["loan_player"]),
+    )
+    conn.execute(
+        "INSERT INTO photo_scan (id, state, game_known, game, facepack, facepack_files,"
+        " warnings, scanned_at, changed_at) VALUES (1, '{}', 1, 1, 1, 1, '[]', '', '')",
+    )
+    updated = replace(set_overrides(conn, {"facepacks.ignore_at_my_club": False}), paths=s.paths)
+    reclassify(conn, cid, updated)
+
+    # Unapply ft_unapplied.
+    manual.unapply(conn, cid, ids["ft_unapplied"], updated)
+
+    # Set custom portrait on ft_custom.
+    buf = BytesIO()
+    Image.new("RGB", (32, 32), "blue").save(buf, "PNG")
+    set_portrait(conn, updated, cid, ids["ft_custom"], normalize_picture(buf.getvalue()))
+
+    # Add current images: ft_old_kit with fallback kit, alumni_newgen with fallback kit (to confirm
+    # summary/old_kit_uids exclude alumni), youth_newgen flagged for review.
+    conn.execute(
+        "INSERT INTO images (career_id, unique_id, version, reason, group_name, model, prompt,"
+        " negative_prompt, seed, master_path, render, is_current, created_at) VALUES"
+        " (?, ?, 1, 'initial', 'a', 'm', 'p', 'np', 1, 'm1.png', ?, 1, ''),"
+        " (?, ?, 1, 'initial', 'b', 'm', 'p', 'np', 1, 'm2.png', ?, 1, ''),"
+        " (?, ?, 1, 'initial', 'b', 'm', 'p', 'np', 1, 'm3.png', ?, 1, '')",
+        (
+            cid,
+            ids["ft_old_kit"],
+            json.dumps({"kit_source": "fallback", "kit_known": 0}),
+            cid,
+            ids["alumni_newgen"],
+            json.dumps({"kit_source": "bundled"}),
+            cid,
+            ids["youth_newgen"],
+            json.dumps({"kit_source": "fm27", "kit_known": 1}),
+        ),
+    )
+    conn.execute(
+        "UPDATE images SET flagged_at = '2026-01-01T00:00:00Z'"
+        " WHERE career_id = ? AND unique_id = ?",
+        (cid, ids["youth_newgen"]),
+    )
+    conn.execute(
+        "UPDATE jobs SET status = 'done' WHERE career_id = ? AND unique_id = ?",
+        (cid, ids["youth_newgen"]),
+    )
+    # Give youth_manual a failed job so it is in review; cancel its active queued job if any.
+    conn.execute(
+        "UPDATE jobs SET status = 'cancelled' WHERE career_id = ? AND unique_id = ?",
+        (cid, ids["youth_manual"]),
+    )
+    conn.execute(
+        "INSERT INTO jobs (career_id, unique_id, kind, group_name, manual, tier, rank, reason,"
+        " status, created_at, updated_at) VALUES (?, ?, 'initial', 'b', 0, 1, 0, 'r', 'failed', '', '')",
+        (cid, ids["youth_manual"]),
+    )
+    # Make gone_player absent.
+    conn.execute(
+        "UPDATE players SET present = 0 WHERE career_id = ? AND unique_id = ?",
+        (cid, ids["gone_player"]),
+    )
+    return cid, ids
+
+
+def test_tab_partitions_counts_and_summary(
+    conn: sqlite3.Connection, settings: Settings, tmp_path: Path
+) -> None:
+    cid, ids = _setup_world(conn, settings, tmp_path)
+
+    club = cq.managed_club(conn, cid)
+    assert club is not None and club[0] == MY_CLUB
+
+    assert cq.tab_uids(conn, cid, "first_team") == [
+        ids["ft_applied"],
+        ids["ft_photo"],
+        ids["ft_unapplied"],
+        ids["ft_old_kit"],
+        ids["ft_custom"],
+    ]
+    assert cq.tab_uids(conn, cid, "youth") == [ids["youth_newgen"], ids["youth_manual"]]
+    assert cq.tab_uids(conn, cid, "loans") == [ids["loan_player"]]
+    assert cq.tab_uids(conn, cid, "staff") == [ids["staff_coach"], ids["press_officer"]]
+    assert cq.tab_uids(conn, cid, "alumni") == [ids["alumni_newgen"]]
+
+    counts = cq.tab_counts(conn, cid)
+    # first_team: ft_applied, ft_old_kit, ft_custom are grouped & not never (3); ft_photo & ft_unapplied are not (total 5)
+    assert counts["first_team"] == cq.TabCount(applied=3, total=5)
+    assert counts["youth"] == cq.TabCount(applied=2, total=2)
+    # loan_player has external facepack & ignore_at_my_club=False -> group_name is NULL
+    assert counts["loans"] == cq.TabCount(applied=0, total=1)
+    assert counts["staff"] == cq.TabCount(applied=2, total=2)
+    assert counts["alumni"] == cq.TabCount(applied=1, total=1)
+
+    summary = cq.club_summary(conn, cid)
+    # Managed tabs total = 5 + 2 + 1 + 2 = 10 (alumni excluded!)
+    assert summary.total == 10
+    assert summary.applied == 7  # 3 + 2 + 0 + 2
+    assert summary.unapplied == 3  # ft_photo + ft_unapplied + loan_player
+    assert summary.review == 2  # youth_newgen (flagged) + youth_manual (failed)
+    assert summary.old_kit == 1  # ft_old_kit only (alumni_newgen excluded)
+    assert summary.queued > 0
+    assert cq.old_kit_uids(conn, cid) == [ids["ft_old_kit"]]
+
+
+def test_empty_tabs_return_zeros(conn: sqlite3.Connection, settings: Settings) -> None:
+    run_sync(conn, snapshot([]), settings, save_file="empty.fm")
+    career = load_career(conn)
+    assert career is not None
+    counts = cq.tab_counts(conn, career.id)
+    assert counts == {tab: cq.TabCount(0, 0) for tab in cq.TABS}
+    assert cq.club_summary(conn, career.id) == cq.ClubSummary(0, 0, 0, 0, 0, 0)
+
+
+def test_roster_filters_search_sort_and_member_lookup(
+    conn: sqlite3.Connection, settings: Settings, tmp_path: Path
+) -> None:
+    cid, ids = _setup_world(conn, settings, tmp_path)
+
+    # Status filters
+    assert [r["unique_id"] for r in cq.club_roster(conn, cid, cq.ClubFilter(status="applied"))] == [
+        ids["ft_applied"],
+        ids["ft_old_kit"],
+        ids["ft_custom"],
+    ]
+    assert [
+        r["unique_id"] for r in cq.club_roster(conn, cid, cq.ClubFilter(status="unapplied"))
+    ] == [
+        ids["ft_photo"],
+        ids["ft_unapplied"],
+    ]
+    assert [
+        r["unique_id"] for r in cq.club_roster(conn, cid, cq.ClubFilter(status="photo_protected"))
+    ] == [ids["ft_photo"]]
+    assert [r["unique_id"] for r in cq.club_roster(conn, cid, cq.ClubFilter(status="old_kit"))] == [
+        ids["ft_old_kit"]
+    ]
+    assert [
+        r["unique_id"] for r in cq.club_roster(conn, cid, cq.ClubFilter(status="no_picture"))
+    ] == [ids["ft_applied"], ids["ft_photo"], ids["ft_unapplied"]]
+    assert [
+        r["unique_id"]
+        for r in cq.club_roster(conn, cid, cq.ClubFilter(tab="youth", status="review"))
+    ] == [ids["youth_newgen"], ids["youth_manual"]]
+
+    # Origin filters
+    assert [
+        r["unique_id"]
+        for r in cq.club_roster(conn, cid, cq.ClubFilter(tab="youth", origin="newgen"))
+    ] == [ids["youth_newgen"], ids["youth_manual"]]
+    assert [
+        r["unique_id"]
+        for r in cq.club_roster(conn, cid, cq.ClubFilter(tab="first_team", origin="has_photo"))
+    ] == [ids["ft_photo"]]
+    assert [
+        r["unique_id"]
+        for r in cq.club_roster(conn, cid, cq.ClubFilter(tab="loans", origin="has_photo"))
+    ] == [ids["loan_player"]]
+
+    # Search by literal underscore and by ID
+    assert [r["unique_id"] for r in cq.club_roster(conn, cid, cq.ClubFilter(q="Delta_Kit"))] == [
+        ids["ft_old_kit"]
+    ]
+    assert [
+        r["unique_id"] for r in cq.club_roster(conn, cid, cq.ClubFilter(q=str(ids["ft_photo"])))
+    ] == [ids["ft_photo"]]
+
+    # Sorting
+    by_name = [r["name"] for r in cq.club_roster(conn, cid, cq.ClubFilter(sort="name"))]
+    assert by_name == sorted(by_name, key=str.casefold)
+    by_age = [r["age"] for r in cq.club_roster(conn, cid, cq.ClubFilter(sort="age"))]
+    assert by_age == sorted(by_age)
+
+    # Single-member lookup + manual_only flag
+    updated = set_overrides(conn, {"cutoffs.my_club.loans": "-"})
+    reclassify(conn, cid, updated)
+    loan_row = cq.club_member(conn, cid, ids["loan_player"])
+    assert loan_row is not None
+    assert loan_row["tab"] == "loans"
+    assert loan_row["loaned_out"] is True
+    assert loan_row["manual_only"] is True
+    assert loan_row["photo_protected"] is True
+    assert loan_row["why"] == (Why("my_club_manual", part="loans"), Why("facepack"))
+
+    # Absent or out-of-scope person has tab=None
+    gone_row = cq.club_member(conn, cid, ids["gone_player"])
+    assert gone_row is not None and gone_row["tab"] is None
+    assert cq.club_member(conn, cid, 99999999) is None
+
+    with pytest.raises(ValueError):
+        cq.ClubFilter(tab="invalid")
+    with pytest.raises(ValueError):
+        cq.tab_uids(conn, cid, "invalid")
+
+
+def test_applied_filters_include_published_or_queued_ungrouped_members(
+    conn: sqlite3.Connection, settings: Settings, tmp_path: Path
+) -> None:
+    cid, ids = _setup_world(conn, settings, tmp_path)
+    published, queued = ids["ft_old_kit"], ids["ft_applied"]
+    conn.execute(
+        "UPDATE players SET group_name = NULL WHERE career_id = ? AND unique_id IN (?, ?)",
+        (cid, published, queued),
+    )
+    conn.execute(
+        "UPDATE jobs SET status = 'cancelled' WHERE career_id = ? AND unique_id = ?",
+        (cid, published),
+    )
+    conn.execute(
+        "UPDATE images SET published_path = 'published.png' WHERE career_id = ? AND unique_id = ?",
+        (cid, published),
+    )
+    f = cq.ClubFilter(status="applied")
+    assert {published, queued} <= {p["unique_id"] for p in cq.club_roster(conn, cid, f)}
+    assert cq.tab_counts(conn, cid)["first_team"] == cq.TabCount(applied=3, total=5)
+    assert cq.club_summary(conn, cid).unapplied == 3
+    assert cq.roster_membership(conn, cid, f, queued) == (3, True)
+    conn.execute(
+        "UPDATE images SET published_path = NULL WHERE career_id = ? AND unique_id = ?",
+        (cid, published),
+    )
+    conn.execute(
+        "UPDATE players SET pin = 'never' WHERE career_id = ? AND unique_id = ?", (cid, queued)
+    )
+    assert cq.roster_membership(conn, cid, f, queued) == (1, False)
+    assert cq.tab_counts(conn, cid)["first_team"] == cq.TabCount(applied=1, total=5)
+    assert cq.club_summary(conn, cid).unapplied == 5

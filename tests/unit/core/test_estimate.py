@@ -15,10 +15,34 @@ def at(seconds: float) -> str:
     return (START + timedelta(seconds=seconds)).isoformat(timespec="seconds")
 
 
-def test_measured_times_give_each_groups_median() -> None:
+ANIME, PHOTO = "cagliostrolab/animagine-xl-4.0", "Tongyi-MAI/Z-Image-Turbo"
+
+
+def test_measured_times_give_each_groups_mean() -> None:
+    """The mean, not the median: the slow picture (the first after the model loads) counts,
+    as it does in the time the queue takes (user, 2026-11-29)."""
     drawn = [Drawn("a", at(i * 60), s) for i, s in enumerate((20.0, 25.0, 23.0, 90.0))]
     drawn += [Drawn("b", at(1000 + i * 60), s) for i, s in enumerate((7.0, 6.0, 8.0))]
-    assert seconds_per_picture(drawn) == {"a": 24.0, "b": 7.0}
+    assert seconds_per_picture(drawn) == {"a": 39.5, "b": 7.0}
+
+
+def test_each_model_counts_its_own_pictures() -> None:
+    """Z-Image-Turbo's estimate was Animagine's 21 s while it took about 40 (user, 2026-11-29)."""
+    drawn = [Drawn("a", at(i * 60), 21.0, ANIME) for i in range(30)]
+    drawn += [Drawn("a", at(3000 + i * 60), 42.0, PHOTO) for i in range(3)]
+    drawn += [Drawn("b", at(4000 + i * 60), 6.0, ANIME) for i in range(3)]
+    assert seconds_per_picture(drawn, ANIME) == {"a": 21.0, "b": 6.0}
+    # B has no Z-Image-Turbo pictures yet: Animagine's time at Z-Image-Turbo's speed (2.0).
+    assert seconds_per_picture(drawn, PHOTO) == {"a": 42.0, "b": 12.0}
+
+
+def test_a_model_not_drawn_yet_borrows_the_model_with_the_most_pictures() -> None:
+    drawn = [Drawn("a", at(i * 60), 40.0, PHOTO) for i in range(3)]
+    drawn += [Drawn("a", at(1000 + i * 60), 22.0, ANIME) for i in range(5)]
+    speeds = {ANIME: 1.0, PHOTO: 2.0, "realvis": 1.1}
+    assert seconds_per_picture(drawn, "realvis", speeds=speeds) == {"a": pytest.approx(24.2)}
+    # A model without a speed has its own pictures or nothing.
+    assert seconds_per_picture(drawn, "unknown", speeds=speeds) == {}
 
 
 def test_older_pictures_count_the_gap_since_the_picture_before() -> None:

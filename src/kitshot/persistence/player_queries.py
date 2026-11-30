@@ -48,12 +48,13 @@ _TARGET = (
     "SELECT unique_id FROM players WHERE career_id = ? AND group_name IS NOT NULL"
     " UNION ALL SELECT unique_id FROM players WHERE career_id = ? AND pin IS NOT NULL"
     " UNION ALL SELECT unique_id FROM images WHERE career_id = ? AND is_current = 1"
+    " UNION ALL SELECT unique_id FROM custom_portraits WHERE career_id = ?"
     " UNION ALL SELECT unique_id FROM jobs WHERE +career_id = ? AND status IN ('queued', 'running')"
     " UNION ALL SELECT rj.unique_id FROM jobs rj WHERE +rj.career_id = ? AND rj.status = 'failed'"
     " AND rj.id = (SELECT MAX(rjj.id) FROM jobs rjj WHERE rjj.career_id = rj.career_id"
     " AND rjj.unique_id = rj.unique_id AND rjj.status != 'cancelled'))"
 )
-"""Its parameters are the career, five times. No alias of the page's own, so `_count_from`
+"""Its parameters are the career, six times. No alias of the page's own, so `_count_from`
 joins nothing for it."""
 
 SORTS = {
@@ -101,14 +102,16 @@ def _substring_pattern(term: str) -> str:
     return f"%{escaped}%"
 
 
-def name_or_id_match(q: str, *, person: str = "p") -> tuple[str, list[Any]]:
+def name_or_id_match(
+    q: str, *, person: str = "p", uid_source: str | None = None
+) -> tuple[str, list[Any]]:
     """The search box's condition on the `person` table alias, and its arguments: the name
     holds `q` as typed (`_` and `%` are plain characters), or, when `q` is decimal digits (in
     any script), the unique ID is that number. The players page and the gallery share it."""
     name_match = f"{person}.name LIKE ? ESCAPE '!'"
     args: list[Any] = []
     if q.isdecimal():  # not isdigit(): "²" is a digit but no number
-        name_match = f"({person}.unique_id = ? OR {name_match})"
+        name_match = f"({uid_source or person}.unique_id = ? OR {name_match})"
         # Bind decimal text so an ID outside SQLite's integer range can still match a name.
         args.append("".join(str(int(digit)) for digit in q))
     args.append(_substring_pattern(q))
@@ -172,18 +175,22 @@ def _where(f: PlayerFilter, career_id: int) -> tuple[str, list[Any]]:
         case "pinned":
             clauses.append("p.pin IS NOT NULL")
         case "tracked":  # auto-update: kept up to date when they move or age (Phase 17e)
-            clauses.append("p.tracked = 1")
+            clauses.append("p.tracked = 1 AND cp.unique_id IS NULL")
     match f.picture:
         case "yes":
-            clauses.append("i.id IS NOT NULL")
+            clauses.append("(i.id IS NOT NULL OR cp.unique_id IS NOT NULL)")
         case "no":
-            clauses.append("i.id IS NULL")
+            clauses.append("i.id IS NULL AND cp.unique_id IS NULL")
         case "queued":
             clauses.append("j.id IS NOT NULL")
         case "review":
             clauses.append(_IN_REVIEW)
+            clauses.append(
+                "NOT EXISTS (SELECT 1 FROM custom_portraits cr"
+                " WHERE cr.career_id = p.career_id AND cr.unique_id = p.unique_id)"
+            )
         case "old_kit":  # drawn without FM27's kit: the fallback, or colours from its image
-            clauses.append(_OLD_KIT)
+            clauses.append(f"({_OLD_KIT} AND cp.unique_id IS NULL)")
     match f.photo:
         case "game":
             clauses.append("ph.game = 1")
@@ -195,7 +202,7 @@ def _where(f: PlayerFilter, career_id: int) -> tuple[str, list[Any]]:
         clauses.append("p.in_scope = 1")
     if f.shown == "targets":
         clauses.append(_TARGET)
-        args += [career_id] * 5
+        args += [career_id] * 6
     return " AND ".join(clauses), args
 
 
@@ -206,6 +213,8 @@ _JOINS = {
     "j": " LEFT JOIN jobs j ON j.career_id = p.career_id AND j.unique_id = p.unique_id"
     "   AND j.status IN ('queued', 'running')",
     "ph": " LEFT JOIN photos ph ON ph.unique_id = p.unique_id",
+    "cp": " LEFT JOIN custom_portraits cp ON cp.career_id = p.career_id"
+    " AND cp.unique_id = p.unique_id",
 }
 _FROM = " FROM players p" + "".join(_JOINS.values())
 _COLUMNS = (
@@ -213,7 +222,8 @@ _COLUMNS = (
     " p.in_my_league, p.in_continental, p.in_scope, p.group_name, p.tracked, p.reasons, p.why,"
     " p.pin, p.club_id, p.is_goalkeeper, p.is_staff, p.staff_job, p.media_role,"
     " p.youth_team, p.local_media, c.name AS club,"
-    " i.id AS image_id, ph.game AS photo_game, ph.facepack AS photo_facepack,"
+    " i.id AS image_id, cp.unique_id IS NOT NULL AS custom_override,"
+    " ph.game AS photo_game, ph.facepack AS photo_facepack,"
     " i.published_path, i.group_name AS image_group, i.flagged_at AS flagged,"
     " j.status AS job_status,"
     f" j.kind AS job_kind, j.manual AS job_manual, {_LATEST_JOB} AS latest_job"
@@ -274,7 +284,7 @@ def player_row(conn: sqlite3.Connection, career_id: int, uid: int) -> dict[str, 
     """The stored player and current club, image, photo and job for the detail page."""
     r = conn.execute(
         "SELECT p.*, c.name AS club, c.gender AS club_gender, lp.name AS loan_parent_club,"
-        " i.id AS image_id,"
+        " i.id AS image_id, cp.unique_id IS NOT NULL AS custom_override,"
         " ph.game AS photo_game, ph.facepack AS photo_facepack,"
         f" j.status AS job_status, j.kind AS job_kind, j.manual AS job_manual,"
         f" {_LATEST_JOB} AS latest_job{_FROM}"
@@ -290,3 +300,33 @@ def club_name(conn: sqlite3.Connection, career_id: int, club_id: int) -> str | N
         "SELECT name FROM clubs WHERE career_id = ? AND club_id = ?", (career_id, club_id)
     ).fetchone()
     return row[0] if row else None
+
+
+def portrait_search(conn: sqlite3.Connection, career_id: int, query: str) -> list[dict[str, Any]]:
+    """Find people throughout the career, including an explicit UID absent from the roster."""
+    query = query.strip()
+    if not query:
+        return []
+    number = query.lower().removeprefix("r-")
+    by_id = number.isascii() and number.isdecimal()
+    if by_id:
+        uid = int(number)
+        if not 1 <= uid <= 0xFFFFFFFF:
+            return []
+        where, arg = "p.unique_id = ?", uid
+    else:
+        where, arg = "p.name LIKE ? ESCAPE '!'", _substring_pattern(query)
+    rows = conn.execute(
+        "SELECT p.unique_id AS uid, p.name, c.name AS club, cp.unique_id IS NOT NULL"
+        " AS custom_override FROM players p"
+        + _JOINS["c"]
+        + _JOINS["cp"]
+        + f" WHERE p.career_id = ? AND {where} ORDER BY p.name COLLATE NOCASE, p.unique_id LIMIT 25",
+        (career_id, arg),
+    ).fetchall()
+    if by_id and not rows:
+        locked = conn.execute(
+            "SELECT 1 FROM custom_portraits WHERE career_id = ? AND unique_id = ?", (career_id, uid)
+        ).fetchone()
+        return [{"uid": uid, "name": None, "club": None, "custom_override": locked is not None}]
+    return [dict(row) for row in rows]

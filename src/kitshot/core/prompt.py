@@ -134,7 +134,7 @@ def build_prompt(
 ) -> Prompt:
     """The prompt for one picture.
 
-    `wording` is the age wording key (W01 to W10, age.py). `wear` is the player's kit, or a
+    `wording` is the age wording key (W01 to W12, age.py). `wear` is the player's kit, or a
     staff outfit (wardrobe.py). `pose` is a key of traits.POSE or a shoot's arms and angle.
     Pass `my_club` only for someone at my club when the picture is drawn; it applies that
     club's adjustments.

@@ -4,7 +4,15 @@ from dataclasses import replace
 
 import pytest
 
-from kitshot.core.age import TABLES, WORDINGS, age_wording, audience, drawn_as_man, table_name
+from kitshot.core.age import (
+    PLAYER_TABLES,
+    TABLES,
+    WORDINGS,
+    age_wording,
+    audience,
+    drawn_as_man,
+    table_name,
+)
 from kitshot.core.classify import Group
 from kitshot.persistence.settings import Settings
 
@@ -86,11 +94,11 @@ def test_table_names() -> None:
     } == set(TABLES)
 
 
-# My club's staff (user, 2026-11-12): very wide bands, never W01, most staff in W03-W07.
+# My club's staff (user, 2026-11-12): very wide bands, never W01; W11-W12 since 2026-11-29.
 STAFF = {
-    "W02": range(16, 25), "W03": range(25, 32), "W04": range(32, 39), "W05": range(39, 46),
-    "W06": range(46, 53), "W07": range(53, 61), "W08": range(61, 68), "W09": range(68, 75),
-    "W10": range(75, 95),
+    "W02": range(16, 25), "W03": range(25, 31), "W04": range(31, 36), "W05": range(36, 41),
+    "W06": range(41, 46), "W07": range(46, 51), "W08": range(51, 56), "W09": range(56, 61),
+    "W10": range(61, 66), "W11": range(66, 71), "W12": range(71, 95),
 }  # fmt: skip
 
 
@@ -116,11 +124,11 @@ def test_staff_have_their_own_wide_bands_whatever_their_group(settings: Settings
     assert all(w != "W01" for _, w in manual.age.staff)
 
 
-# The staff looks by default (user, 2026-11-22): W02 to W10 spread over the ages 28 to 64.
+# The staff looks by default (user, 2026-11-22): W02 to W12 (2026-11-29) over the ages 28 to 64.
 SPREAD = {
-    "W02": range(14, 29), "W03": range(29, 34), "W04": range(34, 39), "W05": range(39, 44),
-    "W06": range(44, 49), "W07": range(49, 54), "W08": range(54, 59), "W09": range(59, 64),
-    "W10": range(64, 95),
+    "W02": range(14, 29), "W03": range(29, 33), "W04": range(33, 37), "W05": range(37, 41),
+    "W06": range(41, 45), "W07": range(45, 49), "W08": range(49, 53), "W09": range(53, 57),
+    "W10": range(57, 61), "W11": range(61, 64), "W12": range(64, 95),
 }  # fmt: skip
 
 
@@ -136,14 +144,14 @@ def test_staff_ages_up_to_100_are_allowed_in_the_tables(settings: Settings) -> N
     from kitshot.persistence.settings import build_settings
 
     values = dict(settings.values) | {"age.staff.mode": "manual"}
-    values["age.staff.W10"] = 99
-    assert build_settings(values).age.staff[-1] == (99, "W10")
+    values["age.staff.W12"] = 99
+    assert build_settings(values).age.staff[-1] == (99, "W12")
 
 
 def test_wordings_run_from_youngest_to_oldest() -> None:
-    assert list(WORDINGS) == [f"W{n:02d}" for n in range(1, 11)]
+    assert list(WORDINGS) == [f"W{n:02d}" for n in range(1, 13)]
     # The under-18 looks carry the content rule's extra negative terms; adults do not.
-    assert [k for k, w in WORDINGS.items() if w.young] == [f"W0{n}" for n in range(1, 7)]
+    assert [k for k, w in WORDINGS.items() if w.young] == [f"W0{n}" for n in range(1, 6)]
 
 
 def test_the_words_each_look_draws_are_unchanged() -> None:
@@ -155,12 +163,44 @@ def test_the_words_each_look_draws_are_unchanged() -> None:
         "W03": ("young girl, youthful face, round face", True),
         "W04": ("young teenage girl, teenage, youthful face, round face", True),
         "W05": ("young teenage girl, teenage, youthful face", True),
-        "W06": ("teenage girl, teenage", True),
-        "W07": ("young adult woman", False),
-        "W08": ("young woman, adult", False),
-        "W09": ("adult woman, mature face", False),
-        "W10": ("mature female, adult woman, mature face", False),
+        "W06": ("young adult woman", False),
+        "W07": ("young woman, adult", False),
+        "W08": ("adult woman, mature face", False),
+        "W09": ("mature female, adult woman, mature face", False),
+        "W10": ("mature female, older woman, mature face", False),
+        "W11": ("middle-aged woman, mature female, mature face, subtle wrinkles", False),
+        "W12": ("older woman, mature female, mature face, graceful, fine lines", False),
     }
+
+
+def test_the_older_looks_avoid_harsh_old_age_words() -> None:
+    """W11-W12 stay graceful (user, 2026-11-29): no words that jump too far on Animagine."""
+    for key in ("W10", "W11", "W12"):
+        text = WORDINGS[key].text
+        for harsh in ("old woman,", "elderly", "wrinkled skin"):
+            assert harsh not in f"{text},".replace("older woman,", ""), (key, harsh)
+
+
+AUDIENCES = [(*TABLE_ARGS[t], False, False) for t in PLAYER_TABLES] + [
+    (Group.A, True, True, False),
+    (Group.B, False, False, True),
+]
+
+
+@pytest.mark.parametrize(("group", "at_my_club", "staff", "media"), AUDIENCES)
+def test_every_age_under_18_is_a_young_look(
+    settings: Settings, group: Group, at_my_club: bool, staff: bool, media: bool
+) -> None:
+    """Content rule 3: whatever the table, an under-18 gets a young look and its negatives."""
+    for s in (settings, _manual(settings, *TABLES)):
+        for real in range(18):
+            key = age_wording(real, group, at_my_club, s.age, staff, media=media)
+            assert key is not None and WORDINGS[key].young, (real, key)
+
+
+@pytest.mark.parametrize("table", PLAYER_TABLES)
+def test_players_stay_within_w01_to_w10(settings: Settings, table: str) -> None:
+    assert {w for _, w in settings.age.table(table)} <= {f"W{n:02d}" for n in range(1, 11)}
 
 
 def test_the_mens_wordings_are_gone_but_still_recognised() -> None:
@@ -170,16 +210,19 @@ def test_the_mens_wordings_are_gone_but_still_recognised() -> None:
     assert not any(drawn_as_man(b) for b in ("W01", "W07", "W10", None))
 
 
-# Journalists and press officers by default (user, 2026-11-22, Phase 17l): Auto, W04 to W10
-# over 30-60, from the measured ages (journalists 27-63 in every save, docs/research.md).
+# Journalists and press officers by default (user, 2026-11-22, Phase 17l): Auto, W04 to W12
+# (2026-11-29) over 30-60, from the measured ages (journalists 27-63 in every save,
+# docs/research.md).
 MEDIA_SPREAD = {
-    "W04": range(16, 31), "W05": range(31, 37), "W06": range(37, 43), "W07": range(43, 49),
-    "W08": range(49, 55), "W09": range(55, 60), "W10": range(60, 95),
+    "W04": range(16, 31), "W05": range(31, 36), "W06": range(36, 40), "W07": range(40, 44),
+    "W08": range(44, 48), "W09": range(48, 52), "W10": range(52, 56), "W11": range(56, 60),
+    "W12": range(60, 95),
 }  # fmt: skip
 # Their Custom table (user, 2026-11-14): the staff bands, from W04 up.
 MEDIA = {
-    "W04": range(16, 39), "W05": range(39, 46), "W06": range(46, 53), "W07": range(53, 61),
-    "W08": range(61, 68), "W09": range(68, 75), "W10": range(75, 95),
+    "W04": range(16, 36), "W05": range(36, 41), "W06": range(41, 46), "W07": range(46, 51),
+    "W08": range(51, 56), "W09": range(56, 61), "W10": range(61, 66), "W11": range(66, 71),
+    "W12": range(71, 95),
 }  # fmt: skip
 
 
@@ -187,7 +230,7 @@ def test_journalists_and_press_officers_are_spread_over_30_to_60_by_default(
     settings: Settings,
 ) -> None:
     spread = settings.age.spreads["media"]
-    assert (spread.first, spread.last, spread.start, spread.end) == ("W04", "W10", 30, 60)
+    assert (spread.first, spread.last, spread.start, spread.end) == ("W04", "W12", 30, 60)
     for wording, ages in MEDIA_SPREAD.items():
         for real in ages:
             assert age_wording(real, Group.B, False, settings.age, media=True) == wording, real
@@ -209,7 +252,7 @@ def test_media_bands_are_the_staff_bands_from_w04_up(settings: Settings) -> None
     """The media table copies the staff's manual table, whatever the staff's mode."""
     staff = {w: a for a, w in _manual_staff(settings).age.staff}
     media = {w: a for a, w in _manual(settings, "media").age.media}
-    assert list(media) == [f"W{n:02d}" for n in range(4, 11)]
+    assert list(media) == [f"W{n:02d}" for n in range(4, 13)]
     assert {w: a for w, a in media.items() if w != "W04"} == {
         w: a for w, a in staff.items() if w in media and w != "W04"
     }
@@ -266,6 +309,29 @@ def test_a_leftover_year_goes_to_the_younger_looks() -> None:
     )  # fmt: skip
 
 
+def test_a_spread_reaches_the_older_looks() -> None:
+    from kitshot.core.age import band_ages, spread_table
+
+    rows = spread_table("W02", "W12", 28, 64)
+    assert rows == (
+        (0, "W02"), (29, "W03"), (33, "W04"), (37, "W05"), (41, "W06"), (45, "W07"),
+        (49, "W08"), (53, "W09"), (57, "W10"), (61, "W11"), (64, "W12"),
+    )  # fmt: skip
+    assert band_ages(rows)[-2:] == [("W11", 61, 63), ("W12", 64, None)]
+    assert spread_table("W10", "W12", 50, 70) == ((0, "W10"), (51, "W11"), (70, "W12"))
+    with pytest.raises(ValueError):
+        spread_table("W02", "W12", 28, 37)  # 8 years between for 9 looks
+
+
+def test_the_older_looks_are_drawn_from_their_first_age(settings: Settings) -> None:
+    custom = _manual(settings, "staff", "media")
+    assert age_wording(65, Group.A, True, custom.age, staff=True) == "W10"
+    assert age_wording(66, Group.A, True, custom.age, staff=True) == "W11"
+    assert age_wording(80, Group.A, True, custom.age, staff=True) == "W12"
+    assert age_wording(70, Group.B, False, custom.age, media=True) == "W11"
+    assert age_wording(71, Group.B, False, custom.age, media=True) == "W12"
+
+
 def test_spreads_with_one_or_two_looks() -> None:
     from kitshot.core.age import spread_table
 
@@ -295,7 +361,7 @@ def test_the_auto_mode_fills_the_staff_table(settings: Settings) -> None:
 
     values = dict(settings.values) | {"age.staff.mode": "auto"}
     s = build_settings(values)
-    assert s.age.staff[1] == (29, "W03") and s.age.staff[-1] == (64, "W10")
+    assert s.age.staff[1] == (29, "W03") and s.age.staff[-1] == (64, "W12")
     assert s.age.staff_spread is not None and s.age.staff_spread.start == 28
     assert age_wording(31, Group.A, True, s.age, staff=True) == "W03"
     assert settings.age.staff_spread is not None  # auto by default (user, 2026-11-22)
@@ -380,3 +446,7 @@ def test_a_shift_moves_every_used_age_and_keeps_them_within_0_to_100() -> None:
     assert shift_table(table, 1) == {"W01": NOT_USED, "W02": 16, "W03": 20, "W10": 100}
     assert shift_table(table, 2)["W10"] == 100  # kept at the limit
     assert shift_table({"W02": 0, "W03": 29}, -1) == {"W02": 0, "W03": 28}
+    older = {"W10": 61, "W11": 66, "W12": 99}
+    assert shift_table(older, 1) == {"W10": 62, "W11": 67, "W12": 100}
+    assert shift_table(older, -1) == {"W10": 60, "W11": 65, "W12": 98}
+    assert shift_table({"W11": NOT_USED, "W12": NOT_USED}, 1) == {"W11": NOT_USED, "W12": NOT_USED}

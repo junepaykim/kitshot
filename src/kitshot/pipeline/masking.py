@@ -69,6 +69,8 @@ class MaskProcessor:
     ) -> None:
         from PIL import Image as PILImage
 
+        if not masks.is_running(conn, task):
+            return
         try:
             master = masks.data_file(data_dir, task.master, "masters")
             source_sha = masks.digest(master)
@@ -77,6 +79,8 @@ class MaskProcessor:
             if self._masker is None:
                 self._masker = self._factory(task.model)
             alpha = self._masker(rgb)
+            if not masks.is_running(conn, task):
+                return
             if alpha.mode != "L" or alpha.size != rgb.size:
                 raise ValueError("The cutout model returned a mask with the wrong mode or size")
             low, high = alpha.getextrema()

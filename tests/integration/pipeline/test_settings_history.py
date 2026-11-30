@@ -389,7 +389,9 @@ def test_a_shift_is_one_change_that_one_undo_takes_back(conn: sqlite3.Connection
     assert entry.label == "shift.a_my_club.+1"
     assert history.parse_shift_label(entry.label) == ("a_my_club", 1)
     assert sorted(entry.after) == [f"age.a_my_club.W{n:02d}" for n in range(1, 11)]
-    assert ages_of(conn, "a_my_club") == {look: age + 1 for look, age in before.items()}
+    assert ages_of(conn, "a_my_club") == {
+        look: age if age == "-" else age + 1 for look, age in before.items()
+    }
     # 17 is now the youngest look: re-drawn for it, and the report says so.
     assert queued_for(conn) == [("age", "W01")]
     assert out.report is not None and out.report.age_queued == 1
@@ -408,7 +410,7 @@ def test_a_shift_keeps_unused_looks_and_leaves_an_auto_table_alone(
     assert out.entries[0].label == "shift.b.-1"
     assert ages_of(conn, "b") == {
         "W01": "-", "W02": 14, "W03": "-", "W04": 18, "W05": "-", "W06": "-",
-        "W07": 24, "W08": "-", "W09": 28, "W10": "-",
+        "W07": 24, "W08": "-", "W09": 28, "W10": "-", "W11": "-", "W12": "-",
     }  # fmt: skip
     # The media table is spread by default: its looks are the spread's, nothing to move.
     assert not history.save(conn, {}, shifts={"media": 1}).changed
@@ -421,7 +423,7 @@ def test_a_shift_keeps_unused_looks_and_leaves_an_auto_table_alone(
     assert entry.label == "edit"
     assert ages_of(conn, "c") == {
         "W01": "-", "W02": "-", "W03": 16, "W04": 19, "W05": "-", "W06": 23,
-        "W07": "-", "W08": 29, "W09": "-", "W10": "-",
+        "W07": "-", "W08": 29, "W09": "-", "W10": "-", "W11": "-", "W12": "-",
     }  # fmt: skip
     # Pushed against 0, two ages stop rising: refused by the table's name, nothing stored.
     history.save(conn, {"age.c.W03": 0, "age.c.W04": 1})
@@ -442,7 +444,7 @@ def test_switching_a_players_table_to_auto_and_back(conn: sqlite3.Connection) ->
     assert len(out.entries) == 1  # the switch and the copied looks: one change
     assert ages_of(conn, "a_my_club") == {
         "W01": 0, "W02": 17, "W03": 20, "W04": 22, "W05": 24, "W06": 26,
-        "W07": 28, "W08": 30, "W09": 32, "W10": 34,
+        "W07": 28, "W08": 30, "W09": 32, "W10": 34, "W11": "-", "W12": "-",
     }  # fmt: skip
     assert out.report is not None and out.report.age_queued == 0
     assert queued_for(conn) == [("age", "W02")]

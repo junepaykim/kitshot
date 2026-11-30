@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,7 +24,7 @@ from kitshot.core.age import TABLES, WORDINGS, shift_table
 from kitshot.core.cutoffs import convert_mode
 from kitshot.core.settings_values import Settings
 from kitshot.persistence import league_stats, publication
-from kitshot.persistence.db import transaction
+from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import (
     SettingsError,
@@ -35,6 +35,7 @@ from kitshot.persistence.settings import (
     set_overrides,
 )
 from kitshot.persistence.settings_store import write_overrides
+from kitshot.pipeline.manual import CareerChanged
 from kitshot.pipeline.reclassification import (
     ChangeReport,
     classify_and_plan,
@@ -44,8 +45,8 @@ from kitshot.pipeline.reclassification import (
 HISTORY_LIMIT = 20
 
 _RECLASSIFY_PREFIXES = ("cutoffs.", "age.", "staff.", "no_photo.", "facepacks.", "media.")
-_PUBLISH_PREFIXES = ("facepacks.",)
-"""Changes to who FM27 is shown our picture of: the pack is published again (a sync's way)."""
+_CLUB_PART_KEYS = {f"cutoffs.my_club.{part}" for part in ("first_team", "youth", "loans")}
+"""Club part tiers whose Manual only option changes publication as well as classification."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,21 +129,33 @@ def _write(conn: sqlite3.Connection, state: Mapping[str, Any]) -> None:
     write_overrides(conn, state, updated_at=now)
 
 
+def changes_publication(keys: Collection[str]) -> bool:
+    """Whether a settings edit, undo or redo can change the active FM pack."""
+    return (
+        "picture.background" in keys
+        or not _CLUB_PART_KEYS.isdisjoint(keys)
+        or any(k.startswith("facepacks.") for k in keys)
+    )
+
+
 def _reclassify(
     conn: sqlite3.Connection, settings: Settings, keys: list[str]
 ) -> ChangeReport | None:
-    if "picture.background" in keys and load_career(conn) is not None:
-        publication.mark_pending(conn)
-    if not any(k.startswith(_RECLASSIFY_PREFIXES) for k in keys):
+    reclassify = any(k.startswith(_RECLASSIFY_PREFIXES) for k in keys)
+    publish = changes_publication(keys)
+    if not (reclassify or publish):
         return None
     career = load_career(conn)
     if career is None:
         return None
-    if any(k.startswith(_PUBLISH_PREFIXES) for k in keys):
+    if publish:
+        publication.mark_pending(conn)
+    if not reclassify:
+        return None
+    if any(k.startswith("facepacks.") for k in keys):
         league_stats.refresh_photo_candidates(
             conn, career.id, ignore_at_my_club=settings.facepacks.ignore_at_my_club
         )
-        publication.mark_pending(conn)
     if "cutoffs.scope" in keys:
         # A named career can be drawn from the CLI before its next save sync.
         for (other_id,) in conn.execute("SELECT id FROM careers WHERE id != ?", (career.id,)):
@@ -233,6 +246,7 @@ def save(
     defaults_path: Path | None = None,
     convert: bool = False,
     shifts: Mapping[str, int] | None = None,
+    expected_career_id: int | None = None,
 ) -> Outcome:
     """Store changes, re-classify, and record them as one undoable entry.
 
@@ -242,8 +256,11 @@ def save(
     switch also converts the values it switches between (`mode_changes`), in the same entry.
     `shifts` moves every used age of the named custom tables by its years (`shifted_ages`),
     after the changes, in the same entry; one table's shift alone is named in the history.
+    Club forms supply the career they displayed: validate it after acquiring the write lock.
     """
     with transaction(conn):
+        if expected_career_id is not None and active_career_id(conn) != expected_career_id:
+            raise CareerChanged()
         current = load_settings(conn, defaults_path)
         if convert:
             changes = mode_changes(conn, changes, current, defaults_path)

@@ -89,6 +89,8 @@ class PlayerPlanState:
     """Photo coverage prevents an automatic draw, including one already in progress."""
     gender: str = WOMAN
     """The gender of this person's next portrait."""
+    custom_portrait: bool = False
+    """The user's portrait takes precedence over every AI job, including manual requests."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,7 +180,7 @@ def queue_position(
 def desired_job(s: PlayerPlanState, gender: str | None = None) -> DesiredJob | None:
     """The one automatic job this player needs now, or None."""
     group = s.classification.group
-    if group is None:
+    if s.custom_portrait or group is None:
         return None
     tier, rank = queue_position(group, s.at_my_club, s.club_since, s.pa)
 
@@ -207,8 +209,13 @@ def plan_player(s: PlayerPlanState, gender: str | None = None) -> Action | None:
     want = desired_job(s, gender)
     active = s.active_job
     if active is not None:
-        if active.status == "running" and not active.manual and s.automatic_photo_protection:
-            return Cancel(active.job_id, s.unique_id, "automatic portrait protected", "running")
+        if s.custom_portrait and active.status in ("queued", "running"):
+            return Cancel(active.job_id, s.unique_id, "custom portrait", active.status)
+        if active.status == "running" and not active.manual:
+            if any(why.code == "my_club_manual" for why in s.classification.why):
+                return Cancel(active.job_id, s.unique_id, "my club part is manual only", "running")
+            if s.automatic_photo_protection:
+                return Cancel(active.job_id, s.unique_id, "automatic portrait protected", "running")
         if active.status != "queued":
             return None
         if active.manual:

@@ -41,6 +41,20 @@
         {{ input(scope_field) }}
         <span class="bad small" data-error></span>
       </div>
+      <div class="basic-club-tiers">
+        {% for part in ("first_team", "youth", "loans") %}
+        {% set key = "cutoffs.my_club." ~ part %}
+        <label class="field" data-field>
+          <span class="name">{{ t("settings.label." ~ part) }}</span>
+          <select name="{{ key }}" data-key>
+            {% for val in ("a", "b", "c", "-") %}
+            <option value="{{ val }}" {{ "selected" if values[key] == val }}>{{ tr("settings.choice.my_club_manual") if val == "-" else tr("group." ~ val) }}</option>
+            {% endfor %}
+          </select>
+          <span class="bad small" data-error></span>
+        </label>
+        {% endfor %}
+      </div>
       {% set club_only = values["cutoffs.scope"] == "my_club" %}
       <div class="field{{ ' off' if club_only }}" data-field data-min-scope="my_league">
         <span class="name">{{ t("settings.basic.reach") }}</span>

@@ -1,0 +1,46 @@
+{% macro target(person) -%}
+data-portrait-target="{{ person.unique_id }}" data-name="{{ person.name }}" data-locked="{{ 'true' if person.custom_override else 'false' }}"
+{%- endmacro %}
+
+{% macro change_button(compact=false) -%}
+<button type="button" class="portrait-change" data-change-portrait title="{{ tr('custom.change_tip') }}" aria-label="{{ tr('custom.change') }}">
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7"/><path d="m19 3 2 2-9 9-4 1 1-4Z"/></svg>
+  {% if not compact %}{{ t("custom.change") }}{% endif %}
+</button>
+{%- endmacro %}
+
+{% macro editor(career, search=false) -%}
+{% if career %}
+<link rel="stylesheet" href="/static/custom-portraits.css?v={{ static_version }}">
+{% if search %}
+<dialog class="custom-dialog portrait-lookup" id="portrait-lookup" aria-labelledby="portrait-lookup-title">
+  <header><h2 id="portrait-lookup-title">{{ t("custom.lookup") }}</h2><button type="button" data-dismiss aria-label="{{ tr('common.close') }}">×</button></header>
+  <form class="portrait-search">
+    <label for="portrait-query">{{ t("custom.query") }}</label>
+    <div><input type="search" id="portrait-query" maxlength="100" required autocomplete="off" autofocus><button type="submit">{{ t("custom.search") }}</button></div>
+  </form>
+  <p role="status" data-search-status class="muted small"></p>
+  <ul class="portrait-results" data-results></ul>
+</dialog>
+{% endif %}
+<dialog class="custom-dialog portrait-editor" id="portrait-editor" data-career-id="{{ career.id }}" aria-labelledby="portrait-editor-title"
+  data-file-error="{{ tr('custom.file_error') }}" data-request-error="{{ tr('custom.request_error') }}" data-no-results="{{ tr('custom.no_results') }}"
+  data-loading="{{ tr('custom.searching') }}" data-working="{{ tr('custom.saving') }}" data-preparing="{{ tr('custom.preparing') }}" data-unlock-confirm="{{ tr('custom.unlock_confirm') }}" data-badge="{{ tr('custom.badge') }}">
+  <header><div><h2 id="portrait-editor-title">{{ t("custom.change") }}</h2><p class="muted" data-person></p></div><button type="button" data-dismiss aria-label="{{ tr('common.close') }}">×</button></header>
+  <input type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" data-file hidden>
+  <div class="portrait-file-row"><img data-current width="64" height="64" alt="{{ tr('custom.current') }}" hidden><button type="button" data-choose>{{ t("custom.choose") }}</button><span data-filename class="muted small"></span></div>
+  <div class="portrait-crop" data-crop hidden>
+    <div class="portrait-stage">
+      <canvas data-stage width="512" height="512" tabindex="0" aria-label="{{ tr('custom.crop') }}" aria-describedby="portrait-help"></canvas>
+      <p id="portrait-help" class="muted small">{{ t("custom.crop_help") }}</p>
+      <label class="portrait-zoom">{{ t("custom.zoom") }} <input type="range" min="1" max="5" step="0.05" value="1" data-zoom></label>
+    </div>
+    <aside class="portrait-preview"><canvas data-preview width="128" height="128" aria-label="{{ tr('custom.preview') }}"></canvas><span>{{ t("custom.preview") }}</span><small>64 × 64</small></aside>
+  </div>
+  <label class="portrait-background" data-background-option hidden><input type="checkbox" data-background> {{ t("custom.background") }}</label>
+  <div data-editor-status role="status"></div>
+  <footer><button type="button" class="danger" data-unlock hidden>{{ t("custom.unlock") }}</button><button type="button" class="primary" data-save disabled>{{ t("custom.save") }}</button></footer>
+</dialog>
+<script src="/static/custom-portraits.js?v={{ static_version }}" defer></script>
+{% endif %}
+{%- endmacro %}

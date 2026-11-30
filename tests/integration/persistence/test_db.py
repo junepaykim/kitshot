@@ -630,6 +630,30 @@ def test_the_detail_pass_switch_is_renamed_to_its_size_at_connect(tmp_path: Path
     assert db.rename_settings(conn) == 0  # done once: nothing left
 
 
+def test_the_mens_football_switch_becomes_the_football_choice_at_connect(tmp_path: Path) -> None:
+    """User, 2026-11-29: "men's football only" off is "all"; Undo still works across it."""
+    path = tmp_path / "facegen.db"
+    conn = db.connect(path)
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at)"
+        " VALUES ('eligibility.mens_football_only', 'false', 'then')"
+    )
+    _history(
+        conn, {"eligibility.mens_football_only": None}, {"eligibility.mens_football_only": False}
+    )
+    conn.close()
+
+    conn = db.connect(path)
+    stored = dict(conn.execute("SELECT key, value FROM settings").fetchall())
+    assert stored == {"eligibility.football": '"all"'}
+    row = conn.execute("SELECT before, after FROM settings_history").fetchone()
+    assert (json.loads(row[0]), json.loads(row[1])) == (
+        {"eligibility.football": None},
+        {"eligibility.football": "all"},
+    )
+    assert db.rename_settings(conn) == 0
+
+
 def test_the_old_cutoffs_become_the_new_keys_at_connect(tmp_path: Path) -> None:
     """Phase 16: an old "strictly above" N is "at least" N+1, so the same people stay picked;
     group A's and B's "any club" numbers become the global cuts, the league numbers the manual

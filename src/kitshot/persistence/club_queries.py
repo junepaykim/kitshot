@@ -1,0 +1,332 @@
+"""SQLite reads for the My Club workspace (`/club`, spec section 7).
+
+Five sub-tabs partition the managed club's people: the first team, youth teams, players
+loaned out, staff (with my club's press officers) and academy alumni (newgens from my
+academy now elsewhere). Every query covers the present, in-scope members of the career and
+never narrows to picture targets, so photo-protected and unapplied (`pin = 'never'`)
+members stay visible. No index is added for these: the career's rows are read once per query
+through the primary key (docs/architecture.md section 3).
+
+There is no stored "loaned out" column: a loanee's parent club is the managed club while
+they play elsewhere, as reclassification derives it.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from typing import Any
+
+from kitshot.persistence.player_queries import (
+    _IN_REVIEW,
+    _JOINS,
+    _LATEST_JOB,
+    _OLD_KIT,
+    _count_from,
+    _decode_player,
+    name_or_id_match,
+)
+
+TABS = ("first_team", "youth", "loans", "staff", "alumni")
+MANAGED_TABS = ("first_team", "youth", "loans", "staff")
+"""The managed club's own members: the summary chips count these, not the alumni."""
+STATUS_FILTERS = (
+    "all",
+    "applied",
+    "unapplied",
+    "queued",
+    "review",
+    "no_picture",
+    "old_kit",
+    "photo_protected",
+)
+ORIGIN_FILTERS = ("all", "newgen", "existing", "has_photo")
+SORTS = {
+    "ca": "p.ca DESC, p.pa DESC",
+    "pa": "p.pa DESC, p.ca DESC",
+    "name": "p.name COLLATE NOCASE",
+    "age": "p.age, p.name COLLATE NOCASE",
+}
+DEFAULT_SORT = "ca"
+
+_BASE = "p.career_id = ? AND p.present = 1 AND p.in_scope = 1"
+_PLAYER = "p.is_staff = 0 AND p.media_role IS NULL"
+
+_APPLIED = (
+    "(p.pin IS NOT 'never' AND (p.group_name IS NOT NULL OR i.published_path IS NOT NULL"
+    " OR j.id IS NOT NULL OR cp.published IS 1))"
+)
+_UNAPPLIED = f"(NOT {_APPLIED})"
+_QUEUED = "(j.id IS NOT NULL)"
+_REVIEW = (
+    f"({_IN_REVIEW} AND NOT EXISTS (SELECT 1 FROM custom_portraits cr"
+    " WHERE cr.career_id = p.career_id AND cr.unique_id = p.unique_id))"
+)
+_NO_PICTURE = "(i.id IS NULL AND cp.unique_id IS NULL)"
+_CLUB_OLD_KIT = f"({_OLD_KIT} AND cp.unique_id IS NULL AND {_APPLIED})"
+"""Only active AI portraits are eligible for the club-wide kit redraw."""
+_HAS_PHOTO = "(COALESCE(ph.game, 0) = 1 OR COALESCE(ph.facepack, 0) = 1)"
+_PROTECTION_CODES = ("game_photo", "facepack", "facepack_unknown")
+_PHOTO_PROTECTED = (
+    "(p.group_name IS NULL AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(p.why)"
+    " THEN p.why END) w WHERE json_extract(w.value, '$.code') IN ("
+    + ", ".join(f"'{code}'" for code in _PROTECTION_CODES)
+    + ")))"
+)
+"""Kept from automatic portraits by FM27's own or an external facepack's photo."""
+_MANUAL_ONLY = (
+    "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(p.why) THEN p.why END) mw"
+    " WHERE json_extract(mw.value, '$.code') = 'my_club_manual')"
+)
+
+_STATUS = {
+    "applied": _APPLIED,
+    "unapplied": _UNAPPLIED,
+    "queued": _QUEUED,
+    "review": _REVIEW,
+    "no_picture": _NO_PICTURE,
+    "old_kit": _CLUB_OLD_KIT,
+    "photo_protected": _PHOTO_PROTECTED,
+}
+_ORIGIN = {
+    "newgen": "p.is_newgen = 1",
+    "existing": "p.is_newgen = 0",
+    "has_photo": _HAS_PHOTO,
+}
+
+
+def _loaned(managed: int | None) -> str:
+    """Loaned out by the managed club. The club's ID comes from the database as a number."""
+    if managed is None:
+        return "0"
+    club = int(managed)
+    return f"(p.loan_parent_club_id IS {club} AND p.club_id IS NOT {club})"
+
+
+def _tab_conditions(managed: int | None) -> dict[str, str]:
+    loaned = _loaned(managed)
+    mine = f"p.at_my_club = 1 AND {_PLAYER}"
+    return {
+        "first_team": f"({mine} AND p.youth_team = 0 AND NOT {loaned})",
+        "youth": f"({mine} AND p.youth_team = 1 AND NOT {loaned})",
+        "loans": f"({mine} AND {loaned})",
+        "staff": "((p.at_my_club = 1 AND p.is_staff = 1)"
+        " OR (p.media_role = 'press officer' AND p.local_media = 1))",
+        "alumni": f"(p.academy = 1 AND p.is_newgen = 1 AND p.at_my_club = 0 AND {_PLAYER})",
+    }
+
+
+def _tab_case(managed: int | None) -> str:
+    """The member's tab as an SQL expression; NULL for someone in none."""
+    conditions = _tab_conditions(managed)
+    # Staff first: the player tabs already exclude staff and media, but the order is explicit.
+    order = ("staff", "loans", "youth", "first_team", "alumni")
+    whens = " ".join(f"WHEN {conditions[tab]} THEN '{tab}'" for tab in order)
+    return f"CASE {whens} END"
+
+
+def _any_tab(managed: int | None, tabs: tuple[str, ...] = TABS) -> str:
+    conditions = _tab_conditions(managed)
+    return "(" + " OR ".join(conditions[tab] for tab in tabs) + ")"
+
+
+_FROM = " FROM players p" + _JOINS["c"] + _JOINS["i"] + _JOINS["j"] + _JOINS["ph"] + _JOINS["cp"]
+
+
+def _columns(managed: int | None) -> str:
+    return (
+        "SELECT p.unique_id, p.name, p.age, p.ca, p.pa, p.is_newgen, p.academy, p.at_my_club,"
+        " p.in_my_league, p.in_continental, p.in_scope, p.present, p.group_name, p.tracked,"
+        " p.reasons, p.why, p.pin, p.club_id, p.loan_parent_club_id, p.is_goalkeeper,"
+        " p.is_staff, p.staff_job, p.media_role, p.youth_team, p.local_media, c.name AS club,"
+        " i.id AS image_id, i.published_path, i.group_name AS image_group,"
+        " i.flagged_at AS flagged, ph.game AS photo_game, ph.facepack AS photo_facepack,"
+        " j.status AS job_status, j.kind AS job_kind, j.manual AS job_manual,"
+        f" {_LATEST_JOB} AS latest_job,"
+        " cp.unique_id IS NOT NULL AS custom_portrait,"
+        f" {_loaned(managed)} AS loaned_out,"
+        f" {_APPLIED} AS applied, {_UNAPPLIED} AS unapplied, {_QUEUED} AS queued,"
+        f" {_REVIEW} AS in_review, {_CLUB_OLD_KIT} AS old_kit, {_NO_PICTURE} AS no_picture,"
+        f" {_HAS_PHOTO} AS has_photo, {_PHOTO_PROTECTED} AS photo_protected,"
+        f" {_MANUAL_ONLY} AS manual_only,"
+        f" CASE WHEN p.present = 1 AND p.in_scope = 1 THEN {_tab_case(managed)} END AS tab"
+    )
+
+
+_FLAGS = (
+    "custom_portrait",
+    "loaned_out",
+    "applied",
+    "unapplied",
+    "queued",
+    "in_review",
+    "old_kit",
+    "no_picture",
+    "has_photo",
+    "photo_protected",
+    "manual_only",
+)
+
+
+def _decode(r: sqlite3.Row) -> dict[str, Any]:
+    row = _decode_player(r)
+    for name in _FLAGS:
+        row[name] = bool(row[name])
+    return row
+
+
+@dataclass(frozen=True, slots=True)
+class ClubFilter:
+    """One tab's filters (spec section 7): status and origin chips, search and sort."""
+
+    tab: str = "first_team"
+    status: str = "all"
+    origin: str = "all"
+    q: str = ""
+    sort: str = DEFAULT_SORT
+
+    def __post_init__(self) -> None:
+        for name, value, choices in (
+            ("tab", self.tab, TABS),
+            ("status", self.status, STATUS_FILTERS),
+            ("origin", self.origin, ORIGIN_FILTERS),
+            ("sort", self.sort, tuple(SORTS)),
+        ):
+            if value not in choices:
+                raise ValueError(f"unknown {name} {value!r}; choose from {', '.join(choices)}")
+
+
+@dataclass(frozen=True, slots=True)
+class TabCount:
+    applied: int
+    total: int
+
+
+@dataclass(frozen=True, slots=True)
+class ClubSummary:
+    """The summary chips, over the managed club's members (MANAGED_TABS)."""
+
+    applied: int
+    queued: int
+    unapplied: int
+    review: int
+    old_kit: int
+    total: int
+
+
+def managed_club_id(conn: sqlite3.Connection, career_id: int) -> int | None:
+    row = conn.execute("SELECT managed_club_id FROM careers WHERE id = ?", (career_id,)).fetchone()
+    return row[0] if row is not None else None
+
+
+def managed_club(conn: sqlite3.Connection, career_id: int) -> tuple[int, str | None] | None:
+    """The managed club's ID and stored name (None when not stored); None without one."""
+    club = managed_club_id(conn, career_id)
+    if club is None:
+        return None
+    row = conn.execute(
+        "SELECT name FROM clubs WHERE career_id = ? AND club_id = ?", (career_id, club)
+    ).fetchone()
+    return club, (row[0] if row is not None else None)
+
+
+def tab_counts(conn: sqlite3.Connection, career_id: int) -> dict[str, TabCount]:
+    """Each tab's `(applied, total)`, every tab present (zeros included)."""
+    managed = managed_club_id(conn, career_id)
+    counts = {tab: TabCount(0, 0) for tab in TABS}
+    rows = conn.execute(
+        f"SELECT {_tab_case(managed)} AS tab, SUM({_APPLIED}), COUNT(*){_count_from(_APPLIED)}"
+        f" WHERE {_BASE} AND {_any_tab(managed)} GROUP BY tab",
+        (career_id,),
+    ).fetchall()
+    for tab, applied, total in rows:
+        if tab in counts:
+            counts[tab] = TabCount(int(applied or 0), int(total))
+    return counts
+
+
+def club_summary(conn: sqlite3.Connection, career_id: int) -> ClubSummary:
+    """Applied, queued (or running), unapplied, in Review and old-kit members of my club."""
+    managed = managed_club_id(conn, career_id)
+    row = conn.execute(
+        f"SELECT COALESCE(SUM({_APPLIED}), 0), COALESCE(SUM({_QUEUED}), 0),"
+        f" COALESCE(SUM({_UNAPPLIED}), 0), COALESCE(SUM({_REVIEW}), 0),"
+        f" COALESCE(SUM({_CLUB_OLD_KIT}), 0), COUNT(*){_FROM}"
+        f" WHERE {_BASE} AND {_any_tab(managed, MANAGED_TABS)}",
+        (career_id,),
+    ).fetchone()
+    return ClubSummary(*(int(v) for v in row))
+
+
+def _roster_where(f: ClubFilter, managed: int | None) -> tuple[str, list[Any]]:
+    clauses = [_BASE, _tab_conditions(managed)[f.tab]]
+    args: list[Any] = []
+    if f.q:
+        match, match_args = name_or_id_match(f.q)
+        clauses.append(match)
+        args += match_args
+    if f.status != "all":
+        clauses.append(_STATUS[f.status])
+    if f.origin != "all":
+        clauses.append(_ORIGIN[f.origin])
+    return " AND ".join(clauses), args
+
+
+def club_roster(conn: sqlite3.Connection, career_id: int, f: ClubFilter) -> list[dict[str, Any]]:
+    """The tab's members matching the filter, sorted (the unique ID breaks ties)."""
+    managed = managed_club_id(conn, career_id)
+    where, args = _roster_where(f, managed)
+    rows = conn.execute(
+        f"{_columns(managed)}{_FROM} WHERE {where} ORDER BY {SORTS[f.sort]}, p.unique_id",
+        (career_id, *args),
+    ).fetchall()
+    return [_decode(r) for r in rows]
+
+
+def roster_membership(
+    conn: sqlite3.Connection, career_id: int, f: ClubFilter, uid: int
+) -> tuple[int, bool]:
+    """Return the filtered roster size and whether a changed row still belongs in it."""
+    where, args = _roster_where(f, managed_club_id(conn, career_id))
+    row = conn.execute(
+        f"SELECT COUNT(*), COUNT(*) FILTER (WHERE p.unique_id = ?){_count_from(where)} WHERE {where}",
+        (uid, career_id, *args),
+    ).fetchone()
+    return row[0], bool(row[1])
+
+
+def club_member(conn: sqlite3.Connection, career_id: int, uid: int) -> dict[str, Any] | None:
+    """One person's row as the roster shows it (after a toggle); `tab` is None for someone
+    who is not a present, in-scope member of any tab. None for an unknown person."""
+    managed = managed_club_id(conn, career_id)
+    r = conn.execute(
+        f"{_columns(managed)}{_FROM} WHERE p.career_id = ? AND p.unique_id = ?",
+        (career_id, uid),
+    ).fetchone()
+    return _decode(r) if r is not None else None
+
+
+def tab_uids(conn: sqlite3.Connection, career_id: int, tab: str) -> list[int]:
+    """Every member of a tab, best first (CA)."""
+    if tab not in TABS:
+        raise ValueError(f"unknown tab {tab!r}")
+    managed = managed_club_id(conn, career_id)
+    rows = conn.execute(
+        f"SELECT p.unique_id FROM players p WHERE {_BASE} AND {_tab_conditions(managed)[tab]}"
+        f" ORDER BY {SORTS[DEFAULT_SORT]}, p.unique_id",
+        (career_id,),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def old_kit_uids(conn: sqlite3.Connection, career_id: int) -> list[int]:
+    """My club's members whose current picture has older kit info and can be redrawn: the
+    Old kit callout's Redraw (`redraw-old-kit`)."""
+    managed = managed_club_id(conn, career_id)
+    rows = conn.execute(
+        f"SELECT p.unique_id FROM players p{_JOINS['i']}{_JOINS['cp']}{_JOINS['j']}"
+        f" WHERE {_BASE} AND {_any_tab(managed, MANAGED_TABS)} AND {_CLUB_OLD_KIT}"
+        f" ORDER BY {SORTS[DEFAULT_SORT]}, p.unique_id",
+        (career_id,),
+    ).fetchall()
+    return [r[0] for r in rows]

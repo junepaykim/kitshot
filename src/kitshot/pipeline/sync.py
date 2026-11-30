@@ -428,7 +428,7 @@ def ingest(
         old = prev.get(p.unique_id)
         club = snapshot.clubs.get(p.club_id) if p.club_id is not None else None
         if club is not None:
-            in_scope = club.gender is Gender.MEN or not elig.mens_football_only
+            in_scope = elig.counts(club.gender)
         else:
             in_scope = bool(old and old["in_scope"])  # free agent: as last seen
         at_my_club = my_club is not None and (
@@ -616,7 +616,7 @@ def _staff_rows(
         old = prev.get(s.unique_id)
         club = snapshot.clubs.get(s.club_id)
         if club is not None:
-            in_scope = club.gender is Gender.MEN or not settings.eligibility.mens_football_only
+            in_scope = settings.eligibility.counts(club.gender)
         else:
             in_scope = bool(old and old["in_scope"])
         newgen = is_newgen(
@@ -922,10 +922,11 @@ def run_sync(
         managed = snapshot.clubs.get(managed_id) if managed_id is not None else None
         if managed is None:
             warnings.append("no managed club found: no one is 'at my club' or 'in my league'")
-        elif managed.gender is not Gender.MEN and settings.eligibility.mens_football_only:
+        elif not settings.eligibility.counts(managed.gender):
             warnings.append(
-                f"the managed club ({managed.name}) is not a men's club, so with men's football "
-                "only, 'my club' and 'my league' match nobody (decisions.md, open question 1)"
+                f"the managed club ({managed.name}) is not in the chosen football"
+                f" ({settings.eligibility.football}), so 'my club' and 'my league' match nobody"
+                " (decisions.md, open question 1)"
             )
         elif stats.my_league_clubs == 0:
             warnings.append("could not work out my club's league from the save")

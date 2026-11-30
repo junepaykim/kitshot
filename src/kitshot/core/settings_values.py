@@ -35,6 +35,9 @@ class ImageModel:
     weights: str = ""
     """How its weights are held on the graphics card (render/renderer.py, render/zimage.py),
     for the Log page's report (Phase 17i)."""
+    speed: float = 1.0
+    """How long a picture takes against Animagine's, for the dashboard's estimate until this
+    PC has drawn a few with the model (core/estimate.py)."""
 
 
 SDXL_WEIGHTS = "fp16, INT8 UNet blocks"
@@ -47,6 +50,7 @@ IMAGE_MODELS: dict[str, ImageModel] = {
         reference=True,
         negative=True,
         weights=SDXL_WEIGHTS,
+        speed=1.1,
     ),
     "zimage_turbo": ImageModel(
         "Z-Image-Turbo",
@@ -55,6 +59,7 @@ IMAGE_MODELS: dict[str, ImageModel] = {
         reference=False,
         negative=False,
         weights="BF16, NF4 transformer blocks, INT8 text encoder",
+        speed=2.0,
     ),
     "animagine": ImageModel(
         "Animagine XL 4.0",
@@ -65,6 +70,9 @@ IMAGE_MODELS: dict[str, ImageModel] = {
         weights=SDXL_WEIGHTS,
     ),
 }
+"""`speed`: on this PC's pictures (RTX 4080, 2026-11-29), group A took Animagine 24 s on average
+and Z-Image-Turbo 44-54 s, B and C 6 s against 14-15 s; RealVisXL takes about Animagine's time
+(docs/research.md section 20: 21-22 s against 20 s)."""
 MODEL_CHOICES = tuple(IMAGE_MODELS)
 """`style.model`: the image model everyone is drawn with (user, 2026-11-20), in the order Settings
 lists them: RealVisXL, Z-Image-Turbo, then Animagine (user, 2026-11-25)."""
@@ -108,12 +116,19 @@ def detail_size(name: str, aspect: str) -> tuple[int, int] | None:
     return None if sizes is None else sizes[aspect]
 
 
+FOOTBALL_CHOICES = ("men", "women", "all")
+"""`eligibility.football`: whose football counts, by club gender (values of `Gender`)."""
 CUTOFF_MODES = ("auto", "manual")
 """`cutoffs.mode`: my league's cells as shares ("top 6%") or numbers set by hand (Phase 16)."""
 CUTOFF_SCOPES = ("my_club", "my_league", "all")
 """`cutoffs.scope`: the people and league rules eligible for automatic portraits."""
 TIER_CHOICES = ("a", "b", "c")
-"""`cutoffs.my_club.*`: the tier (group) a part of my club is drawn in."""
+"""The picture tiers (groups) a part of my club can be drawn in."""
+MY_CLUB_MANUAL = "-"
+"""`cutoffs.my_club.*` "Manual only": nobody in that part is drawn automatically (the same
+text as core/cutoffs.py's OFF)."""
+MY_CLUB_TIER_CHOICES = (*TIER_CHOICES, MY_CLUB_MANUAL)
+"""`cutoffs.my_club.{first_team,youth,loans}`: a tier, or "-" for manual only."""
 AGE_MODES = ("manual", "auto")
 """`age.<table>.mode`: a table set look by look ("manual", shown as Custom), or its looks spread
 over an age span (Auto): my club's staff since Phase 16f, every table since Phase 17l."""
@@ -164,9 +179,14 @@ class Paths:
 
 @dataclass(frozen=True, slots=True)
 class Eligibility:
-    mens_football_only: bool
+    football: str
+    """A key of FOOTBALL_CHOICES."""
     continental_competition_ids: frozenset[int]
     loaned_out_at_my_club: bool
+
+    def counts(self, gender: str) -> bool:
+        """Whether a club of this gender (a `Gender` value) is in the chosen football."""
+        return self.football == "all" or gender == self.football
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +225,8 @@ class Groups:
 
 @dataclass(frozen=True, slots=True)
 class MyClubTiers:
-    """The tier each part of my club is drawn in (`cutoffs.my_club`)."""
+    """The tier each part of my club is drawn in (`cutoffs.my_club`): a key of
+    MY_CLUB_TIER_CHOICES, where "-" leaves that part to manual portraits only."""
 
     first_team: str = "a"
     youth: str = "b"
@@ -316,7 +337,7 @@ class NoPhotoSettings:
 class FacepackSettings:
     """Whether existing FM27 and facepack portraits may be replaced at the managed club."""
 
-    ignore_at_my_club: bool = True
+    ignore_at_my_club: bool = False
     """Allow automatic portraits over existing photos for current managed-club players and staff.
     An explicit group pin overrides photo protection at any club."""
 
@@ -406,9 +427,11 @@ class NotificationSettings:
 
 @dataclass(frozen=True, slots=True)
 class UpdateSettings:
-    """Whether the app asks GitHub for a newer release (Phase 13)."""
+    """Whether the app asks GitHub for a newer release (Phase 13), and whether What's new opens
+    by itself after an update."""
 
     check: bool
+    show_whats_new: bool = True
 
 
 @dataclass(frozen=True, slots=True)

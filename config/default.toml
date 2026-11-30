@@ -21,7 +21,8 @@ fm_install_dir = ""
 data_dir = "data"
 
 [eligibility]
-mens_football_only = true
+# "men", "women" or "all": the clubs whose people count, by gender.
+football = "men"
 # The continental competitions my club plays in are found from its first team's fixtures: the
 # Champions League (1301394), the Europa League (1301396) and the Conference League (31051584)
 # when it plays in their current edition (docs/research.md section 24), and any other
@@ -173,20 +174,22 @@ press_officers = true
 enabled = true
 
 [facepacks]
-# Allow replacements of external facepack and built-in FM27 photos at the managed club.
-# Turn this off to protect those photos at my club too. Kitshot withdraws its published
-# copy and keeps the master. A group pin allows an individual replacement anywhere.
-# Never draw always withdraws the Kitshot copy.
-ignore_at_my_club = true
+# By default an external facepack or built-in FM27 photo protects a player or staff
+# member at any club. Kitshot withdraws its published copy and keeps the master.
+# Enable this to allow replacements at the managed club. A group pin allows an
+# individual replacement anywhere. Never draw always withdraws the Kitshot copy.
+ignore_at_my_club = false
 
 [age]
-# Real age (whole years) picks an age wording, W01 (youngest look) to W10 (oldest); the
+# Real age (whole years) picks an age wording, W01 (youngest look) to W12 (oldest); the
 # wording text is fixed in src/kitshot/core/age.py. Each table gives, per wording, the first
 # real age that gets it; it applies until the next used wording's first age. "-" leaves a
-# wording out of that table (Phase 12, user 2026-11-17: every table offers all ten). Ages
-# below a table's first used wording use that wording. First ages must rise from W01 to W10.
+# wording out of that table (Phase 12, user 2026-11-17: every table offers every look). Ages
+# below a table's first used wording use that wording. First ages must rise from W01 to W12.
 # A tracked player is re-drawn when their wording changes. Chosen by the user, 2026-11-11;
-# W06 back in my club's table at 26, W05 from 24 (user, 2026-11-17).
+# W06 back in my club's table at 26, W05 from 24 (user, 2026-11-17). Since 2026-11-29 the
+# looks from W06 up are one step older (the old under-18 W06 is gone) and W11-W12 are older
+# looks for staff and media; players stay within W01-W10, under 18 always W01-W05.
 # Every table also has an auto mode (Phase 17l, user 2026-11-22): `mode = "auto"` spreads the
 # looks `from` to `to` over the ages `start` to `end` (as for staff, below) instead of the
 # looks; "manual" (shown as Custom) uses the looks. The players' tables stay manual with their
@@ -208,6 +211,8 @@ W07 = 27                            # 27-28
 W08 = 29                            # 29-30
 W09 = 31                            # 31-33
 W10 = 34                            # 34 and older
+W11 = "-"
+W12 = "-"
 
 [age.a_other_club]                  # group A elsewhere
 mode = "manual"
@@ -225,6 +230,8 @@ W07 = 25                            # 25-28
 W08 = "-"
 W09 = 29                            # 29-33
 W10 = 34                            # 34 and older
+W11 = "-"
+W12 = "-"
 
 [age.b]                             # group B
 mode = "manual"
@@ -242,6 +249,8 @@ W07 = 25                            # 25-28
 W08 = "-"
 W09 = 29                            # 29 and older
 W10 = "-"
+W11 = "-"
+W12 = "-"
 
 [age.c]                             # group C
 mode = "manual"
@@ -259,52 +268,59 @@ W07 = "-"
 W08 = 28                            # 28 and older
 W09 = "-"
 W10 = "-"
+W11 = "-"
+W12 = "-"
 
 [age.staff]                         # my club's staff, whatever their group (user, 2026-11-12)
 # "manual": the looks below. "auto" (Phase 16f): the looks from `from` to `to` spread over the
 # ages `start` to `end`: up to `start` the first look, from `end` the last, and the years between
-# split evenly over the looks between, a leftover year to the younger looks. W02-W10 over 28-64:
-# 28 and under, 29-33, 34-38, ..., 59-63, 64 and over. Switching to manual copies the spread.
+# split evenly over the looks between, a leftover year to the younger looks. W02-W12 over 28-64:
+# 28 and under, 29-32, 33-36, ..., 57-60, 61-63, 64 and over. Switching to manual copies the
+# spread.
 # Auto by default (user, 2026-11-22: re-drawing my club's staff once is fine); the looks below
 # are the manual table.
 mode = "auto"
 from = "W02"
-to = "W10"
+to = "W12"
 start = 28
 end = 64
-# Very wide bands, and never W01: most staff fall in W03-W07. Across the Telford save's
+# Very wide bands, and never W01: most staff fall in W03-W09. Across the Telford save's
 # 71,000 staff, 90% are 25-60, about 4% under 25 and 6% over 60 (docs/research.md).
 W01 = "-"
 W02 = 18                            # under 25
-W03 = 25                            # 25-31
-W04 = 32                            # 32-38
-W05 = 39                            # 39-45
-W06 = 46                            # 46-52
-W07 = 53                            # 53-60
-W08 = 61                            # 61-67
-W09 = 68                            # 68-74
-W10 = 75                            # 75 and older
+W03 = 25                            # 25-30
+W04 = 31                            # 31-35
+W05 = 36                            # 36-40
+W06 = 41                            # 41-45
+W07 = 46                            # 46-50
+W08 = 51                            # 51-55
+W09 = 56                            # 56-60
+W10 = 61                            # 61-65
+W11 = 66                            # 66-70
+W12 = 71                            # 71 and older
 
 [age.media]                         # journalists and press officers
-# Auto by default (user, 2026-11-22): W04 (media looks start there, user 2026-11-14) to W10
-# over 30-60: 30 and under, 31-36, 37-42, 43-48, 49-54, 55-59, 60 and over. Journalists in every
+# Auto by default (user, 2026-11-22): W04 (media looks start there, user 2026-11-14) to W12
+# over 30-60: 30 and under, 31-35, 36-39, 40-43, ..., 56-59, 60 and over. Journalists in every
 # save seen are 27-63, the middle 90% about 29-61 (docs/research.md). The looks below are the
 # manual table: the staff bands from W04 up, as before.
 mode = "auto"
 from = "W04"
-to = "W10"
+to = "W12"
 start = 30
 end = 60
 W01 = "-"
 W02 = "-"
 W03 = "-"
-W04 = 18                            # under 39
-W05 = 39                            # 39-45
-W06 = 46                            # 46-52
-W07 = 53                            # 53-60
-W08 = 61                            # 61-67
-W09 = 68                            # 68-74
-W10 = 75                            # 75 and older
+W04 = 18                            # under 36
+W05 = 36                            # 36-40
+W06 = 41                            # 41-45
+W07 = 46                            # 46-50
+W08 = 51                            # 51-55
+W09 = 56                            # 56-60
+W10 = 61                            # 61-65
+W11 = 66                            # 66-70
+W12 = 71                            # 71 and older
 
 [reference]
 # A re-draw of a player who already has a picture (new kit, new age wording, promotion to
@@ -405,6 +421,8 @@ new_pictures = true
 # releases on GitHub, which sends nothing about this PC or its user. A newer one is offered on
 # the dashboard; nothing is downloaded until you choose Update. false: never look.
 check = true
+# Open What's new once after Kitshot is updated (the version in the sidebar opens it any time).
+show_whats_new = true
 
 [ui]
 # Local only: there is no login, so `kitshot serve` refuses any address but loopback. These

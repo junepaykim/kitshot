@@ -1,9 +1,9 @@
-"""Map real age in whole years to fixed prompt wordings W01 (youngest) to W10.
+"""Map real age in whole years to fixed prompt wordings W01 (youngest) to W12.
 
 My-club players use the finest steps regardless of group. Other players use group tables;
-staff use working-age bands from W02, and media bands start at W04. Settings choose each
-wording's first age, or spread a range of looks evenly over an age span (Auto); ages below
-the first row use that row. Tracked players are redrawn when their wording changes.
+staff use working-age bands from W02, and media bands start at W04; the older looks W11 and
+W12 are for staff and media. Settings choose each wording's first age, or spread a range of
+looks evenly over an age span (Auto); ages below the first row use that row. Tracked players are redrawn when their wording changes.
 
 The wording key is everyone's age band: a woman's prompt uses its words, a man's states his
 age in years (core/style.py). Historical M1-M4 pictures show men and get a new
@@ -35,11 +35,15 @@ WORDINGS: dict[str, Wording] = {
     "W03": Wording("young girl, youthful face, round face", young=True),
     "W04": Wording("young teenage girl, teenage, youthful face, round face", young=True),
     "W05": Wording("young teenage girl, teenage, youthful face", young=True),
-    "W06": Wording("teenage girl, teenage", young=True),
-    "W07": Wording("young adult woman", young=False),
-    "W08": Wording("young woman, adult", young=False),
-    "W09": Wording("adult woman, mature face", young=False),
-    "W10": Wording("mature female, adult woman, mature face", young=False),
+    "W06": Wording("young adult woman", young=False),
+    "W07": Wording("young woman, adult", young=False),
+    "W08": Wording("adult woman, mature face", young=False),
+    "W09": Wording("mature female, adult woman, mature face", young=False),
+    "W10": Wording("mature female, older woman, mature face", young=False),
+    "W11": Wording("middle-aged woman, mature female, mature face, subtle wrinkles", young=False),
+    # Graceful, not "old woman", "elderly woman" or "wrinkled skin": those jump too far on
+    # Animagine (user, 2026-11-29).
+    "W12": Wording("older woman, mature female, mature face, graceful, fine lines", young=False),
 }
 
 MEN_BANDS = frozenset({"M1", "M2", "M3", "M4"})
@@ -119,7 +123,7 @@ def spread_table(first: str, last: str, start: int, end: int) -> tuple[tuple[int
     younger looks. ValueError when the looks or ages are out of order, or the span has fewer
     years than looks between.
 
-    W02-W10 over 28-64: (0, W02), (29, W03), (34, W04), ..., (59, W09), (64, W10).
+    W02-W12 over 28-64: (0, W02), (29, W03), (33, W04), ..., (61, W11), (64, W12).
     """
     keys = list(WORDINGS)
     if first not in WORDINGS or last not in WORDINGS:

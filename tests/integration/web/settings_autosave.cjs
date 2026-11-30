@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const tick = () => new Promise(setImmediate);
 
-function page({ storage = new Map(), hash = "" } = {}) {
+function page({ storage = new Map(), hash = "", club = null } = {}) {
   const timers = [];
   const listeners = [];
   const clicks = [];
@@ -129,6 +129,7 @@ function page({ storage = new Map(), hash = "" } = {}) {
       return [];
     },
     querySelector(s) {
+      if (s === "[data-club-page]") return club;
       if (s === "form[data-autosave]") return form;
       if (s === '[data-part="tier-summary"]') return summary;
       if (s === "[data-save-status]") return status;
@@ -169,7 +170,49 @@ function page({ storage = new Map(), hash = "" } = {}) {
   };
 }
 
+async function clubPolicySavesEditsInOrder() {
+  const listeners = {};
+  const matches = (selector) => selector === "[data-policy-input]";
+  const tier = { name: "cutoffs.my_club.first_team", value: "a", matches };
+  const photos = { name: "facepacks.ignore_at_my_club", type: "checkbox", checked: false, matches };
+  const policy = {
+    elements: { csrf_token: { value: "token" }, career_id: { value: "7" } },
+    getAttribute: () => "/club/policy",
+    querySelector: () => ({}),
+    querySelectorAll: () => [tier, photos],
+    addEventListener(type, fn) { listeners[type] = fn; },
+  };
+  const club = {
+    querySelector: (selector) => selector === "[data-club-policy]" ? policy : null,
+    addEventListener() {},
+  };
+  const p = page({ club });
+  const credentials = { csrf_token: "token", career_id: "7" };
+
+  tier.value = "-";
+  listeners.change({ target: tier });
+  await tick();
+  assert.deepEqual(p.requests[0].values, { ...credentials, [tier.name]: "-" });
+
+  // Restore the initial tier and change the checkbox before the first response arrives.
+  tier.value = "a";
+  listeners.change({ target: tier });
+  photos.checked = true;
+  listeners.change({ target: photos });
+  await tick();
+  assert.equal(p.requests.length, 1);
+  p.requests[0].reply({ reload: true });
+  await tick();
+  assert.equal(p.reloads(), 0);
+  assert.deepEqual(p.requests[1].values, { ...credentials, [tier.name]: "a", [photos.name]: "on" });
+  p.requests[1].reply({ reload: true });
+  await tick();
+  assert.equal(p.requests.length, 2);
+  assert.equal(p.reloads(), 1);
+}
+
 async function main() {
+  await clubPolicySavesEditsInOrder();
   const otherTab = page();
   otherTab.revision("new save");
   otherTab.chooseScope("my_club");

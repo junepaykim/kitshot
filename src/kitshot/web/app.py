@@ -13,6 +13,8 @@ from kitshot.web.errors import install_error_pages
 from kitshot.web.presentation import HERE, Presentation, create_templates, static_version
 from kitshot.web.routes import (
     assets,
+    club,
+    custom_portraits,
     dashboard,
     gallery,
     live,
@@ -49,10 +51,12 @@ def create_app(ctx: AppContext) -> FastAPI:
     install_error_pages(app, deps, presentation)
 
     app.include_router(dashboard.create_router(deps, presentation))
+    app.include_router(club.create_router(deps, presentation))
     app.include_router(log.create_router(deps, presentation))
     app.include_router(setup.create_router(deps))
     app.include_router(gallery.create_router(deps, presentation))
     app.include_router(players.create_router(deps, presentation))
+    app.include_router(custom_portraits.create_router(deps))
     app.include_router(review.create_router(deps, presentation))
     app.include_router(settings.create_router(deps, presentation))
     app.include_router(update.create_router(deps, presentation))

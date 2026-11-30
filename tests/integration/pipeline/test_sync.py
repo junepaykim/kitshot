@@ -586,14 +586,24 @@ def test_tracked_free_agent_waits_for_a_club(conn: sqlite3.Connection, settings:
 def test_womens_managed_club_gives_a_warning(conn: sqlite3.Connection, settings: Settings) -> None:
     clubs = DEFAULT_CLUBS | {MY_CLUB: club(MY_CLUB, Gender.WOMEN)}
     report = sync(conn, snapshot(world(), clubs=clubs), settings)
-    assert any("not a men's club" in w for w in report.warnings)
+    assert any("not in the chosen football (men)" in w for w in report.warnings)
     assert MINE_OLD not in groups(conn)
 
 
-def test_all_genders_when_mens_only_is_off(conn: sqlite3.Connection) -> None:
-    set_override(conn, "eligibility.mens_football_only", False)
+def test_all_genders_when_football_is_all(conn: sqlite3.Connection) -> None:
+    set_override(conn, "eligibility.football", "all")
     sync(conn, snapshot(world()), load_settings(conn))
     assert groups(conn)[WOMAN] == "a"  # PA 190 > 170
+
+
+def test_only_womens_football_when_football_is_women(conn: sqlite3.Connection) -> None:
+    set_override(conn, "eligibility.football", "women")
+    clubs = DEFAULT_CLUBS | {MY_CLUB: club(MY_CLUB, Gender.WOMEN)}
+    report = sync(conn, snapshot(world(), clubs=clubs), load_settings(conn))
+    assert not any("chosen football" in w for w in report.warnings)
+    in_scope = dict(conn.execute("SELECT unique_id, in_scope FROM players"))
+    assert in_scope[WOMAN] == 1 and in_scope[MINE_OLD] == 1
+    assert sum(in_scope.values()) < len(in_scope)  # the men's clubs' players are out
 
 
 # --- continental competitions ---------------------------------------------------------------
@@ -999,7 +1009,7 @@ def test_my_clubs_staff_are_group_a_tracked_and_aged_by_the_staff_table(
     assert (me["staff_job"], me["ca"], me["height_cm"]) == ("manager (you)", 0, None)
     assert me["group_name"] is None and not me["tracked"]
     assert json.loads(me["why"]) == [{"code": "human_manager_off"}]
-    assert jobs_of(conn)[COACH] == ("initial", "a", "W05")
+    assert jobs_of(conn)[COACH] == ("initial", "a", "W06")
     assert ME not in jobs_of(conn)
 
 
@@ -1010,7 +1020,7 @@ def test_my_manager_can_be_included_automatically_or_picked_by_hand(
     settings_history.save(conn, {"staff.include_human_manager": True})
     assert player_row(conn, ME)["tracked"]
 
-    assert jobs_of(conn)[ME] == ("initial", "a", "W06")
+    assert jobs_of(conn)[ME] == ("initial", "a", "W07")
 
     settings_history.save(conn, {"staff.enabled": False})
     assert ME not in jobs_of(conn)
@@ -1021,19 +1031,19 @@ def test_my_manager_can_be_included_automatically_or_picked_by_hand(
 
     assert manual.generate(conn, career.id, [ME], settings, "b").queued == [ME]
     sync(conn, snapshot(world(), staff=staff_world()), settings)
-    assert jobs_of(conn)[ME] == ("initial", "b", "W06")
+    assert jobs_of(conn)[ME] == ("initial", "b", "W07")
 
 
 def test_a_staff_age_band_change_is_redrawn(conn: sqlite3.Connection, settings: Settings) -> None:
     from factories import staff_member
 
-    sync(conn, snapshot(world(), staff=[staff_member(COACH, age=52, female=True)]), settings)
+    sync(conn, snapshot(world(), staff=[staff_member(COACH, age=55, female=True)]), settings)
     conn.execute("DELETE FROM jobs")
-    add_image(conn, COACH, "a", MY_CLUB, "W06")
-    sync(conn, snapshot(world(), staff=[staff_member(COACH, age=52, female=True)]), settings)
+    add_image(conn, COACH, "a", MY_CLUB, "W08")
+    sync(conn, snapshot(world(), staff=[staff_member(COACH, age=55, female=True)]), settings)
     assert COACH not in jobs_of(conn)
-    sync(conn, snapshot(world(), staff=[staff_member(COACH, age=53, female=True)]), settings)
-    assert jobs_of(conn)[COACH] == ("age", "a", "W07")
+    sync(conn, snapshot(world(), staff=[staff_member(COACH, age=56, female=True)]), settings)
+    assert jobs_of(conn)[COACH] == ("age", "a", "W09")
 
 
 def test_a_player_coach_is_stored_once_as_a_player(
@@ -1143,7 +1153,7 @@ def test_staff_pictures_can_be_turned_off(conn: sqlite3.Connection, settings: Se
     conn.execute("UPDATE players SET pin = 'b' WHERE unique_id = ?", (COACH,))
     reclassify(conn, report.career.id, s)
     assert player_row(conn, COACH)["group_name"] == "b"
-    assert jobs_of(conn)[COACH] == ("initial", "b", "W05")  # still the staff table
+    assert jobs_of(conn)[COACH] == ("initial", "b", "W06")  # still the staff table
 
 
 def test_new_staff_are_not_counted_as_arrivals(
@@ -1382,8 +1392,8 @@ def test_journalists_and_press_officers_are_stored_and_drawn_once_at_b(
     assert (away["local_media"], away["group_name"]) == (0, None)
     assert (press["at_my_club"], press["local_media"], press["group_name"]) == (1, 1, "b")
     jobs = jobs_of(conn)
-    # The media table spreads W04-W10 over 30-60 by default (user, 2026-11-22, Phase 17l).
-    assert jobs[HOME_REPORTER] == ("initial", "b", "W09")  # a man of 55, drawn as a woman
+    # The media table spreads W04-W12 over 30-60 by default (user, 2026-11-22, Phase 17l).
+    assert jobs[HOME_REPORTER] == ("initial", "b", "W10")  # a man of 55, drawn as a woman
     assert jobs[MY_PRESS] == ("initial", "b", "W04")  # a woman of 29: band 4 at the least
     assert AWAY_REPORTER not in jobs
     assert report.counts["journalists"] == 2 and report.counts["local_journalists"] == 1
@@ -1404,7 +1414,7 @@ def test_a_journalist_from_abroad_can_be_hand_picked(
     report = sync(conn, snapshot(world(), media=media_world()), settings)
     conn.execute("UPDATE players SET pin = 'b' WHERE unique_id = ?", (AWAY_REPORTER,))
     reclassify(conn, report.career.id, settings)
-    assert jobs_of(conn)[AWAY_REPORTER] == ("initial", "b", "W06")  # a woman of 40: 37-42
+    assert jobs_of(conn)[AWAY_REPORTER] == ("initial", "b", "W07")  # a woman of 40: 40-43
 
 
 def test_media_switches_and_reader_failures(conn: sqlite3.Connection, settings: Settings) -> None:
@@ -1433,13 +1443,13 @@ def test_a_regular_journalist_pinned_to_a_is_tracked(
     reclassify(conn, report.career.id, settings)
     row = player_row(conn, HOME_REPORTER)
     assert (row["group_name"], row["tracked"]) == ("a", 1)
-    assert jobs_of(conn)[HOME_REPORTER] == ("initial", "a", "W09")  # 55: 55-59
+    assert jobs_of(conn)[HOME_REPORTER] == ("initial", "a", "W10")  # 55: 52-55
     # Drawn, then older: re-drawn for the new band though a journalist has no club.
     conn.execute("DELETE FROM jobs")
-    add_image(conn, HOME_REPORTER, "a", None, "W09")
+    add_image(conn, HOME_REPORTER, "a", None, "W10")
     conn.execute("UPDATE players SET age = 61 WHERE unique_id = ?", (HOME_REPORTER,))
     reclassify(conn, report.career.id, settings)
-    assert jobs_of(conn)[HOME_REPORTER] == ("age", "a", "W10")  # 60 and over
+    assert jobs_of(conn)[HOME_REPORTER] == ("age", "a", "W12")  # 60 and over
 
 
 # --- everyone drawn as a woman (user, 2026-11-14) ---------------------------------------------
@@ -1455,7 +1465,7 @@ def test_men_on_the_staff_take_the_staff_table(
     jobs = jobs_of(conn)
     for s in people:
         assert player_row(conn, s.unique_id)["female"] == 0
-        assert jobs[s.unique_id] == ("initial", "a", "W06")
+        assert jobs[s.unique_id] == ("initial", "a", "W07")
 
 
 def test_a_picture_of_a_man_gets_a_new_face(conn: sqlite3.Connection, settings: Settings) -> None:
@@ -1471,8 +1481,8 @@ def test_a_picture_of_a_man_gets_a_new_face(conn: sqlite3.Connection, settings: 
     add_image(conn, HOME_REPORTER, "b", None, "M3")  # untracked, drawn once
     reclassify(conn, report.career.id, settings)
     jobs = jobs_of(conn)
-    assert jobs[COACH] == ("reroll", "a", "W05")
-    assert jobs[HOME_REPORTER] == ("reroll", "b", "W09")
+    assert jobs[COACH] == ("reroll", "a", "W06")
+    assert jobs[HOME_REPORTER] == ("reroll", "b", "W10")
 
 
 def test_stored_gender_stays_when_the_people_reader_failed(

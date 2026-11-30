@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
@@ -13,9 +14,11 @@ from urllib.parse import urlencode
 from kitshot.core.estimate import Drawn
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.records import CLUB_CHANGE_NUMBERS
+from kitshot.core.settings_values import Settings
 from kitshot.core.swatch import skin_shade
 from kitshot.core.traits import CharacterSheet, personality_from_json, personality_leans
-from kitshot.persistence import photo_index, player_queries
+from kitshot.datasource import kits
+from kitshot.persistence import club_queries, photo_index, player_queries
 from kitshot.persistence.jobs import QUEUE_ORDER
 from kitshot.persistence.player_queries import SORTS
 from kitshot.pipeline.manual import restorable
@@ -59,7 +62,7 @@ PHOTO_FILTERS = {
     "facepack": "facepack picture",
     "none": "no photo or facepack",
 }
-SCOPES = {"mens": "men's football", "all": "all players"}
+SCOPES = {"mens": "the chosen football", "all": "all players"}
 # Who the list shows (Phase 17h): the people this app draws, or everyone in the save.
 SHOWN = {"targets": "picture targets", "everyone": "everyone in the save"}
 FOLDED_FILTERS = ("league", "origin", "role", "scope", "shown")
@@ -259,9 +262,12 @@ def _image(row: sqlite3.Row) -> dict[str, Any]:
 def counts(conn: sqlite3.Connection, career_id: int) -> dict[str, int]:
     out = photo_index.player_counts(conn, career_id, include_groups=True)
     pics = conn.execute(
-        "SELECT COUNT(*) AS current, COUNT(published_path) AS published FROM images"
-        " WHERE career_id = ? AND is_current = 1",
-        (career_id,),
+        "SELECT COUNT(*) AS current, COALESCE(SUM(published), 0) AS published FROM ("
+        " SELECT published_path IS NOT NULL AS published FROM images i"
+        " WHERE i.career_id = ? AND i.is_current = 1 AND NOT EXISTS ("
+        " SELECT 1 FROM custom_portraits cp WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id)"
+        " UNION ALL SELECT published FROM custom_portraits WHERE career_id = ?)",
+        (career_id, career_id),
     ).fetchone()
     out.update(pictures=pics["current"], published=pics["published"])
     out["review"] = review_count(conn, career_id)
@@ -288,21 +294,22 @@ def queue(conn: sqlite3.Connection, career_id: int, limit: int = 15) -> list[dic
 
 
 TIMING_PICTURES = 400
-"""The latest pictures the estimate reads (core.estimate keeps 30 per group of them)."""
+"""The latest pictures the estimate reads (core.estimate keeps 30 per group and model)."""
 
 
 def drawn_times(conn: sqlite3.Connection, limit: int = TIMING_PICTURES) -> list[Drawn]:
-    """The latest pictures of every career with their drawing times: how fast this PC draws
-    does not depend on the career."""
+    """The latest pictures of every career with their drawing times and models: how fast this
+    PC draws does not depend on the career."""
     out = []
-    for group, at, render in conn.execute(
-        "SELECT group_name, created_at, render FROM images ORDER BY id DESC LIMIT ?", (limit,)
+    for group, at, render, model in conn.execute(
+        "SELECT group_name, created_at, render, model FROM images ORDER BY id DESC LIMIT ?",
+        (limit,),
     ):
         try:
             seconds = json.loads(render).get("seconds") if render else None
         except (ValueError, AttributeError):
             seconds = None
-        out.append(Drawn(group, at, float(seconds) if seconds is not None else None))
+        out.append(Drawn(group, at, float(seconds) if seconds is not None else None, model or ""))
     return out
 
 
@@ -338,6 +345,8 @@ def recent_pictures(
             " ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
             " WHERE i.career_id = ? AND i.master_path IS NOT NULL"
             " AND i.master_path NOT LIKE '%-rejected.png'"
+            " AND NOT EXISTS (SELECT 1 FROM custom_portraits cp"
+            " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id)"
             " ORDER BY i.id DESC LIMIT ?",
             (career_id, limit),
         )
@@ -352,9 +361,9 @@ WHERE_FILTERS = {
     "other": "elsewhere",
 }
 GALLERY_SORTS = {
-    "new": "i.id DESC",
-    "name": "p.name COLLATE NOCASE, i.id DESC",
-    "ca": "p.ca DESC, p.pa DESC, i.id DESC",
+    "new": "i.created_at DESC, i.id DESC, i.unique_id",
+    "name": "p.name COLLATE NOCASE, i.id DESC, i.unique_id",
+    "ca": "p.ca DESC, p.pa DESC, i.id DESC, i.unique_id",
 }
 GALLERY_GROUPS = ("any", "a", "b", "c")
 
@@ -427,10 +436,20 @@ def gallery_page(
     """One page of current pictures matching the filter, and how many match in all. A
     current picture is the one FM27 shows, so it passed its checks."""
     per_page = per_page or GALLERY_PER_PAGE
-    clauses = ["i.career_id = ?", "i.is_current = 1", "i.master_path IS NOT NULL"]
-    args: list[Any] = [career_id]
+    # A locked player's retained AI version belongs in their history. Only the effective
+    # portrait appears on the wall. Project metadata here, never the PNG blobs.
+    portraits = (
+        "WITH portraits AS (SELECT i.id, i.unique_id, i.version, i.group_name, i.created_at,"
+        " i.master_path, NULL AS digest FROM images i WHERE i.career_id = ? AND i.is_current = 1"
+        " AND i.master_path IS NOT NULL AND NOT EXISTS (SELECT 1 FROM custom_portraits cp"
+        " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id)"
+        " UNION ALL SELECT NULL, unique_id, NULL, NULL, updated_at, NULL, digest"
+        " FROM custom_portraits WHERE career_id = ?)"
+    )
+    clauses = []
+    args: list[Any] = [career_id, career_id, career_id]
     if f.q:
-        name_match, name_args = player_queries.name_or_id_match(f.q)
+        name_match, name_args = player_queries.name_or_id_match(f.q, uid_source="i")
         clauses.append(name_match)
         args += name_args
     match f.where:
@@ -441,7 +460,7 @@ def gallery_page(
         case "other":
             clauses.append("p.at_my_club = 0 AND p.in_my_league = 0")
     if f.group != "any":
-        clauses.append("i.group_name = ?")
+        clauses.append("COALESCE(i.group_name, p.group_name) = ?")
         args.append(f.group)
     match f.role:
         case "players":
@@ -452,16 +471,15 @@ def gallery_page(
             clauses.append("p.is_staff = 1")
         case "media":
             clauses.append("p.media_role IS NOT NULL")
-    where = " AND ".join(clauses)
-    joins = (
-        " FROM images i JOIN players p ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
-    )
-    total = conn.execute(f"SELECT COUNT(*){joins} WHERE {where}", args).fetchone()[0]
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    joins = " FROM portraits i LEFT JOIN players p ON p.career_id = ? AND p.unique_id = i.unique_id"
+    total = conn.execute(f"{portraits} SELECT COUNT(*){joins}{where}", args).fetchone()[0]
     rows = conn.execute(
-        "SELECT i.id, i.unique_id, i.version, i.group_name, i.created_at, i.master_path, p.name,"
+        f"{portraits} SELECT i.id, i.unique_id, i.version, COALESCE(i.group_name,p.group_name)"
+        " AS group_name, i.created_at, i.master_path, i.digest, p.name,"
         " p.at_my_club, p.is_staff, p.staff_job, p.media_role, p.local_media, c.name AS club"
         f"{joins} LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
-        f" WHERE {where} ORDER BY {GALLERY_SORTS[f.sort]} LIMIT ? OFFSET ?",
+        f"{where} ORDER BY {GALLERY_SORTS[f.sort]} LIMIT ? OFFSET ?",
         (*args, per_page, (f.page - 1) * per_page),
     ).fetchall()
     return [dict(r) for r in rows], total
@@ -522,6 +540,8 @@ def _review_where() -> str:
         " WHERE jj.career_id = j.career_id AND jj.unique_id = j.unique_id"
         " AND jj.status != 'cancelled') AND NOT EXISTS (SELECT 1 FROM players np"
         " WHERE np.career_id = j.career_id AND np.unique_id = j.unique_id AND np.pin = 'never')"
+        " AND NOT EXISTS (SELECT 1 FROM custom_portraits cp"
+        " WHERE cp.career_id=j.career_id AND cp.unique_id=j.unique_id)"
     )
 
 
@@ -532,6 +552,8 @@ def _flagged_where() -> str:
         "i.career_id = ? AND i.flagged_at IS NOT NULL AND i.is_current = 1 AND NOT EXISTS"
         " (SELECT 1 FROM jobs a WHERE a.career_id = i.career_id AND a.unique_id = i.unique_id"
         " AND a.status IN ('queued', 'running'))"
+        " AND NOT EXISTS (SELECT 1 FROM custom_portraits cp"
+        " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id)"
     )
 
 
@@ -591,3 +613,86 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
         items.append(item)
     items.sort(key=lambda it: (it["updated_at"] or "", it["job_id"] or 0), reverse=True)
     return items
+
+
+KIT_SOURCES = ("table", "game_db", "probe", "bundled", "fallback")
+"""Kit provenance labels for the My Club kit strip."""
+_KIT_SOURCE_MAP: dict[str, str] = {
+    "table": "table",
+    "game": "game_db",
+    "catalog": "probe",
+    "bundled": "bundled",
+    "fallback": "fallback",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ClubPageFilter(club_queries.ClubFilter):
+    """My Club workspace filters with request parsing and URL generation."""
+
+    @classmethod
+    def from_query(cls, params: Mapping[str, str]) -> ClubPageFilter:
+        get = params.get
+        tab = get("tab")
+        status = get("status")
+        origin = get("origin")
+        sort = get("sort")
+        return cls(
+            tab=tab if tab in club_queries.TABS else "first_team",
+            status=status if status in club_queries.STATUS_FILTERS else "all",
+            origin=origin if origin in club_queries.ORIGIN_FILTERS else "all",
+            q=(get("q") or "").strip()[:100],
+            sort=sort if sort in club_queries.SORTS else club_queries.DEFAULT_SORT,
+        )
+
+    def params(self, **changes: Any) -> dict[str, Any]:
+        f = replace(self, **changes)
+        default = ClubPageFilter()
+        return {
+            k: v
+            for k, v in asdict(f).items()
+            if v != getattr(default, k) and v is not None and v != ""
+        }
+
+    def query(self, **changes: Any) -> str:
+        return urlencode(self.params(**changes))
+
+    @property
+    def active(self) -> bool:
+        return bool(self.q) or self.status != "all" or self.origin != "all"
+
+    def cleared(self) -> str:
+        return ClubPageFilter(tab=self.tab, sort=self.sort).query()
+
+
+def managed_club_kit(club_id: int | None, settings: Settings) -> dict[str, Any]:
+    """Resolve the managed club's home and goalkeeper kit summary safely.
+
+    Never raises when FM27's install folder is missing or a kit catalog cannot be read.
+    """
+    try:
+        shirts, source = kits.load_club_kit(
+            club_id,
+            data_dir=settings.paths.data_dir,
+            install_dir=settings.paths.fm_install_dir,
+        )
+        home, gk = shirts.home, shirts.goalkeeper
+    except (kits.KitError, tomllib.TOMLDecodeError, OSError):
+        return {
+            "home_colours": ["white"],
+            "home_pattern": "plain",
+            "home_trim": None,
+            "home_shorts": None,
+            "gk_colours": ["green"],
+            "gk_pattern": "plain",
+            "source": "fallback",
+        }
+    return {
+        "home_colours": list(home.shirt),
+        "home_pattern": home.pattern,
+        "home_trim": home.trim,
+        "home_shorts": home.shorts,
+        "gk_colours": list(gk.shirt),
+        "gk_pattern": gk.pattern,
+        "source": _KIT_SOURCE_MAP.get(source, "fallback"),
+    }

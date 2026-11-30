@@ -41,7 +41,7 @@ MY_CLUB = MyClubSettings(banned_traits=frozenset({"freckles"}))
 
 
 def test_prompt_order_matches_the_recipe() -> None:
-    p = build_prompt(SHEET, "W07", KIT, "crossed", framing="varied")
+    p = build_prompt(SHEET, "W06", KIT, "crossed", framing="varied")
     assert p.positive == (
         "1girl, solo, safe, young adult woman, upper body, looking at viewer, standing, "
         "black hair, long hair, straight hair, "
@@ -69,9 +69,11 @@ def test_content_terms_are_always_there(wording: str, pose: str, framing: str) -
             assert young == WORDINGS[wording].young
 
 
-def test_young_wordings_are_w01_to_w06() -> None:
+def test_young_wordings_are_w01_to_w05() -> None:
     young = {k for k, w in WORDINGS.items() if w.young}
-    assert young == {"W01", "W02", "W03", "W04", "W05", "W06"}
+    assert young == {"W01", "W02", "W03", "W04", "W05"}
+    for adult in ("W06", "W10", "W11", "W12"):
+        assert YOUNG_NEGATIVE not in build_prompt(SHEET, adult, KIT, "v").negative
     p = build_prompt(SHEET, "W01", KIT, "v")
     assert p.negative.startswith(f"{CONTENT_NEGATIVE}, {YOUNG_NEGATIVE}, ")
 
@@ -85,7 +87,7 @@ def test_negative_has_no_logo_or_lettering_terms() -> None:
 
 def test_unknown_wording_is_an_error() -> None:
     with pytest.raises(KeyError):
-        build_prompt(SHEET, "W11", KIT, "v")
+        build_prompt(SHEET, "W13", KIT, "v")
 
 
 def test_my_club_bans_freckles() -> None:

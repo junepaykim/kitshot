@@ -52,12 +52,18 @@ QUEUE_ORDER = "j.skipped, j.tier, j.rank, j.id"
 """The order the worker draws queued jobs in (`jobs` as `j`): skipped jobs last, in the order
 they were skipped (Phase 17m), then by tier and rank. The `jobs_queue` index has these columns."""
 
+_WITHOUT_CUSTOM_PORTRAIT = (
+    "NOT EXISTS (SELECT 1 FROM custom_portraits cp WHERE cp.career_id = {job}.career_id"
+    " AND cp.unique_id = {job}.unique_id)"
+)
+
 
 def _queue_query(career_id: int, f: JobFilter) -> tuple[str, list[str | int]]:
     """The queue and its selection predicates, shared by the job and count queries."""
     query = (
         " FROM jobs j JOIN players p ON p.career_id = j.career_id AND p.unique_id = j.unique_id"
         " WHERE j.career_id = ? AND j.status = 'queued'"
+        " AND " + _WITHOUT_CUSTOM_PORTRAIT.format(job="j")
     )
     params: list[str | int] = [career_id]
     conditions = []
@@ -168,9 +174,13 @@ def claim(conn: sqlite3.Connection, career_id: int, selected: Job) -> Job:
 
 
 def require_running(conn: sqlite3.Connection, job_id: int) -> None:
-    """A pin or a photo scan can cancel a job between GPU calls."""
+    """A custom portrait, pin or photo scan can stop a job between GPU calls."""
     if (
-        conn.execute("SELECT 1 FROM jobs WHERE id = ? AND status = 'running'", (job_id,)).fetchone()
+        conn.execute(
+            "SELECT 1 FROM jobs WHERE id = ? AND status = 'running' AND "
+            + _WITHOUT_CUSTOM_PORTRAIT.format(job="jobs"),
+            (job_id,),
+        ).fetchone()
         is None
     ):
         raise JobGone(f"job {job_id} is no longer running")
@@ -178,11 +188,11 @@ def require_running(conn: sqlite3.Connection, job_id: int) -> None:
 
 # A scope change may let a render finish while withdrawing its automatic selection.
 # If it is interrupted, its return to the queue must observe the current classification.
-_INTERRUPTED_STATUS = """
-    CASE WHEN manual OR EXISTS (
+_INTERRUPTED_STATUS = f"""
+    CASE WHEN {_WITHOUT_CUSTOM_PORTRAIT.format(job="jobs")} AND (manual OR EXISTS (
         SELECT 1 FROM players p WHERE p.career_id = jobs.career_id
         AND p.unique_id = jobs.unique_id AND p.group_name IS NOT NULL
-    ) THEN 'queued' ELSE 'cancelled' END
+    )) THEN 'queued' ELSE 'cancelled' END
 """
 
 
@@ -246,7 +256,7 @@ def finish(
     """Caller commits the picture and completion in the same transaction."""
     cur = conn.execute(
         "UPDATE jobs SET status = ?, attempts = ?, error = ?, updated_at = ?"
-        " WHERE id = ? AND status = 'running'",
+        " WHERE id = ? AND status = 'running' AND " + _WITHOUT_CUSTOM_PORTRAIT.format(job="jobs"),
         (status, attempts, error, now(), job_id),
     )
     if cur.rowcount != 1:

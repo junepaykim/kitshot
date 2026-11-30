@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass, replace
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,13 +22,16 @@ from factories import (
     staff_member,
 )
 from fakes import FakeRenderer, FakeTagger
+from PIL import Image
 
 from kitshot.datasource import photos
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import photo_index, publication
 from kitshot.persistence.db import transaction
+from kitshot.persistence.image_store import ImageStore
 from kitshot.persistence.settings import Paths, Settings, set_overrides
 from kitshot.pipeline import manual
+from kitshot.pipeline.custom_portraits import clear_portrait, normalize_picture, set_portrait
 from kitshot.pipeline.manual import ManualError
 from kitshot.pipeline.publish import publish_active
 from kitshot.pipeline.reclassification import reclassify, reconcile_facepacks
@@ -169,7 +173,7 @@ def test_generate_hand_picks_a_pre_existing_player_from_another_club(env: Env) -
 def test_generate_refuses_players_outside_mens_football(env: Env) -> None:
     r = manual.generate(env.conn, env.cid, [WOMAN, STAR], env.settings, "a")
     assert r.queued == [STAR]
-    assert r.skipped == [(WOMAN, "not in men's football")]
+    assert r.skipped == [(WOMAN, "not in the chosen football")]
     assert env.player(WOMAN)["pin"] is None and env.active(WOMAN) == []
     with pytest.raises(ManualError):
         manual.generate(env.conn, env.cid, [999], env.settings)
@@ -246,7 +250,7 @@ def test_new_picture_for_many_skips_who_cannot_have_one(env: Env) -> None:
     assert r.queued == [MINE, A_NEWGEN]
     assert dict(r.skipped) == {
         OTHER: "no picture to draw again; use Draw",
-        WOMAN: "not in men's football",
+        WOMAN: "not in the chosen football",
     }
     # Ticked together, they run in the order given, before every automatic job.
     assert [q[:2] for q in env.queue() if q[3]] == [(MINE, "redraw"), (A_NEWGEN, "redraw")]
@@ -256,7 +260,7 @@ def test_new_picture_for_many_skips_who_cannot_have_one(env: Env) -> None:
 def test_new_face_needs_a_group_or_a_picture(env: Env) -> None:
     with pytest.raises(ManualError, match="no group"):
         manual.new_face(env.conn, env.cid, OTHER, env.settings)
-    with pytest.raises(ManualError, match="men's football"):
+    with pytest.raises(ManualError, match="the chosen football"):
         manual.new_face(env.conn, env.cid, WOMAN, env.settings)
 
 
@@ -449,6 +453,58 @@ def test_pin_persists_publication_intent_on_a_disk_error(
     assert not publication.pending(env.conn) and _image(env, MINE, 1)["published_path"] is None
 
 
+def test_custom_registration_during_ai_output_blocks_commit_and_later_requests(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.draw(JobFilter(my_club_only=True))
+    manual.new_picture(env.conn, env.cid, MINE, env.settings)
+
+    source = BytesIO()
+    Image.new("RGB", (64, 64), "navy").save(source, "JPEG")
+    png = normalize_picture(source.getvalue())
+    save_master = ImageStore.save_master
+
+    # The render has passed its last GPU cancellation check and written the new file.
+    # Register the custom image immediately before the worker commits its version.
+    def register_after_encoding(store, *args, **kwargs):
+        save_master(store, *args, **kwargs)
+        set_portrait(env.conn, env.settings, env.cid, MINE, png)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(ImageStore, "save_master", register_after_encoding)
+        env.draw(ONLY_MANUAL)
+    assert env.active(MINE) == []
+    assert [
+        (r["version"], r["is_current"])
+        for r in env.conn.execute(
+            "SELECT version, is_current FROM images WHERE unique_id = ?", (MINE,)
+        )
+    ] == [(1, 1)]
+    assert (
+        env.conn.execute(
+            "SELECT status FROM jobs WHERE unique_id = ? AND kind = 'redraw'", (MINE,)
+        ).fetchone()[0]
+        == "cancelled"
+    )
+
+    # A selection can mix custom and ordinary players. The remaining request still runs.
+    result = manual.generate(env.conn, env.cid, [MINE, STAR], env.settings)
+    assert result.skipped == [(MINE, manual.REFUSALS["custom_portrait"])]
+    assert result.queued == [STAR]
+    for action in (manual.new_picture, manual.new_face, manual.retry, manual.flag):
+        with pytest.raises(ManualError, match="custom portrait"):
+            action(env.conn, env.cid, MINE, env.settings)
+    with pytest.raises(ManualError, match="custom portrait"):
+        manual.remove_picture(env.conn, env.cid, env.key, MINE, env.settings)
+    assert env.player(MINE)["pin"] is None
+
+    older = [replace(p, age=49) if p.unique_id == MINE else p for p in world()]
+    run_sync(env.conn, snapshot(older), env.settings, save_file="career.fm")
+    assert env.active(MINE) == []
+    clear_portrait(env.conn, env.settings, env.cid, MINE)
+    assert [(j["kind"], j["manual"]) for j in env.active(MINE)] == [("age", 0)]
+
+
 def test_nothing_is_queued_for_a_player_being_drawn(env: Env) -> None:
     env.conn.execute("UPDATE jobs SET status = 'running' WHERE unique_id = ?", (A_NEWGEN,))
     r = manual.generate(env.conn, env.cid, [A_NEWGEN], env.settings, "b")
@@ -497,7 +553,7 @@ def test_retry_queues_a_review_job_again(env: Env) -> None:
     with pytest.raises(ManualError, match="B Newgen has nothing to retry") as refused:
         manual.retry(env.conn, env.cid, B_NEWGEN, env.settings)
     assert (refused.value.code, refused.value.values) == ("nothing_to_retry", {"name": "B Newgen"})
-    with pytest.raises(ManualError, match="Woman: not in men's football") as refused:
+    with pytest.raises(ManualError, match="Woman: not in the chosen football") as refused:
         manual.retry(env.conn, env.cid, WOMAN, env.settings)
     assert (refused.value.code, refused.value.values) == ("not_mens", {"name": "Woman"})
     env.draw(JobFilter(groups=frozenset({"b"})), FakeTagger(["sensitive"] * 3))
@@ -533,7 +589,7 @@ def test_bulk_retry_ranks_only_queued_players_and_uses_their_newest_failure(env:
     assert result.queued == [B_NEWGEN, A_NEWGEN]
     assert result.skipped == [
         (STAR, "no failed picture to retry"),
-        (WOMAN, "not in men's football"),
+        (WOMAN, "not in the chosen football"),
     ]
     jobs = env.conn.execute(
         "SELECT unique_id, kind, group_name, rank FROM jobs"
@@ -981,3 +1037,222 @@ def test_a_skipped_job_waits_behind_the_rest_until_a_new_request(env: Env) -> No
     manual.new_face(env.conn, env.cid, A_NEWGEN, env.settings)
     assert order() == [A_NEWGEN, B_NEWGEN, MINE]
     assert env.active(A_NEWGEN)[0]["skipped"] == 0
+
+
+def test_apply_players_uses_part_tier_and_fallbacks_and_republishes_without_redraw(
+    env: Env,
+) -> None:
+    from factories import MY_CLUB, media_person
+
+    from kitshot.persistence import jobs
+
+    YOUTH = 1010
+    LOANEE = 1011
+    STAFF = 1012
+    PRESS = 1013
+    CUSTOM = 1014
+    roster = snapshot(
+        [
+            *world(),
+            player(YOUTH, name="Youth", team_slot=1, ca=40, pa=60),
+            player(LOANEE, name="Loanee", club_id=RIVAL, loan_parent=MY_CLUB, ca=40, pa=60),
+            player(CUSTOM, name="Custom", ca=70, pa=80),
+        ],
+        staff=[staff_member(STAFF, name="Coach")],
+        media=[media_person(PRESS, role="press officer", club_id=MY_CLUB)],
+    )
+    run_sync(env.conn, roster, env.settings, save_file="career.fm")
+    buf = BytesIO()
+    Image.new("RGB", (64, 64), "red").save(buf, "PNG")
+    set_portrait(env.conn, env.settings, env.cid, CUSTOM, normalize_picture(buf.getvalue()))
+
+    # Switch every club part to Manual only and turn staff off so only Apply decides.
+    updated = set_overrides(
+        env.conn,
+        {
+            "cutoffs.my_club.first_team": "-",
+            "cutoffs.my_club.youth": "-",
+            "cutoffs.my_club.loans": "-",
+            "staff.enabled": False,
+        },
+    )
+    updated = replace(updated, paths=env.settings.paths)
+    env.settings = updated
+    reclassify(env.conn, env.cid, env.settings)
+    assert env.player(MINE)["group_name"] is None
+    assert env.player(YOUTH)["group_name"] is None
+
+    # Apply resolves fallbacks ("a" for first_team/staff, "b" for youth/loans/press) & skips refusals.
+    res = manual.apply_players(
+        env.conn,
+        env.cid,
+        [MINE, YOUTH, LOANEE, STAFF, PRESS, CUSTOM, WOMAN],
+        env.settings,
+    )
+    assert res.queued == [MINE, YOUTH, LOANEE, STAFF, PRESS]
+    assert dict(res.skipped) == {
+        CUSTOM: manual.REFUSALS["custom_portrait"],
+        WOMAN: manual.REFUSALS["not_mens"],
+    }
+    assert env.player(MINE)["pin"] == "a"
+    assert env.player(YOUTH)["pin"] == "b"
+    assert env.player(LOANEE)["pin"] == "b"
+    assert env.player(STAFF)["pin"] == "a"
+    assert env.player(PRESS)["pin"] == "b"
+
+    # Draw them all, then verify Unapply withdraws published files & cancels jobs + flags,
+    # keeping masters so a subsequent Apply republishes immediately without queueing.
+    env.draw(ONLY_MANUAL)
+    pack = env.settings.paths.fm_user_dir / "graphics" / "kitshot" / env.key
+    assert (pack / f"{MINE}.png").is_file()
+    assert (pack / f"{YOUTH}.png").is_file()
+
+    # Flag YOUTH and queue a redraw for MINE to verify unapply clears both.
+    manual.flag(env.conn, env.cid, YOUTH, env.settings)
+    manual.new_picture(env.conn, env.cid, MINE, env.settings)
+    # Put MINE's job in running state to verify unapply cancels running jobs too.
+    career = load_career(env.conn)
+    assert career is not None
+    jobs.claim(env.conn, env.cid, jobs.queued_jobs(env.conn, env.cid, JobFilter())[0])
+
+    un = manual.unapply_players(env.conn, env.cid, [MINE, YOUTH, CUSTOM], env.settings)
+    assert un.pinned == [MINE, YOUTH]
+    assert un.skipped == [(CUSTOM, manual.REFUSALS["custom_portrait"])]
+    assert env.player(MINE)["pin"] == "never"
+    assert env.player(YOUTH)["pin"] == "never"
+    assert env.active(MINE) == [] and env.active(YOUTH) == []
+    assert _flagged(env, YOUTH) is None
+    assert not (pack / f"{MINE}.png").exists()
+    assert not (pack / f"{YOUTH}.png").exists()
+    xml = (pack / "config.xml").read_text()
+    assert f"person/{MINE}/portrait" not in xml and f"person/r-{MINE}/portrait" not in xml
+
+    # Re-apply MINE (existing master at A) and YOUTH (existing master at B): no redraw!
+    reapply = manual.apply_players(env.conn, env.cid, [MINE, YOUTH], env.settings)
+    assert reapply.queued == []
+    assert reapply.pinned == [MINE, YOUTH]
+    assert env.active(MINE) == [] and env.active(YOUTH) == []
+    assert (pack / f"{MINE}.png").is_file()
+    assert (pack / f"{YOUTH}.png").is_file()
+    xml = (pack / "config.xml").read_text()
+    assert f"person/{MINE}/portrait" in xml and f"person/r-{MINE}/portrait" in xml
+
+    # Single-player apply at higher group upgrades existing B master to A.
+    up = manual.apply(env.conn, env.cid, YOUTH, env.settings, group="a")
+    assert up.queued == [YOUTH]
+    assert env.queue()[0][:3] == (YOUTH, "upgrade", "a")
+
+    with pytest.raises(ManualError):
+        manual.apply_players(env.conn, env.cid, [MINE], env.settings, group="z")
+
+
+def test_apply_uses_configured_my_club_tier_when_not_manual_only(env: Env) -> None:
+    updated = set_overrides(env.conn, {"cutoffs.my_club.first_team": "c"})
+    env.settings = replace(updated, paths=env.settings.paths)
+    res = manual.apply(env.conn, env.cid, MINE, env.settings)
+    assert res.queued == [MINE]
+    assert env.player(MINE)["pin"] == "c"
+    assert env.queue()[0][:3] == (MINE, "initial", "c")
+
+
+def test_reset_to_manual_only_keeps_master_withdrawn_until_policy_allows_it(env: Env) -> None:
+    updated = set_overrides(env.conn, {"cutoffs.my_club.first_team": "-"})
+    env.settings = replace(updated, paths=env.settings.paths)
+    reclassify(env.conn, env.cid, env.settings)
+    manual.apply(env.conn, env.cid, MINE, env.settings)
+    env.draw(ONLY_MANUAL)
+    pack = env.settings.paths.fm_user_dir / "graphics" / "kitshot" / env.key
+    master = env.settings.paths.data_dir / _image(env, MINE, 1)["master_path"]
+    before = master.read_bytes()
+    manual.unapply(env.conn, env.cid, MINE, env.settings)
+    manual.set_pin(env.conn, env.cid, [MINE], None, env.settings)
+    # A later full pack rebuild must respect the same exclusion as the pin transaction.
+    publish_active(env.conn, env.settings)
+    assert env.player(MINE)["group_name"] is None
+    assert not (pack / f"{MINE}.png").exists()
+    xml = (pack / "config.xml").read_text()
+    assert all(f"person/{key}/portrait" not in xml for key in (MINE, f"r-{MINE}"))
+    assert master.read_bytes() == before and _image(env, MINE, 1)["is_current"]
+
+    updated = set_overrides(env.conn, {"cutoffs.my_club.first_team": "a"})
+    env.settings = replace(updated, paths=env.settings.paths)
+    reclassify(env.conn, env.cid, env.settings)
+    publish_active(env.conn, env.settings)
+    assert (pack / f"{MINE}.png").is_file()
+    assert not env.active(MINE)
+
+    # Turning it off again withdraws an existing automatic image, even with no explicit pin.
+    updated = set_overrides(env.conn, {"cutoffs.my_club.first_team": "-"})
+    env.settings = replace(updated, paths=env.settings.paths)
+    reclassify(env.conn, env.cid, env.settings)
+    publish_active(env.conn, env.settings)
+    assert not (pack / f"{MINE}.png").exists() and master.read_bytes() == before
+    # The exclusion ends on transfer and the historical pack copy can be restored normally.
+    transferred = [replace(p, club_id=RIVAL) if p.unique_id == MINE else p for p in world()]
+    run_sync(env.conn, snapshot(transferred), env.settings, save_file="career.fm")
+    publish_active(env.conn, env.settings)
+    assert env.player(MINE)["group_name"] is None and (pack / f"{MINE}.png").is_file()
+
+
+def test_manual_only_policy_during_automatic_render_cancels_before_commit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_master = ImageStore.save_master
+
+    def flip_after_encoding(store, *args, **kwargs):
+        save_master(store, *args, **kwargs)
+        updated = set_overrides(env.conn, {"cutoffs.my_club.first_team": "-"})
+        env.settings = replace(updated, paths=env.settings.paths)
+        reclassify(env.conn, env.cid, env.settings)
+
+    monkeypatch.setattr(ImageStore, "save_master", flip_after_encoding)
+    env.draw(JobFilter(my_club_only=True))
+    assert env.player(MINE)["group_name"] is None
+    assert (
+        env.conn.execute("SELECT status FROM jobs WHERE unique_id=?", (MINE,)).fetchone()[0]
+        == "cancelled"
+    )
+    assert not env.conn.execute("SELECT id FROM images WHERE unique_id=?", (MINE,)).fetchone()
+    pack = env.settings.paths.fm_user_dir / "graphics" / "kitshot" / env.key
+    assert not (pack / f"{MINE}.png").exists()
+
+
+def test_adequate_master_supersedes_only_the_earlier_generate_request(env: Env) -> None:
+    manual.apply(env.conn, env.cid, MINE, env.settings, "b")
+    env.draw(ONLY_MANUAL)
+    assert manual.apply(env.conn, env.cid, MINE, env.settings, "a").queued == [MINE]
+    assert manual.apply(env.conn, env.cid, MINE, env.settings, "b").pinned == [MINE]
+    assert env.active(MINE) == []
+    manual.new_face(env.conn, env.cid, MINE, env.settings)
+    manual.apply(env.conn, env.cid, MINE, env.settings, "b")
+    assert [job["kind"] for job in env.active(MINE)] == ["reroll"]
+
+
+def test_reapply_keeps_master_after_age_change_and_tracks_following_change(env: Env) -> None:
+    manual.apply(env.conn, env.cid, MINE, env.settings, "b")
+    env.draw(ONLY_MANUAL)
+    manual.unapply(env.conn, env.cid, MINE, env.settings)
+    with pytest.raises(ManualError, match="pinned to never"):
+        manual.flag(env.conn, env.cid, MINE, env.settings)
+    older = [replace(p, age=50) if p.unique_id == MINE else p for p in world()]
+    run_sync(env.conn, snapshot(older), env.settings, save_file="career.fm")
+    assert manual.apply(env.conn, env.cid, MINE, env.settings, "b").pinned == [MINE]
+    assert not env.active(MINE)
+    reclassify(env.conn, env.cid, env.settings)
+    assert not env.active(MINE)
+    young = [replace(p, age=18) if p.unique_id == MINE else p for p in world()]
+    run_sync(env.conn, snapshot(young), env.settings, save_file="career.fm")
+    assert [job["kind"] for job in env.active(MINE)] == ["age"]
+    assert _image(env, MINE, 1)["restored_at"] is None
+
+
+def test_reapply_without_the_retained_master_queues_a_replacement(env: Env) -> None:
+    manual.apply(env.conn, env.cid, MINE, env.settings, "b")
+    env.draw(ONLY_MANUAL)
+    manual.unapply(env.conn, env.cid, MINE, env.settings)
+    master = env.settings.paths.data_dir / _image(env, MINE, 1)["master_path"]
+    master.unlink()
+    assert manual.apply(env.conn, env.cid, MINE, env.settings, "b").queued == [MINE]
+    assert [job["kind"] for job in env.active(MINE)] == ["initial"]
+    env.draw(ONLY_MANUAL)
+    assert _image(env, MINE, 2)["published_path"]

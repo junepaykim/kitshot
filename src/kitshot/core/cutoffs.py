@@ -204,6 +204,8 @@ class Cutoffs:
     everywhere: Mapping[str, Cut] = field(default_factory=dict)
     """The global cells by name ("a_ca")."""
     first_team: str = "a"
+    """My club's parts' tiers: "a", "b", "c", or OFF ("-", Manual only: none of the automatic
+    rules picks a player in that part; only a pin does)."""
     youth: str = "b"
     loans: str = "b"
     academy_alumni: bool = True

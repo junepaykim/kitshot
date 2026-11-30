@@ -239,7 +239,7 @@ def test_staff_prompts_keep_the_content_rule(wording: str) -> None:
 )
 def test_staff_prompt_order(framing: str, composition: str, props_and_pose: str) -> None:
     outfit = dress(RED, "director", "suit and tie", "wristwatch", tone="navy blue")
-    p = build_prompt(SHEET, "W07", outfit, "crossed", framing=framing)
+    p = build_prompt(SHEET, "W06", outfit, "crossed", framing=framing)
     assert p.positive == (
         f"1girl, solo, safe, young adult woman, {composition}, black hair, long hair, straight hair, "
         "blunt bangs, brown eyes, tareme, navy blue suit, white collared shirt, red necktie, "

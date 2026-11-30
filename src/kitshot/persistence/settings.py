@@ -25,16 +25,17 @@ from kitshot.core.settings_values import (
     CUTOFF_SCOPES,
     DETAIL_SIZES,
     EDGE_RANGE,
+    FOOTBALL_CHOICES,
     FOUND,
     GENERATION_GENDERS,
     GROUP_NAMES,
     LANGUAGE_CHOICES,
     MODEL_CHOICES,
+    MY_CLUB_TIER_CHOICES,
     NOT_SET,
     PICTURE_BACKGROUNDS,
     PORTRAIT_FRAMINGS,
     THEME_CHOICES,
-    TIER_CHOICES,
     UI,
     AgeSettings,
     AgeSpread,
@@ -80,6 +81,8 @@ SKIP_WORDING = NOT_USED
 """An age table's value for a wording it does not use (Phase 12, user 2026-11-17)."""
 SPREAD_KEYS = frozenset({"mode", "from", "to", "start", "end"})
 """Each age table's keys for its auto mode, beside the looks (staff Phase 16f, all Phase 17l)."""
+NEWER_LOOKS = ("W11", "W12")
+"""Looks added after W01-W10 (2026-11-29): tables saved before them have no first age for them."""
 _CUTOFF_AGE_KEYS = ("cutoffs.league_max_age", "cutoffs.everywhere.max_age")
 CELL_PREFIXES = ("cutoffs.share.", "cutoffs.manual.", "cutoffs.everywhere.")
 """Cutoff cells: a share or a number, or OFF ("-") to switch the cell off (Phase 16)."""
@@ -166,9 +169,14 @@ def _load_defaults(path: Path | None) -> tuple[dict[str, Any], dict[str, str]]:
     for key in _CUTOFF_AGE_KEYS:
         values.setdefault(key, OFF)
     values.setdefault("cutoffs.scope", "all")
+    legacy_mens_only = values.pop("eligibility.mens_football_only", True)
+    values.setdefault("eligibility.football", "men" if legacy_mens_only is not False else "all")
     values.setdefault("staff.include_human_manager", False)
-    values.setdefault("facepacks.ignore_at_my_club", True)
+    values.setdefault("facepacks.ignore_at_my_club", False)
     values.setdefault("render.unet_cpu_offload", False)
+    for name in TABLES:
+        for look in NEWER_LOOKS:
+            values.setdefault(f"age.{name}.{look}", SKIP_WORDING)
     named = f"config/{source.name}" if path is None else str(source)
     origins = {k: named for k in values if k.startswith("paths.") and values[k]}
     local = load_local(values, local_path(path))
@@ -414,7 +422,7 @@ def build_settings(
             origins=dict(origins or {}),
         ),
         eligibility=Eligibility(
-            mens_football_only=v["eligibility.mens_football_only"],
+            football=one_of("eligibility.football", FOOTBALL_CHOICES),
             continental_competition_ids=frozenset(v["eligibility.continental_competition_ids"]),
             loaned_out_at_my_club=v["eligibility.loaned_out_at_my_club"],
         ),
@@ -426,9 +434,9 @@ def build_settings(
             light_above=v["cutoffs.light_above"],
             light_below=v["cutoffs.light_below"],
             my_club=MyClubTiers(
-                first_team=one_of("cutoffs.my_club.first_team", TIER_CHOICES),
-                youth=one_of("cutoffs.my_club.youth", TIER_CHOICES),
-                loans=one_of("cutoffs.my_club.loans", TIER_CHOICES),
+                first_team=one_of("cutoffs.my_club.first_team", MY_CLUB_TIER_CHOICES),
+                youth=one_of("cutoffs.my_club.youth", MY_CLUB_TIER_CHOICES),
+                loans=one_of("cutoffs.my_club.loans", MY_CLUB_TIER_CHOICES),
                 academy_alumni=v["cutoffs.my_club.academy_alumni"],
             ),
             share={c: share(f"cutoffs.share.{c}") for c in (*LEAGUE_CELLS, *OTHER_CELLS)},
@@ -482,7 +490,9 @@ def build_settings(
             theme=one_of("display.theme", THEME_CHOICES),
         ),
         notifications=NotificationSettings(new_pictures=v["notifications.new_pictures"]),
-        updates=UpdateSettings(check=v["updates.check"]),
+        updates=UpdateSettings(
+            check=v["updates.check"], show_whats_new=v["updates.show_whats_new"]
+        ),
         ui=UI(host=v["ui.host"], port=_range("ui.port", v["ui.port"], 1, 65535)),
         values=dict(values),
         overridden=overridden,
@@ -515,7 +525,31 @@ def load_settings(
                 warnings.warn(f"ignoring stored setting: {exc}", stacklevel=2)
                 continue
             overridden.add(key)
+    _fit_newer_looks(merged, overridden)
     return build_settings(merged, frozenset(overridden), origins)
+
+
+def _fit_newer_looks(values: dict[str, Any], overridden: set[str]) -> None:
+    """Leave out (SKIP_WORDING) each newer look a table saved before it existed cannot take.
+
+    A table customised with only W01-W10 keeps its own ages; a default first age for W11 or
+    W12 that is not above them would stop the ages rising and refuse every setting, so that
+    look is not used in that table. Nothing is stored: a saved table stays as it was.
+    """
+    for name in TABLES:
+        keys = [f"age.{name}.{look}" for look in WORDINGS]
+        if not overridden.intersection(keys):
+            continue
+        highest: int | None = None
+        for look, key in zip(WORDINGS, keys, strict=True):
+            value = values.get(key, SKIP_WORDING)
+            if not _is_int(value):
+                continue
+            newer = look in NEWER_LOOKS and key not in overridden
+            if newer and highest is not None and value <= highest:
+                values[key] = SKIP_WORDING
+            else:
+                highest = value if highest is None else max(highest, value)
 
 
 def load_saved_settings(defaults_path: Path | None = None) -> Settings:

@@ -72,12 +72,18 @@ class MaskBatchStatus:
     failed: int
 
 
-_SOURCES = """
+_WITHOUT_CUSTOM = (
+    "NOT EXISTS (SELECT 1 FROM custom_portraits cp"
+    " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id)"
+)
+
+_SOURCES = f"""
 SELECT i.id, i.master_path, m.status, m.revision, m.mask_path, m.source_sha256,
        m.source_size, m.source_mtime_ns
 FROM images i
 LEFT JOIN image_masks m ON m.image_id=i.id AND m.master_path=i.master_path AND m.model=?
 WHERE i.career_id=? AND i.is_current=1 AND i.master_path IS NOT NULL
+      AND {_WITHOUT_CUSTOM}
       AND i.master_path NOT LIKE '%-rejected.png'
       AND CASE WHEN json_valid(i.check_result) THEN json_extract(i.check_result,'$.passed') END=1
 ORDER BY i.id
@@ -129,8 +135,8 @@ def enqueue_batch(conn: sqlite3.Connection, career_id: int, model: str, data_dir
         for image_id, master, revision in candidates:
             count += conn.execute(
                 "INSERT INTO image_masks (image_id,master_path,model,status)"
-                " SELECT id,master_path,?,'queued' FROM images WHERE id=? AND is_current=1"
-                " AND master_path=? AND career_id=?"
+                " SELECT id,master_path,?,'queued' FROM images i WHERE id=? AND is_current=1"
+                f" AND master_path=? AND career_id=? AND {_WITHOUT_CUSTOM}"
                 " ON CONFLICT(image_id,master_path,model) DO UPDATE SET status='queued',error=NULL,"
                 " revision=image_masks.revision+1 WHERE image_masks.revision=?"
                 " AND image_masks.status IN ('done','failed')",
@@ -148,6 +154,16 @@ def enqueue_new(conn: sqlite3.Connection, image_id: int, master: str) -> None:
     )
 
 
+def defer_for_custom(conn: sqlite3.Connection, career_id: int, uid: int) -> None:
+    """Invalidate in-flight masks in the portrait registration transaction. Keep the requests
+    queued so they can resume on release if their AI master is still current."""
+    conn.execute(
+        "UPDATE image_masks SET status='queued',revision=revision+1 WHERE status='running'"
+        " AND image_id IN (SELECT id FROM images WHERE career_id=? AND unique_id=?)",
+        (career_id, uid),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Task:
     image_id: int
@@ -158,7 +174,7 @@ class Task:
 
 _QUEUED = (
     " FROM image_masks m JOIN images i ON i.id=m.image_id WHERE m.status='queued'"
-    " AND i.career_id=? AND i.is_current=1 AND i.master_path=m.master_path"
+    f" AND i.career_id=? AND i.is_current=1 AND i.master_path=m.master_path AND {_WITHOUT_CUSTOM}"
 )
 
 
@@ -175,9 +191,8 @@ def claim(conn: sqlite3.Connection, career_id: int, image_id: int | None = None)
         if image_id is None and active_career_id(conn) != career_id:
             return None
         row = conn.execute(
-            "SELECT m.image_id,m.master_path,m.model,m.revision FROM image_masks m"
-            " JOIN images i ON i.id=m.image_id WHERE m.status='queued' AND i.is_current=1"
-            " AND i.career_id=? AND i.master_path=m.master_path"
+            "SELECT m.image_id,m.master_path,m.model,m.revision"
+            + _QUEUED
             + (" AND i.id=?" if image_id is not None else "")
             + " ORDER BY m.image_id LIMIT 1",
             (career_id, image_id) if image_id is not None else (career_id,),
@@ -191,6 +206,17 @@ def claim(conn: sqlite3.Connection, career_id: int, image_id: int | None = None)
             (image_id, master, model),
         )
         return Task(image_id, master, model, previous + 1)
+
+
+def is_running(conn: sqlite3.Connection, task: Task) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM image_masks WHERE image_id=? AND master_path=? AND model=?"
+            " AND revision=? AND status='running'",
+            (task.image_id, task.master, task.model, task.revision),
+        ).fetchone()
+        is not None
+    )
 
 
 def recover(conn: sqlite3.Connection) -> None:

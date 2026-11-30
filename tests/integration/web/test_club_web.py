@@ -1,0 +1,930 @@
+"""Integration tests for the My Club workspace (`/club`) and per-player Apply/Unapply."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections.abc import Iterator
+from dataclasses import dataclass
+from html import unescape
+from pathlib import Path
+from typing import Any
+
+import pytest
+from factories import (
+    ABROAD,
+    MANUAL_MODE,
+    MY_CLUB,
+    NEWGEN,
+    RIVAL,
+    WOMENS,
+    media_person,
+    player,
+    snapshot,
+    staff_member,
+)
+from fastapi.testclient import TestClient
+from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker
+
+from kitshot.core.records import PlayerRecord
+from kitshot.datasource.photos import PhotoIndex, PhotoScan
+from kitshot.persistence import db
+from kitshot.persistence.settings import Settings, load_settings, set_overrides
+from kitshot.pipeline.manual import unapply
+from kitshot.pipeline.reclassification import reclassify
+from kitshot.pipeline.sync import run_sync
+from kitshot.pipeline.worker import load_career
+from kitshot.runtime.sync_service import SyncService
+from kitshot.runtime.worker_service import WorkerService
+from kitshot.web.app import AppContext, create_app
+
+FT_APPLIED = 1001
+FT_PHOTO = 1002
+FT_UNAPPLIED = 1003
+YOUTH_PLAYER = NEWGEN + 10
+LOAN_PLAYER = 1020
+COACH = 1030
+HUMAN_MGR = 1031
+PRESS_OFFICER = 1032
+ALUMNI_PLAYER = NEWGEN + 20
+WOMENS_PLAYER = 1040
+
+
+def club_world() -> list[PlayerRecord]:
+    return [
+        player(FT_APPLIED, name="Alpha Captain", ca=150, pa=160, age=25),
+        player(FT_PHOTO, name="Beta Photo", ca=145, pa=155, age=24),
+        player(FT_UNAPPLIED, name="Gamma Unapplied", ca=140, pa=150, age=22),
+        player(YOUTH_PLAYER, name="Delta Youth", ca=80, pa=140, age=18, team_slot=1),
+        player(
+            LOAN_PLAYER,
+            name="Epsilon Loanee",
+            club_id=RIVAL,
+            loan_parent=MY_CLUB,
+            ca=110,
+            pa=130,
+            age=20,
+        ),
+        player(
+            ALUMNI_PLAYER,
+            name="Zeta Alumni",
+            club_id=ABROAD,
+            home_grown=(MY_CLUB,),
+            ca=120,
+            pa=140,
+            age=23,
+        ),
+        player(WOMENS_PLAYER, name="Omega Womens", club_id=WOMENS, ca=150, pa=160),
+    ]
+
+
+def club_snapshot(*, career: str = "one", file_name: str = "career.fm"):
+    return snapshot(
+        club_world(),
+        career=career,
+        file_name=file_name,
+        staff=[
+            staff_member(COACH, name="Coach Carter", ca=60, age=44),
+            staff_member(HUMAN_MGR, name="Human Boss", ca=0, age=38, human=True),
+        ],
+        media=[
+            media_person(PRESS_OFFICER, role="press officer", club_id=MY_CLUB, age=40),
+        ],
+    )
+
+
+@dataclass
+class Env:
+    client: TestClient
+    worker: WorkerService
+    settings: Settings
+    config: Path
+    career_id: int
+    career_key: str
+
+    def conn(self) -> sqlite3.Connection:
+        return db.connect(self.settings.paths.db_path)
+
+    def one(self, sql: str, *args: Any) -> Any:
+        c = self.conn()
+        try:
+            row = c.execute(sql, args).fetchone()
+            return None if row is None else row[0]
+        finally:
+            c.close()
+
+    def career_id_from_page(self, path: str = "/club") -> str:
+        field = re.search(r'name="career_id" value="(\d+)"', self.client.get(path).text)
+        assert field is not None
+        return field[1]
+
+    def drain(self) -> None:
+        for _ in range(30):
+            if self.worker.step() > 0:
+                return
+        raise AssertionError("worker never went idle")
+
+
+@pytest.fixture
+def env(config_file: Path) -> Iterator[Env]:
+    settings = load_settings(defaults_path=config_file)
+    conn = db.connect(settings.paths.db_path)
+    try:
+        # Keep FT_PHOTO protected by FM27 photo (facepacks.ignore_at_my_club=False) and use manual mode.
+        updated = set_overrides(
+            conn,
+            {**MANUAL_MODE, "facepacks.ignore_at_my_club": False},
+            config_file,
+        )
+        scan = PhotoScan(
+            state={"catalog": "v1", "configs": [], "folders": {}},
+            index=PhotoIndex(frozenset({FT_PHOTO}), frozenset()),
+        )
+        run_sync(conn, club_snapshot(), updated, save_file="career.fm", photos=scan)
+        career = load_career(conn)
+        assert career is not None
+        unapply(conn, career.id, FT_UNAPPLIED, updated)
+    finally:
+        conn.close()
+
+    worker = fake_worker(config_file, settings.paths.db_path)
+    client = client_for(config_file, settings.paths.db_path, worker)
+    yield Env(client, worker, updated, config_file, career.id, career.key)
+    client.close()
+
+
+def _row_uids(page: str) -> list[int]:
+    return [
+        int(uid)
+        for uid in re.findall(
+            r'<article class="club-row[^"]*" data-club-row data-uid="(\d+)">', page
+        )
+    ]
+
+
+def _tab_counts(page: str) -> dict[str, tuple[int, int]]:
+    out: dict[str, tuple[int, int]] = {}
+    for tab in ("first_team", "youth", "loans", "staff", "alumni"):
+        m = re.search(
+            rf'data-club-tab="{tab}".*?<span data-tab-applied="{tab}">([\d,]+)</span>/'
+            rf'<span data-tab-total="{tab}">([\d,]+)</span>',
+            page,
+            re.DOTALL,
+        )
+        assert m is not None, tab
+        out[tab] = (int(m[1].replace(",", "")), int(m[2].replace(",", "")))
+    return out
+
+
+def _summary_chips(page: str) -> dict[str, str]:
+    chips: dict[str, str] = {}
+    for key in ("applied", "queued", "unapplied", "review"):
+        m = re.search(rf'data-summary-chip="{key}">([^<]+)</a>', page)
+        assert m is not None, key
+        chips[key] = m[1]
+    return chips
+
+
+def test_empty_state_before_first_sync(config_file: Path) -> None:
+    settings = load_settings(defaults_path=config_file)
+    db.connect(settings.paths.db_path).close()
+    worker = fake_worker(config_file, settings.paths.db_path)
+    with client_for(config_file, settings.paths.db_path, worker) as client:
+        en = client.get("/club")
+        assert en.status_code == 200
+        assert "No career synced yet" in en.text
+        assert 'href="/"' in en.text
+
+        ko = client.get("/club", headers=KOREAN_WINDOWS)
+        assert ko.status_code == 200
+        assert "아직 동기화된 커리어가 없습니다" in ko.text
+
+
+def test_sub_tabs_counts_summary_and_visibility_of_protected_and_unapplied(env: Env) -> None:
+    first = env.client.get("/club")
+    assert first.status_code == 200
+    assert _tab_counts(first.text) == {
+        "first_team": (1, 3),
+        "youth": (1, 1),
+        "loans": (1, 1),
+        "staff": (2, 3),
+        "alumni": (1, 1),
+    }
+    chips = _summary_chips(first.text)
+    assert chips == {
+        "applied": "Applied 5",
+        "queued": "Queued 5",
+        "unapplied": "Unapplied 3",
+        "review": "In Review 0",
+    }
+    # Photo-protected and unapplied (pin='never') first-team players remain visible.
+    assert _row_uids(first.text) == [FT_APPLIED, FT_PHOTO, FT_UNAPPLIED]
+    assert "Photo protected" in first.text
+    assert "Unapplied" in first.text
+    assert "Omega Womens" not in first.text
+
+    expected_tabs = {
+        "youth": [YOUTH_PLAYER],
+        "loans": [LOAN_PLAYER],
+        "staff": [COACH, PRESS_OFFICER, HUMAN_MGR],
+        "alumni": [ALUMNI_PLAYER],
+    }
+    for tab, uids in expected_tabs.items():
+        r = env.client.get(f"/club?tab={tab}")
+        assert r.status_code == 200, tab
+        assert set(_row_uids(r.text)) == set(uids), tab
+
+
+def test_per_tab_filters_status_origin_search_and_sort(env: Env) -> None:
+    assert _row_uids(env.client.get("/club?status=applied").text) == [FT_APPLIED]
+    assert _row_uids(env.client.get("/club?status=unapplied").text) == [FT_PHOTO, FT_UNAPPLIED]
+    assert _row_uids(env.client.get("/club?status=photo_protected").text) == [FT_PHOTO]
+    assert _row_uids(env.client.get("/club?status=queued").text) == [FT_APPLIED]
+    assert _row_uids(env.client.get("/club?status=no_picture").text) == [
+        FT_APPLIED,
+        FT_PHOTO,
+        FT_UNAPPLIED,
+    ]
+
+    assert _row_uids(env.client.get("/club?origin=has_photo").text) == [FT_PHOTO]
+    assert _row_uids(env.client.get("/club?origin=existing").text) == [
+        FT_APPLIED,
+        FT_PHOTO,
+        FT_UNAPPLIED,
+    ]
+    assert _row_uids(env.client.get("/club?origin=newgen").text) == []
+    assert _row_uids(env.client.get("/club?tab=youth&origin=newgen").text) == [YOUTH_PLAYER]
+
+    assert _row_uids(env.client.get("/club?q=Beta").text) == [FT_PHOTO]
+    assert _row_uids(env.client.get(f"/club?q={FT_UNAPPLIED}").text) == [FT_UNAPPLIED]
+    assert _row_uids(env.client.get("/club?sort=age").text) == [
+        FT_UNAPPLIED,
+        FT_PHOTO,
+        FT_APPLIED,
+    ]
+    assert _row_uids(env.client.get("/club?sort=name").text) == [
+        FT_APPLIED,
+        FT_PHOTO,
+        FT_UNAPPLIED,
+    ]
+    assert _row_uids(env.client.get("/club?sort=pa").text) == [
+        FT_APPLIED,
+        FT_PHOTO,
+        FT_UNAPPLIED,
+    ]
+
+
+def test_kit_strip_renders_when_fm_install_dir_is_missing(
+    config_file: Path, tmp_path: Path
+) -> None:
+    # Both when fm_install_dir is unset (None) and when it points to a missing folder.
+    from support.config import FM_INSTALL_LINE, write_config
+
+    cfg_no_install = tmp_path / "no-install"
+    cfg_no_install.mkdir()
+    no_install_toml = write_config(cfg_no_install)
+    no_install_toml.write_text(
+        no_install_toml.read_text(encoding="utf-8").replace(
+            f'fm_install_dir = "{(cfg_no_install / "fm-install").as_posix()}"',
+            FM_INSTALL_LINE,
+        ),
+        encoding="utf-8",
+    )
+    s_none = load_settings(defaults_path=no_install_toml)
+    assert s_none.paths.fm_install_dir is None
+    conn = db.connect(s_none.paths.db_path)
+    try:
+        run_sync(conn, club_snapshot(), s_none, save_file="career.fm")
+    finally:
+        conn.close()
+    w = fake_worker(no_install_toml, s_none.paths.db_path)
+    with client_for(no_install_toml, s_none.paths.db_path, w) as c:
+        page = c.get("/club")
+        assert page.status_code == 200
+        assert 'class="club-kit-strip"' in page.text
+        assert "Fallback kit" in page.text or "Custom kit table" in page.text
+
+    # Also when fm_install_dir points to a non-existent directory.
+    s_missing = load_settings(defaults_path=config_file)
+    assert (
+        s_missing.paths.fm_install_dir is not None and not s_missing.paths.fm_install_dir.exists()
+    )
+    db.connect(s_missing.paths.db_path).close()
+    w2 = fake_worker(config_file, s_missing.paths.db_path)
+    with client_for(config_file, s_missing.paths.db_path, w2) as c2:
+        assert c2.get("/club").status_code == 200
+
+
+def test_toggle_json_and_form_with_publish_and_unpublish(env: Env) -> None:
+    # Draw FT_APPLIED first so a master and published PNG + config.xml mapping exist.
+    env.drain()
+    pack_dir = env.settings.paths.fm_user_dir / "graphics" / "kitshot" / env.career_key
+    assert (pack_dir / f"{FT_APPLIED}.png").is_file()
+    person_map = f'to="graphics/pictures/person/{FT_APPLIED}/portrait"'
+    assert person_map in (pack_dir / "config.xml").read_text(encoding="utf-8")
+
+    cid = env.career_id_from_page()
+    # 1. JSON unapply: removes published PNG + mapping, keeps master, updates counts.
+    r = env.client.post(
+        f"/club/player/{FT_APPLIED}/toggle",
+        data={"career_id": cid, "mode": "unapply"},
+        headers={"Accept": "application/json"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["applied"] is False
+    assert body["state"] == "unapplied"
+    assert body["group"] is None
+    assert body["pin"] == "never"
+    assert body["published"] is False
+    assert body["tab_counts"]["first_team"] == {"applied": 0, "total": 3}
+    assert body["summary_counts"]["applied"] == 4
+    assert body["summary_counts"]["unapplied"] == 4
+    assert "Unapplied" in body["message"]
+    assert not (pack_dir / f"{FT_APPLIED}.png").exists()
+    assert person_map not in (pack_dir / "config.xml").read_text(encoding="utf-8")
+    master_rel = env.one(
+        "SELECT master_path FROM images WHERE unique_id = ? AND is_current = 1", FT_APPLIED
+    )
+    assert master_rel and (env.settings.paths.data_dir / master_rel).is_file()
+
+    # 2. JSON apply without group: uses first_team's configured tier ("a"), republishes existing
+    #    master immediately without queueing a redraw.
+    r = env.client.post(
+        f"/club/player/{FT_APPLIED}/toggle",
+        data={"career_id": cid, "mode": "apply"},
+        headers={"Accept": "application/json"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["applied"] is True
+    assert body["state"] == "published"
+    assert body["group"] == "a"
+    assert body["pin"] == "a"
+    assert body["published"] is True
+    assert body["job_status"] is None
+    assert body["tab_counts"]["first_team"] == {"applied": 1, "total": 3}
+    assert (pack_dir / f"{FT_APPLIED}.png").is_file()
+    assert person_map in (pack_dir / "config.xml").read_text(encoding="utf-8")
+
+    # 3. JSON apply with explicit group on photo-protected player queues a job.
+    r = env.client.post(
+        f"/club/player/{FT_PHOTO}/toggle",
+        data={"career_id": cid, "mode": "apply", "group": "c"},
+        headers={"Accept": "application/json"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["applied"] is True
+    assert body["group"] == "c"
+    assert body["pin"] == "c"
+    assert body["job_status"] == "queued"
+
+    # 4. JSON auto resets pin to None (FT_PHOTO falls back to photo-protected).
+    r = env.client.post(
+        f"/club/player/{FT_PHOTO}/toggle",
+        data={"career_id": cid, "mode": "auto"},
+        headers={"Accept": "application/json"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["applied"] is False
+    assert body["pin"] is None
+    assert body["state"] == "photo_protected"
+
+    # 5. Non-JS form submission redirects to safe next target with flash message.
+    r = env.client.post(
+        f"/club/player/{FT_APPLIED}/toggle",
+        data={"career_id": cid, "mode": "unapply", "next": "/club?tab=first_team"},
+    )
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/club?tab=first_team&msg=")
+    assert env.one("SELECT pin FROM players WHERE unique_id = ?", FT_APPLIED) == "never"
+
+    # Unsafe redirect target is rejected back to /club.
+    r = env.client.post(
+        f"/club/player/{FT_APPLIED}/toggle",
+        data={"career_id": cid, "mode": "apply", "next": "//evil.example/steal"},
+    )
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/club?msg=")
+
+
+def test_redraw_controls_and_kit_banner_match_page_after_reapply(env: Env) -> None:
+    env.drain()
+    uid = FT_APPLIED
+    conn = env.conn()
+    try:
+        conn.execute(
+            "UPDATE images SET render = ? WHERE career_id = ? AND is_current = 1",
+            (json.dumps({"kit_source": "game_db", "kit_known": True}), env.career_id),
+        )
+        conn.execute(
+            "UPDATE images SET render = ? WHERE unique_id = ? AND is_current = 1",
+            (json.dumps({"kit_source": "fallback", "kit_known": False}), uid),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    destination = "/club?q=Alpha&origin=existing"
+    headers = {"Accept": "application/json"}
+    fields = {"career_id": str(env.career_id), "next": destination}
+    path = f"/club/player/{uid}/toggle"
+    for mode in ("unapply", "apply"):
+        body = env.client.post(path, data={**fields, "mode": mode}, headers=headers).json()
+        page = env.client.get(destination).text
+        assert body["row_html"].strip() in page
+        assert body["row_count_label"] == "1 member"
+        ready = mode == "apply"
+        assert ('data-club-action="new-picture"' in body["row_html"]) is ready
+        assert ('data-club-action="new-face"' in body["row_html"]) is ready
+        assert ("data-old-kit-banner" in body["old_kit_html"]) is ready
+        assert ("data-old-kit-banner" in page) is ready
+
+    for action in ("new-picture", "new-face"):
+        reply = env.client.post(
+            "/club/action", data={**fields, "action": action, "uid": str(uid)}, headers=headers
+        )
+        assert reply.status_code == 200
+        assert reply.json()["state"] == "queued"
+        assert reply.json()["row_html"].strip() in env.client.get(destination).text
+        env.drain()
+
+
+def test_running_job_disables_toggle_button(env: Env) -> None:
+    conn = env.conn()
+    try:
+        conn.execute(
+            "UPDATE jobs SET status = 'running' WHERE career_id = ? AND unique_id = ?",
+            (env.career_id, FT_APPLIED),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    page = env.client.get("/club").text
+    row_match = re.search(
+        rf'<article class="club-row[^"]*" data-club-row data-uid="{FT_APPLIED}">.*?</article>',
+        page,
+        re.DOTALL,
+    )
+    assert row_match is not None
+    assert "is-running" in row_match[0]
+    assert 'role="switch" aria-checked="true" disabled' in row_match[0]
+
+    cid = env.career_id_from_page()
+    r = env.client.post(
+        f"/club/player/{FT_APPLIED}/toggle",
+        data={"career_id": cid, "mode": "apply", "group": "b"},
+        headers={"Accept": "application/json"},
+    )
+    assert r.status_code == 400
+    assert r.json()["ok"] is False
+
+
+def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
+    cid = env.career_id_from_page()
+
+    # Bulk unapply
+    r = env.client.post(
+        "/club/action",
+        data={"career_id": cid, "action": "unapply", "uid": [str(FT_APPLIED), str(FT_PHOTO)]},
+    )
+    assert r.status_code == 303
+    assert "Unapplied 2 member(s)." in unescape(env.client.get(r.headers["location"]).text)
+    assert env.one("SELECT pin FROM players WHERE unique_id = ?", FT_APPLIED) == "never"
+    assert env.one("SELECT pin FROM players WHERE unique_id = ?", FT_PHOTO) == "never"
+
+    # Bulk apply
+    r = env.client.post(
+        "/club/action",
+        data={
+            "career_id": cid,
+            "action": "apply",
+            "group": "b",
+            "uid": [str(FT_APPLIED), str(FT_UNAPPLIED)],
+        },
+        headers={"Accept": "application/json"},
+    )
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    assert env.one("SELECT pin FROM players WHERE unique_id = ?", FT_APPLIED) == "b"
+    assert env.one("SELECT pin FROM players WHERE unique_id = ?", FT_UNAPPLIED) == "b"
+
+    # Bulk auto resets pin
+    r = env.client.post(
+        "/club/action",
+        data={"career_id": cid, "action": "auto", "uid": [str(FT_APPLIED), str(FT_PHOTO)]},
+    )
+    assert r.status_code == 303
+    assert env.one("SELECT pin FROM players WHERE unique_id = ?", FT_APPLIED) is None
+    assert env.one("SELECT pin FROM players WHERE unique_id = ?", FT_PHOTO) is None
+
+    # Draw queued portraits, then test bulk new-picture & new-face
+    env.drain()
+    r = env.client.post(
+        "/club/action",
+        data={"career_id": cid, "action": "new-picture", "uid": [str(FT_APPLIED)]},
+    )
+    assert r.status_code == 303
+    assert (
+        env.one("SELECT kind FROM jobs WHERE unique_id = ? AND status = 'queued'", FT_APPLIED)
+        == "redraw"
+    )
+
+    env.drain()
+    r = env.client.post(
+        "/club/action",
+        data={"career_id": cid, "action": "new-face", "uid": [str(FT_APPLIED)]},
+    )
+    assert r.status_code == 303
+    assert (
+        env.one("SELECT kind FROM jobs WHERE unique_id = ? AND status = 'queued'", FT_APPLIED)
+        == "reroll"
+    )
+
+    # Simulate old-kit portrait ONLY on FT_APPLIED and verify banner + redraw-old-kit
+    env.drain()
+    conn = env.conn()
+    try:
+        conn.execute(
+            "UPDATE images SET render = ? WHERE career_id = ? AND is_current = 1",
+            (json.dumps({"kit_source": "fm27", "kit_known": 1}), env.career_id),
+        )
+        conn.execute(
+            "UPDATE images SET render = ? WHERE career_id = ? AND unique_id = ? AND is_current = 1",
+            (json.dumps({"kit_source": "fallback", "kit_known": 0}), env.career_id, FT_APPLIED),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    page = env.client.get("/club").text
+    assert "data-old-kit-banner" in page
+    assert "1 club portrait was drawn with older kit info." in page
+
+    r = env.client.post(
+        "/club/action",
+        data={"career_id": cid, "action": "redraw-old-kit"},
+        headers={"Accept": "application/json"},
+    )
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    assert (
+        env.one("SELECT status FROM jobs WHERE unique_id = ? AND status = 'queued'", FT_APPLIED)
+        == "queued"
+    )
+
+
+def test_policy_persists_with_history_undo_and_no_clobber(env: Env) -> None:
+    conn = env.conn()
+    try:
+        set_overrides(
+            conn,
+            {"cutoffs.everywhere.a_ca": 150, "cutoffs.my_club.youth": "c"},
+            env.config,
+        )
+        reclassify(conn, env.career_id, load_settings(conn, env.config))
+    finally:
+        conn.close()
+
+    cid = env.career_id_from_page()
+
+    # 1. JSON save on first_team tab: set manual only "-" and ignore_at_my_club = on
+    r = env.client.post(
+        "/club/policy",
+        data={
+            "career_id": cid,
+            "cutoffs.my_club.first_team": "-",
+            "facepacks.ignore_at_my_club": "on",
+        },
+        headers={"Accept": "application/json"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["changed"] is True
+    assert body["reload"] is True
+    assert body["tab_counts"]["first_team"] == {"applied": 0, "total": 3}
+
+    conn = env.conn()
+    try:
+        saved = load_settings(conn, env.config)
+        assert saved.cutoffs.my_club.first_team == "-"
+        assert saved.facepacks.ignore_at_my_club is True
+        # Unrelated settings and other tabs' policies were NOT clobbered.
+        assert saved.cutoffs.everywhere["a_ca"] == 150
+        assert saved.cutoffs.my_club.youth == "c"
+    finally:
+        conn.close()
+
+    # Manual-only first team shows Manual only state on /club and selected in /settings/advanced.
+    club_page = env.client.get("/club").text
+    assert "Manual only" in club_page
+    adv = env.client.get("/settings/advanced").text
+    assert '<option value="-" selected>Manual only (-)</option>' in adv
+    basic = env.client.get("/settings/basic").text
+    assert "Manual only (-)" in basic
+
+    # Undo via /settings reverts the /club/policy change.
+    undo = env.client.post("/settings", data={"action": "undo"})
+    assert undo.status_code == 303
+    conn = env.conn()
+    try:
+        reverted = load_settings(conn, env.config)
+        assert reverted.cutoffs.my_club.first_team == "a"
+        assert reverted.facepacks.ignore_at_my_club is False
+        assert env.one("SELECT group_name FROM players WHERE unique_id = ?", FT_APPLIED) == "a"
+    finally:
+        conn.close()
+
+    # 2. Form-redirect saves for staff and alumni tabs
+    r = env.client.post(
+        "/club/policy",
+        data={
+            "career_id": cid,
+            "staff.enabled": "on",
+            "staff.include_human_manager": "on",
+            "next": "/club?tab=staff",
+        },
+    )
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/club?tab=staff&msg=")
+    conn = env.conn()
+    try:
+        s = load_settings(conn, env.config)
+        assert s.staff.enabled is True
+        assert s.staff.include_human_manager is True
+        assert env.one("SELECT group_name FROM players WHERE unique_id = ?", HUMAN_MGR) == "a"
+    finally:
+        conn.close()
+
+    r = env.client.post(
+        "/club/policy",
+        data={
+            "career_id": cid,
+            "cutoffs.my_club.academy_alumni": "off",
+            "next": "/club?tab=alumni",
+        },
+    )
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/club?tab=alumni&msg=")
+    conn = env.conn()
+    try:
+        s = load_settings(conn, env.config)
+        assert s.cutoffs.my_club.academy_alumni is False
+        assert env.one("SELECT group_name FROM players WHERE unique_id = ?", ALUMNI_PLAYER) is None
+    finally:
+        conn.close()
+
+
+def test_csrf_rejection_and_career_mismatch(env: Env) -> None:
+    cid = env.career_id_from_page()
+
+    # Missing or wrong CSRF token -> 403 on all three POST endpoints
+    saved_token = env.client.headers.pop("X-CSRF-Token")
+    try:
+        for path, data in (
+            (f"/club/player/{FT_APPLIED}/toggle", {"career_id": cid, "mode": "unapply"}),
+            ("/club/action", {"career_id": cid, "action": "unapply", "uid": str(FT_APPLIED)}),
+            ("/club/policy", {"career_id": cid, "cutoffs.my_club.first_team": "-"}),
+        ):
+            assert env.client.post(path, data=data).status_code == 403
+            assert (
+                env.client.post(
+                    path, data=data, headers={"X-CSRF-Token": "wrong", "Origin": BASE}
+                ).status_code
+                == 403
+            )
+    finally:
+        env.client.headers["X-CSRF-Token"] = saved_token
+
+    # Switch active career so the previously captured career_id is stale.
+    conn = env.conn()
+    try:
+        run_sync(
+            conn,
+            club_snapshot(career="two", file_name="two.fm"),
+            env.settings,
+            save_file="two.fm",
+            save_mtime=1_800_000_000.0,
+        )
+        new_career = load_career(conn)
+        assert new_career is not None and str(new_career.id) != cid
+    finally:
+        conn.close()
+
+    # Stale career_id -> 409 JSON and 303 err redirect on toggle, bulk action, and policy,
+    # touching neither career nor settings.
+    for path, data in (
+        (f"/club/player/{FT_APPLIED}/toggle", {"career_id": cid, "mode": "unapply"}),
+        ("/club/action", {"career_id": cid, "action": "unapply", "uid": str(FT_APPLIED)}),
+        ("/club/policy", {"career_id": cid, "cutoffs.my_club.first_team": "-"}),
+    ):
+        r_json = env.client.post(path, data=data, headers={"Accept": "application/json"})
+        assert r_json.status_code == 409
+        assert r_json.json()["ok"] is False
+
+        r_form = env.client.post(path, data=data)
+        assert r_form.status_code == 303
+        assert "&err=" in r_form.headers["location"] or "?err=" in r_form.headers["location"]
+
+    conn = env.conn()
+    try:
+        pins = [
+            r[0] for r in conn.execute("SELECT pin FROM players WHERE unique_id = ?", (FT_APPLIED,))
+        ]
+        assert pins == [None, None]
+        assert load_settings(conn, env.config).cutoffs.my_club.first_team == "a"
+    finally:
+        conn.close()
+
+
+def test_en_and_ko_locales_render_club_and_settings_without_missing_keys(env: Env) -> None:
+    # Switch first_team to "-" so Manual only text appears too.
+    cid = env.career_id_from_page()
+    assert (
+        env.client.post(
+            "/club/policy",
+            data={"career_id": cid, "cutoffs.my_club.first_team": "-"},
+            headers={"Accept": "application/json"},
+        ).status_code
+        == 200
+    )
+
+    raw_key = re.compile(r"\b(?:club|settings|why|msg)\.[a-z0-9_]+\.[a-z0-9_]+")
+    for headers, expected_club, expected_manual in (
+        ({}, "First Team", "Manual only (-)"),
+        (KOREAN_WINDOWS, "1군", "선택한 선수만 (-)"),
+    ):
+        for tab in ("first_team", "youth", "loans", "staff", "alumni"):
+            page = env.client.get(f"/club?tab={tab}", headers=headers)
+            assert page.status_code == 200, tab
+            assert not raw_key.search(page.text), f"raw key in /club?tab={tab}"
+        ft = env.client.get("/club?tab=first_team", headers=headers).text
+        assert expected_club in ft
+        assert expected_manual in ft
+
+        for url in ("/settings", "/settings/basic", "/settings/advanced"):
+            spage = env.client.get(url, headers=headers)
+            assert spage.status_code == 200, url
+            assert expected_manual in spage.text
+            assert not raw_key.search(spage.text), f"raw key in {url}"
+
+
+def test_policy_guard_rechecks_career_after_form_validation(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A sync can win the SQLite lock after the HTTP handler validates its form.
+    from kitshot.web.routes import club
+
+    save = club.settings_history.save
+
+    def switch_then_save(conn, changes, **kwargs):
+        other = env.conn()
+        try:
+            run_sync(
+                other,
+                club_snapshot(career="two", file_name="two.fm"),
+                env.settings,
+                save_file="two.fm",
+                save_mtime=1_800_000_000.0,
+            )
+        finally:
+            other.close()
+        return save(conn, changes, **kwargs)
+
+    monkeypatch.setattr(club.settings_history, "save", switch_then_save)
+    response = env.client.post(
+        "/club/policy",
+        data={"career_id": str(env.career_id), "cutoffs.my_club.first_team": "-"},
+        headers={"Accept": "application/json"},
+    )
+    assert response.status_code == 409
+    assert response.json()["ok"] is False
+    assert env.one("SELECT COUNT(*) FROM settings_history") == 0
+    assert (
+        env.one("SELECT COUNT(*) FROM players WHERE unique_id = ? AND group_name = 'a'", FT_APPLIED)
+        == 2
+    )
+
+
+def test_native_policy_form_from_old_tab_preserves_other_edits(env: Env) -> None:
+    shared = "facepacks.ignore_at_my_club"
+    original = f"original.{shared}"
+    assert (
+        env.client.post(
+            "/club/policy", data={"career_id": str(env.career_id), shared: "on", original: "off"}
+        ).status_code
+        == 303
+    )
+    assert (
+        env.client.post(
+            "/club/policy",
+            data={
+                "career_id": str(env.career_id),
+                shared: "off",
+                original: "off",
+                "cutoffs.my_club.youth": "-",
+                "original.cutoffs.my_club.youth": "b",
+            },
+        ).status_code
+        == 303
+    )
+    conn = env.conn()
+    try:
+        saved = load_settings(conn, env.config)
+        assert saved.facepacks.ignore_at_my_club
+        assert saved.cutoffs.my_club.youth == "-"
+    finally:
+        conn.close()
+
+
+def test_row_responses_follow_filters_and_reflect_quick_actions(env: Env) -> None:
+    env.drain()
+    cid = str(env.career_id)
+    data = {"career_id": cid, "uid": str(FT_APPLIED), "next": "/club?status=applied"}
+    headers = {"Accept": "application/json"}
+    flagged = env.client.post("/club/action", data={**data, "action": "flag"}, headers=headers)
+    assert flagged.status_code == 200
+    assert flagged.json()["state"] == "flagged"
+    assert f'name="uid" value="{FT_APPLIED}"' in flagged.json()["row_html"]
+    assert flagged.json()["row_count"] == 1
+    off = env.client.post(
+        f"/club/player/{FT_APPLIED}/toggle", data={**data, "mode": "unapply"}, headers=headers
+    )
+    assert off.status_code == 200
+    assert off.json()["row_html"] is None
+    assert off.json()["row_count"] == 0
+    assert off.json()["summary_counts"]["review"] == 0
+    stale_flag = env.client.post("/club/action", data={**data, "action": "flag"}, headers=headers)
+    assert stale_flag.status_code == 400
+
+
+def test_manual_policy_withdraws_pack_and_history_restores_it(env: Env) -> None:
+    env.drain()
+    uid = FT_APPLIED
+    pack = env.settings.paths.fm_user_dir / "graphics" / "kitshot" / env.career_key
+    png = pack / f"{uid}.png"
+    xml = pack / "config.xml"
+
+    def assert_published(expected: bool) -> None:
+        assert png.is_file() is expected
+        mappings = xml.read_text(encoding="utf-8")
+        for alias in (str(uid), f"r-{uid}"):
+            assert (f"person/{alias}/portrait" in mappings) is expected
+
+    assert_published(True)
+    conn = env.conn()
+    try:
+        conn.execute(
+            "UPDATE images SET render = ? WHERE unique_id = ? AND is_current = 1",
+            (json.dumps({"kit_source": "fallback"}), uid),
+        )
+    finally:
+        conn.close()
+    initial_images = env.one("SELECT COUNT(*) FROM images WHERE unique_id = ?", uid)
+    response = env.client.post(
+        "/club/policy",
+        data={
+            "career_id": str(env.career_id),
+            "cutoffs.my_club.first_team": "-",
+        },
+        headers={"Accept": "application/json"},
+    )
+    assert response.status_code == 200
+    assert response.json()["tab_counts"]["first_team"] == {"applied": 0, "total": 3}
+    assert_published(False)
+    assert uid not in _row_uids(env.client.get("/club?status=old_kit").text)
+    redraw = env.client.post(
+        "/club/action",
+        data={"career_id": str(env.career_id), "action": "redraw-old-kit"},
+        headers={"Accept": "application/json"},
+    )
+    assert redraw.json()["ok"]
+    assert not env.one(
+        "SELECT COUNT(*) FROM jobs WHERE unique_id = ? AND status IN ('queued', 'running')", uid
+    )
+
+    # Undo/redo use the same CPU-only publication recovery service as desktop Settings.
+    def no_save_read():
+        raise AssertionError("pack reconciliation should not load a save")
+
+    syncer = SyncService(env.settings.paths.db_path, no_save_read, defaults_path=env.config)
+    app = create_app(AppContext(env.settings.paths.db_path, env.config, syncer=syncer))
+    with TestClient(app, base_url=BASE, follow_redirects=False) as client:
+        token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/settings").text)[1]
+        for action, expected in (("undo", True), ("redo", False)):
+            assert (
+                client.post("/settings", data={"action": action, "csrf_token": token}).status_code
+                == 303
+            )
+            syncer.join(5)
+            assert_published(expected)
+    assert env.one("SELECT COUNT(*) FROM images WHERE unique_id = ?", uid) == initial_images

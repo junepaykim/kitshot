@@ -131,7 +131,7 @@ def side_version(client: TestClient, **kw: Any) -> str:
 def test_the_sidebar_shows_the_version_and_an_update_badge(env: Env) -> None:
     with env.client(can_install=True) as client:
         line = side_version(client)
-        assert '<span class="muted">v0.9.0</span>' in line and "badge" not in line
+        assert ">v0.9.0</" in line and "badge" not in line
         env.updates.check_now()
         line = side_version(client)
         assert '<a class="badge tone-accent" href="/#update" title="Kitshot 1.0.0 is out">' in line

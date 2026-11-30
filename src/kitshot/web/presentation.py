@@ -20,7 +20,7 @@ from kitshot.i18n import GROUPS, Translator
 from kitshot.persistence.image_store import reference_problem
 from kitshot.persistence.jobs import load_career
 from kitshot.setup.models import REPOS, gigabytes
-from kitshot.web import live
+from kitshot.web import live, whats_new
 from kitshot.web.dependencies import AppDependencies, translator_for
 from kitshot.web.messages import (
     band_name,
@@ -187,6 +187,10 @@ class Presentation:
         else:
             sync = ctx.syncer.status() if ctx.syncer else None
         side = live.sidebar(conn, career, worker, sync)
+        setup = context["setup"] if "setup" in context else ctx.setup(settings)
+        update_offer = (
+            context["update"] if "update" in context else self.dependencies.update_offer()
+        )
         return self.templates.TemplateResponse(
             request,
             name,
@@ -196,18 +200,38 @@ class Presentation:
                 "game_date": career.game_date if career else None,
                 "side": side,
                 "side_text": side_line(side, texts["tr"]),
-                "update": (
-                    context["update"] if "update" in context else self.dependencies.update_offer()
-                ),
+                "update": update_offer,
+                "whats_new": self._whats_new(name, settings, setup, update_offer, texts["lang"]),
                 "msg": request.query_params.get("msg"),
                 "err": request.query_params.get("err"),
                 "path": request.url.path,
                 "here": _here(request),
-                "setup": context["setup"] if "setup" in context else ctx.setup(settings),
+                "setup": setup,
                 "folder_text": request.query_params.get("folder"),
                 "folder_now": settings.paths.fm_user_dir,
                 **context,
             },
+        )
+
+    def _whats_new(
+        self,
+        name: str,
+        settings: Settings,
+        setup: Any,
+        update_offer: dict[str, Any] | None,
+        lang: str,
+    ) -> dict[str, Any] | None:
+        """The What's new window, where the version is known (beside the update check). It opens
+        by itself only once Kitshot is set up, and never on the updating page."""
+        if update_offer is None:
+            return None
+        ready = setup is None or setup.state == "ready"
+        return whats_new.view(
+            self.dependencies.data_dir,
+            update_offer["status"].current,
+            lang,
+            enabled=settings.updates.show_whats_new,
+            can_open=ready and name != "updating.html",
         )
 
 

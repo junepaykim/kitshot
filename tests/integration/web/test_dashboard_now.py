@@ -547,6 +547,35 @@ def test_skip_asks_for_the_job_the_page_showed(env: Env, drawn: TestClient) -> N
     client.close()
 
 
+class PausingWorker(SkippingWorker):
+    def pause(self) -> None:
+        self.s = replace(self.s, paused=True)
+
+
+def test_the_worker_buttons_answer_the_script_and_the_page_stays(
+    env: Env, drawn: TestClient
+) -> None:
+    """The page posts them by script (app.js): a redirect would load the whole page again,
+    which left the window white for a moment on the first Skip (user, 2026-11-29)."""
+    worker = PausingWorker(drawing(KIDS[3], "Kid 3", 3, "initial", "b"))
+    client = client_for(env.config, env.db_path, worker)
+    script = {"Accept": "application/json"}
+    r = client.post("/worker/skip", data={"job": "99"}, headers=script)
+    assert r.status_code == 200 and worker.skipped == [99]
+    assert r.json() == {
+        "ok": True,
+        "message": "Skipped Kid 3: it is generated again after the rest of the queue.",
+    }
+    r = client.post("/worker/skip", data={"job": "98"}, headers=script)
+    assert r.json() == {"ok": False, "error": "Not skipped: that picture is already finished."}
+    assert worker.skipped == [99]
+    r = client.post("/worker/pause", data={"next": "/gallery"}, headers=script)
+    assert r.json() == {"ok": True, "message": None} and worker.s.paused
+    page = client.get(re.search(r'src="(/static/app.js[^"]*)"', client.get("/").text)[1]).text
+    assert 'form[method="post"][action^="/worker/"]' in page
+    client.close()
+
+
 def test_a_skipped_job_is_tagged_in_the_queue_list(env: Env, drawn: TestClient) -> None:
     conn = db.connect(env.db_path)
     conn.execute("UPDATE jobs SET skipped = 1 WHERE unique_id = ?", (KIDS[3],))

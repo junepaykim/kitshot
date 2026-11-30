@@ -67,7 +67,7 @@ CREATE TABLE players (
     home_grown_club_ids TEXT NOT NULL DEFAULT '[]',
     club_since          TEXT,      -- club join date, else the in-game date first seen there
     is_newgen           INTEGER NOT NULL,
-    in_scope            INTEGER NOT NULL,  -- men's football, or a free agent last seen there
+    in_scope            INTEGER NOT NULL,  -- the chosen football, or a free agent last seen there
     at_my_club          INTEGER NOT NULL,
     in_my_league        INTEGER NOT NULL,
     in_continental      INTEGER NOT NULL,
@@ -516,6 +516,17 @@ def migrate(conn: sqlite3.Connection) -> int:
         if number == 20:
             script = _fm_colour_columns({r[1] for r in conn.execute("PRAGMA table_info(players)")})
         conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {number};\nCOMMIT;")
+    # An older Kitshot can still open the shared database. This table adds no columns to
+    # shared records. A UID can be registered before its person appears in a sync.
+    if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name='custom_portraits'").fetchone():
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS custom_portraits ("
+            "career_id INTEGER NOT NULL REFERENCES careers(id) ON DELETE CASCADE,"
+            "unique_id INTEGER NOT NULL CHECK (unique_id BETWEEN 1 AND 4294967295),"
+            "digest TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '',"
+            "published INTEGER NOT NULL DEFAULT 0, png BLOB NOT NULL,"
+            "PRIMARY KEY (career_id, unique_id))"
+        )
     return schema_version(conn)
 
 
@@ -577,13 +588,17 @@ CONVERTED_SETTINGS: dict[str, Conversion] = {
         "cutoffs.my_club.youth", lambda v: {True: "b", False: "a"}.get(v, v)
     ),
     "cutoffs.adjacent_light": Conversion("cutoffs.light_below", lambda v: v),
+    "eligibility.mens_football_only": Conversion(
+        "eligibility.football", lambda v: {True: "men", False: "all"}.get(v)
+    ),
 }
 """Old key to what it becomes. The detail-pass switch used 1344x1728 when on (now "x1.5").
 Phase 16: thresholds "strictly above" N became "at least" N+1, group A's and B's "any club"
 numbers the global cuts, the league numbers the manual set; `youth.enabled` off put the youth
 teams in A with the first team. The one switch for the leagues above and below became two
 (user, 2026-11-22): the league above's is on by default, so the old switch carries over to the
-league below's."""
+league below's. The men's-football-only switch became a choice of men, women or all
+(user, 2026-11-29)."""
 RENAMED_SETTINGS = CONVERTED_SETTINGS
 """The earlier name of CONVERTED_SETTINGS."""
 

@@ -374,6 +374,10 @@ def why_chip(why: Why, t: Translator) -> str:
             return t(f"why.part.{why.part}")
         case "part_cut":
             return f"{t(f'why.part.{why.part}')} · {_met_chip(why.met, t)}"
+        case "my_club_manual":
+            if why.part:
+                return f"{t(f'why.part.{why.part}')} · {t('why.my_club_manual')}"
+            return t("why.my_club_manual")
     return t(f"why.{why.code}")
 
 
@@ -390,6 +394,9 @@ def why_sentence(why: Why, t: Translator) -> str:
         case "part_cut":
             part = t(f"why.full.part.{why.part}")
             return t("why.full.part_cut", part=part, met=_met_sentence(why.met, t))
+        case "my_club_manual":
+            part = t(f"why.part.{why.part}") if why.part else ""
+            return t("why.full.my_club_manual", part=part)
         case "pin":
             return t("why.full.pin", group=t(f"group.{why.group}"))
     return t(f"why.full.{why.code}")

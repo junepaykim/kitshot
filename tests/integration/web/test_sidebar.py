@@ -21,7 +21,7 @@ from kitshot.runtime.contracts import SyncControl, SyncStatus, WorkerControl, Wo
 from kitshot.service import WorkerService
 from kitshot.web.app import AppContext, create_app
 
-PAGES = ("/", "/gallery", "/players", "/review", "/log", "/settings", "/settings/advanced")
+PAGES = ("/", "/club", "/gallery", "/players", "/review", "/log", "/settings", "/settings/advanced")
 
 
 @pytest.fixture
@@ -150,7 +150,16 @@ def test_two_menu_groups(setup: tuple[TestClient, WorkerService]) -> None:
     nav = side(client.get("/").text)
     links = re.findall(r'<a href="(/[a-z]*)"|<span class="(nav-sep)"', nav)
     order = [href or sep for href, sep in links]
-    assert order == ["/", "/gallery", "/players", "/review", "nav-sep", "/log", "/settings"]
+    assert order == [
+        "/",
+        "/club",
+        "/gallery",
+        "/players",
+        "/review",
+        "nav-sep",
+        "/log",
+        "/settings",
+    ]
 
 
 def test_review_badge_only_from_one(setup: tuple[TestClient, WorkerService]) -> None:

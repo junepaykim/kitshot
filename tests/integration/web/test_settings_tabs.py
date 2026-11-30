@@ -181,7 +181,7 @@ def test_each_section_is_in_its_tab_and_old_anchors_open_it(client: TestClient) 
     assert tab_of('id="about"') == "system"
     assert tab_of('name="eligibility.continental_competition_ids"') == "system"
     assert tab_of('name="newgen.fallback_min_unique_id"') == "system"
-    assert tab_of('name="eligibility.mens_football_only"') == "cutoffs"
+    assert tab_of('name="eligibility.football"') == "cutoffs"
     assert tab_of('name="eligibility.loaned_out_at_my_club"') == "cutoffs"
     assert tab_of('name="notifications.new_pictures"') == "system"
     # A tab's form comes back to its tab without the script.
@@ -303,27 +303,28 @@ def shown(page: str, key: str) -> str:
 
 def test_the_staff_looks_list_ages_and_counts_and_auto_spreads_them(client: TestClient) -> None:
     page = unescape(client.get("/settings/advanced").text)
-    # Auto by default (user, 2026-11-22): W02 to W10 over 28-64, staff aged 25, 30, 31, 45, 70.
+    # Auto by default (user, 2026-11-22): W02 to W12 over 28-64, staff aged 25, 30, 31, 45, 70.
     assert (shown(page, "ages.staff.W02"), shown(page, "ages.staff.W02.n")) == (
         "28 and under", "1 now",
     )  # fmt: skip
-    assert (shown(page, "ages.staff.W03"), shown(page, "ages.staff.W03.n")) == ("29–33", "2 now")
-    assert (shown(page, "ages.staff.W10"), shown(page, "ages.staff.W10.n")) == (
+    assert (shown(page, "ages.staff.W03"), shown(page, "ages.staff.W03.n")) == ("29–32", "2 now")
+    assert (shown(page, "ages.staff.W11"), shown(page, "ages.staff.W11.n")) == ("61–63", "0 now")
+    assert (shown(page, "ages.staff.W12"), shown(page, "ages.staff.W12.n")) == (
         "64 and over", "1 now",
     )  # fmt: skip
     assert shown(page, "ages.staff.W01") == "Not used"
     assert 'name="age.staff.start"' in page and 'name="age.staff.W03"' not in page
-    refused = save(client, **{"age.staff.end": "32"})  # 3 years for 7 looks between
+    refused = save(client, **{"age.staff.end": "32"})  # 3 years for 9 looks between
     assert not refused["ok"] and "age.staff.end" in refused["errors"]
 
     # Custom: the spread is copied into the looks, as one change.
     data = save(client, **{"age.staff.mode": "manual"})
     assert data["ok"] and data["reload"]
     assert data["fields"]["age.staff.W03"]["value"] == 29
-    assert data["fields"]["age.staff.W10"]["value"] == 64
+    assert data["fields"]["age.staff.W12"]["value"] == 64
     assert data["fields"]["age.staff.W02"]["value"] == 0  # the first look: any age up to 28
     assert (data["effective"]["ages.staff.W03"], data["effective"]["ages.staff.W03.n"]) == (
-        "29–33", "2 now",
+        "29–32", "2 now",
     )  # fmt: skip
     page = unescape(client.get("/settings/advanced").text)
     assert 'name="age.staff.W03"' in page and 'name="age.staff.start"' not in page
@@ -333,7 +334,7 @@ def test_the_staff_looks_list_ages_and_counts_and_auto_spreads_them(client: Test
         "24 and under", "0 now",
     )  # fmt: skip
     assert (data["effective"]["ages.staff.W03"], data["effective"]["ages.staff.W03.n"]) == (
-        "25–33", "3 now",
+        "25–32", "3 now",
     )  # fmt: skip
     client.post("/settings", data={"action": "undo"})
     client.post("/settings", data={"action": "undo"})  # one Undo per change: back to the spread

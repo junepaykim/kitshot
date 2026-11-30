@@ -16,10 +16,12 @@ Shirt-colour tags rank candidates only; they cannot fail QC.
 from __future__ import annotations
 
 import json
+import threading
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -41,7 +43,7 @@ from kitshot.core.kit_values import (  # noqa: F401 - compatibility exports
     parse_kit,
     parse_kits,
 )
-from kitshot.datasource.game_kits import load_game_kits
+from kitshot.datasource.game_kits import Database, find_database, load_game_kits
 from kitshot.locations import CONFIG_DIR
 
 KITS_PATH = CONFIG_DIR / "kits.toml"
@@ -219,3 +221,42 @@ def load_kits(
         made=report_made(report, modified),
         bundle=bundle,
     )
+
+
+def _file_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+@lru_cache(maxsize=8)
+def _club_kit(
+    club_id: int | None,
+    data_dir: Path,
+    install_dir: Path | None,
+    _database: Database | None,
+    _table_stamp: tuple[int, int] | None,
+    _report_stamp: tuple[int, int] | None,
+) -> tuple[ClubKits, KitSource]:
+    # Only the two selected shirts stay resident after the full catalogs are released.
+    table = load_kits(data_dir=data_dir, install_dir=install_dir)
+    home, source = table.kit_for(club_id, goalkeeper=False)
+    goalkeeper, _ = table.kit_for(club_id, goalkeeper=True)
+    return ClubKits(home, goalkeeper), source
+
+
+_club_kit_lock = threading.Lock()
+
+
+def load_club_kit(
+    club_id: int | None, *, data_dir: Path, install_dir: Path | None
+) -> tuple[ClubKits, KitSource]:
+    """Repeat roster requests reuse the colours until a local kit source changes."""
+    database = find_database(install_dir)
+    table = _file_stamp(KITS_PATH)
+    report = _file_stamp(catalog_path(data_dir))
+    # Concurrent page loads should share even the first read of the FM database.
+    with _club_kit_lock:
+        return _club_kit(club_id, data_dir, install_dir, database, table, report)

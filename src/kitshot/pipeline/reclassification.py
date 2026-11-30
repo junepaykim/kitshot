@@ -74,10 +74,10 @@ def image_state(r: sqlite3.Row) -> ImageState:
     """What a current picture stands for, to the planner.
 
     A drawn picture shows the group, club and age band it was drawn for. A picture restored
-    from the history stands for the player as they were when it was restored (manual.py), so
-    it is re-drawn only after a later change.
+    from history or explicitly reapplied stands for the player when it was selected (manual.py),
+    so it is re-drawn only after a later change. Only history restores set restored_at.
     """
-    if r["restored_at"]:
+    if r["restored_group"] is not None or r["restored_at"]:
         return ImageState(
             Group(r["restored_group"] or r["group_name"]), r["restored_club_id"], r["restored_band"]
         )
@@ -114,7 +114,10 @@ def _stored_people(
     my_club = managed[0] if managed is not None else None
     for r in conn.execute(
         "SELECT p.*, ph.unique_id IS NOT NULL AS has_photo, ph.facepack AS has_facepack,"
+        " custom.unique_id IS NOT NULL AS custom_portrait,"
         " c.league_offset, c.gender AS club_gender FROM players p"
+        " LEFT JOIN custom_portraits custom ON custom.career_id = p.career_id"
+        " AND custom.unique_id = p.unique_id"
         " LEFT JOIN photos ph ON ph.unique_id = p.unique_id"
         " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
         " WHERE p.career_id = ?" + where,
@@ -270,6 +273,7 @@ def _classify(
                 pa=r["pa"],
                 image=images.get(uid),
                 active_job=active.get(uid),
+                custom_portrait=bool(r["custom_portrait"]),
                 last_failed_job=failed.get(uid),
                 manual_allowed=bool(r["present"] and r["in_scope"] and r["pin"] != "never"),
                 manual_band=(

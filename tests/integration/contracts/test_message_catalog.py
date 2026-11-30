@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from support.paths import ROOT
 
-from kitshot.core import presets
+from kitshot.core import kit_values, presets
 from kitshot.core.classify import MY_CLUB_PARTS, WHERE_TEXT, WHO_TEXT, WHY_CODES, Why
 from kitshot.core.cutoffs import SCOPES as LEAGUE_SCOPES
 from kitshot.core.domain import JOB_KINDS
@@ -32,7 +32,9 @@ from kitshot.core.settings_values import (
     PORTRAIT_FRAMINGS,
     THEME_CHOICES,
 )
+from kitshot.core.whats_new import CATEGORIES as WHATS_NEW_CATEGORIES
 from kitshot.i18n import LANGUAGES, Translator, catalog
+from kitshot.persistence import club_queries
 from kitshot.persistence.settings import load_defaults
 from kitshot.pipeline.manual import REFUSALS
 from kitshot.runtime.contracts import (
@@ -48,6 +50,7 @@ from kitshot.web.messages import CHECK_FAILURES
 from kitshot.web.queries import (
     GALLERY_SORTS,
     GROUP_FILTERS,
+    KIT_SOURCES,
     LEAGUES,
     ORIGINS,
     PHOTO_FILTERS,
@@ -96,6 +99,17 @@ def test_both_catalogs_have_the_same_keys_and_values_to_fill_in() -> None:
             # Korean may leave out {count} where English needs it only to pick the form.
             assert fields(text) <= wanted, key
             assert fields(text) >= wanted - {"count"}, key
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_every_age_look_is_named(lang: str) -> None:
+    """W01-W12 each have a name in both languages, all different (2026-11-29)."""
+    from kitshot.core.age import WORDINGS
+
+    texts = catalog(lang)
+    names = [texts[f"band.{look}"] for look in WORDINGS]
+    assert len(names) == 12 and len(set(names)) == 12
+    assert not any(key.startswith("band.") and key[5:] not in WORDINGS for key in texts)
 
 
 def test_every_text_formats() -> None:
@@ -196,6 +210,7 @@ def vocabulary_keys() -> list[str]:
     keys += [f"worker.short.{code}" for code in WORKER_REASONS]
     keys += [f"worker.cause.{c}" for c in ("gpu", "crash", "spawn")]
     keys += [f"worker.then.{c}" for c in ("review", "queue")]
+    keys += [f"whats_new.kind.{k}" for k in WHATS_NEW_CATEGORIES]
     keys += [f"log.watcher.{code}" for code in WATCHER_REASONS]
     keys += [f"log.watcher_state.{state.replace(' ', '_')}" for state in WATCHER_STATES]
     keys += [f"msg.folder_open.{k}" for k in ("unavailable", "missing", "failed")]
@@ -239,6 +254,13 @@ def vocabulary_keys() -> list[str]:
     keys += [f"gallery.where_option.{k}" for k in WHERE_FILTERS]
     keys += [f"gallery.sort.{k}" for k in GALLERY_SORTS]
     keys += [f"review.failure.{key}" for _, key in CHECK_FAILURES]
+    keys += [f"club.tab.{k}" for k in club_queries.TABS]
+    keys += [f"club.status.{k}" for k in club_queries.STATUS_FILTERS]
+    keys += [f"club.origin.{k}" for k in club_queries.ORIGIN_FILTERS]
+    keys += [f"club.sort.{k}" for k in club_queries.SORTS]
+    keys += [f"club.kit_source.{k}" for k in KIT_SOURCES]
+    keys += [f"club.kit_colour.{k}" for k in kit_values.COLOURS]
+    keys += [f"club.kit_pattern.{k}" for k in kit_values.PATTERNS]
     return keys
 
 

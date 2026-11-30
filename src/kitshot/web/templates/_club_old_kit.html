@@ -1,0 +1,11 @@
+{% if summary.old_kit > 0 %}
+<div class="card club-callout" data-old-kit-banner>
+  <span>{{ t("club.old_kit_banner", count=summary.old_kit) }}</span>
+  <form method="post" action="/club/action" class="inline">
+    {% include "_player_action_fields.html" %}
+    <input type="hidden" name="next" value="{{ here }}">
+    <input type="hidden" name="action" value="redraw-old-kit">
+    <button class="primary">{{ t("club.redraw_old_kit") }}</button>
+  </form>
+</div>
+{% endif %}

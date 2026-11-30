@@ -16,6 +16,7 @@
   <a class="brand" href="/" title="{{ tr('app.name') }}"><img class="logo" src="/static/kitshot.svg?v={{ static_version }}" alt="" width="28" height="28"><span class="label">{{ t("app.name") }}</span></a>
   <nav aria-label="{{ t('nav.label') }}">
     <a href="/" class="{{ 'on' if path == '/' }}" title="{{ t('nav.dashboard') }}">{{ icon("dashboard") }}<span class="label">{{ t("nav.dashboard") }}</span>{% if side.state %}<span class="dot-state state-{{ side.state }}" title="{{ t('worker.state.' ~ side.state) }}"></span>{% endif %}</a>
+    <a href="/club" class="{{ 'on' if path.startswith('/club') }}" title="{{ t('nav.club') }}">{{ icon("club") }}<span class="label">{{ t("nav.club") }}</span></a>
     <a href="/gallery" class="{{ 'on' if path == '/gallery' }}" title="{{ t('nav.gallery') }}">{{ icon("pictures") }}<span class="label">{{ t("nav.gallery") }}</span></a>
     <a href="/players" class="{{ 'on' if path.startswith('/players') }}" title="{{ t('nav.players') }}">{{ icon("players") }}<span class="label">{{ t("nav.players") }}</span></a>
     <a href="/review" class="{{ 'on' if path == '/review' }}" title="{{ t('nav.review') }}">{{ icon("review") }}<span class="label">{{ t("nav.review") }}</span>{% if side.review %}<span class="count badge badge-count">{{ side.review|num }}</span>{% endif %}</a>
@@ -39,7 +40,7 @@
       {% endif %}
     </div>
     {% if update %}{% set u = update.status %}
-    <p class="side-version"><span class="muted">{{ t("side.version", version=u.current) }}</span>{% if u.offered and not u.checkout %} <a class="badge tone-accent" href="/#update" title="{{ tr('update.title', version=u.latest) }}">{{ t("side.update") }}</a>{% endif %}</p>
+    <p class="side-version">{% if whats_new %}<button type="button" class="side-version-open muted" data-whats-new-open title="{{ tr('whats_new.open') }}">{{ t("side.version", version=u.current) }}</button>{% else %}<span class="muted">{{ t("side.version", version=u.current) }}</span>{% endif %}{% if u.offered and not u.checkout %} <a class="badge tone-accent" href="/#update" title="{{ tr('update.title', version=u.latest) }}">{{ t("side.update") }}</a>{% endif %}</p>
     {% endif %}
   </div>
 </aside>
@@ -67,6 +68,31 @@
   <button type="button" class="lb-button lb-step lb-next" data-lb-step="1" title="{{ tr('lightbox.next') }}" aria-label="{{ tr('lightbox.next') }}" hidden>›</button>
   <p class="lb-caption" hidden></p>
 </dialog>
+{# What's new (bundled notes, web/whats_new.py): opens by itself once after an update, or from
+   the version in the sidebar. Closing it tells /whats-new/seen (app.js). #}
+{% if whats_new %}{% set wn = whats_new %}
+<dialog class="whats-new" id="whats-new" aria-labelledby="whats-new-title"{{ " data-auto" if wn.auto }}>
+  <div class="wn-head">
+    <h2 id="whats-new-title">{{ t("whats_new.title", version=wn.releases[0].version) }}{% if wn.releases[0].date %} <span class="muted small">{{ wn.releases[0].date }}</span>{% endif %}</h2>
+    <button type="button" class="wn-x" data-wn-close title="{{ tr('common.close') }}" aria-label="{{ tr('common.close') }}">×</button>
+  </div>
+  <div class="wn-body">
+    {% for r in wn.releases %}
+    {% if not loop.first %}<details class="wn-older"><summary>{{ t("whats_new.version", version=r.version) }}{% if r.date %} <span class="muted small">{{ r.date }}</span>{% endif %}</summary>{% endif %}
+    {% for kind, lines in r.groups %}
+    <h3>{{ t("whats_new.kind." ~ kind) }}</h3>
+    <ul>{% for line in lines %}<li>{{ line }}</li>{% endfor %}</ul>
+    {% endfor %}
+    {% if not loop.first %}</details>{% endif %}
+    {% endfor %}
+  </div>
+  <div class="wn-foot">
+    <label class="wn-hide"><input type="checkbox" data-wn-hide{{ " checked" if wn.hide }}> {{ t("whats_new.hide") }}</label>
+    <a href="{{ wn.page }}" target="_blank" rel="noopener">{{ t("whats_new.all" if wn.more else "whats_new.full") }}</a>
+    <button type="button" class="primary" data-wn-close autofocus>{{ t("whats_new.ok") }}</button>
+  </div>
+</dialog>
+{% endif %}
 <input type="hidden" id="csrf" value="{{ csrf_token }}">
 </body>
 </html>

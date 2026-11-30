@@ -17,6 +17,7 @@ from kitshot.i18n import Translator, negotiate
 from kitshot.persistence import db
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import load_settings
+from kitshot.pipeline.manual import CareerChanged
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.setup.hardware import Hardware
 from kitshot.web.context import AppContext
@@ -177,4 +178,12 @@ def need_career(conn: sqlite3.Connection, t: Translator | None = None) -> Career
     career = load_career(conn)
     if career is None:
         raise HTTPException(409, t("msg.no_career") if t else "No career yet: sync a save first.")
+    return career
+
+
+def form_career(conn: sqlite3.Connection, posted_id: object, t: Translator) -> Career:
+    """Resolve the form's career. Mutations check it again inside their write transaction."""
+    career = need_career(conn, t)
+    if posted_id != str(career.id):
+        raise CareerChanged()
     return career

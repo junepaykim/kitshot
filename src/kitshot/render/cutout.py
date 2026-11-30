@@ -88,7 +88,9 @@ def _matting_device() -> str:
     return "cuda"
 
 
-def create_masker(model: str, *, cache: HubCache | None = None) -> PortraitMasker:
+def create_masker(
+    model: str, *, cache: HubCache | None = None, cpu_only: bool = False
+) -> PortraitMasker:
     """Load the pinned local checkpoint. No pretrained backbone or remote code is fetched."""
     if model != CUTOUT_MODEL:
         raise ValueError(f"unknown cutout model {model!r}")
@@ -103,7 +105,7 @@ def create_masker(model: str, *, cache: HubCache | None = None) -> PortraitMaske
 
     from kitshot.render._birefnet import BiRefNetLiteMatting
 
-    device = _matting_device()
+    device = "cpu" if cpu_only else _matting_device()
     network = BiRefNetLiteMatting()
     network.load_state_dict(
         load_file(str(cache.pinned_path(CUTOUT_FILE)), device="cpu"), strict=True
@@ -111,3 +113,33 @@ def create_masker(model: str, *, cache: HubCache | None = None) -> PortraitMaske
     if device == "cuda":
         network.half()
     return PortraitMasker(network.eval(), device)
+
+
+def _custom_mask() -> int:
+    """One local CPU matte on binary pipes. The web process can run alongside the GPU worker."""
+    import io
+    import os
+    import sys
+
+    from PIL import Image
+
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
+    data = sys.stdin.buffer.read()
+    try:
+        masker = create_masker(CUTOUT_MODEL, cpu_only=True)
+    except (FileNotFoundError, ImportError):
+        return 2
+    with Image.open(io.BytesIO(data), formats=("PNG",)) as source:
+        mask = masker(source)
+    output = io.BytesIO()
+    mask.save(output, format="PNG")
+    sys.stdout.buffer.write(output.getvalue())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_custom_mask())

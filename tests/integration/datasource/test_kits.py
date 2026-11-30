@@ -6,11 +6,14 @@ import os
 from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
+from support import game_db
 from support.paths import ROOT
 
 from kitshot.core.prompt import CONTENT_NEGATIVE
+from kitshot.datasource import kits as kit_sources
 from kitshot.datasource.kits import (
     BUNDLE_NAME,
     CATALOG_REPORT,
@@ -86,6 +89,49 @@ def test_unknown_club_gets_the_fallback() -> None:
     assert source == "fallback" and kit.shirt == ("white",)
     kit, source = kits.kit_for(None, goalkeeper=True)
     assert source == "fallback" and kit.goalkeeper
+
+
+def test_club_lookup_reuses_colours_until_a_source_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    table_path = tmp_path / "kits.toml"
+    table_path.write_text((ROOT / "config" / "kits.toml").read_text(), encoding="utf-8")
+    monkeypatch.setattr(kit_sources, "KITS_PATH", table_path)
+    loader = Mock(wraps=kit_sources.load_kits)
+    monkeypatch.setattr(kit_sources, "load_kits", loader)
+
+    def lookup():
+        return kit_sources.load_club_kit(
+            UNKNOWN_CLUB, data_dir=tmp_path, install_dir=tmp_path / "fm"
+        )
+
+    assert lookup()[1] == "fallback"
+    assert lookup()[0].home.shirt == ("white",)
+    assert loader.call_count == 1
+    catalog = tmp_path / CATALOG_REPORT
+    catalog.parent.mkdir()
+    catalog.write_text(json.dumps({"results": [estimate(UNKNOWN_CLUB, "sky")]}), encoding="utf-8")
+    assert lookup()[0].home.shirt == ("sky",)
+    assert lookup()[1] == "catalog"
+    assert loader.call_count == 2
+    game_db.install(
+        tmp_path / "fm",
+        [game_db.Club(UNKNOWN_CLUB, kits=(game_db.Entry(("FFFFFF", "FFFFFF", "FFFFFF")),))],
+    )
+    assert lookup()[1] == "game"
+    assert loader.call_count == 3
+    with table_path.open("a", encoding="utf-8") as table_file:
+        table_file.write(
+            f'\n[clubs.{UNKNOWN_CLUB}]\nhome = {{ shirt = ["purple"], shorts = "black" }}\n'
+            'goalkeeper = { shirt = ["yellow"] }\n'
+        )
+    shirts, source = lookup()
+    assert (shirts.home.shirt, shirts.goalkeeper.shirt, source) == (
+        ("purple",),
+        ("yellow",),
+        "table",
+    )
+    assert loader.call_count == 4
 
 
 @pytest.mark.parametrize(

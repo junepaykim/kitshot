@@ -47,7 +47,7 @@ def portrait_prompt(
 
     `model` is the selected image model and `gender` is the resolved portrait gender.
     Men use the men's sheet of the same version and their age in years. Women use the
-    character sheet, W01 to W10 age wording, selected framing and any my-club adjustments.
+    character sheet, W01 to W12 age wording, selected framing and any my-club adjustments.
     """
     spec = IMAGE_MODELS[model]  # KeyError on an unknown model: never guess one
     if gender == MAN:

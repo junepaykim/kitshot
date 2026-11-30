@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% from "_page.html" import page_head %}
 {% from "_pager.html" import pager, pager_form with context %}
+{% from "_custom_portraits.html" import target, change_button, editor with context %}
 {% block title %}{{ t("nav.players") }}{% endblock %}
-{% block head %}{{ page_head(t("nav.players")) }}{% endblock %}
+{% block head %}{% call page_head(t("nav.players")) %}{% if career %}<button type="button" data-portrait-lookup>{{ t("custom.lookup") }}</button>{% endif %}{% endcall %}{% endblock %}
 {% block content %}
 {% set photos_known = photo_status and photo_status.coverage_known %}
 {# The filters used most in one row; the rest folded under "More filters", which opens by
@@ -83,7 +84,13 @@
     {% for r in rows %}
       <tr>
         <td><input type="checkbox" name="uid" value="{{ r.unique_id }}" aria-label="{{ t('players.tick', name=r.name) }}"></td>
-        <td>{% if r.image_id %}<a class="face-link" href="/pictures/{{ r.image_id }}" data-lightbox="players" data-caption="{{ r.name }}" data-player="/players/{{ r.unique_id }}"><img class="face" src="/pictures/{{ r.image_id }}?size=96" loading="lazy" alt="{{ tr('player.current_alt', name=r.name) }}"></a>{% else %}<span class="face none" role="img" title="{{ tr('players.no_picture_yet') }}" aria-label="{{ tr('players.no_picture_yet') }}"><svg viewBox="0 0 40 40" aria-hidden="true" focusable="false"><circle cx="20" cy="15.5" r="7"/><path d="M5 40c1-9 7.2-14.5 15-14.5S34 31 35 40Z"/></svg></span>{% endif %}</td>
+        <td><div class="portrait-target roster-portrait" {{ target(r) }}>
+          {% if r.custom_override or r.image_id %}
+            {% set picture = '/custom-portraits/' ~ r.unique_id ~ '/image?career_id=' ~ career.id if r.custom_override else '/pictures/' ~ r.image_id %}
+            <a class="face-link" href="{{ picture }}" data-lightbox="players" data-caption="{{ r.name }}" data-player="/players/{{ r.unique_id }}"><img class="face" src="{{ picture }}{{ '&' if r.custom_override else '?' }}size=96" loading="lazy" alt="{{ tr('player.current_alt', name=r.name) }}"></a>
+          {% else %}<span class="face none" role="img" title="{{ tr('players.no_picture_yet') }}" aria-label="{{ tr('players.no_picture_yet') }}"><svg viewBox="0 0 40 40" aria-hidden="true" focusable="false"><circle cx="20" cy="15.5" r="7"/><path d="M5 40c1-9 7.2-14.5 15-14.5S34 31 35 40Z"/></svg></span>{% endif %}
+          {{ change_button(compact=true) }}
+        </div></td>
         <td class="col-name"><a href="/players/{{ r.unique_id }}">{{ r.name }}</a>{% if r.is_goalkeeper %} <span class="tag">GK</span>{% endif %}{% if r.is_staff %} <span class="tag">{{ r.staff_job or t("tag.staff") }}</span>{% endif %}{% if r.media_role %} <span class="tag">{{ t("tag.media." ~ r.media_role) if tr.has("tag.media." ~ r.media_role) else r.media_role }}</span>{% endif %}{% if r.youth_team %} <span class="tag">{{ t("tag.youth_team") }}</span>{% endif %}
           <button type="button" class="uid-copy" data-copy="{{ r.unique_id }}" title="{{ tr('players.copy_id') }}">{{ r.unique_id }}</button></td>
         <td class="num">{{ r.age if r.age is not none else "?" }}</td>
@@ -95,7 +102,7 @@
         <td class="col-origin"><span class="cell-main">{% if r.is_staff %}{{ t("players.origin_staff") }}{% elif r.media_role %}{{ t("players.origin_media") }}{% else %}{{ t("players.origin_newgen" if r.is_newgen else "players.origin_existing") }}{% endif %}</span>{% if r.academy %} <span class="tag">{{ t("tag.academy") }}</span>{% endif %}
           {% if r.photo_game %}<span class="tag" title="{{ t('tag.fm_photo_title') }}">{{ t("tag.fm_photo") }}</span>{% endif %}{% if r.photo_facepack %}<span class="tag" title="{{ t('tag.facepack_title') }}">{{ t("tag.facepack") }}</span>{% endif %}
           {% if photos_known and not r.is_newgen and not r.is_staff and not r.media_role and not r.photo_game and not r.photo_facepack %}<span class="tag" title="{{ t('tag.no_photo_title') }}">{{ t("tag.no_photo") }}</span>{% endif %}</td>
-        <td class="col-group">{% if r.group_name %}{{ grp(r.group_name) }}{% endif %}{% if r.pin %} <span class="tag">{{ t("tag.pin", pin=tr("group." ~ r.pin) if r.pin in ("a", "b", "c") else tr("player.pin_never")) }}</span>{% endif %}{% if r.tracked %} <span class="tag" title="{{ why_tracking(r) }}">{{ t("tag.tracked") }}</span>{% endif %}</td>
+        <td class="col-group">{% if r.group_name %}{{ grp(r.group_name) }}{% endif %}{% if r.pin %} <span class="tag">{{ t("tag.pin", pin=tr("group." ~ r.pin) if r.pin in ("a", "b", "c") else tr("player.pin_never")) }}</span>{% endif %}{% if r.tracked and not r.custom_override %} <span class="tag" title="{{ why_tracking(r) }}">{{ t("tag.tracked") }}</span>{% endif %}</td>
         {# Why as chips, each with its sentence as the tooltip (Phase 17h); a row not classified
            since then shows the stored English. #}
         <td class="why">
@@ -110,7 +117,8 @@
             {% endfor %}
           {% endif %}
         </td>
-        <td class="col-state">{% if r.job_status == "running" %}<span class="st run">{{ t("status.drawing") }}</span>
+        <td class="col-state">{% if r.custom_override %}<span class="badge tone-accent" title="{{ tr('custom.locked') }}">{{ t("custom.badge") }}</span>
+          {% elif r.job_status == "running" %}<span class="st run">{{ t("status.drawing") }}</span>
           {% elif r.job_status == "queued" %}<span class="st q">{{ t("status.queued", kind=t("kind." ~ r.job_kind)) }}</span>
           {% elif r.latest_job == "failed" and r.pin != "never" %}<a class="st bad" href="/review">{{ t("status.in_review") }}</a>
           {% elif r.flagged %}<a class="st bad" href="/review">{{ t("status.sent_to_review") }}</a>
@@ -125,4 +133,5 @@
 </form>
 
 {% if pages > 1 %}<div class="pager-foot">{{ pager(f, pages, "/players", "jump-bottom") }}</div>{% endif %}
+{{ editor(career, search=true) }}
 {% endblock %}

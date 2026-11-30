@@ -104,10 +104,11 @@ def test_appearance_holds_age_looks_then_how_players_look(client: TestClient) ->
     # Every row of both tables: the look's number, name and prompt words (staff's too).
     for html in (players[0], others[0]):
         assert re.findall(r'<span class="look-no">(\d+)</span>', html) == [
-            str(n) for n in range(1, 11)
+            str(n) for n in range(1, 13)
         ]
         assert '<span class="look-name">Veteran look</span>' in html
-        assert ">mature female</span>" in html
+        assert '<span class="look-name">Senior look</span>' in html
+        assert ">older woman, graceful</span>" in html
     korean = appearance(client, **KOREAN_WINDOWS)
     assert '<h2 class="tab-title">외형</h2>' in korean and "<legend>나이 표현" in korean
 
@@ -124,13 +125,15 @@ def test_players_tables_are_custom_and_the_media_table_is_spread(client: TestCli
         assert f'data-shift="{table}"' not in tab
     # Its own labels, not the cutoffs' "Auto (top %)".
     assert "<span>Auto</span>" in tab and "<span>Custom</span>" in tab and "top %" not in tab
-    # The journalists' ages greyed: W04 to W10 over 30-60; how many with a picture have each.
-    media = {look: shown(tab, f"ages.media.{look}") for look in ("W03", "W04", "W05", "W10")}
+    # The journalists' ages greyed: W04 to W12 over 30-60; how many with a picture have each.
+    looks = ("W03", "W04", "W05", "W10", "W11", "W12")
+    media = {look: shown(tab, f"ages.media.{look}") for look in looks}
     assert media == {
-        "W03": "Not used", "W04": "30 and under", "W05": "31–36", "W10": "60 and over",
+        "W03": "Not used", "W04": "30 and under", "W05": "31–35", "W10": "52–55",
+        "W11": "56–59", "W12": "60 and over",
     }  # fmt: skip
-    counts = {look: shown(tab, f"ages.media.{look}.n") for look in ("W04", "W06", "W09", "W10")}
-    assert counts == {"W04": "1 now", "W06": "1 now", "W09": "1 now", "W10": "0 now"}  # 61: abroad
+    counts = {look: shown(tab, f"ages.media.{look}.n") for look in ("W04", "W07", "W10", "W12")}
+    assert counts == {"W04": "1 now", "W07": "1 now", "W10": "1 now", "W12": "0 now"}  # 61: abroad
     korean = appearance(client, **KOREAN_WINDOWS)
     assert shown(korean, "ages.media.W04.n") == "현재 1명"
     assert shown(korean, "ages.media.W04") == "30세 이하"

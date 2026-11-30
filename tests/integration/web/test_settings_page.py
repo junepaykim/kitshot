@@ -49,12 +49,16 @@ def test_age_looks_are_named_with_their_words_and_an_empty_cell_is_not_used(
         '<span class="look-no">1</span><span class="look-name">Child face</span></span>'
         f'<span class="look-words muted small" title="{WORDINGS["W01"].text}">child</span>'
     ) in page
-    assert '<span class="look-no">6</span><span class="look-name">Late youthful</span>' in page
+    assert '<span class="look-no">6</span><span class="look-name">Young adult</span>' in page
+    assert '<span class="look-no">11</span><span class="look-name">Middle-aged look</span>' in page
+    assert '<span class="look-no">12</span><span class="look-name">Senior look</span>' in page
     assert re.search(
         r'name="age.b.W03" data-key data-default="" value="" placeholder="Not used"', page
     )
     korean = unescape(client.get("/settings/advanced", headers=KOREAN_WINDOWS).text)
     assert '<span class="look-name">어린 얼굴</span>' in korean
+    assert '<span class="look-name">중년 외형</span>' in korean
+    assert '<span class="look-name">장년 외형</span>' in korean
     assert 'placeholder="사용 안 함"' in korean
     data = save(client, **{"age.b.W03": "17"})
     assert data["ok"] and data["fields"]["age.b.W03"]["text"] == "17"

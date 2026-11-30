@@ -12,6 +12,7 @@ from PIL import Image
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import masks
 from kitshot.persistence.settings import load_settings, set_overrides
+from kitshot.pipeline.custom_portraits import clear_portrait, normalize_picture, set_portrait
 from kitshot.pipeline.masking import MaskProcessor
 from kitshot.pipeline.sync import run_sync
 from kitshot.runtime.worker_service import WorkerService
@@ -112,6 +113,48 @@ def test_interrupt_resume_and_pick_during_mask_never_attaches_to_another_source(
     proc.process(conn, 1, data, task, lambda: True, lambda *_: None)
     assert masks.batch_status(conn, 1, masks.MODEL, data) == masks.MaskBatchStatus(1, 0, 0, 0, 0)
     assert not conn.execute("SELECT * FROM image_masks").fetchall()
+
+
+def test_custom_portrait_defers_the_ai_mask_even_if_registered_during_inference(
+    conn, config_file, source, monkeypatch
+):
+    settings = load_settings(conn, config_file)
+    data, master, image_id = source
+    png = normalize_picture(master.read_bytes())
+    batch = masks._batch
+
+    def register_before_enqueue(*args):
+        candidates = batch(*args)
+        set_portrait(conn, settings, 1, 1001, png)
+        return candidates
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(masks, "_batch", register_before_enqueue)
+        assert masks.enqueue_batch(conn, 1, masks.MODEL, data) == 0
+    clear_portrait(conn, settings, 1, 1001)
+    assert masks.enqueue_batch(conn, 1, masks.MODEL, data) == 1
+    stale = masks.claim(conn, 1, image_id)
+    assert stale
+
+    def register_during_inference(image):
+        set_portrait(conn, settings, 1, 1001, png)
+        return alpha(image)
+
+    proc = MaskProcessor(lambda _: register_during_inference)
+    proc.process(conn, 1, data, stale, lambda: True, lambda *_: None)
+    assert not masks.has_work(conn, 1) and masks.queued_count(conn, 1) == 0
+    assert masks.claim(conn, 1, image_id) is None
+    assert masks.batch_status(conn, 1, masks.MODEL, data) == masks.MaskBatchStatus(0, 0, 0, 0, 0)
+    assert not (data / "masks").exists()
+
+    clear_portrait(conn, settings, 1, 1001)
+    assert masks.has_work(conn, 1) and masks.queued_count(conn, 1) == 1
+    assert not masks.is_running(conn, stale)
+    task = masks.claim(conn, 1)
+    assert task and task.revision > stale.revision
+    proc = MaskProcessor(lambda _: alpha)
+    proc.process(conn, 1, data, task, lambda: True, lambda *_: None)
+    assert masks.batch_status(conn, 1, masks.MODEL, data).done == 1
 
 
 def test_missing_or_failed_mask_does_not_enqueue_a_redraw(conn, source):

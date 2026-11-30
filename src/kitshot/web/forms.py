@@ -19,14 +19,15 @@ from kitshot.core.settings_values import (
     CUTOFF_MODES,
     CUTOFF_SCOPES,
     DETAIL_SIZES,
+    FOOTBALL_CHOICES,
     GENERATION_GENDERS,
     LANGUAGE_CHOICES,
     MODEL_CHOICES,
+    MY_CLUB_TIER_CHOICES,
     PICTURE_BACKGROUNDS,
     PICTURE_HEIGHTS,
     PORTRAIT_FRAMINGS,
     THEME_CHOICES,
-    TIER_CHOICES,
 )
 from kitshot.i18n import ENGLISH, Translator
 from kitshot.persistence.settings import (
@@ -62,13 +63,14 @@ TABS: dict[str, tuple[str, ...]] = {
 who is picked; how pictures are drawn; who else gets one; how people look (Appearance, D10,
 Phase 17l); how Kitshot runs. Who counts ("eligibility") opens Cutoffs (Phase 17k)."""
 KEY_SECTIONS: dict[str, str] = {
+    "eligibility.football": "cutoffs",
     "eligibility.loaned_out_at_my_club": "cutoffs.my_club",
     "notifications.new_pictures": "schedule",
     "eligibility.continental_competition_ids": "database_ids",
     "newgen.fallback_min_unique_id": "database_ids",
 }
 """Settings shown in another section than their key's, and so maybe in another tab (Phase 17k):
-loaned-out players beside "Players I loaned out", the notification with Running, and the two
+the football choice beside the automatic range (user, 2026-11-29), loaned-out players beside "Players I loaned out", the notification with Running, and the two
 FM27 database IDs in one folded card at the bottom of System. Only where a setting is shown:
 its key, its history line and its label stay."""
 TAB_ANCHORS = {
@@ -100,6 +102,7 @@ LABELLED_IN_FULL = frozenset(
         "display.theme",
         "notifications.new_pictures",
         "updates.check",
+        "updates.show_whats_new",
     }
 )
 """Keys labelled by the whole key ("settings.label_in.<key>"); the others by their last part
@@ -115,10 +118,11 @@ CHOICES: dict[str, tuple[str, ...]] = {
     "background": PICTURE_BACKGROUNDS,
     "mode": CUTOFF_MODES,
     "scope": CUTOFF_SCOPES,
+    "football": FOOTBALL_CHOICES,
     "aspect": ASPECT_CHOICES,
-    "first_team": TIER_CHOICES,
-    "youth": TIER_CHOICES,
-    "loans": TIER_CHOICES,
+    "first_team": MY_CLUB_TIER_CHOICES,
+    "youth": MY_CLUB_TIER_CHOICES,
+    "loans": MY_CLUB_TIER_CHOICES,
     "from": tuple(WORDINGS),
     "to": tuple(WORDINGS),
     "age_mode": AGE_MODES,
@@ -136,7 +140,8 @@ INT_CHOICES: dict[str, tuple[int, ...]] = {
 the catalog's "settings.choice.<name>.<value>" if it has one, else the number. Any value the
 settings accept still is: a stored one outside the list stays selectable, marked as custom."""
 SEGMENTED = frozenset(
-    {"scope", "age_mode", "model", "generation_gender", "framing", "background", "aspect"}
+    {"scope", "football", "age_mode", "model", "generation_gender", "framing", "background"}
+    | {"aspect"}
 )
 """Short lists shown as a row of buttons (a radio group) instead of a drop-down list, by
 `choice_name`."""
@@ -152,11 +157,13 @@ BAND_TAGS = {
     "W03": "youthful face",
     "W04": "young teenage girl, round face",
     "W05": "young teenage girl",
-    "W06": "teenage girl",
-    "W07": "young adult woman",
-    "W08": "young woman, adult",
-    "W09": "adult woman, mature face",
-    "W10": "mature female",
+    "W06": "young adult woman",
+    "W07": "young woman, adult",
+    "W08": "adult woman, mature face",
+    "W09": "mature female, adult woman",
+    "W10": "mature female, older woman",
+    "W11": "middle-aged woman, subtle wrinkles",
+    "W12": "older woman, graceful",
 }
 """One or two words of each age wording's prompt, shown with its name (core.age.WORDINGS).
 Every table's looks draw these words, staff's and media's too (Phase 17l: they showed none)."""
@@ -183,6 +190,8 @@ def choice_name(key: str) -> str:
 
 def choice_label(name: str, value: str, t: Translator = ENGLISH) -> str:
     if name in TIER_KEYS:
+        if value == OFF:
+            return t("settings.choice.my_club_manual")
         return t(f"group.{value}")
     if name in LOOK_KEYS:
         return band_name(value, t)

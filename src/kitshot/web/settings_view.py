@@ -128,7 +128,7 @@ class LookCell:
 
 @dataclass(frozen=True, slots=True)
 class AgeColumn:
-    """An age table as the Appearance tab shows it: every look W01-W10, in order."""
+    """An age table as the Appearance tab shows it: every look W01-W12, in order."""
 
     table: str
     auto: bool

@@ -63,7 +63,12 @@ def install_security(app: FastAPI, templates: Jinja2Templates) -> None:
             if request.headers.get("sec-fetch-site") == "cross-site":
                 return Response("cross-site request refused", status_code=403)
             supplied = request.headers.get("x-csrf-token")
-            if supplied is None:
+            content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if (
+                supplied is None
+                and content_type in ("application/x-www-form-urlencoded", "multipart/form-data")
+                and not request.url.path.startswith("/custom-portraits/")
+            ):
                 # Cache the body before parsing so the downstream route can parse it too.
                 await request.body()
                 form = await request.form()
