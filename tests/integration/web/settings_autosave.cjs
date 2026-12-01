@@ -155,10 +155,13 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
   });
   class FormData extends Map { append(key, value) { this.set(key, value); } }
   const sessionStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => { storage.set(k, v); } };
-  vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), {
+  const context = vm.createContext({
     window, document, fetch, FormData, CSS: { escape: (s) => s }, setInterval() {}, setTimeout(fn) { timers.push(fn); }, sessionStorage,
     location: { pathname: "/settings/advanced", hash, reload() { reloads++; } },
   });
+  for (const scriptPath of process.argv.slice(2)) {
+    vm.runInContext(fs.readFileSync(scriptPath, "utf8"), context, { filename: scriptPath });
+  }
   return {
     mode, cutoff, preset, theme, requests, status, scopeFields, chooseScope, numbers, reloads: () => reloads,
     seg, pick, checked: () => seg.filter((r) => r.checked).map((r) => r.value).join(),

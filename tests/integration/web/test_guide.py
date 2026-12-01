@@ -282,7 +282,9 @@ def test_card_failure_updates_the_guide_until_an_explicit_retry(tmp_path: Path) 
 
 def test_a_half_typed_folder_survives_a_live_update(tmp_path: Path) -> None:
     client, _, _ = make_client(tmp_path, None)
-    script = client.get(re.search(r'src="(/static/app.js[^"]*)"', client.get("/").text)[1]).text
+    script = client.get(
+        re.search(r'src="(/static/app-live\.js[^"]*)"', client.get("/").text)[1]
+    ).text
     assert "input.value !== input.defaultValue" in script and "refocus" in script
 
 

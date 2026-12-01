@@ -154,10 +154,12 @@ def test_the_clocks_tick_in_the_page(setup: tuple[TestClient, WorkerService]) ->
     """The time a picture has taken and when the queue will be done (Phase 17e) move in the
     page itself; the server sends no event for them, and they are not a change of the part."""
     client, _ = setup
-    script = client.get(re.search(r'src="(/static/app.js[^"]*)"', client.get("/").text)[1]).text
-    assert 'new EventSource("/events")' in script
-    assert '"[data-since] [data-elapsed]"' in script and '"[data-done-in]"' in script
-    assert 'querySelectorAll("[data-elapsed], [data-done-in]")' in script  # key() blanks them
-    assert "new Intl.DateTimeFormat(LANG, shown)" in script
-    assert "progress[data-since]" not in script
-    assert "setInterval(refresh, 3000)" in script  # only without EventSource
+    home = client.get("/").text
+    core = client.get(re.search(r'src="(/static/app-core\.js[^"]*)"', home)[1]).text
+    live_js = client.get(re.search(r'src="(/static/app-live\.js[^"]*)"', home)[1]).text
+    assert 'new EventSource("/events")' in live_js
+    assert '"[data-since] [data-elapsed]"' in core and '"[data-done-in]"' in core
+    assert 'querySelectorAll("[data-elapsed], [data-done-in]")' in live_js  # key() blanks them
+    assert "new Intl.DateTimeFormat(LANG, shown)" in core
+    assert "progress[data-since]" not in core + live_js
+    assert "setInterval(refresh, 3000)" in live_js  # only without EventSource

@@ -211,7 +211,7 @@ def test_the_candidates_side_by_side_with_the_picture_fm27_shows(env: Env) -> No
     assert dialog is not None
     assert f'<img data-src="/pictures/{current}" alt="Now in FM27">' in dialog[0]
     assert f'<a href="/pictures/{current}" data-lightbox="compare-{ONE}"' in dialog[0]
-    script = env.client.get(re.search(r'src="(/static/app.js[^"]*)"', page)[1]).text
+    script = env.client.get(re.search(r'src="(/static/app-ui\.js[^"]*)"', page)[1]).text
     assert "dialog.showModal()" in script and "img.dataset.src" in script
 
 

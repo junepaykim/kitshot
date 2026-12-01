@@ -35,15 +35,26 @@ from kitshot.web.forms import describe_key, label_parts
 TABS = ("cutoffs", "quality", "targets", "appearance", "system")
 
 
+APP_SCRIPTS = (
+    "app-core.js",
+    "app-live.js",
+    "app-ui.js",
+    "app-lightbox.js",
+    "app-settings.js",
+    "app-club.js",
+)
+
+
 def test_autosave_waits_for_edits_before_reload() -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node.js is needed to exercise browser JavaScript")
+    static = ROOT / "src/kitshot/web/static"
     run_quiet(
         [
             node,
             Path(__file__).with_name("settings_autosave.cjs"),
-            ROOT / "src/kitshot/web/static/app.js",
+            *(static / name for name in APP_SCRIPTS),
         ],
         check=True,
         timeout=15,

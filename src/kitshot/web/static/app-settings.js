@@ -1,0 +1,497 @@
+// Kitshot settings and form helpers: autosave, cutout status, history drawer, tabs, and filter/folder forms.
+"use strict";
+
+// Settings: each change is saved as it is made; there is no Apply button. The server keeps
+// what every change replaced, so Undo, Redo and the Recent changes list can put it back. The
+// Advanced page has one form per tab (Phase 16h); they save as one, one change at a time.
+(function autosave() {
+  const forms = Array.from(document.querySelectorAll("form[data-autosave]"));
+  if (!forms.length) return;
+  const token = forms[0].querySelector('input[name="csrf_token"]').value;
+  const status = document.querySelector("[data-save-status]");
+  const history = document.getElementById("history");
+  const undoButton = document.querySelector("[data-undo]");
+  const redoButton = document.querySelector("[data-redo]");
+  const historyOpener = document.querySelector("[data-history-open]");
+  const legend = document.querySelector("[data-changed-legend]");
+  const inputs = new Map();
+  // A segmented control (Phase 17j) is a radio group: one setting, its first button stands for it.
+  const segments = new Map();
+  forms.forEach((form) => form.querySelectorAll("[data-key]").forEach((el) => {
+    if (el.type === "radio") segments.set(el.name, (segments.get(el.name) || []).concat(el));
+    if (el.type !== "radio" || !inputs.has(el.name)) inputs.set(el.name, el);
+  }));
+  const within = (selector) => forms.flatMap((form) => Array.from(form.querySelectorAll(selector)));
+  const read = (el) => {
+    if (el.type === "radio") {
+      const on = segments.get(el.name).find((r) => r.checked);
+      return on ? on.value : "";
+    }
+    return el.type === "checkbox" ? (el.checked ? "on" : "") : el.value.trim();
+  };
+  const write = (el, value) => {
+    if (el.type === "radio") segments.get(el.name).forEach((r) => { r.checked = r.value === value; });
+    else if (el.type === "checkbox") el.checked = value === "on";
+    else el.value = value;
+  };
+  // What the server holds for each field, as the field would show it.
+  const saved = new Map(Array.from(inputs, ([name, el]) => [name, read(el)]));
+  const dirty = () => Array.from(inputs.values()).filter((el) => read(el) !== saved.get(el.name));
+  let saving = null;
+  let queued = false;
+  let leaving = false;
+  let reloading = false;
+
+  const say = (text, kind) => {
+    status.textContent = text;
+    status.className = "save-status" + (kind ? " " + kind : "");
+  };
+  const fieldOf = (el) => el.closest("[data-field]");
+  const showError = (el, message) => {
+    const field = fieldOf(el);
+    if (!field) return;
+    field.classList.toggle("error", Boolean(message));
+    field.querySelector("[data-error]").textContent = message ? " · " + message : "";
+  };
+  // The Basic page shows no default beside its fields.
+  const showChanged = (el, changed) => {
+    const field = fieldOf(el);
+    if (!field) return;
+    field.classList.toggle("changed", changed);
+    field.querySelectorAll("[data-dot], [data-use-default]").forEach((x) => { x.hidden = !changed; });
+  };
+  // The bar says what the dot means only while a setting differs from its default.
+  const showLegend = () => {
+    if (legend) legend.hidden = !document.querySelector("[data-field].changed");
+  };
+  // A stepper's − and + (Phase 17j), each turned off at its end.
+  const steps = within("[data-step-of]");
+  const showSteps = () => steps.forEach((button) => {
+    const el = inputs.get(button.dataset.stepOf);
+    const n = Number(el.value);
+    button.disabled = Number(button.dataset.step) < 0 ? n <= Number(el.min) : n >= Number(el.max);
+  });
+  steps.forEach((button) => { button.hidden = false; });
+  // A preset (Basic page) is a radio group: the choice sent, then the one the values match.
+  const chosen = new Map();
+  // All −1 / All +1 on a custom age table (Phase 17l): years to move it by, sent with the next
+  // save as "shift.age.<table>"; the server moves every used age, as one change to undo.
+  const shifts = new Map();
+  within("[data-age-shift]").forEach((group) => { group.hidden = false; });
+  const unsaved = () => dirty().length > 0 || chosen.size > 0 || shifts.size > 0;
+  const radios = (kind) => within(`[data-preset][name="preset.${kind}"]`);
+  const showPreset = (kind, name) => {
+    radios(kind).forEach((r) => { r.checked = r.value === name; });
+    within(`[data-custom="${kind}"]`).forEach((custom) => { custom.hidden = name !== null; });
+  };
+
+  const scope = inputs.get("cutoffs.scope");
+  const scopedFields = within("[data-min-scope]");
+  const tierSummary = document.querySelector('[data-part="tier-summary"]');
+  const numbers = () => tierSummary && tierSummary.querySelector("[data-tier-numbers]");
+  let committedCounts = numbers()?.innerHTML;
+  let estimatesValid = true;
+  const showEstimate = () => {
+    if (!scope || !tierSummary) return;
+    const node = numbers();
+    if (!node) return;
+    const value = read(scope);
+    const canPreview = estimatesValid && value !== saved.get(scope.name)
+      && !dirty().some((el) => el !== scope) && !chosen.size && !shifts.size;
+    const preview = canPreview && tierSummary.querySelector(`template[data-scope-preview="${value}"]`);
+    node.innerHTML = preview ? preview.innerHTML : committedCounts;
+  };
+  const invalidateEstimate = () => {
+    estimatesValid = false;
+    showEstimate();
+  };
+  const showScope = () => {
+    if (!scope) return;
+    showEstimate();
+    const current = read(scope);
+    scopedFields.forEach((field) => {
+      const off = field.hasAttribute("data-unavailable")
+        || (current !== "all" && current !== field.dataset.minScope);
+      field.classList.toggle("off", off);
+      field.querySelectorAll("input, select, button").forEach((el) => { el.disabled = off; });
+    });
+  };
+
+  document.addEventListener("selection:revision", (event) => {
+    // A sync or an edit in another window can change the population behind the preview.
+    // Our own in-flight save sends fresh estimates with its committed result.
+    const node = numbers();
+    if (node && !saving && event.detail !== node.dataset.selectionRev) invalidateEstimate();
+  });
+
+  async function saveDirty() {
+    const fields = dirty();
+    const picked = new Map(chosen);
+    const moved = new Map(shifts);
+    if (!fields.length && !picked.size && !moved.size) return true;
+    if (fields.some((el) => el !== scope) || picked.size || moved.size) invalidateEstimate();
+    say(text("js.saving"));
+    const body = new FormData();
+    const posted = new Map(fields.map((el) => [el.name, read(el)]));
+    posted.forEach((value, name) => body.append(name, value));
+    picked.forEach((value, name) => body.append(name, value));
+    moved.forEach((years, table) => body.append("shift.age." + table, String(years)));
+    // Sent once, whatever the answer: clicks made meanwhile go with the next save.
+    moved.forEach((years, table) => {
+      const left = (shifts.get(table) || 0) - years;
+      if (left) shifts.set(table, left); else shifts.delete(table);
+    });
+    try {
+      const res = await fetch("/settings/save", {
+        method: "POST",
+        body,
+        headers: { "X-CSRF-Token": token, "Accept": "application/json" },
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      fields.forEach((el) => showError(el, data.errors && data.errors[el.name]));
+      picked.forEach((_, name) => {
+        const radio = within(`[data-preset][name="${name}"]`)[0];
+        if (radio) showError(radio, data.errors && data.errors[name]);
+      });
+      if (!data.ok) {
+        invalidateEstimate();
+        say(data.error, "bad");
+        return false;
+      }
+      for (const [name, f] of Object.entries(data.fields)) {
+        const el = inputs.get(name);
+        if (!el) continue;
+        const shown = el.type === "checkbox" ? (f.value ? "on" : "") : f.text;
+        // Show the value as stored, unless it was edited again while this save was on its way.
+        if (read(el) === (posted.get(name) ?? saved.get(name))) write(el, shown);
+        saved.set(name, shown);
+        showChanged(el, f.changed);
+      }
+      syncTicks();
+      showSteps();
+      showScope();
+      showLegend();
+      picked.forEach((value, name) => {
+        if (chosen.get(name) === value) chosen.delete(name);
+      });
+      Object.entries(data.presets || {}).forEach(([kind, name]) => {
+        if (!chosen.has("preset." + kind)) showPreset(kind, name);
+      });
+      say(data.message, data.changed ? "ok" : "");
+      if (data.reload) reloading = true;
+      // What each cutoff gives in the latest save, and the counts and lists it changes.
+      Object.entries(data.effective || {}).forEach(([key, value]) => {
+        document.querySelectorAll(`[data-effective="${CSS.escape(key)}"]`).forEach((el) => { el.textContent = value; });
+      });
+      Object.entries(data.parts || {}).forEach(([name, html]) => {
+        document.querySelectorAll(`[data-part="${CSS.escape(name)}"]`).forEach((el) => { el.innerHTML = html; });
+      });
+      if (data.parts && "tier-summary" in data.parts) {
+        committedCounts = numbers()?.innerHTML;
+        estimatesValid = true;
+        showEstimate();
+      }
+      if (history) {
+        history.innerHTML = data.history_html;
+        localTimes(history);
+      }
+      if (historyOpener && typeof data.history_count === "number") {
+        historyOpener.textContent = text("settings.history", { count: data.history_count });
+      }
+      undoButton.disabled = !data.can_undo;
+      redoButton.disabled = !data.can_redo;
+      return true;
+    } catch (e) {
+      invalidateEstimate();
+      say(text("js.no_answer"), "bad");
+      return false;
+    }
+  }
+  async function drain() {
+    do {
+      queued = false;
+      if (!await saveDirty() && !queued) return;  // keep failed edits visible for correction/retry
+    } while (queued || (reloading && unsaved()));
+    if (reloading) {
+      leaving = true;
+      location.reload();
+    }
+  }
+  function save() {
+    queued = true;
+    if (!saving) saving = drain().finally(() => { saving = null; });
+    return saving;
+  }
+
+  // A list of groups shown as tick boxes: the hidden field holds "a, c" and is what is saved.
+  const syncTicks = () => {
+    within("[data-group-of]").forEach((box) => {
+      const field = inputs.get(box.dataset.groupOf);
+      if (field) box.checked = field.value.split(/[,\s]+/).includes(box.value);
+    });
+  };
+  forms.forEach((form) => {
+    form.addEventListener("change", (e) => {
+      const box = e.target.closest("[data-group-of]");
+      if (!box) return;
+      const name = box.dataset.groupOf;
+      const field = inputs.get(name);
+      field.value = within(`[data-group-of="${name}"]`)
+        .filter((b) => b.checked).map((b) => b.value).join(", ");
+    }, true);
+    form.addEventListener("change", (e) => {
+      if (e.target.name === "cutoffs.scope") showScope();
+      if (e.target.matches("[data-preset]")) chosen.set(e.target.name, e.target.value);
+    }, true);
+    form.addEventListener("change", save);
+    form.addEventListener("submit", (e) => { e.preventDefault(); save(); });
+    form.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target.matches("input")) { e.preventDefault(); save(); }
+    });
+    form.addEventListener("click", (e) => {
+      const shift = e.target.closest("[data-shift]");
+      if (shift) {
+        const table = shift.dataset.shift;
+        const years = (shifts.get(table) || 0) + Number(shift.dataset.step);
+        if (years) shifts.set(table, years); else shifts.delete(table);
+        save();
+        return;
+      }
+      const step = e.target.closest("[data-step-of]");
+      if (step) {
+        // As if the number were typed: one up or down, kept within the limits, then saved.
+        const el = inputs.get(step.dataset.stepOf);
+        const now = el.value.trim() === "" ? Number(el.dataset.default) : Number(el.value);
+        const next = Math.round((Number.isFinite(now) ? now : Number(el.dataset.default)) + Number(step.dataset.step));
+        el.value = String(Math.min(Number(el.max), Math.max(Number(el.min), next)));
+        showSteps();
+        save();
+        return;
+      }
+      const button = e.target.closest("[data-use-default]");
+      if (!button) return;
+      e.preventDefault();
+      const el = fieldOf(button).querySelector("[data-key]");
+      write(el, el.dataset.default);
+      if (el === scope) showScope();
+      syncTicks();
+      showSteps();
+      save();
+    });
+    form.addEventListener("input", showSteps);
+  });
+  showSteps();
+
+  // Undo, Redo, Reset and "undo back to here" wait for a save on its way, so they act on it.
+  document.addEventListener("submit", async (e) => {
+    const target = e.target;
+    if (leaving || !target.matches("form[data-settings-action]")) return;
+    e.preventDefault();
+    const submitter = e.submitter;
+    await save();
+    if (unsaved() && !window.confirm(text("js.unsaved_confirm"))) return;
+    // Come back to the same tab.
+    const next = target.querySelector('input[name="next"]');
+    if (next && location.hash && next.value.startsWith(location.pathname)) {
+      next.value = location.pathname + location.hash;
+    }
+    leaving = true;
+    // In a task of its own: after a real click the browser is still sending this submit event
+    // when a save with nothing to wait for settles, and a form ignores requestSubmit until then.
+    setTimeout(() => target.requestSubmit(submitter), 0);
+  });
+  window.addEventListener("beforeunload", (e) => {
+    if (!leaving && (saving || unsaved())) { e.preventDefault(); e.returnValue = ""; }
+  });
+})();
+
+// Model availability and the active career's queue can change while Settings is open.
+(function cutoutStatus() {
+  const box = document.querySelector("[data-cutout-status]");
+  if (!box) return;
+  const control = box.closest(".portrait-style");
+  const selected = () => control.querySelector('[name="picture.background"]:checked')?.value === "cutout";
+  let timer;
+  let busy = false;
+  let displayed = box.innerHTML.trim();
+  function schedule() {
+    clearTimeout(timer);
+    if (selected() && !document.hidden) {
+      timer = setTimeout(refresh, box.querySelector("[data-cutout-progress]") ? 3000 : 30000);
+    }
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    if (busy || !selected() || document.hidden) return;
+    busy = true;
+    try {
+      const res = await fetch("/settings/cutout/status", { cache: "no-store" });
+      if (res.ok) {
+        const html = await res.text();
+        if (selected() && html.trim() !== displayed) {
+          displayed = html.trim();
+          box.innerHTML = html;
+        }
+      }
+    } catch { /* Keep the last status if the app is restarting. */ } finally {
+      busy = false;
+      schedule();
+    }
+  }
+  control.addEventListener("change", (e) => {
+    if (e.target.name === "picture.background") refresh();
+  });
+  control.addEventListener("click", (e) => {
+    const reset = e.target.closest("[data-use-default]");
+    if (reset?.closest("[data-field]")?.querySelector('[name="picture.background"]')) {
+      setTimeout(refresh, 0);
+    }
+  });
+  document.addEventListener("visibilitychange", refresh);
+  schedule();
+})();
+
+// Recent changes in a drawer at the right of the Advanced page (Phase 17j). History (N) in the bar
+// opens and closes it; × and Esc close it. "Undo" on an entry works from inside it (the settings
+// script above waits for a save on its way). It stays open after the page reloads, as after an
+// Undo, while the window is open. Without the script it is at the bottom of the page and
+// History (N) is a link to it.
+(function historyDrawer() {
+  const drawer = document.querySelector("[data-history-drawer]");
+  const opener = document.querySelector("[data-history-open]");
+  if (!drawer || !opener) return;
+  const closer = drawer.querySelector("[data-history-close]");
+  const KEY = "kitshot.history-open";
+  let remembered = false;
+  try { remembered = sessionStorage.getItem(KEY) === "1"; } catch (e) { /* no storage */ }
+  document.documentElement.classList.add("drawer-on");
+  closer.hidden = false;
+  const set = (open, focus) => {
+    drawer.hidden = !open;
+    opener.setAttribute("aria-expanded", String(open));
+    opener.classList.toggle("on", open);
+    try { sessionStorage.setItem(KEY, open ? "1" : "0"); } catch (e) { /* no storage */ }
+    if (focus) (open ? closer : opener).focus();
+  };
+  opener.addEventListener("click", (e) => {
+    e.preventDefault();
+    set(drawer.hidden, true);
+  });
+  closer.addEventListener("click", () => set(false, true));
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || drawer.hidden || document.querySelector("dialog[open]")) return;
+    set(false, drawer.contains(document.activeElement));
+  });
+  set(remembered || location.hash === "#history", false);
+})();
+
+// The Advanced settings page's tabs (Phase 16h): one shows at a time and the address keeps it
+// (#tab-quality). An anchor from before the tabs (#about, #section-age-b) opens its tab. Without
+// the script every tab shows, one under the other.
+(function settingsTabs() {
+  const nav = document.querySelector("[data-tab-pills]");
+  if (!nav) return;
+  const panels = Array.from(document.querySelectorAll("[data-tab-panel]"));
+  if (!panels.length) return;
+  let anchors = {};
+  try { anchors = JSON.parse(nav.dataset.anchors || "{}"); } catch (e) { /* none */ }
+  document.documentElement.classList.add("tabs-on");
+  const names = panels.map((p) => p.dataset.tabPanel);
+  const show = (name) => {
+    if (!names.includes(name)) name = names[0];
+    panels.forEach((p) => { p.hidden = p.dataset.tabPanel !== name; });
+    nav.querySelectorAll("[data-tab]").forEach((a) => {
+      const on = a.dataset.tab === name;
+      a.classList.toggle("on", on);
+      if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    });
+  };
+  // The tab an address names, and the element to scroll to.
+  const target = () => {
+    const id = decodeURIComponent(location.hash.slice(1));
+    if (!id || id === "history") return null;
+    // An old tab's name opens the tab that holds it now (#tab-ages: Appearance, Phase 17l).
+    if (id.startsWith("tab-")) {
+      const tab = id.slice(4);
+      return { tab: names.includes(tab) ? tab : (anchors[tab] || tab), el: null };
+    }
+    const el = document.getElementById(id);
+    const panel = el && el.closest("[data-tab-panel]");
+    if (panel) return { tab: panel.dataset.tabPanel, el };
+    const top = id.startsWith("section-") ? id.slice(8).split("-")[0] : id;
+    return anchors[top] ? { tab: anchors[top], el: null } : null;
+  };
+  const apply = () => {
+    const found = target();
+    show(found ? found.tab : names[0]);
+    if (found && found.el) found.el.scrollIntoView({ block: "start" });
+  };
+  nav.addEventListener("click", (e) => {
+    const link = e.target.closest("[data-tab]");
+    if (!link) return;
+    e.preventDefault();
+    history.replaceState(null, "", "#tab-" + link.dataset.tab);
+    show(link.dataset.tab);
+  });
+  window.addEventListener("hashchange", apply);
+  apply();
+})();
+
+// Open folder (Phase 17i, 17k): the server shows one of Kitshot's folders in Explorer, by name,
+// and the page stays. Why it could not is said in the note beside the button: the card's
+// ([data-notes]) or the page header's.
+document.querySelectorAll("form[data-open-folder]").forEach((form) => {
+  const scope = form.closest("[data-notes], .page-head");
+  const note = scope && scope.querySelector("[data-note]");
+  const say = (words) => {
+    if (!note) return;
+    note.textContent = words;
+    clearTimeout(note._clear);
+    note._clear = setTimeout(() => { note.textContent = ""; }, 4000);
+  };
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const body = new URLSearchParams(new FormData(form));
+      const { data, status } = await postForm(form.action, form, body);
+      if (data && !data.ok) say(data.error || text("js.quick_reload"));
+      else if (!data) say(failText(status));
+    } catch (err) {
+      say(text("js.quick_no_answer"));
+    }
+  });
+});
+
+// FM27's folder (Phase 17k): no Change button. A typed folder applies on Enter, or when the box
+// is left for something else on the page; Browse sends the box as where its window starts.
+document.querySelectorAll("form[data-folder-apply]").forEach((form) => {
+  const box = form.querySelector('input[name="folder"]');
+  if (!box) return;
+  box.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.isComposing) return;
+    e.preventDefault();  // not Browse, the form's first button
+    form.requestSubmit();
+  });
+  box.addEventListener("blur", (e) => {
+    if (!document.hasFocus()) return;  // another window: the box is not left yet
+    if (e.relatedTarget && form.contains(e.relatedTarget)) return;  // Browse
+    if (!box.value.trim() || box.value === box.defaultValue) return;
+    form.requestSubmit();
+  });
+});
+
+// A filter form that applies itself: a list choice at once, the search box on Enter (Gallery).
+// Fields left at their default (an empty box, a list's first choice) stay out of the address.
+document.querySelectorAll("form[data-autosubmit]").forEach((form) => {
+  form.addEventListener("change", (e) => { if (e.target.matches("select")) form.requestSubmit(); });
+  form.addEventListener("submit", () => {
+    form.querySelectorAll("input[name], select[name]").forEach((el) => {
+      el.disabled = el.matches("select") ? el.selectedIndex === 0 : !el.value.trim();
+    });
+  });
+  // Back to a page kept by the browser: the fields work again.
+  window.addEventListener("pageshow", () => {
+    form.querySelectorAll("[name]").forEach((el) => { el.disabled = false; });
+  });
+});

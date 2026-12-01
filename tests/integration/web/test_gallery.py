@@ -181,10 +181,11 @@ def test_a_new_picture_reaches_an_open_wall(env: Env) -> None:
     assert part.lstrip().startswith('<div class="list-head" id="wall-count">')
     assert '<section id="wall-grid" data-pictures>' in part and "<html" not in part
     # The page's script merges the wall like the dashboard's latest pictures.
-    script = env.client.get(re.search(r'src="(/static/app.js[^"]*)"', page)[1]).text
-    assert 'old.hasAttribute("data-pictures")' in script
-    assert '["status", "log", "pictures"]' in script
-    assert "form[data-autosubmit]" in script
+    live_js = env.client.get(re.search(r'src="(/static/app-live\.js[^"]*)"', page)[1]).text
+    settings_js = env.client.get(re.search(r'src="(/static/app-settings\.js[^"]*)"', page)[1]).text
+    assert 'old.hasAttribute("data-pictures")' in live_js
+    assert '["status", "log", "pictures"]' in live_js
+    assert "form[data-autosubmit]" in settings_js
 
 
 # The page's script asks for JSON; its form token goes in a header (the client holds it).
@@ -277,7 +278,7 @@ def test_send_to_review_from_a_card(env: Env) -> None:
     assert '<a href="/players/1001">Mine Alpha</a> <span class="badge tone-accent' in review
     assert '<span class="count badge badge-count">1</span>' in review  # the sidebar's count
     page = env.client.get("/gallery").text  # the card shows the answer's own note
-    script = env.client.get(re.search(r'src="(/static/app.js[^"]*)"', page)[1]).text
+    script = env.client.get(re.search(r'src="(/static/app-core\.js[^"]*)"', page)[1]).text
     assert 'say(data.note || text("js.queued"), "ok", data.message)' in script
 
 
@@ -393,9 +394,11 @@ def test_a_card_names_the_role_and_keeps_the_time_for_its_tooltip(env: Env) -> N
     assert f'data-made="{made}" title="{made[:16].replace("T", " ")} 생성"' in korean
     texts = re.search(r'<script type="application/json" id="texts">(.*?)</script>', page)[1]
     assert '"gallery.made": "Made {time}"' in texts and '"js.queued": "Queued"' in texts
-    script = env.client.get(re.search(r'src="(/static/app.js[^"]*)"', page)[1]).text
-    for piece in ("[data-made][title]", "link.dataset.made", '"lb-when"'):
-        assert piece in script, piece
+    core_js = env.client.get(re.search(r'src="(/static/app-core\.js[^"]*)"', page)[1]).text
+    lightbox_js = env.client.get(re.search(r'src="(/static/app-lightbox\.js[^"]*)"', page)[1]).text
+    assert "[data-made][title]" in core_js
+    for piece in ("link.dataset.made", '"lb-when"'):
+        assert piece in lightbox_js, piece
 
 
 def test_clear_is_a_button_while_a_filter_is_on(env: Env) -> None:
@@ -419,14 +422,15 @@ def test_quick_actions_come_with_the_wall_and_keep_through_live_updates(env: Env
         r'<form class="thumb-acts".*?</form>', page, re.DOTALL
     )
     assert all('name="csrf_token"' in f and 'name="career_id"' in f for f in forms)
-    script = env.client.get(re.search(r'src="(/static/app.js[^"]*)"', page)[1]).text
+    core_js = env.client.get(re.search(r'src="(/static/app-core\.js[^"]*)"', page)[1]).text
+    live_js = env.client.get(re.search(r'src="(/static/app-live\.js[^"]*)"', page)[1]).text
     for piece in (
         'form.matches("form[data-quick]")',
         '"X-CSRF-Token": form.querySelector(\'input[name="csrf_token"]\').value',
         '"Accept": "application/json"',
-        "focused.focus({ preventScroll: true })",
         '"js.quick_reload"',
     ):
-        assert piece in script, piece
+        assert piece in core_js, piece
+    assert "focused.focus({ preventScroll: true })" in live_js
     style = env.client.get(re.search(r'href="(/static/style.css[^"]*)"', page)[1]).text
     assert ".thumb-frame:hover .thumb-acts, .thumb-acts:focus-within { opacity: 1; }" in style

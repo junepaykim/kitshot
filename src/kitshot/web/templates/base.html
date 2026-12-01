@@ -7,7 +7,12 @@
 <title>{% block title %}{{ t("app.name") }}{% endblock %} · {{ t("app.name") }}</title>
 <link rel="icon" type="image/svg+xml" href="/static/kitshot.svg?v={{ static_version }}">
 <link rel="stylesheet" href="/static/style.css?v={{ static_version }}">
-<script src="/static/app.js?v={{ static_version }}" defer></script>
+<script src="/static/app-core.js?v={{ static_version }}" defer></script>
+<script src="/static/app-live.js?v={{ static_version }}" defer></script>
+<script src="/static/app-ui.js?v={{ static_version }}" defer></script>
+<script src="/static/app-lightbox.js?v={{ static_version }}" defer></script>
+<script src="/static/app-settings.js?v={{ static_version }}" defer></script>
+<script src="/static/app-club.js?v={{ static_version }}" defer></script>
 <script type="application/json" id="texts">{{ js_texts|tojson }}</script>
 </head>
 <body>
@@ -57,7 +62,7 @@
 {% block content %}{% endblock %}
 </main>
 </div>
-{# Every picture opens here, over the page (Phase 17b): links marked data-lightbox (app.js). #}
+{# Every picture opens here, over the page (Phase 17b): links marked data-lightbox (app-lightbox.js). #}
 <dialog class="lightbox" id="lightbox" aria-label="{{ tr('lightbox.title') }}">
   <div class="lb-stage"><img class="lb-img" alt="" draggable="false"></div>
   <div class="lb-tools">
@@ -69,7 +74,7 @@
   <p class="lb-caption" hidden></p>
 </dialog>
 {# What's new (bundled notes, web/whats_new.py): opens by itself once after an update, or from
-   the version in the sidebar. Closing it tells /whats-new/seen (app.js). #}
+   the version in the sidebar. Closing it tells /whats-new/seen (app-core.js). #}
 {% if whats_new %}{% set wn = whats_new %}
 <dialog class="whats-new" id="whats-new" aria-labelledby="whats-new-title"{{ " data-auto" if wn.auto }}>
   <div class="wn-head">

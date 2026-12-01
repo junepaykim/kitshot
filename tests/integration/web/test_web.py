@@ -182,7 +182,8 @@ def test_every_picture_opens_in_the_lightbox(env: Env) -> None:
 
     korean = env.client.get(f"/players/{MINE}", headers=KOREAN_WINDOWS).text
     assert 'aria-label="그림 크게 보기"' in korean and ">원래 크기</button>" in korean
-    script = env.client.get(re.search(r'src="(/static/app.js[^"]*)"', page)[1]).text
+    core_js = env.client.get(re.search(r'src="(/static/app-core\.js[^"]*)"', page)[1]).text
+    lightbox_js = env.client.get(re.search(r'src="(/static/app-lightbox\.js[^"]*)"', page)[1]).text
     for piece in (
         'closest("a[data-lightbox]")',
         "{ passive: false }",  # the wheel zooms the picture, not the page
@@ -190,9 +191,9 @@ def test_every_picture_opens_in_the_lightbox(env: Env) -> None:
         'e.key === "0"',
         '"dblclick"',
         "opener.focus(",
-        "form[data-pager]",
     ):
-        assert piece in script, piece
+        assert piece in lightbox_js, piece
+    assert "form[data-pager]" in core_js
 
 
 def test_only_outside_pages_open_in_the_web_browser() -> None:
@@ -1106,8 +1107,24 @@ def test_pages_link_the_script_and_styles_by_version(env: Env) -> None:
 
     version = static_version(HERE / "static")
     page = env.client.get("/settings/advanced").text
-    assert f'/static/app.js?v={version}"' in page and f'/static/style.css?v={version}"' in page
-    assert env.client.get(f"/static/app.js?v={version}").status_code == 200
+    expected_scripts = (
+        "app-core.js",
+        "app-live.js",
+        "app-ui.js",
+        "app-lightbox.js",
+        "app-settings.js",
+        "app-club.js",
+    )
+    assert f'/static/style.css?v={version}"' in page
+    assert "/static/app.js" not in page
+    positions = []
+    for name in expected_scripts:
+        tag = f'<script src="/static/{name}?v={version}" defer></script>'
+        assert tag in page, name
+        positions.append(page.index(tag))
+        assert env.client.get(f"/static/{name}?v={version}").status_code == 200
+    assert positions == sorted(positions)
+    assert env.client.get("/static/app.js").status_code == 404
 
 
 def test_pages_carry_the_kitshot_name_and_mark(

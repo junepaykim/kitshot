@@ -560,7 +560,7 @@ def test_groups_and_terms_say_what_they_mean_on_hover(drawn: TestClient) -> None
         'data-tip="Set by hand to a group, or to never draw, instead of following the rules.">Pinned<'
         in english
     )
-    script = drawn.get(re.search(r'src="(/static/app.js[^"]*)"', drawn.get("/").text)[1]).text
+    script = drawn.get(re.search(r'src="(/static/app-ui\.js[^"]*)"', drawn.get("/").text)[1]).text
     # ⓘ tips share the floating box, kept inside the window (user, 2026-11-22).
     assert 'closest("[data-tip], .info")' in script and 'tip.className = "hover-tip"' in script
 
@@ -716,7 +716,7 @@ def test_the_worker_buttons_answer_the_script_and_the_page_stays(
     assert worker.skipped == [99]
     r = client.post("/worker/pause", data={"next": "/gallery"}, headers=script)
     assert r.json() == {"ok": True, "message": None} and worker.current_status.paused
-    page = client.get(re.search(r'src="(/static/app.js[^"]*)"', client.get("/").text)[1]).text
+    page = client.get(re.search(r'src="(/static/app-core\.js[^"]*)"', client.get("/").text)[1]).text
     assert 'form[method="post"][action^="/worker/"]' in page
     client.close()
 
