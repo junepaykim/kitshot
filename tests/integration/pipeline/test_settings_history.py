@@ -410,28 +410,32 @@ def test_save_sync_keeps_a_settings_edit_made_while_reading_the_snapshot(
         assert (obsolete_pack / "config.xml").read_text(encoding="utf-8") == config_xml([])
 
 
-def test_a_change_saved_before_phase_16_can_be_undone_after_it(conn: sqlite3.Connection) -> None:
-    """The old keys are converted in the overrides and in the history together (Phase 16):
-    undoing an old "CA above 150" puts back the default "at least" cut."""
+def test_a_converted_setting_change_can_be_undone_after_rename(conn: sqlite3.Connection) -> None:
+    """Converted keys are updated in the overrides and in the history together:
+    undoing an old `eligibility.mens_football_only = false` restores the default `"men"`."""
     import json as _json
 
     from kitshot.persistence.db import rename_settings
 
     conn.execute(
-        "INSERT INTO settings (key, value, updated_at) VALUES ('groups.a.ca_above', '150', 'then')"
+        "INSERT INTO settings (key, value, updated_at)"
+        " VALUES ('eligibility.mens_football_only', 'false', 'then')"
     )
     conn.execute(
         "INSERT INTO settings_history (at, label, before, after) VALUES ('then', 'edit', ?, ?)",
-        (_json.dumps({"groups.a.ca_above": None}), _json.dumps({"groups.a.ca_above": 150})),
+        (
+            _json.dumps({"eligibility.mens_football_only": None}),
+            _json.dumps({"eligibility.mens_football_only": False}),
+        ),
     )
     assert rename_settings(conn) == 1
-    assert load_settings(conn).cutoffs.everywhere["a_ca"] == 151  # the same people as "> 150"
+    assert load_settings(conn).eligibility.football == "all"
     out = history.undo(conn)
-    assert [e.after for e in out.entries] == [{"cutoffs.everywhere.a_ca": 151}]
+    assert [e.after for e in out.entries] == [{"eligibility.football": "all"}]
     assert read_overrides(conn) == {}
-    assert load_settings(conn).cutoffs.everywhere["a_ca"] == 165
+    assert load_settings(conn).eligibility.football == "men"
     history.redo(conn)
-    assert read_overrides(conn) == {"cutoffs.everywhere.a_ca": 151}
+    assert read_overrides(conn) == {"eligibility.football": "all"}
 
 
 # --- age tables: Auto for every table, All -1 / All +1 (Phase 17l) -----------------------------
