@@ -456,13 +456,15 @@ def test_a_photo_scan_during_render_stops_only_automatic_jobs(
 def test_pin_persists_publication_intent_on_a_disk_error(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from kitshot.pipeline import manual_common
+
     env.draw(JobFilter(groups=frozenset({"a"})))
 
     def interrupted(*args, **kwargs):
         assert publication.pending(env.conn)
         raise OSError("pack unavailable")
 
-    monkeypatch.setattr(manual, "publish_active", interrupted)
+    monkeypatch.setattr(manual_common, "publish_active", interrupted)
     with pytest.raises(OSError, match="pack unavailable"):
         manual.set_pin(env.conn, env.cid, [MINE], "never", env.settings)
     assert env.player(MINE)["pin"] == "never" and publication.pending(env.conn)

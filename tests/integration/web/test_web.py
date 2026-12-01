@@ -305,17 +305,17 @@ def test_bulk_pin(env: Env) -> None:
 def test_player_actions_read_the_settings_again_under_the_write_lock(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kitshot.pipeline import manual
+    from kitshot.pipeline import manual_common
 
     read: list[bool] = []
-    real = manual._action_transaction
+    real = manual_common._action_transaction
 
     def seen(conn, career_id, active_only, settings, read_settings):  # type: ignore[no-untyped-def]
         # The request's own connection, open until it returns.
         read.append(read_settings is not None and isinstance(read_settings(), Settings))
         return real(conn, career_id, active_only, settings, read_settings)
 
-    monkeypatch.setattr(manual, "_action_transaction", seen)
+    monkeypatch.setattr(manual_common, "_action_transaction", seen)
     for action, data in (
         ("generate", {"group": "c"}),
         ("new-picture", {}),
