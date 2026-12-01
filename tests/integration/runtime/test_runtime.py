@@ -3,6 +3,7 @@ order; the web server in a thread of its own for the desktop app."""
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import sys
 import urllib.request
@@ -145,6 +146,39 @@ def test_the_server_thread_answers_and_stops(config_file: Path) -> None:
     assert not server.running and not port_answers("127.0.0.1", port)
 
 
+@pytest.mark.parametrize("desktop", [True, False], ids=["desktop", "serve"])
+def test_dashboard_event_loop(
+    desktop: bool, config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uvicorn
+    from fastapi import FastAPI
+
+    from kitshot.cli import main
+
+    observed: list[tuple[str, asyncio.AbstractEventLoop]] = []
+
+    async def observe_loop(
+        server: uvicorn.Server, sockets: list[socket.socket] | None = None
+    ) -> None:
+        observed.append((server.config.loop, asyncio.get_running_loop()))
+        server.started = True
+
+    monkeypatch.setattr(uvicorn.Server, "serve", observe_loop)
+    if desktop:
+        server = ServerThread(FastAPI(), "127.0.0.1", 0)
+        server.start()
+        server.stop()
+    else:
+        assert main(["--config", str(config_file), "serve", "--no-worker", "--no-watch"]) == 0
+
+    assert len(observed) == 1
+    configured, loop = observed[0]
+    if sys.platform == "win32":
+        assert isinstance(loop, asyncio.SelectorEventLoop)
+    else:
+        assert configured == "auto"
+
+
 def test_a_taken_port_is_a_clear_error(config_file: Path) -> None:
     settings = load_settings(defaults_path=config_file)
     rt = build_runtime(
@@ -180,6 +214,11 @@ def test_an_open_page_does_not_hold_the_server_when_it_stops(config_file: Path) 
         assert response.status == 200
         assert response.getheader("content-type", "").startswith("text/event-stream")
         assert response.readline().startswith(b"retry: ")  # the stream is open
+        assert response.readline() in (b"\n", b"\r\n")
+        assert response.readline().startswith(b"event: ")
+        assert response.readline().startswith(b"data: ")
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as dashboard:
+            assert dashboard.status == 200
         started = time.monotonic()
         server.stop()
         # Well inside GRACEFUL_SHUTDOWN_SECONDS (2 s), uvicorn's own fallback, and far from
@@ -188,6 +227,8 @@ def test_an_open_page_does_not_hold_the_server_when_it_stops(config_file: Path) 
         assert not server.running
     finally:
         page.close()
+        if server.running:
+            server.stop()
 
 
 def test_the_tray_reads_the_new_pictures_switch_as_saved_now(config_file: Path) -> None:

@@ -512,6 +512,7 @@ def cmd_serve(
     its own (`kitshot worker`, supervised by worker_process.WorkerProxy), until Ctrl+C."""
     from kitshot.runtime.composition import (
         GRACEFUL_SHUTDOWN_SECONDS,
+        UVICORN_LOOP,
         CannotStart,
         build_runtime,
     )
@@ -547,6 +548,7 @@ def cmd_serve(
                 rt.app,
                 host=rt.host,
                 port=rt.port,
+                loop=UVICORN_LOOP,
                 log_level="warning",
                 timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
             )

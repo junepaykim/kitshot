@@ -14,6 +14,7 @@ Tests can explicitly select in-thread execution by injecting an inline source.
 from __future__ import annotations
 
 import socket
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -38,6 +39,8 @@ if TYPE_CHECKING:
     from kitshot.web.app import AppContext
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+# Proactor accept can close the dashboard's listening socket on Windows (WinError 10014).
+UVICORN_LOOP = "asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto"
 SERVER_START_SECONDS = 30.0
 SERVER_STOP_SECONDS = 10.0
 GRACEFUL_SHUTDOWN_SECONDS = 2
@@ -265,6 +268,7 @@ class ServerThread:
                 app,
                 host=host,
                 port=port,
+                loop=UVICORN_LOOP,
                 log_level="warning",
                 timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
             )

@@ -10,10 +10,16 @@ version = "0.3.1"
 new = [
   "A What's new window after each update. Click the version in the sidebar to open it again.",
 ]
+fixed = [
+  "Fixed a black loading screen that could keep the dashboard from opening on Windows.",
+]
 
 [release.ko]
 new = [
   "업데이트하면 새로운 점을 한 번 보여줍니다. 사이드바의 버전을 누르면 다시 볼 수 있습니다.",
+]
+fixed = [
+  "Windows에서 대시보드를 열 때 검은 로딩 화면에서 멈추는 문제를 수정했습니다.",
 ]
 
 [[release]]
