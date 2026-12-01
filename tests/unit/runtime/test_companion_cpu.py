@@ -8,13 +8,13 @@ from types import SimpleNamespace
 import pytest
 
 from kitshot.render import cutout, gpu
-from kitshot.runtime import companion
+from kitshot.runtime import cpu_budget
 
 
 @pytest.mark.parametrize(("usable", "budget"), [(1, 1), (3, 1), (5, 2), (8, 4), (64, 4)])
 def test_companion_budget_uses_cpus_available_to_the_process(monkeypatch, usable, budget):
-    monkeypatch.setattr(companion.os, "sched_getaffinity", lambda _: range(usable), raising=False)
-    assert companion.cpu_environment() == dict.fromkeys(
+    monkeypatch.setattr(cpu_budget.os, "sched_getaffinity", lambda _: range(usable), raising=False)
+    assert cpu_budget.cpu_environment() == dict.fromkeys(
         ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "RAYON_NUM_THREADS"), str(budget)
     )
 
@@ -27,11 +27,11 @@ def test_torch_and_masker_are_configured_on_first_use(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(gpu, "prepare_environment", lambda: None)
-    monkeypatch.setattr(companion, "_cpu_budget", lambda: 3)
+    monkeypatch.setattr(cpu_budget, "_cpu_budget", lambda: 3)
     monkeypatch.setattr(
         cutout, "create_masker", lambda model, *, cpu_only: calls.append((model, cpu_only))
     )
-    make = companion._cpu_factory()
+    make = cpu_budget._cpu_factory()
     assert not calls
     make("matting")
     assert calls == [("intra", 3), ("inter", 1), ("matting", True)]
@@ -53,5 +53,5 @@ def test_windows_cpu_budget_observes_a_restricted_process_affinity(monkeypatch):
         SimpleNamespace(kernel32=SimpleNamespace(GetProcessAffinityMask=affinity)),
         raising=False,
     )
-    monkeypatch.setattr(companion, "os", SimpleNamespace(name="nt", cpu_count=lambda: 16))
-    assert companion._cpu_budget() == 1
+    monkeypatch.setattr(cpu_budget, "os", SimpleNamespace(name="nt", cpu_count=lambda: 16))
+    assert cpu_budget._cpu_budget() == 1

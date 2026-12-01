@@ -41,7 +41,7 @@ class CompanionChild:
         log: LogFn | None = None,
         echo_stderr: bool = True,
     ) -> None:
-        from kitshot.runtime.companion import cpu_environment
+        from kitshot.runtime.cpu_budget import cpu_environment
 
         session = uuid4().hex
         self.process = procs.popen_json(

@@ -7,13 +7,10 @@ Each SQLite owner uses its own connection, including its settings reads.
 
 from __future__ import annotations
 
-import os
 import re
 import sqlite3
 import threading
 import time
-from collections import deque
-from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from functools import partial
@@ -28,80 +25,27 @@ from kitshot.persistence.image_store import begin_encode_session
 from kitshot.persistence.settings import load_paths, load_settings
 from kitshot.pipeline import draw_files
 from kitshot.pipeline.draw_files import CandidateFiles, MasterRecord, SheetInputs
-from kitshot.pipeline.masking import Masker, MaskProcessor
-from kitshot.pipeline.publish import FolderNotSetError, publish_pack
+from kitshot.pipeline.masking import MaskProcessor
+from kitshot.runtime import cpu_budget
+from kitshot.runtime.companion_postprocess import (
+    Operation as _Operation,
+)
+from kitshot.runtime.companion_postprocess import (
+    PostOutcome,
+    PostProcessor,
+)
+from kitshot.runtime.companion_postprocess import (
+    settle_all as _settle_all,
+)
 from kitshot.runtime.contracts import LogFn, LogLevel, no_log
 from kitshot.runtime.pixel_slots import PixelSlots, write_slot
-from kitshot.runtime.policy import BUSY_TIMEOUT_MS, FM_POLL_SECONDS, IDLE_UNLOAD_SECONDS
+from kitshot.runtime.policy import BUSY_TIMEOUT_MS, FM_POLL_SECONDS
 
-__all__ = ["Companion", "claim_key", "cpu_environment", "write_slot"]
-
-type _Operation = tuple[int, str] | tuple[int, str, int, str]
+__all__ = ["Companion", "claim_key", "write_slot"]
 
 
 def claim_key(job: Job) -> str:
     return f"{job.id}:{job.revision}"
-
-
-def _cpu_budget() -> int:
-    if hasattr(os, "sched_getaffinity"):
-        usable = len(os.sched_getaffinity(0))
-    else:
-        usable = getattr(os, "process_cpu_count", os.cpu_count)() or 1
-        if os.name == "nt":
-            # Python 3.12 has no affinity-aware os.process_cpu_count on Windows.
-            # The current-process pseudo-handle works in either pointer width.
-            import ctypes
-
-            mask, system = ctypes.c_size_t(), ctypes.c_size_t()
-            if (
-                ctypes.windll.kernel32.GetProcessAffinityMask(
-                    ctypes.c_void_p(-1), ctypes.byref(mask), ctypes.byref(system)
-                )
-                and mask.value
-            ):
-                usable = mask.value.bit_count()
-    return max(1, min(4, usable // 2))
-
-
-def cpu_environment() -> dict[str, str]:
-    return dict.fromkeys(
-        ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "RAYON_NUM_THREADS"), str(_cpu_budget())
-    )
-
-
-def _cpu_factory() -> Callable[[str], Masker]:
-    configured = False
-
-    def create(model: str) -> Masker:
-        nonlocal configured
-        from kitshot.render.cutout import create_masker
-        from kitshot.render.gpu import prepare_environment
-
-        prepare_environment()
-        import torch
-
-        if not configured:
-            torch.set_num_threads(_cpu_budget())
-            torch.set_num_interop_threads(1)
-            configured = True
-        return create_masker(model, cpu_only=True)
-
-    return create
-
-
-def _settle_all(actions: Iterable[Callable[[], object]]) -> None:
-    first: BaseException | None = None
-    for action in actions:
-        try:
-            action()
-        except BaseException as exc:  # noqa: BLE001 - settle every sibling, then re-raise
-            if first is None:
-                first = exc
-            elif exc is not first:
-                first.add_note(f"Additional companion cleanup failed: {exc!r}")
-    if first is not None:
-        raise first
 
 
 @dataclass
@@ -129,7 +73,7 @@ class Companion:
     ) -> None:
         self.defaults_path = defaults_path
         self.log = log
-        self.masker = mask_processor or MaskProcessor(_cpu_factory())
+        self.masker = mask_processor or MaskProcessor(cpu_budget._cpu_factory())
         paths = load_paths(defaults_path)
         db.check_database_path(db_path, paths.fm_user_dir)
         self.data_dir = paths.data_dir
@@ -139,8 +83,6 @@ class Companion:
         self._allocator = ThreadPoolExecutor(1, thread_name_prefix="rgb-slot")
         self._files = ThreadPoolExecutor(2, thread_name_prefix="portrait-files")
         self._final = ThreadPoolExecutor(1, thread_name_prefix="image-commit")
-        self._post = ThreadPoolExecutor(1, thread_name_prefix="cutout-publish")
-        self._posts: deque[Future[None]] = deque()
 
         def connect() -> sqlite3.Connection:
             return db.connect(db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)
@@ -149,11 +91,19 @@ class Companion:
         # The status timer reads committed changes even while the dispatcher waits for a writer.
         self._status_db = connect()
         self._final_db = self._final.submit(connect).result()
-        self._post_db = self._post.submit(connect).result()
+        self._post = PostProcessor(
+            connect,
+            self.data_dir,
+            self.masker,
+            read_settings=lambda conn: self._settings(conn),
+            can_publish=self._can_publish,
+            on_stage=self._set_stage,
+            on_mask_log=self._mask_log,
+            on_complete=self._finish_post,
+        )
         self._draws: dict[str, _Draw] = {}
         self._finalizing: Future[None] | None = None
         self._lock = threading.Lock()
-        self._mask_unload_at: float | None = None
         self._state_revision = 0
         self._previous_state: dict[str, Any] | None = None
         self._tickets: dict[str, tuple[int, int | None]] = {}
@@ -387,15 +337,12 @@ class Companion:
                 if outcome.mask_queued:
                     assert record.master_path is not None
                     source = (outcome.image_id, record.master_path)
-                self._submit_post(
-                    partial(
-                        self._postprocess,
-                        claim,
-                        record.career_id,
-                        source=source,
-                        publish=record.publish,
-                        defer_publish=defer_publish,
-                    )
+                self._post.submit(
+                    claim,
+                    record.career_id,
+                    source=source,
+                    publish=record.publish,
+                    defer_publish=defer_publish,
                 )
             else:
                 self._release_ticket(claim, completed=outcome.status == "done")
@@ -466,140 +413,40 @@ class Companion:
         else:
             self.log(message, level)
 
-    def _submit_post(self, action: Callable[[], None]) -> None:
-        # Both the dispatcher and finalizer submit to the same serial lane. Collect
-        # completed results continuously so the lane holds only its bounded tickets.
-        finished = []
+    def _can_publish(self, career_id: int) -> bool:
         with self._lock:
-            while self._posts and self._posts[0].done():
-                finished.append(self._posts.popleft())
-            self._posts.append(self._post.submit(action))
-        _settle_all(future.result for future in finished)
+            return time.monotonic() >= self._retry_at.get(career_id, 0)
 
-    def _join_post(self) -> None:
-        with self._lock:
-            remaining, self._posts = self._posts, deque()
-        _settle_all(future.result for future in remaining)
-
-    def _postprocess(
-        self,
-        ticket: str,
-        career_id: int,
-        *,
-        task: masks.Task | None = None,
-        source: tuple[int, str] | None = None,
-        publish: bool = True,
-        defer_publish: bool = False,
-    ) -> None:
-        conn = self._post_db
-        operation: _Operation = (career_id, "publish")
-        completed = False
+    def _finish_post(self, conn: sqlite3.Connection, result: PostOutcome) -> None:
         try:
-            mask_finished = source is None and task is None
-            if source is not None:
-                operation = (career_id, "cutout", *source)
-                task = masks.claim(conn, career_id, image_id=source[0])
-            if task is not None:
-                operation = (career_id, "cutout", task.image_id, task.master)
-                self._set_stage("cutout")
-                try:
-                    mask_finished = self.masker.process(
-                        conn,
-                        career_id,
-                        self.data_dir,
-                        task,
-                        lambda: self._settings(conn).picture.background == "cutout",
-                        partial(self._mask_log, operation),
-                        publish=publish,
-                        publisher="worker",
-                    )
-                except Exception as exc:  # noqa: BLE001 - leave the checked studio portrait publishable
-                    masks.fail(conn, task, str(exc))
-                    self._log_error(
-                        f"Portrait mask failed for {task.master}: {exc}",
-                        "warning",
-                        operation=operation,
-                    )
-                else:
-                    if mask_finished:
-                        with self._lock:
-                            if source is None:
-                                self._converted += 1
-                            self._active_errors.pop(operation, None)
-                finally:
-                    if self.masker.loaded:
-                        with self._lock:
-                            self._mask_unload_at = time.monotonic() + IDLE_UNLOAD_SECONDS
-            if publish and not defer_publish:
-                operation = (career_id, "publish")
-                if not self._publish(career_id):
-                    return
-            completed = mask_finished
-        except Exception as exc:  # noqa: BLE001 - surface CPU errors without restarting CUDA
-            self._log_error(
-                f"Postprocessing failed: {type(exc).__name__}: {exc}", operation=operation
-            )
+            if result.publish_error is not None:
+                with self._lock:
+                    self._retry_at[result.career_id] = time.monotonic() + FM_POLL_SECONDS
+                self._log_error(result.publish_error, operation=(result.career_id, "publish"))
+            if result.fatal_error is not None:
+                operation, message = result.fatal_error
+                self._log_error(message, operation=operation)
         finally:
             try:
                 with self._lock:
+                    if result.converted:
+                        self._converted += 1
+                    if result.cleared_cutout is not None:
+                        self._active_errors.pop(result.cleared_cutout, None)
+                    if result.publish_report is not None:
+                        self._retry_at.pop(result.career_id, None)
+                        self._active_errors.pop((result.career_id, "publish"), None)
+                        self._reports.append(result.publish_report)
                     self._cpu_stage = None
                     # A failed, deferred or superseded publication can leave a generation due
                     # even after the last CPU ticket disappears.
                     self._reconcile_publication(conn)
             finally:
-                self._release_ticket(ticket, completed=completed)
+                self._release_ticket(result.ticket, completed=result.completed)
 
     def unload_idle_masker(self) -> None:
         """Called by the CPU status timer, including while the GPU is busy or restarting."""
-        with self._lock:
-            if self._mask_unload_at is None or time.monotonic() < self._mask_unload_at:
-                return
-            self._mask_unload_at = None
-        self._post.submit(self._unload_masker)
-
-    def _unload_masker(self) -> None:
-        # Another cutout ahead of this call on the serial lane can renew the deadline.
-        with self._lock:
-            if self._mask_unload_at is not None:
-                return
-        self.masker.unload()
-
-    def _publish(self, career_id: int) -> bool:
-        """Return whether the requested generation was published or already covered."""
-        with self._lock:
-            if time.monotonic() < self._retry_at.get(career_id, 0):
-                return False
-        conn = self._post_db
-        if publication.worker_generation(conn, career_id) is None:
-            return True
-
-        def configured() -> Settings:
-            current = self._settings(conn)
-            folder = current.paths.fm_user_dir
-            if folder is None or not folder.is_dir():
-                raise FolderNotSetError()
-            return current
-
-        try:
-            settings = configured()
-        except FolderNotSetError:
-            return False
-        self._set_stage("publish")
-        key = conn.execute("SELECT key FROM careers WHERE id=?", (career_id,)).fetchone()
-        if not key:
-            return False
-        try:
-            report = publish_pack(conn, settings, career_id, key[0], read_settings=configured)
-        except Exception as exc:  # noqa: BLE001 - retry publication independently of drawing
-            with self._lock:
-                self._retry_at[career_id] = time.monotonic() + FM_POLL_SECONDS
-            self._log_error(f"Publishing failed: {exc}", operation=(career_id, "publish"))
-            return False
-        with self._lock:
-            self._retry_at.pop(career_id, None)
-            self._active_errors.pop((career_id, "publish"), None)
-            self._reports.append({**asdict(report), "folder": str(report.folder)})
-        return True
+        self._post.unload_idle_masker()
 
     def admit_mask(
         self, career_id: int, *, ticket: str | None = None, cancelled: threading.Event | None = None
@@ -641,9 +488,7 @@ class Companion:
         # Each mask still commits its durable pack generation. The idle publisher or
         # a drain picks up every completed conversion in a single scan.
         self._standalone_mask_packs.add(career_id)
-        self._submit_post(
-            partial(self._postprocess, ticket, career_id, task=task, defer_publish=True)
-        )
+        self._post.submit(ticket, career_id, task=task, defer_publish=True)
         return True
 
     def retry_publish(
@@ -700,7 +545,7 @@ class Companion:
                 return False
             ticket = uuid4().hex
             self._tickets[ticket] = (selected, None)
-        self._submit_post(partial(self._postprocess, ticket, selected))
+        self._post.submit(ticket, selected)
         self._standalone_mask_packs.discard(selected)
         return True
 
@@ -780,11 +625,11 @@ class Companion:
 
     def drain(self, *, abandon: bool = False) -> None:
         # All finalizers have dispatched their cutout/publish work to this serial lane.
-        _settle_all((partial(self.fence, abandon=abandon), self._join_post))
+        _settle_all((partial(self.fence, abandon=abandon), self._post.join))
         for career_id in tuple(self._standalone_mask_packs):
             self._standalone_mask_packs.discard(career_id)
             if self._retry_publish(career_id, flush_masks=True):
-                self._join_post()
+                self._post.join()
 
     def close(self) -> None:
         _settle_all(
@@ -794,8 +639,7 @@ class Companion:
                 self._files.shutdown,
                 lambda: self._final.submit(self._final_db.close).result(),
                 self._final.shutdown,
-                lambda: self._post.submit(self._post_db.close).result(),
-                self._post.shutdown,
+                self._post.close,
                 self._status_db.close,
                 self.conn.close,
             )

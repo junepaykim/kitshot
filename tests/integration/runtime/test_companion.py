@@ -26,7 +26,7 @@ from kitshot.pipeline.manual import new_picture, pick_candidate, restore_picture
 from kitshot.pipeline.masking import MaskProcessor
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import Worker
-from kitshot.runtime import companion
+from kitshot.runtime import companion, companion_postprocess
 from kitshot.runtime.companion import Companion, claim_key, write_slot
 from kitshot.runtime.companion_process import companion_client
 from kitshot.runtime.companion_rpc import RemoteCompanion
@@ -378,14 +378,14 @@ def test_publish_completion_resets_backoff_while_next_draw_holds_a_ticket(world,
     proxy = WorkerProxy([], db_path=path)
     proxy._companion_failure()
     publishing, resume = Event(), Event()
-    publish = companion.publish_pack
+    publish = companion_postprocess.publish_pack
 
     def hold_publish(*args, **kwargs):
         publishing.set()
         assert resume.wait(10)
         return publish(*args, **kwargs)
 
-    monkeypatch.setattr(companion, "publish_pack", hold_publish)
+    monkeypatch.setattr(companion_postprocess, "publish_pack", hold_publish)
     with closing(Companion(path, config)) as cpu:
         draw(cpu, worker)
         try:
@@ -415,8 +415,10 @@ def test_new_portrait_waits_for_publication_backoff(world, monkeypatch, publishe
     clock = Mock()
     clock.monotonic.return_value = 100
     monkeypatch.setattr(companion, "time", clock)
-    companion_publish = Mock(wraps=companion.publish_pack, side_effect=OSError("pack locked"))
-    monkeypatch.setattr(companion, "publish_pack", companion_publish)
+    companion_publish = Mock(
+        wraps=companion_postprocess.publish_pack, side_effect=OSError("pack locked")
+    )
+    monkeypatch.setattr(companion_postprocess, "publish_pack", companion_publish)
     with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
         draw(cpu, worker)
         cpu.drain()
@@ -459,7 +461,7 @@ def test_cpu_status_timer_unloads_idle_masker_on_the_inference_thread(cutout_wor
     worker, config, _ = cutout_world
     clock = Mock()
     clock.monotonic.return_value = 100
-    monkeypatch.setattr(companion, "time", clock)
+    monkeypatch.setattr(companion_postprocess, "time", clock)
     inference_threads = []
     unload_threads = []
 
@@ -483,12 +485,12 @@ def test_cpu_status_timer_unloads_idle_masker_on_the_inference_thread(cutout_wor
             # Run one tick of the CPU child's independent timer, then wait for serial work.
             stop = Event()
             _report_state(cpu, Mock(send=lambda _: stop.set()), "session", stop)
-            cpu._post.submit(lambda: None).result(timeout=5)
+            cpu._post._executor.submit(lambda: None).result(timeout=5)
 
         for _ in range(2):
             draw(cpu, worker, publish=False)
             cpu.drain()
-            clock.monotonic.return_value += companion.IDLE_UNLOAD_SECONDS - 1
+            clock.monotonic.return_value += companion_postprocess.IDLE_UNLOAD_SECONDS - 1
             tick()
             assert proc.loaded and not unload_threads
 
@@ -526,7 +528,9 @@ def test_scoped_publish_retry_waits_for_its_career_and_clears_its_error(world, m
     monkeypatch.setattr(companion, "time", clock)
     with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
         with monkeypatch.context() as failing:
-            failing.setattr(companion, "publish_pack", Mock(side_effect=OSError("disk full")))
+            failing.setattr(
+                companion_postprocess, "publish_pack", Mock(side_effect=OSError("disk full"))
+            )
             assert cpu.retry_publish(first)
             cpu.drain()
         error = cpu.state()["active_error"]
@@ -1082,8 +1086,8 @@ def test_fence_releases_reserved_masks_and_drains_already_admitted_work(mask_bat
 def test_standalone_masks_publish_one_pack_at_idle_or_drain(mask_batch, flush, monkeypatch):
     worker, config, _ = mask_batch
     career_id = worker.career.id
-    publish = Mock(wraps=companion.publish_pack)
-    monkeypatch.setattr(companion, "publish_pack", publish)
+    publish = Mock(wraps=companion_postprocess.publish_pack)
+    monkeypatch.setattr(companion_postprocess, "publish_pack", publish)
 
     def alpha(im):
         result = Image.new("L", im.size, 255)
@@ -1147,8 +1151,8 @@ def test_mask_tickets_wake_scheduler_after_admission_declines(
         return result
 
     proc = MaskProcessor(lambda _: alpha, lambda _: True)
-    publish = Mock(wraps=companion.publish_pack)
-    monkeypatch.setattr(companion, "publish_pack", publish)
+    publish = Mock(wraps=companion_postprocess.publish_pack)
+    monkeypatch.setattr(companion_postprocess, "publish_pack", publish)
     with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
         try:
             assert cpu.admit_mask(career_id) and cpu.admit_mask(career_id)
@@ -1308,7 +1312,7 @@ def test_mask_publication_setting_is_read_on_mask_connection_in_finish_transacti
 
         def capture(conn):
             settings = read(conn)
-            if conn is cpu._post_db and conn.in_transaction:
+            if conn is cpu._post.conn and conn.in_transaction:
                 observed.append(settings.picture.background)
             return settings
 

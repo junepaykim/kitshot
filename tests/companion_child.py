@@ -10,7 +10,7 @@ from pathlib import Path
 from kitshot.cli import main
 from kitshot.pipeline import publish
 from kitshot.pipeline.draw_files import finalize_master, save_candidate, save_master
-from kitshot.runtime import companion
+from kitshot.runtime import companion, cpu_budget
 
 if __name__ == "__main__":
     gate = Path(sys.argv[1])
@@ -23,7 +23,7 @@ if __name__ == "__main__":
             result.putpixel((0, 0), 255)
             return result
 
-        companion._cpu_factory = lambda: lambda _: alpha
+        cpu_budget._cpu_factory = lambda: lambda _: alpha
         companion.MaskProcessor.ready = lambda self: True
 
     stage_pictures = publish.stage_pictures
