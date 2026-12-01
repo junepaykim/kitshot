@@ -406,4 +406,4 @@ def test_the_no_photo_setting_changes_the_candidates_without_a_new_save(
 ) -> None:
     world(conn)
     out = history.save(conn, {"no_photo.enabled": value})
-    assert out.changed is (not value)  # on by default
+    assert out.changed is value  # off by default

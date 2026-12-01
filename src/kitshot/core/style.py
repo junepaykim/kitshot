@@ -2,12 +2,14 @@
 
 One model draws everyone, and men and women differ only by prompt (and check) branch:
 
-- a woman: the women's anime prompt (prompt.build_prompt) from her character sheet and age
-  wording, with my club's rules. The photo models draw it too, for now (user, 2026-11-20): a
-  photo prompt for women is not decided;
+- a woman: her character sheet with my club's rules, at her real age in years as a photo
+  prompt in sentences on a photo model (woman_photo.py; user, 2026-12-01), or at her age
+  wording in Animagine's tags (prompt.build_prompt);
 - a man: his own sheet (man_traits.ManSheet) at his real age in years, as a photo prompt in
   sentences on a photo model, or Animagine's tags (man_prompt.py). My club's rules are the
-  women's and do not apply. Without an age there is no prompt.
+  women's and do not apply.
+
+A photo prompt states the age in years, so without an age there is none.
 
 A model that draws without guidance (Z-Image-Turbo) gets no negative prompt, so none is
 stored with its pictures. Standard library only; the same inputs give the same prompt.
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kitshot.core import woman_photo
 from kitshot.core.man_prompt import anime_prompt, photo_prompt
 from kitshot.core.man_traits import HAIR_STYLE, ManSheet, drawn
 from kitshot.core.prompt import Prompt, Wear, build_prompt
@@ -43,11 +46,13 @@ def portrait_prompt(
     framing: str = "face",
     image_version: int = 1,
 ) -> Prompt | None:
-    """The prompt for one picture, or None for a man whose age is unknown.
+    """The prompt for one picture, or None for a man, or a woman on a photo model, whose age
+    is unknown.
 
     `model` is the selected image model and `gender` is the resolved portrait gender.
     Men use the men's sheet of the same version and their age in years. Women use the
-    character sheet, W01 to W12 age wording, selected framing and any my-club adjustments.
+    character sheet, selected framing and any my-club adjustments, with their age in years
+    on a photo model and their W01 to W12 age wording on Animagine.
     """
     spec = IMAGE_MODELS[model]  # KeyError on an unknown model: never guess one
     if gender == MAN:
@@ -75,6 +80,19 @@ def portrait_prompt(
                 framing=framing,
                 image_version=image_version,
             )
+    elif gender == WOMAN and spec.photo:
+        if age is None:
+            return None
+        prompt = woman_photo.photo_prompt(
+            sheet,
+            age,
+            wear,
+            my_club=my_club,
+            backdrop=backdrop,
+            framing=framing,
+            pose=pose,
+            image_version=image_version,
+        )
     elif gender == WOMAN:
         prompt = build_prompt(
             sheet,
@@ -85,7 +103,6 @@ def portrait_prompt(
             backdrop=backdrop,
             framing=framing,
             image_version=image_version,
-            photo_model=spec.photo,
         )
     else:
         raise ValueError(f"no gender called {gender!r}")

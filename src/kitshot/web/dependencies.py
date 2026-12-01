@@ -17,7 +17,7 @@ from kitshot.core.settings_values import Settings
 from kitshot.i18n import Translator, negotiate
 from kitshot.persistence import db
 from kitshot.persistence.jobs import load_career
-from kitshot.persistence.settings import load_settings, load_settings_values
+from kitshot.persistence.settings import load_settings, load_settings_values, picture_background
 from kitshot.pipeline.manual import CareerChanged
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.setup.hardware import Hardware
@@ -127,13 +127,13 @@ class AppDependencies:
 
         return (self.card.state(), guide.closed(self.data_dir))
 
-    def update_offer(self) -> dict[str, Any] | None:
+    def update_offer(self, *, enabled: bool | None = None) -> dict[str, Any] | None:
         """The update check's state for the pages (Phase 13), and how this Kitshot is updated:
         "app" (the dashboard's button), "git" (a checkout) or "manual" (Start.bat --update).
         None where nothing looks for releases."""
         if self.ctx.updates is None:
             return None
-        status = self.ctx.updates.status()
+        status = self.ctx.updates.status(enabled=enabled)
         if self.ctx.install_update is not None:
             how = "app"
         else:
@@ -147,6 +147,9 @@ class AppDependencies:
 
     def settings_now(self, conn: sqlite3.Connection) -> Settings:
         return load_settings(conn, self.ctx.defaults_path)
+
+    def picture_background(self, conn: sqlite3.Connection) -> str:
+        return picture_background(conn, self.ctx.defaults_path)
 
     def translator(self, request: Request, conn: sqlite3.Connection | None = None) -> Translator:
         """Read the language even when Undo needs to repair another setting."""

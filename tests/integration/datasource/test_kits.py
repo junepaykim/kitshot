@@ -97,8 +97,10 @@ def test_club_lookup_reuses_colours_until_a_source_changes(
     table_path = tmp_path / "kits.toml"
     table_path.write_text((ROOT / "config" / "kits.toml").read_text(), encoding="utf-8")
     monkeypatch.setattr(kit_sources, "KITS_PATH", table_path)
-    loader = Mock(wraps=kit_sources.load_kits)
-    monkeypatch.setattr(kit_sources, "load_kits", loader)
+    read_table = Mock(wraps=kit_sources._read_table)
+    bundle = Mock(wraps=kit_sources._read_bundle)
+    monkeypatch.setattr(kit_sources, "_read_table", read_table)
+    monkeypatch.setattr(kit_sources, "_read_bundle", bundle)
 
     def lookup():
         return kit_sources.load_club_kit(
@@ -107,19 +109,19 @@ def test_club_lookup_reuses_colours_until_a_source_changes(
 
     assert lookup()[1] == "fallback"
     assert lookup()[0].home.shirt == ("white",)
-    assert loader.call_count == 1
+    assert read_table.call_count == bundle.call_count == 1
     catalog = tmp_path / CATALOG_REPORT
     catalog.parent.mkdir()
     catalog.write_text(json.dumps({"results": [estimate(UNKNOWN_CLUB, "sky")]}), encoding="utf-8")
     assert lookup()[0].home.shirt == ("sky",)
     assert lookup()[1] == "catalog"
-    assert loader.call_count == 2
+    assert read_table.call_count == 1 and bundle.call_count == 2
     game_db.install(
         tmp_path / "fm",
         [game_db.Club(UNKNOWN_CLUB, kits=(game_db.Entry(("FFFFFF", "FFFFFF", "FFFFFF")),))],
     )
     assert lookup()[1] == "game"
-    assert loader.call_count == 3
+    assert read_table.call_count == 1 and bundle.call_count == 2
     with table_path.open("a", encoding="utf-8") as table_file:
         table_file.write(
             f'\n[clubs.{UNKNOWN_CLUB}]\nhome = {{ shirt = ["purple"], shorts = "black" }}\n'
@@ -131,7 +133,25 @@ def test_club_lookup_reuses_colours_until_a_source_changes(
         ("yellow",),
         "table",
     )
-    assert loader.call_count == 4
+    assert read_table.call_count == bundle.call_count == 2
+
+
+@pytest.mark.parametrize(("club_id", "source"), [(None, "fallback"), (688, "table")])
+def test_single_club_table_and_fallback_skip_the_game_and_estimates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    club_id: int | None,
+    source: str,
+) -> None:
+    def unexpected(*args):
+        pytest.fail(f"unnecessary source lookup for {club_id}: {args}")
+
+    monkeypatch.setattr(kit_sources, "load_game_club_kit", unexpected)
+    monkeypatch.setattr(kit_sources, "catalog_path", unexpected)
+    monkeypatch.setattr(kit_sources, "_read_bundle", unexpected)
+    kits, where = kit_sources.load_club_kit(club_id, data_dir=tmp_path, install_dir=tmp_path)
+    assert kits.home.shirt == (("white",) if club_id is None else ("black", "white"))
+    assert where == source
 
 
 @pytest.mark.parametrize(
@@ -326,6 +346,39 @@ def test_a_newer_local_report_comes_before_the_bundle(tmp_path: Path) -> None:
     assert source == "table"
     _, source = kits.kit_for(992, goalkeeper=False)  # Ajax: in the bundle only
     assert source == "bundled"
+
+
+@pytest.mark.parametrize("days", [-1, 0, 1])
+def test_single_club_estimates_match_the_worker_across_catalog_dates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, days: int
+) -> None:
+    generated = (load_bundle().made + timedelta(days=days)).isoformat()
+    write_report(tmp_path, estimate(679, "red"), estimate(9, "purple"), generated=generated)
+    worker = load_kits(data_dir=tmp_path)
+    convert = Mock(wraps=kit_sources.estimated_kits)
+    monkeypatch.setattr(kit_sources, "estimated_kits", convert)
+    # An overlap, a bundle-only club, a report-only club and a club in neither.
+    for club_id in (679, 992, 9, UNKNOWN_CLUB):
+        kits, source = kit_sources.load_club_kit(club_id, data_dir=tmp_path, install_dir=None)
+        assert (kits.home, source) == worker.kit_for(club_id, goalkeeper=False)
+        assert (kits.goalkeeper, source) == worker.kit_for(club_id, goalkeeper=True)
+        assert convert.call_count == int(source != "fallback")
+        convert.reset_mock()
+
+
+@pytest.mark.parametrize("contents", ["{broken", "[]", "{}"])
+def test_single_club_reports_a_broken_estimate_catalog_only_when_needed(
+    tmp_path: Path,
+    contents: str,
+) -> None:
+    report = write_report(tmp_path)
+    report.write_text(contents, encoding="utf-8")
+    game_db.install(tmp_path / "fm", game_db.CLUBS)
+    assert (
+        kit_sources.load_club_kit(1708, data_dir=tmp_path, install_dir=tmp_path / "fm")[1] == "game"
+    )
+    with pytest.raises(KitError, match="kit catalog"):
+        kit_sources.load_club_kit(UNKNOWN_CLUB, data_dir=tmp_path, install_dir=tmp_path / "fm")
 
 
 def test_an_older_local_report_comes_after_the_bundle(tmp_path: Path) -> None:

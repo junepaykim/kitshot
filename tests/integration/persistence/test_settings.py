@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from kitshot.persistence.settings import (
     load_defaults,
     load_local,
     load_settings,
+    picture_background,
     read_overrides,
     reset_overrides,
     set_override,
@@ -495,6 +497,7 @@ def test_derived_data_path_cannot_link_into_fm(
     from kitshot.cli import main
 
     data = tmp_path / "data"
+    assert load_settings(defaults_path=config_file).paths.data_dir == data
     data.mkdir()
     dest = tmp_path / "fm" / "games" / "target"
     try:
@@ -520,6 +523,57 @@ def test_local_file_sets_this_pcs_paths(tmp_path: Path) -> None:
     local = tmp_path / "local.toml"
     local.write_text('[paths]\nfm_user_dir = "/mnt/c/Users/me/FM27"\n', encoding="utf-8")
     assert load_local(defaults, local) == {"paths.fm_user_dir": "/mnt/c/Users/me/FM27"}
+
+
+def test_unchanged_toml_is_parsed_once_and_edits_take_effect(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings_module._parsed_toml.cache_clear()
+    local = config_file.with_name("local.toml")
+    local.write_text("[paths]\nfm_user_dir = 'original'\n", encoding="utf-8")
+    parse = settings_module.tomllib.loads
+    parses = 0
+
+    def counted(contents: str) -> dict[str, Any]:
+        nonlocal parses
+        parses += 1
+        return parse(contents)
+
+    monkeypatch.setattr(settings_module.tomllib, "loads", counted)
+    first = load_defaults(config_file)
+    first["eligibility.continental_competition_ids"].append(123)
+    second = load_defaults(config_file)
+    assert second["eligibility.continental_competition_ids"] == []
+    assert second["paths.fm_user_dir"] == "original"
+    assert parses == 2
+
+    # A changed same-size file can have the original timestamp on a coarse clock or copy.
+    stamp = config_file.stat()
+    text = config_file.read_text(encoding="utf-8").replace(
+        'background = "studio"', 'background = "cutout"'
+    )
+    config_file.write_text(text, encoding="utf-8")
+    os.utime(config_file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert config_file.stat().st_size == stamp.st_size
+    stamp = local.stat()
+    local.write_text("[paths]\nfm_user_dir = 'moved'\n", encoding="utf-8")
+    os.utime(local, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    changed = load_defaults(config_file)
+    assert changed["picture.background"] == "cutout"
+    assert changed["paths.fm_user_dir"] == "moved"
+    assert parses == 4
+    local.unlink()
+    assert load_defaults(config_file)["paths.fm_user_dir"] == (config_file.parent / "fm").as_posix()
+
+
+def test_cached_toml_still_resolves_platform_and_detected_paths(pc: dict[str, Any]) -> None:
+    pc["local"].write_text("[paths]\nfm_install_dir = 'C:\\FM27'\n", encoding="utf-8")
+    assert load_defaults()["paths.fm_install_dir"] == r"C:\FM27"
+    pc["found"]["paths.fm_user_dir"] = Path("/found/FM27")
+    pc["monkeypatch"].setattr(settings_module.platform_info, "current", lambda: "wsl")
+    changed = load_defaults()
+    assert changed["paths.fm_install_dir"] == "/mnt/c/FM27"
+    assert changed["paths.fm_user_dir"] == str(pc["found"]["paths.fm_user_dir"])
 
 
 def test_saved_config_path_reloads_local_toml_beside_the_symlink(
@@ -952,6 +1006,58 @@ def test_default_portraits_follow_the_save_and_use_a_studio_headshot() -> None:
     )
     assert (s.style.framing, s.picture.background) == ("face", "studio")
     assert "style.gender" not in s.values
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"), [("", "studio"), ('background = "cutout"', "cutout")]
+)
+def test_picture_background_inherits_defaults_and_reads_new_overrides(
+    config_file: Path, conn: sqlite3.Connection, configured: str, expected: str
+) -> None:
+    text = config_file.read_text(encoding="utf-8").replace('background = "studio"', configured)
+    config_file.write_text(text, encoding="utf-8")
+    assert (
+        picture_background(conn, config_file)
+        == load_settings(conn, config_file).picture.background
+        == expected
+    )
+    override = "cutout" if expected == "studio" else "studio"
+    _store(conn, {"picture.background": override})
+    assert (
+        picture_background(conn, config_file)
+        == load_settings(conn, config_file).picture.background
+        == override
+    )
+
+
+def test_picture_background_uses_the_settings_type_warning_and_fallback(
+    conn: sqlite3.Connection,
+) -> None:
+    _store(conn, {"picture.background": True})
+    with pytest.warns(UserWarning, match="ignoring stored setting") as normal:
+        expected = load_settings(conn).picture.background
+    with pytest.warns(UserWarning) as background:
+        assert picture_background(conn) == expected == "studio"
+    assert str(background[0].message) == str(normal[0].message)
+
+
+def test_picture_background_rejects_an_unknown_choice(conn: sqlite3.Connection) -> None:
+    _store(conn, {"picture.background": "watercolour"})
+    with pytest.raises(SettingsError, match="picture.background") as normal:
+        load_settings(conn)
+    with pytest.raises(SettingsError) as background:
+        picture_background(conn)
+    assert str(background.value) == str(normal.value)
+
+
+def test_picture_background_needs_only_its_own_setting(
+    tmp_path: Path, conn: sqlite3.Connection
+) -> None:
+    defaults = tmp_path / "default.toml"
+    defaults.write_text('[picture]\nbackground = "cutout"\n', encoding="utf-8")
+    defaults.with_name("local.toml").write_text("[broken", encoding="utf-8")
+    conn.execute("INSERT INTO settings (key,value,updated_at) VALUES ('old','invalid JSON','')")
+    assert picture_background(conn, defaults) == "cutout"
 
 
 @pytest.mark.parametrize("model", ["animagine", "realvis", "zimage_turbo"])

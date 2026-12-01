@@ -1539,26 +1539,28 @@ def test_animagine_draws_a_man_with_the_approved_negative(env: Env) -> None:
 
 
 @pytest.mark.parametrize("photo_model", ["realvis", "zimage_turbo"])
-def test_women_use_the_same_prompt_and_pass_without_colours_on_every_model(
-    env: Env, photo_model: str
-) -> None:
+def test_photo_women_are_drawn_in_sentences_at_their_age(env: Env, photo_model: str) -> None:
+    """A woman on a photo model gets the sentence prompt at her age in years (user, 2026-12-01),
+    and passes the check without detected colours."""
     from fakes import FakeZImageRenderer
 
-    w, r, _ = env.worker()
-    assert len(w.run(MINE, publish=False).done) == 2
-    women = list(r.prompts)
-    env.conn.execute("DELETE FROM images")
-    env.conn.execute("UPDATE jobs SET status = 'queued'")
+    from kitshot.core.prompt import YOUNG_NEGATIVE
+
     renderer = FakeZImageRenderer() if photo_model == "zimage_turbo" else FakeRenderer(photo_model)
-    w2, r2, _ = env.worker(renderer=renderer, settings=_style(env.settings, photo_model))
-    assert len(w2.run(MINE, publish=False).done) == 2
-    expected = (
-        women if IMAGE_MODELS[photo_model].negative else [replace(p, negative="") for p in women]
-    )
-    assert r2.prompts == expected
-    for uid in (OLD_HAND, KEEPER):
+    w, _, _ = env.worker(renderer=renderer, settings=_style(env.settings, photo_model))
+    assert len(w.run(MINE, publish=False).done) == 2
+    for uid, age, who in ((OLD_HAND, 29, "woman"), (KEEPER, 17, "girl")):
         image = env.current(uid)
         assert image is not None and image["gender"] == "woman"
+        assert image["prompt"].startswith(f"Professional studio photograph of a {age}-year-old ")
+        assert f"{who}, a female football " in image["prompt"]
+        assert "fully clothed" in image["prompt"] and "1girl" not in image["prompt"]
+        negative = image["negative_prompt"] or ""
+        if IMAGE_MODELS[photo_model].negative:
+            assert negative.startswith("nsfw, nude, naked, ")
+            assert (YOUNG_NEGATIVE in negative) is (uid == KEEPER)  # 17
+        else:
+            assert negative == ""
         render = json.loads(image["render"])
         assert render.get("sdxl_late_cfg_skip") is (True if photo_model == "realvis" else None)
         result = json.loads(image["check_result"])["result"]
@@ -1566,6 +1568,26 @@ def test_women_use_the_same_prompt_and_pass_without_colours_on_every_model(
             result["passed"]
             and result["traits"]["hair_colour"] == result["traits"]["eye_colour"] == 0
         )
+
+
+@pytest.mark.parametrize("photo_model", ["realvis", "zimage_turbo"])
+def test_a_photo_woman_seen_as_one_boy_passes(env: Env, photo_model: str) -> None:
+    """The tagger reads a photo of a woman with short hair as one boy: on a photo model that
+    passes (user, 2026-12-01); on Animagine it still fails (test_women_are_still_checked_as_women)."""
+    from fakes import FakeZImageRenderer
+
+    renderer = FakeZImageRenderer() if photo_model == "zimage_turbo" else FakeRenderer(photo_model)
+    w, _, _ = env.worker(
+        renderer=renderer,
+        tagger=FakeTagger(default="boy"),
+        settings=_style(env.settings, photo_model),
+    )
+    summary = w.run(MINE)
+    assert len(summary.done) == 2 and not summary.failed
+    for uid in (OLD_HAND, KEEPER):
+        image = env.current(uid)
+        assert image is not None and image["gender"] == "woman"
+        assert json.loads(image["check_result"])["result"]["passed"]
 
 
 def test_a_man_passes_the_mens_check_and_is_published(env: Env) -> None:

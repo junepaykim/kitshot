@@ -675,6 +675,7 @@ class Worker:
                 wear,
                 portrait.my_club,
                 framing=self.settings.style.framing,
+                photo=self.image_model.photo,
             )
         self._configure_renderer()
         self._require_running(job)

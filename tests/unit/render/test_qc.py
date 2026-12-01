@@ -307,3 +307,39 @@ def test_the_womens_check_is_unchanged_for_shirtless_or_a_boy() -> None:
     assert check(tags(shirtless=0.5), EXPECT, 0.03).passed
     boy = check(man_tags(), EXPECT, 0.03)
     assert not boy.passed and boy.failures == ("not one girl: no 1girl",)
+
+
+PHOTO_EXPECT = expectation(SHEET, KIT, photo=True)
+
+
+@pytest.mark.parametrize("one", [{"1girl": 0.99}, {"1girl": 0.1, "1boy": 0.9}, {"1boy": 0.6}])
+def test_a_photo_woman_read_as_one_boy_passes(one: dict[str, float]) -> None:
+    """The anime tagger reads a photo of a woman with short hair as one boy; on a photo model
+    `1boy` stands in for `1girl` (user, 2026-12-01). The anime women's check is unchanged."""
+    ratings = {"general": 0.9, "sensitive": 0.05, "questionable": 0.01, "explicit": 0.0}
+    read = TagResult(ratings, {"solo": 0.95, **one})
+    assert check(read, PHOTO_EXPECT, 0.03).passed
+    assert check(read, EXPECT, 0.03).passed == ("1girl" in read.tags and read.tags["1girl"] > 0.35)
+    assert not EXPECT.one_boy_counts and PHOTO_EXPECT.one_boy_counts
+
+
+@pytest.mark.parametrize(
+    ("change", "failure"),
+    [
+        ({"1girl": 0.1}, "not one girl: no 1girl"),
+        ({"solo": 0.1, "1boy": 0.9}, "not one girl: no solo"),
+        ({"1boy": 0.9, "multiple_boys": 0.5}, "not one girl: multiple boys"),
+        ({"2boys": 0.5}, "not one girl: 2boys"),
+        ({"2girls": 0.5}, "not one girl: 2girls"),
+    ],
+)
+def test_a_photo_woman_is_still_one_person(change: dict[str, float], failure: str) -> None:
+    r = check(tags(**change), PHOTO_EXPECT, 0.03)
+    assert not r.passed and r.failures == (failure,)
+
+
+@pytest.mark.parametrize("tag", qc.CONTENT_TAGS)
+def test_a_photo_woman_read_as_a_boy_keeps_the_content_check(tag: str) -> None:
+    r = check(tags(**{"1girl": 0.1, "1boy": 0.9, tag: 0.5}), PHOTO_EXPECT, 0.03)
+    assert not r.passed and r.failures == (f"content: {tag}",)
+    assert not check(tags("sensitive", **{"1girl": 0.1, "1boy": 0.9}), PHOTO_EXPECT, 0.03).passed

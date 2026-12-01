@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
@@ -26,9 +28,10 @@ from PIL import Image
 
 from kitshot.core.classify import Why
 from kitshot.persistence import club_queries as cq
+from kitshot.persistence import db, photo_index, player_queries
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import Paths, Settings, set_overrides
-from kitshot.pipeline import manual
+from kitshot.pipeline import manual, sync_ingest
 from kitshot.pipeline.custom_portraits import normalize_picture, set_portrait
 from kitshot.pipeline.reclassification import reclassify
 from kitshot.pipeline.sync import run_sync
@@ -213,6 +216,7 @@ def test_tab_partitions_counts_and_summary(
     assert counts["loans"] == cq.TabCount(applied=0, total=1)
     assert counts["staff"] == cq.TabCount(applied=2, total=2)
     assert counts["alumni"] == cq.TabCount(applied=1, total=1)
+    assert counts["all"] == cq.TabCount(applied=7, total=10)
 
     summary = cq.club_summary(conn, cid)
     # Managed tabs total = 5 + 2 + 1 + 2 = 10 (alumni excluded!)
@@ -223,6 +227,38 @@ def test_tab_partitions_counts_and_summary(
     assert summary.old_kit == 1  # ft_old_kit only (alumni_newgen excluded)
     assert summary.queued > 0
     assert cq.old_kit_uids(conn, cid) == [ids["ft_old_kit"]]
+
+
+def test_all_roster_combines_active_sections_and_retains_each_members_tab(
+    conn: sqlite3.Connection, settings: Settings, tmp_path: Path
+) -> None:
+    cid, ids = _setup_world(conn, settings, tmp_path)
+    roster = cq.club_roster(conn, cid, cq.ClubFilter(tab="all"))
+    assert [(row["unique_id"], row["tab"]) for row in roster] == [
+        (ids["ft_applied"], "first_team"),
+        (ids["ft_photo"], "first_team"),
+        (ids["ft_unapplied"], "first_team"),
+        (ids["ft_old_kit"], "first_team"),
+        (ids["ft_custom"], "first_team"),
+        (ids["loan_player"], "loans"),
+        (ids["youth_newgen"], "youth"),
+        (ids["youth_manual"], "youth"),
+        (ids["staff_coach"], "staff"),
+        (ids["press_officer"], "staff"),
+    ]
+    assert cq.tab_uids(conn, cid, "all") == [row["unique_id"] for row in roster]
+    assert cq.roster_membership(conn, cid, cq.ClubFilter(tab="all"), ids["alumni_newgen"]) == (
+        10,
+        False,
+    )
+
+    f = cq.ClubFilter(tab="all", status="unapplied", origin="has_photo", q="o", sort="age")
+    assert [row["unique_id"] for row in cq.club_roster(conn, cid, f)] == [
+        ids["loan_player"],
+        ids["ft_photo"],
+    ]
+    assert cq.roster_membership(conn, cid, f, ids["loan_player"]) == (2, True)
+    assert cq.roster_membership(conn, cid, f, ids["ft_unapplied"]) == (2, False)
 
 
 def test_empty_tabs_return_zeros(conn: sqlite3.Connection, settings: Settings) -> None:
@@ -337,6 +373,7 @@ def test_applied_filters_include_published_or_queued_ungrouped_members(
     assert cq.tab_counts(conn, cid)["first_team"] == cq.TabCount(applied=3, total=5)
     assert cq.club_summary(conn, cid).unapplied == 3
     assert cq.roster_membership(conn, cid, f, queued) == (3, True)
+    assert cq.roster_membership(conn, cid, replace(f, tab="all"), queued) == (7, True)
     conn.execute(
         "UPDATE images SET published_path = NULL WHERE career_id = ? AND unique_id = ?",
         (cid, published),
@@ -345,5 +382,108 @@ def test_applied_filters_include_published_or_queued_ungrouped_members(
         "UPDATE players SET pin = 'never' WHERE career_id = ? AND unique_id = ?", (cid, queued)
     )
     assert cq.roster_membership(conn, cid, f, queued) == (1, False)
+    assert cq.roster_membership(conn, cid, replace(f, tab="all"), queued) == (5, False)
     assert cq.tab_counts(conn, cid)["first_team"] == cq.TabCount(applied=1, total=5)
+    assert cq.tab_counts(conn, cid)["all"] == cq.TabCount(applied=5, total=10)
     assert cq.club_summary(conn, cid).unapplied == 5
+
+
+def _player_plans(conn: sqlite3.Connection, run_query: Callable[[], object]) -> list[str]:
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        run_query()
+    finally:
+        conn.set_trace_callback(None)
+    plans = [
+        "\n".join(r["detail"] for r in conn.execute("EXPLAIN QUERY PLAN " + sql))
+        for sql in statements
+        if "FROM players" in sql
+    ]
+    assert plans, "the call must exercise a players query"
+    return plans
+
+
+def test_my_club_queries_use_partial_index(
+    conn: sqlite3.Connection, settings: Settings, tmp_path: Path
+) -> None:
+    cid, ids = _setup_world(conn, settings, tmp_path)
+    uid = ids["ft_applied"]
+
+    def run_queries() -> None:
+        cq.tab_counts(conn, cid)
+        cq.club_summary(conn, cid)
+        cq.old_kit_uids(conn, cid)
+        for tab in cq.TABS:
+            cq.tab_uids(conn, cid, tab)
+            for n, status in enumerate(cq.STATUS_FILTERS):
+                # Include text and numeric searches, every sort and origin, and compound filters.
+                f = cq.ClubFilter(
+                    tab,
+                    status,
+                    cq.ORIGIN_FILTERS[n % len(cq.ORIGIN_FILTERS)],
+                    ("", "Alpha", str(uid))[n % 3],
+                    tuple(cq.SORTS)[n % len(cq.SORTS)],
+                )
+                cq.club_roster(conn, cid, f)
+                cq.roster_membership(conn, cid, f, uid)
+
+    for plan in _player_plans(conn, run_queries):
+        assert "SEARCH p USING INDEX players_my_club (career_id=?)" in plan, plan
+
+
+def test_dashboard_and_players_queries_keep_their_plans(
+    conn: sqlite3.Connection, settings: Settings, tmp_path: Path
+) -> None:
+    cid, _ = _setup_world(conn, settings, tmp_path)
+
+    def run_queries() -> None:
+        photo_index.player_counts(conn, cid, include_groups=True)
+        for f in (
+            player_queries.PlayerFilter(),
+            player_queries.PlayerFilter(shown="targets"),
+            player_queries.PlayerFilter(group="none", sort="club"),
+            player_queries.PlayerFilter(picture="review"),
+        ):
+            player_queries.players_page(conn, cid, f)
+
+    with_index = _player_plans(conn, run_queries)
+    assert all("players_my_club" not in plan for plan in with_index)
+    conn.execute("DROP INDEX players_my_club")
+    assert _player_plans(conn, run_queries) == with_index
+
+
+def test_sync_upsert_keeps_its_primary_key_lookup(
+    conn: sqlite3.Connection, settings: Settings, tmp_path: Path
+) -> None:
+    cid, ids = _setup_world(conn, settings, tmp_path)
+    columns = ", ".join(sync_ingest._PLAYER_COLUMNS)
+    values = tuple(
+        conn.execute(
+            f"SELECT {columns} FROM players WHERE career_id = ? AND unique_id = ?",
+            (cid, ids["ft_applied"]),
+        ).fetchone()
+    )
+
+    def plan(connection: sqlite3.Connection) -> list[str]:
+        sql = sync_ingest._UPSERT_PLAYER
+        details = [r["detail"] for r in connection.execute("EXPLAIN QUERY PLAN " + sql, values)]
+        assert all("players_my_club" not in detail for detail in details)
+
+        # INSERT ... VALUES can produce an empty query plan. Its NoConflict probe still
+        # identifies the unique index that finds the existing player in the VM program.
+        program = connection.execute("EXPLAIN " + sql, values).fetchall()
+        roots = {r["p1"]: r["p2"] for r in program if r["opcode"] == "OpenWrite"}
+        conflict_roots = [roots[r["p1"]] for r in program if r["opcode"] == "NoConflict"]
+        (pk_root,) = connection.execute(
+            "SELECT rootpage FROM sqlite_schema JOIN pragma_index_list('players') USING (name)"
+            " WHERE origin = 'pk'"
+        ).fetchone()
+        assert conflict_roots == [pk_root]
+        return details
+
+    # Use separate connections so both EXPLAINs are prepared against their own schema.
+    with closing(db.connect(":memory:")) as unindexed:
+        conn.backup(unindexed)
+        unindexed.execute("DROP INDEX players_my_club")
+        assert plan(conn) == plan(unindexed)

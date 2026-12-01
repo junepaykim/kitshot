@@ -1,11 +1,12 @@
 """SQLite reads for the My Club workspace (`/club`, spec section 7).
 
-Five sub-tabs partition the managed club's people: the first team, youth teams, players
-loaned out, staff (with my club's press officers) and academy alumni (newgens from my
-academy now elsewhere). Every query covers the present, in-scope members of the career and
+Each roster member belongs to one section: the first team, youth teams, players loaned
+out, staff (with my club's press officers) or academy alumni (newgens from my academy now
+elsewhere). The All tab combines the four active sections.
+Every query covers the present, in-scope members of the career and
 never narrows to picture targets, so photo-protected and unapplied (`pin = 'never'`)
-members stay visible. No index is added for these: the career's rows are read once per query
-through the primary key (docs/architecture.md section 3).
+members stay visible. The players_my_club partial index limits roster reads to candidates
+for these sections.
 
 There is no stored "loaned out" column: a loanee's parent club is the managed club while
 they play elsewhere, as reclassification derives it.
@@ -27,9 +28,10 @@ from kitshot.persistence.player_queries import (
     name_or_id_match,
 )
 
-TABS = ("first_team", "youth", "loans", "staff", "alumni")
 MANAGED_TABS = ("first_team", "youth", "loans", "staff")
-"""The managed club's own members: the summary chips count these, not the alumni."""
+"""The sections included in the All tab and summary chips."""
+ENTITY_TABS = (*MANAGED_TABS, "alumni")
+TABS = ("all", *ENTITY_TABS)
 STATUS_FILTERS = (
     "all",
     "applied",
@@ -52,7 +54,11 @@ PLAIN_SORTS = {k: v for k, v in SORTS.items() if k not in ("ca", "pa")}
 """The sorts while CA and PA are hidden (display.hide_abilities)."""
 PLAIN_DEFAULT_SORT = "name"
 
-_BASE = "p.career_id = ? AND p.present = 1 AND p.in_scope = 1"
+# Keep this predicate aligned with the players_my_club partial index (migration 22).
+_BASE = (
+    "p.career_id = ? AND p.present = 1 AND p.in_scope = 1"
+    " AND (p.at_my_club = 1 OR p.academy = 1 OR p.media_role = 'press officer')"
+)
 _PLAYER = "p.is_staff = 0 AND p.media_role IS NULL"
 
 _APPLIED = (
@@ -70,8 +76,10 @@ _CLUB_OLD_KIT = f"({_OLD_KIT} AND cp.unique_id IS NULL AND {_APPLIED})"
 """Only active AI portraits are eligible for the club-wide kit redraw."""
 _HAS_PHOTO = "(COALESCE(ph.game, 0) = 1 OR COALESCE(ph.facepack, 0) = 1)"
 _PROTECTION_CODES = ("game_photo", "facepack", "facepack_unknown")
+# The unary + keeps the status filter from searching every ungrouped player in the
+# career through players_by_group. Test NULL only after finding the club candidates.
 _PHOTO_PROTECTED = (
-    "(p.group_name IS NULL AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(p.why)"
+    "(+p.group_name IS NULL AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(p.why)"
     " THEN p.why END) w WHERE json_extract(w.value, '$.code') IN ("
     + ", ".join(f"'{code}'" for code in _PROTECTION_CODES)
     + ")))"
@@ -106,7 +114,7 @@ def _loaned(managed: int | None) -> str:
     return f"(p.loan_parent_club_id IS {club} AND p.club_id IS NOT {club})"
 
 
-def _tab_conditions(managed: int | None) -> dict[str, str]:
+def _entity_conditions(managed: int | None) -> dict[str, str]:
     loaned = _loaned(managed)
     mine = f"p.at_my_club = 1 AND {_PLAYER}"
     return {
@@ -121,16 +129,18 @@ def _tab_conditions(managed: int | None) -> dict[str, str]:
 
 def _tab_case(managed: int | None) -> str:
     """The member's tab as an SQL expression; NULL for someone in none."""
-    conditions = _tab_conditions(managed)
-    # Staff first: the player tabs already exclude staff and media, but the order is explicit.
-    order = ("staff", "loans", "youth", "first_team", "alumni")
-    whens = " ".join(f"WHEN {conditions[tab]} THEN '{tab}'" for tab in order)
+    conditions = _entity_conditions(managed)
+    whens = " ".join(f"WHEN {conditions[tab]} THEN '{tab}'" for tab in ENTITY_TABS)
     return f"CASE {whens} END"
 
 
-def _any_tab(managed: int | None, tabs: tuple[str, ...] = TABS) -> str:
-    conditions = _tab_conditions(managed)
+def _any_tab(managed: int | None, tabs: tuple[str, ...] = ENTITY_TABS) -> str:
+    conditions = _entity_conditions(managed)
     return "(" + " OR ".join(conditions[tab] for tab in tabs) + ")"
+
+
+def _tab_conditions(managed: int | None) -> dict[str, str]:
+    return {"all": _any_tab(managed, MANAGED_TABS), **_entity_conditions(managed)}
 
 
 _FROM = " FROM players p" + _JOINS["c"] + _JOINS["i"] + _JOINS["j"] + _JOINS["ph"] + _JOINS["cp"]
@@ -237,27 +247,33 @@ def tab_counts(conn: sqlite3.Connection, career_id: int) -> dict[str, TabCount]:
     """Each tab's `(applied, total)`, every tab present (zeros included)."""
     managed = managed_club_id(conn, career_id)
     counts = {tab: TabCount(0, 0) for tab in TABS}
+    select = f"SELECT {_tab_case(managed)} AS tab, SUM({_APPLIED}), COUNT(*)"
+    where = f"{_BASE} AND {_any_tab(managed)}"
     rows = conn.execute(
-        f"SELECT {_tab_case(managed)} AS tab, SUM({_APPLIED}), COUNT(*){_count_from(_APPLIED)}"
-        f" WHERE {_BASE} AND {_any_tab(managed)} GROUP BY tab",
+        f"{select}{_count_from(f'{select} {where}')} WHERE {where} GROUP BY tab",
         (career_id,),
     ).fetchall()
     for tab, applied, total in rows:
         if tab in counts:
             counts[tab] = TabCount(int(applied or 0), int(total))
+    counts["all"] = TabCount(
+        sum(counts[tab].applied for tab in MANAGED_TABS),
+        sum(counts[tab].total for tab in MANAGED_TABS),
+    )
     return counts
 
 
 def club_summary(conn: sqlite3.Connection, career_id: int) -> ClubSummary:
     """Applied, queued (or running), unapplied, in Review and old-kit members of my club."""
     managed = managed_club_id(conn, career_id)
-    row = conn.execute(
+    totals = (
         f"SELECT COALESCE(SUM({_APPLIED}), 0), COALESCE(SUM({_QUEUED}), 0),"
         f" COALESCE(SUM({_UNAPPLIED}), 0), COALESCE(SUM({_REVIEW}), 0),"
-        f" COALESCE(SUM({_CLUB_OLD_KIT}), 0), COUNT(*){_FROM}"
-        f" WHERE {_BASE} AND {_any_tab(managed, MANAGED_TABS)}",
-        (career_id,),
-    ).fetchone()
+        f" COALESCE(SUM({_CLUB_OLD_KIT}), 0), COUNT(*)"
+    )
+    where = f"{_BASE} AND {_any_tab(managed, MANAGED_TABS)}"
+    source = _count_from(f"{totals} {where}")
+    row = conn.execute(f"{totals}{source} WHERE {where}", (career_id,)).fetchone()
     return ClubSummary(*(int(v) for v in row))
 
 

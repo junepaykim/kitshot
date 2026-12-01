@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from fixtures.db.schema_v20 import SCHEMA_V20
 from fixtures.db.v18 import install_v18
 
 from kitshot.persistence import db, jobs
@@ -43,6 +44,38 @@ def test_connect_creates_every_table(conn: sqlite3.Connection) -> None:
 def test_migrate_is_idempotent(conn: sqlite3.Connection) -> None:
     assert db.migrate(conn) == db.LATEST_VERSION
     assert db.migrate(conn) == db.LATEST_VERSION
+
+
+def test_v21_to_v22_indexes_existing_club_members_and_preserves_rows(tmp_path: Path) -> None:
+    path = tmp_path / "v21.db"
+    with closing(sqlite3.connect(path)) as old:
+        # v21 formalized three tables already present in this v20 snapshot.
+        old.executescript(SCHEMA_V20)
+        old.executescript("""
+            PRAGMA user_version = 21;
+            INSERT INTO careers (id, key, display_name, fingerprint, created_at, updated_at)
+                VALUES (1, 'c1', 'Club', '[]', '', '');
+            INSERT INTO players (career_id, unique_id, name, ca, is_newgen, in_scope,
+                at_my_club, in_my_league, in_continental, academy)
+                VALUES (1, 7, 'Member', 100, 0, 1, 1, 0, 0, 0),
+                       (1, 8, 'Rival', 100, 0, 1, 0, 0, 0, 0);
+        """)
+        before = old.execute("SELECT * FROM players ORDER BY unique_id").fetchall()
+
+    with closing(db.connect(path)) as upgraded:
+        assert db.schema_version(upgraded) == db.LATEST_VERSION
+        indexes = {r["name"]: r["partial"] for r in upgraded.execute("PRAGMA index_list(players)")}
+        assert indexes["players_my_club"] == 1
+        members = upgraded.execute(
+            "SELECT unique_id FROM players INDEXED BY players_my_club"
+            " WHERE career_id = 1 AND present = 1 AND in_scope = 1"
+            " AND (at_my_club = 1 OR academy = 1 OR media_role = 'press officer')"
+        )
+        assert [r[0] for r in members] == [7]
+        assert [
+            tuple(r) for r in upgraded.execute("SELECT * FROM players ORDER BY unique_id")
+        ] == before
+        assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
 def test_file_database_uses_wal(tmp_path: Path) -> None:

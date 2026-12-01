@@ -174,43 +174,100 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
 }
 
 async function clubPolicySavesEditsInOrder() {
-  const listeners = {};
   const matches = (selector) => selector === "[data-policy-input]";
   const tier = { name: "cutoffs.my_club.first_team", value: "a", matches };
   const photos = { name: "facepacks.ignore_at_my_club", type: "checkbox", checked: false, matches };
-  const policy = {
-    elements: { csrf_token: { value: "token" }, career_id: { value: "7" } },
-    getAttribute: () => "/club/policy",
-    querySelector: () => ({}),
-    querySelectorAll: () => [tier, photos],
-    addEventListener(type, fn) { listeners[type] = fn; },
-  };
+  const credentials = { csrf_token: "token", career_id: "7", next: "/club?tab=all" };
+  function policy(field, initial) {
+    const listeners = {};
+    const elements = Object.fromEntries(Object.entries(credentials).map(([k, value]) => [k, { value }]));
+    if (initial !== undefined) elements["original." + field.name] = { value: initial };
+    const form = {
+      elements,
+      getAttribute: () => "/club/policy",
+      querySelector: (selector) => selector === "[data-club-policy-status]" ? form.status : elements.csrf_token,
+      querySelectorAll: () => [field],
+      addEventListener(type, fn) { listeners[type] = fn; },
+      change() { listeners.change({ target: field }); },
+      submit() { listeners.submit({ preventDefault() {} }); },
+      status: {},
+    };
+    field.form = form;
+    return form;
+  }
+  const clubWide = policy(photos);  // A missing hidden original falls back to the initial checkbox value.
+  const tab = policy(tier, "a");
+  const applied = {}, total = {}, queued = {};
   const club = {
-    querySelector: (selector) => selector === "[data-club-policy]" ? policy : null,
+    dataset: { tplQueued: "{count:,} queued" },
+    querySelector: (selector) => ({
+      '[data-tab-applied="all"]': applied,
+      '[data-tab-total="all"]': total,
+      '[data-summary-chip="queued"]': queued,
+    }[selector] || null),
+    querySelectorAll: (selector) => selector === "[data-club-policy]" ? [clubWide, tab] : [],
     addEventListener() {},
   };
   const p = page({ club });
-  const credentials = { csrf_token: "token", career_id: "7" };
 
-  tier.value = "-";
-  listeners.change({ target: tier });
-  await tick();
-  assert.deepEqual(p.requests[0].values, { ...credentials, [tier.name]: "-" });
-
-  // Restore the initial tier and change the checkbox before the first response arrives.
-  tier.value = "a";
-  listeners.change({ target: tier });
+  // A preparation error leaves both pending forms visibly unsaved and allows a retry.
+  delete clubWide.elements.next;
   photos.checked = true;
-  listeners.change({ target: photos });
+  clubWide.change();
+  tier.value = "-";
+  tab.change();
+  await tick();
+  for (const form of [clubWide, tab]) {
+    assert.equal(form.status.className, "save-status small bad");
+    assert.equal(form.status.textContent, "js.quick_reload");
+  }
+  assert.equal(p.requests.length, 0);
+  clubWide.elements.next = { value: credentials.next };
+  photos.checked = false;
+  clubWide.change();
+  tab.submit();
+  await tick();
+  assert.deepEqual(p.requests[0].values, { ...credentials, ["original." + tier.name]: "a", [tier.name]: "-" });
+
+  // Restore the tier and change the other form while the first save is in flight.
+  tier.value = "a";
+  tab.change();
+  photos.checked = true;
+  clubWide.change();
   await tick();
   assert.equal(p.requests.length, 1);
-  p.requests[0].reply({ reload: true });
+  p.requests[0].reply({
+    reload: true, tab_counts: { all: { applied: 1, total: 4 } }, summary_counts: { queued: 1 },
+  });
   await tick();
   assert.equal(p.reloads(), 0);
-  assert.deepEqual(p.requests[1].values, { ...credentials, [tier.name]: "a", [photos.name]: "on" });
-  p.requests[1].reply({ reload: true });
+  assert.deepEqual([applied.textContent, total.textContent, queued.textContent], ["1", "4", "1 queued"]);
+  assert.deepEqual(p.requests[1].values, { ...credentials, ["original." + photos.name]: "off", [photos.name]: "on" });
+  // A failed club-wide save leaves its edit available for retry while the tier still saves.
+  p.requests[1].reply({ ok: false, error: "retry" });
   await tick();
-  assert.equal(p.requests.length, 2);
+  assert.equal(clubWide.status.textContent, "retry");
+  assert.equal(p.reloads(), 0);
+  assert.deepEqual(p.requests[2].values, { ...credentials, ["original." + tier.name]: "-", [tier.name]: "a" });
+  p.requests[2].reply({
+    reload: false, message: "Tier saved", tab_counts: { all: { applied: 2, total: 4 } }, summary_counts: { queued: 2 },
+  });
+  await tick();
+  assert.deepEqual([applied.textContent, total.textContent, queued.textContent], ["2", "4", "2 queued"]);
+  assert.equal(tab.status.textContent, "Tier saved");
+  assert.equal(clubWide.status.textContent, "retry");
+  assert.equal(p.requests.length, 3);
+  assert.equal(p.reloads(), 0);
+
+  // Only retry the outstanding change. The first success still requires a reload.
+  clubWide.submit();
+  await tick();
+  assert.deepEqual(p.requests[3].values, p.requests[1].values);
+  assert.equal(p.reloads(), 0);
+  p.requests[3].reply({ reload: false, message: "Photos saved" });
+  await tick();
+  assert.equal(clubWide.status.textContent, "Photos saved");
+  assert.equal(p.requests.length, 4);
   assert.equal(p.reloads(), 1);
 }
 

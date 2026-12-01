@@ -170,8 +170,9 @@ press_officers = true
 # group A, B and C thresholds apply to them, though the academy rules do not (user,
 # 2026-11-12). "No photo" means FM27 ships none for them and no facepack in the graphics
 # folder maps them; Kitshot's own pictures do not count. Both are re-read at each sync. If
-# FM27's photo list cannot be read, no one counts as without a photo.
-enabled = true
+# FM27's photo list cannot be read, no one counts as without a photo. Off by default
+# (user, 2026-12-01).
+enabled = false
 
 [facepacks]
 # By default an external facepack or built-in FM27 photo protects a player or staff

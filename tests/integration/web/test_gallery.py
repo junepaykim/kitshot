@@ -274,10 +274,10 @@ def test_send_to_review_from_a_card(env: Env) -> None:
     )
     assert r.json()["ok"] and r.json()["note"] == "검토로 보냄"  # again: still there
     assert env.jobs(1001) == []
+    page = env.client.get("/gallery").text  # the card shows the answer's own note
+    assert '<span class="count badge badge-count">1</span>' in page  # the sidebar's count
     review = unescape(env.client.get("/review").text)
     assert '<a href="/players/1001">Mine Alpha</a> <span class="badge tone-accent' in review
-    assert '<span class="count badge badge-count">1</span>' in review  # the sidebar's count
-    page = env.client.get("/gallery").text  # the card shows the answer's own note
     script = env.client.get(re.search(r'src="(/static/app-core\.js[^"]*)"', page)[1]).text
     assert 'say(data.note || text("js.queued"), "ok", data.message)' in script
 

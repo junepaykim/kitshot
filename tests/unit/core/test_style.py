@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from kitshot.core import woman_photo
 from kitshot.core.kit_values import Kit
 from kitshot.core.man_prompt import PHOTO_NEGATIVE, anime_prompt, photo_prompt
 from kitshot.core.man_traits import HAIR_COLOUR as MAN_HAIR_COLOUR
@@ -48,15 +49,28 @@ def test_the_choices_are_the_models() -> None:
 
 @pytest.mark.parametrize("my_club", [None, MY_CLUB])
 @pytest.mark.parametrize("framing", ["face", "varied"])
-def test_a_woman_keeps_her_prompt_on_every_model(
+def test_a_woman_is_drawn_from_her_sheet_on_every_model(
     my_club: MyClubSettings | None, framing: str
 ) -> None:
-    women = build_prompt(SHEET, "W07", KIT, POSE, my_club, backdrop=BACKDROP, framing=framing)
+    """Animagine draws her age wording in tags; a photo model her age in years in sentences
+    (woman_photo.py; user, 2026-12-01). Her sheet and my club's rules apply on both."""
+    anime = build_prompt(SHEET, "W07", KIT, POSE, my_club, backdrop=BACKDROP, framing=framing)
+    assert prompt("animagine", "woman", my_club=my_club, framing=framing, man=None) == anime
+    photo = woman_photo.photo_prompt(
+        SHEET, 27, KIT, my_club=my_club, backdrop=BACKDROP, framing=framing, pose=POSE
+    )
+    assert prompt("realvis", "woman", my_club=my_club, framing=framing, man=None) == photo
+    turbo = prompt("zimage_turbo", "woman", my_club=my_club, framing=framing, man=None)
+    assert turbo is not None and turbo.positive == photo.positive and turbo.negative == ""
+    assert "27-year-old woman" in photo.positive
+    # The wording is her age band only on a photo model.
+    assert prompt("realvis", "woman", wording="W02", framing=framing, my_club=my_club) == photo
+
+
+def test_a_woman_without_an_age_has_no_photo_prompt() -> None:
     for model in MODEL_CHOICES:
-        # Her sheet supplies the age band and all required features.
-        result = prompt(model, "woman", my_club=my_club, framing=framing, man=None, age=None)
-        assert result is not None and result.positive == women.positive
-        assert result.negative == (women.negative if IMAGE_MODELS[model].negative else "")
+        result = prompt(model, "woman", age=None)
+        assert (result is None) == IMAGE_MODELS[model].photo
 
 
 @pytest.mark.parametrize("framing", ["face", "varied"])
@@ -141,9 +155,15 @@ def test_womens_fm_shades_use_the_selected_models_colour_words() -> None:
     for model in MODEL_CHOICES:
         result = prompt(model, "woman", sheet=sheet)
         assert result is not None
-        assert "russet auburn hair" in result.positive
         assert "medium warm brown skin" in result.positive
-        assert result.positive.startswith("1girl, solo, safe, ")
-        assert ("brown hair, russet auburn hair" in result.positive) == (model == "animagine")
-        assert ("dark-skinned female" in result.positive) == IMAGE_MODELS[model].photo
         assert bool(result.negative) == IMAGE_MODELS[model].negative
+        if IMAGE_MODELS[model].photo:
+            assert result.positive.startswith(
+                "Professional studio headshot photograph of a 27-year-old dark-skinned woman, "
+            )
+            assert "She has medium warm brown skin, " in result.positive
+            assert "russet auburn hair" in result.positive and "brown hair" not in result.positive
+        else:
+            assert result.positive.startswith("1girl, solo, safe, ")
+            assert "brown hair, russet auburn hair" in result.positive
+            assert "dark-skinned female" not in result.positive

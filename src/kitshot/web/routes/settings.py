@@ -238,6 +238,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             request,
             "settings_basic.html",
             conn,
+            settings=current,
             folders=folders_of(request, current, t),
             reach=presets.current("reach", values, defaults),
             reach_options=list(presets.REACH_STEPS),
@@ -284,6 +285,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             request,
             "settings.html",
             conn,
+            settings=current,
             tabs=settings_tabs(sections),
             tab_anchors=tab_anchors(),
             look_words=look_words(),
@@ -302,7 +304,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "watching": ctx.poller is not None,
                 "photos": photo_index.status(conn),
             },
-            update=deps.update_offer(),
             storage=storage_view(ctx, current.style.model, current.picture.background),
             folders=folders_of(request, current, t),
             sections=sections,
@@ -350,7 +351,15 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     }
                     for c in hardware.changes(preset, current.values)
                 ]
-                return page(request, "hardware.html", conn, card=found, preset=preset, lines=lines)
+                return page(
+                    request,
+                    "hardware.html",
+                    conn,
+                    settings=current,
+                    card=found,
+                    preset=preset,
+                    lines=lines,
+                )
             finally:
                 conn.close()
 

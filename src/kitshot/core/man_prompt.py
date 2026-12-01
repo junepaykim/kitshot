@@ -13,7 +13,8 @@ content negative plus MAN_CONTENT_NEGATIVE, with BOY_NEGATIVE under 18 (user, 20
 
 Players wear their kit in the shoot's look; staff and media the wardrobe's work clothes
 (wardrobe.py), worded here as sentences for photos. My club's banned-trait and round-eye
-rules are the women's and do not apply to men (user, 2026-11-20).
+rules are the women's and do not apply to men (user, 2026-11-20). The sentence helpers here
+also word a woman's photo prompt (woman_photo.py).
 """
 
 from __future__ import annotations
@@ -180,7 +181,7 @@ def _a(phrase: str) -> str:
     return f"{'an' if phrase[:1].lower() in 'aeiou' else 'a'} {phrase}"
 
 
-def _age_phrase(age: int) -> str:
+def age_phrase(age: int) -> str:
     """ "an 18-year-old", "a 24-year-old": "an" for 8, 11, 18 and 80 to 89."""
     article = "an" if str(age).startswith(("8", "11", "18")) else "a"
     return f"{article} {age}-year-old"
@@ -311,8 +312,15 @@ PROP_SENTENCES: dict[str, str] = {
 """Worn props join the clothes; held props (wardrobe.HELD_PROPS) are a sentence of their own."""
 
 
-def outfit_sentence(outfit: Outfit, *, headshot: bool = False) -> str:
-    """A staff or media outfit's clothes in words, with a visible worn prop."""
+def prop_sentence(prop: str, *, woman: bool = False) -> str:
+    """A prop in words (PROP_SENTENCES), said of a woman with "she" and "her"."""
+    text = PROP_SENTENCES[prop]
+    return text.replace("He ", "She ").replace("his ", "her ") if woman else text
+
+
+def outfit_sentence(outfit: Outfit, *, headshot: bool = False, woman: bool = False) -> str:
+    """A staff or media outfit's clothes in words, with a visible worn prop; `woman` words
+    the prop for a woman (woman_photo.py)."""
     if outfit.home is None:
         raise ValueError("the outfit does not say which kit's colours dress it")
     home = outfit.home
@@ -324,7 +332,7 @@ def outfit_sentence(outfit: Outfit, *, headshot: bool = False) -> str:
     )
     if outfit.prop in HELD_PROPS or (headshot and not outfit.prop_in_headshot):
         return text
-    worn = PROP_SENTENCES[outfit.prop]
+    worn = prop_sentence(outfit.prop, woman=woman)
     return f"{text}, with {worn}" if worn else text
 
 
@@ -386,14 +394,14 @@ def photo_prompt(
             subject_look = f"{colour} {subject_look}"
     if framing == "face":
         subject = (
-            f"Professional studio headshot photograph of {_age_phrase(age)} "
+            f"Professional studio headshot photograph of {age_phrase(age)} "
             f"{subject_look} {_who(wear)}, head and shoulders, centred, facing the "
             "camera and looking into the lens."
         )
     else:
         shot = framing_words(framing, sheet.base_seed, image_version)
         subject = (
-            f"Professional studio photograph of {_age_phrase(age)} {subject_look} "
+            f"Professional studio photograph of {age_phrase(age)} {subject_look} "
             f"{_who(wear)}, {shot}."
         )
         posture = pose_words(pose)

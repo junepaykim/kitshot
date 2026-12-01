@@ -184,9 +184,6 @@ def test_fm_skin_depth_at_my_club_matches_the_sheet() -> None:
     assert "dark skin, medium warm brown skin" in normal.positive
     assert "pale skin, fair skin" in normal.negative
     assert "brown hair, copper auburn hair" in normal.positive
-    photo = build_prompt(sheet, "W07", KIT, "crossed", photo_model=True)
-    assert "dark-skinned female" in photo.positive
-    assert "dark skin, medium warm brown skin" in photo.positive
 
     mine = build_prompt(sheet, "W07", KIT, "crossed", MY_CLUB)
     assert "dark skin, medium warm brown skin" in mine.positive
@@ -198,8 +195,6 @@ def test_anime_hair_wording_keeps_the_individual_dark_blonde_and_copper_variants
         sheet = replace(SHEET, hair_shade=shade)
         prompt = build_prompt(sheet, "W07", KIT, "crossed")
         assert f"{anchor} hair, {shade} hair" in prompt.positive
-        photo = build_prompt(sheet, "W07", KIT, "crossed", photo_model=True)
-        assert f"{shade} hair" in photo.positive
 
 
 def test_warm_black_hair_and_light_tan_keep_their_colour_in_anime() -> None:
@@ -207,6 +202,3 @@ def test_warm_black_hair_and_light_tan_keep_their_colour_in_anime() -> None:
     anime = build_prompt(sheet, "W07", KIT, "crossed")
     assert "black hair with warm brown undertones" in anime.positive
     assert "lightly tanned skin, warm light tan skin" in anime.positive
-    photo = build_prompt(sheet, "W07", KIT, "crossed", photo_model=True)
-    assert "brown-black hair" in photo.positive
-    assert "lightly tanned skin" not in photo.positive

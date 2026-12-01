@@ -17,7 +17,7 @@ from kitshot.core.settings_values import Settings
 from kitshot.core.swatch import skin_shade
 from kitshot.core.traits import CharacterSheet, personality_from_json, personality_leans
 from kitshot.datasource import kits
-from kitshot.persistence import image_checks, photo_index, player_queries
+from kitshot.persistence import image_checks, photo_index, player_queries, review_seen
 from kitshot.persistence.jobs import QUEUE_ORDER
 from kitshot.web.filters import GALLERY_SORTS, GalleryFilter
 
@@ -353,6 +353,27 @@ def review_count(conn: sqlite3.Connection, career_id: int) -> int:
         f" UNION SELECT i.unique_id FROM images i WHERE {_flagged_where()})",
         (career_id, career_id),
     ).fetchone()[0]
+
+
+def review_entries(conn: sqlite3.Connection, career_id: int) -> list[tuple[int, str]]:
+    """Each reason a person is in Review, as (unique ID, key): the keys
+    `persistence.review_seen` stores when Review is opened."""
+    return [
+        (row[0], row[1])
+        for row in conn.execute(
+            f"SELECT j.unique_id, 'job:' || j.id FROM jobs j WHERE {_review_where()}"
+            " UNION ALL SELECT i.unique_id, 'flag:' || i.id || ':' || i.flagged_at"
+            f" FROM images i WHERE {_flagged_where()}",
+            (career_id, career_id),
+        )
+    ]
+
+
+def review_unseen_count(conn: sqlite3.Connection, career_id: int) -> int:
+    """People in Review for a reason that came after Review was last opened: the sidebar's
+    count, so it clears once the user has looked (user, 2026-12-01)."""
+    seen = review_seen.seen_keys(conn, career_id)
+    return len({uid for uid, key in review_entries(conn, career_id) if key not in seen})
 
 
 def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any]]:

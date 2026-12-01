@@ -151,6 +151,20 @@ def test_a_checkout_shows_the_version_only(config_file: Path, tmp_path: Path) ->
     assert "v0.9.0" in line and "badge" not in line
 
 
+def test_pages_and_log_report_reuse_current_update_setting(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with env.client() as client:
+        monkeypatch.setattr(env.updates, "enabled", lambda: pytest.fail("settings read twice"))
+        for path in ("/club", "/", "/settings/basic", "/settings/advanced", "/hardware", "/log"):
+            page = client.get(path)
+            assert page.status_code == 200, path
+            assert "v0.9.0" in page.text, path
+        report = client.get("/log/report")
+        assert report.status_code == 200
+        assert "installed" in report.text
+
+
 def test_later_puts_the_offer_off(env: Env) -> None:
     env.updates.check_now()
     with env.client(can_install=True) as client:

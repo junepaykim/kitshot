@@ -1001,17 +1001,17 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
                     gap: 8px 10px; margin: 2px 0 6px; }
 .basic-club-tiers .field { padding: 0; gap: 4px; }
 .basic-club-tiers select { width: 100%; }
+.basic-settings .basic-club-link { margin: 0 0 6px; }
 
 /* My Club workspace (/club): header, kit strip, sub-tabs, inline policy bar and squad rows. */
-.club-header { display: flex; flex-direction: column; gap: 10px; }
-.club-header-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-                   gap: 8px 16px; }
-.club-title-meta { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 15px; }
-.club-kit-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.club-header { padding: 0 12px; margin-bottom: 8px; }
+.club-header-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+                     padding: 7px 0; }
+.club-kit-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-left: auto; }
 .kit-item { display: inline-flex; align-items: center; gap: 6px; }
 .kit-swatches { display: inline-flex; align-items: center; gap: 3px; }
 .kit-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px;
-              border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); }
+              border: 1px solid var(--muted); }
 .kit-c-red { background: var(--kit-red); }
 .kit-c-claret { background: var(--kit-claret); }
 .kit-c-white { background: var(--kit-white); }
@@ -1032,20 +1032,25 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .club-chip:hover, .club-filter-chip:hover { border-color: var(--accent); text-decoration: none; }
 .club-chip.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .club-callout { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-                gap: 8px 12px; background: var(--warnbg); color: var(--warn);
+                gap: 6px 12px; padding: 6px 12px; margin-bottom: 8px; background: var(--warnbg); color: var(--warn);
                 border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
 .club-toast { margin-bottom: 10px; }
-.club-tabs { margin-bottom: 10px; }
+.club-tabs { gap: 4px; margin-bottom: 6px; }
+.club-tabs a { padding: 3px 10px; }
 .club-tab-count { font-variant-numeric: tabular-nums; opacity: .85; }
-.club-policy { padding: 10px 14px; margin-bottom: 10px; }
-.club-policy-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-.club-policy-field { display: inline-flex; align-items: center; gap: 8px; }
-.club-policy-label { font-weight: 600; font-size: 13px; }
-.club-policy-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; }
+.club-policy { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; font-size: 13px; }
+.club-policy-wide { border-top: 1px solid var(--line); padding: 5px 0; margin: 0; }
+.club-policy-section { padding: 6px 12px; margin-bottom: 8px; }
+.club-policy .save-status:empty { display: none; }
+.club-policy-scope { font-size: 12px; }
+.club-policy-field, .club-filter-select { display: inline-flex; align-items: center; gap: 6px; }
+.club-policy-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .club-policy-check input { margin: 0; }
-.club-policy-link { margin-left: auto; white-space: nowrap; }
+.club-policy-link { margin-left: auto; order: 1; }
 .club-filters { gap: 6px 8px; }
-.club-status-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.club-filters input[type=search] { flex: 1 1 9rem; min-width: 0; max-width: 15rem; }
+.club-filter-select { font-size: 12px; color: var(--muted); }
+.club-status-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .club-filter-chip { color: var(--fg); font-size: 12px; text-decoration: none; }
 .club-filter-chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent);
                        font-weight: 600; }
@@ -1053,7 +1058,7 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 /* Squad roster rows */
 .club-roster { display: flex; flex-direction: column; gap: 8px; }
 .club-row { display: grid;
-            grid-template-columns: auto 72px minmax(180px, 1.4fr) minmax(140px, 1fr) auto;
+            grid-template-columns: auto 72px minmax(140px, 1.4fr) minmax(130px, 210px) 220px;
             gap: 10px 12px; align-items: center; padding: 10px 12px;
             background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
 .club-row:hover { background: var(--row); }
@@ -1072,11 +1077,14 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .club-row-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .club-row-name a { color: var(--fg); overflow-wrap: anywhere; }
 .club-row-name a:hover { color: var(--accent); }
+.club-section-tag { margin-left: 0; color: var(--accent); background: var(--accent-soft); }
 .club-row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
                  font-variant-numeric: tabular-nums; }
 .club-uid { display: inline; margin: 0; }
 .club-row-tags { display: flex; flex-wrap: wrap; gap: 3px; }
 .club-row-state { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.club-row-state [data-club-group]:empty { display: none; }
+.club-row-state .badge { white-space: normal; }
 .club-row-tags .tag, .club-row-state .tag { margin-left: 0; }
 .club-row-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .club-toggle-form, .club-group-picker form, .club-quick-btns form { margin: 0; }
@@ -1103,24 +1111,32 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .club-row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
                     gap: 4px 6px; }
 .club-group-picker { display: inline-flex; border: 1px solid var(--line); border-radius: 6px;
-                     overflow: hidden; background: var(--card); }
+                     overflow: hidden; background: var(--card); align-items: center; }
+.club-group-label { font-size: 11px; padding: 0 6px; }
 .grp-pick { padding: 2px 7px; border: 0; border-radius: 0; background: none; color: var(--muted);
             font-size: 11px; font-weight: 700; min-width: 24px; }
 .club-group-picker form + form .grp-pick { border-left: 1px solid var(--line); }
 .grp-pick:hover:not(:disabled) { background: var(--row); color: var(--fg); }
 .grp-pick.on { background: var(--accent-soft); color: var(--accent); }
-.club-quick-btns { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.club-quick-btns { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .club-quick-btns button { padding: 2px 7px; font-size: 11px; }
 
 @media (max-width: 900px) {
-  .club-row { grid-template-columns: auto 60px minmax(0, 1fr); }
+  .club-kit-strip { margin-left: 0; }
+  .club-status-chips { flex-basis: 100%; }
+  .club-row { grid-template-columns: auto 60px minmax(0, 1fr) 180px; row-gap: 3px; }
+  .club-row-check, .club-row-pic { grid-row: 1 / span 2; }
+  .club-row-main { grid-column: 3; align-self: end; }
+  .club-row-state { grid-column: 3; align-self: start; }
+  .club-row-controls { grid-column: 4; grid-row: 1 / span 2; }
   .club-pic, .club-pic-link { width: 60px; height: 80px; }
-  .club-row-state, .club-row-controls { grid-column: 2 / -1; align-items: flex-start; }
-  .club-row-actions { justify-content: flex-start; }
 }
 @media (max-width: 640px) {
   .club-policy-link { margin-left: 0; }
-  .club-row { padding: 8px 10px; gap: 8px; }
+  .club-row { grid-template-columns: auto 60px minmax(0, 1fr); padding: 8px 10px; column-gap: 8px; }
+  .club-row-controls { grid-area: 3 / 2 / auto / -1; flex-direction: row; flex-wrap: wrap;
+                       align-items: center; padding-top: 3px; }
+  .club-row-actions, .club-quick-btns { justify-content: flex-start; }
 }
 
 /* What's new (bundled notes): opened once after an update, or from the version in the sidebar. */

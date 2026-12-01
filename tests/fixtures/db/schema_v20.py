@@ -1,6 +1,6 @@
-"""Schema of a fresh db.connect(":memory:") at 787e4fe, including unversioned tables."""
+"""Golden schemas built on the v20 snapshot at 787e4fe, including unversioned tables."""
 
-GOLDEN_SCHEMA = """
+SCHEMA_V20 = """
 CREATE TABLE careers (
     id INTEGER PRIMARY KEY,
     key TEXT NOT NULL UNIQUE,
@@ -268,3 +268,12 @@ BEGIN
         AND status IN ('queued','running');
 END;
 """
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V20
+    + """
+CREATE INDEX players_my_club ON players (career_id, unique_id)
+    WHERE present = 1 AND in_scope = 1
+        AND (at_my_club = 1 OR academy = 1 OR media_role = 'press officer');
+"""
+)

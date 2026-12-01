@@ -137,9 +137,20 @@ def _row_uids(page: str) -> list[int]:
     ]
 
 
+def _row(page: str, uid: int) -> str:
+    match = re.search(rf'<article [^>]*data-uid="{uid}"[^>]*>.*?</article>', page, re.DOTALL)
+    assert match is not None, uid
+    return match[0]
+
+
+def _policy_forms(page: str) -> tuple[str, str]:
+    wide, scoped = re.findall(r"<form\b[^>]*\bdata-club-policy\b[^>]*>.*?</form>", page, re.DOTALL)
+    return wide, scoped
+
+
 def _tab_counts(page: str) -> dict[str, tuple[int, int]]:
     out: dict[str, tuple[int, int]] = {}
-    for tab in ("first_team", "youth", "loans", "staff", "alumni"):
+    for tab in ("all", "first_team", "youth", "loans", "staff", "alumni"):
         m = re.search(
             rf'data-club-tab="{tab}".*?<span data-tab-applied="{tab}">([\d,]+)</span>/'
             rf'<span data-tab-total="{tab}">([\d,]+)</span>',
@@ -179,6 +190,7 @@ def test_sub_tabs_counts_summary_and_visibility_of_protected_and_unapplied(env: 
     first = env.client.get("/club")
     assert first.status_code == 200
     assert _tab_counts(first.text) == {
+        "all": (5, 8),
         "first_team": (1, 3),
         "youth": (1, 1),
         "loans": (1, 1),
@@ -208,6 +220,93 @@ def test_sub_tabs_counts_summary_and_visibility_of_protected_and_unapplied(env: 
         r = env.client.get(f"/club?tab={tab}")
         assert r.status_code == 200, tab
         assert set(_row_uids(r.text)) == set(uids), tab
+
+
+def test_all_tab_lists_current_members_with_section_badges_and_filters(env: Env) -> None:
+    page = env.client.get("/club?tab=all").text
+    assert re.findall(r'data-club-tab="(\w+)"', page) == [
+        "all",
+        "first_team",
+        "youth",
+        "loans",
+        "staff",
+        "alumni",
+    ]
+    sections = {
+        FT_APPLIED: "First Team",
+        FT_PHOTO: "First Team",
+        FT_UNAPPLIED: "First Team",
+        YOUTH_PLAYER: "Youth",
+        LOAN_PLAYER: "Loans",
+        COACH: "Staff",
+        HUMAN_MGR: "Staff",
+        PRESS_OFFICER: "Staff",
+    }
+    assert sorted(_row_uids(page)) == sorted(sections)
+    for uid, section in sections.items():
+        assert f'<span class="tag club-section-tag">{section}</span>' in _row(page, uid)
+    assert ">youth team<" not in _row(page, YOUTH_PLAYER)
+    youth_tab = _row(env.client.get("/club?tab=youth").text, YOUTH_PLAYER)
+    assert ">youth team<" in youth_tab
+    assert "club-section-tag" not in youth_tab
+
+    page = env.client.get("/club?tab=all&status=applied&sort=age").text
+    assert _row_uids(page) == [YOUTH_PLAYER, LOAN_PLAYER, FT_APPLIED, PRESS_OFFICER, COACH]
+    assert 'class="button filter-clear" href="/club?tab=all&amp;sort=age"' in page
+    assert 'href="/club?tab=all&amp;status=queued&amp;sort=age">Queued</a>' in page
+    assert _row_uids(env.client.get("/club?tab=all&origin=newgen&q=Delta").text) == [YOUTH_PLAYER]
+
+
+def test_club_header_row_labels_and_group_controls(env: Env) -> None:
+    page = env.client.get("/club").text
+    assert f"<h1>Club {MY_CLUB}</h1>" in page
+    header = re.search(r'<section class="card club-header"[^>]*>.*?</section>', page, re.DOTALL)
+    assert header and f"Club {MY_CLUB}" not in header[0]
+    assert "2026-03-01" in header[0]
+    assert len(_summary_chips(header[0])) == 4
+    assert 'class="club-kit-strip"' in header[0]
+    labels = re.findall(r"<label\b[^>]*>(.*?)</label>", page, re.DOTALL)
+    for name, expected in (("origin", "Origin"), ("sort", "Sort")):
+        label = next(label for label in labels if f'<select name="{name}"' in label)
+        assert re.sub(r"<[^>]*>", "", label.partition("<select")[0]).strip() == expected
+    row = _row(page, FT_APPLIED)
+    assert "club-override-auto" in row
+    assert ">Auto</span>" in row
+    assert ">Group<" in row
+    assert "grp grp-a" not in row
+    for key, group in (("a", "Detailed"), ("b", "Standard"), ("c", "Light")):
+        assert re.search(
+            rf'data-club-group-btn="{key}"[^>]*title="{group}"[^>]*>{key.upper()}<', row
+        )
+    assert "data-club-switch-text>Included<" in row
+    assert "data-club-switch-text>Off<" in _row(page, FT_UNAPPLIED)
+
+
+def test_no_photo_tag_only_on_rows_without_a_portrait(env: Env) -> None:
+    page = env.client.get("/club").text
+    assert ">no photo<" in _row(page, FT_APPLIED)
+    assert ">no photo<" in _row(page, FT_UNAPPLIED)
+    env.drain(limit=30)
+    generated = _row(env.client.get("/club").text, FT_APPLIED)
+    assert 'href="/pictures/' in generated and ">no photo<" not in generated
+
+    # Use a fixture portrait as a custom upload on a player who has never had a master.
+    png = (
+        env.settings.paths.fm_user_dir
+        / "graphics"
+        / "kitshot"
+        / env.career_key
+        / f"{FT_APPLIED}.png"
+    )
+    uploaded = env.client.post(
+        f"/custom-portraits/{FT_UNAPPLIED}",
+        params={"career_id": env.career_id},
+        content=png.read_bytes(),
+    )
+    assert uploaded.status_code == 200
+    custom = _row(env.client.get("/club").text, FT_UNAPPLIED)
+    assert f'href="/custom-portraits/{FT_UNAPPLIED}/image?' in custom
+    assert ">no photo<" not in custom
 
 
 def test_per_tab_filters_status_origin_search_and_sort(env: Env) -> None:
@@ -421,7 +520,7 @@ def test_redraw_controls_and_kit_banner_match_page_after_reapply(env: Env) -> No
     finally:
         conn.close()
 
-    destination = "/club?q=Alpha&origin=existing"
+    destination = "/club?tab=all&q=Alpha&origin=existing"
     headers = {"Accept": "application/json"}
     fields = {"career_id": str(env.career_id), "next": destination}
     path = f"/club/player/{uid}/toggle"
@@ -569,6 +668,146 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
         env.one("SELECT status FROM jobs WHERE unique_id = ? AND status = 'queued'", FT_APPLIED)
         == "queued"
     )
+
+
+def test_all_tab_json_updates_follow_filters_across_sections(env: Env) -> None:
+    dest = "/club?tab=all&status=unapplied"
+    fields = {"career_id": str(env.career_id), "next": dest}
+    headers = {"Accept": "application/json"}
+    bulk = env.client.post(
+        "/club/action",
+        data={**fields, "uid": [str(LOAN_PLAYER), str(COACH)], "action": "unapply"},
+        headers=headers,
+    )
+    assert bulk.status_code == 200
+    counts = bulk.json()["tab_counts"]
+    assert counts["all"] == {"applied": 3, "total": 8}
+    assert counts["loans"] == {"applied": 0, "total": 1}
+    assert counts["staff"] == {"applied": 1, "total": 3}
+
+    toggle = env.client.post(
+        f"/club/player/{YOUTH_PLAYER}/toggle", data={**fields, "mode": "unapply"}, headers=headers
+    )
+    assert toggle.status_code == 200
+    body = toggle.json()
+    assert body["tab_counts"]["all"] == {"applied": 2, "total": 8}
+    assert body["row_count"] == 6
+    assert body["row_html"].strip() == _row(env.client.get(dest).text, YOUTH_PLAYER)
+    assert '<span class="tag club-section-tag">Youth</span>' in body["row_html"]
+    assert '<span class="tag warn">Unapplied</span>' in body["row_html"]
+
+    reset = env.client.post(
+        "/club/action", data={**fields, "uid": str(YOUTH_PLAYER), "action": "auto"}, headers=headers
+    )
+    assert reset.status_code == 200
+    body = reset.json()
+    assert body["tab_counts"]["all"] == {"applied": 3, "total": 8}
+    assert body["row_html"] is None
+    assert body["row_count"] == len(_row_uids(env.client.get(dest).text)) == 5
+
+    applied = env.client.post(
+        "/club/action",
+        data={**fields, "uid": [str(LOAN_PLAYER), str(COACH)], "action": "apply", "group": "c"},
+        headers=headers,
+    )
+    assert applied.status_code == 200
+    assert applied.json()["tab_counts"]["all"] == {"applied": 5, "total": 8}
+    page = env.client.get("/club?tab=all&status=applied").text
+    for uid in (LOAN_PLAYER, COACH):
+        row = _row(page, uid)
+        assert '<span class="tag">Manual</span>' in row
+        assert 'class="grp grp-c"' in row
+
+
+def test_all_policy_forms_separate_scopes_and_save_each_section(env: Env) -> None:
+    page = env.client.get("/club?tab=all").text
+    wide, scoped = _policy_forms(page)
+    assert page.index(wide) < page.index('data-club-tab="all"') < page.index(scoped)
+    for form in (wide, scoped):
+        assert 'action="/club/policy"' in form
+        assert f'name="csrf_token" value="{env.client.headers["X-CSRF-Token"]}"' in form
+        assert f'name="career_id" value="{env.career_id}"' in form
+        assert 'name="next" value="/club?tab=all"' in form
+    assert "Club-wide settings" in wide and "Squad settings" in scoped
+    assert 'href="/settings/advanced#cutoffs"' in wide
+    shared = "facepacks.ignore_at_my_club"
+    assert set(re.findall(r'name="original\.([^"]+)"', wide)) == {shared}
+    assert f'name="{shared}"' in wide and shared not in scoped
+    originals = dict(re.findall(r'name="original\.([^"]+)" value="([^"]*)"', scoped))
+    assert originals == {
+        "cutoffs.my_club.first_team": "a",
+        "cutoffs.my_club.youth": "b",
+        "cutoffs.my_club.loans": "b",
+        "staff.enabled": "on",
+    }
+    assert all(f'name="{key}"' in scoped and key not in wide for key in originals)
+
+    posted = {f"original.{key}": value for key, value in originals.items()}
+    posted.update({key: "off" if key == "staff.enabled" else "-" for key in originals})
+    response = env.client.post(
+        "/club/policy",
+        data={**posted, "career_id": str(env.career_id), "next": "/club?tab=all"},
+        headers={"Accept": "application/json"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reload"] is True
+    counts = body["tab_counts"]
+    assert counts["all"] == {"applied": 1, "total": 8}
+    assert {
+        tab: counts[tab]["applied"] for tab in ("first_team", "youth", "loans", "staff", "alumni")
+    } == {"first_team": 0, "youth": 0, "loans": 0, "staff": 1, "alumni": 1}
+    assert _row_uids(env.client.get("/club?tab=all&status=applied").text) == [PRESS_OFFICER]
+    with closing(env.conn()) as conn:
+        saved = load_settings(conn, env.config)
+        assert (
+            saved.cutoffs.my_club.first_team
+            == saved.cutoffs.my_club.youth
+            == saved.cutoffs.my_club.loans
+            == "-"
+        )
+        assert saved.staff.enabled is False
+
+
+@pytest.mark.parametrize(
+    ("tab", "section_keys"),
+    [
+        ("staff", {"staff.enabled", "staff.include_human_manager"}),
+        ("alumni", {"cutoffs.my_club.academy_alumni"}),
+    ],
+)
+def test_staff_and_alumni_policy_forms_only_submit_their_scope(
+    env: Env, tab: str, section_keys: set[str]
+) -> None:
+    page = env.client.get("/club", params={"tab": tab})
+    assert page.status_code == 200
+    wide, scoped = _policy_forms(page.text)
+    for form, keys in ((wide, {"facepacks.ignore_at_my_club"}), (scoped, section_keys)):
+        names = set(re.findall(r'\bname="([^"]+)"', form))
+        assert names == {"career_id", "csrf_token", "next"} | keys | {f"original.{k}" for k in keys}
+
+
+def test_redraw_on_all_tab_updates_row_and_counts(env: Env) -> None:
+    env.drain(limit=30)
+    destination = "/club?tab=all"
+    response = env.client.post(
+        "/club/action",
+        data={
+            "career_id": str(env.career_id),
+            "uid": str(YOUTH_PLAYER),
+            "action": "new-picture",
+            "next": destination,
+        },
+        headers={"Accept": "application/json"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["state"] == "queued"
+    assert body["row_html"].strip() == _row(env.client.get(destination).text, YOUTH_PLAYER)
+    assert body["tab_counts"]["all"] == {"applied": 5, "total": 8}
+    assert body["summary_counts"]["queued"] == 1
+    assert body["summary_counts"]["total"] == 8
 
 
 def test_policy_persists_with_history_undo_and_no_clobber(env: Env) -> None:
@@ -784,17 +1023,20 @@ def test_en_and_ko_locales_render_club_and_settings_without_missing_keys(env: En
     )
 
     raw_key = re.compile(r"\b(?:club|settings|why|msg)\.[a-z0-9_]+\.[a-z0-9_]+")
-    for headers, expected_club, expected_manual in (
-        ({}, "First Team", "Manual only (-)"),
-        (KOREAN_WINDOWS, "1군", "선택한 선수만 (-)"),
+    for headers, first_team_heading, expected_manual, expected_all, squad_heading in (
+        ({}, "Section settings · First Team", "Manual only (-)", "All", "Squad settings"),
+        (KOREAN_WINDOWS, "1군 설정", "선택한 선수만 (-)", "전체", "선수단별 설정"),
     ):
-        for tab in ("first_team", "youth", "loans", "staff", "alumni"):
+        for tab in ("all", "first_team", "youth", "loans", "staff", "alumni"):
             page = env.client.get(f"/club?tab={tab}", headers=headers)
             assert page.status_code == 200, tab
             assert not raw_key.search(page.text), f"raw key in /club?tab={tab}"
-        ft = env.client.get("/club?tab=first_team", headers=headers).text
-        assert expected_club in ft
-        assert expected_manual in ft
+            assert f'data-club-tab="all">{expected_all} ' in page.text
+            if tab == "all":
+                assert f'id="club-section-settings">{squad_heading}</strong>' in page.text
+            if tab == "first_team":
+                assert f'id="club-section-settings">{first_team_heading}</strong>' in page.text
+                assert expected_manual in page.text
 
         for url in ("/settings", "/settings/basic", "/settings/advanced"):
             spage = env.client.get(url, headers=headers)

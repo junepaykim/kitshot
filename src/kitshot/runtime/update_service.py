@@ -87,14 +87,15 @@ class UpdateService:
             logger.warning("could not read updates.check: %s", exc)
             return False
 
-    def status(self) -> UpdateStatus:
+    def status(self, *, enabled: bool | None = None) -> UpdateStatus:
+        """Use the caller's current updates.check value when it has already read settings."""
         with self._lock:
             record = update.load_record(self.data_dir)
             checking = self._checking
         latest = record.latest if record else None
         available = update.is_newer(latest, self.current)
         return UpdateStatus(
-            enabled=self.enabled(),
+            enabled=self.enabled() if enabled is None else enabled,
             current=self.current,
             latest=latest.version if latest else None,
             page=latest.page if latest else None,

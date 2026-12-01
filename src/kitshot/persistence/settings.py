@@ -12,7 +12,9 @@ import tomllib
 import warnings
 from collections.abc import Mapping
 from contextlib import nullcontext
+from copy import deepcopy
 from datetime import UTC, datetime
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -132,6 +134,17 @@ def flatten(tree: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
     return flat
 
 
+@lru_cache(maxsize=16)
+def _parsed_toml(contents: bytes) -> dict[str, Any]:
+    return flatten(tomllib.loads(contents.decode("utf-8")))
+
+
+def _toml_values(path: Path) -> dict[str, Any]:
+    # Reading the small files keeps errors and same-timestamp edits visible. Each caller
+    # owns its dictionary and TOML arrays.
+    return deepcopy(_parsed_toml(path.read_bytes()))
+
+
 def detect_folder(key: str) -> Path | None:
     """FM27's user or install folder on this PC (fm_paths.py), by setting key; the tests
     replace it."""
@@ -180,8 +193,7 @@ def _tagger_default(values: Mapping[str, Any], defaults: Mapping[str, Any] | Non
 def _load_defaults(path: Path | None) -> tuple[dict[str, Any], dict[str, str], bool]:
     """Defaults as dotted keys, folder origins, and whether TOML specified tagger residency."""
     source = path or DEFAULTS_PATH
-    with source.open("rb") as f:
-        values = flatten(tomllib.load(f))
+    values = _toml_values(source)
     # Older custom defaults used a single forced gender.
     legacy_gender = values.pop("style.gender", None)
     if legacy_gender not in (None, "man", "woman"):
@@ -240,11 +252,10 @@ def load_local(defaults: Mapping[str, Any], path: Path = LOCAL_PATH) -> dict[str
     """
     if not path.is_file():
         return {}
-    with path.open("rb") as f:
-        try:
-            local = flatten(tomllib.load(f))
-        except tomllib.TOMLDecodeError as exc:
-            raise SettingsError(f"{path.name} cannot be read: {exc}. {TOML_PATH_HINT}") from exc
+    try:
+        local = _toml_values(path)
+    except tomllib.TOMLDecodeError as exc:
+        raise SettingsError(f"{path.name} cannot be read: {exc}. {TOML_PATH_HINT}") from exc
     for key, value in local.items():
         if not key.startswith("paths.") or key not in defaults:
             raise SettingsError(f"{path.name} may only set the defaults' [paths] keys, not {key!r}")
@@ -303,6 +314,13 @@ def _range(key: str, value: int, low: int, high: int) -> int:
     return value
 
 
+def _one_of(values: Mapping[str, Any], key: str, choices: tuple[str, ...]) -> str:
+    value = values[key]
+    if value not in choices:
+        raise SettingsError(f"setting {key!r} must be one of {', '.join(choices)}, got {value!r}")
+    return value
+
+
 def load_paths(defaults_path: Path | None = None) -> Paths:
     """Resolve the fixed paths before opening a database for its saved settings."""
     defaults, origins, _ = _load_defaults(defaults_path)
@@ -321,8 +339,7 @@ def _build_paths(v: Mapping[str, Any], origins: Mapping[str, str] | None) -> Pat
         origins=dict(origins or {}),
     )
     try:
-        check_database_path(paths.db_path, paths.fm_user_dir)
-        fm_paths.require_outside_fm(paths.fm_user_dir, paths.snapshots_dir)
+        check_database_path(paths.db_path, paths.fm_user_dir, paths.snapshots_dir)
     except fm_paths.UnsafeOutputPath as exc:
         raise SettingsError(f"paths.data_dir: {exc}") from exc
     return paths
@@ -338,6 +355,7 @@ def build_settings(
     """Build and range-check a Settings from dotted keys. `origins` says where each folder in
     `[paths]` came from (`_load_defaults`)."""
     v = values
+    one_of = partial(_one_of, v)
 
     def edge(key: str) -> int:
         return _range(key, v[key], *EDGE_RANGE)
@@ -375,13 +393,6 @@ def build_settings(
         if not _is_int(value):
             raise SettingsError(f"setting {key!r} needs a whole number or {OFF!r}")
         return _range(key, value, *limits)
-
-    def one_of(key: str, choices: tuple[str, ...]) -> str:
-        if v[key] not in choices:
-            raise SettingsError(
-                f"setting {key!r} must be one of {', '.join(choices)}, got {v[key]!r}"
-            )
-        return v[key]
 
     def age_table(name: str) -> tuple[tuple[int, str], ...]:
         prefix = f"age.{name}."
@@ -556,6 +567,21 @@ def read_overrides(conn: sqlite3.Connection) -> dict[str, Any]:
     return {
         key: json.loads(value) for key, value in conn.execute("SELECT key, value FROM settings")
     }
+
+
+def picture_background(conn: sqlite3.Connection, defaults_path: Path | None = None) -> str:
+    """Read the background for a picture request, including a saved override."""
+    key = "picture.background"
+    source = defaults_path or DEFAULTS_PATH
+    # The value is an immutable string, so we can skip deep-copying the whole defaults table.
+    values = {key: _parsed_toml(source.read_bytes()).get(key, "studio")}
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    if row is not None:
+        try:
+            values[key] = check_override(key, json.loads(row[0]), values)
+        except SettingsError as exc:
+            warnings.warn(f"ignoring stored setting: {exc}", stacklevel=2)
+    return _one_of(values, key, PICTURE_BACKGROUNDS)
 
 
 def load_settings_values(

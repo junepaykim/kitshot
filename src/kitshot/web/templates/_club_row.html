@@ -15,8 +15,9 @@
   <div class="club-row-main">
     <div class="club-row-name">
       <a href="/players/{{ r.unique_id }}"><strong>{{ r.name }}</strong></a>
+      {% if f.tab == "all" and r.tab %}<span class="tag club-section-tag">{{ t("club.tab." ~ r.tab) }}</span>{% endif %}
       {% if r.is_goalkeeper %}<span class="tag">GK</span>{% endif %}
-      {% if r.youth_team %}<span class="tag">{{ t("tag.youth_team") }}</span>{% endif %}
+      {% if r.youth_team and f.tab != "all" %}<span class="tag">{{ t("tag.youth_team") }}</span>{% endif %}
       {% if r.loaned_out %}<span class="tag">{% if r.club %}{{ t("club.tag_loaned_to", club=r.club) }}{% else %}{{ t("club.tag_loaned_out") }}{% endif %}</span>{% endif %}
       {% if f.tab == "alumni" and r.club %}<span class="tag">{{ t("club.tag_alumni_club", club=r.club) }}</span>{% endif %}
       {% if r.is_staff %}<span class="tag">{{ r.staff_job or t("tag.staff") }}</span>{% endif %}
@@ -37,13 +38,18 @@
       {% if r.academy %}<span class="tag">{{ t("tag.academy") }}</span>{% endif %}
       {% if r.photo_game %}<span class="tag" title="{{ tr('tag.fm_photo_title') }}">{{ t("tag.fm_photo") }}</span>{% endif %}
       {% if r.photo_facepack %}<span class="tag" title="{{ tr('tag.facepack_title') }}">{{ t("tag.facepack") }}</span>{% endif %}
-      {% if photos_known and not r.is_newgen and not r.is_staff and not r.media_role and not r.photo_game and not r.photo_facepack %}<span class="tag" title="{{ tr('tag.no_photo_title') }}">{{ t("tag.no_photo") }}</span>{% endif %}
+      {% if photos_known and r.no_picture and not r.has_photo and not r.is_newgen and not r.is_staff and not r.media_role %}<span class="tag" title="{{ tr('tag.no_photo_title') }}">{{ t("tag.no_photo") }}</span>{% endif %}
       {% if r.old_kit %}<span class="tag warn">{{ t("club.status.old_kit") }}</span>{% endif %}
     </div>
   </div>
 
   <div class="club-row-state" data-club-state-cell>
-    <span data-club-group>{% if r.group_name and not r.custom_portrait %}{{ grp(r.group_name) }}{% endif %}</span>
+    <span data-club-group>
+      {%- if r.group_name and not r.custom_portrait %}
+        {%- if r.pin %}{{ grp(r.group_name) }}
+        {%- else %}<span class="muted small" data-tip="{{ tr('term.' ~ r.group_name) }}">{{ t("group." ~ r.group_name) }}</span>{% endif %}
+      {%- endif -%}
+    </span>
     <span data-club-status>
       {%- if r.state in ("flagged", "in_review") %}<a class="badge tone-bad" href="/review">{{ r.state_label }}</a>
       {%- else %}<span class="badge{% if r.state == 'custom' %} tone-accent{% elif r.state in ('published', 'drawn', 'drawing') %} tone-ok{% elif r.state in ('queued', 'photo_protected') %} tone-warn{% endif %}"{% if r.custom_portrait %} title="{{ tr('custom.locked') }}"{% endif %}>{{ r.state_label }}</span>{% endif -%}
@@ -52,7 +58,7 @@
     <span data-club-override>
       {%- if r.pin in ("a", "b", "c") %}<span class="tag">{{ t("club.override_manual") }}</span>
       {%- elif r.pin == "never" %}<span class="tag warn">{{ t("club.override_unapplied") }}</span>
-      {%- else %}<span class="tag">{{ t("club.override_auto") }}</span>{% endif -%}
+      {%- else %}<span class="club-override-auto muted small">{{ t("club.override_auto") }}</span>{% endif -%}
     </span>
     {% endif %}
   </div>
@@ -85,6 +91,7 @@
     {% if not r.custom_portrait %}
     <div class="club-row-actions">
       <div class="club-group-picker" role="group" aria-label="{{ tr('club.action_group') }}">
+        <span class="club-group-label muted">{{ t("club.action_group") }}</span>
         {% for g in ("a", "b", "c") %}
         <form method="post" action="/club/player/{{ r.unique_id }}/toggle" class="inline" data-club-action="group-{{ g }}">
           {% include "_player_action_fields.html" %}

@@ -201,7 +201,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "dashboard.html",
             conn,
             rev=rev,
-            update=deps.update_offer(),
             **dashboard_context(request, conn, sync),
         )
 

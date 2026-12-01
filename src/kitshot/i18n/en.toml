@@ -1209,7 +1209,7 @@ title = "8 to under 10 GB"
 note = "{a} uses the best of 2 candidates and skips the detail pass. Tiled decoding and moving the tagger to system memory between checks save GPU memory."
 
 [hardware.preset.low_6gb]
-title = "6–7 GB target (SDXL)"
+title = "6 to under 8 GB"
 note = "For Animagine XL and RealVisXL on smaller cards. {a} uses 2 candidates and skips the detail pass. Tiled decoding, UNet CPU offloading and moving the tagger to system memory between checks save GPU memory."
 
 [hardware.preset.none]
@@ -1637,6 +1637,9 @@ kit_gk = "GK"
 old_kit_banner = { one = "{count:,} club portrait was drawn with older kit info.", other = "{count:,} club portraits were drawn with older kit info." }
 redraw_old_kit = "Redraw all"
 tabs_label = "Squad sections"
+policy_club_wide = "Club-wide settings"
+policy_all_sections = "Squad settings"
+policy_section = "Section settings · {section}"
 policy_tier = "Automatic generation"
 policy_replace_photos = "Replace FM27 / facepack photos at my club"
 policy_staff_enabled = "Draw my club's staff"
@@ -1653,8 +1656,8 @@ bulk_unapply = "Unapply"
 bulk_auto = "Reset to auto"
 bulk_redraw = "Redraw"
 bulk_new_face = "New face"
-toggle_label = "Apply portrait for {name}"
-toggle_on = "Applied"
+toggle_label = "Include {name} in squad portraits"
+toggle_on = "Included"
 toggle_off = "Off"
 toggle_running = "Generating right now — wait until finished"
 toggle_custom = "Remove the custom photo first"
@@ -1677,6 +1680,7 @@ col_apply = "Apply"
 col_actions = "Actions"
 
 [club.tab]
+all = "All"
 first_team = "First Team"
 youth = "Youth"
 loans = "Loans"

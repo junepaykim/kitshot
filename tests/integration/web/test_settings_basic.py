@@ -73,6 +73,22 @@ def test_basic_holds_who_quality_and_when_and_advanced_holds_everything(
         assert text in korean, text
 
 
+@pytest.mark.parametrize(
+    ("headers", "label"),
+    [
+        ({}, "Manage squad portraits in My Club →"),
+        (KOREAN_WINDOWS, "내 구단에서 선수별 적용 관리 →"),
+    ],
+)
+def test_my_club_link_follows_basic_tier_selectors(
+    client: TestClient, headers: dict[str, str], label: str
+) -> None:
+    page = client.get("/settings", headers=headers).text
+    who = page.split('id="who">', 1)[1].split("</section>", 1)[0]
+    after_tiers = who.split('class="basic-club-tiers">', 1)[1].split("</div>", 1)[1]
+    assert re.match(rf'\s*<p[^>]*><a href="/club">{re.escape(label)}</a>', after_tiers)
+
+
 def test_scope_updates_counts_and_preserves_custom_cutoffs(config_file: Path) -> None:
     # The home player is tracked; group totals should count each person just once.
     world = [
@@ -176,7 +192,7 @@ def test_a_threshold_set_by_hand_shows_no_preset(client: TestClient) -> None:
 
 def test_low_6gb_preset_and_manual_offloading_switch(client: TestClient, config_file: Path) -> None:
     page = client.get("/settings/basic", headers=KOREAN_WINDOWS).text
-    assert "저사양 (Low)" in page and "SDXL 기준 6~7 GB" in page
+    assert "저사양" in page and "6 GB 이상 8 GB 미만" in page
     data = client.post("/settings/save", data={"preset.quality": "low_6gb"}).json()
     assert data["ok"] and data["presets"]["quality"] == "low_6gb"
     now = values(config_file)

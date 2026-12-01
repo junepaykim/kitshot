@@ -182,7 +182,7 @@ LOW = Preset(
 )
 LOW_6GB = Preset(
     "low_6gb",
-    "6–7 GB target (SDXL)",
+    "6 to under 8 GB",
     dict(QUALITY["low_6gb"]),
     "Group A uses the best of 2 with no detail pass. Tiled decoding and moving the tagger"
     " to system memory between checks save graphics memory."

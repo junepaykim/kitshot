@@ -32,8 +32,12 @@ import os
 import re
 import struct
 import sys
+import tempfile
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +108,16 @@ class GameKits:
     def kits(self) -> dict[int, ClubKits]:
         return {club: game_kits(home, keeper) for club, (home, keeper) in self.shirts.items()}
 
+    def club_kit(self, club_id: int) -> ClubKits | None:
+        pair = self.shirts.get(club_id)
+        return game_kits(*pair) if pair is not None else None
+
+
+@lru_cache(maxsize=8)
+def _version_folders(root: Path, _mtime_ns: int, _nlink: int) -> tuple[str, ...]:
+    names = (p.name for p in root.iterdir() if p.name.isdigit() and p.name.startswith(GAME_MAJOR))
+    return tuple(sorted(names, key=int, reverse=True))
+
 
 def find_database(install_dir: Path | None) -> Database | None:
     """FM27's newest database for this game in the install folder, or None."""
@@ -111,11 +125,8 @@ def find_database(install_dir: Path | None) -> Database | None:
         return None
     root = install_dir / DB_DIR
     try:
-        names = sorted(
-            (p.name for p in root.iterdir() if p.name.isdigit() and p.name.startswith(GAME_MAJOR)),
-            key=int,
-            reverse=True,
-        )
+        folders = root.stat()
+        names = _version_folders(root, folders.st_mtime_ns, folders.st_nlink)
     except OSError:
         return None
     for name in names:
@@ -124,17 +135,20 @@ def find_database(install_dir: Path | None) -> Database | None:
             st = path.stat()
         except OSError:
             continue
-        return Database(path, _version(path.with_name(f"{name}_fm.xml")) or name, st.st_size,
-                        st.st_mtime_ns)  # fmt: skip
+        xml = path.with_name(f"{name}_fm.xml")
+        try:
+            description = xml.stat()
+            version = _version(xml, description.st_mtime_ns, description.st_size)
+        except OSError:
+            version = None
+        return Database(path, version or name, st.st_size, st.st_mtime_ns)
     return None
 
 
-def _version(xml: Path) -> str | None:
+@lru_cache(maxsize=8)
+def _version(xml: Path, _mtime_ns: int, _size: int) -> str | None:
     """The version its description file gives ("27.0.0"), if it can be read."""
-    try:
-        found = VERSION.search(xml.read_text(encoding="utf-8-sig", errors="replace"))
-    except OSError:
-        return None
+    found = VERSION.search(xml.read_text(encoding="utf-8-sig", errors="replace"))
     return found.group(1) if found else None
 
 
@@ -341,7 +355,7 @@ def _shirt_json(shirt: GameShirt) -> list[Any]:
 
 def _shirt_from(value: Any) -> GameShirt:
     style, a, b, c = value
-    if not isinstance(style, int):
+    if type(style) is not int or not 0 <= style <= 255:
         raise TypeError(f"not a style: {style!r}")
     return GameShirt(style, (_from_hex(a), _from_hex(b), _from_hex(c)))
 
@@ -350,23 +364,64 @@ def _db_json(db: Database) -> dict[str, Any]:
     return {"path": str(db.path), "version": db.version, "size": db.size, "mtime_ns": db.mtime_ns}
 
 
-def read_cache(path: Path, db: Database) -> GameKits | None:
-    """The cache, if it was written by this reader from this very file."""
+def _cache_data(path: Path, db: Database) -> tuple[str, dict[str, Any]] | None:
+    """Validate the cache header shared by the full and single-club readers."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("reader") != READER_VERSION or data.get("database") != _db_json(db):
-            return None
-        shirts = {
-            int(club): (_shirt_from(home), _shirt_from(keeper) if keeper is not None else None)
-            for club, (home, keeper) in data["clubs"].items()
-        }
-        return GameKits(db, str(data["sha256"]), shirts)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError):
         return None
+    if not isinstance(data, dict) or data.get("reader") != READER_VERSION:
+        return None
+    if data.get("database") != _db_json(db):
+        return None
+    clubs = data.get("clubs")
+    digest = data.get("sha256")
+    if not isinstance(clubs, dict) or not isinstance(digest, str):
+        return None
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+        return None
+    return digest, clubs
 
 
-def write_cache(path: Path, kits: GameKits) -> None:
-    """Write the cache whole, so another process never reads half of it."""
+def _shirt_pair(value: Any) -> tuple[GameShirt, GameShirt | None]:
+    home, keeper = value
+    return _shirt_from(home), _shirt_from(keeper) if keeper is not None else None
+
+
+def read_cache(path: Path, db: Database) -> GameKits | None:
+    """Read the complete cached shirt catalog for this database."""
+    data = _cache_data(path, db)
+    if data is None:
+        return None
+    digest, clubs = data
+    try:
+        shirts = {int(club): _shirt_pair(pair) for club, pair in clubs.items()}
+    except (TypeError, ValueError):
+        return None
+    return GameKits(db, digest, shirts)
+
+
+def read_cache_club(path: Path, db: Database, club_id: int) -> tuple[bool, ClubKits | None]:
+    """Return whether the cache answered the lookup and, if present, the club's kit."""
+    data = _cache_data(path, db)
+    if data is None:
+        return False, None
+    _, clubs = data
+    key = str(club_id)
+    if key not in clubs:
+        return True, None
+    try:
+        pair = _shirt_pair(clubs[key])
+    except (TypeError, ValueError):
+        return False, None
+    return True, game_kits(*pair)
+
+
+type _FileStamp = tuple[int, int]
+
+
+def write_cache(path: Path, kits: GameKits) -> _FileStamp:
+    """Write the cache whole and return the stamp of the file we published."""
     data = {
         "about": "FM27's own home shirts per club, read by Kitshot from the game's database on "
         "this PC. Read again when the database changes; safe to delete.",
@@ -379,9 +434,18 @@ def write_cache(path: Path, kits: GameKits) -> None:
         },
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    temp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-    os.replace(temp, path)
+    fd, temp = tempfile.mkstemp(prefix=f"{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as file:
+                file.write(json.dumps(data, separators=(",", ":")))
+        finally:
+            os.close(fd)
+        stat = os.stat(temp)
+        os.replace(temp, path)
+        return stat.st_mtime_ns, stat.st_size
+    finally:
+        Path(temp).unlink(missing_ok=True)
 
 
 def load_game_kits(
@@ -400,6 +464,13 @@ def load_game_kits(
     cache = data_dir / CACHE_NAME if data_dir is not None else None
     if cache is not None and (found := read_cache(cache, db)) is not None:
         return found
+    kits, _ = _read_database(db, cache, read)
+    return kits
+
+
+def _read_database(
+    db: Database, cache: Path | None, read: Callable[[Path], bytes]
+) -> tuple[GameKits | None, _FileStamp | None]:
     try:
         data = read(db.path)
         kits = GameKits(db, hashlib.sha256(data).hexdigest(), parse_database(data))
@@ -410,13 +481,63 @@ def load_game_kits(
             db.path.name,
             exc,
         )
-        return None
+        return None, None
+    written = None
     if cache is not None:
         try:
-            write_cache(cache, kits)
+            written = write_cache(cache, kits)
         except OSError as exc:
             logger.warning("Could not keep FM27's kits in %s: %s", cache, exc)
     logger.info(
         "FM27's kits: %s clubs from the game's database %s.", f"{len(kits.shirts):,}", db.version
     )
-    return kits
+    return kits, written
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedClub:
+    """The selected shirts (or their absence) for a particular disk cache stamp."""
+
+    stamp: _FileStamp | None
+    kit: ClubKits | None
+
+
+_club_kit_lock = threading.Lock()
+_CLUB_CACHE_SIZE = 8
+_club_cache: OrderedDict[tuple[int, Database, Path], _CachedClub] = OrderedDict()
+
+
+def load_game_club_kit(
+    club_id: int,
+    install_dir: Path | None,
+    data_dir: Path,
+    *,
+    read: Callable[[Path], bytes] = Path.read_bytes,
+) -> ClubKits | None:
+    """Resolve the requested shirts, sharing the on-disk cache with the worker."""
+    db = find_database(install_dir)
+    if db is None:
+        return None
+    cache = data_dir / CACHE_NAME
+    source = club_id, db, cache
+    with _club_kit_lock:
+        try:
+            stat = cache.stat()
+            stamp = stat.st_mtime_ns, stat.st_size
+        except OSError:
+            stamp = None
+        previous = _club_cache.get(source)
+        if previous is not None and previous.stamp == stamp:
+            _club_cache.move_to_end(source)
+            return previous.kit
+        answered, kit = read_cache_club(cache, db, club_id) if stamp is not None else (False, None)
+        if not answered:
+            found, written = _read_database(db, cache, read)
+            if written is not None:
+                stamp = written
+            kit = found.club_kit(club_id) if found is not None else None
+        _club_cache[source] = _CachedClub(stamp, kit)
+        _club_cache.move_to_end(source)
+        if len(_club_cache) > _CLUB_CACHE_SIZE:
+            _club_cache.popitem(last=False)
+        return kit

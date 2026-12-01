@@ -7,6 +7,7 @@ import sqlite3
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
 
+from kitshot.persistence import db, review_seen
 from kitshot.persistence.jobs import load_career
 from kitshot.web import queries
 from kitshot.web.dependencies import AppDependencies
@@ -22,6 +23,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     @router.get("/review", response_class=HTMLResponse)
     def review(request: Request, conn: sqlite3.Connection = Conn) -> Response:
         career = load_career(conn)
+        if career:
+            # The user has looked: the sidebar's count clears until something new arrives.
+            with db.transaction(conn):
+                entries = queries.review_entries(conn, career.id)
+                review_seen.mark_seen(conn, career.id, (key for _, key in entries))
         items = queries.review_items(conn, career.id) if career else []
         t = deps.translator(request, conn)
         for it in items:

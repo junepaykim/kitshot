@@ -309,7 +309,7 @@ def test_settings_the_rules_do_not_read_are_saved_without_reclassifying(
     assert out.changed and out.report is None
     assert history.save(conn, {"staff.enabled": False}).report is not None
     assert history.save(conn, {"staff.include_human_manager": True}).report is not None
-    assert history.save(conn, {"no_photo.enabled": False}).report is not None
+    assert history.save(conn, {"no_photo.enabled": True}).report is not None
 
 
 def test_youth_and_media_edits_undo_and_redo_keep_groups_and_queue_in_sync(

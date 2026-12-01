@@ -154,9 +154,9 @@ def test_my_clubs_staff_are_drawn_by_default():
     assert load()["staff"] == {"enabled": True, "include_human_manager": False}
 
 
-def test_pre_existing_players_without_a_photo_are_picked_by_default():
-    """User, 2026-11-12: include them, by default."""
-    assert load()["no_photo"] == {"enabled": True}
+def test_pre_existing_players_without_a_photo_are_off_by_default():
+    """User, 2026-12-01: not picked unless the setting is turned on."""
+    assert load()["no_photo"] == {"enabled": False}
 
 
 def test_the_install_folder_names_no_windows_user():

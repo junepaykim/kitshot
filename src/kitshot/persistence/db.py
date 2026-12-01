@@ -19,7 +19,7 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 21
+LATEST_VERSION = 22
 
 _BASELINE_V18 = """
 CREATE TABLE careers (
@@ -302,10 +302,17 @@ CREATE TABLE IF NOT EXISTS worker_pack_due (
 );
 """
 
+_V22 = """
+CREATE INDEX players_my_club ON players (career_id, unique_id)
+    WHERE present = 1 AND in_scope = 1
+        AND (at_my_club = 1 OR academy = 1 OR media_role = 'press officer');
+"""
+
 UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
     19: _V19,
     20: _upgrade_20,
     21: _V21,
+    22: _V22,
 }
 
 # The active career: the one whose save was written last (spec section 8). A career synced
@@ -529,15 +536,21 @@ def uses_database(conn: sqlite3.Connection, path: Path) -> bool:
     )
 
 
-def check_database_path(path: Path, fm_user_dir: Path | None) -> None:
-    """Opening SQLite may create its parent, migration lock, journal and WAL files."""
-    if fm_user_dir is None or str(path) == ":memory:":
+def check_database_path(path: Path, fm_user_dir: Path | None, *other_outputs: Path) -> None:
+    """Check SQLite's parent, lock and sidecars together with any other output paths."""
+    if fm_user_dir is None:
+        return
+    if str(path) == ":memory:":
+        if other_outputs:
+            require_outside_fm(fm_user_dir, *other_outputs)
         return
 
     def sidecars(base: Path) -> tuple[Path, ...]:
         return tuple(Path(f"{base}{suffix}") for suffix in ("-journal", "-wal", "-shm"))
 
-    require_outside_fm(fm_user_dir, path.parent, path, migration_lock(path), *sidecars(path))
+    require_outside_fm(
+        fm_user_dir, path.parent, path, migration_lock(path), *sidecars(path), *other_outputs
+    )
     if path.is_symlink():  # SQLite may use the resolved DB name for its sidecars.
         require_outside_fm(fm_user_dir, *sidecars(path.resolve()))
 

@@ -110,6 +110,8 @@ class HtmlText:
 
     def __call__(self, key: str, /, **values: Any) -> Markup:
         template = Markup(self.tr.template(key, values.get("count")))
+        if "{" not in template and "}" not in template:
+            return template
         return template.format(**{**self.tr.values, **self.chips, **values})
 
     @property
@@ -193,7 +195,9 @@ class Presentation:
         side = live.sidebar(conn, career, worker, sync)
         setup = context["setup"] if "setup" in context else ctx.setup(settings)
         update_offer = (
-            context["update"] if "update" in context else self.dependencies.update_offer()
+            context["update"]
+            if "update" in context
+            else self.dependencies.update_offer(enabled=settings.updates.check)
         )
         return self.templates.TemplateResponse(
             request,

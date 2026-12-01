@@ -3,10 +3,14 @@ folder, and their place among the kit sources (the table first, the estimates af
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from support import game_db
@@ -14,13 +18,15 @@ from support.game_db import CLUBS, Club, Entry
 from support.paths import ROOT
 
 from kitshot.core.kit_values import Kit
+from kitshot.datasource import game_kits
 from kitshot.datasource.game_kits import (
     CACHE_NAME,
     READER_VERSION,
     find_database,
+    load_game_club_kit,
     load_game_kits,
 )
-from kitshot.datasource.kits import load_kits
+from kitshot.datasource.kits import load_club_kit, load_kits
 
 UNKNOWN_CLUB = 987654321
 """An ID in no kit source: not in the table, the bundle or the made-up database."""
@@ -46,6 +52,36 @@ def test_the_folder_name_stands_in_for_an_unreadable_version(tmp_path: Path) -> 
     path.with_name("2700_fm.xml").unlink()
     db = find_database(tmp_path)
     assert db is not None and db.version == "2700"
+
+
+def test_warm_discovery_avoids_scans_and_xml_reads_and_follows_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_file = game_db.install(tmp_path, CLUBS)
+    original = find_database(tmp_path)
+    assert original is not None
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", lambda path: pytest.fail(f"rescanned {path}"))
+        patch.setattr(Path, "read_text", lambda path, **kw: pytest.fail(f"reread {path}"))
+        assert find_database(tmp_path) == original
+        db_file.write_bytes(b"replacement")
+        changed = find_database(tmp_path)
+        assert changed is not None and changed.size == len(b"replacement")
+    xml = db_file.with_name("2700_fm.xml")
+    changed_xml = xml.read_text(encoding="utf-8").replace("27.0.0", "27.0.1")
+    mtime = xml.stat().st_mtime_ns
+    xml.write_text(changed_xml, encoding="utf-8")
+    os.utime(xml, ns=(mtime, mtime + 1_000_000))
+    changed = find_database(tmp_path)
+    assert changed is not None and changed.version == "27.0.1"
+    newer = game_db.install(tmp_path, CLUBS, folder="2710")
+    changed = find_database(tmp_path)
+    assert changed is not None and changed.path == newer
+    newer.unlink()
+    assert find_database(tmp_path).path == db_file
+    newer.write_bytes(b"new database")
+    assert find_database(tmp_path).path == newer
 
 
 def test_kits_are_read_once_and_kept_in_the_data_folder(tmp_path: Path) -> None:
@@ -84,6 +120,167 @@ def test_a_cache_from_another_reader_version_is_not_used(tmp_path: Path) -> None
     assert load_game_kits(install, data) is not None
 
 
+def test_single_club_rebuild_writes_the_worker_cache_and_converts_only_one_pair(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install, data = tmp_path / "fm", tmp_path / "data"
+    game_db.install(install, CLUBS)
+    convert = Mock(wraps=game_kits.game_kits)
+    monkeypatch.setattr(game_kits, "game_kits", convert)
+    monkeypatch.setattr(game_kits.GameKits, "kits", lambda self: pytest.fail("converted all clubs"))
+    kits, source = load_club_kit(1708, data_dir=data, install_dir=install)
+    assert kits.home.shirt == ("navy", "red", "blue") and source == "game"
+    assert convert.call_count == 1
+    worker = load_game_kits(install, data, read=refuse)
+    assert worker is not None and set(worker.shirts) == {1708, 1736}
+    with monkeypatch.context() as patch:
+        patch.setattr(game_kits, "read_cache_club", lambda *args, **kw: pytest.fail("reread JSON"))
+        assert load_game_club_kit(1708, install, data, read=refuse) == kits
+    assert convert.call_count == 1
+    assert load_game_club_kit(UNKNOWN_CLUB, install, data, read=refuse) is None
+    assert convert.call_count == 1
+    assert load_game_club_kit(1708, install, data, read=refuse) == kits
+    assert convert.call_count == 1
+    (data / CACHE_NAME).unlink()
+    assert load_club_kit(1708, data_dir=data, install_dir=install) == (kits, "game")
+    assert load_game_kits(install, data, read=refuse) == worker
+
+
+def test_recent_clubs_share_a_bounded_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install, data = tmp_path / "fm", tmp_path / "data"
+    game_db.install(install, CLUBS)
+    load_game_kits(install, data)
+    reader = Mock(wraps=game_kits.read_cache_club)
+    monkeypatch.setattr(game_kits, "read_cache_club", reader)
+
+    def lookup(club: int):
+        return load_game_club_kit(club, install, data, read=refuse)
+
+    first, second = lookup(1708), lookup(1736)
+    assert first is not None and second is not None
+    for absent_id in range(6):
+        assert lookup(absent_id) is None
+    assert reader.call_count == 8
+    assert lookup(1708) == first
+    assert lookup(5) is None
+    assert reader.call_count == 8
+    assert lookup(UNKNOWN_CLUB) is None
+    assert lookup(1708) == first
+    assert reader.call_count == 9
+    assert lookup(1736) == second
+    assert reader.call_count == 10
+
+
+def test_club_lookup_reuses_kit_after_disk_cache_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    install, data = tmp_path / "fm", tmp_path / "data"
+    game_db.install(install, CLUBS)
+    monkeypatch.setattr(game_kits, "write_cache", Mock(side_effect=OSError("disk full")))
+    with caplog.at_level(logging.WARNING, logger="kitshot"):
+        kit = load_game_club_kit(1708, install, data)
+    assert "Could not keep FM27's kits" in caplog.text
+    assert kit is not None and kit.home.shirt == ("navy", "red", "blue")
+    assert not (data / CACHE_NAME).exists()
+    assert load_game_club_kit(1708, install, data, read=refuse) == kit
+
+
+def test_write_cache_closes_temp_descriptor_when_fdopen_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install, data = tmp_path / "fm", tmp_path / "data"
+    game_db.install(install, CLUBS)
+    worker = load_game_kits(install, None)
+    assert worker is not None
+    descriptors: list[int] = []
+
+    def fail_open(fd: int, *args, **kwargs):
+        descriptors.append(fd)
+        raise OSError("fdopen failed")
+
+    monkeypatch.setattr(os, "fdopen", fail_open)
+    with pytest.raises(OSError, match="fdopen failed"):
+        game_kits.write_cache(data / CACHE_NAME, worker)
+    assert len(descriptors) == 1 and not list(data.iterdir())
+    with pytest.raises(OSError) as raised:
+        os.fstat(descriptors[0])
+    assert raised.value.errno == errno.EBADF
+
+
+def test_concurrent_single_and_full_catalog_rebuilds_publish_complete_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install, data = tmp_path / "fm", tmp_path / "data"
+    game_db.install(install, CLUBS)
+    replace = os.replace
+    ready = threading.Barrier(2)
+    sources = []
+
+    def together(source: str, destination: Path) -> None:
+        sources.append(source)
+        ready.wait(timeout=5)
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", together)
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        worker_result = threads.submit(load_game_kits, install, data)
+        club_result = threads.submit(load_game_club_kit, 1708, install, data)
+        worker, club = worker_result.result(), club_result.result()
+    assert worker is not None and club == worker.kits()[1708]
+    assert len(set(sources)) == 2
+    assert list(data.iterdir()) == [data / CACHE_NAME]
+    assert load_game_kits(install, data, read=refuse) == worker
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda cache: cache.pop("sha256"),
+        lambda cache: cache.update(sha256="invalid digest"),
+        lambda cache: cache.update(clubs=[]),
+        lambda cache: cache.update(reader=READER_VERSION - 1),
+        lambda cache: cache["database"].update(size=0),
+        lambda cache: cache["clubs"].update({"1708": None}),
+        lambda cache: cache["clubs"]["1708"][0].__setitem__(1, "invalid colour"),
+    ],
+    ids=["missing-digest", "digest", "clubs", "reader", "database", "null-shirt", "colour"],
+)
+def test_invalid_single_club_cache_is_replaced_from_the_database(tmp_path: Path, damage) -> None:
+    install, data = tmp_path / "fm", tmp_path / "data"
+    game_db.install(install, CLUBS)
+    worker = load_game_kits(install, data)
+    assert worker is not None
+    path = data / CACHE_NAME
+    good = json.loads(path.read_text(encoding="utf-8"))
+    broken = json.loads(path.read_text(encoding="utf-8"))
+    damage(broken)
+    path.write_text(json.dumps(broken), encoding="utf-8")
+    read_db = Mock(wraps=Path.read_bytes)
+    result = load_game_club_kit(1708, install, data, read=read_db)
+    assert result == worker.kits()[1708]
+    read_db.assert_called_once_with(worker.database.path)
+    assert json.loads(path.read_text(encoding="utf-8")) == good
+
+
+def test_club_kit_rechecks_the_cache_and_database_on_change(tmp_path: Path) -> None:
+    install, data = tmp_path / "fm", tmp_path / "data"
+    game_db.install(install, CLUBS)
+    load_game_kits(install, data)
+    before = load_game_club_kit(1708, install, data)
+    cache = data / CACHE_NAME
+    cache.write_text("{broken", encoding="utf-8")
+    assert load_game_club_kit(1708, install, data) == before
+    assert json.loads(cache.read_text(encoding="utf-8"))["clubs"]["1708"]
+    game_db.install(install, [game_db.REAL_MADRID])
+    assert load_game_club_kit(1708, install, data) is None
+    game_db.install(install, CLUBS, folder="2710")
+    assert load_game_club_kit(1708, install, data) == before
+
+
 def test_an_unreadable_database_is_left_out_with_a_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -91,6 +288,8 @@ def test_an_unreadable_database_is_left_out_with_a_warning(
     game_db.install(install, game_db.database(CLUBS)[:-40])
     with caplog.at_level(logging.WARNING, logger="kitshot"):
         assert load_game_kits(install, data) is None
+        caplog.clear()
+        assert load_club_kit(679, install_dir=install, data_dir=data)[1] == "bundled"
     assert "could not be read" in caplog.text
     assert not (data / CACHE_NAME).exists()
 

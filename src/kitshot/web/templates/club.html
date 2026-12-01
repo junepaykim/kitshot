@@ -1,6 +1,23 @@
 {% extends "base.html" %}
 {% from "_page.html" import page_head %}
-{% from "_icons.html" import icon %}
+{% macro policy_form(scope_id, label, classes) %}
+  <form class="club-policy {{ classes }}" method="post" action="/club/policy" data-club-policy aria-labelledby="{{ scope_id }}">
+    {% include "_player_action_fields.html" %}
+    <input type="hidden" name="next" value="{{ here }}">
+    <strong class="club-policy-scope" id="{{ scope_id }}">{{ label }}</strong>
+    {{ caller() }}
+    <noscript><button class="primary">{{ t("club.policy_save") }}</button></noscript>
+    <span class="save-status small" data-club-policy-status role="status"></span>
+  </form>
+{% endmacro %}
+{% macro policy_check(key, label) %}
+  <input type="hidden" name="original.{{ key }}" value="{{ 'on' if values[key] else 'off' }}">
+  <label class="club-policy-check">
+    <input type="hidden" name="{{ key }}" value="off">
+    <input type="checkbox" name="{{ key }}" value="on" data-policy-input {{ "checked" if values[key] }}>
+    <span>{{ label }}</span>
+  </label>
+{% endmacro %}
 {% block title %}{{ t("club.title") }}{% endblock %}
 {% block head %}{{ page_head(club_name or t("club.title")) }}{% endblock %}
 {% block content %}
@@ -18,12 +35,14 @@
   data-tpl-unapplied="{{ tr.template('club.summary_unapplied') }}"
   data-tpl-review="{{ tr.template('club.summary_review') }}">
 
-  {# 1. Club Header, Summary Chips & Compact Kit Strip #}
   <section class="card club-header">
-    <div class="club-header-top">
-      <div class="club-title-meta">
-        <strong>{{ club_name }}</strong>
-        {% if game_date %}<span class="muted small">{{ game_date }}</span>{% endif %}
+    <div class="club-header-facts">
+      {% if game_date %}<time class="muted small" datetime="{{ game_date }}">{{ game_date }}</time>{% endif %}
+      <div class="club-summary-chips">
+        <a class="badge tone-ok club-chip{{ ' on' if f.status == 'applied' }}" href="/club?{{ f.query(status='applied') }}" data-summary-chip="applied">{{ t("club.summary_applied", count=summary.applied) }}</a>
+        <a class="badge tone-warn club-chip{{ ' on' if f.status == 'queued' }}" href="/club?{{ f.query(status='queued') }}" data-summary-chip="queued">{{ t("club.summary_queued", count=summary.queued) }}</a>
+        <a class="badge club-chip{{ ' on' if f.status == 'unapplied' }}" href="/club?{{ f.query(status='unapplied') }}" data-summary-chip="unapplied">{{ t("club.summary_unapplied", count=summary.unapplied) }}</a>
+        <a class="badge{{ ' tone-bad' if summary.review else '' }} club-chip{{ ' on' if f.status == 'review' }}" href="/club?{{ f.query(status='review') }}" data-summary-chip="review">{{ t("club.summary_review", count=summary.review) }}</a>
       </div>
       {% if kit %}
       <div class="club-kit-strip" aria-label="{{ tr('club.kit_home') }}">
@@ -42,19 +61,16 @@
       </div>
       {% endif %}
     </div>
-    <div class="club-summary-chips">
-      <a class="badge tone-ok club-chip{{ ' on' if f.status == 'applied' }}" href="/club?{{ f.query(status='applied') }}" data-summary-chip="applied">{{ t("club.summary_applied", count=summary.applied) }}</a>
-      <a class="badge tone-warn club-chip{{ ' on' if f.status == 'queued' }}" href="/club?{{ f.query(status='queued') }}" data-summary-chip="queued">{{ t("club.summary_queued", count=summary.queued) }}</a>
-      <a class="badge club-chip{{ ' on' if f.status == 'unapplied' }}" href="/club?{{ f.query(status='unapplied') }}" data-summary-chip="unapplied">{{ t("club.summary_unapplied", count=summary.unapplied) }}</a>
-      <a class="badge{{ ' tone-bad' if summary.review else '' }} club-chip{{ ' on' if f.status == 'review' }}" href="/club?{{ f.query(status='review') }}" data-summary-chip="review">{{ t("club.summary_review", count=summary.review) }}</a>
-    </div>
+    {% call policy_form("club-wide-settings", t("club.policy_club_wide"), "club-policy-wide") %}
+      {{ policy_check("facepacks.ignore_at_my_club", t("club.policy_replace_photos")) }}
+      <a class="club-policy-link small" href="/settings/advanced#cutoffs">{{ t("club.policy_more") }} →</a>
+    {% endcall %}
   </section>
 
   <div data-club-old-kit>{% include "_club_old_kit.html" %}</div>
 
   <div class="club-toast" data-club-toast role="status" aria-live="polite" hidden></div>
 
-  {# 2. Sub-tab Bar #}
   <nav class="pills club-tabs" aria-label="{{ tr('club.tabs_label') }}">
     {% for tab_key in tab_order %}
     {% set tc = tabs[tab_key] %}
@@ -63,77 +79,44 @@
     {% endfor %}
   </nav>
 
-  {# 3. Context-sensitive Inline Policy Bar #}
-  {% set policy_keys = ({
-      "staff": ("staff.enabled", "staff.include_human_manager", "facepacks.ignore_at_my_club"),
-      "alumni": ("cutoffs.my_club.academy_alumni",),
-    }).get(f.tab, ("cutoffs.my_club." ~ f.tab, "facepacks.ignore_at_my_club")) %}
-  <form class="card club-policy" method="post" action="/club/policy" data-club-policy>
-    {% include "_player_action_fields.html" %}
-    <input type="hidden" name="next" value="{{ here }}">
-    {% for key in policy_keys %}
-    <input type="hidden" name="original.{{ key }}" value="{{ 'on' if values[key] is sameas true else 'off' if values[key] is sameas false else values[key] }}">
-    {% endfor %}
-    <div class="club-policy-controls">
-      {% if f.tab in ("first_team", "youth", "loans") %}
-      {% set tier_key = "cutoffs.my_club." ~ f.tab %}
+  {% set section_label = t("club.policy_all_sections") if f.tab == "all"
+      else t("club.policy_section", section=t("club.tab." ~ f.tab)) %}
+  {% call policy_form("club-section-settings", section_label, "card club-policy-section") %}
+    {% for part in ("first_team", "youth", "loans") if f.tab in ("all", part) %}
+      {% set tier_key = "cutoffs.my_club." ~ part %}
+      <input type="hidden" name="original.{{ tier_key }}" value="{{ values[tier_key] }}">
       <label class="club-policy-field">
-        <span class="club-policy-label">{{ t("club.policy_tier") }}</span>
+        <span>{{ t("club.tab." ~ part) if f.tab == "all" else t("club.policy_tier") }}</span>
         <select name="{{ tier_key }}" data-policy-input>
           {% for val in tier_choices %}
           <option value="{{ val }}" {{ "selected" if values[tier_key] == val }}>{{ tr("settings.choice.my_club_manual") if val == "-" else tr("group." ~ val) }}</option>
           {% endfor %}
         </select>
       </label>
-      <label class="club-policy-check">
-        <input type="hidden" name="facepacks.ignore_at_my_club" value="off">
-        <input type="checkbox" name="facepacks.ignore_at_my_club" value="on" data-policy-input {{ "checked" if values["facepacks.ignore_at_my_club"] is sameas true }}>
-        <span>{{ t("club.policy_replace_photos") }}</span>
-      </label>
-      {% elif f.tab == "staff" %}
-      <label class="club-policy-check">
-        <input type="hidden" name="staff.enabled" value="off">
-        <input type="checkbox" name="staff.enabled" value="on" data-policy-input {{ "checked" if values["staff.enabled"] is sameas true }}>
-        <span>{{ t("club.policy_staff_enabled") }}</span>
-      </label>
-      <label class="club-policy-check">
-        <input type="hidden" name="staff.include_human_manager" value="off">
-        <input type="checkbox" name="staff.include_human_manager" value="on" data-policy-input {{ "checked" if values["staff.include_human_manager"] is sameas true }}>
-        <span>{{ t("club.policy_human_manager") }}</span>
-      </label>
-      <label class="club-policy-check">
-        <input type="hidden" name="facepacks.ignore_at_my_club" value="off">
-        <input type="checkbox" name="facepacks.ignore_at_my_club" value="on" data-policy-input {{ "checked" if values["facepacks.ignore_at_my_club"] is sameas true }}>
-        <span>{{ t("club.policy_replace_photos") }}</span>
-      </label>
-      {% elif f.tab == "alumni" %}
-      <label class="club-policy-check">
-        <input type="hidden" name="cutoffs.my_club.academy_alumni" value="off">
-        <input type="checkbox" name="cutoffs.my_club.academy_alumni" value="on" data-policy-input {{ "checked" if values["cutoffs.my_club.academy_alumni"] is sameas true }}>
-        <span>{{ t("club.policy_alumni") }}</span>
-      </label>
-      {% endif %}
-      <noscript><button class="primary">{{ t("club.policy_save") }}</button></noscript>
-      <span class="save-status small" data-club-policy-status role="status"></span>
-      <a class="club-policy-link small muted" href="/settings/advanced#cutoffs">{{ t("club.policy_more") }} →</a>
-    </div>
-  </form>
+    {% endfor %}
+    {% if f.tab in ("all", "staff") %}{{ policy_check("staff.enabled", t("club.policy_staff_enabled")) }}{% endif %}
+    {% if f.tab == "staff" %}{{ policy_check("staff.include_human_manager", t("club.policy_human_manager")) }}{% endif %}
+    {% if f.tab == "alumni" %}{{ policy_check("cutoffs.my_club.academy_alumni", t("club.policy_alumni")) }}{% endif %}
+  {% endcall %}
 
-  {# 4. Filter Bar #}
   <form class="filters club-filters" method="get" action="/club" data-autosubmit>
     {% if f.tab != "first_team" %}<input type="hidden" name="tab" value="{{ f.tab }}">{% endif %}
     {% if f.status != "all" %}<input type="hidden" name="status" value="{{ f.status }}">{% endif %}
     <input type="search" name="q" value="{{ f.q }}" placeholder="{{ tr('club.filter_search') }}" aria-label="{{ tr('club.filter_search') }}">
+    <label class="club-filter-select">{{ t("club.filter_origin") }}
+      <select name="origin">{% for k in origin_filters %}<option value="{{ k }}" {{ "selected" if f.origin == k }}>{{ t("club.origin." ~ k) }}</option>{% endfor %}</select>
+    </label>
+    <label class="club-filter-select">{{ t("club.filter_sort") }}
+      <select name="sort">{% for k in sorts %}<option value="{{ k }}" {{ "selected" if f.sort == k }}>{{ t("club.sort." ~ k) }}</option>{% endfor %}</select>
+    </label>
+    <noscript><button class="primary">{{ t("players.filter.apply") }}</button></noscript>
+    {% if f.active %}<a class="button filter-clear" href="/club{{ '?' ~ f.cleared() if f.cleared() }}">{{ t("players.filter.clear") }}</a>{% endif %}
     <div class="club-status-chips" role="group" aria-label="{{ tr('club.filter_status') }}">
       {% for st in ("all", "applied", "unapplied", "photo_protected", "no_picture", "queued", "review", "old_kit") %}
       {% set sq = f.query(status=st) %}
       <a class="chip club-filter-chip{{ ' on' if f.status == st }}" href="/club{{ '?' ~ sq if sq }}">{{ t("club.status." ~ st) }}</a>
       {% endfor %}
     </div>
-    <select name="origin" aria-label="{{ tr('club.filter_origin') }}">{% for k in origin_filters %}<option value="{{ k }}" {{ "selected" if f.origin == k }}>{{ t("club.origin." ~ k) }}</option>{% endfor %}</select>
-    <select name="sort" aria-label="{{ tr('club.filter_sort') }}">{% for k in sorts %}<option value="{{ k }}" {{ "selected" if f.sort == k }}>{{ t("club.sort." ~ k) }}</option>{% endfor %}</select>
-    <noscript><button class="primary">{{ t("players.filter.apply") }}</button></noscript>
-    {% if f.active %}<a class="button filter-clear" href="/club{{ '?' ~ f.cleared() if f.cleared() }}">{{ t("players.filter.clear") }}</a>{% endif %}
   </form>
 
   {# Sticky Bulk Action Bar (uses HTML5 form="club-bulk" so row forms stay unnested) #}
@@ -154,7 +137,6 @@
     <span class="muted grow small" data-club-row-count>{{ t("club.total", count=rows|length) }}</span>
   </form>
 
-  {# 5. Squad Roster Rows #}
   <div class="club-roster" data-club-roster>
     {% for r in rows %}{% include "_club_row.html" %}{% endfor %}
   </div>

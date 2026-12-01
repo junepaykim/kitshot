@@ -55,6 +55,7 @@
         </label>
         {% endfor %}
       </div>
+      <p class="muted small basic-club-link"><a href="/club">{{ t("settings.open_my_club") }}</a></p>
       {% set club_only = values["cutoffs.scope"] == "my_club" %}
       <div class="field{{ ' off' if club_only }}" data-field data-min-scope="my_league">
         <span class="name">{{ t("settings.basic.reach") }}</span>

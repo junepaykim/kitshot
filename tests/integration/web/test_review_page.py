@@ -128,11 +128,12 @@ def test_retry_new_face_and_never_for_many_at_once(env: Env) -> None:
     # Never draw takes failed players off Review, its badge and the Players page's filter: no
     # retry is coming (user, 2026-11-24).
     env.draw(["sensitive"] * 9)  # the retries and the new face fail too
+    assert review_badge(env.client.get("/log").text) == "3"
     page = unescape(env.client.get("/review").text)
-    assert sorted(listed(page)) == [ONE, TWO, THREE] and review_badge(page) == "3"
+    assert sorted(listed(page)) == [ONE, TWO, THREE]
     page = post(env, "pin", ONE, TWO)
     assert "2 player(s) pinned to never." in page
-    assert listed(page) == [THREE] and review_badge(page) == "1"
+    assert listed(page) == [THREE]
     players = unescape(env.client.get("/players?picture=review&shown=everyone").text)
     assert f'href="/players/{THREE}"' in players and f'href="/players/{ONE}"' not in players
     own = unescape(env.client.get(f"/players/{ONE}").text)
@@ -147,7 +148,29 @@ def test_retry_new_face_and_never_for_many_at_once(env: Env) -> None:
     # Clearing the pin lists the player again: the failed job is still their latest.
     r = post_player_action(env.client, f"/players/{ONE}/pin", data={"pin": "", "next": "/review"})
     page = unescape(env.client.get(r.headers["location"]).text)
-    assert sorted(listed(page)) == [ONE, THREE] and review_badge(page) == "2"
+    assert sorted(listed(page)) == [ONE, THREE]
+
+
+def test_the_sidebar_counts_only_what_came_after_review_was_opened(env: Env) -> None:
+    """Opening Review clears the sidebar's count without acting on anyone; a new failure or a
+    picture sent there brings it back, and the dashboard still counts everyone listed
+    (user, 2026-12-01)."""
+    assert review_badge(env.client.get("/").text) == "3"
+    page = unescape(env.client.get("/review").text)
+    assert sorted(listed(page)) == [ONE, TWO, THREE] and review_badge(page) is None
+    dashboard = env.client.get("/").text
+    assert review_badge(dashboard) is None
+    assert '<th>Review</th><td><a href="/review">3</a></td>' in dashboard
+    # A retry that fails again is new.
+    post_player_action(env.client, f"/players/{ONE}/retry", data={"next": "/players"})
+    env.draw(["sensitive"] * 3)
+    assert review_badge(env.client.get("/log").text) == "1"
+    # So is a picture sent there.
+    env.draw([], frozenset({"a"}))
+    post_player_action(env.client, f"/players/{MINE}/flag", data={"next": "/players"})
+    assert review_badge(env.client.get("/gallery").text) == "2"
+    env.client.get("/review")
+    assert review_badge(env.client.get("/log").text) is None
 
 
 def test_the_reasons_are_in_plain_words(env: Env) -> None:

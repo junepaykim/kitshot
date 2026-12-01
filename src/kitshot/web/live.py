@@ -75,14 +75,15 @@ def sidebar(
 ) -> dict[str, Any]:
     """What the sidebar shows on every page (Phase 17d), as plain values for the page and the
     status event: the worker's state and reason, whether it is paused or cannot draw again,
-    the career's pictures left, the review count and whether the last sync went wrong."""
+    the career's pictures left, the people new in Review since it was last opened and whether
+    the last sync went wrong."""
     return {
         "state": worker.state if worker else None,
         "reason": worker.reason if worker else None,
         "paused": bool(worker and worker.paused),
         "fault": bool(worker and worker.gpu_fault),
         "queued": queries.queued_count(conn, career.id) if career else 0,
-        "review": queries.review_count(conn, career.id) if career else 0,
+        "review": queries.review_unseen_count(conn, career.id) if career else 0,
         "sync_warn": sync_went_wrong(sync, conn),
     }
 

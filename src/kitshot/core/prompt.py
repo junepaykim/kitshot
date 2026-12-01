@@ -4,8 +4,9 @@ Every prompt includes the safe rating; negatives include CONTENT_NEGATIVE and, f
 wordings, YOUNG_NEGATIVE. Players receive sportswear terms. Staff and media receive long
 sleeves and negatives excluding playing kit; sportswear outfits add sportswear to the
 positive prompt, smart outfits to the negative. Settings cannot weaken these terms.
-Every model draws women from these prompts for now; men's prompts are in man_prompt.py, and
-core/style.py picks one by the resolved portrait gender.
+Animagine draws women from these prompts; photo models draw them in sentences
+(woman_photo.py) and men's prompts are in man_prompt.py. core/style.py picks one by model and
+resolved portrait gender.
 
 My-club adjustments omit banned traits and negate them, and draw a seeded share of sharp
 eyes round without changing the stored sheet. Players use shoots;
@@ -130,7 +131,6 @@ def build_prompt(
     backdrop: Backdrop = DEFAULT_BACKDROP,
     framing: str = "varied",
     image_version: int = 1,
-    photo_model: bool = False,
 ) -> Prompt:
     """The prompt for one picture.
 
@@ -146,20 +146,17 @@ def build_prompt(
 
     hair = HAIR_COLOUR[sheet.hair_colour].words
     if sheet.hair_shade:
-        hair = f"{sheet.hair_shade} hair" if photo_model else anime_hair_words(sheet.hair_shade)
+        hair = anime_hair_words(sheet.hair_shade)
     skin = skin_words(sheet.skin)
     skin_negative = ""
-    photo_skin_subject = ""
     if sheet.skin_tone is not None:
         tone = sheet.skin_tone
         skin = f"{skin_shade(tone)} skin"
-        # Both Animagine and photo models can render a prose brown shade as fair.
+        # Animagine can render a prose brown shade as fair.
         if skin_key(tone, male=False) == "dark":
             skin = _join("dark skin", skin)
             skin_negative = "pale skin, fair skin"
-            if photo_model:
-                photo_skin_subject = "dark-skinned female"
-        elif not photo_model and tone in (7, 8):
+        elif tone in (7, 8):
             skin = _join("lightly tanned skin", skin)
 
     look = _join(
@@ -179,7 +176,6 @@ def build_prompt(
         SUBJECT,
         RATING,
         age.text,
-        photo_skin_subject,
         frame_words,
         look,
         wear.words(headshot=headshot),

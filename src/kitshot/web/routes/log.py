@@ -41,9 +41,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     def log_context(request: Request, conn: sqlite3.Connection) -> dict[str, Any]:
         worker = ctx.worker.status() if ctx.worker else None
         poller = ctx.poller.status() if ctx.poller else None
-        t = translator_for(request, deps.settings_now(conn))
+        settings = deps.settings_now(conn)
+        t = translator_for(request, settings)
         last_sync = queries.last_sync(conn)
         return {
+            "settings": settings,
             "career": load_career(conn),
             "last_sync": last_sync,
             "club_changes": queries.club_change_counts(
@@ -83,7 +85,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         card = deps.card.known()
         if card is None and deps.card.available:
             card = deps.card.wait(CARD_WAIT_SECONDS)
-        offer = deps.update_offer()
+        offer = deps.update_offer(enabled=settings.updates.check)
         install = ""
         if offer is not None:
             install = "git checkout" if offer["status"].checkout else "installed"

@@ -692,12 +692,13 @@ def test_review_page_and_retry(env: Env) -> None:
         log=lambda *_: None,
     ).run(JobFilter(groups=frozenset({"b"})))
     conn.close()
+    assert '<span class="count badge badge-count">1</span>' in env.client.get("/").text
     page = env.client.get("/review").text
     assert "Rival Kid" in page and "rated sensitive" in page
     candidate = re.search(r'src="/files\?path=([^"&]+)&amp;size=192"', page)
     assert candidate is not None
     assert env.client.get(f"/files?path={candidate.group(1)}&size=192").status_code == 200
-    assert '<span class="count badge badge-count">1</span>' in env.client.get("/").text
+    assert 'class="count badge badge-count"' not in env.client.get("/").text  # seen: cleared
     r = post_player_action(env.client, f"/players/{B_NEWGEN}/retry", data={"next": "/review"})
     assert r.headers["location"].startswith("/review?msg=")
     assert "No pinned pictures or failed draws." in follow(env, r)
@@ -912,7 +913,8 @@ def test_photos_on_the_players_pages_and_the_dashboard(env: Env) -> None:
         state={"catalog": "v1", "configs": [], "folders": {}},
         index=PhotoIndex(frozenset({MINE}), frozenset({ABROAD_KID})),
     )
-    run_sync(conn, snapshot(players_world()), env.settings, save_file="career.fm", photos=scan)
+    settings = set_overrides(conn, {"no_photo.enabled": True}, env.config)  # off by default
+    run_sync(conn, snapshot(players_world()), settings, save_file="career.fm", photos=scan)
     conn.close()
 
     assert names("photo=game") == {"Mine Player"}
@@ -1078,6 +1080,24 @@ def test_pictures_come_only_from_the_masters_folder(env: Env) -> None:
     ):
         assert env.client.get("/files", params={"path": path}).status_code == 404
     assert env.client.get("/pictures/12345").status_code == 404
+
+
+def test_picture_and_thumbnail_revalidation_skip_full_settings(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.drain()
+    image_id = env.one("SELECT id FROM images WHERE unique_id = ? AND is_current = 1", MINE)
+    monkeypatch.setattr(
+        "kitshot.web.dependencies.load_settings",
+        lambda *args: pytest.fail("serving pictures loaded all settings"),
+    )
+    for url in (f"/pictures/{image_id}", f"/pictures/{image_id}?size=96"):
+        picture = env.client.get(url)
+        assert picture.status_code == 200
+        assert (
+            env.client.get(url, headers={"If-None-Match": picture.headers["etag"]}).status_code
+            == 304
+        )
 
 
 def test_redirects_stay_on_this_site(env: Env) -> None:

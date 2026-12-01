@@ -485,7 +485,7 @@ def test_auto_configure_on_a_16_gb_card_changes_nothing(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("gb", "title", "changes", "offload"),
-    [(8, "8 to under 10 GB", 4, False), (6, "6–7 GB target (SDXL)", 5, True)],
+    [(8, "8 to under 10 GB", 4, False), (6, "6 to under 8 GB", 5, True)],
 )
 def test_auto_configure_on_a_small_card_and_one_undo(
     tmp_path: Path, gb: int, title: str, changes: int, offload: bool

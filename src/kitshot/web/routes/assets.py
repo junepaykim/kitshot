@@ -131,7 +131,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
             raise HTTPException(404)
         asked = request.headers.get("if-none-match", "")
         mask = None
-        if deps.settings_now(conn).picture.background == "cutout":
+        if deps.picture_background(conn) == "cutout":
             selected = conn.execute(
                 "SELECT source_sha256, mask_path, source_size, source_mtime_ns FROM image_masks"
                 " WHERE image_id=? AND master_path=? AND model=? AND status='done'",

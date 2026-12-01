@@ -3,18 +3,47 @@ one home shirt per club, and every way the reader refuses a file it does not und
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from unittest.mock import Mock
+
 import pytest
 from support import game_db
 from support.game_db import BARCELONA, CLUBS, Club, Entry
 
 from kitshot.core.kit_values import GameShirt
 from kitshot.datasource.game_kits import (
+    READER_VERSION,
+    Database,
     GameKitsError,
     club_ids,
     home_shirts,
     parse_database,
+    read_cache,
+    read_cache_club,
     read_tables,
 )
+
+
+def test_single_club_decodes_only_its_cache_entry() -> None:
+    db = Database(Path("client_db.dat"), "27.0.0", 1, 2)
+    cache = Mock(spec=Path)
+    cache.read_text.return_value = json.dumps(
+        {
+            "reader": READER_VERSION,
+            "database": {"path": str(db.path), "version": db.version, "size": 1, "mtime_ns": 2},
+            "sha256": "0" * 64,
+            "clubs": {
+                "1": [[2, "FFFFFF", "FFFF00", "000000"], None],
+                "2": [[True, "FFFFFF", "FFFFFF", "FFFFFF"], None],
+            },
+        }
+    )
+    answered, selected = read_cache_club(cache, db, 1)
+    assert answered and selected is not None and selected.home.shirt == ("yellow", "white")
+    assert read_cache_club(cache, db, 3) == (True, None)
+    assert read_cache_club(cache, db, 2) == (False, None)
+    assert read_cache(cache, db) is None
 
 
 def rgb(hex_colour: str) -> tuple[int, int, int]:

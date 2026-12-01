@@ -16,7 +16,6 @@ Shirt-colour tags rank candidates only; they cannot fail QC.
 from __future__ import annotations
 
 import json
-import threading
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -43,7 +42,7 @@ from kitshot.core.kit_values import (  # noqa: F401 - compatibility exports
     parse_kit,
     parse_kits,
 )
-from kitshot.datasource.game_kits import Database, find_database, load_game_kits
+from kitshot.datasource.game_kits import load_game_club_kit, load_game_kits
 from kitshot.locations import CONFIG_DIR
 
 KITS_PATH = CONFIG_DIR / "kits.toml"
@@ -64,17 +63,22 @@ def catalog_kit(row: Mapping[str, Any]) -> Kit | None:
     return kits.home if kits is not None else None
 
 
-def parse_catalog(report: Mapping[str, Any]) -> dict[int, ClubKits]:
-    """Club ID to kits, from the colour probe's report: the home rows with an estimate."""
+def _report_rows(report: Mapping[str, Any]) -> list[Any]:
     results = report.get("results")
     if not isinstance(results, list):
         raise KitError("kit catalog: no 'results' list")
+    return results
+
+
+def _catalog_clubs(rows: list[Any], *, only: int | None = None) -> dict[int, ClubKits]:
     clubs: dict[int, ClubKits] = {}
-    for row in results:
+    for row in rows:
         if not isinstance(row, Mapping) or row.get("kind") != "home":
             continue
         club_id = row.get("club_id")
         if not isinstance(club_id, int) or row.get("status") != "estimated":
+            continue
+        if only is not None and club_id != only:
             continue
         primary = (row.get("primary") or {}).get("name")
         secondary = (row.get("secondary") or {}).get("name")
@@ -82,6 +86,11 @@ def parse_catalog(report: Mapping[str, Any]) -> dict[int, ClubKits]:
         if kits is not None:
             clubs[club_id] = kits
     return clubs
+
+
+def parse_catalog(report: Mapping[str, Any]) -> dict[int, ClubKits]:
+    """Club ID to kits, from the colour probe's report: the home rows with an estimate."""
+    return _catalog_clubs(_report_rows(report))
 
 
 def report_made(report: Mapping[str, Any], modified: float | None = None) -> datetime | None:
@@ -116,9 +125,10 @@ class Bundle:
     probe_version: int
 
 
-def parse_bundle(data: Mapping[str, Any]) -> Bundle:
-    """The bundled catalog's JSON. Every row must be one or two known colour names: the file
-    ships with Kitshot, so a row that is not is a mistake, not a club to skip."""
+def _bundle_data(
+    data: Mapping[str, Any], *, only: int | None = None
+) -> tuple[dict[int, list[str]], datetime, str, int]:
+    """Validate the whole shipped catalog, retaining the requested shirts."""
     if data.get("format") != BUNDLE_FORMAT:
         raise KitError(f"bundled kit catalog: format {data.get('format')!r}, not {BUNDLE_FORMAT}")
     source = data.get("source")
@@ -131,26 +141,36 @@ def parse_bundle(data: Mapping[str, Any]) -> Bundle:
         probe_version = int(source["probe_version"])
     except (KeyError, TypeError, ValueError) as exc:
         raise KitError(f"bundled kit catalog: bad 'source': {exc}") from exc
-    clubs: dict[int, ClubKits] = {}
+    shirts: dict[int, list[str]] = {}
     for key, shirt in clubs_data.items():
         where = f"bundled kit catalog: club {key}"
         if not str(key).isdigit():
             raise KitError(f"{where}: club keys are the game's unique club IDs")
         if not isinstance(shirt, list) or not 1 <= len(shirt) <= 2 or len(set(shirt)) < len(shirt):
             raise KitError(f"{where}: needs one or two different colours")
-        kits = estimated_kits(_colour(where, shirt[0]), *(_colour(where, c) for c in shirt[1:]))
-        assert kits is not None
-        clubs[int(key)] = kits
+        for colour in shirt:
+            _colour(where, colour)
+        club_id = int(key)
+        if only is None or club_id == only:
+            shirts[club_id] = shirt
+    return shirts, made if made.tzinfo else made.replace(tzinfo=UTC), catalog_sha256, probe_version
+
+
+def _bundled_kit(shirt: list[str]) -> ClubKits:
+    kits = estimated_kits(*shirt)
+    assert kits is not None
+    return kits
+
+
+def parse_bundle(data: Mapping[str, Any]) -> Bundle:
+    """Build every club's kit for the worker from the validated bundle."""
+    shirts, made, digest, version = _bundle_data(data)
     return Bundle(
-        clubs=clubs,
-        made=made if made.tzinfo else made.replace(tzinfo=UTC),
-        catalog_sha256=catalog_sha256,
-        probe_version=probe_version,
+        {club: _bundled_kit(shirt) for club, shirt in shirts.items()}, made, digest, version
     )
 
 
-def load_bundle() -> Bundle:
-    """The bundled catalog, from inside the installed package."""
+def _read_bundle() -> Mapping[str, Any]:
     try:
         text = resources.files("kitshot").joinpath("data", BUNDLE_NAME).read_text("utf-8")
         data = json.loads(text)
@@ -158,11 +178,27 @@ def load_bundle() -> Bundle:
         raise KitError(f"bundled kit catalog: {exc}") from exc
     if not isinstance(data, Mapping):
         raise KitError("bundled kit catalog: not a JSON object")
-    return parse_bundle(data)
+    return data
+
+
+def load_bundle() -> Bundle:
+    """The bundled catalog, from inside the installed package."""
+    return parse_bundle(_read_bundle())
 
 
 def catalog_path(data_dir: Path) -> Path:
     return data_dir / CATALOG_REPORT
+
+
+def _read_report(catalog: Path) -> tuple[list[Any], datetime | None]:
+    try:
+        report = json.loads(catalog.read_text(encoding="utf-8"))
+        modified = catalog.stat().st_mtime
+    except (OSError, ValueError) as exc:
+        raise KitError(f"kit catalog {catalog}: {exc}") from exc
+    if not isinstance(report, Mapping):
+        raise KitError(f"kit catalog {catalog}: not a JSON object")
+    return _report_rows(report), report_made(report, modified)
 
 
 def with_estimates(
@@ -199,8 +235,7 @@ def load_kits(
     unreadable database is left out with a warning in the log, never an error: the other
     sources still apply.
     """
-    with (path or KITS_PATH).open("rb") as f:
-        table = parse_kits(tomllib.load(f))
+    table = _read_table(path or KITS_PATH)
     game = load_game_kits(install_dir, data_dir) if install_dir is not None else None
     if game is not None:
         table = replace(table, game=game.kits())
@@ -208,19 +243,18 @@ def load_kits(
     catalog = catalog_path(data_dir) if data_dir is not None else None
     if catalog is None or not catalog.is_file():
         return with_estimates(table, bundle=bundle)
-    try:
-        report = json.loads(catalog.read_text(encoding="utf-8"))
-        modified = catalog.stat().st_mtime
-    except (OSError, ValueError) as exc:
-        raise KitError(f"kit catalog {catalog}: {exc}") from exc
-    if not isinstance(report, Mapping):
-        raise KitError(f"kit catalog {catalog}: not a JSON object")
+    rows, made = _read_report(catalog)
     return with_estimates(
         table,
-        report=parse_catalog(report),
-        made=report_made(report, modified),
+        report=_catalog_clubs(rows),
+        made=made,
         bundle=bundle,
     )
+
+
+def _read_table(path: Path) -> KitTable:
+    with path.open("rb") as f:
+        return parse_kits(tomllib.load(f))
 
 
 def _file_stamp(path: Path) -> tuple[int, int] | None:
@@ -232,31 +266,37 @@ def _file_stamp(path: Path) -> tuple[int, int] | None:
 
 
 @lru_cache(maxsize=8)
-def _club_kit(
-    club_id: int | None,
-    data_dir: Path,
-    install_dir: Path | None,
-    _database: Database | None,
-    _table_stamp: tuple[int, int] | None,
-    _report_stamp: tuple[int, int] | None,
-) -> tuple[ClubKits, KitSource]:
-    # Only the two selected shirts stay resident after the full catalogs are released.
-    table = load_kits(data_dir=data_dir, install_dir=install_dir)
-    home, source = table.kit_for(club_id, goalkeeper=False)
-    goalkeeper, _ = table.kit_for(club_id, goalkeeper=True)
-    return ClubKits(home, goalkeeper), source
+def _club_table(path: Path, _stamp: tuple[int, int] | None) -> KitTable:
+    return _read_table(path)
 
 
-_club_kit_lock = threading.Lock()
+@lru_cache(maxsize=8)
+def _club_estimate(
+    club_id: int, catalog: Path, _stamp: tuple[int, int] | None
+) -> tuple[ClubKits, KitSource] | None:
+    shirts, bundle_made, _, _ = _bundle_data(_read_bundle(), only=club_id)
+    if catalog.is_file():
+        rows, made = _read_report(catalog)
+        if club_id not in shirts or (made is not None and made > bundle_made):
+            club = _catalog_clubs(rows, only=club_id).get(club_id)
+            if club is not None:
+                return club, "catalog"
+    if club_id in shirts:
+        return _bundled_kit(shirts[club_id]), "bundled"
+    return None
 
 
 def load_club_kit(
     club_id: int | None, *, data_dir: Path, install_dir: Path | None
 ) -> tuple[ClubKits, KitSource]:
     """Repeat roster requests reuse the colours until a local kit source changes."""
-    database = find_database(install_dir)
-    table = _file_stamp(KITS_PATH)
-    report = _file_stamp(catalog_path(data_dir))
-    # Concurrent page loads should share even the first read of the FM database.
-    with _club_kit_lock:
-        return _club_kit(club_id, data_dir, install_dir, database, table, report)
+    table = _club_table(KITS_PATH, _file_stamp(KITS_PATH))
+    if club_id is None:
+        return table.fallback, "fallback"
+    if club_id in table.clubs:
+        return table.clubs[club_id], "table"
+    game = load_game_club_kit(club_id, install_dir, data_dir)
+    if game is not None:
+        return game, "game"
+    catalog = catalog_path(data_dir)
+    return _club_estimate(club_id, catalog, _file_stamp(catalog)) or (table.fallback, "fallback")

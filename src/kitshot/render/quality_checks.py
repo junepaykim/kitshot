@@ -2,7 +2,9 @@
 
 On every model, a passing portrait must be rated "general", depict a single subject, and
 have the figure's head in the top fifth of the picture. A woman's portrait requires `solo`
-and `1girl` and excludes CONTENT_TAGS and FORBIDDEN_TAGS. A man's portrait requires `solo`
+and `1girl` and excludes CONTENT_TAGS and FORBIDDEN_TAGS. On a photo model `1boy` stands in
+for `1girl`, and PHOTO_WOMAN_FORBIDDEN_TAGS are excluded too: the anime tagger reads a photo
+of a woman with short hair as one boy (user, 2026-12-01). A man's portrait requires `solo`
 and `1boy` and excludes CONTENT_TAGS, MAN_CONTENT_TAGS and MAN_FORBIDDEN_TAGS.
 
 Kit pattern and logos are not checked. Group A's candidates that pass
@@ -43,6 +45,9 @@ CONTENT_TAGS = (
     "navel", "see-through", "crop top", "revealing clothes",
 )  # fmt: skip
 FORBIDDEN_TAGS = ("multiple views", "multiple girls", "2girls", "no humans")
+PHOTO_WOMAN_FORBIDDEN_TAGS = ("multiple boys", "2boys")
+"""Added to FORBIDDEN_TAGS for a woman on a photo model, where `1boy` may stand in for
+`1girl`: one person either way."""
 MAN_CONTENT_TAGS = ("topless male", "shirtless", "male underwear")
 """Content tags added to CONTENT_TAGS for a man (user, 2026-11-20)."""
 MAN_REQUIRED_TAGS = ("solo", "1boy")
@@ -91,6 +96,8 @@ class Expectation:
     """Ranking only: trait or shirt colour name to the tags that show it."""
     man: bool = False
     """Selects the men's content and single-subject tags."""
+    one_boy_counts: bool = False
+    """A woman on a photo model: `1boy` stands in for `1girl` (user, 2026-12-01)."""
 
 
 def man_expectation(sheet: ManSheet, age: int, wear: Wear) -> Expectation:
@@ -116,8 +123,10 @@ def expectation(
     my_club: MyClubSettings | None = None,
     *,
     framing: str = "varied",
+    photo: bool = False,
 ) -> Expectation:
-    """Rank women's candidates by the drawn traits, including hair and eye colour, and clothing."""
+    """Rank women's candidates by the drawn traits, including hair and eye colour, and clothing.
+    `photo`: drawn on a photo model, where `1boy` counts as one person too."""
     rank: dict[str, frozenset[str]] = {}
     for name, value in drawn_traits(sheet, my_club).items():
         tags = TRAIT_TABLES[name][value].tags
@@ -132,7 +141,7 @@ def expectation(
         if isinstance(wear, Outfit) and not wear.prop_in_headshot:
             rank.pop("prop", None)
         rank["framing"] = frozenset({"portrait", "upper body"})
-    return Expectation(rank=rank)
+    return Expectation(rank=rank, one_boy_counts=photo)
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +200,10 @@ def check(tags: TagResult, expect: Expectation, head_top: float | None) -> Check
         if expect.man
         else (REQUIRED_TAGS, FORBIDDEN_TAGS, "girl")
     )
+    if expect.one_boy_counts and not expect.man:
+        forbidden += PHOTO_WOMAN_FORBIDDEN_TAGS
+        if tags.present("1boy"):
+            required = tuple(t for t in required if t != "1girl")
     missing = [t for t in required if not tags.present(t)]
     extra = [t for t in forbidden if tags.present(t)]
     if missing or extra:

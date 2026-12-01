@@ -160,6 +160,7 @@ def test_manual_jobs_refresh_current_targets_and_cancel_when_absent(
 def test_scope_replans_stored_rosters_and_keeps_manual_requests_and_images(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:
+    settings = set_override(conn, "no_photo.enabled", True)  # off by default
     loan, youth, alumnus = NEWGEN + 100, NEWGEN + 101, NEWGEN + 102
     coach, manager = 1080, 1081
     people = snapshot(
@@ -1200,6 +1201,7 @@ def photo_world() -> list[PlayerRecord]:
 def test_pre_existing_players_without_a_photo_are_picked_like_newgens(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:
+    settings = set_override(conn, "no_photo.enabled", True)  # off by default
     scan = photo_scan({WITH_PHOTO}, {WITH_FACEPACK})
     report = sync(conn, snapshot(photo_world()), settings, photos=scan)
     g = groups(conn)
@@ -1241,6 +1243,7 @@ def test_before_any_photo_scan_no_pre_existing_player_is_picked(
 def test_the_no_photo_setting_reclassifies_without_a_new_save(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:
+    settings = set_override(conn, "no_photo.enabled", True)  # off by default
     report = sync(conn, snapshot(photo_world()), settings, photos=photo_scan(set()))
     assert STAR_ELSEWHERE in queued(conn)
     off = set_override(conn, "no_photo.enabled", False)
@@ -1271,6 +1274,7 @@ def test_a_player_who_gains_a_photo_keeps_the_drawn_picture(
 def test_an_unchanged_photo_scan_keeps_the_stored_ids(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:
+    settings = set_override(conn, "no_photo.enabled", True)  # off by default
     sync(conn, snapshot(photo_world()), settings, photos=photo_scan(set()))
     unchanged = PhotoScan(state={"catalog": "v1", "configs": [], "folders": {}}, index=None)
     sync(conn, snapshot(photo_world()), settings, photos=unchanged)
@@ -1313,6 +1317,7 @@ def test_failed_external_scan_defers_players_and_coaches_until_retry(
 
 
 def test_a_dry_run_stores_no_photo_scan(conn: sqlite3.Connection, settings: Settings) -> None:
+    settings = set_override(conn, "no_photo.enabled", True)  # off by default
     report = sync(conn, snapshot(photo_world()), settings, photos=photo_scan(set()), dry_run=True)
     assert report.enqueued[("initial", "a")] == 4  # my two, ABROAD_A and STAR_ELSEWHERE
     for table in ("photos", "photo_scan"):

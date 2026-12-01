@@ -8,13 +8,12 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
-from fixtures.db.schema_v20 import GOLDEN_SCHEMA
+from fixtures.db.schema_v20 import GOLDEN_SCHEMA, SCHEMA_V20
 from fixtures.db.v18 import install_v18, populate_v18
 
 from kitshot.persistence import db
 
-# W1-L2 promotes the existing tables to v21. The W0 golden DDL still applies.
-EXPECTED_USER_VERSION = 21
+EXPECTED_USER_VERSION = 22
 
 _SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|"(?:""|[^"])*"|\w+|\S""", re.DOTALL)
 
@@ -97,7 +96,7 @@ def test_v18_upgrade_matches_fresh_schema_and_preserves_rows(
             assert dict(row) == expected, table
 
 
-@pytest.mark.parametrize("version", [1, 17, 22, 23])
+@pytest.mark.parametrize("version", [1, 17, 23, 24])
 def test_connect_rejects_unsupported_version(tmp_path: Path, version: int) -> None:
     path = tmp_path / "unsupported.db"
     with closing(sqlite3.connect(path)) as existing:
@@ -119,7 +118,7 @@ def test_connect_rejects_unversioned_database_with_existing_table(tmp_path: Path
 def test_v20_upgrade_preserves_existing_rows(tmp_path: Path) -> None:
     path = tmp_path / "synthetic-v20.db"
     with closing(sqlite3.connect(path)) as legacy:
-        legacy.executescript(GOLDEN_SCHEMA)
+        legacy.executescript(SCHEMA_V20)
         legacy.executescript("""
             PRAGMA foreign_keys = ON;
             PRAGMA user_version = 20;

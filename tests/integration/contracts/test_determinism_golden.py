@@ -27,8 +27,10 @@ from kitshot.platform import procs
 SOURCE = ROOT / "src"
 CORE = SOURCE / "kitshot" / "core"
 
-GOLDEN_SHA256 = "72511f8cd4faba4629a857146dfdf9386edac5715c169e971c6cdf293dbedc39"
-"""The canonical JSON of the matrix, measured at 13e0b96 before any refactoring."""
+GOLDEN_SHA256 = "18f4702b04136602d3c7943deffdd1fcfec07f720f58798cf650af225a790ba4"
+"""The canonical JSON of the matrix, measured at 13e0b96 before any refactoring; updated with
+the user's approval on 2026-12-01 for the photo women's sentence prompt (woman_photo.py),
+which changed the 48 photo-women cases only."""
 GOLDEN_CASES = 144
 
 ONLY_CORE = """

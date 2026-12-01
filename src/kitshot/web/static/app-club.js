@@ -166,50 +166,80 @@
     });
   });
 
-  // Save only the fields edited in this tab. An edit made while a request is pending is
-  // compared with the accepted snapshot before sending the next request.
-  const policy = page.querySelector("[data-club-policy]");
-  const status = policy.querySelector("[data-club-policy-status]");
-  const fields = Array.from(policy.querySelectorAll("[data-policy-input]"));
+  // Both policy forms share one save loop. Reload only after edits in both have settled.
+  const policies = Array.from(page.querySelectorAll("[data-club-policy]"));
+  const fields = policies.flatMap((form) => Array.from(form.querySelectorAll("[data-policy-input]")));
   const read = (el) => el.type === "checkbox" ? (el.checked ? "on" : "off") : el.value;
-  const saved = new Map(fields.map((el) => [el.name, read(el)]));
+  const originals = new Map(fields.map((el) => [
+    el, el.form.elements["original." + el.name] || { value: read(el) },
+  ]));
+  function policyStatus(policy, message, tone = "") {
+    const status = policy.querySelector("[data-club-policy-status]");
+    if (!status) return;
+    status.textContent = message;
+    status.className = tone ? "save-status small " + tone : "save-status small";
+  }
+  const failed = new Set();
+  let dirtyForms = new Set();
   let saving = false;
-  async function savePolicy() {
+  let reload = false;
+  async function savePolicy(policy) {
+    dirtyForms.add(policy);
+    failed.clear();  // A new edit or submit retries pending changes.
     if (saving) return;
     saving = true;
-    let reload = false;
     try {
       for (;;) {
         const previousRows = rowActions;
         await previousRows;
         if (previousRows !== rowActions) continue;
-        const changes = fields.filter((el) => read(el) !== saved.get(el.name));
-        if (!changes.length) {
+        const dirty = fields.filter((el) => read(el) !== originals.get(el).value);
+        dirtyForms = new Set(dirty.map((el) => el.form));
+        if (!dirtyForms.size) {
           if (reload) location.reload();
           break;
         }
+        const next = Array.from(dirtyForms).find((form) => !failed.has(form));
+        if (!next) break;
+        policy = next;
+        const changes = dirty.filter((el) => el.form === policy);
         const body = new FormData();
         body.set("csrf_token", policy.elements.csrf_token.value);
         body.set("career_id", policy.elements.career_id.value);
-        for (const el of changes) body.set(el.name, read(el));
-        status.textContent = text("js.saving");
-        status.className = "save-status small";
-        const data = await submitClub(policy, body);
-        for (const el of changes) saved.set(el.name, body.get(el.name));
-        status.textContent = data.message;
-        status.className = "save-status small ok";
+        body.set("next", policy.elements.next.value);
+        for (const el of changes) {
+          body.set("original." + el.name, originals.get(el).value);
+          body.set(el.name, read(el));
+        }
+        policyStatus(policy, text("js.saving"));
+        let data;
+        try {
+          data = await submitClub(policy, body);
+        } catch (err) {
+          policyStatus(policy, err.message, "bad");
+          failed.add(policy);
+          continue;
+        }
         reload ||= data.reload;
+        for (const el of changes) originals.get(el).value = body.get(el.name);
+        updateCounts(data);
+        policyStatus(policy, data.message, "ok");
       }
     } catch (err) {
-      status.textContent = err.message;
-      status.className = "save-status small bad";
+      console.error(err);
+      dirtyForms.add(policy);
+      for (const form of dirtyForms) {
+        if (!failed.has(form)) policyStatus(form, text("js.quick_reload"), "bad");
+      }
     } finally {
       saving = false;
     }
   }
-  policy.addEventListener("change", (e) => {
-    if (e.target.matches("[data-policy-input]")) savePolicy();
-  });
-  policy.addEventListener("submit", (e) => { e.preventDefault(); savePolicy(); });
+  for (const policy of policies) {
+    policy.addEventListener("change", (e) => {
+      if (e.target.matches("[data-policy-input]")) savePolicy(policy);
+    });
+    policy.addEventListener("submit", (e) => { e.preventDefault(); savePolicy(policy); });
+  }
 
 })();
