@@ -139,7 +139,7 @@ def test_failed_atomic_replacement_keeps_the_previous_portrait_until_retry(
         raise OSError("could not replace the portrait")
 
     with monkeypatch.context() as patch:
-        patch.setattr("kitshot.pipeline.publish.os.replace", fail_replace)
+        patch.setattr("kitshot.pipeline.pack_files.os.replace", fail_replace)
         with pytest.raises(OSError, match="could not replace the portrait"):
             publish_pack(conn, pack_settings, 1, "k")
     assert dest.read_bytes() == old
@@ -296,7 +296,7 @@ def test_publish_repairs_old_mappings_without_redrawing_or_reencoding(
         assert not items, "repairing a mapping must reuse the published pictures"
         return iter(())
 
-    monkeypatch.setattr("kitshot.pipeline.publish.published_pictures", no_encoding)
+    monkeypatch.setattr("kitshot.pipeline.pack_plan.published_pictures", no_encoding)
     report = publish_career(conn, 1, "k", fm, SIZES, data_dir=data)
     assert (report.written, report.unchanged, report.mapped) == (0, 2, 2)
     assert report.config_changed
