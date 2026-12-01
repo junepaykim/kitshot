@@ -32,10 +32,10 @@ from kitshot.pipeline import manual
 from kitshot.pipeline.publish import RELOAD_HINT
 from kitshot.pipeline.reclassification import classify_and_plan
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import WorkerBusy, gpu_lock, worker_lock
 from kitshot.runtime.companion_process import companion_client
 from kitshot.runtime.companion_rpc import exception_fields
 from kitshot.runtime.contracts import WORKER_REASONS, Exit, LogLine, WorkerStatus
+from kitshot.runtime.locks import WorkerBusy, gpu_lock, worker_lock
 from kitshot.runtime.policy import FM_POLL_SECONDS
 from kitshot.runtime.poller_service import PollerService
 from kitshot.runtime.sync_service import SyncService

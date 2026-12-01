@@ -55,7 +55,6 @@ from uuid import uuid4
 
 from kitshot.core.job_records import Job
 from kitshot.persistence import db, jobs, publication
-from kitshot.pipeline.worker import WorkerBusy, worker_lock
 from kitshot.platform import procs
 from kitshot.platform.pipes import (  # noqa: F401 - fd_lines also used by tests
     JsonWriter,
@@ -73,15 +72,18 @@ from kitshot.runtime.companion_rpc import (
     exception_fields,
 )
 from kitshot.runtime.contracts import GenerateNow, LogLevel, LogLine, WorkerStatus
+from kitshot.runtime.locks import WorkerBusy, worker_lock
 from kitshot.runtime.logging import LOG_LINES, PYTHON_LEVELS, stamp, utc_now
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS, SKIP_TIMEOUT
 from kitshot.runtime.supervision import DEFAULT_POLICY, FailureHistory, RestartPolicy
-from kitshot.runtime.worker_service import (
+from kitshot.runtime.worker_wire import (
     PAUSED_EXIT,
     STOPPED_EXIT,
     current_queue_career,
+    job_from_json,
+    line_from_json,
+    status_from_json,
 )
-from kitshot.runtime.worker_wire import job_from_json, line_from_json, status_from_json
 
 STOP_TIMEOUT = 5.0
 """Quit waits this long for the worker process to end, then ends it. A process drawing a job

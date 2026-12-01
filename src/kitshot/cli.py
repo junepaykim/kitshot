@@ -58,11 +58,12 @@ from kitshot.pipeline.sync_operation import (
     SaveUnreadableError,
     sync_save,
 )
-from kitshot.pipeline.worker import Worker, WorkerBusy
+from kitshot.pipeline.worker import Worker
 from kitshot.platform import fm_paths, native
 from kitshot.platform.output import utf8_output
 from kitshot.runtime.dependencies import Gpu
 from kitshot.runtime.dependencies import default_source as _default_source
+from kitshot.runtime.locks import WorkerBusy
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.runtime.report import describe_club_changes
 from kitshot.setup import hardware, models, native_wheel

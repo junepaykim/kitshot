@@ -35,11 +35,14 @@ PIPELINE_RUNTIME_IMPORTS = {
         "kitshot.runtime.companion_rpc.RemoteCompanion",
         "kitshot.runtime.contracts.LogFn",
         "kitshot.runtime.contracts.print_line",
+        "kitshot.runtime.locks.fm_running",
+        "kitshot.runtime.locks.gpu_lock",
+        "kitshot.runtime.locks.worker_lock",
     ],
 }
 
 # Set to True at W2-R4 once worker_process can import the locks without pipeline.worker.
-ENFORCE_W2_PARENT_ISOLATION = False
+ENFORCE_W2_PARENT_ISOLATION = True
 
 
 def runtime_imports(tree: ast.Module) -> list[str]:

@@ -35,7 +35,8 @@ from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import Paths, PersonalitySettings, Settings, set_overrides
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import MAX_ATTEMPTS, Worker, WorkerBusy, worker_lock
+from kitshot.pipeline.worker import MAX_ATTEMPTS, Worker
+from kitshot.runtime.locks import WorkerBusy, worker_lock
 
 OLD_HAND = 1001  # my club, 29: W08
 KEEPER = 1002  # my club goalkeeper, 17: W02 (under 18)
@@ -413,8 +414,8 @@ def test_fm_process_check_respects_command_result(
 ) -> None:
     import subprocess
 
-    from kitshot.pipeline.worker import fm_running
     from kitshot.platform import platform_info, procs
+    from kitshot.runtime.locks import fm_running
 
     calls: list[tuple[list[str], dict]] = []
 
@@ -431,8 +432,8 @@ def test_fm_process_check_respects_command_result(
 
 
 def test_fm_process_check_without_tasklist_cannot_tell(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kitshot.pipeline.worker import fm_running
     from kitshot.platform import platform_info, procs
+    from kitshot.runtime.locks import fm_running
 
     monkeypatch.setattr(platform_info, "current", lambda: "wsl")
     monkeypatch.setattr(procs, "windows_tool", lambda name, k, env: None)
@@ -442,14 +443,14 @@ def test_fm_process_check_without_tasklist_cannot_tell(monkeypatch: pytest.Monke
 def test_fm_process_check_on_linux_looks_for_wine_processes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from kitshot.pipeline import worker
     from kitshot.platform import platform_info
+    from kitshot.runtime import locks
 
     monkeypatch.setattr(platform_info, "current", lambda: "linux")
-    monkeypatch.setattr(worker, "_process_names", lambda: ["bash\n", "fm.exe\n"])
-    assert worker.fm_running() is True
-    monkeypatch.setattr(worker, "_process_names", lambda: ["bash\n"])
-    assert worker.fm_running() is False
+    monkeypatch.setattr(locks, "_process_names", lambda: ["bash\n", "fm.exe\n"])
+    assert locks.fm_running() is True
+    monkeypatch.setattr(locks, "_process_names", lambda: ["bash\n"])
+    assert locks.fm_running() is False
 
 
 def test_my_club_run_generates_publishes_and_a_rerun_changes_nothing(env: Env) -> None:

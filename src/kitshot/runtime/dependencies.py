@@ -41,7 +41,7 @@ def default_tagger() -> Tagger:
 
 
 def default_fm_check() -> bool | None:
-    from kitshot.pipeline.worker import fm_running
+    from kitshot.runtime.locks import fm_running
 
     return fm_running()
 

@@ -1509,9 +1509,9 @@ def test_batch_interrupt_reaps_a_stuck_encoder_and_releases_locks(world, tmp_pat
 
     from support.paths import TESTS
 
-    from kitshot.pipeline.worker import gpu_lock, worker_lock
     from kitshot.platform import procs
     from kitshot.runtime import companion_process
+    from kitshot.runtime.locks import gpu_lock, worker_lock
 
     worker, config, _ = world
     (tmp_path / "stall-encoder-once").touch()

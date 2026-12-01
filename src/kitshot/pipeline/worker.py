@@ -15,48 +15,30 @@ Fakes can run the orchestration without a GPU or save.
 
 from __future__ import annotations
 
-import json
-import os
 import sqlite3
-import subprocess
 import time
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor, wait
-from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass, field, replace
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kitshot.core.age import age_wording
 from kitshot.core.job_records import Career, Job, JobFilter
-from kitshot.core.kit_values import Kit, KitSource, KitTable
+from kitshot.core.kit_values import KitSource, KitTable
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.planner import reference_scale
-from kitshot.core.prompt import Prompt, Wear
-from kitshot.core.records import is_first_team_manager
+from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import (
     IMAGE_MODELS,
     MAN,
-    RENDER_SIZES,
     GroupSpec,
     ImageModel,
-    MyClubSettings,
     Settings,
 )
-from kitshot.core.shoot import (
-    DEFAULT_BACKDROP,
-    HAIR_FAMILIES,
-    Backdrop,
-    Pose,
-    Shoot,
-    clothes_families,
-    pick_backdrop,
-    shoot_for,
-)
-from kitshot.core.style import portrait_prompt, shoot_hair
-from kitshot.core.traits import CharacterSheet, pick_pose, picture_seed
-from kitshot.core.wardrobe import Outfit, media_pose, outfit_for
+from kitshot.core.traits import CharacterSheet
+from kitshot.core.wardrobe import Outfit
 from kitshot.persistence import jobs, masks
 from kitshot.persistence.db import transaction, uses_database
 from kitshot.persistence.image_store import ImageStore, master_dir, reference_problem, save_webp
@@ -66,8 +48,13 @@ from kitshot.persistence.sheet_store import (
     load_sheet,
     next_sheet_version,
 )
+from kitshot.pipeline.draw_candidates import (
+    Candidate,
+    draw_candidate_rounds,
+    handle_cleanup_error,
+    run_detail_pass,
+)
 from kitshot.pipeline.draw_files import (
-    CandidateFiles,
     DrawFiles,
     ImageRecord,
     InlineDrawFiles,
@@ -79,14 +66,20 @@ from kitshot.pipeline.draw_files import (
     master_output_path,
 )
 from kitshot.pipeline.masking import MaskProcessor
+from kitshot.pipeline.portrait_setup import (
+    Setup,
+    _PreparedPortrait,
+    _reference_settings,
+    build_image_record,
+    prepare_portrait,
+    setup_portrait,
+)
 from kitshot.pipeline.publish import PublishReport, publish_pack
 from kitshot.pipeline.reclassification import (
     reconcile_facepacks,
     reconcile_human_managers,
 )
-from kitshot.platform import platform_info, procs
 from kitshot.platform.fm_paths import require_outside_fm
-from kitshot.platform.locking import LockBusy, file_lock
 from kitshot.platform.memory import release_free_memory
 from kitshot.platform.pipes import wait_result
 from kitshot.render import quality_checks as qc
@@ -94,6 +87,7 @@ from kitshot.render.gpu import is_cuda_oom, is_fatal
 from kitshot.render.picture import face_box
 from kitshot.render.renderer import Reference, Renderer, Tagger
 from kitshot.runtime.contracts import LogFn, print_line
+from kitshot.runtime.locks import fm_running, gpu_lock, worker_lock
 
 MAX_ATTEMPTS = 3
 PRE_ENCODE_JOBS = 32
@@ -106,71 +100,6 @@ if TYPE_CHECKING:
     from kitshot.runtime.companion_rpc import RemoteCompanion
 
 
-def fm_running() -> bool | None:
-    """Whether FM27 (fm.exe) runs; None if it cannot be told.
-
-    On Windows and WSL Windows's `tasklist.exe` is asked (from System32 when it is not on
-    PATH), with no console window. On another Linux FM27 can only run under Wine or Proton,
-    where its process keeps its name.
-    """
-    kind = platform_info.current()
-    if kind == "linux":
-        return procs.linux_process_running(_process_names())
-    tasklist = procs.windows_tool("tasklist.exe", kind, os.environ)
-    if tasklist is None:
-        return None
-    try:
-        out = procs.run_quiet(procs.tasklist_command(tasklist), capture_output=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if out.returncode != 0:
-        return None
-    return procs.tasklist_says_running(out.stdout)
-
-
-def _process_names() -> list[str]:
-    names = []
-    for comm in Path("/proc").glob("[0-9]*/comm"):
-        try:
-            names.append(comm.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            continue
-    return names
-
-
-class WorkerBusy(RuntimeError):
-    """Another worker holds the lock."""
-
-
-@contextmanager
-def _exclusive_worker_lock(path: Path) -> Iterator[None]:
-    if path.is_symlink():
-        raise OSError(f"Worker lock must be inside Kitshot data: {path}")
-    try:
-        with file_lock(path, blocking=False):
-            yield
-    except LockBusy as exc:
-        raise WorkerBusy("another Kitshot worker is running") from exc
-
-
-def worker_lock(data_dir: Path) -> AbstractContextManager[None]:
-    """The session owner keeps the queue reserved across renderer replacements."""
-    return _exclusive_worker_lock(data_dir / "worker.lock")
-
-
-def gpu_lock(data_dir: Path) -> AbstractContextManager[None]:
-    """The process drawing on the GPU retains ownership even if its supervisor dies."""
-    return _exclusive_worker_lock(data_dir / "gpu.lock")
-
-
-def _handle_cleanup_error(original: BaseException, cleanup: BaseException) -> None:
-    """Surface a newly discovered dead CUDA context so the worker stops drawing."""
-    if not is_fatal(original) and is_fatal(cleanup):
-        cleanup.add_note(f"Worker failed before cleanup: {type(original).__name__}: {original}")
-        raise cleanup
-    original.add_note(f"Worker cleanup also failed: {type(cleanup).__name__}: {cleanup}")
-
-
 @contextmanager
 def _on_run_exit(action: Callable[[BaseException | None], None]) -> Iterator[None]:
     """Run a finalizer, preserving the first failure unless cleanup discovers a GPU fault."""
@@ -180,30 +109,10 @@ def _on_run_exit(action: Callable[[BaseException | None], None]) -> Iterator[Non
         try:
             action(original)
         except Exception as secondary:  # noqa: BLE001 - retain both failures
-            _handle_cleanup_error(original, secondary)
+            handle_cleanup_error(original, secondary)
         raise
     else:
         action(None)
-
-
-@dataclass
-class Candidate:
-    attempt: int
-    index: int
-    seed: int
-    image: Image
-    tags: qc.TagResult
-    result: qc.CheckResult
-    path: str = ""
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "attempt": self.attempt,
-            "index": self.index,
-            "seed": self.seed,
-            "path": self.path,
-            **self.result.to_json(self.tags),
-        }
 
 
 class PostCommitError(RuntimeError):
@@ -212,40 +121,6 @@ class PostCommitError(RuntimeError):
     def __init__(self, outcome: JobOutcome, cause: Exception) -> None:
         super().__init__(f"{type(cause).__name__}: {cause}")
         self.outcome = outcome
-
-
-@dataclass(frozen=True, slots=True)
-class Setup:
-    """What one picture shows besides the character sheet: clothes, pose and backdrop."""
-
-    wear: Wear
-    pose: str | Pose
-    backdrop: Backdrop
-    kit_source: KitSource
-    """Where the kit's colours came from: config/kits.toml, the kit catalog, the bundled
-    catalog or the fallback."""
-    shoot: Shoot | None = None
-    """A player's shoot; None for staff."""
-
-    def pose_text(self) -> str:
-        if isinstance(self.pose, Pose):
-            return self.pose.describe()
-        return self.pose or "no arm pose"
-
-    def describe(self) -> str:
-        """Clothes, pose and backdrop in a few words, for logs and previews."""
-        return f"{self.wear.describe()}, {self.pose_text()}, {self.backdrop.describe()} backdrop"
-
-
-@dataclass(frozen=True, slots=True)
-class _PreparedPortrait:
-    version: int
-    wording: str | None
-    setup: Setup
-    my_club: MyClubSettings | None
-    prompt: Prompt | None
-    gender: str
-    """The resolved gender recorded with the picture."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,7 +280,7 @@ class Worker:
         except Exception as exc:  # noqa: BLE001 - report it; the model is gone either way
             self.log(f"  could not free the GPU cleanly: {type(exc).__name__}: {exc}", "warning")
             if original is not None:
-                _handle_cleanup_error(original, exc)
+                handle_cleanup_error(original, exc)
 
     def runnable(self, f: JobFilter, *, limit: int | None = None) -> list[Job]:
         """Queued jobs that match the filter, in queue order."""
@@ -693,7 +568,7 @@ class Worker:
                 revision=job.revision,
             )
             if offload_error is not None:
-                _handle_cleanup_error(exc, offload_error)
+                handle_cleanup_error(exc, offload_error)
             raise
         try:
             if offload_error is not None:
@@ -814,67 +689,30 @@ class Worker:
                 "Reference preparation", self._reference, job, scale, folder, version, gender
             )
         cand_dir = folder / f"v{version:03d}-candidates"
-        candidates: list[Candidate] = []
-        winner: Candidate | None = None
         # The shape of pictures drawn from now on (Phase 16g); the picture keeps it.
         aspect = self.settings.picture.aspect
-        size = RENDER_SIZES[aspect]
-        for attempt in range(MAX_ATTEMPTS):
-            batch: list[tuple[int, int, Image, Future[CandidateFiles]]] = []
-            try:
-                for k in range(group.candidates):
-                    self._require_running(job)
-                    seed = picture_seed(sheet.base_seed, version, attempt, k)
-                    image = self._retry_after_tagger_offload(
-                        "Candidate render", self.renderer.render, prompt, seed, reference, size=size
-                    )
-                    path = self._output_name(cand_dir / f"a{attempt}c{k}-{seed}.webp")
-                    future = files.candidate(path, image, aspect)
-                    batch.append((k, seed, image, future))
-                self._require_running(job)
-                tagger = self.tagger
-                tagger_name = getattr(tagger, "name", "tagger")
-                tag_results = tagger([image for _, _, image, _ in batch])
-                for (k, seed, image, future), tags in zip(batch, tag_results, strict=True):
-                    if not future.done() and not wait((future,), timeout=0.05).done:
-                        self.offload_tagger()
-                    saved = wait_result(future)
-                    result = qc.check(tags, expect, saved.head_top)
-                    candidates.append(
-                        Candidate(attempt, k, seed, image, tags, result, saved.relative_path)
-                    )
-            except BaseException as original:
-                if is_fatal(original) or (
-                    remote_writers and isinstance(original, KeyboardInterrupt)
-                ):
-                    raise
-                # A retry can target the same paths. On interruption the companion
-                # fences its writers; the inline thread pool always joins on exit.
-                offload_error = None
-                try:
-                    self.offload_tagger()
-                except BaseException as error:  # noqa: BLE001 - retain the cleanup fault
-                    if remote_writers and is_fatal(error):
-                        _handle_cleanup_error(original, error)
-                    offload_error = error
-                for _, _, _, future in batch:
-                    try:
-                        wait_result(future)
-                    except KeyboardInterrupt:
-                        raise
-                    except BaseException as secondary:  # noqa: BLE001 - retain all writer errors
-                        if secondary is not original:
-                            original.add_note(f"Candidate writer also failed: {secondary!r}")
-                if offload_error is not None:
-                    _handle_cleanup_error(original, offload_error)
-                raise
-            this_round = candidates[-len(batch) :]
-            pick = qc.best([c.result for c in this_round])
-            if pick is not None:
-                winner = this_round[pick]
-                break
-            reasons = "; ".join(sorted({r for c in this_round for r in c.result.failures}))
-            self.log(f"  attempt {attempt + 1} failed the check: {reasons}", "warning")
+        candidates, winner, tagger_name = draw_candidate_rounds(
+            job=job,
+            sheet=sheet,
+            version=version,
+            group=group,
+            prompt=prompt,
+            expect=expect,
+            reference=reference,
+            cand_dir=cand_dir,
+            aspect=aspect,
+            files=files,
+            remote_writers=remote_writers,
+            max_attempts=MAX_ATTEMPTS,
+            require_running=self._require_running,
+            render_candidate=lambda p, seed, ref, size: self._retry_after_tagger_offload(
+                "Candidate render", self.renderer.render, p, seed, ref, size=size
+            ),
+            output_name=self._output_name,
+            get_tagger=lambda: self.tagger,
+            offload_tagger=self.offload_tagger,
+            log=self.log,
+        )
 
         shoot = setup.shoot.context() if setup.shoot else None
         if shoot is not None and not setup.pose:
@@ -961,76 +799,14 @@ class Worker:
     def _prepare_portrait(
         self, job: Job, sheet: CharacterSheet, man: ManSheet | None, gender: str
     ) -> _PreparedPortrait:
-        """Choose the next picture's setup and prompt without assigning a sheet or rendering.
-
-        The age wording is the picture's age band for everyone: a man is re-drawn when it
-        changes too, and his prompt states his age in years (user, 2026-11-20)."""
-        style = self.settings.style
-        version = self.images.next_version(job.unique_id)
-        wording = job.target_band or age_wording(
-            job.age,
-            job.group,
-            job.at_my_club,
-            self.settings.age,
-            staff=job.staff,
-            media=job.media_role is not None,
+        return prepare_portrait(
+            self.settings, self.kits, self.career, self.images, job, sheet, man, gender
         )
-        setup = self._setup(job, sheet, version, man)
-        if style.framing == "face":
-            setup = replace(setup, pose="")
-        my_club = self.settings.my_club if job.at_my_club else None
-        prompt = None
-        if wording is not None:
-            prompt = portrait_prompt(
-                style.model,
-                gender,
-                sheet=sheet,
-                man=man,
-                wording=wording,
-                age=job.age,
-                wear=setup.wear,
-                pose=setup.pose,
-                backdrop=setup.backdrop,
-                my_club=my_club,
-                framing=style.framing,
-                image_version=version,
-            )
-        return _PreparedPortrait(version, wording, setup, my_club, prompt, gender)
 
     def _setup(
         self, job: Job, sheet: CharacterSheet, version: int, man: ManSheet | None = None
     ) -> Setup:
-        """Select a player shoot or a staff/media outfit with its role's pose and backdrop."""
-        if job.staff or job.media_role:
-            manager = job.staff and is_first_team_manager(job.staff_job)
-            home, source = self.kits.kit_for(job.target_club_id, False)
-            outfit = outfit_for(
-                home, job.media_role or job.staff_job, job.age, sheet.base_seed, version
-            )
-            pose = (
-                media_pose(outfit, sheet.base_seed, version)
-                if job.media_role or manager
-                else pick_pose(sheet.base_seed, version)
-            )
-            backdrop = DEFAULT_BACKDROP
-            if self.settings.style.framing == "varied":
-                avoid = clothes_families(home) | HAIR_FAMILIES.get(sheet.hair_colour, frozenset())
-                backdrop = pick_backdrop(sheet.base_seed, version, avoid)
-            return Setup(outfit, pose, backdrop, source)
-        kit, source = self.kits.kit_for(job.target_club_id, job.goalkeeper)
-        home: Kit = kit
-        if job.goalkeeper:
-            home, _ = self.kits.kit_for(job.target_club_id, False)
-        shoot = shoot_for(
-            kit,
-            shoot_hair(sheet, man, job.age),
-            sheet.base_seed,
-            version,
-            home=home,
-            age=job.age,
-            game_date=self.career.game_date,
-        )
-        return Setup(shoot.wear, shoot.pose, shoot.backdrop, source, shoot)
+        return setup_portrait(self.settings, self.kits, self.career, job, sheet, version, man)
 
     def _pre_encode(self, prompt: Prompt, upcoming: Sequence[Job]) -> None:
         """Encode this job's prompt and the next jobs' in one trip of the text encoders.
@@ -1063,30 +839,8 @@ class Worker:
     def _image_record(
         self, seed: int, context: dict[str, Any], check_result: dict[str, Any], t0: float
     ) -> ImageRecord:
-        """Capture the renderer, prompt and QC metadata while this job owns the GPU."""
-        aspect = context["aspect"]
-        prompt: Prompt = context["prompt"]
-        width, height = RENDER_SIZES[aspect]
-        drawn = {
-            **self.renderer.settings(),
-            "width": width,
-            "height": height,
-            "tagger_keep_on_gpu": self.settings.render.tagger_keep_on_gpu,
-        }
-        model = self.renderer.model
-        render = {**drawn, **_model_extras(self.renderer, prompt)}
-        render.update({k: v for k, v in context.items() if k != "prompt"})
-        render["seconds"] = round(self.clock() - t0, 2)
-        return ImageRecord(
-            prompt,
-            model,
-            aspect,
-            context["sheet_version"],
-            context["wording"],
-            seed,
-            json.dumps(drawn),
-            json.dumps(render),
-            json.dumps(check_result),
+        return build_image_record(
+            self.renderer, self.settings, seed, context, check_result, self.clock() - t0
         )
 
     def _configure_renderer(self) -> None:
@@ -1110,30 +864,21 @@ class Worker:
         size: tuple[int, int],
         job: Job,
     ) -> tuple[Image, dict[str, Any]]:
-        """The detail pass at the group's `detail_size`. Its result is checked again; a failure
-        keeps the original."""
-        t0 = self.clock()
-        detailed = self._retry_after_tagger_offload(
-            "Detail pass",
-            self.renderer.detail,
-            winner.image,
-            prompt,
-            winner.seed,
-            reference,
+        return run_detail_pass(
+            winner=winner,
+            prompt=prompt,
+            expect=expect,
+            reference=reference,
             size=size,
+            job=job,
+            renderer=self.renderer,
+            render_detail=lambda im, p, seed, ref, sz: self._retry_after_tagger_offload(
+                "Detail pass", self.renderer.detail, im, p, seed, ref, size=sz
+            ),
+            require_running=self._require_running,
+            get_tagger=lambda: self.tagger,
+            clock=self.clock,
         )
-        self._require_running(job)
-        tags = self.tagger([detailed])[0]
-        result = qc.check(tags, expect, qc.head_top(detailed))
-        info: dict[str, Any] = {
-            **_detail_settings(self.renderer),
-            "target": list(size),
-            "used": result.passed,
-            "seconds": round(self.clock() - t0, 2),
-            "size": list(detailed.size),
-            "check": result.to_json(tags),
-        }
-        return (detailed if result.passed else winner.image), info
 
     def _finish_failed(
         self,
@@ -1231,23 +976,3 @@ class Worker:
             crop=relative,
         )
         return Reference(f"{row['master_path']}|{box}", crop, scale), info
-
-
-def _model_extras(renderer: Renderer, prompt: Prompt) -> dict[str, Any]:
-    """The prompt's length as the model reads it: SDXL's 75-token chunks, or Z-Image-Turbo's
-    tokens."""
-    chunks = getattr(renderer, "prompt_chunks", None)
-    if chunks:
-        return {"prompt_chunks": chunks(prompt)}
-    tokens = getattr(renderer, "prompt_tokens", None)
-    return {"prompt_tokens": tokens(prompt)} if tokens else {}
-
-
-def _detail_settings(renderer: Renderer) -> dict[str, Any]:
-    fn = getattr(renderer, "detail_settings", None)
-    return fn() if fn else {}
-
-
-def _reference_settings(renderer: Renderer) -> dict[str, Any]:
-    fn = getattr(renderer, "reference_settings", None)
-    return fn() if fn else {}

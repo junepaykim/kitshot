@@ -3,11 +3,31 @@
 from __future__ import annotations
 
 import dataclasses
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 from typing import Any
 
 from kitshot.core.job_records import Job
+from kitshot.persistence import db
 from kitshot.runtime.contracts import LOG_LEVELS, LogLine, WorkerStatus
 from kitshot.runtime.logging import stamp
+from kitshot.runtime.policy import BUSY_TIMEOUT_MS
+
+STOPPED_EXIT = 4
+"""A worker process's exit code when Quit ended it while it was drawing (`stop_now`)."""
+SKIPPED_EXIT = 5
+"""A worker process's exit code when Skip ended it while it was drawing (`skip`)."""
+PAUSED_EXIT = 6
+"""A worker process's exit code when Pause interrupted a drawing (`pause`)."""
+
+
+def current_queue_career(db_path: Path, conn: sqlite3.Connection | None = None) -> int | None:
+    """Bind a direct Generate now call to the active queue on the calling thread."""
+    if conn is not None:  # explicitly supplied connection, e.g. an in-memory database
+        return db.active_career_id(conn)
+    with closing(db.connect(db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)) as own:
+        return db.active_career_id(own)
 
 
 def job_to_json(job: Job | None) -> dict[str, Any] | None:

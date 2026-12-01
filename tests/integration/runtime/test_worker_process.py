@@ -28,11 +28,11 @@ from kitshot.persistence import db
 from kitshot.persistence.jobs import Job
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import WorkerBusy, worker_lock
 from kitshot.platform import procs
 from kitshot.platform.pipes import decode, encode
 from kitshot.runtime import worker_child, worker_process
 from kitshot.runtime.contracts import Exit, LogLine, WorkerStatus
+from kitshot.runtime.locks import WorkerBusy, worker_lock
 from kitshot.runtime.supervision import RestartPolicy
 from kitshot.runtime.worker_child import ChildLink
 from kitshot.runtime.worker_process import (
