@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from html import unescape
@@ -604,23 +603,3 @@ def test_hidden_reasons_name_where_and_what_but_no_cut() -> None:
     assert len(why_chips({"why": league}, en)) == 2
     assert why_chips({"why": league}, en, hide=True) == [("My league", "Newgen, in my league")]
     assert why_lines({"why": league}, en, hide=True) == ["Newgen, in my league"]
-
-
-def test_legacy_reasons_with_ca_or_pa_go_while_they_are_hidden(env: WorkerWebEnv) -> None:
-    """Rows with older reason text follow the same setting."""
-    with sqlite3.connect(env.db_path) as conn:
-        conn.execute("UPDATE players SET why = NULL WHERE unique_id = ?", (KID,))
-    stored = "newgen in my league, PA 152 (151+)"
-    korean = rows(env.client.get("/players", headers=KOREAN_WINDOWS).text)
-    assert why_cell(korean["Rival Kid"]) == f'<span class="why-legacy">{stored}</span>'
-    assert stored in env.client.get(f"/players/{KID}", headers=KOREAN_WINDOWS).text
-    hide_abilities(env)
-    assert why_cell(rows(env.client.get("/players").text)["Rival Kid"]) == ""
-    assert stored not in env.client.get(f"/players/{KID}").text
-    hide_abilities(env, False)
-    with sqlite3.connect(env.db_path) as conn:
-        conn.execute('UPDATE players SET why = \'[{"code": "from a later version"}]\'')
-    page = rows(env.client.get("/players").text)
-    assert why_cell(page["Mine Player"]) == (
-        '<span class="why-legacy">in my club&#39;s first team</span>'
-    )

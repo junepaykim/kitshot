@@ -420,32 +420,21 @@ def why_sentence(why: Why, t: Translator, hide: bool = False) -> str:
     return t(f"why.full.{why.code}")
 
 
-def legacy_reasons(row: Mapping[str, Any], hide: bool = False) -> list[str]:
-    """An older row's stored English reasons; with `hide`, none that names a CA or PA."""
-    reasons = list(row.get("reasons") or ())
-    if hide:
-        return [r for r in reasons if "CA " not in r and "PA " not in r]
-    return reasons
-
-
-def why_chips(
-    row: Mapping[str, Any], t: Translator, hide: bool = False
-) -> list[tuple[str, str]] | None:
+def why_chips(row: Mapping[str, Any], t: Translator, hide: bool = False) -> list[tuple[str, str]]:
     """The Players list's Why: each chip with its sentence as the tooltip. Tracking has its own
-    tag. Older rows use their stored English reasons instead (None). With `hide`, two cuts in
-    the same place (CA and PA) are one chip."""
+    tag. With `hide`, two cuts in the same place (CA and PA) are one chip."""
     whys = row.get("why")
     if whys is None:
-        return None
+        return []
     chips = [(why_chip(w, t, hide), why_sentence(w, t, hide)) for w in whys if not w.tracking]
     return list(dict.fromkeys(chips)) if hide else chips
 
 
 def why_lines(row: Mapping[str, Any], t: Translator, hide: bool = False) -> list[str]:
-    """Every reason in full (the player page); the stored English ones for an older row."""
+    """Every reason in full (the player page)."""
     whys = row.get("why")
     if whys is None:
-        return legacy_reasons(row, hide)
+        return []
     lines = [why_sentence(w, t, hide) for w in whys]
     return list(dict.fromkeys(lines)) if hide else lines
 

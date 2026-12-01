@@ -27,7 +27,6 @@ from kitshot.web.messages import (
     clock,
     drawing_key,
     duration,
-    legacy_reasons,
     side_line,
     why_chips,
     why_lines,
@@ -136,7 +135,6 @@ def text_context(tr: Translator, settings: Settings) -> dict[str, Any]:
         # they are hidden (display.hide_abilities).
         "why_chips": lambda row: why_chips(row, tr, hide),
         "why_lines": lambda row: why_lines(row, tr, hide),
-        "legacy_reasons": lambda row: legacy_reasons(row, hide),
         "why_tracking": lambda row: why_tracking(row, tr),
     }
 

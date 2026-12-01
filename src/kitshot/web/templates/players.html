@@ -105,19 +105,11 @@
           {% if r.photo_game %}<span class="tag" title="{{ t('tag.fm_photo_title') }}">{{ t("tag.fm_photo") }}</span>{% endif %}{% if r.photo_facepack %}<span class="tag" title="{{ t('tag.facepack_title') }}">{{ t("tag.facepack") }}</span>{% endif %}
           {% if photos_known and not r.is_newgen and not r.is_staff and not r.media_role and not r.photo_game and not r.photo_facepack %}<span class="tag" title="{{ t('tag.no_photo_title') }}">{{ t("tag.no_photo") }}</span>{% endif %}</td>
         <td class="col-group">{% if r.group_name %}{{ grp(r.group_name) }}{% endif %}{% if r.pin %} <span class="tag">{{ t("tag.pin", pin=tr("group." ~ r.pin) if r.pin in ("a", "b", "c") else tr("player.pin_never")) }}</span>{% endif %}{% if r.tracked and not r.custom_override %} <span class="tag" title="{{ why_tracking(r) }}">{{ t("tag.tracked") }}</span>{% endif %}</td>
-        {# Why as chips, each with its sentence as the tooltip (Phase 17h); a row not classified
-           since then shows the stored English. #}
+        {# Why as chips, each with its sentence as the tooltip (Phase 17h). #}
         <td class="why">
-          {% set chips = why_chips(r) %}
-          {% if chips is none %}
-            {% for reason in legacy_reasons(r) -%}
-              <span class="why-legacy">{{ reason }}</span>
-            {%- endfor %}
-          {% else %}
-            {% for chip, full in chips %}
-              <span class="why-chip" title="{{ full }}">{{ chip }}</span>
-            {% endfor %}
-          {% endif %}
+          {% for chip, full in why_chips(r) %}
+            <span class="why-chip" title="{{ full }}">{{ chip }}</span>
+          {% endfor %}
         </td>
         <td class="col-state">{% if r.custom_override %}<span class="badge tone-accent" title="{{ tr('custom.locked') }}">{{ t("custom.badge") }}</span>
           {% elif r.job_status == "running" %}<span class="st run">{{ t("status.drawing") }}</span>
