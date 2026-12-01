@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from support.web import KOREAN_WINDOWS, Opener, settings_client
 
 from kitshot.i18n import Translator
-from kitshot.persistence.db import RENAMED_SETTINGS
+from kitshot.persistence.db import CONVERTED_SETTINGS
 from kitshot.persistence.settings import load_defaults, load_settings
 from kitshot.web.forms import KEY_SECTIONS, describe_key, settings_sections, settings_tabs
 
@@ -72,7 +72,7 @@ def test_moved_settings_keep_their_keys_and_are_shown_where_they_belong() -> Non
     assert in_tab["notifications.new_pictures"] == "system"
     assert in_tab["newgen.fallback_min_unique_id"] == "system"
     # Only where they are shown: the keys, and so stored values, did not change.
-    assert set(KEY_SECTIONS) <= set(defaults) and not set(MOVED) & set(RENAMED_SETTINGS)
+    assert set(KEY_SECTIONS) <= set(defaults) and not set(MOVED) & set(CONVERTED_SETTINGS)
     # The database IDs are the last section of System, in the defaults file's order.
     system = [section for section, *_ in tabs["system"]]
     assert system[-1] == "database_ids" and "notifications" not in system

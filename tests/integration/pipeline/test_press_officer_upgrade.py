@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from factories import MY_CLUB, media_person, snapshot
+from fixtures.db.v18 import install_v18
 from PIL import Image
 
 from kitshot.core.identity import fingerprint
@@ -37,9 +38,7 @@ def test_a_press_officer_id_cannot_replace_a_journalist(
 
 def _legacy_database(path: Path, published: Path, master: Path | str) -> None:
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
-        for migration in db.MIGRATIONS[:18]:
-            conn.executescript(migration)
-        conn.execute("PRAGMA user_version = 18")
+        install_v18(conn)
         conn.executemany(
             "INSERT INTO careers (id, key, display_name, fingerprint, created_at, updated_at)"
             " VALUES (?, ?, ?, ?, '', '')",

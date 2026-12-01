@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from factories import player, snapshot
 from fakes import FakeRenderer, FakeTagger
+from fixtures.db.v18 import install_v18
 from PIL import Image
 
 from kitshot.core.job_records import JobFilter
@@ -69,12 +70,21 @@ def test_migrated_qc_evidence_reconciles_already_published_and_unwritten_rows(
     uids = range(1, 1 + len(evidence))
     path = tmp_path / "old.sqlite"
     with closing(sqlite3.connect(path, isolation_level=None)) as old:
-        old.executescript(db.MIGRATIONS[0])
-        old.execute("PRAGMA user_version = 1")
+        install_v18(old)
         old.execute(
             "INSERT INTO careers (id,key,display_name,fingerprint,created_at,updated_at)"
             " VALUES (1, 'k', 'Career', '[]', '', '')"
         )
+        # Without a published path, the files sit in the pack with no marker in SQLite.
+        # With one, an earlier publisher mapped all these rows and this installation already
+        # applied the one-time QC policy revision: normal startup must still detect them.
+        old.executescript(
+            "CREATE TABLE portrait_policy_revisions (career_id INTEGER, revision INTEGER,"
+            " PRIMARY KEY (career_id,revision));"
+            "INSERT INTO portrait_policy_revisions VALUES (1,1);"
+        )
+        if post_migration_publish:
+            old.execute("INSERT INTO portrait_policy_revisions VALUES (1,2)")
         for uid, result in enumerate(evidence, start=1):
             master = s.paths.data_dir / "masters" / "k" / str(uid) / "v001.png"
             master.parent.mkdir(parents=True)
@@ -85,29 +95,23 @@ def test_migrated_qc_evidence_reconciles_already_published_and_unwritten_rows(
                 "INSERT INTO images (career_id,unique_id,version,reason,group_name,model,prompt,"
                 " negative_prompt,seed,master_path,published_path,check_result,is_current,created_at)"
                 " VALUES (1, ?, 1, 'initial', 'b', 'm', 'p', 'n', 1, ?, ?, ?, 1, '')",
-                (uid, master.relative_to(s.paths.data_dir).as_posix(), str(dest), result),
+                (
+                    uid,
+                    master.relative_to(s.paths.data_dir).as_posix(),
+                    str(dest) if post_migration_publish else None,
+                    result,
+                ),
             )
     (folder / "config.xml").write_text(config_xml(uids), encoding="utf-8")
 
     with closing(db.connect(path)) as conn:
+        assert db.schema_version(conn) == db.LATEST_VERSION
         assert [
             r[0] for r in conn.execute("SELECT check_result FROM images ORDER BY unique_id")
         ] == evidence
-        # V5 cleared SQLite's markers while leaving the files in the old pack.
-        assert conn.execute("SELECT COUNT(published_path) FROM images").fetchone()[0] == 0
-        conn.executescript(
-            "CREATE TABLE portrait_policy_revisions (career_id INTEGER, revision INTEGER,"
-            " PRIMARY KEY (career_id,revision));"
-            "INSERT INTO portrait_policy_revisions VALUES (1,1);"
+        assert conn.execute("SELECT COUNT(published_path) FROM images").fetchone()[0] == (
+            len(evidence) if post_migration_publish else 0
         )
-        if post_migration_publish:
-            # An earlier publisher mapped all these rows. Normal startup must detect them
-            # even when this installation already applied the one-time QC policy revision.
-            conn.executemany(
-                "UPDATE images SET published_path=? WHERE unique_id=?",
-                [(str(folder / f"{uid}.png"), uid) for uid in uids],
-            )
-            publication.first_portrait_policy_check(conn, 1)
         with db.transaction(conn):
             assert reconcile_facepacks(conn, s)
         assert publication.pending(conn)

@@ -217,25 +217,26 @@ CREATE TABLE traits (
     PRIMARY KEY (career_id, unique_id, version)
 );
 
-CREATE INDEX images_flagged ON images (career_id, unique_id)
-    WHERE flagged_at IS NOT NULL;
+CREATE INDEX players_by_group ON players (career_id, group_name);
 
 CREATE UNIQUE INDEX images_one_current ON images (career_id, unique_id)
     WHERE is_current = 1;
 
-CREATE INDEX jobs_by_player ON jobs (career_id, unique_id, id);
-
 CREATE UNIQUE INDEX jobs_one_active ON jobs (career_id, unique_id)
     WHERE status IN ('queued', 'running');
 
-CREATE INDEX jobs_queue ON jobs (status, skipped, tier, rank, id);
+CREATE INDEX jobs_by_player ON jobs (career_id, unique_id, id);
 
-CREATE INDEX players_by_group ON players (career_id, group_name);
+CREATE INDEX sync_runs_by_save ON sync_runs (save_file, save_mtime);
 
 CREATE INDEX players_pinned ON players (career_id, unique_id)
     WHERE pin IS NOT NULL;
 
-CREATE INDEX sync_runs_by_save ON sync_runs (save_file, save_mtime);
+-- images_flagged must follow images_one_current so flagged reads win equal-cost index ties.
+CREATE INDEX images_flagged ON images (career_id, unique_id)
+    WHERE flagged_at IS NOT NULL;
+
+CREATE INDEX jobs_queue ON jobs (status, skipped, tier, rank, id);
 """
 
 _V19 = """

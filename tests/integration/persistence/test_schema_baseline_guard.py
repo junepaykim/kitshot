@@ -2,16 +2,19 @@
 
 import re
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from threading import Barrier
 
+import pytest
 from fixtures.db.schema_v20 import GOLDEN_SCHEMA
 from fixtures.db.v18 import install_v18, populate_v18
 
 from kitshot.persistence import db
 
-# W1-L2 promotes the existing tables to v21. Bump this and retain the W0 golden DDL.
-EXPECTED_USER_VERSION = 20
+# W1-L2 promotes the existing tables to v21. The W0 golden DDL still applies.
+EXPECTED_USER_VERSION = 21
 
 _SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|"(?:""|[^"])*"|\w+|\S""", re.DOTALL)
 
@@ -92,3 +95,67 @@ def test_v18_upgrade_matches_fresh_schema_and_preserves_rows(
             columns = ", ".join(expected)
             (row,) = upgraded.execute(f"SELECT {columns} FROM {table}")
             assert dict(row) == expected, table
+
+
+@pytest.mark.parametrize("version", [1, 17, 22, 23])
+def test_connect_rejects_unsupported_version(tmp_path: Path, version: int) -> None:
+    path = tmp_path / "unsupported.db"
+    with closing(sqlite3.connect(path)) as existing:
+        existing.execute(f"PRAGMA user_version = {version}")
+
+    with pytest.raises(RuntimeError), closing(db.connect(path)):
+        pass
+
+
+def test_connect_rejects_unversioned_database_with_existing_table(tmp_path: Path) -> None:
+    path = tmp_path / "unversioned.db"
+    with closing(sqlite3.connect(path)) as existing:
+        existing.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+
+    with pytest.raises(RuntimeError), closing(db.connect(path)):
+        pass
+
+
+def test_v20_upgrade_preserves_existing_rows(tmp_path: Path) -> None:
+    path = tmp_path / "synthetic-v20.db"
+    with closing(sqlite3.connect(path)) as legacy:
+        legacy.executescript(GOLDEN_SCHEMA)
+        legacy.executescript("""
+            PRAGMA foreign_keys = ON;
+            PRAGMA user_version = 20;
+            INSERT INTO careers (id, key, display_name, fingerprint, created_at, updated_at)
+                VALUES (1, 'career', 'Career', 'fingerprint', '2026-01-01', '2026-01-02');
+            INSERT INTO settings_history (id, at, label, before, after)
+                VALUES (2, '2026-01-02', 'change', '{}', '{}');
+            INSERT INTO custom_portraits (career_id, unique_id, digest, updated_at, published, png)
+                VALUES (1, 42, 'digest', '2026-01-02', 1, X'010203');
+            INSERT INTO settings_history_values (id, inherited_before, inherited_after)
+                VALUES (2, '["before"]', '["after"]');
+            INSERT INTO worker_pack_due (career_id, generation) VALUES (1, 7);
+        """)
+        tables = ("custom_portraits", "settings_history_values", "worker_pack_due")
+        before = {table: legacy.execute(f"SELECT * FROM {table}").fetchone() for table in tables}
+
+    with closing(db.connect(path)) as upgraded:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == EXPECTED_USER_VERSION
+        for table, expected in before.items():
+            (row,) = upgraded.execute(f"SELECT * FROM {table}")
+            assert tuple(row) == expected, table
+        assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_concurrent_v18_connections_upgrade_to_current_version(tmp_path: Path) -> None:
+    path = tmp_path / "concurrent-v18.db"
+    with closing(sqlite3.connect(path)) as legacy:
+        install_v18(legacy)
+
+    start = Barrier(2)
+
+    def connect_and_read_version() -> int:
+        start.wait(timeout=10)
+        with closing(db.connect(path)) as upgraded:
+            return upgraded.execute("PRAGMA user_version").fetchone()[0]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        connections = [pool.submit(connect_and_read_version) for _ in range(2)]
+        assert [result.result() for result in connections] == [EXPECTED_USER_VERSION] * 2
