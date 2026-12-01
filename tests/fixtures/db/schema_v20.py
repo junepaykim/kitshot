@@ -1,0 +1,270 @@
+"""Schema of a fresh db.connect(":memory:") at 787e4fe, including unversioned tables."""
+
+GOLDEN_SCHEMA = """
+CREATE TABLE careers (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    newgen_min_id INTEGER,
+    newgen_id_source TEXT,
+    managed_club_id INTEGER,
+    last_game_date TEXT,
+    last_save_file TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_save_mtime REAL
+);
+
+CREATE TABLE clubs (
+    career_id INTEGER NOT NULL REFERENCES careers(id),
+    club_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    gender TEXT NOT NULL,
+    nation_id INTEGER,
+    in_my_league INTEGER NOT NULL DEFAULT 0,
+    continental INTEGER NOT NULL DEFAULT 0,
+    reputation INTEGER,
+    league_id INTEGER,
+    league_offset INTEGER,
+    PRIMARY KEY (career_id, club_id)
+);
+
+CREATE TABLE custom_portraits (
+    career_id INTEGER NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+    unique_id INTEGER NOT NULL CHECK (unique_id BETWEEN 1 AND 4294967295),
+    digest TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT '',
+    published INTEGER NOT NULL DEFAULT 0,
+    png BLOB NOT NULL,
+    PRIMARY KEY (career_id, unique_id)
+);
+
+CREATE TABLE image_masks (
+    image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    master_path TEXT NOT NULL,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'done', 'failed')),
+    revision INTEGER NOT NULL DEFAULT 0,
+    source_sha256 TEXT,
+    source_size INTEGER,
+    source_mtime_ns INTEGER,
+    mask_path TEXT,
+    error TEXT,
+    PRIMARY KEY (image_id, master_path, model)
+);
+
+CREATE TABLE images (
+    id INTEGER PRIMARY KEY,
+    career_id INTEGER NOT NULL REFERENCES careers(id),
+    unique_id INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    reason TEXT NOT NULL CHECK (reason IN ('initial', 'kit', 'age', 'upgrade', 'reroll', 'redraw')),
+    group_name TEXT NOT NULL CHECK (group_name IN ('a', 'b', 'c')),
+    club_id INTEGER,
+    age_band TEXT,
+    traits_version INTEGER,
+    model TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    negative_prompt TEXT NOT NULL,
+    seed INTEGER NOT NULL,
+    master_path TEXT,
+    published_path TEXT,
+    check_result TEXT,
+    is_current INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    render TEXT,
+    restored_at TEXT,
+    restored_group TEXT CHECK (restored_group IN ('a', 'b', 'c')),
+    restored_club_id INTEGER,
+    restored_band TEXT,
+    gender TEXT NOT NULL DEFAULT 'woman' CHECK (gender IN ('woman', 'man')),
+    aspect TEXT NOT NULL DEFAULT '3:4' CHECK (aspect IN ('3:4', '1:1')),
+    flagged_at TEXT,
+    published_background TEXT NOT NULL DEFAULT 'studio',
+    UNIQUE (career_id, unique_id, version)
+);
+
+CREATE TABLE jobs (
+    id INTEGER PRIMARY KEY,
+    career_id INTEGER NOT NULL REFERENCES careers(id),
+    unique_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('initial', 'kit', 'age', 'upgrade', 'reroll', 'redraw')),
+    group_name TEXT NOT NULL CHECK (group_name IN ('a', 'b', 'c')),
+    manual INTEGER NOT NULL DEFAULT 0,
+    tier INTEGER NOT NULL,
+    rank REAL NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+    target_club_id INTEGER,
+    target_band TEXT,
+    reason TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    traits_version INTEGER,
+    revision INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE league_stats (
+    career_id INTEGER NOT NULL REFERENCES careers(id),
+    scope TEXT NOT NULL CHECK (scope IN ('league', 'above', 'below', 'continental')),
+    competitions TEXT NOT NULL,
+    newgen_ca TEXT NOT NULL,
+    newgen_pa TEXT NOT NULL,
+    no_photo_ca TEXT NOT NULL,
+    no_photo_pa TEXT NOT NULL,
+    game_date TEXT,
+    PRIMARY KEY (career_id, scope)
+);
+
+CREATE TABLE photo_scan (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    state TEXT NOT NULL,
+    game_known INTEGER NOT NULL,
+    game INTEGER NOT NULL,
+    facepack INTEGER NOT NULL,
+    facepack_files INTEGER NOT NULL,
+    warnings TEXT NOT NULL DEFAULT '[]',
+    scanned_at TEXT NOT NULL,
+    changed_at TEXT NOT NULL
+);
+
+CREATE TABLE photos (
+    unique_id INTEGER PRIMARY KEY,
+    game INTEGER NOT NULL DEFAULT 0,
+    facepack INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+
+CREATE TABLE players (
+    career_id INTEGER NOT NULL REFERENCES careers(id),
+    unique_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    birth_date TEXT,
+    age INTEGER,
+    height_cm INTEGER,
+    ca INTEGER NOT NULL,
+    pa INTEGER,
+    is_goalkeeper INTEGER NOT NULL DEFAULT 0,
+    strength INTEGER,
+    club_id INTEGER,
+    loan_parent_club_id INTEGER,
+    home_grown_club_ids TEXT NOT NULL DEFAULT '[]',
+    club_since TEXT,
+    is_newgen INTEGER NOT NULL,
+    in_scope INTEGER NOT NULL,
+    at_my_club INTEGER NOT NULL,
+    in_my_league INTEGER NOT NULL,
+    in_continental INTEGER NOT NULL,
+    first_club_id INTEGER,
+    academy INTEGER NOT NULL,
+    present INTEGER NOT NULL DEFAULT 1,
+    first_seen_sync INTEGER,
+    last_seen_sync INTEGER,
+    group_name TEXT CHECK (group_name IN ('a', 'b', 'c')),
+    tracked INTEGER NOT NULL DEFAULT 0,
+    reasons TEXT NOT NULL DEFAULT '[]',
+    pin TEXT CHECK (pin IN ('a', 'b', 'c', 'never')),
+    active_traits_version INTEGER,
+    personality TEXT,
+    is_staff INTEGER NOT NULL DEFAULT 0,
+    staff_job TEXT,
+    youth_team INTEGER NOT NULL DEFAULT 0,
+    media_role TEXT CHECK (media_role IN ('journalist', 'press officer')),
+    local_media INTEGER NOT NULL DEFAULT 0,
+    female INTEGER,
+    nation INTEGER,
+    why TEXT,
+    fm_skin_tone INTEGER CHECK (fm_skin_tone BETWEEN 0 AND 19),
+    fm_hair_colour INTEGER CHECK (fm_hair_colour BETWEEN 1 AND 18),
+    PRIMARY KEY (career_id, unique_id)
+);
+
+CREATE TABLE press_officer_pack_repairs (
+    career_id INTEGER NOT NULL REFERENCES careers(id),
+    old_uid INTEGER NOT NULL,
+    new_uid INTEGER,
+    image_id INTEGER NOT NULL,
+    PRIMARY KEY (career_id, old_uid)
+);
+
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE settings_history (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    label TEXT NOT NULL,
+    before TEXT NOT NULL,
+    after TEXT NOT NULL,
+    report TEXT,
+    undone INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE settings_history_values (
+    id INTEGER PRIMARY KEY REFERENCES settings_history(id) ON DELETE CASCADE,
+    inherited_before TEXT NOT NULL,
+    inherited_after TEXT NOT NULL
+);
+
+CREATE TABLE sync_runs (
+    id INTEGER PRIMARY KEY,
+    career_id INTEGER REFERENCES careers(id),
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    save_file TEXT NOT NULL,
+    save_mtime REAL,
+    build TEXT,
+    game_date TEXT,
+    counts TEXT,
+    error TEXT,
+    trigger TEXT,
+    unsupported INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE traits (
+    career_id INTEGER NOT NULL REFERENCES careers(id),
+    unique_id INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    base_seed INTEGER NOT NULL,
+    sheet TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    man_sheet TEXT,
+    PRIMARY KEY (career_id, unique_id, version)
+);
+
+CREATE TABLE worker_pack_due (
+    career_id INTEGER PRIMARY KEY REFERENCES careers(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL
+);
+
+CREATE INDEX image_masks_queue ON image_masks(status, image_id);
+
+CREATE INDEX images_flagged ON images (career_id, unique_id) WHERE flagged_at IS NOT NULL;
+
+CREATE UNIQUE INDEX images_one_current ON images (career_id, unique_id) WHERE is_current = 1;
+
+CREATE INDEX jobs_by_player ON jobs (career_id, unique_id, id);
+
+CREATE UNIQUE INDEX jobs_one_active ON jobs (career_id, unique_id)
+    WHERE status IN ('queued', 'running');
+
+CREATE INDEX jobs_queue ON jobs (status, skipped, tier, rank, id);
+
+CREATE INDEX players_by_group ON players (career_id, group_name);
+
+CREATE INDEX players_pinned ON players (career_id, unique_id) WHERE pin IS NOT NULL;
+
+CREATE INDEX sync_runs_by_save ON sync_runs (save_file, save_mtime);
+
+CREATE TRIGGER cancel_replaced_mask AFTER UPDATE OF is_current, master_path ON images
+WHEN OLD.is_current=1 AND (NEW.is_current=0 OR NEW.master_path IS NOT OLD.master_path)
+BEGIN
+    DELETE FROM image_masks WHERE image_id=OLD.id AND master_path=OLD.master_path
+        AND status IN ('queued','running');
+END;
+"""
