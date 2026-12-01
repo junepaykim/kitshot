@@ -8,11 +8,9 @@ Known Folders follow relocated directories, including OneDrive. WScript.Shell wr
 shortcuts through PowerShell's -EncodedCommand so paths need no command-line quoting.
 
 The installer's shortcuts start Start.bat, as there is no .venv until the first setup.
-`refresh` (run by `kitshot launch` once that setup is done) points those, and the ones an
-earlier version pointed at pythonw.exe or facegen-app.exe (`-m facegen.desktop`, before Phase
-17o), at the app, so later starts show no console and carry Kitshot's name. Versions before Phase 17c named their shortcuts facegen.lnk: `refresh`
-renames ours, and gives those that start the app the current icon (named after the icon, so
-a new icon is a new file). A shortcut that targets anything else is left alone.
+After setup, `kitshot launch` refreshes existing Kitshot.lnk shortcuts that point to this
+install's Start.bat or pythonw.exe. It also updates the icon and description on links that
+already start the app.
 """
 
 from __future__ import annotations
@@ -27,8 +25,6 @@ from pathlib import Path, PureWindowsPath
 from kitshot.platform import procs
 
 LINK_NAME = "Kitshot.lnk"
-LEGACY_LINK_NAMES = ("facegen.lnk",)
-"""Our shortcut's name before Phase 17c: recognised beside LINK_NAME, then replaced by it."""
 DESCRIPTION = "Kitshot: anime or photo portraits for FM27's players"
 FOLDER_IDS = {
     "desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641",
@@ -86,13 +82,6 @@ def pythonw_beside(python: str) -> str:
     return str(path.with_name("pythonw.exe"))
 
 
-def legacy_app_beside(python: str) -> str:
-    """The app's program before Phase 17o (facegen-app.exe) beside this python.exe."""
-    from kitshot.desktop.app_exe import LEGACY_APP_EXE
-
-    return str(PureWindowsPath(python).with_name(LEGACY_APP_EXE))
-
-
 def link_path(folder: str, name: str = LINK_NAME) -> str:
     """Our shortcut's path in `folder`: a Windows folder (C:\\...) in Windows's form, else this
     system's (the tests' folders)."""
@@ -101,16 +90,6 @@ def link_path(folder: str, name: str = LINK_NAME) -> str:
     if is_windows_drive_path(folder):
         return str(PureWindowsPath(folder, name))
     return str(Path(folder) / name)
-
-
-def legacy_paths(path: str) -> list[str]:
-    """Where an earlier version kept the shortcut at `path`: the same folder, an old name."""
-    from kitshot.platform.fm_paths import is_windows_drive_path
-
-    here = PureWindowsPath(path) if is_windows_drive_path(path) else Path(path)
-    return [
-        str(here.with_name(name)) for name in LEGACY_LINK_NAMES if name.lower() != here.name.lower()
-    ]
 
 
 def app_shortcuts(
@@ -254,8 +233,6 @@ def refresh_script(links: Sequence[Shortcut], replacing: Sequence[str]) -> str:
     """PowerShell that brings each of `links` up to date and prints the paths it wrote.
     Targets are compared without case.
 
-    - An earlier name beside it (legacy_paths) that starts one of `replacing` or the app
-      becomes the link, unless the link is there already, and is deleted.
     - The link, if it starts one of `replacing`, is pointed at the app.
     - The link, if it starts the app, gets the current icon and description.
     """
@@ -263,20 +240,6 @@ def refresh_script(links: Sequence[Shortcut], replacing: Sequence[str]) -> str:
     lines = list(_PREAMBLE)
     for s in links:
         path = ps_string(s.path)
-        for old in map(ps_string, legacy_paths(s.path)):
-            lines += [
-                f"if (Test-Path -LiteralPath {old}) {{",
-                f"  $o = $shell.CreateShortcut({old})",
-                f"  if ({_targets([*replacing, s.target])} -icontains $o.TargetPath) {{",
-                f"    if (-not (Test-Path -LiteralPath {path})) {{",
-                f"      $s = $shell.CreateShortcut({path})",
-                *_fields(s, "      "),
-                f"      Write-Output {path}",
-                "    }",
-                f"    Remove-Item -LiteralPath {old} -Force",
-                "  }",
-                "}",
-            ]
         icon = ps_string(s.icon + ",0")
         description = ps_string(s.description)
         stale = f"($s.IconLocation -ine {icon}) -or ($s.Description -cne {description})"
@@ -304,11 +267,8 @@ def refresh(
     run: Callable[..., object] | None = None,
     exists: Callable[[str], bool] = os.path.isfile,
 ) -> list[str]:
-    """Point those of `links` that start one of `replacing` (Start.bat, an earlier
-    pythonw.exe) at the app, rename ours from an earlier name, and give those that start the
-    app the current icon (refresh_script). Returns the shortcuts written; raises
-    ShortcutError. Without any of `links` on disk under either name, nothing runs."""
-    present = [s for s in links if any(map(exists, [s.path, *legacy_paths(s.path)]))]
+    """Refresh existing links and return the paths PowerShell updated."""
+    present = [s for s in links if exists(s.path)]
     if not present:
         return []
     powershell = procs.windows_tool(POWERSHELL, "windows", os.environ)
@@ -374,9 +334,7 @@ def this_app(data_dir: Path, config: Path | None = None) -> AppPaths:
 
 
 class StartupShortcut:
-    """Start with Windows (app_controller.StartupSwitch): our shortcut in the Startup folder.
-    The one an earlier version wrote under its old name (facegen.lnk) counts as on; turning
-    it on writes Kitshot.lnk in its place, and turning it off removes both."""
+    """Manage the Start with Windows option through Kitshot.lnk in the Startup folder."""
 
     def __init__(
         self,
@@ -394,26 +352,14 @@ class StartupShortcut:
     def path(self) -> Path:
         return Path(self.shortcut.path)
 
-    @property
-    def legacy(self) -> list[Path]:
-        return [Path(p) for p in legacy_paths(self.shortcut.path)]
-
     def is_on(self) -> bool:
-        return any(p.is_file() for p in (self.path, *self.legacy))
+        return self.path.is_file()
 
     def set(self, on: bool) -> None:
         if on:
             self._writer([self.shortcut])
-            self._remove(self.legacy)
             return
-        self._remove([self.path, *self.legacy])
-
-    @staticmethod
-    def _remove(paths: Sequence[Path]) -> None:
-        for path in paths:
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                raise ShortcutError(f"could not remove {path}: {exc}") from exc
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise ShortcutError(f"could not remove {self.path}: {exc}") from exc

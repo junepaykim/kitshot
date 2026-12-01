@@ -201,9 +201,7 @@ def data_dir_of(
 def refresh_shortcuts(
     data_dir: Path, config: Path | None, out: TextIO, *, os_name: str | None = None
 ) -> None:
-    """The installer's shortcuts to Start.bat, and those an earlier version pointed at
-    pythonw.exe or facegen-app.exe (before Phase 17o), pointed at the app (kitshot-app.exe
-    where it could be made)."""
+    """Point Kitshot shortcuts for Start.bat or pythonw.exe at the current app launcher."""
     import os
 
     if (os_name or os.name) != "nt":
@@ -230,7 +228,6 @@ def refresh_shortcuts(
         earlier = (
             str(PROJECT_ROOT / "Start.bat"),
             shortcuts.pythonw_beside(sys.executable),
-            shortcuts.legacy_app_beside(sys.executable),
         )
         replacing = [t for t in earlier if t.lower() != app.program.lower()]
         done = shortcuts.refresh(links, replacing)

@@ -5,9 +5,7 @@ Task Manager names the app's process group after that launcher's version informa
 and shows its icon, so a plain venv shows "Python". The launcher finds the interpreter
 through `pyvenv.cfg`, not through its own file name, and passes its own path on as
 `sys.executable`. A copy named kitshot-app.exe therefore starts the app and its child
-processes under Kitshot's name and icon. Versions before Phase 17o named the copy
-facegen-app.exe (LEGACY_APP_EXE): it is left in place, as a taskbar pin may start it, and
-`launch` points our shortcuts that start it at the new copy.
+processes under Kitshot's name and icon.
 
 `ensure` makes the copy in the venv's Scripts folder on Windows. The Win32 resource
 functions replace its icons and version information and keep its other resources, such
@@ -31,8 +29,6 @@ from typing import Any
 logger = logging.getLogger("kitshot")
 
 APP_EXE = "kitshot-app.exe"
-LEGACY_APP_EXE = "facegen-app.exe"
-"""The copy's name before Phase 17o (module docstring)."""
 LAUNCHER = "pythonw.exe"
 STAMP = "kitshot-app.stamp"
 FORMAT = "2"

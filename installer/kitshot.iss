@@ -59,10 +59,8 @@ UninstallDisplayName=Kitshot
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-; The app holds these mutexes while it runs (desktop/shell.py): Setup and the uninstaller ask
-; the user to quit Kitshot first rather than replacing files in use. Versions before Phase 17o
-; hold only facegen-app, so Setup sees them running too.
-AppMutex=kitshot-app,facegen-app
+; Setup and the uninstaller check the mutex held by desktop/shell.py before replacing files.
+AppMutex=kitshot-app
 CloseApplications=no
 
 [Languages]
@@ -115,14 +113,6 @@ Name: "desktopicon"; Description: "{cm:DesktopIcon}"
 [InstallDelete]
 ; Installing over an older version: its source goes first, so no module it no longer has stays.
 Type: filesandordirs; Name: "{app}\src"
-; Before Phase 17c the shortcuts were named facegen and the icon was facegen.ico. The Startup
-; shortcut, and a desktop one this install does not replace, are renamed by the app itself
-; (desktop/shortcuts.py, refresh).
-Type: files; Name: "{app}\facegen.ico"
-Type: files; Name: "{userprograms}\facegen.lnk"
-Type: files; Name: "{userprograms}\Update facegen.lnk"
-Type: files; Name: "{userprograms}\facegen 업데이트.lnk"
-Type: files; Name: "{userdesktop}\facegen.lnk"; Tasks: desktopicon
 
 [Files]
 Source: "{#Stage}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -141,14 +131,10 @@ Type: filesandordirs; Name: "{app}\.venv"
 Type: filesandordirs; Name: "{app}\.bin"
 Type: filesandordirs; Name: "{app}\src"
 Type: filesandordirs; Name: "{app}\native"
-; Shortcuts the app wrote itself: Start with Windows, and Start.bat --shortcut's (named
-; facegen before Phase 17c).
+; Shortcuts created by Start with Windows and Start.bat --shortcut.
 Type: files; Name: "{userstartup}\Kitshot.lnk"
 Type: files; Name: "{userdesktop}\Kitshot.lnk"
 Type: files; Name: "{userprograms}\Kitshot.lnk"
-Type: files; Name: "{userstartup}\facegen.lnk"
-Type: files; Name: "{userdesktop}\facegen.lnk"
-Type: files; Name: "{userprograms}\facegen.lnk"
 
 [Code]
 { What else the uninstaller deletes (user, 2026-11-29). Kitshot itself lists the items with their

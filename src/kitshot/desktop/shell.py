@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Protocol
 
-from kitshot.desktop.app_exe import APP_EXE, LEGACY_APP_EXE
+from kitshot.desktop.app_exe import APP_EXE
 from kitshot.locations import PROJECT_ROOT
 
 if TYPE_CHECKING:
@@ -47,10 +47,6 @@ UPDATE_QUIT_DELAY = 1.5
 APP_MUTEX = "kitshot-app"
 """A named mutex the app holds while it runs, so the installer and uninstaller can tell
 (Inno Setup's AppMutex, installer/kitshot.iss)."""
-LEGACY_APP_MUTEX = "facegen-app"
-"""The mutex's name before Phase 17o, held too: a copy updated in place keeps its older
-uninstaller, which looks for this one."""
-APP_MUTEXES = (APP_MUTEX, LEGACY_APP_MUTEX)
 WEBVIEW2_URL = "https://developer.microsoft.com/microsoft-edge/webview2/"
 
 logger = logging.getLogger("kitshot")
@@ -152,8 +148,7 @@ def _start_update() -> None:
 
 
 def hold_app_mutex(os_name: str = os.name) -> Callable[[], None]:
-    """Hold APP_MUTEXES on Windows (nothing elsewhere); returns their release. A failure is
-    only logged: the installer then cannot tell Kitshot runs, nothing else changes."""
+    """Hold APP_MUTEX on Windows and return a callback that closes its handle."""
     if os_name != "nt":
         return lambda: None
     import ctypes
@@ -166,17 +161,16 @@ def hold_app_mutex(os_name: str = os.name) -> Callable[[], None]:
         kernel32.CreateMutexW.restype = wintypes.HANDLE
         kernel32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
         kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        handles = [kernel32.CreateMutexW(None, False, name) for name in APP_MUTEXES]
+        handle = kernel32.CreateMutexW(None, False, APP_MUTEX)
     except (OSError, AttributeError) as exc:
         logger.warning("the app mutex could not be created: %s", exc)
         return lambda: None
-    held = [h for h in handles if h]
-    if len(held) < len(handles):
+    if not handle:
         logger.warning("the app mutex could not be created")
+        return lambda: None
 
     def release() -> None:
-        for handle in held:
-            kernel32.CloseHandle(handle)
+        kernel32.CloseHandle(handle)
 
     return release
 
@@ -255,11 +249,9 @@ class LogStream(io.TextIOBase):
 
 
 def has_console() -> bool:
-    """False under pythonw.exe or its copy kitshot-app.exe (facegen-app.exe before Phase
-    17o), whatever handles it was given (Start.bat's console closes straight after starting
-    it), and whenever there is no stdout or stderr."""
-    names = ("pythonw.exe", APP_EXE, LEGACY_APP_EXE)
-    if PureWindowsPath(sys.executable or "").name.lower() in names:
+    """Start.bat closes its console after launching pythonw.exe or kitshot-app.exe.
+    Other launchers need both stdout and stderr to use the console."""
+    if PureWindowsPath(sys.executable or "").name.lower() in ("pythonw.exe", APP_EXE):
         return False
     return sys.stdout is not None and sys.stderr is not None
 

@@ -20,10 +20,8 @@ reports unavailability so the app uses a browser; pywebview's IE fallback cannot
 does not mean the window started. A process that fails within QUICK_FAILURE_SECONDS of its
 start counts as a window that could not start, whatever it said first.
 
-The child takes an AppUserModelID of its own (APP_ID) and `--icon`, Kitshot's .ico. The
-taskbar then shows Kitshot's icon on the window's button instead of Python's, and does
-not group the window with other Python programs. Before Phase 17o it was facegen.app, so a
-taskbar pin made by an older version shows as a button of its own until pinned again.
+The child takes an AppUserModelID of its own (APP_ID) and `--icon`, Kitshot's .ico.
+Windows groups Kitshot's windows under their own taskbar button with Kitshot's icon.
 """
 
 from __future__ import annotations
