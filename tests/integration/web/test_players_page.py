@@ -466,7 +466,7 @@ def test_the_player_page_says_draw_and_redraw_too(env: WorkerWebEnv) -> None:
     assert f'action="/players/{MINE}/generate"' not in page
     assert re.search(
         rf'<form method="post" action="/players/{MINE}/new-picture">.*?'
-        r'<button title="A new picture of the same character[^"]*">Redraw</button></form>',
+        r'<button class="primary" title="A new picture of the same character[^"]*">Redraw</button></form>',
         page,
         re.DOTALL,
     )
@@ -561,7 +561,7 @@ def test_why_chips_name_the_cut_each_player_met(env: WorkerWebEnv) -> None:
     )
     detail = env.client.get(f"/players/{KID}", headers=KOREAN_WINDOWS).text
     assert "생성 선수, 내 리그: PA 152 (151+)" in detail
-    assert "<tr><th>CA / PA</th><td>90 / 152</td></tr>" in detail
+    assert "<dt>CA / PA</dt><dd>90 / 152</dd>" in detail
 
 
 def test_hidden_ca_and_pa_leave_the_cut_out_of_the_reasons(env: WorkerWebEnv) -> None:

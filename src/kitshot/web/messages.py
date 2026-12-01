@@ -314,6 +314,34 @@ def check_failure_text(raw: str, t: Translator) -> str:
     return raw
 
 
+JOB_REASONS = (
+    (re.compile(r"first picture"), "first"),
+    (re.compile(r"promoted to A from (?P<old>[A-Ca-c])"), "promoted"),
+    (re.compile(r"changed club"), "club"),
+    (re.compile(r"age band (?P<old>\S+) to (?P<new>\S+)"), "age"),
+    (re.compile(r"requested: new face"), "new_face"),
+    (re.compile(r"requested: new picture"), "new_picture"),
+    (re.compile(r"requested: retry"), "retry"),
+    (re.compile(r"requested: generate as (?P<group>[A-Ca-c])"), "generate"),
+)
+"""The reasons the planner and manual requests store with a job (core.planner,
+pipeline.manual), by the catalog key that words them."""
+
+
+def job_reason_text(raw: str | None, t: Translator) -> str:
+    """Why a job was queued, in the page's language; an unknown reason as stored."""
+    if not raw:
+        return ""
+    for pattern, key in JOB_REASONS:
+        if m := pattern.fullmatch(raw):
+            # The age look's codes as names (W02 → young face); otherwise group letters.
+            name = (
+                (lambda v: band_name(v, t)) if key == "age" else (lambda v: t(f"group.{v.lower()}"))
+            )
+            return t(f"job_reason.{key}", **{k: name(v) for k, v in m.groupdict().items()})
+    return raw
+
+
 def refusal_text(reason: str, t: Translator) -> str:
     """Why a player was skipped (manual.REFUSALS), in the page's language."""
     code = REFUSAL_CODES.get(reason)

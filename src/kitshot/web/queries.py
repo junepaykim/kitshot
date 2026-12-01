@@ -89,15 +89,19 @@ def player_detail(
             (career_id, uid),
         )
     ]
+    # Each expression the personality favours, with the attribute ends that favour it, in
+    # LEANS order: [{"expression": "confident", "reasons": [{"attribute", "high"}, ...]}].
+    leans: dict[str, list[dict[str, Any]]] = {}
+    for lean in personality_leans(personality):
+        leans.setdefault(lean.expression, []).append(
+            {"attribute": lean.attribute, "high": lean.high}
+        )
     return {
         "player": player,
         "images": images,
         "current": current,
         "sheet": sheet,
-        "leans": [
-            {"reason": lean.describe(), "expression": lean.expression}
-            for lean in personality_leans(personality)
-        ],
+        "leans": [{"expression": e, "reasons": reasons} for e, reasons in leans.items()],
         "jobs": jobs,
     }
 

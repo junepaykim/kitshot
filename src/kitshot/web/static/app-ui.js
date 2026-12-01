@@ -1,4 +1,5 @@
-// Kitshot page UI: tooltips, bulk selection ticks, responsive tables, Log page, and Compare dialog.
+// Kitshot page UI: tooltips, bulk selection ticks, responsive tables, Log page, Compare dialog,
+// and the player page's pin.
 "use strict";
 
 // Hover texts for Kitshot's own words (Phase 12): a group chip says what the group is, and so
@@ -199,4 +200,11 @@ document.addEventListener("click", (e) => {
   // A click beside the dialog's box, or on Close, closes it.
   const dialog = e.target.closest("dialog.compare");
   if (dialog && (e.target === dialog || e.target.closest("[data-close]"))) dialog.close();
+});
+
+// A player's pin (FEAT-002): applied as soon as a choice is made, so its Set button, there for
+// a page without the script, hides.
+document.querySelectorAll("form[data-submit-on-change]").forEach((form) => {
+  form.querySelectorAll("[data-change-button]").forEach((button) => { button.hidden = true; });
+  form.addEventListener("change", (e) => { if (e.target.matches("select")) form.requestSubmit(); });
 });

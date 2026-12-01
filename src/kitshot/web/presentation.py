@@ -27,6 +27,7 @@ from kitshot.web.messages import (
     clock,
     drawing_key,
     duration,
+    job_reason_text,
     side_line,
     why_chips,
     why_lines,
@@ -131,6 +132,7 @@ def text_context(tr: Translator, settings: Settings) -> dict[str, Any]:
         "drawing_key": lambda kind: drawing_key(kind, tr, "dash.worker.drawing"),
         "grp": lambda group: group_chip(group, tr),
         "band": lambda wording: band_name(wording, tr),
+        "job_reason": lambda raw: job_reason_text(raw, tr),
         # A player's reasons in the request's language (Phase 17h), without CA or PA while
         # they are hidden (display.hide_abilities).
         "why_chips": lambda row: why_chips(row, tr, hide),

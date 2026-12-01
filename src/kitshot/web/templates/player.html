@@ -5,10 +5,13 @@
 {% from "_custom_portraits.html" import target, change_button, editor with context %}
 {% block title %}{{ p.name }}{% endblock %}
 {% block head %}{% set title %}{{ p.name }}{% if p.is_goalkeeper %} <span class="tag">GK</span>{% endif %}{% if p.is_staff %} <span class="tag">{{ p.staff_job or t("tag.staff") }}</span>{% endif %}{% if p.media_role %} <span class="tag">{{ t("tag.media." ~ p.media_role) if tr.has("tag.media." ~ p.media_role) else p.media_role }}</span>{% endif %}{% if p.youth_team %} <span class="tag">{{ t("tag.youth_team") }}</span>{% endif %}{% endset %}{{ page_head(title) }}{% endblock %}
+{# The attribute ends that favour one expression: "high pressure, high controversy". #}
+{% macro lean_reasons(lean) %}{% for r in lean.reasons %}{{ t("player.lean_high" if r.high else "player.lean_low", attribute=tr("personality_attr." ~ r.attribute)|lower) }}{{ ", " if not loop.last }}{% endfor %}{% endmacro %}
 {% block content %}
 {% set cur = d.current %}
 {% set portrait_gender = cur.gender if cur else next_portrait_gender %}
-<div class="player-head">
+{# The hero (FEAT-002): the portrait, then who they are, what is happening and what to do. #}
+<div class="player-hero">
   <div class="portrait">
     <div class="portrait-target detail-portrait" {{ target(p) }}>
     {% if p.custom_override %}
@@ -27,65 +30,65 @@
     {% endif %}
   </div>
 
-  <div class="facts">
-    <p class="muted">{{ t("player.unique_id", uid=p.unique_id) }} · {% if p.is_staff %}{{ t("player.staff_now" if p.present else "player.staff_was") }}{% if p.staff_job %} ({{ p.staff_job }}){% endif %}{% elif p.media_role == "journalist" %}{{ t("player.journalist_local" if p.local_media else "player.journalist") }}{% elif p.media_role %}{{ t("player.press_local" if p.local_media else "player.press") }}{% else %}{{ t("players.origin_newgen" if p.is_newgen else "players.origin_existing") }}{% if p.youth_team %}{{ t("player.in_youth") }}{% endif %}{% endif %}{% if p.academy %}{{ t("player.from_academy") }}{% endif %}{% if p.is_staff or p.media_role %} · {% if p.female is none %}{{ t("player.gender_unknown") }}{% else %}{{ t("player.woman_in_save" if p.female else "player.man_in_save") }}{% endif %}{{ t("player.drawn_man" if portrait_gender == "man" else "player.drawn_woman") }}{% endif %}{% if not p.present %} · <strong>{{ t("player.left_staff" if p.is_staff else "player.not_in_save") }}</strong>{% endif %}</p>
-    <table class="kv">
-      <tr><th>{{ t("col.club") }}</th><td>{% if p.club_id is not none %}<a href="/players?club_id={{ p.club_id }}">{{ p.club or p.club_id }}</a>{% elif p.media_role %}<span class="muted">{{ t("common.none") }}</span>{% else %}{{ t("common.free_agent") }}{% endif %}
+  <div class="profile">
+    <div class="id-strip">
+      <span>{% if p.club_id is not none %}<a href="/players?club_id={{ p.club_id }}">{{ p.club or p.club_id }}</a>{% elif p.media_role %}<span class="muted">{{ t("player.no_club") }}</span>{% else %}{{ t("common.free_agent") }}{% endif %}
         {% if p.loan_parent_club %}<span class="muted">{{ t("player.on_loan", club=p.loan_parent_club) }}</span>{% endif %}
         {% if p.at_my_club %}<span class="tag mine">{{ t("tag.my_club") }}</span>{% elif p.in_my_league %}<span class="tag">{{ t("tag.my_league") }}</span>{% endif %}{% if p.in_continental %}<span class="tag">{{ t("tag.continental") }}</span>{% endif %}
-        {% if not p.in_scope %}<span class="tag">{{ t("tag.not_mens_football") }}</span>{% endif %}</td></tr>
-      <tr><th>{{ t("col.age") }}</th><td>{{ p.age if p.age is not none else "?" }}{% if p.birth_date %} <span class="muted">{{ t("player.born", date=p.birth_date) }}</span>{% endif %}</td></tr>
-      {% if not p.is_staff and not p.media_role %}<tr><th>{{ t("player.height") }}</th><td>{{ t("player.height_value", cm=p.height_cm or "?", strength=p.strength if p.strength is not none else "?") }}</td></tr>{% endif %}
-      <tr><th>{{ t("player.photo") }}</th><td>
-        {% if p.photo_game and p.photo_facepack %}{{ t("player.photo_both") }}
-        {% elif p.photo_game %}{{ t("player.photo_game") }}
-        {% elif p.photo_facepack %}{{ t("player.photo_facepack") }}
-        {% elif photo_status and photo_status.coverage_known %}{{ t("player.photo_none") }}
-        {% else %}<span class="muted">{{ t("player.photo_unknown") }}</span>{% endif %}</td></tr>
-      {% if not p.media_role and not display.hide_abilities %}<tr><th>CA / PA</th><td>{{ p.ca if p.ca or not p.is_staff else "?" }} / {{ p.pa if p.pa is not none else "?" }}</td></tr>{% endif %}
-      <tr><th>{{ t("player.personality") }}</th><td>{% if p.personality %}{% for k, v in p.personality.items() %}{{ k|capitalize }} {{ v }}{{ " · " if not loop.last }}{% endfor %}{% else %}<span class="muted">{{ t("player.personality_unknown") }}</span>{% endif %}</td></tr>
-      <tr><th>{{ t("col.group") }}</th><td>{% if p.group_name %}{{ grp(p.group_name) }}{% else %}{{ t("common.none") }}{% endif %}
-        {% if p.tracked and not p.custom_override %}<span class="tag">{{ t("tag.tracked") }}</span>{% endif %}{% if p.pin %}<span class="tag">{{ t("tag.pinned_to", pin=tr("group." ~ p.pin) if p.pin in ("a", "b", "c") else tr("player.pin_never")) }}</span>{% endif %}</td></tr>
-      <tr><th>{{ t("col.why") }}</th><td>{{ why_lines(p)|join("; ") or t("player.no_rule") }}</td></tr>
-      <tr><th>{{ t("player.now") }}</th><td>
-        {% if p.custom_override %}<span>{{ t("custom.locked") }}</span>
-        {% elif p.job_status == "running" %}<span class="st run">{{ t("player.drawing", kind=t("kind." ~ p.job_kind)) }}</span>
-        {% elif p.job_status == "queued" %}<span class="st q">{{ t("status.queued", kind=t("kind." ~ p.job_kind)) }}{{ t("player.requested") if p.job_manual }}</span>
-          {% if redraw_reference and p.job_kind in reference_kinds %}<span class="tag">{{ t("player.with_reference") }}</span>{% endif %}
-        {% elif p.latest_job == "failed" and p.pin != "never" %}<a class="st bad" href="/review">{{ t("status.in_review") }}</a>
-        {% elif cur and cur.flagged_at %}<a class="st bad" href="/review">{{ t("status.sent_to_review") }}</a>
-        {% else %}<span class="muted">{{ t("player.nothing_queued") }}</span>{% endif %}</td></tr>
-    </table>
+        {% if not p.in_scope %}<span class="tag">{{ t("tag.not_mens_football") }}</span>{% endif %}</span>
+      <span>{{ t("player.age", age=p.age if p.age is not none else "?") }}{% if p.birth_date %} <span class="muted">{{ t("player.born", date=p.birth_date) }}</span>{% endif %}</span>
+      <span>{% if p.group_name %}{{ grp(p.group_name) }}{% else %}<span class="muted">{{ t("player.no_group") }}</span>{% endif %}
+        {% if p.tracked and not p.custom_override %}<span class="tag">{{ t("tag.tracked") }}</span>{% endif %}{% if p.pin %}<span class="tag">{{ t("tag.pinned_to", pin=tr("group." ~ p.pin) if p.pin in ("a", "b", "c") else tr("player.pin_never")) }}</span>{% endif %}</span>
+    </div>
+    <p class="muted small id-line">{{ t("player.unique_id", uid=p.unique_id) }} · {% if p.is_staff %}{{ t("player.staff_now" if p.present else "player.staff_was") }}{% if p.staff_job %} ({{ p.staff_job }}){% endif %}{% elif p.media_role == "journalist" %}{{ t("player.journalist_local" if p.local_media else "player.journalist") }}{% elif p.media_role %}{{ t("player.press_local" if p.local_media else "player.press") }}{% else %}{{ t("players.origin_newgen" if p.is_newgen else "players.origin_existing") }}{% if p.youth_team %}{{ t("player.in_youth") }}{% endif %}{% endif %}{% if p.academy %}{{ t("player.from_academy") }}{% endif %}{% if p.is_staff or p.media_role %} · {% if p.female is none %}{{ t("player.gender_unknown") }}{% else %}{{ t("player.woman_in_save" if p.female else "player.man_in_save") }}{% endif %}{{ t("player.drawn_man" if portrait_gender == "man" else "player.drawn_woman") }}{% endif %}{% if not p.present %} · <strong>{{ t("player.left_staff" if p.is_staff else "player.not_in_save") }}</strong>{% endif %}</p>
 
-    <div class="actions">
-      {% if not p.custom_override and p.present and p.in_scope and p.job_status != "running" %}
+    <p class="now-line">
+      {% if p.custom_override %}<span>{{ t("custom.locked") }}</span>
+      {% elif p.job_status == "running" %}<span class="st run">{{ t("player.drawing", kind=t("kind." ~ p.job_kind)) }}</span>
+      {% elif p.job_status == "queued" %}<span class="st q">{{ t("status.queued", kind=t("kind." ~ p.job_kind)) }}{{ t("player.requested") if p.job_manual }}</span>
+        {% if redraw_reference and p.job_kind in reference_kinds %}<span class="tag">{{ t("player.with_reference") }}</span>{% endif %}
+      {% elif p.latest_job == "failed" and p.pin != "never" %}<a class="st bad" href="/review">{{ t("status.in_review") }}</a>
+      {% elif cur and cur.flagged_at %}<a class="st bad" href="/review">{{ t("status.sent_to_review") }}</a>
+      {% else %}<span class="muted">{{ t("player.nothing_queued") }}</span>{% endif %}
+    </p>
+
+    {# Primary: draw something; secondary: Review; apart from both, Remove picture. #}
+    {% set can_draw = not p.custom_override and p.present and p.in_scope and p.job_status != "running" %}
+    {% set main_actions %}
+      {% if can_draw %}
         {% if not cur %}
         <form method="post" action="/players/{{ p.unique_id }}/generate" class="inline">{% include "_player_action_fields.html" %}
           <label>{{ t("players.draw_in") }} <select name="group">{% for g in groups %}<option value="{{ g }}" {{ "selected" if g == (p.group_name or "b") }}>{{ tr("group." ~ g) }}</option>{% endfor %}</select></label>
           <button class="primary">{{ t("players.draw") }}</button>
         </form>
         {% endif %}
-        {% if p.pin != "never" and (group_for_redraw or p.latest_job == "failed") %}
-        <form method="post" action="/players/{{ p.unique_id }}/new-face">{% include "_player_action_fields.html" %}<button title="{{ t('player.new_face_title') }}">{{ t("player.new_face") }}</button></form>
+        {% if p.latest_job == "failed" %}
+        <form method="post" action="/players/{{ p.unique_id }}/retry">{% include "_player_action_fields.html" %}<button class="primary">{{ t("player.retry") }}</button></form>
         {% endif %}
         {% if cur and p.pin != "never" %}
-        <form method="post" action="/players/{{ p.unique_id }}/new-picture">{% include "_player_action_fields.html" %}<button title="{{ t('player.new_picture_title_ref' if redraw_reference else 'player.new_picture_title') }}">{{ t("players.redraw") }}</button></form>
+        <form method="post" action="/players/{{ p.unique_id }}/new-picture">{% include "_player_action_fields.html" %}<button{% if p.latest_job != "failed" %} class="primary"{% endif %} title="{{ t('player.new_picture_title_ref' if redraw_reference else 'player.new_picture_title') }}">{{ t("players.redraw") }}</button></form>
         {% endif %}
-        {% if p.latest_job == "failed" %}
-        <form method="post" action="/players/{{ p.unique_id }}/retry">{% include "_player_action_fields.html" %}<button>{{ t("player.retry") }}</button></form>
+        {% if p.pin != "never" and (group_for_redraw or p.latest_job == "failed") %}
+        <form method="post" action="/players/{{ p.unique_id }}/new-face">{% include "_player_action_fields.html" %}<button title="{{ t('player.new_face_title') }}">{{ t("player.new_face") }}</button></form>
         {% endif %}
       {% endif %}
       {% if p.job_status == "queued" and p.job_manual %}
         <form method="post" action="/players/{{ p.unique_id }}/cancel">{% include "_player_action_fields.html" %}<button>{{ t("player.cancel_request") }}</button></form>
       {% endif %}
+    {% endset %}
+    <div class="player-actions">
+      {% if main_actions|trim %}<div class="act-group">{{ main_actions }}</div>{% endif %}
       {% if cur and not p.custom_override %}{# Send to Review, or keep a picture sent there (Phase 17m) #}
+      <div class="act-group act-side">
         {% if cur.flagged_at %}<form method="post" action="/players/{{ p.unique_id }}/keep">{% include "_player_action_fields.html" %}<button title="{{ t('review.keep_title') }}">{{ t("review.keep") }}</button></form>
         {% else %}<form method="post" action="/players/{{ p.unique_id }}/flag">{% include "_player_action_fields.html" %}<button title="{{ t('player.flag_title') }}">{{ t("player.flag") }}</button></form>{% endif %}
         <form method="post" action="/players/{{ p.unique_id }}/remove" data-confirm="{{ tr('player.remove_confirm', name=p.name) }}">{% include "_player_action_fields.html" %}<button class="danger">{{ t("player.remove") }}</button></form>
+      </div>
       {% endif %}
     </div>
 
-    <form method="post" action="/players/{{ p.unique_id }}/pin" class="inline pin">{% include "_player_action_fields.html" %}
+    {# The pin applies as soon as it is chosen; without the script, Set sends it. #}
+    <form method="post" action="/players/{{ p.unique_id }}/pin" class="inline pin" data-submit-on-change>{% include "_player_action_fields.html" %}
       <label>{{ t("players.pin") }}
         <select name="pin">
           <option value="" {{ "selected" if not p.pin }}>{{ tr("player.pin_none") }}</option>
@@ -93,26 +96,31 @@
           <option value="never" {{ "selected" if p.pin == "never" }}>{{ tr("player.pin_never") }}</option>
         </select>
       </label>
-      <button>{{ t("player.pin_set") }}</button>
+      <button data-change-button>{{ t("player.pin_set") }}</button>
       {{ tip(t("player.pin_tip_media" if p.media_role else "player.pin_tip")) }}
     </form>
-  </div>
 
-  <div class="sheet">
-    <h2>{{ t("player.sheet") }}{% if p.at_my_club and portrait_gender == "woman" %} {{ tip(t("player.sheet_tip", percent=(settings.my_club.round_eyes * 100)|round|int)) }}{% endif %}</h2>
-    {% if d.sheet %}
-      <table class="kv">
-        {% for k, v in d.sheet.fields.items() if k != "base_seed" %}
-          <tr><th>{{ t("trait." ~ k) if tr.has("trait." ~ k) else k|replace("_", " ") }}</th><td>{{ v }}{% if not d.sheet.man and k in trait_tables and v in trait_tables[k] and trait_tables[k][v].words %} <span class="muted small">({{ trait_tables[k][v].words }})</span>{% endif %}</td></tr>
-        {% endfor %}
-        <tr><th>{{ t("player.base_seed") }}</th><td>{{ d.sheet.fields.base_seed }}</td></tr>
-        <tr><th>{{ t("player.version") }}</th><td>{{ d.sheet.version }} <span class="muted small">({{ d.sheet.created_at[:10] }})</span></td></tr>
-      </table>
-      {% if p.at_my_club and eyes_round %}<p class="muted small">{{ t("player.eyes_round") }}</p>{% endif %}
-    {% else %}
-      <p class="muted">{{ t("player.sheet_later") }}</p>
-    {% endif %}
-    {% if d.leans %}<p class="muted small">{{ t("player.leans") }}{% if settings.personality.weight == 0 %}{{ t("player.leans_off") }}{% endif %} {% for l in d.leans %}{{ t("player.lean", reason=l.reason, expression=l.expression) }}{{ "; " if not loop.last }}{% endfor %}.</p>{% endif %}
+    <dl class="facts">
+      {% if not p.is_staff and not p.media_role %}<dt>{{ t("player.height") }}</dt><dd>{{ t("player.height_value", cm=p.height_cm or "?", strength=p.strength if p.strength is not none else "?") }}</dd>{% endif %}
+      <dt>{{ t("player.photo") }}</dt><dd>
+        {% if p.photo_game and p.photo_facepack %}{{ t("player.photo_both") }}
+        {% elif p.photo_game %}{{ t("player.photo_game") }}
+        {% elif p.photo_facepack %}{{ t("player.photo_facepack") }}
+        {% elif photo_status and photo_status.coverage_known %}{{ t("player.photo_none") }}
+        {% else %}<span class="muted">{{ t("player.photo_unknown") }}</span>{% endif %}</dd>
+      {% if not p.media_role and not display.hide_abilities %}<dt>CA / PA</dt><dd>{{ p.ca if p.ca or not p.is_staff else "?" }} / {{ p.pa if p.pa is not none else "?" }}</dd>{% endif %}
+      <dt>{{ t("col.why") }}</dt><dd>{{ why_lines(p)|join("; ") or t("player.no_rule") }}</dd>
+      <dt>{{ t("player.personality") }}</dt><dd>
+        {% if p.personality %}
+          {% if d.leans %}{% for l in d.leans %}<span class="lean">{{ t("player.lean", reason=lean_reasons(l), expression=t("expression." ~ l.expression)) }}</span>{{ "; " if not loop.last }}{% endfor %}{% if settings.personality.weight == 0 %}<span class="muted">{{ t("player.leans_off") }}</span>{% endif %}
+          {% else %}<span class="muted">{{ t("player.leans_none") }}</span>{% endif %}
+          {% if not display.hide_abilities %}{# FM's hidden attributes: a spoiler while CA/PA are hidden #}
+          <details class="stats"><summary>{{ t("player.personality_all") }}</summary>
+            <ul class="stat-grid">{% for k, v in p.personality.items() %}<li>{{ t("personality_attr." ~ k) }} {{ v }}</li>{% endfor %}</ul>
+          </details>
+          {% endif %}
+        {% else %}<span class="muted">{{ t("player.personality_unknown") }}</span>{% endif %}</dd>
+    </dl>
   </div>
 </div>
 
@@ -120,7 +128,12 @@
 <section class="card">
   {% set pickable_any = cur.check.passed is sameas true and p.job_status != "running" and (cur.check.candidates or [])|selectattr("passed", "sameas", true)|list|length > 1 %}
   <h2>{{ t("player.current") }}{% if pickable_any %} {{ tip(t("player.pick_tip_detail" if cur.render.detail and cur.render.detail.used else "player.pick_tip")) }}{% endif %}</h2>
-  <p class="small">{{ t("player.kit", kit=cur.render.kit) }}{% if cur.render.kit_source == "catalog" %} <em>{{ t("player.kit_catalog") }}</em>{% elif cur.render.kit_source == "bundled" %} <em>{{ t("player.kit_bundled") }}</em>{% elif cur.render.kit_known == false %} <em>{{ t("player.kit_fallback") }}</em>{% endif %} · {{ t("player.pose", pose=cur.render.pose) }}{% if cur.render.backdrop %} · {{ t("player.backdrop", backdrop=cur.render.backdrop) }}{% endif %}{% if cur.render.shoot and cur.render.shoot.style != "none" %} · {{ t("player.style", style=cur.render.shoot.style) }}{% endif %}{% if cur.render.shoot and cur.render.shoot.season != "unknown" %} · {{ cur.render.shoot.season }}{% endif %} · {{ t("player.seed", seed=cur.seed) }} · {{ cur.model }}{% if cur.render.seconds %} · {{ t("player.took", time=dur(cur.render.seconds)) }}{% endif %}{% if cur.check.auto %} · {{ t("player.picked_by_hand") }}{% elif cur.render.detail %} · {{ t("player.detail_used" if cur.render.detail.used else "player.detail_rejected") }}{% endif %}</p>
+  <div class="pic-summary small">
+    <span>{{ t("player.kit", kit=cur.render.kit) }}{% if cur.render.kit_source == "catalog" %} <em>{{ t("player.kit_catalog") }}</em>{% elif cur.render.kit_source == "bundled" %} <em>{{ t("player.kit_bundled") }}</em>{% elif cur.render.kit_known == false %} <em>{{ t("player.kit_fallback") }}</em>{% endif %}</span>
+    {% if cur.check.auto %}<span class="badge">{{ t("player.picked_by_hand") }}</span>
+    {% elif cur.render.detail %}<span class="badge {{ 'tone-ok' if cur.render.detail.used else 'tone-warn' }}">{{ t("player.detail_used" if cur.render.detail.used else "player.detail_rejected") }}</span>{% endif %}
+    {% if cur.render.seconds %}<span class="badge">{{ t("player.took", time=dur(cur.render.seconds)) }}</span>{% endif %}
+  </div>
   {% set ref = cur.render.reference %}
   {% if ref and ref.used %}
   <div class="ref">
@@ -140,7 +153,7 @@
       <figure class="cand {{ 'chosen' if chosen }}">
         {% if pickable or retry %}
         <form method="post" action="/players/{{ p.unique_id }}/pick">{% include "_player_action_fields.html" %}<input type="hidden" name="version" value="{{ cur.version }}"><input type="hidden" name="attempt" value="{{ c.attempt }}"><input type="hidden" name="index" value="{{ c.index }}">
-          <button class="pick" title="{{ tr('player.retry_publish' if retry else 'player.pick_title') }}"><img src="/files?path={{ c.path|urlencode }}&amp;size=192" loading="lazy" alt="{{ '' if retry else tr('player.pick_title') }}">{% if retry %}{{ t("player.retry_publish") }}{% endif %}</button>
+          <button class="pick" title="{{ tr('player.retry_publish' if retry else 'player.pick_title') }}"><img src="/files?path={{ c.path|urlencode }}&amp;size=192" loading="lazy" alt="{{ '' if retry else tr('player.pick_title') }}">{% if retry %}{{ t("player.retry_publish") }}{% else %}<span class="pick-label">{{ t("player.pick_title") }}</span>{% endif %}</button>
         </form>
         <a class="full" href="/files?path={{ c.path|urlencode }}" data-lightbox="candidates" data-caption="{{ p.name }} · v{{ cur.version }} · {{ tr('review.candidate', n=loop.index) }}" title="{{ tr('player.full_size') }}" aria-label="{{ tr('player.full_size') }}">⤢</a>
         {% else %}
@@ -151,17 +164,45 @@
           {% if auto %}<span class="b">{{ t("player.auto_pick") }}</span>{% endif %}
           <span class="b {{ 'ok' if c.passed is sameas true else 'bad' }}">{{ t("player.passed" if c.passed is sameas true else "player.failed") }}</span>
           <span class="b">{{ t("player.score", score="%.2f"|format(c.score)) }}</span>
-          {% for fl in c.failures %}<span class="b bad">{{ fl }}</span>{% endfor %}
+          {% for why in c.why %}<span class="b bad clip" data-tip="{{ why }}">{{ why }}</span>{% endfor %}
         </figcaption>
       </figure>
     {% endfor %}
   </div>
   {% endif %}
-  <details><summary>{{ t("player.prompt") }}</summary><pre>{{ cur.prompt }}
+  <details class="gen"><summary>{{ t("player.generation") }}</summary>
+    <p class="small">{{ t("player.pose", pose=cur.render.pose) }}{% if cur.render.backdrop %} · {{ t("player.backdrop", backdrop=cur.render.backdrop) }}{% endif %}{% if cur.render.shoot and cur.render.shoot.style != "none" %} · {{ t("player.style", style=cur.render.shoot.style) }}{% endif %}{% if cur.render.shoot and cur.render.shoot.season != "unknown" %} · {{ cur.render.shoot.season }}{% endif %} · {{ t("player.seed", seed=cur.seed) }} · {{ cur.model }}</p>
+    <pre>{{ cur.prompt }}
 
-negative: {{ cur.negative_prompt }}</pre></details>
+negative: {{ cur.negative_prompt }}</pre>
+  </details>
 </section>
 {% endif %}
+
+<section class="card sheet">
+  <h2>{{ t("player.sheet") }}{% if p.at_my_club and portrait_gender == "woman" %} {{ tip(t("player.sheet_tip", percent=(settings.my_club.round_eyes * 100)|round|int)) }}{% endif %}</h2>
+  {% if d.sheet %}
+    {# The traits drawn; "none" and no glasses say nothing. #}
+    <dl class="traits">
+      {% for k, v in d.sheet.fields.items() if k != "base_seed" and v not in ("none", none, false) %}
+        <div><dt>{{ t("trait." ~ k) if tr.has("trait." ~ k) else k|replace("_", " ") }}</dt><dd>{{ t("common.yes") if v is sameas true else v }}</dd>
+        {% if k == "expression" %}{% for l in d.leans if l.expression == v %}<dd class="muted small">{{ t("player.expression_lean", reasons=lean_reasons(l)) }}</dd>{% endfor %}{% endif %}</div>
+      {% endfor %}
+    </dl>
+    {% if p.at_my_club and eyes_round %}<p class="muted small">{{ t("player.eyes_round") }}</p>{% endif %}
+    <details class="tech"><summary>{{ t("player.sheet_details") }}</summary>
+      <table class="kv small">
+        {% if not d.sheet.man %}{% for k, v in d.sheet.fields.items() if k in trait_tables and v in trait_tables[k] and trait_tables[k][v].words %}
+          <tr><th>{{ t("trait." ~ k) if tr.has("trait." ~ k) else k|replace("_", " ") }}</th><td><code>{{ trait_tables[k][v].words }}</code></td></tr>
+        {% endfor %}{% endif %}
+        <tr><th>{{ t("player.base_seed") }}</th><td>{{ d.sheet.fields.base_seed }}</td></tr>
+        <tr><th>{{ t("player.version") }}</th><td>{{ d.sheet.version }} <span class="muted">({{ d.sheet.created_at[:10] }})</span></td></tr>
+      </table>
+    </details>
+  {% else %}
+    <p class="muted">{{ t("player.sheet_later") }}</p>
+  {% endif %}
+</section>
 
 {% if d.images|length > (1 if cur and not p.custom_override else 0) %}
 <section class="card">
@@ -191,19 +232,20 @@ negative: {{ cur.negative_prompt }}</pre></details>
 {{ editor(career) }}
 
 {% if d.jobs %}
-<section class="card">
-  <h2>{{ t("player.jobs") }}</h2>
+{# Folded unless a job is waiting, running or the latest failed (the route's jobs_open). #}
+<details class="fold-card jobs"{% if jobs_open %} open{% endif %}>
+  <summary>{{ t("player.jobs_count", count=d.jobs|length) }}</summary>
   <div class="table-wrap">
   <table class="list">
     <thead><tr><th>{{ t("col.job") }}</th><th>{{ t("col.group") }}</th><th>{{ t("col.status") }}</th><th>{{ t("col.why") }}</th><th>{{ t("col.updated") }}</th></tr></thead>
     <tbody>
     {% for j in d.jobs %}
       <tr><td>{{ t("kind." ~ j.kind) }}{{ t("player.requested") if j.manual }}</td><td>{{ grp(j.group_name) }}</td><td>{{ t("job_status." ~ j.status) }}</td>
-        <td class="why">{{ j.reason }}{% if j.problem %}{{ problem(j.problem) }}{% endif %}</td><td>{{ j.updated_at[:16]|replace("T", " ") }}</td></tr>
+        <td class="why">{{ job_reason(j.reason) }}{% if j.problem %}{{ problem(j.problem) }}{% endif %}</td><td>{{ j.updated_at[:16]|replace("T", " ") }}</td></tr>
     {% endfor %}
     </tbody>
   </table>
   </div>
-</section>
+</details>
 {% endif %}
 {% endblock %}

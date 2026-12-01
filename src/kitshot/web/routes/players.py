@@ -25,7 +25,13 @@ from kitshot.web.actions import BULK_ACTIONS, run_bulk
 from kitshot.web.dependencies import AppDependencies, form_career, need_career, translator_for
 from kitshot.web.filters import PlayerPageFilter
 from kitshot.web.forms import form_of
-from kitshot.web.messages import manual_error_text, manual_summary, problem_line, review_problem
+from kitshot.web.messages import (
+    check_failure_text,
+    manual_error_text,
+    manual_summary,
+    problem_line,
+    review_problem,
+)
 from kitshot.web.presentation import Presentation, portrait_gender, uses_reference
 from kitshot.web.responses import _redirect, back_to, wants_json
 
@@ -171,6 +177,14 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             raise HTTPException(404, t("msg.player.none", uid=uid))
         for job in detail["jobs"]:  # an error folded under what happened (Phase 12e)
             job["problem"] = review_problem(f"job-{job['id']}", job.get("error"), t)
+        current = detail["current"]
+        for c in current["check"].get("candidates", []) if current else []:
+            c["why"] = [check_failure_text(f, t) for f in c.get("failures", [])]
+        jobs = detail["jobs"]
+        # Jobs stay folded unless one needs a look: waiting, running, or the latest failed.
+        jobs_open = bool(jobs) and (
+            jobs[0]["status"] == "failed" or any(j["status"] in ("queued", "running") for j in jobs)
+        )
         p = detail["player"]
         group_for_redraw = p["group_name"] or (
             detail["current"]["group_name"] if detail["current"] else None
@@ -197,6 +211,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             photo_status=photo_index.status(conn),
             reference_kinds=REFERENCE_KINDS,
             groups=[g.value for g in Group],
+            jobs_open=jobs_open,
         )
 
     @router.post("/players/{uid}/{action}")

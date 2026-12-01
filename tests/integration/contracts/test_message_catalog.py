@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import string
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ from kitshot.core.classify import MY_CLUB_PARTS, WHERE_TEXT, WHO_TEXT, WHY_CODES
 from kitshot.core.cutoffs import SCOPES as LEAGUE_SCOPES
 from kitshot.core.domain import JOB_KINDS
 from kitshot.core.problems import KINDS as PROBLEM_KINDS
-from kitshot.core.records import CLUB_CHANGE_NUMBERS
+from kitshot.core.records import CLUB_CHANGE_NUMBERS, Personality
 from kitshot.core.settings_values import (
     ASPECT_CHOICES,
     CUTOFF_MODES,
@@ -32,6 +33,7 @@ from kitshot.core.settings_values import (
     PORTRAIT_FRAMINGS,
     THEME_CHOICES,
 )
+from kitshot.core.traits import LEANS
 from kitshot.core.whats_new import CATEGORIES as WHATS_NEW_CATEGORIES
 from kitshot.i18n import LANGUAGES, Translator, catalog
 from kitshot.persistence import club_queries
@@ -59,7 +61,7 @@ from kitshot.web.filters import (
     WHERE_FILTERS,
 )
 from kitshot.web.forms import TABS, editable_keys, settings_sections
-from kitshot.web.messages import CHECK_FAILURES
+from kitshot.web.messages import CHECK_FAILURES, JOB_REASONS
 from kitshot.web.queries import KIT_SOURCES
 from kitshot.web.routes.storage import ACTIONS as STORAGE_ACTIONS
 
@@ -257,6 +259,10 @@ def vocabulary_keys() -> list[str]:
     keys += [f"gallery.where_option.{k}" for k in WHERE_FILTERS]
     keys += [f"gallery.sort.{k}" for k in GALLERY_SORTS]
     keys += [f"review.failure.{key}" for _, key in CHECK_FAILURES]
+    # The player page (FEAT-002): job reasons, personality leans and attributes.
+    keys += [f"job_reason.{key}" for _, key in JOB_REASONS]
+    keys += [f"expression.{lean.expression}" for lean in LEANS]
+    keys += [f"personality_attr.{f.name}" for f in dataclass_fields(Personality)]
     keys += [f"club.tab.{k}" for k in club_queries.TABS]
     keys += [f"club.status.{k}" for k in club_queries.STATUS_FILTERS]
     keys += [f"club.origin.{k}" for k in club_queries.ORIGIN_FILTERS]

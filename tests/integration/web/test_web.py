@@ -344,7 +344,12 @@ def test_player_actions_read_the_settings_again_under_the_write_lock(
 
 def test_player_page_actions(env: Env) -> None:
     env.drain()
-    assert env.client.get(f"/players/{MINE}").status_code == 200
+    page = env.client.get(f"/players/{MINE}")
+    assert page.status_code == 200
+    # The pin applies when chosen (FEAT-002), by its own hook: data-autosave is the Settings
+    # pages', whose script would take the form over and never send it.
+    assert 'class="inline pin" data-submit-on-change>' in page.text
+    assert "data-autosave" not in page.text
     assert env.client.get("/players/424242").status_code == 404
 
     text = follow(env, post_player_action(env.client, f"/players/{STAR}/new-picture"))
@@ -367,14 +372,59 @@ def test_player_page_actions(env: Env) -> None:
 
 
 def test_player_page_shows_personality_and_what_it_weights(env: Env) -> None:
-    text = env.client.get(f"/players/{STAR}").text
-    assert "Pressure 17" in text and "Temperament 4" in text
-    assert "high pressure → confident" in unescape(text)
-    assert "temperament →" not in unescape(text)  # low temperament weights nothing
+    text = unescape(env.client.get(f"/players/{STAR}").text)
+    # The leans in plain words; the eight attributes folded below them (FEAT-002).
+    assert '<span class="lean">high pressure → confident</span>' in text
+    assert "temperament →" not in text  # low temperament weights nothing
+    stats = text[text.index('<details class="stats">') : text.index("</details>")]
+    assert "Pressure 17" in stats and "Temperament 4" in stats
+    korean = unescape(env.client.get(f"/players/{STAR}", headers=KOREAN_WINDOWS).text)
+    assert '<span class="lean">압박감 대처 높음 → 자신감</span>' in korean
+    assert "압박감 대처 17" in korean
     mine = env.client.get(f"/players/{MINE}").text
-    assert "unknown until the next sync" in mine and "Personality favours" not in mine
+    assert "unknown until the next sync" in mine and 'class="lean"' not in mine
+    # Hide CA/PA hides FM's hidden attributes too, but not what they lean.
+    with closing(env.conn()) as conn:
+        set_overrides(conn, {"display.hide_abilities": True}, env.config)
+    hidden = unescape(env.client.get(f"/players/{STAR}").text)
+    assert "high pressure → confident" in hidden and "Pressure 17" not in hidden
     env.drain()  # MINE gets a sheet; at my club the page states the round-eye share
     assert "20% of sharp eyes are drawn round" in env.client.get(f"/players/{MINE}").text
+
+
+def test_player_page_words_jobs_and_folds_them_while_nothing_waits(env: Env) -> None:
+    """FEAT-002: job reasons in the page's language; Jobs folded once nothing waits."""
+    page = unescape(env.client.get(f"/players/{MINE}").text)
+    assert '<details class="fold-card jobs" open>' in page  # the first picture is queued
+    assert "<summary>Jobs (1)</summary>" in page and '<td class="why">first picture' in page
+    env.drain()
+    follow(env, post_player_action(env.client, f"/players/{MINE}/new-face"))
+    env.drain()
+    page = unescape(env.client.get(f"/players/{MINE}").text)
+    assert '<details class="fold-card jobs">' in page and "<summary>Jobs (2)</summary>" in page
+    assert '<td class="why">requested: new face' in page
+    korean = unescape(env.client.get(f"/players/{MINE}", headers=KOREAN_WINDOWS).text)
+    assert '<td class="why">요청: 새 얼굴' in korean and '<td class="why">첫 그림' in korean
+    # The character's "none" traits are left out; its prompt words and seed are folded.
+    sheet = page[page.index('<section class="card sheet">') :]
+    sheet = sheet[: sheet.index("</section>")]
+    traits, tech = sheet.split('<details class="tech">')
+    assert ">none<" not in traits and "base seed" not in traits
+    assert "base seed" in tech and "<code>" in tech
+
+
+def test_job_reasons_are_worded_from_their_codes() -> None:
+    from kitshot.i18n import Translator
+    from kitshot.web.messages import job_reason_text
+
+    en, ko = Translator("en"), Translator("ko")
+    assert job_reason_text("promoted to A from B", en) == "moved up to Detailed from Standard"
+    assert job_reason_text("promoted to A from B", ko) == "표준에서 정밀로 승격"
+    assert job_reason_text("requested: generate as C", en) == "requested: draw in Light"
+    assert job_reason_text("age band W01 to W02", en).startswith("age look ")
+    assert "W01" not in job_reason_text("age band W01 to W02", ko)
+    assert job_reason_text("something new", ko) == "something new"  # as stored
+    assert job_reason_text(None, en) == ""
 
 
 def test_restore_an_earlier_picture_from_the_history(env: Env) -> None:
@@ -421,8 +471,8 @@ def test_player_page_displays_the_sampled_fm_colours(env: Env) -> None:
     assert sheet.hair_shade is not None and sheet.skin_tone is not None
     page = env.client.get(f"/players/{MINE}")
     assert page.status_code == 200
-    assert f"<td>{sheet.hair_shade}</td>" in page.text
-    assert f"<td>{skin_shade(sheet.skin_tone)}</td>" in page.text
+    assert f"<dd>{sheet.hair_shade}</dd>" in page.text
+    assert f"<dd>{skin_shade(sheet.skin_tone)}</dd>" in page.text
 
 
 def test_male_portrait_opens_with_its_own_sheet_and_gender(env: Env) -> None:
@@ -878,7 +928,7 @@ def test_photos_on_the_players_pages_and_the_dashboard(env: Env) -> None:
     detail = env.client.get(f"/players/{STAR}").text
     assert "none: FM27 shows a silhouette" in detail
     assert "Pre-existing, no photo: CA 185 (165+)" in detail  # worded from its codes
-    assert re.search(r"Photo</th><td>\s*FM27's\s*</td>", env.client.get(f"/players/{MINE}").text)
+    assert re.search(r"Photo</dt><dd>\s*FM27's\s*</dd>", env.client.get(f"/players/{MINE}").text)
 
     status = env.client.get("/status").text
     assert "1 of them in a group" in status
