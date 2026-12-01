@@ -578,7 +578,8 @@ def cmd_worker(args: argparse.Namespace, settings: Settings, gpu: Gpu, out: Text
     import faulthandler
     import signal
 
-    from kitshot.runtime.worker_process import protocol_streams, serve_child
+    from kitshot.platform.pipes import protocol_streams
+    from kitshot.runtime.worker_child import serve_child
 
     commands: Iterable[str] = sys.stdin
     process = out is sys.stdout

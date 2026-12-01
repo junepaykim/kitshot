@@ -32,7 +32,8 @@ import time
 from pathlib import Path
 
 from kitshot.persistence.jobs import Job
-from kitshot.runtime.worker_process import encode, job_to_json
+from kitshot.platform.pipes import encode
+from kitshot.runtime.worker_wire import job_to_json
 
 
 def send(message: dict) -> None:

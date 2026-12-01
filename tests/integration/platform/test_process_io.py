@@ -17,7 +17,8 @@ from kitshot.desktop.app_window import WindowProcess
 from kitshot.platform import pipes
 from kitshot.platform.pipes import JsonWriter, wait_result
 from kitshot.runtime.contracts import LogLine, WorkerStatus
-from kitshot.runtime.worker_process import ChildLink, WorkerProxy
+from kitshot.runtime.worker_child import ChildLink
+from kitshot.runtime.worker_process import WorkerProxy
 from kitshot.setup import models
 
 

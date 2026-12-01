@@ -1150,7 +1150,7 @@ def test_an_idle_worker_says_what_it_holds_back(env: Env) -> None:
 
 @dataclass
 class RecordingLink:
-    """Stands in for worker_process.ChildLink."""
+    """Stands in for worker_child.ChildLink."""
 
     lines: list[LogLine] = field(default_factory=list)
     statuses: list[WorkerStatus] = field(default_factory=list)

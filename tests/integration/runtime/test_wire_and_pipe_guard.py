@@ -19,7 +19,8 @@ from kitshot.core.records import Personality
 from kitshot.platform.pipes import decode
 from kitshot.runtime import sync_process
 from kitshot.runtime.contracts import LogLine, WorkerStatus
-from kitshot.runtime.worker_process import ChildLink, status_from_json, status_to_json
+from kitshot.runtime.worker_child import ChildLink
+from kitshot.runtime.worker_wire import status_from_json, status_to_json
 
 LINKS: dict[str, Callable[[Any], Any]] = {"worker": ChildLink, "sync": sync_process._Link}
 

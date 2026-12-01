@@ -30,19 +30,17 @@ from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import WorkerBusy, worker_lock
 from kitshot.platform import procs
-from kitshot.runtime import worker_process
+from kitshot.platform.pipes import decode, encode
+from kitshot.runtime import worker_child, worker_process
 from kitshot.runtime.contracts import Exit, LogLine, WorkerStatus
 from kitshot.runtime.supervision import RestartPolicy
+from kitshot.runtime.worker_child import ChildLink
 from kitshot.runtime.worker_process import (
-    ChildLink,
     WorkerProxy,
-    decode,
     describe_exit,
-    encode,
-    status_from_json,
-    status_to_json,
     worker_command,
 )
+from kitshot.runtime.worker_wire import status_from_json, status_to_json
 
 FAST = RestartPolicy(backoff=(0.05,))
 
@@ -658,7 +656,7 @@ def test_overtaken_generate_now_commands_and_completions_leave_the_latest_click(
 
     # Concurrent clicks can reach the child's pipe in the opposite order.
     svc = Mock(spec=WorkerService)
-    worker_process._read_commands([encode(latest), encode(earlier), encode(latest)], svc)
+    worker_child._read_commands([encode(latest), encode(earlier), encode(latest)], svc)
     assert svc.generate_now.call_args_list == [call(22, latest["request_id"])]
 
     # The first job can also finish while the newer click is travelling to the child.

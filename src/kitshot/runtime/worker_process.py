@@ -46,34 +46,23 @@ import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from contextlib import ExitStack, closing
-from functools import partial
 from pathlib import Path
-from queue import Queue
-from typing import Any, TextIO
+from typing import Any
 from uuid import uuid4
 
 from kitshot.core.job_records import Job
-from kitshot.core.kit_values import KitError, KitTable
-from kitshot.core.settings_values import Settings
-from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db, jobs, publication
 from kitshot.pipeline.worker import WorkerBusy, worker_lock
 from kitshot.platform import procs
-from kitshot.platform.pipes import (  # noqa: F401 - also used from here by the tests and cli
-    PIPE_POLL_SECONDS,
+from kitshot.platform.pipes import (  # noqa: F401 - fd_lines also used by tests
     JsonWriter,
-    PipeLink,
     decode,
-    encode,
     fd_lines,
-    pipe_reader,
-    protocol_streams,
 )
 from kitshot.platform.procs import describe_exit
-from kitshot.render.renderer import Renderer, Tagger
 from kitshot.runtime.companion_process import (
     DRAIN_TIMEOUT,
     SESSION_ENV,
@@ -81,20 +70,18 @@ from kitshot.runtime.companion_process import (
 )
 from kitshot.runtime.companion_rpc import (
     CompanionDisconnected,
-    RemoteCompanion,
-    Requests,
     exception_fields,
 )
-from kitshot.runtime.contracts import LOG_LEVELS, Exit, GenerateNow, LogLevel, LogLine, WorkerStatus
+from kitshot.runtime.contracts import GenerateNow, LogLevel, LogLine, WorkerStatus
 from kitshot.runtime.logging import LOG_LINES, PYTHON_LEVELS, stamp, utc_now
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS, SKIP_TIMEOUT
 from kitshot.runtime.supervision import DEFAULT_POLICY, FailureHistory, RestartPolicy
 from kitshot.runtime.worker_service import (
     PAUSED_EXIT,
     STOPPED_EXIT,
-    WorkerService,
     current_queue_career,
 )
+from kitshot.runtime.worker_wire import job_from_json, line_from_json, status_from_json
 
 STOP_TIMEOUT = 5.0
 """Quit waits this long for the worker process to end, then ends it. A process drawing a job
@@ -119,289 +106,6 @@ child_logger = logging.getLogger("kitshot.child")
 """The parent writes the child's log records here, so they reach the same log file."""
 
 
-def job_to_json(job: Job | None) -> dict[str, Any] | None:
-    return None if job is None else dataclasses.asdict(job)
-
-
-def job_from_json(data: dict[str, Any] | None) -> Job | None:
-    if data is None:
-        return None
-    from kitshot.pipeline.draw_files import job_from_wire
-
-    return job_from_wire(data)
-
-
-_STATUS_FIELDS = (
-    "state",
-    "detail",
-    "paused",
-    "gpu_fault",
-    "generate_now",
-    "models_loaded",
-    "done",
-    "failed",
-    "last_error",
-)
-_STATUS_EXTRAS = ("reason", "values", "since")
-"""Phase 12c's reason code, its values and the time the state began; optional on reading."""
-
-
-def status_to_json(status: WorkerStatus) -> dict[str, Any]:
-    """The status without its log: log lines travel one by one."""
-    data = {name: getattr(status, name) for name in (*_STATUS_FIELDS, *_STATUS_EXTRAS)}
-    for name in ("cpu_stage", "cpu_pending", "cpu_pack_due", "cpu_last_error", "cpu_active_error"):
-        if value := getattr(status, name):
-            data[name] = value
-    data["current"] = job_to_json(status.current)
-    return data
-
-
-def status_from_json(data: dict[str, Any]) -> WorkerStatus:
-    return WorkerStatus(
-        current=job_from_json(data.get("current")),
-        log=(),
-        reason=str(data.get("reason") or ""),
-        values=dict(data.get("values") or {}),
-        since=data.get("since"),
-        cpu_stage=data.get("cpu_stage"),
-        cpu_pending=int(data.get("cpu_pending", 0)),
-        cpu_pack_due=bool(data.get("cpu_pack_due", False)),
-        cpu_last_error=data.get("cpu_last_error"),
-        cpu_active_error=data.get("cpu_active_error"),
-        **{name: data[name] for name in _STATUS_FIELDS},
-    )
-
-
-def line_to_json(line: LogLine) -> dict[str, Any]:
-    """A log line for the pipe; the level only when it is not "info"."""
-    data: dict[str, Any] = {"type": "line", "time": line.time, "text": line.text}
-    if line.level != "info":
-        data["level"] = line.level
-    return data
-
-
-def line_from_json(data: dict[str, Any]) -> LogLine:
-    level = data.get("level") or "info"
-    return LogLine(
-        str(data.get("time") or stamp()),
-        str(data["text"]),
-        level if level in LOG_LEVELS else "info",
-    )
-
-
-class ChildLink(PipeLink):
-    """The child's runtime.contracts.Link implementation: messages to the parent."""
-
-    def __init__(self, out: TextIO) -> None:
-        super().__init__(out)
-        self._last_status: dict[str, Any] | None = None
-
-    def line(self, line: LogLine) -> None:
-        self.send(line_to_json(line))
-
-    def status(self, read: Callable[[], WorkerStatus]) -> None:
-        # Read and send under one lock, so two threads cannot send in the wrong order.
-        with self._lock:
-            data = status_to_json(read())
-            if data != self._last_status:
-                self._last_status = data
-                self.send({"type": "status", "status": data})
-
-    def generate_now_finished(self, request_id: int) -> None:
-        self.send({"type": "generate-now-finished", "request_id": request_id})
-
-    def skip_result(self, request: str, job: int, revision: int, applied: bool | None) -> None:
-        self.send(
-            {
-                "type": "skip-result",
-                "request_id": request,
-                "job": job,
-                "revision": revision,
-                "applied": applied,
-            }
-        )
-
-    def exit(self, ex: Exit) -> None:
-        self.send(
-            {"type": "exit", "reason": ex.reason, "message": ex.message, "job": job_to_json(ex.job)}
-        )
-
-
-class _ForwardHandler(logging.Handler):
-    """Sends the child's "kitshot" log records to the parent, tracebacks included."""
-
-    def __init__(self, link: ChildLink) -> None:
-        super().__init__(logging.INFO)
-        self._link = link
-        self.setFormatter(logging.Formatter("%(message)s"))
-
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            self._link.send({"type": "log", "level": record.levelno, "text": self.format(record)})
-        except Exception:  # noqa: BLE001 - logging must never raise
-            self.handleError(record)
-
-
-def _apply_skips(
-    skips: Queue[dict[str, Any] | None],
-    svc: WorkerService,
-    exit_now: Callable[[int], Any],
-    link: ChildLink | None,
-) -> None:
-    for message in iter(skips.get, None):
-        job_id, revision = message.get("job"), message.get("revision")
-        if not isinstance(job_id, int):
-            continue
-        acknowledge = None
-        if link is not None and (request := message.get("request_id")):
-            acknowledge = partial(link.skip_result, request, job_id, revision)
-        try:
-            skipped = svc.skip(job_id, exit_now, revision=revision, acknowledge=acknowledge)
-        except Exception:
-            logger.exception("Could not skip job %d", job_id)
-            if acknowledge is not None:
-                acknowledge(None)
-        else:
-            if not skipped:
-                logger.info("worker process: job %d is not being drawn: no skip", job_id)
-
-
-def _read_commands(
-    commands: Iterable[str],
-    svc: WorkerService,
-    exit_now: Callable[[int], Any] = os._exit,
-    link: ChildLink | None = None,
-) -> None:
-    # Keep Skip requests in arrival order while Pause and Quit can interrupt a stalled Skip.
-    skips: Queue[dict[str, Any] | None] = Queue()
-    threading.Thread(
-        target=_apply_skips, args=(skips, svc, exit_now, link), name="kitshot-skips", daemon=True
-    ).start()
-    last_request_id = 0
-    try:
-        for raw in commands:
-            message = decode(raw)
-            match message.get("cmd") if message else None:
-                case "pause":
-                    svc.pause(exit_now)
-                case "resume":
-                    svc.resume()
-                case "generate-now":
-                    career_id, request_id = message.get("career_id"), message.get("request_id")
-                    # Concurrent clicks can reach the pipe in the opposite order.
-                    if (
-                        type(career_id) is int
-                        and type(request_id) is int
-                        and request_id > last_request_id
-                    ):
-                        last_request_id = request_id
-                        svc.generate_now(career_id, request_id)
-                case "wake":
-                    svc.wake()
-                case "skip":
-                    skips.put(message)
-                case "stop":
-                    break
-                case _:
-                    logger.warning("worker process: not a command: %r", raw[:200])
-    except (OSError, ValueError):
-        pass  # the pipe broke: the parent is gone
-    finally:
-        skips.put(None)
-    svc.stop_now(exit_now)
-
-
-def _route_replies(
-    commands: Iterable[str], requests: Requests, controls: Queue[str | None], link: ChildLink
-) -> None:
-    # Deliver CPU replies even while another thread is handling a control command.
-    try:
-        for raw in commands:
-            message = decode(raw)
-            if message and message.get("cmd") == "cpu-reply":
-                requests.receive(message)
-            else:
-                controls.put(raw)
-    finally:
-        link.send({"type": "input-closed"})
-        requests.disconnect()
-        controls.put(None)
-
-
-def serve_child(
-    settings: Settings,
-    *,
-    defaults_path: Path | None,
-    renderer_factory: Callable[[str], Renderer],
-    tagger_factory: Callable[[], Tagger],
-    fm_check: Callable[[], bool | None],
-    commands: Iterable[str],
-    out: TextIO,
-    generate_now: bool = False,
-    kits: KitTable | None = None,
-    models_ready: Callable[[str], bool] | None = None,
-    exit_now: Callable[[int], Any] = os._exit,
-) -> Exit:
-    """`kitshot worker`: run the worker loop, talking to the parent, until it ends. Returns
-    why it ended, as told to the parent. Pause and Quit while a job is drawn call `exit_now`."""
-    link = ChildLink(out)
-    handler = _ForwardHandler(link)
-    saved = logger.level, logger.propagate
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
-    try:
-        if kits is None:
-            try:
-                kits = load_kits(
-                    data_dir=settings.paths.data_dir,
-                    install_dir=settings.paths.fm_install_dir,
-                )
-            except KitError as exc:
-                ex = Exit("crashed", f"kits: {exc}")
-                link.exit(ex)
-                return ex
-        remote = None
-        if session := os.environ.get(SESSION_ENV):
-            requests = Requests(link.send, session)
-            remote = RemoteCompanion(requests, settings.paths.data_dir)
-            controls: Queue[str | None] = Queue()
-            threading.Thread(
-                target=_route_replies,
-                args=(commands, requests, controls, link),
-                name="kitshot-replies",
-                daemon=True,
-            ).start()
-            commands = iter(controls.get, None)
-        svc = WorkerService(
-            settings.paths.db_path,
-            renderer_factory=renderer_factory,
-            tagger_factory=tagger_factory,
-            defaults_path=defaults_path,
-            kits=kits,
-            fm_check=fm_check,
-            generate_now=generate_now,
-            link=link,
-            companion=remote,
-            models_ready=models_ready,
-        )
-        reader = threading.Thread(
-            target=_read_commands,
-            args=(commands, svc, exit_now, link),
-            name="kitshot-commands",
-            daemon=True,
-        )
-        reader.start()
-        svc.run()
-        ex = svc.exit or Exit("stopped")
-        link.exit(ex)
-        return ex
-    finally:
-        logger.removeHandler(handler)
-        logger.setLevel(saved[0])
-        logger.propagate = saved[1]
-
-
 def worker_command(program: Sequence[str] | None = None, config: Path | None = None) -> list[str]:
     """The command line that starts `kitshot worker`: this Python, unless `program` says."""
     return procs.cli_command(program, "worker", config=config)
@@ -409,6 +113,73 @@ def worker_command(program: Sequence[str] | None = None, config: Path | None = N
 
 def _times(n: int) -> str:
     return {1: "once", 2: "twice"}.get(n, f"{n} times")
+
+
+@dataclasses.dataclass
+class _CpuMirror:
+    """Mirrored state and counters for the active CPU companion. Caller holds WorkerProxy._lock."""
+
+    revision: int = 0
+    completed: int = 0
+    done: int = 0
+    failed: int = 0
+    polled_done: int = 0
+    polled_failed: int = 0
+    unconfirmed: dict[str, tuple[int, int]] = dataclasses.field(default_factory=dict)
+    stage: str | None = None
+    pending: int = 0
+    pack_due: bool = False
+    error: str | None = None
+    active_error: str | None = None
+
+    def observe(self, state: dict[str, Any]) -> bool:
+        """Apply a companion state snapshot; return True when completed work advanced."""
+        if state["revision"] < self.revision:
+            return False
+        self.revision = state["revision"]
+        self.stage = state["stage"]
+        self.pending = state["pending"]
+        self.pack_due = state.get("pack_due", False)
+        self.error = state["error"] or self.error
+        self.active_error = state.get("active_error")
+        advanced = False
+        completed = state.get("completed", 0)
+        if completed > self.completed:
+            self.completed = completed
+            advanced = True
+        self.done = max(self.done, state["done"])
+        self.failed = max(self.failed, state["failed"])
+        return advanced
+
+    def accept_poll(self, state: dict[str, Any], reported: set[str]) -> None:
+        self.polled_done, self.polled_failed = state["done"], state["failed"]
+        outstanding = set(state["ticket_ids"]) - reported
+        self.unconfirmed = {key: job for key, job in self.unconfirmed.items() if key in outstanding}
+
+    def track_master(self, claim: str, job_id: int, revision: int) -> None:
+        self.unconfirmed[claim] = (job_id, revision)
+
+    def record_error(self, message: str) -> None:
+        self.error = message
+        self.active_error = message
+
+    def recovery_snapshot(self) -> tuple[tuple[tuple[int, int], ...], int, int]:
+        return tuple(self.unconfirmed.values()), self.polled_done, self.polled_failed
+
+    def apply_recovery(self, pack_due: bool, done: int, failed: int) -> None:
+        self.pack_due = pack_due
+        self.done = max(self.done, done)
+        self.failed = max(self.failed, failed)
+
+    def reset_session(self) -> tuple[int, int]:
+        done, failed = self.done, self.failed
+        self.done = self.failed = self.pending = 0
+        self.revision = 0
+        self.completed = 0
+        self.polled_done = self.polled_failed = 0
+        self.unconfirmed.clear()
+        self.stage = None
+        return done, failed
 
 
 class WorkerProxy:
@@ -436,16 +207,7 @@ class WorkerProxy:
         )
         self._cpu: CompanionChild | None = None
         self._cpu_dead = threading.Event()
-        self._cpu_revision = 0
-        self._cpu_completed = 0
-        self._cpu_done = self._cpu_failed = 0
-        self._polled_done = self._polled_failed = 0
-        self._unconfirmed: dict[str, tuple[int, int]] = {}
-        self._cpu_stage: str | None = None
-        self._cpu_pending = 0
-        self._cpu_pack_due = False
-        self._cpu_error: str | None = None
-        self._cpu_active_error: str | None = None
+        self._mirror = _CpuMirror()
         self._finalizer_error: str | None = None  # identifies this GPU session's error exit
         self._cpu_failures = 0
         self._session = ""
@@ -606,7 +368,7 @@ class WorkerProxy:
     def status(self) -> WorkerStatus:
         with self._lock:
             child = self._child_status if self._child is not None else None
-            pack_due = self._cpu_pack_due
+            pack_due = self._mirror.pack_due
             if child is not None:
                 state, detail, current = child.state, child.detail, child.current
                 models, done, failed = child.models_loaded, child.done, child.failed
@@ -631,13 +393,13 @@ class WorkerProxy:
                 generate_now=self._generate_now is not None,
                 generate_now_career_id=self._generate_now.career_id if self._generate_now else None,
                 models_loaded=models,
-                done=self._done + (self._cpu_done if self._cpu is not None else done),
-                failed=self._failed + (self._cpu_failed if self._cpu is not None else failed),
-                cpu_stage=self._cpu_stage,
-                cpu_pending=self._cpu_pending,
+                done=self._done + (self._mirror.done if self._cpu is not None else done),
+                failed=self._failed + (self._mirror.failed if self._cpu is not None else failed),
+                cpu_stage=self._mirror.stage,
+                cpu_pending=self._mirror.pending,
                 cpu_pack_due=pack_due,
-                cpu_last_error=self._cpu_error,
-                cpu_active_error=self._cpu_active_error,
+                cpu_last_error=self._mirror.error,
+                cpu_active_error=self._mirror.active_error,
                 last_error=last_error,
                 log=tuple(self._log),
                 reason=reason,
@@ -814,18 +576,12 @@ class WorkerProxy:
             self.log(message, "error")
             self._recover_cpu_state()
             with self._lock:
-                self._cpu_error = message
-                self._cpu_active_error = message
+                self._mirror.record_error(message)
         finally:
             with self._lock:
-                self._done += self._cpu_done
-                self._failed += self._cpu_failed
-                self._cpu_done = self._cpu_failed = self._cpu_pending = 0
-                self._cpu_revision = 0
-                self._cpu_completed = 0
-                self._polled_done = self._polled_failed = 0
-                self._unconfirmed.clear()
-                self._cpu_stage = None
+                done, failed = self._mirror.reset_session()
+                self._done += done
+                self._failed += failed
                 self._cpu = None
             self._cpu_dead.clear()
 
@@ -833,8 +589,7 @@ class WorkerProxy:
         # A finalizer can die after COMMIT and before reporting the outcome. Only the
         # unconfirmed masters (bounded by the tickets) could add to the last full poll.
         with self._lock:
-            masters = tuple(self._unconfirmed.values())
-            done, failed = self._polled_done, self._polled_failed
+            masters, done, failed = self._mirror.recovery_snapshot()
         pack_due = True  # Keep the notice pending until publication can be confirmed.
         try:
             # Cleanup has spent its drain budget. Read committed state without waiting for
@@ -852,26 +607,12 @@ class WorkerProxy:
         except (OSError, sqlite3.Error):
             logger.warning("Could not reconcile interrupted companion state", exc_info=True)
         with self._lock:
-            self._cpu_pack_due = pack_due
-            self._cpu_done = max(self._cpu_done, done)
-            self._cpu_failed = max(self._cpu_failed, failed)
+            self._mirror.apply_recovery(pack_due, done, failed)
 
     def _observe(self, state: dict) -> None:
         with self._lock:
-            if state["revision"] < self._cpu_revision:
-                return
-            self._cpu_revision = state["revision"]
-            self._cpu_stage = state["stage"]
-            self._cpu_pending = state["pending"]
-            self._cpu_pack_due = state.get("pack_due", False)
-            self._cpu_error = state["error"] or self._cpu_error
-            self._cpu_active_error = state.get("active_error")
-            completed = state.get("completed", 0)
-            if completed > self._cpu_completed:
-                self._cpu_completed = completed
+            if self._mirror.observe(state):
                 self._cpu_failures = 0
-            self._cpu_done = max(self._cpu_done, state["done"])
-            self._cpu_failed = max(self._cpu_failed, state["failed"])
 
     def _accept_poll(self, state: dict, *, report: bool = False) -> None:
         self._observe(state)
@@ -884,11 +625,7 @@ class WorkerProxy:
                 self._finalizer_error = f"Job {item['job_id']}: {item['error']}"
                 self._last_error = self._finalizer_error
                 self._paused = True
-            self._polled_done, self._polled_failed = state["done"], state["failed"]
-            outstanding = set(state["ticket_ids"]) - reported
-            self._unconfirmed = {
-                key: job for key, job in self._unconfirmed.items() if key in outstanding
-            }
+            self._mirror.accept_poll(state, reported)
         if report:
             for outcome in state["outcomes"]:
                 self.log(f"{outcome['job']['name']}: {outcome['message']}")
@@ -939,14 +676,14 @@ class WorkerProxy:
                 error = f"Could not start CPU companion: {exc}"
                 self.log(error, "error")
                 with self._lock:
-                    self._cpu_error = self._cpu_active_error = error
+                    self._mirror.record_error(error)
                 self._lost_cpu()
                 return
         args = message["args"]
         if method == "master":
             job = args["record"]["job"]
             with self._lock:
-                self._unconfirmed[args["claim"]] = (job["id"], job["revision"])
+                self._mirror.track_master(args["claim"], job["id"], job["revision"])
         try:
             future = self._cpu.requests.request(method, **args)
         except ConnectionError:
