@@ -24,19 +24,16 @@ from kitshot.cli import cmd_models
 from kitshot.core.settings_values import IMAGE_MODELS, MODEL_CHOICES
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings, set_override
-from kitshot.setup import models
-from kitshot.setup.models import (
-    HubCache,
-    ModelDownload,
+from kitshot.setup import model_catalog, model_download, models
+from kitshot.setup.model_catalog import (
     ModelFile,
-    child_env,
     files_for,
     gigabytes,
     missing,
-    run_child,
-    status,
     total_size,
 )
+from kitshot.setup.model_download import ModelDownload, child_env, run_child
+from kitshot.setup.models import HubCache, status
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
@@ -61,7 +58,7 @@ SMALL = (
 @pytest.fixture
 def small(monkeypatch: pytest.MonkeyPatch) -> str:
     """A made-up model "small" whose files are SMALL."""
-    monkeypatch.setitem(models.MODELS, "small", SMALL)
+    monkeypatch.setitem(model_catalog.MODELS, "small", SMALL)
     return "small"
 
 
@@ -135,7 +132,9 @@ def test_each_model_downloads_the_files_it_loads() -> None:
             "SmilingWolf/wd-eva02-large-tagger-v3": TAGGER,
         },
     }
-    assert list(models.MODELS) == list(MODEL_CHOICES) and set(models.MODELS) == set(expected)
+    assert list(model_catalog.MODELS) == list(MODEL_CHOICES) and set(model_catalog.MODELS) == set(
+        expected
+    )
     for model, repos in expected.items():
         files = files_for(model)
         assert [f.label for f in files] == list(dict.fromkeys(f.label for f in files))
@@ -144,15 +143,15 @@ def test_each_model_downloads_the_files_it_loads() -> None:
         }, model
         assert list(dict.fromkeys(f.repo for f in files)) == list(repos)  # the model first
     image_repos = {repo for repos in expected.values() for repo in repos}
-    assert models.CUTOUT_FILE.repo not in image_repos
-    assert set(models.REPOS) == image_repos | {models.CUTOUT_FILE.repo}
+    assert model_catalog.CUTOUT_FILE.repo not in image_repos
+    assert set(model_catalog.REPOS) == image_repos | {model_catalog.CUTOUT_FILE.repo}
     with pytest.raises(ValueError, match="no image model"):
         files_for("flux")
 
 
 def test_every_model_the_settings_offer_has_a_list() -> None:
-    assert set(MODEL_CHOICES) <= set(models.MODELS)
-    assert models.DEFAULT_MODEL == load_settings().style.model == "realvis"
+    assert set(MODEL_CHOICES) <= set(model_catalog.MODELS)
+    assert model_catalog.DEFAULT_MODEL == load_settings().style.model == "realvis"
 
 
 def test_the_files_are_those_the_code_loads() -> None:
@@ -176,16 +175,20 @@ def test_the_files_are_those_the_code_loads() -> None:
     assert zimage.ZImageRenderer.negative_prompt is IMAGE_MODELS["zimage_turbo"].negative
     assert not hasattr(renderer.SdxlRenderer, "reference_adapter")  # SDXL takes a reference
     assert renderer.REALVIS.variant == "fp16"
-    weights = [f.filename for f in models.REALVIS_FILES if f.filename.endswith(".safetensors")]
+    weights = [
+        f.filename for f in model_catalog.REALVIS_FILES if f.filename.endswith(".safetensors")
+    ]
     assert len(weights) == 4 and all(name.endswith(".fp16.safetensors") for name in weights)
 
 
 def test_the_downloads_sizes() -> None:
-    sizes = {model: gigabytes(total_size(files_for(model))) for model in models.MODELS}
+    sizes = {model: gigabytes(total_size(files_for(model))) for model in model_catalog.MODELS}
     assert sizes == {"animagine": "11.6 GB", "realvis": "11.6 GB", "zimage_turbo": "34.1 GB"}
     # The README states the default model's download.
     assert sizes["animagine"] in (ROOT / "README.md").read_text(encoding="utf-8")
-    assert total_size(models.ZIMAGE_TURBO_FILES) == 32_848_305_294  # "about 33 GB" (decisions)
+    assert (
+        total_size(model_catalog.ZIMAGE_TURBO_FILES) == 32_848_305_294
+    )  # "about 33 GB" (decisions)
     assert gigabytes(640_000_000) == "640 MB"
 
 
@@ -286,11 +289,11 @@ def test_only_the_selected_models_files_are_asked_for(tmp_path: Path) -> None:
     cache = HubCache(tmp_path)
     assert status("animagine", cache).ready
     realvis = status("realvis", cache)
-    assert realvis.missing == models.REALVIS_FILES
-    assert realvis.missing_repos() == [models.REALVIS]
+    assert realvis.missing == model_catalog.REALVIS_FILES
+    assert realvis.missing_repos() == [model_catalog.REALVIS]
     assert gigabytes(realvis.missing_bytes) == "6.9 GB"
     zimage = status("zimage_turbo", cache)
-    assert zimage.missing == models.ZIMAGE_TURBO_FILES
+    assert zimage.missing == model_catalog.ZIMAGE_TURBO_FILES
     assert gigabytes(zimage.missing_bytes) == "32.8 GB"
     with pytest.raises(ValueError):
         status("flux", cache)
@@ -315,7 +318,7 @@ def test_status_reads_each_repository_reference_once_per_call(
     snapshot = Mock(wraps=cache.snapshot)
     monkeypatch.setattr(cache, "snapshot", snapshot)
     files = (SMALL[1], SMALL[2], SMALL[0])  # interleave the two repositories
-    monkeypatch.setitem(models.MODELS, "mixed", files)
+    monkeypatch.setitem(model_catalog.MODELS, "mixed", files)
 
     assert status("mixed", cache).missing == files
     assert sorted(c.args[0] for c in snapshot.call_args_list) == ["org/one", "org/two"]
@@ -413,7 +416,7 @@ def test_the_child_waits_for_the_snapshot_reference_before_retrying(
 
     fetch = Mock(side_effect=download)
     sleep = Mock(side_effect=lambda _: ref.write_text(COMMIT, encoding="utf-8"))
-    monkeypatch.setattr(models.time, "sleep", sleep)
+    monkeypatch.setattr(model_download.time, "sleep", sleep)
     out = io.StringIO()
     assert run_child(out, cache=cache, files=[f], fetch=fetch) == 0
     fetch.assert_called_once_with(f)
@@ -440,7 +443,7 @@ def test_the_child_retries_only_the_missing_file_and_waits_for_it(
         if fetched.count(delayed) == 2:
             put(tmp_path, delayed)
 
-    monkeypatch.setattr(models.time, "sleep", wait)
+    monkeypatch.setattr(model_download.time, "sleep", wait)
     out = io.StringIO()
     assert run_child(out, cache=HubCache(tmp_path), files=SMALL, fetch=fetch) == 0
     assert fetched == [delayed, complete, delayed]
@@ -468,7 +471,7 @@ def test_the_child_reports_every_remaining_miss_after_one_retry(
             # A new main revision during the retry invalidates a previously cached file too.
             (cache.repo_dir(cached.repo) / "refs" / "main").write_text("new", encoding="utf-8")
 
-    monkeypatch.setattr(models.time, "sleep", Mock())
+    monkeypatch.setattr(model_download.time, "sleep", Mock())
     out = io.StringIO()
     assert run_child(out, cache=cache, files=SMALL, fetch=fetch) == 1
     assert calls == [absent, absent]
@@ -497,7 +500,7 @@ def test_download_reports_only_current_file_bytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytest.importorskip("tqdm")
-    for key in models.CHILD_ENV_DROP:
+    for key in model_download.CHILD_ENV_DROP:
         monkeypatch.setenv(key, "1")
     blobs = tmp_path / "models--org--one" / "blobs"
     blobs.mkdir(parents=True)
@@ -524,7 +527,10 @@ def test_the_child_runs_online_and_quiet() -> None:
     env = child_env({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PATH": "/bin"})
     assert "HF_HUB_OFFLINE" not in env and "TRANSFORMERS_OFFLINE" not in env
     assert env["PATH"] == "/bin" and env["HF_HUB_DISABLE_PROGRESS_BARS"] == "1"
-    assert models.child_command(("python", "-m", "kitshot.cli"))[-2:] == ["models", "--child"]
+    assert model_download.child_command(("python", "-m", "kitshot.cli"))[-2:] == [
+        "models",
+        "--child",
+    ]
 
 
 # --- the parent's side ------------------------------------------------------------------------
@@ -749,12 +755,12 @@ def test_a_confirmed_download_is_for_the_model_shown(tmp_path: Path) -> None:
 
 def test_optional_cutout_only_downloads_after_specific_consent(tmp_path: Path) -> None:
     cache = HubCache(tmp_path)
-    model = models.CUTOUT_MODEL
+    model = model_catalog.CUTOUT_MODEL
     plan = status(model, cache)
-    assert plan.files == plan.missing == (models.CUTOUT_FILE,)
+    assert plan.files == plan.missing == (model_catalog.CUTOUT_FILE,)
     assert plan.total_bytes == 88_965_896
     for generator in MODEL_CHOICES:
-        assert models.CUTOUT_FILE not in files_for(generator)
+        assert model_catalog.CUTOUT_FILE not in files_for(generator)
     out = io.StringIO()
     assert cmd_models(args(model=model), out, cache=cache) == 1
     assert f"--model {model} --download" in out.getvalue()

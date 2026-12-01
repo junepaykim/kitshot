@@ -19,7 +19,7 @@ from kitshot.platform.pipes import JsonWriter, wait_result
 from kitshot.runtime.contracts import LogLine, WorkerStatus
 from kitshot.runtime.worker_child import ChildLink
 from kitshot.runtime.worker_process import WorkerProxy
-from kitshot.setup import models
+from kitshot.setup import model_download, models
 
 
 def test_interruptible_wait_uses_one_deadline_and_preserves_operation_errors(monkeypatch) -> None:
@@ -204,7 +204,7 @@ def test_model_progress_and_file_messages_share_a_writer(monkeypatch: pytest.Mon
         callback.join(5)
         have.add(f)
 
-    monkeypatch.setattr(models, "hf_fetch", fetch)
+    monkeypatch.setattr(model_download, "hf_fetch", fetch)
     out = ProgressOutput()
     assert models.run_child(out, cache=cache, files=files, interval=0) == 0
     messages = [json.loads(line) for line in "".join(out.parts).splitlines()]

@@ -1,0 +1,184 @@
+"""Static model file and revision catalog for Kitshot image, tagger and cutout models.
+
+MODELS lists, for each image model (`style.model`), every file it needs: its own, IP-Adapter's
+where it takes a reference picture, and the tagger's. Only the selected model's files are
+checked and offered.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+
+from kitshot.core.settings_values import CUTOUT_MODEL, IMAGE_MODELS
+
+REVISION = "main"
+"""Downloads must populate `refs/main`, which the offline renderer and tagger load."""
+
+
+@dataclass(frozen=True, slots=True)
+class ModelFile:
+    repo: str
+    filename: str
+    size: int
+    """Bytes at the commit noted beside the list (Hub API), for consent, free-space checks and
+    progress; a later revision may differ a little."""
+
+    revision: str = REVISION
+    sha256: str | None = None
+
+    @property
+    def label(self) -> str:
+        return f"{self.repo}/{self.filename}"
+
+
+ANIMAGINE = IMAGE_MODELS["animagine"].repo
+REALVIS = IMAGE_MODELS["realvis"].repo
+ZIMAGE_TURBO = IMAGE_MODELS["zimage_turbo"].repo
+IP_ADAPTER = "h94/IP-Adapter"
+TAGGER = "SmilingWolf/wd-eva02-large-tagger-v3"
+
+CUTOUT_FILE = ModelFile(
+    "ZhengPeng7/BiRefNet_lite-matting",
+    "model.safetensors",
+    88_965_896,
+    revision="99c33412e3f58e1f33187abdc8c435c645243690",
+    sha256="ce8bcfc045e336322c0424a5863dcfb7e9ce8fed0a5fd4d1b2b20adf12d97243",
+)
+"""Optional MIT-licensed portrait matte, pinned to the architecture in render/_birefnet.py."""
+
+REPOS = {
+    ANIMAGINE: "Animagine XL 4.0, the image model",
+    REALVIS: "RealVisXL V5.0, the image model",
+    ZIMAGE_TURBO: "Z-Image-Turbo, the image model",
+    IP_ADAPTER: "IP-Adapter plus-face, for re-draws that keep the face",
+    TAGGER: "WD EVA02 tagger, for the quality check",
+    CUTOUT_FILE.repo: "BiRefNet Lite Matting, optional transparent portrait backgrounds",
+}
+"""Every repository a model can need, in the order they are listed."""
+
+
+def _files(repo: str, sizes: Mapping[str, int]) -> tuple[ModelFile, ...]:
+    return tuple(ModelFile(repo, name, size) for name, size in sizes.items())
+
+
+ANIMAGINE_FILES = _files(  # main at 2b7c1b39
+    ANIMAGINE,
+    {
+        "model_index.json": 671,
+        "scheduler/scheduler_config.json": 613,
+        "text_encoder/config.json": 560,
+        "text_encoder/model.safetensors": 246_144_152,
+        "text_encoder_2/config.json": 570,
+        "text_encoder_2/model.safetensors": 1_389_382_176,
+        "tokenizer/merges.txt": 524_619,
+        "tokenizer/special_tokens_map.json": 472,
+        "tokenizer/tokenizer_config.json": 704,
+        "tokenizer/vocab.json": 1_059_962,
+        "tokenizer_2/merges.txt": 524_619,
+        "tokenizer_2/special_tokens_map.json": 460,
+        "tokenizer_2/tokenizer_config.json": 855,
+        "tokenizer_2/vocab.json": 1_059_962,
+        "unet/config.json": 1_772,
+        "unet/diffusion_pytorch_model.safetensors": 5_135_149_760,
+        "vae/config.json": 782,
+        "vae/diffusion_pytorch_model.safetensors": 167_335_342,
+    },
+)
+REALVIS_FILES = _files(  # main at ac93e0dd; the fp16 variant, its own VAE
+    REALVIS,
+    {
+        "model_index.json": 708,
+        "scheduler/scheduler_config.json": 526,
+        "text_encoder/config.json": 584,
+        "text_encoder/model.fp16.safetensors": 246_144_152,
+        "text_encoder_2/config.json": 594,
+        "text_encoder_2/model.fp16.safetensors": 1_389_382_176,
+        "tokenizer/merges.txt": 573_514,
+        "tokenizer/special_tokens_map.json": 496,
+        "tokenizer/tokenizer_config.json": 734,
+        "tokenizer/vocab.json": 1_109_372,
+        "tokenizer_2/merges.txt": 573_514,
+        "tokenizer_2/special_tokens_map.json": 484,
+        "tokenizer_2/tokenizer_config.json": 893,
+        "tokenizer_2/vocab.json": 1_109_372,
+        "unet/config.json": 1_850,
+        "unet/diffusion_pytorch_model.fp16.safetensors": 5_135_149_760,
+        "vae/config.json": 807,
+        "vae/diffusion_pytorch_model.fp16.safetensors": 167_335_342,
+    },
+)
+ZIMAGE_TURBO_FILES = _files(  # main at f332072a; everything from this one repository
+    ZIMAGE_TURBO,
+    {
+        "model_index.json": 467,
+        "scheduler/scheduler_config.json": 173,
+        "text_encoder/config.json": 726,
+        "text_encoder/model-00001-of-00003.safetensors": 3_957_900_840,
+        "text_encoder/model-00002-of-00003.safetensors": 3_987_450_520,
+        "text_encoder/model-00003-of-00003.safetensors": 99_630_640,
+        "text_encoder/model.safetensors.index.json": 32_819,
+        "tokenizer/merges.txt": 1_671_853,
+        "tokenizer/tokenizer.json": 11_422_654,
+        "tokenizer/tokenizer_config.json": 9_732,
+        "tokenizer/vocab.json": 2_776_833,
+        "transformer/config.json": 473,
+        "transformer/diffusion_pytorch_model-00001-of-00003.safetensors": 9_973_693_184,
+        "transformer/diffusion_pytorch_model-00002-of-00003.safetensors": 9_973_714_824,
+        "transformer/diffusion_pytorch_model-00003-of-00003.safetensors": 4_672_282_880,
+        "transformer/diffusion_pytorch_model.safetensors.index.json": 48_969,
+        "vae/config.json": 805,
+        "vae/diffusion_pytorch_model.safetensors": 167_666_902,
+    },
+)
+IP_ADAPTER_FILES = _files(  # main at 018e4027
+    IP_ADAPTER,
+    {
+        "sdxl_models/ip-adapter-plus-face_sdxl_vit-h.safetensors": 847_517_512,
+        "models/image_encoder/config.json": 560,
+        "models/image_encoder/model.safetensors": 2_528_373_448,
+    },
+)
+TAGGER_FILES = _files(  # main at b25b82a0
+    TAGGER,
+    {
+        "config.json": 634,
+        "model.safetensors": 1_260_796_004,
+        "selected_tags.csv": 308_468,
+    },
+)
+
+DEFAULT_MODEL = "realvis"
+MODELS: dict[str, tuple[ModelFile, ...]] = {
+    "realvis": (*REALVIS_FILES, *IP_ADAPTER_FILES, *TAGGER_FILES),
+    "zimage_turbo": (*ZIMAGE_TURBO_FILES, *TAGGER_FILES),
+    "animagine": (*ANIMAGINE_FILES, *IP_ADAPTER_FILES, *TAGGER_FILES),
+}
+"""The files each `style.model` loads (sizes from the Hub API, 2026-11-20). Z-Image-Turbo takes
+no reference picture, so it needs no IP-Adapter."""
+
+
+def files_for(model: str) -> tuple[ModelFile, ...]:
+    """The files the image model `model` (a `style.model` key) needs."""
+    if model == CUTOUT_MODEL:
+        return (CUTOUT_FILE,)
+    try:
+        return MODELS[model]
+    except KeyError:
+        raise ValueError(f"no image model called {model!r}") from None
+
+
+def total_size(files: Iterable[ModelFile]) -> int:
+    return sum(f.size for f in files)
+
+
+def missing(files: Iterable[ModelFile], has: Callable[[ModelFile], bool]) -> list[ModelFile]:
+    """The files `has` does not find, in the order given. Pure."""
+    return [f for f in files if not has(f)]
+
+
+def gigabytes(n: int) -> str:
+    """Bytes for people: "11.6 GB" (decimal, as disks are sold), "640 MB" below one."""
+    if n >= 10**9:
+        return f"{n / 10**9:.1f} GB"
+    return f"{max(n, 0) / 10**6:.0f} MB"
