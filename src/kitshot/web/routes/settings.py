@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -28,7 +27,6 @@ from kitshot.web.forms import (
     describe_key,
     form_of,
     input_text,
-    is_age_mode,
     look_words,
     parse_settings_changes,
     parse_settings_form,
@@ -41,7 +39,16 @@ from kitshot.web.forms import (
 from kitshot.web.messages import report_summary, sentence, settings_error_text
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to
-from kitshot.web.settings_view import live_parts, tier_summary
+from kitshot.web.settings_view import (
+    entry_title,
+    live_parts,
+    posted_preset,
+    posted_shifts,
+    reloads,
+    remember_level,
+    remembered_level,
+    tier_summary,
+)
 from kitshot.web.storage_view import storage_view
 
 LIVE_PARTS = {
@@ -50,114 +57,10 @@ LIVE_PARTS = {
 }
 """The Advanced page's parts drawn again after each save (Phase 16e), by `data-part` name. The
 age tables hold fields, so only their texts change in place (`age_texts`, Phase 17l)."""
-RELOAD_PREFIXES = ("display.", "cutoffs.mode")
-"""Settings whose change redraws the page: its language or theme, or which fields it shows; an
-age table's mode too (`reloads`)."""
-SHIFT_PREFIX = "shift.age."
-"""A posted "shift.age.<table>" moves every used age of that table by its whole years (All -1 /
-All +1, Phase 17l)."""
-SHIFT_LIMIT = 100
 OTHER_TABLES = tuple(name for name in TABLES if name not in PLAYER_TABLES)
 """Staff and media: the second age table, below the players' (Phase 17l)."""
-
-
-def reloads(key: str) -> bool:
-    """Whether saving this setting redraws the page."""
-    return key.startswith(RELOAD_PREFIXES) or is_age_mode(key)
-
-
-def posted_shifts(form: Any) -> tuple[dict[str, int], list[str]]:
-    """The age tables a form shifts ("shift.age.b" = "-1") with their years, and the field
-    names that are not a whole number of years."""
-    shifts: dict[str, int] = {}
-    bad: list[str] = []
-    for name in form:
-        if not name.startswith(SHIFT_PREFIX):
-            continue
-        text = str(form.get(name) or "").strip()
-        try:
-            years = int(text)
-        except ValueError:
-            bad.append(name)
-            continue
-        if abs(years) > SHIFT_LIMIT:
-            bad.append(name)
-            continue
-        shifts[name.removeprefix(SHIFT_PREFIX)] = years
-    return shifts, bad
-
-
 BASIC = "/settings/basic"
 ADVANCED = "/settings/advanced"
-LEVEL_FILE = "settings-level"
-"""A file in the data folder: the level the Settings link opens, the one last shown (Phase 12g,
-user 2026-11-17). Not a setting, so it is neither on the page nor in the undo history; a file
-because the desktop window keeps no browser storage between runs."""
-LEVELS = ("basic", "advanced")
-
-
-def remembered_level(data_dir: Path) -> str:
-    try:
-        level = (data_dir / LEVEL_FILE).read_text(encoding="utf-8").strip()
-    except OSError:
-        return "basic"
-    return level if level in LEVELS else "basic"
-
-
-def remember_level(data_dir: Path, level: str) -> None:
-    if remembered_level(data_dir) == level:
-        return
-    try:
-        data_dir.mkdir(parents=True, exist_ok=True)
-        (data_dir / LEVEL_FILE).write_text(level + "\n", encoding="utf-8")
-    except OSError:
-        pass  # only a convenience: the page still opens
-
-
-def preset_title(kind: str, name: str, t: Translator) -> str:
-    """ "Players at other clubs: More", "Picture quality: Best"."""
-    return t(
-        "settings.basic.preset",
-        kind=t(f"settings.basic.{kind}"),
-        option=t(f"settings.basic.{kind}_option.{name}"),
-    )
-
-
-def entry_title(label: str, t: Translator) -> str:
-    """What a history entry was, when it was more than an edit; empty for an edit."""
-    if label == "defaults":
-        return t("history.defaults")
-    if label == "auto-configure":
-        return t("history.auto_configure")
-    shift = settings_history.parse_shift_label(label)
-    if shift is not None:
-        table, years = shift
-        return t("history.shift", table=t(f"ages.col.{table}"), years=f"{years:+d}")
-    preset = presets.parse_label(label)
-    if preset is not None:
-        return preset_title(*preset, t)
-    return ""
-
-
-def posted_preset(
-    form: Any, defaults: dict[str, Any]
-) -> tuple[dict[str, Any], list[str], dict[str, str]]:
-    """The presets a form chose ("preset.reach" = "more"): their values, their history labels
-    and errors by field name. An unknown kind is ignored; an unknown name is an error."""
-    values: dict[str, Any] = {}
-    labels: list[str] = []
-    errors: dict[str, str] = {}
-    for kind in presets.KINDS:
-        name = form.get(f"preset.{kind}")
-        if not isinstance(name, str) or not name:
-            continue
-        try:
-            values |= presets.values_of(kind, name, defaults)
-        except KeyError:
-            errors[f"preset.{kind}"] = name
-            continue
-        labels.append(presets.label(kind, name))
-    return values, labels, errors
 
 
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:

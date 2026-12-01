@@ -1,14 +1,17 @@
 """Read models for the Advanced settings page's live parts (Phase 16e, 16f, 17l): what each
 cutoff cell gives in the latest save, each group's count, the leagues found, and each age
 table's looks with their ages and, for staff and media, how many people have each. Pure reads;
-the routes render them."""
+the routes render them. This module also handles settings forms, history labels, and the
+remembered settings level."""
 
 from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+from kitshot.core import presets
 from kitshot.core.age import TABLES, WORDINGS, age_wording, band_ages
 from kitshot.core.cutoffs import (
     CELL_SCOPE,
@@ -24,8 +27,114 @@ from kitshot.core.settings_values import Settings
 from kitshot.i18n import Translator
 from kitshot.persistence import league_stats
 from kitshot.persistence.league_stats import FoundLeague
+from kitshot.pipeline import settings_history
 from kitshot.pipeline.reclassification import scope_tier_counts
+from kitshot.web.forms import is_age_mode
 from kitshot.web.live import selection_revision
+
+RELOAD_PREFIXES = ("display.", "cutoffs.mode")
+"""Settings whose change redraws the page: its language or theme, or which fields it shows; an
+age table's mode too (`reloads`)."""
+SHIFT_PREFIX = "shift.age."
+"""A posted "shift.age.<table>" moves every used age of that table by its whole years (All -1 /
+All +1, Phase 17l)."""
+SHIFT_LIMIT = 100
+LEVEL_FILE = "settings-level"
+"""A file in the data folder: the level the Settings link opens, the one last shown (Phase 12g,
+user 2026-11-17). Not a setting, so it is neither on the page nor in the undo history; a file
+because the desktop window keeps no browser storage between runs."""
+LEVELS = ("basic", "advanced")
+
+
+def reloads(key: str) -> bool:
+    """Whether saving this setting redraws the page."""
+    return key.startswith(RELOAD_PREFIXES) or is_age_mode(key)
+
+
+def posted_shifts(form: Any) -> tuple[dict[str, int], list[str]]:
+    """The age tables a form shifts ("shift.age.b" = "-1") with their years, and the field
+    names that are not a whole number of years."""
+    shifts: dict[str, int] = {}
+    bad: list[str] = []
+    for name in form:
+        if not name.startswith(SHIFT_PREFIX):
+            continue
+        text = str(form.get(name) or "").strip()
+        try:
+            years = int(text)
+        except ValueError:
+            bad.append(name)
+            continue
+        if abs(years) > SHIFT_LIMIT:
+            bad.append(name)
+            continue
+        shifts[name.removeprefix(SHIFT_PREFIX)] = years
+    return shifts, bad
+
+
+def remembered_level(data_dir: Path) -> str:
+    try:
+        level = (data_dir / LEVEL_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return "basic"
+    return level if level in LEVELS else "basic"
+
+
+def remember_level(data_dir: Path, level: str) -> None:
+    if remembered_level(data_dir) == level:
+        return
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / LEVEL_FILE).write_text(level + "\n", encoding="utf-8")
+    except OSError:
+        pass  # only a convenience: the page still opens
+
+
+def preset_title(kind: str, name: str, t: Translator) -> str:
+    """ "Players at other clubs: More", "Picture quality: Best"."""
+    return t(
+        "settings.basic.preset",
+        kind=t(f"settings.basic.{kind}"),
+        option=t(f"settings.basic.{kind}_option.{name}"),
+    )
+
+
+def entry_title(label: str, t: Translator) -> str:
+    """What a history entry was, when it was more than an edit; empty for an edit."""
+    if label == "defaults":
+        return t("history.defaults")
+    if label == "auto-configure":
+        return t("history.auto_configure")
+    shift = settings_history.parse_shift_label(label)
+    if shift is not None:
+        table, years = shift
+        return t("history.shift", table=t(f"ages.col.{table}"), years=f"{years:+d}")
+    preset = presets.parse_label(label)
+    if preset is not None:
+        return preset_title(*preset, t)
+    return ""
+
+
+def posted_preset(
+    form: Any, defaults: dict[str, Any]
+) -> tuple[dict[str, Any], list[str], dict[str, str]]:
+    """The presets a form chose ("preset.reach" = "more"): their values, their history labels
+    and errors by field name. An unknown kind is ignored; an unknown name is an error."""
+    values: dict[str, Any] = {}
+    labels: list[str] = []
+    errors: dict[str, str] = {}
+    for kind in presets.KINDS:
+        name = form.get(f"preset.{kind}")
+        if not isinstance(name, str) or not name:
+            continue
+        try:
+            values |= presets.values_of(kind, name, defaults)
+        except KeyError:
+            errors[f"preset.{kind}"] = name
+            continue
+        labels.append(presets.label(kind, name))
+    return values, labels, errors
+
 
 OFF_SCOPES = ("league", "above", "below")
 """The scopes whose cells are shown turned off when the latest sync did not find them: my league
