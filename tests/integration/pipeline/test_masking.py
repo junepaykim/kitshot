@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import closing
+from functools import partial
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -10,12 +13,14 @@ from fakes import FakeRenderer, FakeTagger
 from PIL import Image
 from support.tagger import TaggerBackend
 
+from kitshot import cli
 from kitshot.datasource.kits import load_kits
-from kitshot.persistence import masks
-from kitshot.persistence.settings import load_settings, set_overrides
+from kitshot.persistence import db, masks, publication
+from kitshot.persistence.settings import load_paths, load_settings, set_overrides
 from kitshot.pipeline.custom_portraits import clear_portrait, normalize_picture, set_portrait
 from kitshot.pipeline.masking import MaskProcessor
 from kitshot.pipeline.sync import run_sync
+from kitshot.pipeline.worker import Worker
 from kitshot.runtime.worker_service import WorkerService
 
 
@@ -203,6 +208,18 @@ def test_missing_or_failed_mask_does_not_enqueue_a_redraw(conn, source):
     assert not conn.execute("SELECT id FROM jobs WHERE status='queued'").fetchall()
 
 
+def test_standalone_mask_requests_publication_from_sync(conn, source):
+    data, _, _ = source
+    publication.finish(conn)
+    assert masks.enqueue_batch(conn, 1, masks.MODEL, data) == 1
+    task = masks.claim(conn, 1)
+    assert task is not None
+    proc = MaskProcessor(lambda _: alpha)
+    assert proc.process(conn, 1, data, task, lambda: True, lambda *_: None)
+    assert publication.pending(conn)
+    assert publication.worker_generation(conn, 1) is None
+
+
 @pytest.mark.parametrize("available", [False, True])
 def test_new_passed_portrait_masks_only_when_requested_and_installed(
     conn, config_file, available, tmp_path, monkeypatch
@@ -259,3 +276,31 @@ def test_restoring_a_master_does_not_revive_a_superseded_batch(conn, source):
     conn.execute("UPDATE images SET master_path=? WHERE id=?", (name, image_id))
     assert not masks.has_work(conn, 1)
     assert masks.batch_status(conn, 1, masks.MODEL, data).eligible == 1
+
+
+def test_cli_run_no_publish_saves_the_cutout_without_queuing_either_publisher(
+    config_file, monkeypatch
+):
+    paths = load_paths(config_file)
+    processor = MaskProcessor(lambda _: alpha, lambda _: True)
+    with closing(db.connect(paths.db_path)) as conn:
+        settings = set_overrides(conn, {"picture.background": "cutout"}, config_file)
+        career = run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm").career
+        publication.finish(conn)
+        monkeypatch.setattr(cli, "Worker", partial(Worker, mask_processor=processor))
+        output = StringIO()
+        code = cli.main(
+            ["--config", str(config_file), "run", "--now", "--no-publish"],
+            gpu=cli.Gpu(renderer=FakeRenderer, tagger=FakeTagger, fm_check=lambda: False),
+            out=output,
+        )
+        assert code == 0 and "Done        1 pictures" in output.getvalue(), output.getvalue()
+        assert not processor.loaded
+        mask_path = conn.execute(
+            "SELECT mask_path FROM image_masks WHERE status='done'"
+        ).fetchone()[0]
+        with Image.open(paths.data_dir / mask_path) as saved:
+            assert saved.mode == "L" and saved.getextrema() == (0, 255)
+        assert masks.batch_status(conn, career.id, masks.MODEL, paths.data_dir).done == 1
+        assert not publication.pending(conn)
+        assert publication.worker_generation(conn, career.id) is None

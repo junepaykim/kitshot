@@ -4,26 +4,23 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from kitshot.core.job_records import Career, Job
 from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.persistence.jobs import now
-from kitshot.render.picture import ASPECT, crop_to_aspect
+from kitshot.platform.fm_paths import require_outside_fm
+from kitshot.platform.locking import file_lock
 
 if TYPE_CHECKING:
     from PIL.Image import Image
-
-
-class CandidateFile(Protocol):
-    attempt: int
-    index: int
-    seed: int
-    image: Image
 
 
 def master_dir(data_dir: Path, career_key: str, unique_id: int) -> Path:
@@ -165,22 +162,8 @@ class ImageStore:
         assert cur.lastrowid is not None
         return cur.lastrowid
 
-    def save_candidate(
-        self, folder: Path, cand: CandidateFile, aspect: tuple[int, int] = ASPECT
-    ) -> str:
-        """The candidate as it would be published: cropped to its shape (3:4 or 1:1), as WebP."""
-        path = folder / f"a{cand.attempt}c{cand.index}-{cand.seed}.webp"
-        self.save_webp(path, crop_to_aspect(cand.image, aspect))
-        return self.rel(path)
-
-    def save_webp(self, path: Path, image: Image) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.part")
-        image.convert("RGB").save(tmp, format="WEBP", quality=90)
-        os.replace(tmp, path)
-
+    @staticmethod
     def save_master(
-        self,
         path: Path,
         image: Image,
         prompt: Prompt,
@@ -195,16 +178,118 @@ class ImageStore:
             "seed": seed,
             **render_settings,
         }
-        save_png(path, image, meta)
+        save_png(path, image, meta, worker_file=True)
 
 
-def save_png(path: Path, image: Image, meta: dict[str, Any]) -> None:
+def worker_temp_path(path: Path) -> Path:
+    """Same-directory staging reserved for workers, identifiable after a forced exit."""
+    return path.with_name(f".kitshot-encode-{uuid4().hex}.part")
+
+
+@contextmanager
+def manual_encode_lock(data_dir: Path, fm_user_dir: Path | None) -> Iterator[Path]:
+    """Exclude archive recovery and other picks. Acquire before a database transaction."""
+    root = data_dir.resolve()
+    marker = root / "manual-encodes.active"
+    lock = root / "manual-encodes.lock"
+    require_outside_fm(fm_user_dir, marker, lock)
+    if marker.is_symlink() or lock.is_symlink():
+        raise ValueError("Manual encode session files must be inside Kitshot data")
+    with file_lock(lock):
+        yield marker
+
+
+@contextmanager
+def mark_manual_encoding(marker: Path) -> Iterator[None]:
+    """Mark a validated pick under the manual encode lock for recovery after interruption."""
+    already_dirty = marker.exists()
+    marker.touch()
+    yield
+    if not already_dirty:
+        marker.unlink()
+
+
+@contextmanager
+def manual_encode_session(data_dir: Path, fm_user_dir: Path | None) -> Iterator[None]:
+    """Protect a live manual encode from recovery."""
+    with manual_encode_lock(data_dir, fm_user_dir) as marker, mark_manual_encoding(marker):
+        yield
+
+
+def begin_encode_session(data_dir: Path, fm_user_dir: Path | None) -> Path:
+    """Under exclusive ownership, recover interrupted encodes and mark this session active."""
+    marker = data_dir.resolve() / "worker-encodes.active"
+    require_outside_fm(fm_user_dir, marker)
+    with manual_encode_lock(data_dir, fm_user_dir) as manual:
+        try:
+            marker.touch(exist_ok=False)
+        except FileExistsError:
+            if marker.is_symlink() or not marker.is_file():
+                raise ValueError(f"Invalid worker encode session marker: {marker}") from None
+            recover = True
+        else:
+            recover = manual.exists()
+        if recover:
+            cleanup_interrupted_encodes(data_dir, fm_user_dir)
+            manual.unlink(missing_ok=True)
+    return marker
+
+
+def cleanup_interrupted_encodes(data_dir: Path, fm_user_dir: Path | None) -> None:
+    """Cold start under exclusive ownership of worker and manual encodes."""
+    for folder in ("masters", "masks"):
+        root = data_dir.resolve() / folder
+        if root.resolve() != root:
+            raise ValueError(f"Worker images folder must be inside Kitshot data: {root}")
+        for path in root.rglob(".*.part"):
+            worker = re.fullmatch(r"\.kitshot-encode-[0-9a-f]{32}\.part", path.name)
+            manual = folder == "masters" and re.fullmatch(
+                r"\..+\.png\.[0-9a-f]{32}\.part", path.name
+            )
+            if (worker or manual) and path.resolve() == path and path.is_file():
+                require_outside_fm(fm_user_dir, path)
+                path.unlink(missing_ok=True)
+
+
+@contextmanager
+def atomic_image(path: Path, *, worker_file: bool = True) -> Iterator[Path]:
+    """Install the completed encoding, preserving any earlier file and encoder error."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = (
+        worker_temp_path(path)
+        if worker_file
+        else path.with_name(f".{path.name}.{uuid4().hex}.part")
+    )
+    failure = None
+    try:
+        yield tmp
+        os.replace(tmp, path)
+    except BaseException as exc:
+        failure = exc
+        raise
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as exc:
+            if failure is None:
+                raise
+            failure.add_note(f"Removing incomplete image {tmp.name} also failed: {exc}")
+
+
+def _save_rgb(path: Path, image: Image, format: str, *, worker_file: bool, **options: Any) -> None:
+    with atomic_image(path, worker_file=worker_file) as tmp:
+        rgb = image if image.mode == "RGB" else image.convert("RGB")
+        rgb.save(tmp, format=format, **options)
+
+
+def save_webp(path: Path, image: Image) -> None:
+    _save_rgb(path, image, "WEBP", worker_file=True, quality=90)
+
+
+def save_png(path: Path, image: Image, meta: dict[str, Any], *, worker_file: bool = False) -> None:
     """A master picture as RGB PNG with Kitshot's metadata, written atomically."""
     from PIL.PngImagePlugin import PngInfo
 
-    path.parent.mkdir(parents=True, exist_ok=True)
     info = PngInfo()
     info.add_text("facegen", json.dumps(meta))
-    tmp = path.with_name(f".{path.name}.part")
-    image.convert("RGB").save(tmp, format="PNG", pnginfo=info)
-    os.replace(tmp, path)
+    _save_rgb(path, image, "PNG", worker_file=worker_file, pnginfo=info)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from datetime import UTC, datetime
 from typing import Any
@@ -19,6 +20,7 @@ from kitshot.persistence import photo_index
 from kitshot.persistence.jobs import load_career
 from kitshot.pipeline.manual import CareerChanged
 from kitshot.runtime.contracts import ERROR_REASONS, SYNC_NUMBERS, SyncStatus, WorkerStatus
+from kitshot.runtime.policy import SKIP_TIMEOUT
 from kitshot.web import guide, live, queries
 from kitshot.web.context import SetupState
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
@@ -89,6 +91,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         raw = None
         if worker is not None and worker.reason in ERROR_REASONS:
             raw = worker.values.get("error") or worker.last_error
+        if raw is None and worker is not None:
+            raw = worker.cpu_active_error
         return {
             "worker_problem": problem("worker", "", raw, t),
             "worker_text": worker_sentence(worker, t) if worker else "",
@@ -238,14 +242,29 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             # The job the page showed: a picture finished meanwhile is not skipped instead.
             try:
                 job_id = int(str(form.get("job") or ""))
+                revision = int(str(form["revision"])) if "revision" in form else None
             except ValueError:
                 return answer(err=t("msg.skip_gone"))
-            current = worker.status().current
-            if current is None or current.id != job_id:
+            name = f"#{job_id}"
+            try:
+                async with asyncio.timeout(SKIP_TIMEOUT):
+                    current = await run_in_threadpool(lambda: worker.status().current)
+                    if (
+                        current is None
+                        or current.id != job_id
+                        or (revision is not None and current.revision != revision)
+                    ):
+                        return answer(err=t("msg.skip_gone"))
+                    name = current.name
+                    claim = {"revision": revision} if revision is not None else {}
+                    skipped = await run_in_threadpool(worker.skip, job_id, **claim)
+            except TimeoutError:
+                skipped = None
+            if skipped is None:
+                return answer(err=t("msg.skip_unconfirmed", name=name))
+            if not skipped:
                 return answer(err=t("msg.skip_gone"))
-            if not await run_in_threadpool(worker.skip, job_id):
-                return answer(err=t("msg.skip_gone"))
-            return answer(msg=t("msg.skipped", name=current.name))
+            return answer(msg=t("msg.skipped", name=name))
 
         def act() -> bool:
             match action:

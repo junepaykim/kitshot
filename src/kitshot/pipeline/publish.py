@@ -882,12 +882,14 @@ def _fm_user_dir(settings: Settings) -> Path:
 class _Staged:
     images: frozenset[int] = frozenset()
     custom: frozenset[str] = frozenset()
+    worker_generation: int | None = None
 
 
 def _stage(
     conn: sqlite3.Connection, settings: Settings, career_id: int, career_key: str
 ) -> _Staged:
     """Stage both kinds of pictures for this career before the publish transaction."""
+    generation = publication.worker_generation(conn, career_id)
     images = stage_pictures(
         conn,
         career_id,
@@ -901,7 +903,7 @@ def _stage(
     custom = set()
     if active_career_id(conn) == career_id:
         _, custom = _prepare_custom(conn, career_id, _fm_user_dir(settings))
-    return _Staged(images, frozenset(custom))
+    return _Staged(images, frozenset(custom), generation)
 
 
 def _publish_locked(
@@ -932,6 +934,8 @@ def _publish_locked(
     )
     if active:
         report = replace(report, deactivated=deactivate_packs(fm_user_dir, career_key))
+    if staged.worker_generation is not None:
+        publication.clear_worker_due(conn, career_id, staged.worker_generation)
     return report
 
 
@@ -1012,7 +1016,7 @@ def publish_active(
             if read_settings is not None:
                 settings = read_settings()
             if before is None or row["id"] != before["id"]:
-                staged = _Staged()
+                staged = _Staged(worker_generation=publication.worker_generation(conn, row["id"]))
             report = _publish_locked(
                 conn, settings, row["id"], row["key"], active=True, staged=staged
             )

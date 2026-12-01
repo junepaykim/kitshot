@@ -248,6 +248,22 @@ def test_changed_selection_is_rejected_then_fresh_job_runs(env: Env) -> None:
     assert w.run_job(fresh).job.kind == "reroll"
 
 
+def test_inline_run_limit_refunds_a_cancelled_draw(env: Env, monkeypatch: pytest.MonkeyPatch):
+    worker, renderer, _ = env.worker()
+    first, second = worker.runnable(MINE)
+    render = renderer.render
+
+    def cancel_first(*args, **kwargs):
+        if not renderer.renders:
+            env.conn.execute("UPDATE jobs SET status='cancelled' WHERE id=?", (first.id,))
+        return render(*args, **kwargs)
+
+    monkeypatch.setattr(renderer, "render", cancel_first)
+    summary = worker.run(MINE, limit=1, publish=False)
+    assert [outcome.job.id for outcome in summary.done] == [second.id]
+    assert not summary.failed and env.jobs()[first.unique_id] == "cancelled"
+
+
 @pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "wrapped"])
 def test_fatal_tagger_offload_while_cleaning_up_cancelled_job(
     env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrapped: bool
@@ -640,6 +656,23 @@ def test_fm_running_stops_before_any_job(env: Env) -> None:
     assert len(w.run(MINE, generate_now=True).done) == 2
 
 
+def test_repeated_runs_share_the_renderer_and_park_the_tagger_between_batches(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = replace(env.settings, render=replace(env.settings.render, tagger_keep_on_gpu=True))
+    worker, renderer, _ = env.worker(settings=settings)
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    tagger = backend.load()
+    monkeypatch.setattr(worker, "_tagger_factory", lambda: tagger)
+
+    first, second = worker.runnable(MINE)
+    for job in (first, second):
+        summary = worker.run(MINE, limit=1, publish=False)
+        assert [outcome.job.id for outcome in summary.done] == [job.id]
+        assert renderer.closed == 0 and tagger.model is not None
+        assert not tagger.gpu_resident and backend.device == "cpu"
+
+
 def test_a_new_model_setting_unloads_the_old_model_before_the_next_job(env: Env) -> None:
     """`style.model` is read again before each job (user, 2026-11-20): the loaded model is
     let go and the selected one loaded, and pictures record the model that drew them."""
@@ -672,12 +705,11 @@ def test_a_new_model_setting_unloads_the_old_model_before_the_next_job(env: Env)
     assert w.renderer.model == IMAGE_MODELS["realvis"].repo
     assert first.closed == 1 and [r.key for r in built] == ["animagine", "realvis"]
 
-    assert len(w.run(MINE).done) == 2
+    assert len(w.run(MINE, unload=True).done) == 2
     models = {r[0] for r in env.conn.execute("SELECT model FROM images")}
     assert models == {IMAGE_MODELS["realvis"].repo}
-    assert (
-        w.unload() and w.renderer.model == IMAGE_MODELS["realvis"].repo
-    )  # reloads the selected one
+    assert not w.models_loaded and built[-1].closed == 1
+    assert w.renderer.model == IMAGE_MODELS["realvis"].repo  # reloads the selected one
     assert [r.key for r in built] == ["animagine", "realvis", "realvis"]
 
 
@@ -733,6 +765,22 @@ def test_only_one_worker_at_a_time(env: Env) -> None:
     w, _, _ = env.worker()
     with worker_lock(env.data), pytest.raises(WorkerBusy):
         w.run(MINE)
+
+
+@pytest.mark.parametrize("name", ["worker.lock", "gpu.lock"])
+def test_worker_refuses_a_lock_redirected_outside_its_data_folder(env: Env, name: str) -> None:
+    env.data.mkdir(exist_ok=True)
+    games = env.fm / "games"
+    games.mkdir(parents=True)
+    redirected = games / name
+    try:
+        (env.data / name).symlink_to(redirected)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
+    worker, renderer, _ = env.worker()
+    with pytest.raises(OSError, match="Worker lock"):
+        worker.run(MINE)
+    assert not redirected.exists() and not renderer.calls
 
 
 def _queue_job(env: Env, uid: int, kind: str, club: int, band: str) -> None:
@@ -1669,3 +1717,321 @@ def test_the_shape_applies_from_the_next_picture_and_redraws_nobody(env: Env) ->
     assert r.render_sizes and set(r.render_sizes) == {(1024, 1024)}
     after = env.conn.execute("SELECT COUNT(*) FROM jobs WHERE status = 'queued'").fetchone()[0]
     assert after == queued - 1  # nothing queued again for the shape
+
+
+def test_candidate_files_overlap_render_and_finish_out_of_order(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Event
+
+    from kitshot.pipeline import draw_files
+
+    worker, renderer, tagger = env.worker()
+    first_started, second_saved = Event(), Event()
+    originals = []
+    finished = []
+    render = renderer.render
+    save = draw_files.save_candidate
+
+    def rendering(*args, **kwargs):
+        if len(originals) == 1:
+            assert first_started.wait(5)
+        original = render(*args, **kwargs)
+        originals.append(original)
+        return original
+
+    def saving(data_dir, path, image, aspect):
+        name = Path(path).name
+        if name.startswith("a0c0-"):
+            first_started.set()
+            assert second_saved.wait(5)
+        index = int(name.split("c")[1].split("-")[0])
+        assert image.size == originals[index].size == (56, 72)
+        assert image is not originals[index] and image.tobytes() == originals[index].tobytes()
+        result = save(data_dir, path, image, aspect)
+        finished.append(index)
+        if index == 1:
+            second_saved.set()
+        return result
+
+    monkeypatch.setattr(renderer, "render", rendering)
+    monkeypatch.setattr(draw_files, "save_candidate", saving)
+    job = worker.runnable(MINE)[0]
+    worker.run_job(job)
+    assert finished.index(1) < finished.index(0)
+    qc = json.loads(env.current(job.unique_id)["check_result"])
+    seeds = [seed for kind, seed in renderer.calls if kind == "render"]
+    assert [item["seed"] for item in qc["candidates"]] == seeds
+    assert [seed for seed, _ in tagger.seen[: len(seeds)]] == seeds
+    assert qc["chosen"]["seed"] == seeds[0]
+    for item in qc["candidates"]:
+        with Image.open(env.data / item["path"]) as webp:
+            assert webp.format == "WEBP" and webp.size == (54, 72)
+
+
+@pytest.mark.parametrize("stage", ["head_top", "webp"])
+def test_candidate_file_error_keeps_first_error_and_observes_every_sibling(
+    env: Env, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    from kitshot.pipeline import draw_files
+
+    worker, renderer, _ = env.worker()
+    failure = OSError(f"{stage} failed")
+    secondary = OSError("second writer failed")
+    if stage == "head_top":
+
+        def failing_head(image):
+            seed = image.info["seed"]
+            if seed == renderer.calls[0][1]:
+                raise failure
+            if seed == renderer.calls[1][1]:
+                raise secondary
+            return 0.1
+
+        monkeypatch.setattr(draw_files.qc, "head_top", failing_head)
+    else:
+        save = draw_files.save_webp
+
+        def failing_webp(path, image):
+            if path.name.startswith("a0c0-"):
+                raise failure
+            if path.name.startswith("a0c1-"):
+                raise secondary
+            save(path, image)
+
+        monkeypatch.setattr(draw_files, "save_webp", failing_webp)
+    job = worker.runnable(MINE)[0]
+    with pytest.raises(OSError) as caught:
+        worker.run_job(job)
+    assert caught.value is failure
+    assert any("second writer failed" in note for note in failure.__notes__)
+    assert list(env.data.rglob("a0c2-*.webp"))  # settled before releasing the claim
+    assert env.jobs()[job.unique_id] == "queued"
+    assert env.current(job.unique_id) is None
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_mismatched_tag_batch_settles_candidates_without_an_image(env: Env, extra: bool) -> None:
+    class WrongBatchTagger(FakeTagger):
+        def __call__(self, images):
+            tags = super().__call__(images)
+            return [*tags, tags[0]] if extra else tags[:-1]
+
+    worker, renderer, _ = env.worker(tagger=WrongBatchTagger())
+    job = worker.runnable(MINE)[0]
+    with pytest.raises(ValueError, match="zip"):
+        worker.run_job(job)
+    assert len(list(env.data.rglob("a0c*.webp"))) == renderer.renders
+    assert env.jobs()[job.unique_id] == "queued" and env.current(job.unique_id) is None
+
+
+@pytest.mark.parametrize("verdict", ["pass", "sensitive"])
+def test_master_encode_holds_no_write_transaction_and_job_commits_after_png(
+    env: Env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, verdict: str
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Event
+
+    from kitshot.persistence import db
+    from kitshot.pipeline import draw_files
+
+    path = tmp_path / "state.sqlite"
+    with (
+        closing(db.connect(path)) as writer,
+        closing(db.connect(path, busy_timeout_ms=100)) as observer,
+    ):
+        env.conn.backup(writer)
+        disk = replace(env, conn=writer)
+        worker, _, _ = disk.worker(tagger=FakeTagger(default=verdict))
+        entered, resume = Event(), Event()
+        encode = draw_files.save_master
+
+        def hold(data_dir, record, image):
+            assert (
+                draw_files.MasterRecord.from_wire(json.loads(json.dumps(record.to_wire())))
+                == record
+            )
+            entered.set()
+            assert resume.wait(5)
+            encode(data_dir, record, image)
+
+        monkeypatch.setattr(draw_files, "save_master", hold)
+        job = worker.runnable(MINE)[0]
+        with ThreadPoolExecutor(max_workers=1) as thread:
+            drawing = thread.submit(worker.run_job, job)
+            try:
+                assert entered.wait(5)
+                with db.transaction(observer):
+                    assert (
+                        observer.execute(
+                            "SELECT status FROM jobs WHERE id=?", (job.id,)
+                        ).fetchone()[0]
+                        == "running"
+                    )
+                    assert not observer.execute("SELECT id FROM images").fetchall()
+                    assert not observer.execute("SELECT image_id FROM image_masks").fetchall()
+                    assert not observer.execute("SELECT career_id FROM worker_pack_due").fetchall()
+            finally:
+                resume.set()
+            result = drawing.result(timeout=5)
+        row = observer.execute("SELECT * FROM images WHERE id=?", (result.image_id,)).fetchone()
+        assert result.status == ("done" if verdict == "pass" else "failed")
+        assert bool(row["is_current"]) == (verdict == "pass")
+        assert (env.data / row["master_path"]).is_file()
+        assert ("-rejected.png" in row["master_path"]) == (verdict != "pass")
+        assert bool(observer.execute("SELECT career_id FROM worker_pack_due").fetchall()) == (
+            verdict == "pass"
+        )
+
+
+def test_master_encoder_failure_preserves_prior_selection_and_releases_claim(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.pipeline import draw_files, manual
+
+    worker, _, _ = env.worker()
+    first = worker.run_job(worker.runnable(MINE)[0])
+    uid = first.job.unique_id
+    manual.new_face(env.conn, worker.career.id, uid, env.settings)
+    job = next(j for j in worker.runnable(MINE) if j.unique_id == uid)
+
+    def fail(data_dir, record, image):
+        raise OSError("PNG encoder failed")
+
+    monkeypatch.setattr(draw_files, "save_master", fail)
+    with pytest.raises(OSError, match="PNG encoder failed"):
+        worker.run_job(job)
+    assert env.current(uid)["id"] == first.image_id
+    assert [
+        tuple(row)
+        for row in env.conn.execute("SELECT version FROM images WHERE unique_id=?", (uid,))
+    ] == [(first.version,)]
+    assert (
+        env.conn.execute("SELECT status FROM jobs WHERE id=?", (job.id,)).fetchone()[0] == "queued"
+    )
+
+
+def test_inline_snapshot_capacity_is_reserved_before_copy(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from kitshot.pipeline import draw_files
+
+    third, release = Event(), Event()
+    copied = []
+    snapshot_rgb = draw_files._snapshot
+    submit = draw_files.InlineDrawFiles.candidate
+    save = draw_files.save_candidate
+
+    def snapshot_image(image):
+        copied.append(image.info["seed"])
+        return snapshot_rgb(image)
+
+    def admitting(self, path, image, aspect):
+        if Path(path).name.startswith("a0c2-"):
+            third.set()
+        return submit(self, path, image, aspect)
+
+    def held(data_dir, path, image, aspect):
+        assert release.wait(5)
+        return save(data_dir, path, image, aspect)
+
+    monkeypatch.setattr(draw_files, "_snapshot", snapshot_image)
+    monkeypatch.setattr(draw_files.InlineDrawFiles, "candidate", admitting)
+    monkeypatch.setattr(draw_files, "save_candidate", held)
+    worker, renderer, _ = env.worker()
+    job = worker.runnable(MINE)[0]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        drawing = pool.submit(worker.run_job, job)
+        try:
+            assert third.wait(5)
+            assert len(copied) == 2 and renderer.renders == 3
+            assert not drawing.done()
+        finally:
+            release.set()
+        assert drawing.result(timeout=5).status == "done"
+
+
+@pytest.mark.parametrize("fatal_offload", [False, True])
+def test_interrupted_draw_waits_for_admitted_candidate_before_claim_can_retry(
+    env: Env, monkeypatch: pytest.MonkeyPatch, fatal_offload: bool
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from kitshot.pipeline import draw_files
+
+    interrupted, release, parked = Event(), Event(), Event()
+    settings = replace(env.settings, render=replace(env.settings.render, tagger_keep_on_gpu=True))
+    worker, renderer, _ = env.worker(settings=settings)
+
+    def set_keep(keep):
+        if not keep:
+            parked.set()
+            if fatal_offload:
+                raise RuntimeError("CUDA error: an illegal memory access was encountered")
+
+    render = renderer.render
+    save = draw_files.save_candidate
+
+    def render_or_interrupt(*args, **kwargs):
+        if renderer.renders:
+            interrupted.set()
+            raise KeyboardInterrupt()
+        return render(*args, **kwargs)
+
+    def delayed_candidate(data_dir, path, image, aspect):
+        assert release.wait(5)
+        return save(data_dir, path, image, aspect)
+
+    job = worker.runnable(MINE)[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(worker.tagger, "set_keep_on_gpu", set_keep, raising=False)
+        patch.setattr(renderer, "render", render_or_interrupt)
+        patch.setattr(draw_files, "save_candidate", delayed_candidate)
+        with ThreadPoolExecutor(max_workers=1) as thread:
+            drawing = thread.submit(worker.run_job, job)
+            try:
+                assert interrupted.wait(5) and parked.wait(5)
+                assert env.jobs()[job.unique_id] == "running" and not drawing.done()
+            finally:
+                release.set()
+            with pytest.raises(RuntimeError if fatal_offload else KeyboardInterrupt) as caught:
+                drawing.result(timeout=5)
+            if fatal_offload:
+                assert any("KeyboardInterrupt" in note for note in caught.value.__notes__)
+    retry = next(j for j in worker.runnable(MINE) if j.id == job.id)
+    assert list(env.data.rglob("a0c0-*.webp"))
+    assert worker.run_job(retry).status == "done"
+    assert renderer.calls[0] == renderer.calls[1]
+
+
+def test_idle_tagger_offloads_on_drawing_thread_before_master_encoding_finishes(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Event, get_ident
+
+    from kitshot.pipeline import draw_files
+
+    parked = Event()
+    drawing_thread = get_ident()
+
+    class TrackingTagger(FakeTagger):
+        def set_keep_on_gpu(self, keep):
+            if not keep:
+                assert get_ident() == drawing_thread
+                parked.set()
+
+    settings = replace(env.settings, render=replace(env.settings.render, tagger_keep_on_gpu=True))
+    worker, _, _ = env.worker(tagger=TrackingTagger(), settings=settings)
+    save = draw_files.save_master
+
+    def delayed_master(data_dir, record, image):
+        assert get_ident() != drawing_thread and parked.wait(5)
+        return save(data_dir, record, image)
+
+    monkeypatch.setattr(draw_files, "save_master", delayed_master)
+    assert worker.run_job(worker.runnable(MINE)[0]).status == "done"

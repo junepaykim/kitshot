@@ -12,8 +12,10 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -26,6 +28,8 @@ from kitshot.persistence import db
 from kitshot.persistence.jobs import Job
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.sync import run_sync
+from kitshot.pipeline.worker import WorkerBusy, worker_lock
+from kitshot.platform import procs
 from kitshot.runtime import worker_process
 from kitshot.runtime.contracts import Exit, LogLine, WorkerStatus
 from kitshot.runtime.supervision import RestartPolicy
@@ -50,6 +54,14 @@ def wait_for(check: Callable[[], bool], timeout: float = 20.0) -> None:
             return
         time.sleep(0.02)
     raise AssertionError("timed out")
+
+
+def worker_lock_released(data_dir: Path) -> bool:
+    try:
+        with worker_lock(data_dir):
+            return True
+    except WorkerBusy:
+        return False
 
 
 # -- the messages -----------------------------------------------------------------------------
@@ -80,7 +92,8 @@ def test_a_status_survives_the_pipe() -> None:
         "running", "drawing", job(personality=personality, staff=True, staff_job="Coach"),
         False, False, True, True, 3, 1, None, ("a line",),
         reason="drawing", values={"name": "James Rodríguez", "kind": "initial", "group": "A"},
-        since="2026-11-17T10:00:00+00:00",
+        since="2026-11-17T10:00:00+00:00", cpu_last_error="disk full", cpu_active_error="disk full",
+        cpu_pack_due=True,
     )  # fmt: skip
     line = encode({"type": "status", "status": status_to_json(status)})
     assert line.isascii() and line.endswith("\n") and line.count("\n") == 1
@@ -106,6 +119,17 @@ def test_a_status_from_a_child_without_reasons_still_reads() -> None:
     )
 
 
+def test_proxy_observes_an_active_child_owning_its_publisher(fake: Fake) -> None:
+    proxy = fake.proxy("idle")
+    proxy.start()
+    wait_for(lambda: proxy.status().state == "idle")
+    status = proxy.status()
+    for due in (True, False):
+        child = dataclasses.replace(status, done=1, cpu_pack_due=due)
+        proxy._receive({"type": "status", "status": status_to_json(child)})
+        assert proxy.status().cpu_pack_due is due
+
+
 def test_commands_are_read_from_the_descriptor_line_by_line() -> None:
 
     read, write = os.pipe()
@@ -120,6 +144,35 @@ def test_lines_that_are_not_messages() -> None:
     assert decode("Loading pipeline components...\n") is None
     assert decode("[1, 2]\n") is None
     assert decode('{"type": "line", "text": "x"}') == {"type": "line", "text": "x"}
+
+
+@pytest.mark.parametrize("echo", [False, True])
+def test_companion_stderr_respects_the_supervisor_echo_setting(
+    config_file: Path, echo: bool, capsys, caplog
+) -> None:
+    diagnostic = "CPU companion diagnostic"
+    program = (
+        sys.executable,
+        "-c",
+        (
+            f"import sys\nprint({diagnostic!r}, file=sys.stderr, flush=True)\n"
+            "from kitshot.cli import main\nraise SystemExit(main())"
+        ),
+    )
+    proxy = WorkerProxy(
+        worker_command(config=config_file),
+        db_path=load_settings(defaults_path=config_file).paths.db_path,
+        companion_command=procs.cli_command(program, "companion", config=config_file),
+        echo_stderr=echo,
+    )
+    with caplog.at_level(logging.INFO, logger="kitshot.child"):
+        proxy.start()
+        try:
+            wait_for(lambda: proxy.status().reason == "no_career")
+        finally:
+            proxy.stop(timeout=10)
+    assert caplog.messages.count(f"companion: {diagnostic}") == 1
+    assert capsys.readouterr().err.splitlines().count(diagnostic) == int(echo)
 
 
 def test_a_log_line_keeps_its_time_and_level_across_the_pipe(tmp_path: Path) -> None:
@@ -268,6 +321,22 @@ def test_a_clean_start_and_stop(fake: Fake) -> None:
     assert status.done == 1  # the child's count is kept after it ended
 
 
+def test_resume_retries_after_worker_lock_io_error(fake: Fake) -> None:
+    lock_path = fake.db_path.parent / "worker.lock"
+    lock_path.mkdir()  # Opening this path as a lock file fails on both Windows and Linux.
+    proxy = fake.proxy("idle")
+    proxy.start()
+    wait_for(lambda: proxy.status().reason == "paused_error")
+    status = proxy.status()
+    assert proxy.starts == 0 and status.paused
+    assert status.last_error and "Could not acquire worker.lock" in status.last_error
+    assert status.values == {"error": status.last_error}
+    lock_path.rmdir()
+    assert proxy.resume()
+    wait_for(lambda: proxy.status().state == "idle")
+    assert proxy.starts == 1 and proxy.status().last_error is None
+
+
 def test_a_gpu_fault_starts_a_new_worker_process(fake: Fake) -> None:
     job_id = a_job_id(fake.db_path)
     p = fake.proxy(f"fault:{job_id},idle")
@@ -309,6 +378,119 @@ def test_three_failures_give_up_and_resume_tries_again(fake: Fake) -> None:
     assert p.starts == 4 and p.status().last_error is None
 
 
+def test_persistent_companion_loss_pauses_without_gpu_fault_or_review(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(worker_process, "COMPANION_RETRY_DELAYS", (0.05, 0.1))
+    job_id = a_job_id(fake.db_path)
+    # A companion that exits on every startup while the GPU child reports this portrait.
+    p = fake.proxy(
+        ",".join([f"cpu:{job_id}"] * 4 + ["idle"]),
+        companion_command=[sys.executable, "-c", "raise SystemExit(3)"],
+    )
+    p.start()
+    wait_for(lambda: p.status().state == "error")
+    status = p.status()
+    assert status.paused and status.reason == "paused_error" and not status.gpu_fault
+    assert "3 consecutive CPU failures" in status.detail and "Resume" in (status.last_error or "")
+    assert p.starts == 3 and p.child_pid is None
+    assert p._failures.times == [] and job_row(fake.db_path, job_id)["status"] == "queued"
+    assert p.generate_now(3) and p.status().paused  # queued for the explicit Resume
+    assert p.resume()
+    wait_for(lambda: p.status().state == "idle")
+    assert p.starts == 5 and p.status().last_error is None
+
+
+@pytest.mark.parametrize("loss", ["companion_exit", "closed_requests", "send_failure"])
+def test_companion_loss_during_gpu_replacement_recovers(
+    fake: Fake, config_file: Path, monkeypatch: pytest.MonkeyPatch, loss: str
+) -> None:
+    monkeypatch.setattr(worker_process, "RESPAWN_SECONDS", 0)
+    monkeypatch.setattr(worker_process, "COMPANION_RETRY_DELAYS", (0,))
+    job_id = a_job_id(fake.db_path)
+    proxy = fake.proxy(
+        f"cpu:{job_id}", companion_command=procs.cli_command(None, "companion", config=config_file)
+    )
+    proxy.start()
+    wait_for(lambda: "cpu-reply" in fake.commands())
+    cpu = proxy._cpu
+    assert cpu is not None
+    run_child = proxy._run_child
+
+    def broken_send(message: dict) -> None:
+        raise BrokenPipeError
+
+    def run_replacement() -> None:
+        # The supervisor checked _cpu_dead and the previous GPU has already been reaped.
+        if proxy._cpu is cpu:
+            assert proxy.child_pid is None
+            if loss == "companion_exit":
+                cpu.process.kill()
+                cpu._reader.join(5)
+                assert proxy._cpu_dead.is_set()
+            elif loss == "closed_requests":
+                cpu.requests.disconnect()  # The writer detects the loss before stdout EOF.
+            else:
+                monkeypatch.setattr(cpu.requests, "send", broken_send)
+        run_child()
+
+    monkeypatch.setattr(proxy, "_run_child", run_replacement)
+    assert proxy.skip(job_id)
+    wait_for(lambda: fake.commands().count("cpu-reply") == 2)
+    assert cpu.process.poll() is not None and proxy._cpu is not cpu
+    assert log_text(proxy).count("CPU companion stopped unexpectedly") == 1
+    assert not proxy._failures.times and job_row(fake.db_path, job_id)["status"] == "queued"
+
+
+@pytest.mark.parametrize("progress", [{"done": 2, "pending": 1}, {"done": 0, "converted": 1}])
+def test_drained_cpu_progress_resets_backoff_and_preserves_error_history(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch, progress: dict
+) -> None:
+    monkeypatch.setattr(worker_process, "COMPANION_RETRY_DELAYS", (2.0, 7.0))
+    p = fake.proxy("idle", clock=lambda: 100.0)
+    p._companion_failure()
+    assert p._restart_at == 102.0
+    pending = {
+        "stage": "cutout",
+        "pending": 1,
+        "done": 1,
+        "failed": 0,
+        "completed": 0,
+        "error": "disk full",
+    }
+    p._observe({**pending, "revision": 1, "active_error": "disk full"})
+    assert p.status().cpu_active_error == "disk full"
+    p._companion_failure()
+    assert p._restart_at == 107.0  # a master committed while matting can still be failing
+    p._observe({**pending, "revision": 1, "done": 0, "pending": 0, "error": None})  # fresh child
+    assert p.status().cpu_last_error == "disk full" and p.status().cpu_active_error is None
+    p._observe({**pending, **progress, "revision": 2, "completed": 1, "error": None})
+    p._companion_failure()
+    assert p._restart_at == 102.0 and not p.status().paused
+
+
+def test_another_gpu_job_error_preserves_the_finalizer_pause(fake: Fake) -> None:
+    p = fake.proxy("idle")
+    p._accept_poll(
+        {
+            "revision": 1,
+            "stage": None,
+            "pending": 0,
+            "error": "disk full",
+            "done": 0,
+            "failed": 0,
+            "outcomes": [],
+            "ticket_ids": [],
+            "errors": [{"job_id": 1, "error": "disk full"}],
+            "published": [],
+        },
+        report=True,
+    )
+    p._after({"reason": "error", "message": "Player 2: model failed"}, 0, None)
+    assert p.status().last_error == "Job 1: disk full"
+    assert p.generate_now(1) and p.status().paused
+
+
 def test_a_child_that_dies_is_restarted_and_its_last_words_are_logged(fake: Fake) -> None:
     records: list[str] = []
 
@@ -346,6 +528,60 @@ def test_a_child_that_hangs_on_stop_is_killed_after_a_timeout(fake: Fake) -> Non
     assert fake.commands() == ["stop"]
 
 
+@pytest.mark.parametrize(
+    ("stalled", "signal_first"), [("gpu", False), ("gpu", True), ("companion", False)]
+)
+def test_quit_reaps_a_child_with_a_full_stdin_pipe(
+    fake: Fake, stalled: str, signal_first: bool
+) -> None:
+    timeout = 0.4
+    p = fake.proxy(
+        "unread" if stalled == "gpu" else "fill-cpu",
+        companion_command=[sys.executable, "-c", "import time; time.sleep(30)"],
+        stop_timeout=timeout,
+        drain_timeout=timeout,
+    )
+    p.start()
+    if stalled == "gpu":
+        wait_for(lambda: p.status().state == "idle")
+        target, writer = p._child, p._writer
+        threading.Thread(
+            target=p._send_to,
+            args=(target, "cpu-reply"),
+            kwargs={"result": "x" * (2 * 1024**2)},
+            daemon=True,
+        ).start()
+    else:
+        wait_for(lambda: p._cpu is not None)
+        assert p._cpu is not None
+        target, writer = p._cpu.process, p._cpu._writer
+    assert target is not None
+
+    def writing() -> bool:
+        if writer.lock.acquire(blocking=False):
+            writer.lock.release()
+            return False
+        return True
+
+    try:
+        wait_for(writing)
+        # Neither stalled child reads a byte. Only killing it can complete the pipe write.
+        # During app Quit another service can still be shutting down after the initial signal.
+        stopper = threading.Thread(target=p.request_stop if signal_first else p.stop, daemon=True)
+        stopper.start()
+        stopper.join(timeout + 1)  # allow the OS to reap it after the configured deadline
+        assert not stopper.is_alive()
+        if signal_first:
+            wait_for(lambda: target.poll() is not None, timeout=timeout + 1)
+            p.stop()
+        assert target.poll() is not None
+        assert p.status().state == "stopped" and p.child_pid is None and p._cpu is None
+        assert ("did not stop within" if stalled == "gpu" else "drain incomplete") in log_text(p)
+    finally:
+        if target.poll() is None:
+            target.kill()
+
+
 def test_pause_ends_the_child_and_resume_starts_another(fake: Fake) -> None:
     p = fake.proxy("idle")
     p.start()
@@ -359,6 +595,34 @@ def test_pause_ends_the_child_and_resume_starts_another(fake: Fake) -> None:
     p.resume()
     wait_for(lambda: p.starts == 2 and p.status().state == "idle")
     assert p.status().detail == "run 2" and p.status().done == 2
+
+
+def test_worker_lock_is_free_while_cold_and_paused_and_held_while_active(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = fake.proxy("idle", start_paused=True)
+    waiting = threading.Event()
+    original_wait = p._wake.wait
+
+    def wait(timeout: float | None = None) -> bool:
+        waiting.set()
+        return original_wait(timeout)
+
+    monkeypatch.setattr(p._wake, "wait", wait)
+    p.start()
+    assert waiting.wait(5)
+    with worker_lock(fake.db_path.parent):
+        assert p.starts == 0 and p.status().paused
+        p.resume()
+        wait_for(lambda: p.status().reason == "other_worker")
+    wait_for(lambda: p.status().state == "idle")
+    with pytest.raises(WorkerBusy), worker_lock(fake.db_path.parent):
+        pytest.fail("active worker did not acquire worker.lock")
+    waiting.clear()
+    p.pause()
+    assert waiting.wait(5)
+    with worker_lock(fake.db_path.parent):
+        assert p.status().paused and p.child_pid is None
 
 
 def test_generate_now_reaches_the_next_child(fake: Fake) -> None:
@@ -410,6 +674,41 @@ def test_a_child_that_freed_the_gpu_is_replaced_without_counting_a_failure(fake:
     wait_for(lambda: p.starts == 2 and p.status().state == "idle")
     assert "Starting a new worker process" not in log_text(p)
     assert p.status().last_error is None
+
+
+@pytest.mark.parametrize("stalled", ["fence", "poll"])
+def test_fencing_polling_and_companion_shutdown_share_one_deadline(
+    fake: Fake, stalled: str
+) -> None:
+    from unittest.mock import Mock, call
+
+    now = 100.0
+    p = fake.proxy("freed", drain_timeout=30, clock=lambda: now)
+    cpu = p._cpu = Mock(spec=worker_process.CompanionChild)
+
+    def fence(timeout: float) -> None:
+        nonlocal now
+        assert timeout == 30
+        if stalled == "fence":
+            now += timeout
+            raise TimeoutError
+        now += 12
+
+    def poll(timeout: float) -> None:
+        nonlocal now
+        assert timeout == 18
+        now += timeout
+        raise TimeoutError
+
+    cpu.requests = Mock()
+    cpu.requests.request.side_effect = [Mock(result=fence), Mock(result=poll)]
+    cpu.close.side_effect = TimeoutError
+    p._run_child()
+    assert cpu.requests.request.call_args_list == (
+        [call("fence")] if stalled == "fence" else [call("fence"), call("poll")]
+    )
+    cpu.close.assert_called_once_with(0, abandon=False)
+    assert p._cpu is None and p._cpu_failures == 1
 
 
 def test_an_error_pauses_and_waits_for_resume(fake: Fake) -> None:
@@ -508,6 +807,99 @@ def test_skip_ends_the_child_drawing_that_job_and_starts_another(fake: Fake) -> 
     assert "Skipped Player 7." in log_text(p)
     assert "Starting a new worker process" not in log_text(p) and p.status().last_error is None
     assert not p.skip(7)  # nothing is drawn now
+
+
+def test_skip_is_unconfirmed_on_timeout_even_when_later_applied(
+    fake: Fake, config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(worker_process, "SKIP_TIMEOUT", 0.1)
+    job_id = a_job_id(fake.db_path)
+    p = fake.proxy(
+        f"cpu:{job_id},idle",
+        companion_command=procs.cli_command(None, "companion", config=config_file),
+    )
+    p.start()
+    wait_for(lambda: "cpu-reply" in fake.commands())
+    gate = fake.state / "hold-skip"
+    gate.touch()
+    with ThreadPoolExecutor() as pool:
+        response = pool.submit(p.skip, job_id)
+        try:
+            wait_for(lambda: f"skip {job_id}" in fake.commands())
+            assert response.result(timeout=3) is None
+            assert p._skip_requests == {}
+            assert p.starts == 1
+        finally:
+            gate.unlink()
+    wait_for(lambda: p.starts == 2 and p.status().state == "idle")
+    assert f"Skipped Player {job_id}." in log_text(p)
+
+
+@pytest.mark.parametrize("endpoint", ["drawing", "cpu"])
+def test_skip_deadline_includes_a_stalled_stdin_write(
+    fake: Fake, config_file: Path, monkeypatch: pytest.MonkeyPatch, endpoint: str
+) -> None:
+    monkeypatch.setattr(worker_process, "SKIP_TIMEOUT", 0.1)
+    job_id = a_job_id(fake.db_path)
+    p = fake.proxy(
+        f"{endpoint}:{job_id},idle",
+        companion_command=procs.cli_command(None, "companion", config=config_file),
+    )
+    p.start()
+    wait_for(lambda: p.status().current is not None)
+    if endpoint == "cpu":
+        wait_for(lambda: "cpu-reply" in fake.commands())
+    assert p._child is not None and p._child.stdin is not None
+    stdin = p._child.stdin
+    write = stdin.write
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked_write(line):
+        entered.set()
+        assert release.wait(5)
+        return write(line)
+
+    monkeypatch.setattr(stdin, "write", blocked_write)
+    with ThreadPoolExecutor(1) as pool:
+        response = pool.submit(p.skip, job_id)
+        try:
+            assert entered.wait(2)
+            assert response.result(timeout=1) is None
+            assert p._skip_requests == {}
+        finally:
+            release.set()
+    wait_for(lambda: p.starts == 2 and p.status().state == "idle")
+
+
+def test_skip_deadline_includes_a_blocked_startup_command(fake: Fake, monkeypatch) -> None:
+    monkeypatch.setattr(worker_process, "SKIP_TIMEOUT", 0.1)
+    p = fake.proxy("drawing:7")
+    assert p.generate_now(1)
+    entered, release = threading.Event(), threading.Event()
+    send = p._writer.send
+
+    def hold_startup(out, message):
+        if message["cmd"] == "generate-now":
+            entered.set()
+            assert release.wait(5)
+        send(out, message)
+
+    monkeypatch.setattr(p._writer, "send", hold_startup)
+    p.start()
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            assert entered.wait(2)
+            assert pool.submit(p.status).result(timeout=1).current is None
+            assert pool.submit(p.skip, 7).result(timeout=1) is False
+            pause = pool.submit(p.pause)
+            wait_for(lambda: p.status().paused, timeout=1)
+        finally:
+            release.set()
+        pause.result(timeout=2)
+    wait_for(lambda: p.child_pid is None)
+    generate, pause_command = fake.commands()
+    assert decode(generate) == {"cmd": "generate-now", "career_id": 1, "request_id": 1}
+    assert pause_command == "pause"
 
 
 def test_quit_while_a_picture_is_drawn_ends_the_worker_at_once(
@@ -620,6 +1012,129 @@ def test_pause_while_a_picture_is_drawn_stops_it_until_resume(
             p.stop(timeout=10)
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("control", ["pause", "quit"])
+@pytest.mark.parametrize("blocked", ["sqlite", "committed-reply"])
+def test_controls_interrupt_a_companion_claim_and_fence_its_revision(
+    config_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control: str, blocked: str
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    db_path = settings.paths.db_path
+    gpu = (sys.executable, str(TESTS / "gpu_child.py"), str(tmp_path / "draw"))
+    proxy = WorkerProxy(worker_command(gpu, config_file), db_path=db_path, stop_timeout=10)
+    claim_sent, held_reply = threading.Event(), threading.Event()
+    claim_request = None
+    relay, send = proxy._relay, proxy._send_to
+
+    def observe_claim(message):
+        nonlocal claim_request
+        if message["method"] == "try_claim" and message["args"]["selected"]["unique_id"] == 1002:
+            claim_request = message["id"]
+            relay(message)
+            claim_sent.set()
+        else:
+            relay(message)
+
+    def deliver(child, cmd, **fields):
+        if cmd == "cpu-reply" and fields["id"] == claim_request and blocked == "committed-reply":
+            assert fields["result"]["unique_id"] == 1002
+            held_reply.set()
+            return True
+        return send(child, cmd, **fields)
+
+    monkeypatch.setattr(proxy, "_relay", observe_claim)
+    monkeypatch.setattr(proxy, "_send_to", deliver)
+    with closing(db.connect(db_path)) as conn:
+        run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+        proxy.start()
+        try:
+            wait_for(lambda: proxy.status().done == 1 and proxy.status().state == "idle")
+            run_sync(conn, snapshot([player(1001), player(1002)]), settings, save_file="career.fm")
+            if blocked == "sqlite":
+                conn.execute("BEGIN IMMEDIATE")
+            proxy.wake()
+            assert claim_sent.wait(10)
+            if blocked == "sqlite":
+                # The CPU dispatcher has not serviced the next request behind the claim.
+                assert proxy._cpu is not None
+                with pytest.raises(TimeoutError):
+                    proxy._cpu.requests.request("poll").result(0.15)
+            else:
+                assert held_reply.wait(10)
+                assert (
+                    conn.execute("SELECT status FROM jobs WHERE unique_id=1002").fetchone()[0]
+                    == "running"
+                )
+            assert proxy.status().models_loaded and proxy.status().current is None
+            # Pause/Quit can overtake a late Skip for the previous draw during admission.
+            previous = conn.execute("SELECT id, revision FROM jobs WHERE unique_id=1001").fetchone()
+            assert proxy._send("skip", job=previous["id"], revision=previous["revision"])
+            if control == "pause":
+                proxy.pause()
+                state = "paused"
+            else:
+                proxy.request_stop()
+                state = "stopped"
+            wait_for(lambda: proxy.child_pid is None and proxy.status().state == state, timeout=3)
+            assert not proxy.status().models_loaded
+            wait_for(lambda: worker_lock_released(db_path.parent), timeout=1)
+            conn.rollback()
+            row = conn.execute(
+                "SELECT status, revision, traits_version FROM jobs WHERE unique_id=1002"
+            ).fetchone()
+            assert row["status"] == "queued"
+            assert row["revision"] == int(blocked == "committed-reply")
+            assert (row["traits_version"] is not None) == (blocked == "committed-reply")
+            assert conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 1
+            assert "drain incomplete" not in log_text(proxy)
+        finally:
+            conn.rollback()
+            proxy.stop(timeout=10)
+
+
+@pytest.mark.parametrize(
+    ("control", "exit_code"),
+    [("pause", worker_process.PAUSED_EXIT), ("stop", worker_process.STOPPED_EXIT)],
+)
+def test_controls_end_a_gpu_child_while_its_skip_waits_for_the_companion(
+    config_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control: str, exit_code: int
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    marker = tmp_path / "drawing"
+    gpu = (sys.executable, str(TESTS / "gpu_child.py"), str(marker), "--slow")
+    proxy = WorkerProxy(worker_command(gpu, config_file), db_path=settings.paths.db_path)
+    skip_sent = threading.Event()
+    relay = proxy._relay
+
+    def observe_skip(message):
+        relay(message)
+        if message["method"] == "skip":
+            skip_sent.set()
+
+    monkeypatch.setattr(proxy, "_relay", observe_skip)
+    with closing(db.connect(settings.paths.db_path)) as conn:
+        run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+        proxy.start()
+        try:
+            wait_for(marker.exists)
+            child, current = proxy._child, proxy.status().current
+            assert child is not None and current is not None
+            conn.execute("BEGIN IMMEDIATE")  # The companion cannot commit Skip until rollback.
+            with ThreadPoolExecutor(1) as pool:
+                result = pool.submit(proxy.skip, current.id, revision=current.revision)
+                try:
+                    assert skip_sent.wait(5)
+                    if control == "pause":
+                        proxy.pause()
+                    else:
+                        proxy.request_stop()
+                    assert child.wait(timeout=3) == exit_code
+                    assert result.result(timeout=1) is None
+                finally:
+                    conn.rollback()
+        finally:
+            proxy.stop(timeout=10)
 
 
 def test_skip_while_a_picture_is_drawn_draws_the_next_one_and_keeps_the_job(
@@ -744,3 +1259,382 @@ def test_exit_test_a_fault_on_the_third_job_is_shown_once_and_drawn_after_a_rest
     assert text.count("ended (exit code 0)") == 2 and "Fatal Python error" not in text
     for where in (page, seen["status"], text, *errors, out.getvalue()):
         assert "AttributeError" not in where
+
+
+@pytest.mark.parametrize("repeat_fault", [False, True], ids=["retry", "review"])
+def test_fault_reaches_supervisor_and_stuck_candidate_is_fenced_before_retry(
+    config_file: Path, tmp_path: Path, repeat_fault: bool
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    db_path = settings.paths.db_path
+    (tmp_path / "stall-encoder-once").touch()
+    gpu = [
+        sys.executable,
+        str(TESTS / "gpu_child.py"),
+        str(tmp_path / "first-renderer"),
+        "--fault-second-candidate",
+    ]
+    if repeat_fault:
+        gpu.append("--repeat-fault")
+    cpu = (sys.executable, str(TESTS / "companion_child.py"), str(tmp_path))
+    proxy = WorkerProxy(
+        worker_command(gpu, config_file),
+        db_path=db_path,
+        policy=FAST,
+        drain_timeout=0.5,
+        companion_command=procs.cli_command(cpu, "companion", config=config_file),
+    )
+    with closing(db.connect(db_path)) as conn:
+        run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+        proxy.start()
+        try:
+            wait_for(lambda: (tmp_path / "encoding").exists())
+            if repeat_fault:
+                wait_for(lambda: proxy.starts == 3 and proxy.status().reason == "queue_empty")
+                row = conn.execute("SELECT status, error FROM jobs").fetchone()
+                assert row["status"] == "failed" and "graphics driver failed twice" in row["error"]
+                assert conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 0
+            else:
+                wait_for(lambda: proxy.status().done == 1)
+                assert proxy.starts == 2
+                assert conn.execute("SELECT status FROM jobs").fetchone()[0] == "done"
+                assert conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 1
+            assert log_text(proxy).count("Starting a new worker process") == proxy.starts - 1
+            assert "GPU fault: RuntimeError: CUDA error" in log_text(proxy)
+            assert "drain incomplete" in log_text(proxy)
+        finally:
+            (tmp_path / "release").touch()
+            proxy.stop(timeout=10)
+
+
+@pytest.mark.parametrize(
+    "control", ["pause", "skip", "quit", "gpu-eof", "cpu-eof", "timeout", "crash", "gpu-crash"]
+)
+def test_admitted_publication_survives_gpu_interruption_or_replays_after_cpu_loss(
+    tmp_path: Path, config_file: Path, control: str
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    db_path = settings.paths.db_path
+    assert settings.paths.fm_user_dir is not None
+    settings.paths.fm_user_dir.mkdir(exist_ok=True)
+    drawing = tmp_path / "second-draw"
+    cpu_program = (sys.executable, str(TESTS / "companion_child.py"), str(tmp_path))
+    command = worker_command(
+        (sys.executable, str(TESTS / "gpu_child.py"), str(drawing), "--slow-second"), config_file
+    )
+    proxy = WorkerProxy(
+        command,
+        db_path=db_path,
+        policy=FAST,
+        drain_timeout=0.4 if control == "timeout" else 10,
+        companion_command=procs.cli_command(cpu_program, "companion", config=config_file),
+    )
+    with closing(db.connect(db_path)) as conn:
+        run_sync(conn, snapshot(world()), settings, save_file="career.fm")
+        proxy.start()
+        try:
+            wait_for(lambda: (tmp_path / "published").exists() and drawing.exists())
+
+            def both_tickets_reported() -> bool:
+                # The CPU status reporter and the GPU render marker arrive independently.
+                status = proxy.status()
+                return (
+                    status.done == 1 and status.cpu_stage == "publish" and status.cpu_pending == 2
+                )
+
+            wait_for(both_tickets_reported)
+            current = proxy.status().current
+            assert current is not None and not proxy.skip(current.id, revision=current.revision - 1)
+            cpu = proxy._cpu
+            assert cpu is not None
+            assert conn.execute("SELECT COUNT(*) FROM worker_pack_due").fetchone()[0] == 1
+            if control in ("skip", "gpu-crash"):
+                gpu = proxy._child
+                assert gpu is not None
+                if control == "gpu-crash":
+                    gpu.kill()
+                else:
+                    assert proxy.skip(current.id, revision=current.revision)
+                wait_for(lambda: proxy.child_pid not in (None, gpu.pid))
+                assert cpu is proxy._cpu and cpu.process.poll() is None
+                assert conn.execute("SELECT COUNT(*) FROM worker_pack_due").fetchone()[0] == 1
+            elif control == "crash":
+                pid = proxy.child_pid
+                cpu.process.kill()
+                (tmp_path / "release").touch()
+                wait_for(lambda: proxy.child_pid not in (None, pid))
+                wait_for(
+                    lambda: conn.execute("SELECT COUNT(*) FROM worker_pack_due").fetchone()[0] == 0
+                )
+                assert "CPU companion stopped unexpectedly" in log_text(proxy)
+                assert "graphics driver failed" not in log_text(proxy)
+            else:
+                if control == "pause":
+                    proxy.pause()
+                elif control in ("gpu-eof", "cpu-eof"):
+                    gpu = proxy._child
+                    assert gpu is not None and gpu.stdin is not None
+                    gpu.stdin.close()
+                    if control == "cpu-eof":
+                        assert cpu.process.stdin is not None
+                        cpu.process.stdin.close()
+                else:
+                    proxy.request_stop()
+                wait_for(lambda: proxy.child_pid is None)
+                if control != "timeout":
+                    assert cpu.process.poll() is None
+                    with pytest.raises(WorkerBusy), worker_lock(db_path.parent):
+                        pytest.fail("session released worker.lock before CPU drain")
+                    (tmp_path / "release").touch()
+                if control == "pause":
+                    wait_for(lambda: proxy.status().state == "paused")
+                else:
+                    proxy.stop(timeout=10)
+                assert proxy.status().done == 1
+                due = conn.execute("SELECT COUNT(*) FROM worker_pack_due").fetchone()[0]
+                assert proxy.status().cpu_pack_due == bool(due)
+                if control == "timeout":
+                    assert cpu.process.poll() is not None and due == 1
+                    assert "drain incomplete" in log_text(proxy)
+                else:
+                    assert due == 0 and "drain incomplete" not in log_text(proxy)
+        finally:
+            (tmp_path / "release").touch()
+            proxy.stop(timeout=10)
+
+
+@pytest.mark.parametrize("control", ["pause", "quit"])
+def test_initial_cpu_poll_releases_worker_on_control_while_manual_encode_is_locked(
+    config_file: Path, control: str
+) -> None:
+    from kitshot.persistence.image_store import manual_encode_lock
+
+    paths = load_settings(defaults_path=config_file).paths
+    proxy = WorkerProxy(
+        worker_command(config=config_file), db_path=paths.db_path, drain_timeout=0.4
+    )
+    try:
+        with manual_encode_lock(paths.data_dir, paths.fm_user_dir):
+            proxy.start()
+            # The GPU's first poll starts the companion, whose startup recovery is blocked.
+            wait_for(lambda: proxy._cpu is not None)
+            child = proxy._child
+            assert child is not None and not worker_lock_released(paths.data_dir)
+            if control == "pause":
+                proxy.pause()
+            else:
+                proxy.request_stop()
+            wait_for(lambda: worker_lock_released(paths.data_dir), timeout=3)
+            assert child.returncode == 0 and proxy.child_pid is None
+    finally:
+        proxy.stop(timeout=5)
+
+
+def test_pause_between_draws_bounds_a_stuck_publication_and_releases_worker_lock(
+    config_file: Path, tmp_path: Path
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    db_path = settings.paths.db_path
+    assert settings.paths.fm_user_dir is not None
+    settings.paths.fm_user_dir.mkdir(exist_ok=True)
+    gpu = (sys.executable, str(TESTS / "gpu_child.py"), str(tmp_path / "draw"))
+    cpu = (sys.executable, str(TESTS / "companion_child.py"), str(tmp_path))
+    proxy = WorkerProxy(
+        worker_command(gpu, config_file),
+        db_path=db_path,
+        drain_timeout=0.3,
+        companion_command=procs.cli_command(cpu, "companion", config=config_file),
+    )
+    with closing(db.connect(db_path)) as conn:
+        run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+        proxy.start()
+        try:
+            wait_for(lambda: (tmp_path / "published").exists())
+            wait_for(lambda: proxy.status().done == 1 and proxy.status().reason == "next_job")
+            assert proxy.status().current is None
+            companion = proxy._cpu
+            assert companion is not None
+            proxy.pause()
+            wait_for(
+                lambda: proxy.child_pid is None and proxy.status().state == "paused", timeout=5
+            )
+            assert companion.process.poll() is not None
+
+            wait_for(lambda: worker_lock_released(db_path.parent), timeout=1)
+            assert "drain incomplete" in log_text(proxy)
+            assert conn.execute("SELECT COUNT(*) FROM worker_pack_due").fetchone()[0] == 1
+        finally:
+            (tmp_path / "release").touch()
+            proxy.stop(timeout=10)
+
+
+@pytest.mark.parametrize("interruption", ["skip", "crash"])
+def test_finalizer_failure_pauses_gpu_replacement_until_resume(
+    config_file: Path, tmp_path: Path, interruption: str
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    db_path = settings.paths.db_path
+    marker = tmp_path / "second-draw"
+    failure = tmp_path / "fail-master"
+    failure.touch()
+    (tmp_path / "release").touch()
+    gpu = (sys.executable, str(TESTS / "gpu_child.py"), str(marker), "--slow-second")
+    cpu = (sys.executable, str(TESTS / "companion_child.py"), str(tmp_path))
+    proxy = WorkerProxy(
+        worker_command(gpu, config_file),
+        db_path=db_path,
+        policy=FAST,
+        companion_command=procs.cli_command(cpu, "companion", config=config_file),
+    )
+    with closing(db.connect(db_path)) as conn:
+        run_sync(conn, snapshot(world()), settings, save_file="career.fm")
+        proxy.start()
+        try:
+            failed_job = "SELECT id FROM jobs WHERE error LIKE '%master disk full%'"
+            wait_for(lambda: conn.execute(failed_job).fetchone() is not None)
+            failed = conn.execute(failed_job).fetchone()[0]
+            drawing = proxy.status().current
+            assert drawing is not None and drawing.id != failed
+            if interruption == "skip":
+                assert proxy.skip(drawing.id)
+            else:
+                assert proxy._child is not None
+                proxy._child.kill()
+
+            wait_for(lambda: proxy.status().reason == "paused_error")
+            status = proxy.status()
+            assert status.paused and status.last_error == f"Job {failed}: OSError: master disk full"
+            assert status.values == {"error": status.last_error}
+            assert proxy.child_pid is None and proxy.starts == 1
+            assert "Starting a new worker process" not in log_text(proxy)
+            assert len(proxy._failures.times) == int(interruption == "crash")
+            assert job_row(db_path, failed)["status"] == "queued"
+            assert proxy.generate_now() and proxy.status().paused
+            failure.unlink()
+            assert proxy.resume()
+            wait_for(lambda: job_row(db_path, failed)["status"] == "done")
+            assert proxy.starts == 2 and proxy.status().last_error is None
+        finally:
+            failure.unlink(missing_ok=True)
+            proxy.stop(timeout=10)
+
+
+def test_resume_can_overtake_the_gpu_receiving_a_finalizer_failure(
+    config_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    db_path = settings.paths.db_path
+    failure = tmp_path / "fail-master"
+    failure.touch()
+    (tmp_path / "second-draw").touch()  # fail the first master immediately
+    (tmp_path / "release").touch()
+    gpu = (sys.executable, str(TESTS / "gpu_child.py"), str(tmp_path / "draw"))
+    cpu = (sys.executable, str(TESTS / "companion_child.py"), str(tmp_path))
+    proxy = WorkerProxy(
+        worker_command(gpu, config_file),
+        db_path=db_path,
+        companion_command=procs.cli_command(cpu, "companion", config=config_file),
+    )
+    polled, deliver = threading.Event(), threading.Event()
+    send = proxy._send_to
+
+    def hold_error_reply(child, cmd, **fields):
+        result = fields.get("result")
+        if cmd == "cpu-reply" and isinstance(result, dict) and result.get("errors"):
+            polled.set()
+            assert deliver.wait(10)
+        return send(child, cmd, **fields)
+
+    monkeypatch.setattr(proxy, "_send_to", hold_error_reply)
+    with closing(db.connect(db_path)) as conn:
+        run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+        proxy.start()
+        try:
+            assert polled.wait(20)
+            assert proxy.status().paused and "master disk full" in proxy.status().last_error
+            failure.unlink()
+            assert proxy.resume()
+            deliver.set()
+            wait_for(lambda: proxy.status().done == 1)
+            assert proxy.starts == 2 and not proxy.status().paused
+            assert proxy.status().last_error is None
+        finally:
+            deliver.set()
+            proxy.stop(timeout=10)
+
+
+def test_companion_dies_after_image_commit_before_status(config_file: Path, tmp_path: Path) -> None:
+    settings = load_settings(defaults_path=config_file)
+    with closing(db.connect(settings.paths.db_path)) as conn:
+        run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+        (tmp_path / "crash-after-commit").touch()
+        (tmp_path / "release").touch()
+        gpu = (sys.executable, str(TESTS / "gpu_child.py"), str(tmp_path / "draw"))
+        cpu = (sys.executable, str(TESTS / "companion_child.py"), str(tmp_path))
+        proxy = WorkerProxy(
+            worker_command(gpu, config_file),
+            db_path=settings.paths.db_path,
+            policy=FAST,
+            companion_command=procs.cli_command(cpu, "companion", config=config_file),
+        )
+        proxy.start()
+        try:
+            wait_for(lambda: proxy.starts == 2 and proxy.status().reason == "queue_empty")
+            assert proxy.status().done == 1 and proxy.status().failed == 0
+            assert conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 1
+            # EOF when waiting between draws also ends the entire session.
+            endpoint = proxy._child
+            assert endpoint is not None and endpoint.stdin is not None
+            endpoint.stdin.close()
+            wait_for(lambda: proxy.status().state == "stopped")
+            assert proxy.child_pid is None and proxy._cpu is None
+        finally:
+            proxy.stop(timeout=10)
+
+
+def test_skip_reports_companion_rejection_after_handoff_and_settles_on_gpu_loss(
+    tmp_path: Path, config_file: Path
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    with closing(db.connect(settings.paths.db_path)) as conn:
+        run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+        marker = tmp_path / "master-accepted"
+        gpu = (sys.executable, str(TESTS / "gpu_child.py"), str(marker), "--hold-handoff")
+        proxy = WorkerProxy(
+            worker_command(gpu, config_file), db_path=settings.paths.db_path, policy=FAST
+        )
+        proxy.start()
+        try:
+            wait_for(marker.exists)
+            current = proxy.status().current
+            assert current is not None
+            pid = proxy.child_pid
+            assert proxy.skip(current.id, revision=current.revision) is False
+            assert proxy.child_pid == pid
+            # Crash just before the next acknowledgement. Its waiting caller completes
+            # on reap and the replacement retains the earlier committed image.
+            marker.with_suffix(".crash").touch()
+            assert proxy.skip(current.id) is None
+            wait_for(lambda: proxy.starts == 2 and proxy.status().reason == "queue_empty")
+            row = conn.execute(
+                "SELECT status, skipped FROM jobs WHERE id=?", (current.id,)
+            ).fetchone()
+            assert tuple(row) == ("done", 0)
+        finally:
+            proxy.stop(timeout=10)
+
+
+def test_cli_companion_close_failure_preserves_the_original_error(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from kitshot.runtime.companion_process import companion_client
+
+    with patch("kitshot.runtime.companion_process.CompanionChild") as constructor:
+        constructor.return_value.close.side_effect = OSError("drain lost")
+        primary = RuntimeError("render failed")
+        with pytest.raises(RuntimeError) as raised, companion_client(tmp_path / "db", None):
+            raise primary
+        assert raised.value is primary
+        assert any("drain lost" in note for note in primary.__notes__)
+        with pytest.raises(OSError, match="drain lost"), companion_client(tmp_path / "db", None):
+            pass

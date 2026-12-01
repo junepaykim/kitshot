@@ -186,6 +186,12 @@ def _worker(worker: WorkerStatus | None) -> list[str]:
     )
     if worker.last_error:
         lines.append(f"  Last error: {worker.last_error}")
+    if worker.cpu_pending or worker.cpu_stage:
+        lines.append(f"  CPU: {worker.cpu_stage or 'pending'} ({worker.cpu_pending} pending)")
+    if worker.cpu_last_error:
+        lines.append(f"  Last CPU error: {worker.cpu_last_error}")
+    if worker.cpu_active_error and worker.cpu_active_error != worker.cpu_last_error:
+        lines.append(f"  Active CPU error: {worker.cpu_active_error}")
     return lines
 
 

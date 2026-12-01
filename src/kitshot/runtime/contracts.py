@@ -97,11 +97,20 @@ class WorkerStatus:
     generate_now_career_id: int | None = None
     """Local dashboard context. The supervisor owns the target across child restarts."""
 
+    cpu_stage: str | None = None
+    cpu_pending: int = 0
+    cpu_last_error: str | None = None
+    """Most recent CPU error, including repaired failures, for the diagnostic report."""
+    cpu_active_error: str | None = None
+    """An unresolved CPU error to show on the dashboard."""
+    cpu_pack_due: bool = False
+    """A worker pack awaits publication or its last publication failure is unresolved."""
+
 
 WORKER_REASONS = (
     "starting", "no_career", "queue_empty", "held", "paused", "paused_error", "models_missing",
     "fm_running", "fm_unknown", "other_worker", "drawing", "cutout", "next_job", "job_error", "retrying",
-    "crashed", "gpu_fault", "gpu_fault_child", "restarting", "gave_up", "stopped",
+    "crashed", "gpu_fault", "gpu_fault_child", "restarting", "gave_up", "draining", "stopped",
 )  # fmt: skip
 """Every WorkerStatus.reason: a page words each one (message catalog "worker.reason.<code>")."""
 ERROR_REASONS = frozenset(
@@ -135,9 +144,9 @@ class WorkerControl(Protocol):
     def pause(self) -> None: ...
     def resume(self) -> bool: ...
     def generate_now(self, career_id: int | None = None) -> bool: ...
-    def skip(self, job_id: int) -> bool:
-        """Stop drawing this job and queue it behind the rest (Phase 17m); False if it is not
-        the one being drawn."""
+    def skip(self, job_id: int, *, revision: int | None = None) -> bool | None:
+        """Queue the current job behind the rest. False means the claim is gone.
+        None means the worker could not confirm the outcome."""
         ...
 
     def wake(self) -> None: ...

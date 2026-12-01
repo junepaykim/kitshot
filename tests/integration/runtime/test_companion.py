@@ -1,0 +1,1683 @@
+"""Exercise the CPU companion with independent SQLite owners and real RGB slot files."""
+
+from __future__ import annotations
+
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, nullcontext
+from dataclasses import replace
+from io import BytesIO
+from threading import Event, get_ident
+from unittest.mock import Mock
+
+import pytest
+from factories import MANUAL, NEWGEN, RIVAL, player, snapshot
+from fakes import FakeRenderer, FakeTagger, figure
+from PIL import Image
+
+from kitshot.core.job_records import JobFilter
+from kitshot.datasource.kits import load_kits
+from kitshot.persistence import db, jobs, masks, publication
+from kitshot.persistence.settings import load_paths, set_overrides
+from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
+from kitshot.pipeline import draw_files, publish
+from kitshot.pipeline.custom_portraits import clear_portrait, normalize_picture, set_portrait
+from kitshot.pipeline.manual import new_picture, pick_candidate, restore_picture
+from kitshot.pipeline.masking import MaskProcessor
+from kitshot.pipeline.sync import run_sync
+from kitshot.pipeline.worker import Worker
+from kitshot.runtime import companion
+from kitshot.runtime.companion import Companion, claim_key, write_slot
+from kitshot.runtime.companion_process import RemoteCompanion, _report_state, companion_client
+from kitshot.runtime.worker_process import WorkerProxy
+from kitshot.runtime.worker_service import WorkerService
+
+
+class Files:
+    """GPU-side adapter for exercising the mmap protocol against the real engine."""
+
+    def __init__(self, cpu, job):
+        self.cpu = cpu
+        self.claim = claim_key(job)
+
+    def transfer(self, kind, image):
+        name = self.cpu.slot(self.claim, kind, *image.size)
+        write_slot(self.cpu.data_dir, name, image)
+        return name
+
+    def candidate(self, path, image, aspect):
+        name = self.transfer("candidate", image)
+        return self.cpu.candidate(self.claim, name, path, aspect)
+
+    def master(self, record, image):
+        slot = self.transfer("master", image) if image is not None else None
+        self.cpu.master(self.claim, slot, draw_files.MasterRecord.from_wire(record.to_wire()))
+
+
+@pytest.fixture
+def world(config_file):
+    paths = load_paths(config_file)
+    paths.fm_user_dir.mkdir()
+    with closing(db.connect(paths.db_path)) as conn:
+        settings = set_overrides(
+            conn,
+            {
+                **MANUAL,
+                "groups.a.candidates": 1,
+                "groups.a.detail_size": "off",
+                "picture.background": "studio",
+            },
+            config_file,
+        )
+        people = [player(NEWGEN + n) for n in (1, 2, 3)]
+        run_sync(conn, snapshot(people), settings, save_file="career.fm")
+        career = jobs.load_career(conn)
+        assert career
+        renderer = FakeRenderer()
+        worker = Worker(
+            conn,
+            settings,
+            load_kits(),
+            career,
+            renderer_factory=lambda _: renderer,
+            tagger_factory=FakeTagger,
+            log=lambda *_: None,
+        )
+        yield worker, config_file, renderer
+
+
+@pytest.fixture
+def cutout_world(world):
+    worker, config, _ = world
+    worker.settings = set_overrides(worker.conn, {"picture.background": "cutout"}, config)
+    return world
+
+
+def claim(cpu, worker):
+    job = worker.runnable(JobFilter(), limit=1)[0]
+    claimed = cpu.try_claim(worker.career, job)
+    assert claimed is not None
+    return claimed
+
+
+def draw(cpu, worker, *, publish=True):
+    job = claim(cpu, worker)
+    worker.draw_claimed(job, [], Files(cpu, job), publish=publish)
+    return job
+
+
+def test_replacement_cleans_reference_left_by_an_interrupted_gpu(world):
+    from kitshot.persistence.image_store import master_dir, worker_temp_path
+
+    worker, config, _ = world
+    path = worker.settings.paths.db_path
+    with closing(Companion(path, config)) as cpu:
+        job = claim(cpu, worker)
+        folder = master_dir(worker.data_dir, worker.career.key, job.unique_id)
+        folder.mkdir(parents=True)
+        partial = worker_temp_path(folder / "v001-reference.webp")
+        partial.write_bytes(b"incomplete")
+        cpu.fence()
+    with closing(Companion(path, config)):
+        assert not partial.exists()
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_master_encoding_overlaps_next_render_and_commits_as_a_unit(world, monkeypatch, reject):
+    worker, config, renderer = world
+    save = draw_files.save_master
+    entered, resume = Event(), Event()
+    png_calls = 0
+
+    def block_first(*args):
+        nonlocal png_calls
+        png_calls += 1
+        if png_calls == 1:
+            entered.set()
+            assert resume.wait(10)
+        save(*args)
+
+    monkeypatch.setattr(draw_files, "save_master", block_first)
+    if reject:
+        worker._tagger = FakeTagger(default="two")
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        a = draw(cpu, worker, publish=False)
+        try:
+            assert entered.wait(5)
+            assert cpu.skip(a) is None  # handed off, even while the job row is running
+            assert not worker.conn.execute("SELECT * FROM images").fetchall()
+            assert not worker.conn.execute("SELECT * FROM image_masks").fetchall()
+            with db.transaction(worker.conn):
+                assert (
+                    worker.conn.execute("SELECT status FROM jobs WHERE id=?", (a.id,)).fetchone()[0]
+                    == "running"
+                )
+            b = claim(cpu, worker)
+            assert cpu.try_claim(worker.career, worker.runnable(JobFilter())[0]) is None
+            # The second renderer reaches its master handoff before A's PNG is released.
+            b_ready = Event()
+            files = Files(cpu, b)
+            submit = files.master
+
+            def b_master(record, image):
+                b_ready.set()
+                submit(record, image)
+
+            files.master = b_master
+            with ThreadPoolExecutor(1) as gpu:
+                rendering = gpu.submit(worker.draw_claimed, b, [], files, publish=False)
+                try:
+                    assert b_ready.wait(5)
+                    assert len(renderer.calls) >= 2
+                finally:
+                    resume.set()
+                rendering.result()
+        finally:
+            resume.set()
+        cpu.drain()
+        status = cpu.poll()
+        assert (status["done"], status["failed"]) == ((0, 2) if reject else (2, 0))
+        assert status["completed"] == status["done"]
+        assert status["pending"] == 0 and len(status["outcomes"]) == 2
+        assert not cpu.poll()["outcomes"]  # collect once
+        for row in worker.conn.execute("SELECT master_path, is_current FROM images"):
+            assert bool(row[1]) != reject
+            assert row[0].endswith("-rejected.png") == reject
+            assert (worker.data_dir / row[0]).is_file()
+        assert not worker.conn.execute("SELECT * FROM worker_pack_due").fetchall()
+        assert not list((cpu.data_dir / "worker-slots").iterdir())
+
+
+@pytest.mark.parametrize("change", ["cancel", "custom", "transfer", "I/O error"])
+def test_finalization_revalidates_the_claim_and_keeps_failed_paths_unreferenced(
+    world, monkeypatch, change
+):
+    worker, config, _ = world
+    save = draw_files.save_master
+    encoded, resume = Event(), Event()
+
+    def after_encode(*args):
+        if change != "I/O error":
+            save(*args)
+        encoded.set()
+        assert resume.wait(10)
+        if change == "I/O error":
+            raise OSError("disk full")
+
+    monkeypatch.setattr(draw_files, "save_master", after_encode)
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        job = draw(cpu, worker, publish=False)
+        try:
+            assert encoded.wait(5)
+            if change == "cancel":
+                worker.conn.execute("UPDATE jobs SET status='cancelled' WHERE id=?", (job.id,))
+            elif change == "custom":
+                raw = BytesIO()
+                figure().save(raw, format="PNG")
+                set_portrait(
+                    worker.conn,
+                    worker.settings,
+                    worker.career.id,
+                    job.unique_id,
+                    normalize_picture(raw.getvalue()),
+                )
+            elif change == "transfer":
+                people = [player(NEWGEN + n) for n in (1, 2, 3)]
+                run_sync(
+                    worker.conn,
+                    snapshot(
+                        [
+                            replace(p, club_id=RIVAL, ca=199, pa=199)
+                            if p.unique_id == job.unique_id
+                            else p
+                            for p in people
+                        ]
+                    ),
+                    worker.settings,
+                    save_file="career.fm",
+                )
+        finally:
+            resume.set()
+        cpu.drain()
+        status = cpu.poll()
+        images = worker.conn.execute("SELECT * FROM images").fetchall()
+        if change == "transfer":
+            assert status["done"] == 1 and len(images) == 1
+            assert worker.conn.execute(
+                "SELECT id FROM jobs WHERE unique_id=? AND kind='kit' AND status='queued'",
+                (job.unique_id,),
+            ).fetchone()
+        else:
+            assert not images and status["done"] == 0
+        if change == "I/O error":
+            assert "disk full" in status["errors"][0]["error"]
+            assert (
+                worker.conn.execute("SELECT status FROM jobs WHERE id=?", (job.id,)).fetchone()[0]
+                == "queued"
+            )
+        else:
+            assert not status["errors"]
+
+
+def test_cutout_is_serial_with_two_tickets_and_survives_interrupted_gpu(cutout_world):
+    worker, config, _ = cutout_world
+    entered, resume = Event(), Event()
+
+    def block_mask(image):
+        entered.set()
+        assert resume.wait(10)
+        alpha = Image.new("L", image.size, 0)
+        alpha.putpixel((1, 1), 128)
+        return alpha
+
+    proc = MaskProcessor(lambda _: block_mask, lambda _: True)
+    with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
+        a = draw(cpu, worker)
+        try:
+            assert entered.wait(5)
+            before = worker.conn.execute(
+                "SELECT revision FROM image_masks WHERE status='running'"
+            ).fetchone()[0]
+            b = claim(cpu, worker)
+            # B rendered a candidate and died after reserving its next slot.
+            files = Files(cpu, b)
+            path = f"masters/{worker.career.key}/{b.unique_id}/v001-candidates/a0c0-10.webp"
+            assert files.candidate(path, figure(), "3:4").result().relative_path == path
+            incomplete = files.transfer("candidate", figure())
+            full = cpu.poll()
+            assert full["pending"] == 2
+            release = cpu.ticket_released(full["released"])
+            assert not release.done()
+            assert not cpu.try_claim(worker.career, worker.runnable(JobFilter())[0])
+            assert cpu.skip(a) is None
+            cpu.fence()
+            assert release.done()
+            # A release between the GPU's poll and its wait request must also wake it.
+            assert cpu.ticket_released(full["released"]).done()
+            assert not (cpu.data_dir / incomplete).exists()
+            state = cpu.poll()
+            assert state["pending"] == 1 and state["stage"] == "cutout"
+            assert (
+                worker.conn.execute(
+                    "SELECT revision FROM image_masks WHERE status='running'"
+                ).fetchone()[0]
+                == before
+            )
+            b_next = claim(cpu, worker)
+            assert (
+                b_next.id == b.id
+                and b_next.traits_version == b.traits_version
+                and b_next.revision != b.revision
+            )
+            assert cpu.skip(b) is None
+            worker.draw_claimed(b_next, [], Files(cpu, b_next))
+            cpu.fence()
+            assert not cpu.try_claim(worker.career, worker.runnable(JobFilter())[0])
+            assert not cpu.admit_mask(worker.career.id)
+        finally:
+            resume.set()
+        cpu.drain()
+        status = cpu.poll()
+        assert status["done"] == 2 and not status["errors"] and status["pending"] == 0
+        assert masks.batch_status(worker.conn, 1, masks.MODEL, worker.data_dir).done == 2
+        assert {r[0] for r in worker.conn.execute("SELECT published_background FROM images")} == {
+            "cutout"
+        }
+
+
+def test_publication_crash_and_newer_generation_are_retried(world, monkeypatch):
+    worker, config, _ = world
+    path = worker.settings.paths.db_path
+    with closing(Companion(path, config)) as cpu:
+
+        def crash(*_):
+            raise OSError("interrupted before ack")
+
+        with monkeypatch.context() as m:
+            m.setattr(publication, "clear_worker_due", crash)
+            draw(cpu, worker)
+            cpu.drain()
+        state = cpu.poll()
+        assert state["done"] == 1 and not state["errors"] and "before ack" in state["error"]
+        assert state["completed"] == 0
+        assert publication.worker_generation(worker.conn, 1) == 1
+        assert not cpu.retry_publish()  # backoff releases the ticket
+        dest = worker.conn.execute("SELECT published_path FROM images").fetchone()[0]
+        with Image.open(dest) as image:
+            assert image.mode == "RGB"
+
+    with closing(Companion(path, config)) as recovered:
+        assert recovered.state()["pack_due"]  # surviving intent from the previous session
+        stage = publish.stage_pictures
+
+        def changed_while_staging(*args, **kwargs):
+            staged = stage(*args, **kwargs)
+            with db.transaction(worker.conn):
+                publication.mark_worker_due(worker.conn, 1)
+            return staged
+
+        with monkeypatch.context() as m:
+            m.setattr(publish, "stage_pictures", changed_while_staging)
+            assert recovered.retry_publish()
+            recovered.drain()
+        assert publication.worker_generation(worker.conn, 1) == 2
+        assert recovered.state()["pack_due"]  # only the older generation was covered
+        assert recovered.retry_publish()
+        recovered.drain()
+        assert publication.worker_generation(worker.conn, 1) is None
+        assert not recovered.state()["pack_due"]
+        assert len(recovered.poll()["published"]) == 2 and not recovered.retry_publish()
+        assert recovered.state()["completed"] == 2
+
+
+def test_publish_completion_resets_backoff_while_next_draw_holds_a_ticket(world, monkeypatch):
+    worker, config, _ = world
+    path = worker.settings.paths.db_path
+    proxy = WorkerProxy([], db_path=path)
+    proxy._companion_failure()
+    publishing, resume = Event(), Event()
+    publish = companion.publish_pack
+
+    def hold_publish(*args, **kwargs):
+        publishing.set()
+        assert resume.wait(10)
+        return publish(*args, **kwargs)
+
+    monkeypatch.setattr(companion, "publish_pack", hold_publish)
+    with closing(Companion(path, config)) as cpu:
+        draw(cpu, worker)
+        try:
+            assert publishing.wait(5)
+            second = claim(cpu, worker)
+            before = cpu.poll()
+            assert (before["done"], before["pending"], before["completed"]) == (1, 2, 0)
+            proxy._accept_poll(before)
+            assert proxy.status().cpu_pack_due
+            assert proxy._cpu_failures == 1
+        finally:
+            resume.set()
+        cpu.ticket_released(before["released"]).result(timeout=5)
+        after = cpu.state()
+        assert (after["done"], after["pending"], after["completed"]) == (1, 1, 1)
+        proxy._observe(after)
+        assert not proxy.status().cpu_pack_due
+        assert proxy._cpu_failures == 0
+        cpu.abort(claim_key(second))
+        assert cpu.poll()["completed"] == 1
+
+
+@pytest.mark.parametrize("publisher", ["companion", "worker", "active"])
+def test_new_portrait_waits_for_publication_backoff(world, monkeypatch, publisher):
+    worker, config, _ = world
+    career = worker.career.id
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(companion, "time", clock)
+    companion_publish = Mock(wraps=companion.publish_pack, side_effect=OSError("pack locked"))
+    monkeypatch.setattr(companion, "publish_pack", companion_publish)
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        draw(cpu, worker)
+        cpu.drain()
+        companion_publish.assert_called_once()
+        assert publication.worker_generation(worker.conn, career) == 1
+        companion_publish.side_effect = None
+        draw(cpu, worker)
+        cpu.drain()
+        companion_publish.assert_called_once()
+        assert publication.worker_generation(worker.conn, career) == 2
+        assert "pack locked" in cpu.state()["active_error"]
+        assert cpu.state()["pending"] == 0 and cpu.state()["pack_due"]
+
+        if publisher == "companion":
+            clock.monotonic.return_value += companion.FM_POLL_SECONDS
+            assert cpu.retry_publish()
+            cpu.drain()
+            assert companion_publish.call_count == 2 and cpu.poll()["published"][0]["written"] == 2
+        else:
+            report = (
+                worker.publish()
+                if publisher == "worker"
+                else publish.publish_active(worker.conn, worker.settings)
+            )
+            assert report is not None and report.written == 2
+            assert not cpu.state()["pack_due"]
+            state = cpu.poll()
+            assert not state["pack_due"] and state["active_error"] is None
+            assert not state["published"]
+            clock.monotonic.return_value += companion.FM_POLL_SECONDS
+            assert not cpu.retry_publish()
+            companion_publish.assert_called_once()
+        assert publication.worker_generation(worker.conn, career) is None
+        assert cpu.state()["active_error"] is None
+        assert "pack locked" in cpu.state()["error"]
+        assert not cpu.state()["pack_due"]
+
+
+def test_cpu_status_timer_unloads_idle_masker_on_the_inference_thread(cutout_world, monkeypatch):
+    worker, config, _ = cutout_world
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(companion, "time", clock)
+    inference_threads = []
+    unload_threads = []
+
+    def alpha(image):
+        inference_threads.append(get_ident())
+        result = Image.new("L", image.size)
+        result.putpixel((1, 1), 255)
+        return result
+
+    proc = MaskProcessor(lambda _: alpha, lambda _: True)
+    unload = proc.unload
+
+    def record_unload():
+        unload_threads.append(get_ident())
+        unload()
+
+    monkeypatch.setattr(proc, "unload", record_unload)
+    with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
+
+        def tick():
+            # Run one tick of the CPU child's independent timer, then wait for serial work.
+            stop = Event()
+            _report_state(cpu, Mock(send=lambda _: stop.set()), "session", stop)
+            cpu._post.submit(lambda: None).result(timeout=5)
+
+        for _ in range(2):
+            draw(cpu, worker, publish=False)
+            cpu.drain()
+            clock.monotonic.return_value += companion.IDLE_UNLOAD_SECONDS - 1
+            tick()
+            assert proc.loaded and not unload_threads
+
+        clock.monotonic.return_value += 1
+        tick()
+        tick()
+        assert not proc.loaded
+        assert len(unload_threads) == 1 and inference_threads == unload_threads * 2
+
+
+def test_delayed_cpu_state_cannot_overwrite_newer_poll(world):
+    worker, config, _ = world
+    path = worker.settings.paths.db_path
+    proxy = WorkerProxy([], db_path=path)
+    with closing(Companion(path, config)) as cpu:
+        job = claim(cpu, worker)
+        delayed = cpu.state()
+        assert delayed["pending"] == 1
+        cpu.abort(claim_key(job))
+        current = cpu.poll()
+        assert current["revision"] > delayed["revision"] and current["pending"] == 0
+        proxy._accept_poll(current)
+        proxy._observe(delayed)
+        assert proxy.status().cpu_pending == 0
+
+
+def test_scoped_publish_retry_waits_for_its_career_and_clears_its_error(world, monkeypatch):
+    worker, config, _ = world
+    first = worker.career.id
+    second = run_sync(
+        worker.conn, snapshot(career="new"), worker.settings, save_file="new.fm"
+    ).career.id
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(companion, "time", clock)
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        with monkeypatch.context() as failing:
+            failing.setattr(companion, "publish_pack", Mock(side_effect=OSError("disk full")))
+            assert cpu.retry_publish(first)
+            cpu.drain()
+        error = cpu.state()["active_error"]
+        assert error and "disk full" in error
+
+        with db.transaction(worker.conn):
+            publication.mark_worker_due(worker.conn, second)
+        assert not cpu.retry_publish(first)
+        assert cpu.retry_publish()
+        cpu.drain()
+        assert publication.worker_generation(worker.conn, second) is None
+        assert publication.worker_generation(worker.conn, first) is not None
+        assert cpu.state()["active_error"] == error
+
+        clock.monotonic.return_value += companion.FM_POLL_SECONDS
+        assert cpu.retry_publish(first)
+        cpu.drain()
+        assert publication.worker_generation(worker.conn, first) is None
+        assert cpu.state()["active_error"] is None
+        assert cpu.state()["error"] == error
+
+
+def test_skip_interrupts_a_waiting_slot_and_all_admitted_candidates_settle(world, monkeypatch):
+    worker, config, _ = world
+    entrance = [Event(), Event()]
+    release = [Event(), Event()]
+    saved = draw_files.save_candidate
+
+    def hold(data, path, image, aspect):
+        index = int(path[-6])
+        entrance[index].set()
+        assert release[index].wait(10)
+        if index == 0:
+            raise OSError("candidate I/O failed")
+        return saved(data, path, image, aspect)
+
+    monkeypatch.setattr(draw_files, "save_candidate", hold)
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        job = claim(cpu, worker)
+        files = Files(cpu, job)
+        folder = f"masters/{worker.career.key}/{job.unique_id}/v001-candidates"
+        px = figure()
+        futures = []
+        try:
+            for i in range(2):
+                future = files.candidate(f"{folder}/a0c{i}-{i}.webp", px, "3:4")
+                assert entrance[i].wait(2)
+                futures.append(future)
+            waiting = cpu.request_slot(claim_key(job), "candidate", *px.size)
+            assert not waiting.done()
+            assert cpu.skip(job) == "queued"
+            with pytest.raises(jobs.JobGone):
+                waiting.result(2)
+            release[0].set()
+            with pytest.raises(OSError, match="candidate I/O"):
+                futures[0].result(2)
+            with ThreadPoolExecutor(1) as io:
+                settling = io.submit(cpu.fence)
+                try:
+                    assert not settling.done()
+                finally:
+                    release[1].set()
+                settling.result()
+        finally:
+            for gate in release:
+                gate.set()
+        assert (worker.data_dir / futures[1].result().relative_path).is_file()
+        assert not list((cpu.data_dir / "worker-slots").glob("**/*.rgb"))
+        assert (
+            worker.conn.execute("SELECT status FROM jobs WHERE id=?", (job.id,)).fetchone()[0]
+            == "queued"
+        )
+        assert not worker.conn.execute("SELECT * FROM images").fetchall()
+
+
+def test_skip_during_rgb_slot_wait_crosses_rpc_as_job_gone(world):
+    worker, config, _ = world
+    selected = worker.runnable(JobFilter())[0]
+    inputs = draw_files.SheetInputs.for_job(selected, worker.settings)
+    with companion_client(worker.settings.paths.db_path, config) as cpu:
+        job = cpu.try_claim(worker.career, selected, inputs)
+        assert job is not None
+        args = {"claim": claim_key(job), "kind": "candidate", "width": 16, "height": 16}
+        assert cpu.call("slot", **args) != cpu.call("slot", **args)
+        waiting = cpu.requests.request("slot", **args)
+        # FIFO dispatch of poll confirms the third slot request reached the allocator.
+        assert cpu.poll()["pending"] == 1 and not waiting.done()
+        assert cpu.skip(job) == "queued"
+        with pytest.raises(jobs.JobGone, match="RGB transfer interrupted"):
+            waiting.result(5)
+        cpu.abort(job)
+
+
+def test_tagger_offloads_only_when_the_companion_runs_out_of_rgb_slots(world, monkeypatch):
+    worker, config, _ = world
+    selected = worker.runnable(JobFilter())[0]
+    inputs = draw_files.SheetInputs.for_job(selected, worker.settings)
+    reply_arrived, deliver_reply, offloaded = Event(), Event(), Event()
+    with companion_client(worker.settings.paths.db_path, config) as cpu:
+        job = cpu.try_claim(worker.career, selected, inputs)
+        assert job is not None
+        files = cpu.files(job, on_backpressure=offloaded.set)
+        receive = cpu.requests.receive
+
+        def receive_after_pipe_poll(message):
+            if not reply_arrived.is_set() and str(message.get("result")).endswith(".rgb"):
+                reply_arrived.set()
+                assert deliver_reply.wait(5)
+            receive(message)
+
+        monkeypatch.setattr(cpu.requests, "receive", receive_after_pipe_poll)
+        pixels = figure()
+        with ThreadPoolExecutor(1) as gpu:
+            first = gpu.submit(files._transfer, "candidate", pixels)
+            try:
+                assert reply_arrived.wait(5)
+                # Two Windows pipe polls can exceed the former 50 ms offload threshold.
+                assert not offloaded.wait(0.15)
+            finally:
+                deliver_reply.set()
+            first_slot = first.result(5)
+            files._transfer("candidate", pixels)
+            assert not offloaded.is_set()
+
+            third = gpu.submit(files._transfer, "candidate", pixels)
+            try:
+                assert offloaded.wait(5)
+                assert not third.done()
+            finally:
+                path = f"masters/{worker.career.key}/{job.unique_id}/v001-candidates/a0c0-0.webp"
+                cpu.call(
+                    "candidate", claim=claim_key(job), slot=first_slot, path=path, aspect="3:4"
+                )
+            assert third.result(5) == first_slot
+        cpu.abort(job)
+
+
+def test_failed_mask_publishes_studio_and_missing_fm_folder_retains_intent(cutout_world):
+    worker, config, _ = cutout_world
+    path = worker.settings.paths.db_path
+    repaired = False
+
+    def alpha(im):
+        result = Image.new("L", im.size)
+        if repaired:
+            result.putpixel((1, 1), 255)
+        return result
+
+    proc = MaskProcessor(lambda _: alpha, lambda _: True)
+    worker.settings.paths.fm_user_dir.rmdir()
+    with closing(Companion(path, config, mask_processor=proc)) as cpu:
+        draw(cpu, worker)
+        cpu.drain()
+        state = cpu.poll()
+        assert state["done"] == 1 and not state["errors"] and "subject boundary" in state["error"]
+        assert state["pending"] == 0 and state["pack_due"]
+        assert state["completed"] == 0
+        assert state["active_error"] == state["error"]
+        assert publication.worker_generation(worker.conn, 1) == 1
+        assert not cpu.retry_publish()
+        assert not worker.settings.paths.fm_user_dir.exists()
+        worker.settings.paths.fm_user_dir.mkdir()
+        assert cpu.retry_publish()
+        cpu.drain()
+        status = cpu.poll()
+        assert status["published"][0]["written"] == 1
+        assert not status["pack_due"]
+        assert status["active_error"] == state["error"]
+        assert not publication.worker_generation(worker.conn, 1)
+        assert (
+            worker.conn.execute("SELECT published_background FROM images").fetchone()[0] == "studio"
+        )
+        repaired = True
+        # B's successful cutout must leave A's failed-mask alert visible.
+        draw(cpu, worker)
+        cpu.drain()
+        assert [
+            row[0]
+            for row in worker.conn.execute("SELECT published_background FROM images ORDER BY id")
+        ] == ["studio", "cutout"]
+        assert cpu.state()["active_error"] == state["error"]
+        assert masks.enqueue_batch(worker.conn, worker.career.id, masks.MODEL, worker.data_dir) == 1
+        assert cpu.admit_mask(worker.career.id)
+        cpu.drain()
+        assert cpu.state()["active_error"] is None and cpu.state()["error"] == state["error"]
+
+
+def test_redraw_and_restore_reconcile_current_cutout_errors(cutout_world):
+    worker, config, _ = cutout_world
+    proc = MaskProcessor(lambda _: lambda im: Image.new("L", im.size), lambda _: True)
+    with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
+        first = draw(cpu, worker)
+        cpu.drain()
+        first_error = cpu.state()["active_error"]
+        assert first_error and "subject boundary" in first_error
+        first_image = worker.conn.execute("SELECT id FROM images WHERE is_current=1").fetchone()[0]
+        second = draw(cpu, worker)
+        cpu.drain()
+        last_error = cpu.state()["error"]
+        assert last_error and last_error != first_error
+
+        # Studio replacements do not queue a mask that could clear the old alert.
+        worker.settings = set_overrides(worker.conn, {"picture.background": "studio"}, config)
+        for job, expected in ((first, last_error), (second, None)):
+            new_picture(worker.conn, worker.career.id, job.unique_id, worker.settings)
+            assert draw(cpu, worker, publish=False).unique_id == job.unique_id
+            cpu.drain()
+            assert cpu.state()["active_error"] == expected
+            assert cpu.state()["error"] == last_error
+
+        restore_picture(
+            worker.conn,
+            worker.career.id,
+            worker.career.key,
+            first.unique_id,
+            first_image,
+            worker.settings,
+        )
+        state = cpu.poll()
+        assert state["active_error"] == first_error and state["error"] == last_error
+
+
+def test_custom_portrait_hides_cutout_failure_until_the_ai_master_is_used_again(cutout_world):
+    worker, config, _ = cutout_world
+    path = worker.settings.paths.db_path
+    broken = MaskProcessor(lambda _: lambda im: Image.new("L", im.size), lambda _: True)
+    with closing(Companion(path, config, mask_processor=broken)) as cpu:
+        job = draw(cpu, worker)
+        cpu.drain()
+        error = cpu.poll()["active_error"]
+        assert error and "subject boundary" in error
+
+        raw = BytesIO()
+        figure().save(raw, format="PNG")
+        args = (worker.conn, worker.settings, worker.career.id, job.unique_id)
+        set_portrait(*args, normalize_picture(raw.getvalue()))
+        state = cpu.poll()
+        assert state["active_error"] is None and state["error"] == error
+
+    with closing(Companion(path, config)) as restarted:
+        assert restarted.state()["active_error"] is None
+        clear_portrait(*args)
+        assert restarted.poll()["active_error"] == error
+
+
+def test_picking_a_candidate_reconciles_the_selected_masters_cutout_error(cutout_world):
+    worker, config, _ = cutout_world
+    worker.settings = set_overrides(worker.conn, {"groups.a.candidates": 2}, config)
+    proc = MaskProcessor(lambda _: lambda im: Image.new("L", im.size), lambda _: True)
+    with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
+        job = draw(cpu, worker)
+        cpu.drain()
+        error = cpu.poll()["active_error"]
+        assert error and "subject boundary" in error
+
+        image_id, chosen = worker.conn.execute(
+            "SELECT id, json_extract(check_result, '$.chosen.index') FROM images WHERE is_current=1"
+        ).fetchone()
+        pick_candidate(
+            worker.conn,
+            worker.career.id,
+            worker.career.key,
+            job.unique_id,
+            0,
+            1 - chosen,
+            worker.settings,
+        )
+        assert (
+            worker.conn.execute("SELECT id FROM images WHERE is_current=1").fetchone()[0]
+            == image_id
+        )
+        state = cpu.poll()
+        assert state["active_error"] is None and state["error"] == error
+        pick_candidate(
+            worker.conn,
+            worker.career.id,
+            worker.career.key,
+            job.unique_id,
+            0,
+            chosen,
+            worker.settings,
+        )
+        assert cpu.poll()["active_error"] == error
+        assert masks.enqueue_batch(worker.conn, worker.career.id, masks.MODEL, worker.data_dir) == 1
+        assert cpu.poll()["active_error"] is None
+
+
+@pytest.fixture
+def mask_batch(world):
+    worker, config, _ = world
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        for _ in range(3):
+            draw(cpu, worker, publish=False)
+            cpu.drain()
+    set_overrides(worker.conn, {"picture.background": "cutout"}, config)
+    assert masks.enqueue_batch(worker.conn, worker.career.id, masks.MODEL, worker.data_dir) == 3
+    return world
+
+
+@pytest.mark.parametrize("publishing", [False, True], ids=["no-tickets", "one-ticket"])
+def test_publish_retry_leaves_a_ticket_for_a_ready_draw_while_masks_are_queued(
+    mask_batch, tmp_path, publishing
+):
+    import sys
+
+    from support.paths import TESTS
+
+    from kitshot.pipeline.publish import publish_lock
+    from kitshot.platform import procs
+    from kitshot.runtime.companion_process import CompanionChild
+
+    worker, config, renderer = mask_batch
+    career_id = worker.career.id
+    older = run_sync(
+        worker.conn, snapshot(career="older"), worker.settings, save_file="older.fm", save_mtime=1
+    ).career
+    people = [player(NEWGEN + n) for n in range(1, 5)]
+    run_sync(worker.conn, snapshot(people), worker.settings, save_file="career.fm", save_mtime=2)
+    publication.mark_worker_due(worker.conn, career_id)
+    (tmp_path / "fake-cutouts").touch()
+    (tmp_path / "release").touch()
+    command = procs.cli_command(
+        [sys.executable, str(TESTS / "companion_child.py"), str(tmp_path)],
+        "companion",
+        config=config,
+    )
+    path = worker.settings.paths.db_path
+    with closing(CompanionChild(command, path)) as child:
+        svc = WorkerService(
+            path,
+            defaults_path=config,
+            conn=worker.conn,
+            companion=child.remote,
+            renderer_factory=lambda _: renderer,
+            tagger_factory=FakeTagger,
+            fm_check=lambda: False,
+        )
+        before = renderer.renders
+        with publish_lock(worker.data_dir):
+            if publishing:
+                assert child.remote.retry_publish(older.id)
+            assert svc.step() == 0
+            assert renderer.renders > before
+            assert child.remote.poll()["pending"] == 2
+            assert not worker.conn.execute(
+                "SELECT 1 FROM image_masks WHERE status='running'"
+            ).fetchone()
+            assert not worker.runnable(JobFilter())
+
+
+def test_restarted_companion_restores_only_current_cutout_failures(mask_batch):
+    worker, config, _ = mask_batch
+    career_id = worker.career.id
+    path = worker.settings.paths.db_path
+    broken = MaskProcessor(lambda _: lambda im: Image.new("L", im.size), lambda _: True)
+    with closing(Companion(path, config, mask_processor=broken)) as cpu:
+        for _ in range(3):
+            assert cpu.admit_mask(career_id)
+            cpu.drain()
+        warning = cpu.state()["error"]
+        assert "subject boundary" in warning
+
+    # One image has since been replaced; another has a new master for the same image ID.
+    ids = [row[0] for row in worker.conn.execute("SELECT id FROM images ORDER BY id")]
+    worker.conn.execute("UPDATE images SET is_current=0 WHERE id=?", (ids[0],))
+    worker.conn.execute("UPDATE images SET master_path='replacement.png' WHERE id=?", (ids[1],))
+
+    def repaired(image):
+        alpha = Image.new("L", image.size)
+        alpha.putpixel((0, 0), 255)
+        return alpha
+
+    with closing(
+        Companion(path, config, mask_processor=MaskProcessor(lambda _: repaired, lambda _: True))
+    ) as resumed:
+        assert resumed.state()["active_error"] == warning
+        assert masks.enqueue_batch(worker.conn, career_id, masks.MODEL, worker.data_dir) == 1
+        assert resumed.admit_mask(career_id)
+        resumed.drain()
+        assert resumed.poll()["active_error"] is None
+    with closing(Companion(path, config)) as cpu:
+        assert cpu.state()["active_error"] is None
+
+
+@pytest.mark.parametrize("control", ["pause", "quit"])
+@pytest.mark.parametrize("claim", ["locked", "committed"])
+def test_controls_cancel_standalone_mask_admission(
+    mask_batch, tmp_path, monkeypatch, control, claim
+):
+    import sys
+
+    from support.paths import TESTS
+
+    from kitshot.platform import procs
+    from kitshot.runtime.companion_process import CompanionChild
+
+    worker, config, _ = mask_batch
+    path = worker.settings.paths.db_path
+    (tmp_path / "fake-cutouts").touch()
+    (tmp_path / "release").touch()
+    command = procs.cli_command(
+        [sys.executable, str(TESTS / "companion_child.py"), str(tmp_path)],
+        "companion",
+        config=config,
+    )
+    with closing(CompanionChild(command, path)) as child, ThreadPoolExecutor(1) as pool:
+        cpu = child.remote
+        svc = WorkerService(
+            path,
+            defaults_path=config,
+            conn=worker.conn,
+            companion=cpu,
+            renderer_factory=FakeRenderer,
+            tagger_factory=FakeTagger,
+            fm_check=lambda: False,
+            mask_processor=MaskProcessor(available=lambda _: True),
+        )
+        cpu.poll()
+        sent = Event()
+        request_id = None
+        send, receive = cpu.requests.send, cpu.requests.receive
+
+        def interrupt():
+            if control == "pause":
+                svc.pause()
+            else:
+                svc.stop_now(lambda _: pytest.fail("no GPU job is active"))
+
+        def on_send(request):
+            nonlocal request_id
+            if request["method"] == "admit_mask":
+                request_id = request["id"]
+            send(request)
+            if request["method"] == "admit_mask":
+                sent.set()
+
+        def on_receive(reply):
+            if claim == "committed" and reply["id"] == request_id and reply.get("result"):
+                interrupt()  # The claim won the write lock before the GPU received its reply.
+            receive(reply)
+
+        monkeypatch.setattr(cpu.requests, "send", on_send)
+        monkeypatch.setattr(cpu.requests, "receive", on_receive)
+        if claim == "locked":
+            locked, paused = Event(), Event()
+
+            def hold_write_lock():
+                with closing(db.connect(path)) as sync, db.transaction(sync):
+                    locked.set()
+                    assert sent.wait(5)
+                    probe = cpu.requests.request("poll")
+                    with pytest.raises(TimeoutError):
+                        probe.result(0.15)
+                    interrupt()
+                    assert probe.result(2)["pending"] == 0  # while sync still holds SQLite
+                    if control == "pause":
+                        assert paused.wait(3)
+
+            holding = pool.submit(hold_write_lock)
+            assert locked.wait(5)
+        assert svc.step() == 0
+        if claim == "locked":
+            if control == "pause":
+                assert svc.step() > 0 and svc.status().state == "paused"
+                paused.set()
+            holding.result(5)
+        cpu.drain()
+        assert cpu.poll()["pending"] == 0
+        assert masks.queued_count(worker.conn, worker.career.id) == 3
+        revision = worker.conn.execute(
+            "SELECT revision FROM image_masks ORDER BY image_id"
+        ).fetchone()[0]
+        assert revision == (2 if claim == "committed" else 0)
+
+
+@pytest.mark.parametrize(
+    ("control", "statement"), [("pause", "BEGIN IMMEDIATE"), ("quit", "COMMIT")]
+)
+def test_inline_mask_claim_observes_controls_at_the_write_lock_and_commit(
+    mask_batch, control, statement
+):
+    worker, config, _ = mask_batch
+    path = worker.settings.paths.db_path
+    proc = MaskProcessor(available=lambda _: True)
+    svc = WorkerService(
+        path,
+        defaults_path=config,
+        conn=worker.conn,
+        renderer_factory=FakeRenderer,
+        tagger_factory=FakeTagger,
+        fm_check=lambda: False,
+        mask_processor=proc,
+    )
+    exit_now = Mock()
+    interrupted = False
+
+    def interrupt(sql):
+        nonlocal interrupted
+        if sql == statement and not interrupted:
+            interrupted = True
+            if control == "pause":
+                svc.pause(exit_now)
+            else:
+                svc.stop_now(exit_now)
+
+    worker.conn.execute("PRAGMA busy_timeout=200")
+    with (
+        closing(db.connect(path)) as sync,
+        db.transaction(sync) if statement == "BEGIN IMMEDIATE" else nullcontext(),
+    ):
+        worker.conn.set_trace_callback(interrupt)
+        try:
+            assert svc.step() == 0
+        finally:
+            worker.conn.set_trace_callback(None)
+    assert interrupted and not proc.loaded
+    exit_now.assert_not_called()
+    revision = worker.conn.execute("SELECT revision FROM image_masks ORDER BY image_id").fetchone()[
+        0
+    ]
+    assert revision == (2 if statement == "COMMIT" else 0)
+    assert masks.queued_count(worker.conn, worker.career.id) == 3
+
+
+def test_fence_releases_reserved_masks_and_drains_already_admitted_work(mask_batch):
+    worker, config, _ = mask_batch
+    career_id = worker.career.id
+    started, proceed = Event(), Event()
+
+    def alpha(image):
+        started.set()
+        assert proceed.wait(5)
+        result = Image.new("L", image.size)
+        result.putpixel((0, 0), 255)
+        return result
+
+    proc = MaskProcessor(lambda _: alpha, lambda _: True)
+    with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
+        assert cpu.admit_mask(career_id, ticket="first") and cpu.start_mask("first")
+        try:
+            assert started.wait(5)
+            assert cpu.admit_mask(career_id, ticket="second")
+            cpu.fence()
+            assert not cpu.start_mask("second")
+            assert cpu.poll()["ticket_ids"] == ["first"]
+        finally:
+            proceed.set()
+        cpu.drain()
+        assert masks.queued_count(worker.conn, career_id) == 2 and cpu.poll()["converted"] == 1
+
+
+@pytest.mark.parametrize("flush", ["idle", "drain", "inactive_career", "unavailable_masker"])
+def test_standalone_masks_publish_one_pack_at_idle_or_drain(mask_batch, flush, monkeypatch):
+    worker, config, _ = mask_batch
+    career_id = worker.career.id
+    publish = Mock(wraps=companion.publish_pack)
+    monkeypatch.setattr(companion, "publish_pack", publish)
+
+    def alpha(im):
+        result = Image.new("L", im.size, 255)
+        result.putpixel((1, 1), 0)
+        return result
+
+    available = Mock(return_value=True)
+    proc = MaskProcessor(lambda _: alpha, available)
+    publication.finish(worker.conn)
+    with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
+        converted = 3 if flush == "idle" else 2
+        for generation in range(1, converted + 1):
+            released = cpu.state()["released"]
+            assert cpu.admit_mask(career_id)
+            cpu.ticket_released(released).result(timeout=5)
+            state = cpu.state()
+            assert state["done"] == 0 and state["converted"] == state["completed"] == generation
+            assert publication.worker_generation(worker.conn, career_id) == generation
+            assert not publication.pending(worker.conn)
+            if generation < 3:
+                assert not cpu.retry_publish()
+            publish.assert_not_called()
+
+        if flush == "inactive_career":
+            run_sync(worker.conn, snapshot(career="next"), worker.settings, save_file="next.fm")
+            assert db.active_career_id(worker.conn) != career_id
+        elif flush == "unavailable_masker":
+            available.return_value = False
+        if flush != "drain":
+            assert cpu.retry_publish()
+        cpu.drain()
+        publish.assert_called_once()
+        assert publication.worker_generation(worker.conn, career_id) is None
+        masked = worker.conn.execute(
+            "SELECT COUNT(*) FROM images WHERE published_background='cutout'"
+        ).fetchone()[0]
+        assert masked == converted
+
+
+@pytest.mark.parametrize("models_missing", [False, True], ids=["no-draws", "models-missing"])
+@pytest.mark.parametrize("finish_early", [False, True], ids=["during-wait", "before-poll"])
+def test_mask_tickets_wake_scheduler_after_admission_declines(
+    mask_batch, models_missing, finish_early, monkeypatch
+):
+    from concurrent.futures import Future
+
+    from kitshot.runtime.companion_process import _dispatch
+
+    worker, config, renderer = mask_batch
+    career_id = worker.career.id
+    if models_missing:
+        people = [player(NEWGEN + n) for n in range(1, 5)]
+        run_sync(worker.conn, snapshot(people), worker.settings, save_file="career.fm")
+    assert bool(worker.runnable(JobFilter())) == models_missing
+    release = Event()
+
+    def alpha(im):
+        assert release.wait(10)
+        result = Image.new("L", im.size, 255)
+        result.putpixel((1, 1), 0)
+        return result
+
+    proc = MaskProcessor(lambda _: alpha, lambda _: True)
+    publish = Mock(wraps=companion.publish_pack)
+    monkeypatch.setattr(companion, "publish_pack", publish)
+    with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
+        try:
+            assert cpu.admit_mask(career_id) and cpu.admit_mask(career_id)
+
+            def finish_both():
+                release.set()
+                while (status := cpu.state())["pending"]:
+                    cpu.ticket_released(status["released"]).result(timeout=5)
+
+            def request(method, **args):
+                result = _dispatch(cpu, method, args)
+                if method == "admit_mask":
+                    assert result is False
+                    if finish_early:
+                        finish_both()
+                if isinstance(result, Future):
+                    return result
+                reply = Future()
+                reply.set_result(result)
+                return reply
+
+            svc = WorkerService(
+                worker.settings.paths.db_path,
+                defaults_path=config,
+                conn=worker.conn,
+                renderer_factory=lambda _: renderer,
+                tagger_factory=FakeTagger,
+                fm_check=lambda: False,
+                companion=RemoteCompanion(Mock(request=request), worker.data_dir),
+                mask_processor=proc,
+                models_ready=lambda _: not models_missing,
+                generate_now=True,
+            )
+            delay = svc.step()
+            if finish_early:
+                assert delay == 0
+            else:
+                assert delay is None or delay > 0
+                assert not svc._wake.is_set()
+                finish_both()
+                assert svc._wake.wait(1)
+        finally:
+            release.set()
+        assert masks.queued_count(worker.conn, career_id) == 1
+        assert cpu.state()["pending"] == 0
+        publish.assert_not_called()
+        assert cpu.admit_mask(career_id)
+        cpu.drain()
+        publish.assert_called_once()
+
+
+@pytest.mark.parametrize("draw_waiting", [False, True], ids=["conversions-only", "models-missing"])
+def test_missing_cutout_weights_do_not_report_fm_as_blocker(mask_batch, draw_waiting):
+    worker, config, renderer = mask_batch
+    if draw_waiting:
+        people = [player(NEWGEN + n) for n in range(1, 5)]
+        run_sync(worker.conn, snapshot(people), worker.settings, save_file="career.fm")
+    fm_running = Mock(return_value=True)
+    missing = MaskProcessor(available=lambda _: False)
+    with companion_client(worker.settings.paths.db_path, config) as cpu:
+        service = WorkerService(
+            worker.settings.paths.db_path,
+            defaults_path=config,
+            conn=worker.conn,
+            renderer_factory=lambda _: renderer,
+            tagger_factory=FakeTagger,
+            fm_check=fm_running,
+            mask_processor=missing,
+            companion=cpu,
+            models_ready=lambda _: False,
+        )
+        service.step()
+        cpu.drain()
+        service.step()
+        assert service.status().reason == ("models_missing" if draw_waiting else "queue_empty")
+        assert masks.queued_count(worker.conn, worker.career.id) == 3
+        fm_running.assert_not_called()
+
+
+def test_no_publish_leaves_preexisting_intent_untouched_even_after_mask_success(cutout_world):
+    worker, config, _ = cutout_world
+
+    def alpha(im):
+        result = Image.new("L", im.size, 255)
+        result.putpixel((1, 1), 0)
+        return result
+
+    proc = MaskProcessor(lambda _: alpha, lambda _: True)
+    with db.transaction(worker.conn):
+        publication.mark_worker_due(worker.conn, worker.career.id)
+        publication.finish(worker.conn)
+    with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
+        draw(cpu, worker, publish=False)
+        cpu.drain()
+        assert publication.worker_generation(worker.conn, 1) == 1
+        assert not publication.pending(worker.conn)
+        assert masks.batch_status(worker.conn, 1, masks.MODEL, worker.data_dir).done == 1
+        assert not cpu.poll()["published"] and not list(worker.settings.paths.fm_user_dir.iterdir())
+
+
+def test_admitted_old_career_commits_and_publishes_without_active_mappings(world, monkeypatch):
+    worker, config, _ = world
+    entered, resume = Event(), Event()
+    save = draw_files.save_master
+
+    def hold(*args):
+        entered.set()
+        assert resume.wait(10)
+        save(*args)
+
+    monkeypatch.setattr(draw_files, "save_master", hold)
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        first = draw(cpu, worker)
+        try:
+            assert entered.wait(5)
+            active = run_sync(
+                worker.conn,
+                snapshot(career="new", file_name="new.fm"),
+                worker.settings,
+                save_file="new.fm",
+                save_mtime=100,
+            ).career.id
+            assert active != worker.career.id
+            with pytest.raises(jobs.JobGone):
+                cpu.try_claim(worker.career, worker.runnable(JobFilter())[0])
+        finally:
+            resume.set()
+        cpu.drain()
+        result = cpu.poll()
+        (report,) = result["published"]
+        assert result["done"] == 1 and not report["active"] and report["mapped"] == 0
+        assert report["written"] == 1 and not publication.worker_generation(
+            worker.conn, worker.career.id
+        )
+        pack = worker.settings.paths.fm_user_dir / "graphics" / "kitshot" / worker.career.key
+        assert (pack / f"{first.unique_id}.png").is_file()
+        assert "graphics/pictures/person" not in (pack / "config.xml").read_text()
+
+
+def test_mask_publication_setting_is_read_on_mask_connection_in_finish_transaction(
+    cutout_world, monkeypatch
+):
+    worker, config, _ = cutout_world
+    entered, resume = Event(), Event()
+
+    def alpha(im):
+        entered.set()
+        assert resume.wait(10)
+        result = Image.new("L", im.size, 255)
+        result.putpixel((1, 1), 0)
+        return result
+
+    proc = MaskProcessor(lambda _: alpha, lambda _: True)
+    with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
+        observed = []
+        read = cpu._settings
+
+        def capture(conn):
+            settings = read(conn)
+            if conn is cpu._post_db and conn.in_transaction:
+                observed.append(settings.picture.background)
+            return settings
+
+        monkeypatch.setattr(cpu, "_settings", capture)
+        draw(cpu, worker, publish=False)
+        try:
+            assert entered.wait(5)
+            set_overrides(worker.conn, {"picture.background": "studio"}, config)
+        finally:
+            resume.set()
+        cpu.drain()
+        assert observed == ["studio"]
+        assert worker.conn.execute("SELECT published_path FROM images").fetchone()[0] is None
+        assert masks.batch_status(worker.conn, 1, masks.MODEL, worker.data_dir).done == 1
+
+
+def test_resuming_an_interrupted_poll_collects_its_completion_events(world):
+    from concurrent.futures import Future
+
+    worker, config, _ = world
+    requests = Mock()
+    reply = requests.request.return_value = Future()
+    remote = RemoteCompanion(requests, worker.data_dir)
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        job = draw(cpu, worker, publish=False)
+        assert remote.poll(wait=lambda _: False) is None
+        cpu.drain()
+        reply.set_result(cpu.poll())
+        event = remote.poll()
+        assert [item["job"]["id"] for item in event["outcomes"]] == [job.id]
+        requests.request.assert_called_once_with("poll")
+
+
+def test_stalled_rpc_returns_control_for_keyboard_interrupt(tmp_path):
+    requests = Mock()
+    reply = requests.request.return_value
+    reply.done.return_value = False
+    reply.result.side_effect = [TimeoutError(), KeyboardInterrupt()]
+    cpu = RemoteCompanion(requests, tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        cpu.poll()
+    requests.request.assert_called_once_with("poll")
+    assert len(reply.result.call_args_list) == 2
+    assert all(0 < call.kwargs["timeout"] <= 0.2 for call in reply.result.call_args_list)
+
+
+def test_abort_interrupts_only_the_matching_claim_under_sqlite_contention(world, monkeypatch):
+    worker, config, _ = world
+    job = worker.runnable(JobFilter())[0]
+    inputs = draw_files.SheetInputs.for_job(job, worker.settings)
+    with (
+        companion_client(worker.settings.paths.db_path, config) as cpu,
+        ThreadPoolExecutor(1) as gpu,
+    ):
+        cpu.poll()  # finish startup recovery before holding the write lock
+        sent = Event()
+        send = cpu.requests.send
+
+        def observe(request):
+            send(request)
+            if request["method"] == "try_claim":
+                sent.set()
+
+        monkeypatch.setattr(cpu.requests, "send", observe)
+        with db.transaction(worker.conn):
+            claiming = gpu.submit(cpu.try_claim, worker.career, job, inputs)
+            assert sent.wait(2)
+            unrelated = cpu.requests.request("abort", claim=f"{job.id}:{job.revision}")
+            with pytest.raises(TimeoutError):
+                unrelated.result(0.15)
+            matching = cpu.requests.request("abort", claim=f"{job.id}:{job.revision + 1}")
+            with pytest.raises(jobs.JobGone, match="interrupted"):
+                claiming.result(2)
+            matching.result(2)
+            assert cpu.poll()["pending"] == 0
+            assert worker.runnable(JobFilter())[0] == job
+
+        resumed = cpu.try_claim(worker.career, job, inputs)
+        assert resumed is not None and resumed.traits_version is not None
+        cpu.abort(resumed)
+
+
+def test_remote_claim_allocates_the_same_sheet_the_gpu_previewed(world):
+    worker, config, _ = world
+    # The GPU took its per-job settings snapshot before a UI edit. Both sides must
+    # still use that snapshot to allocate and draw this portrait.
+    worker.settings = set_overrides(
+        worker.conn,
+        {"style.player_gender": "male", "body.short_below_cm": 185},
+        config,
+    )
+    job = worker.runnable(JobFilter())[0]
+    preview = worker.preview(JobFilter(), 1)[0]
+    assert preview.sheet.height == "short" and preview.man is not None
+    set_overrides(
+        worker.conn, {"style.player_gender": "female", "body.short_below_cm": 170}, config
+    )
+    worker._tagger_factory = lambda: FakeTagger(default="boy")
+    summary = worker.run(JobFilter(), generate_now=True, limit=1, publish=False)
+    (outcome,) = summary.done
+    assert outcome.job.id == job.id
+    assert load_sheet(worker.conn, worker.career.id, job.unique_id) == (1, preview.sheet)
+    assert load_man_sheet(worker.conn, worker.career.id, job.unique_id, 1) == preview.man
+
+
+@pytest.mark.parametrize("fault_stage", [None, "tagger", "offload"])
+def test_remote_draw_only_leaves_blocked_encoders_for_the_fatal_fault_fence(
+    world, monkeypatch, fault_stage
+):
+    worker, config, _ = world
+    encoding, failed, release = Event(), Event(), Event()
+    save = draw_files.save_candidate
+    fault = RuntimeError("CUDA error: illegal memory access")
+    tag_error = fault if fault_stage == "tagger" else RuntimeError("tagger failed")
+
+    def blocked_save(*args):
+        encoding.set()
+        assert release.wait(10)
+        return save(*args)
+
+    def fail_tagging(images):
+        assert encoding.wait(5)
+        failed.set()
+        raise tag_error
+
+    monkeypatch.setattr(draw_files, "save_candidate", blocked_save)
+    monkeypatch.setattr(worker, "_tagger_factory", lambda: fail_tagging)
+    if fault_stage == "offload":
+        monkeypatch.setattr(worker, "offload_tagger", Mock(side_effect=fault))
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        job = claim(cpu, worker)
+        remote = Mock()
+        remote.files.return_value = Files(cpu, job)
+        remote.abort.side_effect = lambda job, message: cpu.abort(claim_key(job), message)
+        with ThreadPoolExecutor(max_workers=1) as gpu:
+            drawing = gpu.submit(worker.handoff, job, [], remote, fence_on_exit=True)
+            try:
+                assert failed.wait(5)
+                if fault_stage:
+                    with pytest.raises(RuntimeError) as raised:
+                        drawing.result(timeout=2)
+                    assert raised.value is fault
+                    remote.abort.assert_not_called()
+                    assert cpu.poll()["pending"] == 1
+                else:
+                    with pytest.raises(TimeoutError):
+                        drawing.result(timeout=0.05)
+            finally:
+                release.set()
+            if fault_stage:
+                cpu.fence()
+            else:
+                with pytest.raises(RuntimeError) as raised:
+                    drawing.result(timeout=5)
+                assert raised.value is tag_error
+                remote.abort.assert_called_once_with(job, str(tag_error))
+        assert cpu.poll()["pending"] == 0 and worker.runnable(JobFilter())[0].id == job.id
+
+
+@pytest.mark.parametrize("publish", [False, True])
+@pytest.mark.parametrize(
+    "error", [RuntimeError("CUDA error: illegal memory access"), KeyboardInterrupt()]
+)
+def test_interrupted_batch_finishes_admitted_work_under_companion_shutdown(
+    world, monkeypatch, publish, error
+):
+    worker, _, renderer = world
+    first, second = worker.runnable(JobFilter(), limit=2)
+    render = renderer.render
+
+    def fault_after_first(*args, **kwargs):
+        if renderer.renders:
+            raise error
+        return render(*args, **kwargs)
+
+    sync_drain = Mock(side_effect=AssertionError("unbounded drain before shutdown"))
+    monkeypatch.setattr(RemoteCompanion, "drain", sync_drain)
+    monkeypatch.setattr(renderer, "render", fault_after_first)
+    with pytest.raises(type(error)) as raised:
+        worker.run(JobFilter(), limit=2, publish=publish, generate_now=True)
+    assert raised.value is error
+    sync_drain.assert_not_called()
+    assert worker.runnable(JobFilter())[0].id == second.id
+    assert (
+        worker.conn.execute("SELECT status FROM jobs WHERE id=?", (first.id,)).fetchone()[0]
+        == "done"
+    )
+    pack = worker.settings.paths.fm_user_dir / "graphics" / "kitshot" / worker.career.key
+    assert (pack / f"{first.unique_id}.png").exists() is publish
+
+
+def test_batch_interrupt_reaps_a_stuck_encoder_and_releases_locks(world, tmp_path, monkeypatch):
+    import sys
+
+    from support.paths import TESTS
+
+    from kitshot.pipeline.worker import gpu_lock, worker_lock
+    from kitshot.platform import procs
+    from kitshot.runtime import companion_process
+
+    worker, config, _ = world
+    (tmp_path / "stall-encoder-once").touch()
+    child = None
+    command = procs.cli_command(
+        [sys.executable, str(TESTS / "companion_child.py"), str(tmp_path)],
+        "companion",
+        config=config,
+    )
+
+    class StuckEncoder(companion_process.CompanionChild):
+        def __init__(self, _, *args, **kwargs):
+            nonlocal child
+            super().__init__(command, *args, **kwargs)
+            child = self.process
+
+        def close(self, **kwargs):
+            return super().close(timeout=0.2, **kwargs)
+
+    def interrupt(images):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(companion_process, "CompanionChild", StuckEncoder)
+    monkeypatch.setattr(worker, "_tagger_factory", lambda: interrupt)
+    with ThreadPoolExecutor(max_workers=1) as thread:
+        batch = thread.submit(worker.run, JobFilter(), limit=1, generate_now=True)
+        try:
+            with pytest.raises(KeyboardInterrupt) as caught:
+                batch.result(timeout=5)
+            assert any("TimeoutError" in note for note in caught.value.__notes__)
+            assert (tmp_path / "encoding").exists() and child.poll() is not None
+            with worker_lock(worker.data_dir), gpu_lock(worker.data_dir):
+                pass
+        finally:
+            (tmp_path / "release").touch()
+
+
+def test_remote_draw_checks_the_local_revision_between_gpu_stages(world, monkeypatch):
+    worker, config, renderer = world
+    worker.settings = set_overrides(worker.conn, {"groups.a.detail_size": "x1.5"}, config)
+    path = worker.settings.paths.db_path
+    with companion_client(path, config) as cpu, closing(db.connect(path)) as writer:
+        selected = worker.runnable(JobFilter())[0]
+        job = cpu.try_claim(
+            worker.career, selected, draw_files.SheetInputs.for_job(selected, worker.settings)
+        )
+        assert job is not None
+        worker.conn.execute("PRAGMA query_only=ON")
+        request = Mock(wraps=cpu.requests.request)
+        monkeypatch.setattr(cpu.requests, "request", request)
+        detail = renderer.detail
+
+        def replace_revision(*args, **kwargs):
+            pixels = detail(*args, **kwargs)
+            writer.execute("UPDATE jobs SET revision=revision+1 WHERE id=?", (job.id,))
+            return pixels
+
+        monkeypatch.setattr(renderer, "detail", replace_revision)
+        with pytest.raises(jobs.JobGone):
+            worker.handoff(job, [], cpu)
+        assert renderer.details == 1
+        assert [call.args[0] for call in request.call_args_list] == ["slot", "candidate", "abort"]
+        assert writer.execute("SELECT status,revision FROM jobs WHERE id=?", (job.id,)).fetchone()[
+            :
+        ] == ("running", job.revision + 1)
+
+
+def test_failed_second_sheet_retains_the_first_allocation_and_exact_error(world, monkeypatch):
+    worker, config, _ = world
+    settings = set_overrides(worker.conn, {"style.player_gender": "male"}, config)
+    selected = worker.runnable(JobFilter())[0]
+    inputs = draw_files.SheetInputs.for_job(selected, settings)
+    store_sheet = jobs.man_sheet_for
+    busy = sqlite3.OperationalError("sheet storage busy")
+    busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+
+    def fail_after_insert(*args, **kwargs):
+        store_sheet(*args, **kwargs)
+        raise busy
+
+    with closing(Companion(settings.paths.db_path, config)) as cpu:
+        with monkeypatch.context() as disk:
+            disk.setattr(jobs, "man_sheet_for", fail_after_insert)
+            with pytest.raises(sqlite3.OperationalError) as failure:
+                cpu.try_claim(worker.career, selected, inputs, cancelled=Event())
+        assert failure.value is busy and cpu.state()["pending"] == 0
+        ready = worker.runnable(JobFilter())[0]
+        assert ready.revision == selected.revision + 1 and ready.traits_version == 1
+        assert load_sheet(worker.conn, worker.career.id, selected.unique_id, 1)
+        assert load_man_sheet(worker.conn, worker.career.id, selected.unique_id, 1) is None
+        resumed = cpu.try_claim(worker.career, ready, inputs)
+        assert resumed is not None and resumed.traits_version == ready.traits_version
+        cpu.abort(claim_key(resumed))
+
+
+@pytest.mark.parametrize("stage", ["draw", "finalize"])
+def test_batch_limit_refunds_a_job_cancelled_after_admission(world, monkeypatch, stage):
+    from kitshot.runtime.companion_process import RemoteFiles
+
+    worker, _, renderer = world
+    first, second, third = worker.runnable(JobFilter())
+
+    def cancel_first():
+        worker.conn.execute("UPDATE jobs SET status='cancelled' WHERE id=?", (first.id,))
+
+    if stage == "draw":
+        render = renderer.render
+
+        def cancel_during_draw(*args, **kwargs):
+            if not renderer.renders:
+                cancel_first()
+            return render(*args, **kwargs)
+
+        monkeypatch.setattr(renderer, "render", cancel_during_draw)
+    else:
+        master = RemoteFiles.master
+
+        def cancel_after_handoff(files, record, image):
+            if record.job.id == first.id:
+                # Keep the finalizer outside its write transaction until cancellation commits.
+                with db.transaction(worker.conn):
+                    master(files, record, image)
+                    cancel_first()
+            else:
+                master(files, record, image)
+
+        monkeypatch.setattr(RemoteFiles, "master", cancel_after_handoff)
+    summary = worker.run(JobFilter(), limit=1, publish=False, generate_now=True)
+    assert [outcome.job.id for outcome in summary.done] == [second.id]
+    assert not summary.failed
+    assert renderer.renders == 2
+    assert worker.runnable(JobFilter()) == [third]
+
+
+def test_batch_offloads_while_waiting_then_rechecks_fm_before_claiming(world, monkeypatch):
+    from kitshot.runtime.companion_process import RemoteCompanion
+
+    worker, _, renderer = world
+    queue = worker.runnable(JobFilter())
+    calls = []
+    wait = Mock()
+    wait.done.return_value = False
+
+    def wait_for_ticket(*, timeout):
+        assert 0 < timeout <= 0.2
+        calls.append("wait for ticket")
+        if calls.count("wait for ticket") == 1:
+            raise TimeoutError
+
+    wait.result.side_effect = wait_for_ticket
+    monkeypatch.setattr(RemoteCompanion, "ticket_released", lambda _: wait)
+
+    def at_capacity(*args, **kwargs):
+        assert "claim" not in calls
+        calls.append("claim")
+
+    monkeypatch.setattr(RemoteCompanion, "try_claim", at_capacity)
+    monkeypatch.setattr(worker, "offload_tagger", lambda: calls.append("offload"))
+
+    def fm_check():
+        calls.append("FM check")
+        return calls.count("FM check") == 2
+
+    worker.fm_check = fm_check
+    summary = worker.run(JobFilter(), publish=False)
+    assert calls == [
+        "FM check",
+        "claim",
+        "offload",
+        "wait for ticket",
+        "wait for ticket",
+        "FM check",
+    ]
+    assert summary.stopped and "FM27 is running" in summary.stopped
+    assert renderer.renders == 0 and worker.runnable(JobFilter()) == queue

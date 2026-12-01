@@ -474,3 +474,5 @@ class Settings:
     """Every effective value by dotted key, for display."""
     overridden: frozenset[str]
     """Keys whose value comes from the database rather than the defaults file."""
+    defaults_path: Path | None = field(default=None, compare=False, repr=False)
+    """The configuration to reopen on another connection or process."""

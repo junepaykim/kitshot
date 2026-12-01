@@ -11,7 +11,24 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future
 from typing import Any, TextIO
+
+
+def wait_result[T](future: Future[T], *, deadline: float | None = None) -> T:
+    """Wait in short intervals so Windows can deliver Ctrl+C to the calling thread."""
+    while True:
+        timeout = 0.2
+        if deadline is not None:
+            timeout = max(0.0, min(timeout, deadline - time.monotonic()))
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError:
+            if future.done():
+                # The operation may itself have raised TimeoutError or just completed.
+                return future.result(timeout=0)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise
 
 
 def encode(message: dict[str, Any]) -> str:

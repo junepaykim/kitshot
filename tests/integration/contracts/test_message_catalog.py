@@ -204,6 +204,7 @@ def vocabulary_keys() -> list[str]:
     keys += [f"dash.sync.chip.{k}" for k in SYNC_NUMBERS if k not in CLUB_CHANGE_NUMBERS]
     keys += [f"dash.sync.club.{k}" for k in CLUB_CHANGE_NUMBERS]
     keys += [f"dash.worker.generate_now_why.{k}" for k in ("fm", "held", "both")]
+    keys += [f"dash.worker.cpu.{k}" for k in ("finalize", "cutout", "publish")]
     keys += [f"worker.drawing.{k}" for k in JOB_KINDS]
     keys += list(presentation.JS_TEXTS)
     keys += [f"worker.reason.{code}" for code in WORKER_REASONS]

@@ -594,18 +594,26 @@ def test_an_old_folder_that_cannot_be_removed_does_not_fail_the_publish(
 def test_publish_pack_follows_the_newest_save(
     conn: sqlite3.Connection, pack_settings: Settings
 ) -> None:
+    from kitshot.persistence import publication
+
     fm, data = pack_settings.paths.fm_user_dir, pack_settings.paths.data_dir
     assert fm is not None
     _two_careers(conn, data)
     conn.execute("UPDATE careers SET last_save_mtime = 100 WHERE id = 1")
     conn.execute("UPDATE careers SET last_save_mtime = 200 WHERE id = 2")
+    publication.mark_pending(conn)
+    for career in (1, 2):
+        publication.mark_worker_due(conn, career)
 
     # Career 1's worker publishes, but career 2's save is newer: pictures only, no mapping.
     one = publish_pack(conn, pack_settings, 1, "k")
     assert not one.active and one.written == 2 and _mapped(fm, "k") == set()
+    assert publication.worker_generation(conn, 1) is None
+    assert publication.worker_generation(conn, 2) == 1 and publication.pending(conn)
     two = publish_active(conn, pack_settings)
     assert two is not None and two.active and two.folder.name == "k2"
     assert _mapped(fm, "k2") == {10}
+    assert not publication.worker_due(conn) and not publication.pending(conn)
 
     # Career 1 is saved again: it becomes the active one and career 2's pack is unmapped.
     conn.execute("UPDATE careers SET last_save_mtime = 300 WHERE id = 1")

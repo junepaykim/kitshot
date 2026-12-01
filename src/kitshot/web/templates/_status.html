@@ -34,6 +34,9 @@
       <p class="now-text">{{ worker_text }}</p>
     {% endif %}
     {% if worker_problem %}{{ problem(worker_problem) }}{% endif %}
+    {% if worker.cpu_stage %}
+      <p class="muted small">{{ t("dash.worker.cpu." ~ worker.cpu_stage, count=worker.cpu_pending) }}</p>
+    {% endif %}
     <div class="buttons">
       {% if worker.gpu_fault %}
         <span class="muted small">{{ t("dash.worker.restart") }}</span>
@@ -43,7 +46,7 @@
         <form method="post" action="/worker/pause"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>{{ t("dash.worker.pause") }}</button></form>
       {% endif %}
       {% if skip %}{# the job the page shows: one finished meanwhile is not skipped instead (Phase 17m) #}
-        <form method="post" action="/worker/skip"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="job" value="{{ drawing.job.id }}"><button title="{{ tr('dash.worker.skip_title', name=drawing.job.name) }}">{{ t("dash.worker.skip") }}</button></form>
+        <form method="post" action="/worker/skip"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="job" value="{{ drawing.job.id }}"><button title="{{ tr('dash.worker.skip_title', name=drawing.job.name) }}">{{ t("dash.worker.skip") }}</button><input type="hidden" name="revision" value="{{ drawing.job.revision }}"></form>
       {% endif %}
       {% if generate_now and career %}
         <form method="post" action="/worker/generate-now"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="career_id" value="{{ career.id }}"><button title="{{ tr('dash.worker.generate_now_why.' ~ generate_now, count=estimate.held if estimate else 0) }}">{{ t("dash.worker.generate_now") }}</button></form>

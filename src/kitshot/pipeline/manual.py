@@ -53,7 +53,12 @@ from kitshot.core.classify import GROUP_RANK, Group
 from kitshot.core.settings_values import Settings
 from kitshot.persistence import club_queries, image_checks, jobs, publication
 from kitshot.persistence.db import active_career_id, transaction
-from kitshot.persistence.image_store import mark_pictures_changed, save_png
+from kitshot.persistence.image_store import (
+    manual_encode_lock,
+    mark_manual_encoding,
+    mark_pictures_changed,
+    save_png,
+)
 from kitshot.persistence.sheet_store import select_sheet
 from kitshot.pipeline.publish import (
     PublishReport,
@@ -915,7 +920,10 @@ def pick_candidate(
     while it is not published yet (that write failed) publishes it.
     """
     data_dir: Path = settings.paths.data_dir
-    with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
+    with (
+        manual_encode_lock(data_dir, settings.paths.fm_user_dir) as marker,
+        _action_transaction(conn, career_id, active_only, settings, read_settings) as current,
+    ):
         p = _player(conn, career_id, uid)
         _require_ai_portrait(p)
         _require_idle(p)
@@ -954,7 +962,7 @@ def pick_candidate(
         if not isinstance(chosen, dict) or chosen.get("seed") != img["seed"]:
             raise ManualError("invalid selected candidate", "candidate_failed")
         if (chosen.get("attempt"), chosen.get("index")) != (attempt, index):
-            _choose(conn, data_dir, img, check, cand, source)
+            _choose(conn, data_dir, marker, img, check, cand, source)
         elif not image_checks.selected_master_passed(
             img, check, image_checks.json_record(img["render"]), data_dir
         ):
@@ -972,6 +980,7 @@ def pick_candidate(
 def _choose(
     conn: sqlite3.Connection,
     data_dir: Path,
+    marker: Path,
     img: sqlite3.Row,
     check: dict[str, Any],
     cand: dict[str, Any],
@@ -1016,7 +1025,8 @@ def _choose(
         if not image_checks.png_matches(data_dir / master, img, seed, None):
             raise ManualError("invalid automatic master", "candidate_failed")
     elif (data_dir / source).is_file():
-        _write_pick(data_dir / source, data_dir / master, img, seed, attempt, index)
+        with mark_manual_encoding(marker):
+            _write_pick(data_dir / source, data_dir / master, img, seed, attempt, index)
     elif not image_checks.png_matches(
         data_dir / master, img, seed, {"attempt": attempt, "index": index}
     ):

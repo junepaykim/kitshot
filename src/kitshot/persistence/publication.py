@@ -5,6 +5,34 @@ from __future__ import annotations
 import sqlite3
 
 
+def mark_worker_due(conn: sqlite3.Connection, career_id: int) -> None:
+    """Commit the pack intent together with its checked image or selected cutout."""
+    conn.execute(
+        "INSERT INTO worker_pack_due VALUES (?, 1) ON CONFLICT(career_id) "
+        "DO UPDATE SET generation = generation + 1",
+        (career_id,),
+    )
+
+
+def worker_generation(conn: sqlite3.Connection, career_id: int) -> int | None:
+    row = conn.execute(
+        "SELECT generation FROM worker_pack_due WHERE career_id=?", (career_id,)
+    ).fetchone()
+    return row[0] if row else None
+
+
+def worker_due(conn: sqlite3.Connection) -> bool:
+    """Whether any committed generation still awaits publication."""
+    return conn.execute("SELECT 1 FROM worker_pack_due LIMIT 1").fetchone() is not None
+
+
+def clear_worker_due(conn: sqlite3.Connection, career_id: int, generation: int) -> None:
+    """Acknowledge only the generation captured under the publish lock before staging."""
+    conn.execute(
+        "DELETE FROM worker_pack_due WHERE career_id=? AND generation=?", (career_id, generation)
+    )
+
+
 def mark_pending(conn: sqlite3.Connection) -> None:
     """Commit with a sync, pin or policy change. One fresh pack covers all pending changes."""
     # An older build can still use the same database: this private table is additive,

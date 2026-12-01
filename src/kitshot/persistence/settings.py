@@ -332,6 +332,8 @@ def build_settings(
     values: Mapping[str, Any],
     overridden: frozenset[str] = frozenset(),
     origins: Mapping[str, str] | None = None,
+    *,
+    defaults_path: Path | None = None,
 ) -> Settings:
     """Build and range-check a Settings from dotted keys. `origins` says where each folder in
     `[paths]` came from (`_load_defaults`)."""
@@ -545,6 +547,7 @@ def build_settings(
         ui=UI(host=v["ui.host"], port=_range("ui.port", v["ui.port"], 1, 65535)),
         values=dict(values),
         overridden=overridden,
+        defaults_path=defaults_path,
     )
 
 
@@ -584,7 +587,12 @@ def load_settings(
     conn: sqlite3.Connection | None = None, defaults_path: Path | None = None
 ) -> Settings:
     """Load and validate defaults plus any database overrides."""
-    return build_settings(*load_settings_values(conn, defaults_path))
+    source = defaults_path or DEFAULTS_PATH
+    return build_settings(
+        *load_settings_values(conn, defaults_path),
+        # Resolve directory links before '..', but keep local.toml beside a linked TOML.
+        defaults_path=source.parent.resolve() / source.name,
+    )
 
 
 def _fit_newer_looks(values: dict[str, Any], overridden: set[str]) -> None:
@@ -681,7 +689,9 @@ def _plan_overrides(
         overridden.discard(_TAGGER)
     write_keys = changes.keys() | (current.overridden ^ overridden)
     writes = {key: merged[key] if key in overridden else None for key in write_keys}
-    return build_settings(merged, frozenset(overridden), current.paths.origins), writes
+    return build_settings(
+        merged, frozenset(overridden), current.paths.origins, defaults_path=current.defaults_path
+    ), writes
 
 
 def merge_overrides(

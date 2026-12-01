@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
+import time
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import replace
 from datetime import UTC, date, datetime
+from threading import Event
 from typing import Any
 
 from kitshot.core.age import age_wording, audience
@@ -14,7 +19,7 @@ from kitshot.core.planner import TIER_MANUAL, Plan
 from kitshot.core.records import is_first_team_manager
 from kitshot.core.settings_values import Settings
 from kitshot.core.traits import BodyThresholds, CharacterSheet, personality_from_json, sample_sheet
-from kitshot.persistence.db import ACTIVE_CAREER_ORDER, transaction
+from kitshot.persistence.db import ACTIVE_CAREER_ORDER, active_career_id, transaction
 from kitshot.persistence.sheet_store import load_sheet, man_sheet_for, sheet_for
 
 
@@ -97,12 +102,17 @@ def queued_jobs(
     *,
     job_id: int | None = None,
     limit: int | None = None,
+    exclude_people: tuple[int, ...] = (),
 ) -> list[Job]:
     """Queued jobs that match the filter, in queue order."""
     query, params = _queue_query(career_id, f)
     if job_id is not None:
         query += " AND j.id = ?"
         params.append(job_id)
+    if exclude_people:
+        placeholders = ",".join("?" for _ in exclude_people)
+        query += f" AND j.unique_id NOT IN ({placeholders})"
+        params.extend(exclude_people)
     query += f" ORDER BY {QUEUE_ORDER}"
     if limit is not None:
         query += " LIMIT ?"
@@ -147,9 +157,50 @@ def queued_jobs(
     ]
 
 
-def claim(conn: sqlite3.Connection, career_id: int, selected: Job) -> Job:
-    """Validate and claim a selection in one write transaction; stale selections retry."""
-    with transaction(conn):
+@contextmanager
+def claim_transaction(conn: sqlite3.Connection, cancelled: Event | None) -> Iterator[None]:
+    if cancelled is None:
+        with transaction(conn):
+            yield
+        return
+    # sqlite3_interrupt cannot interrupt SQLite's busy-timeout sleep. Wait on the
+    # control event between attempts at BEGIN IMMEDIATE, keeping the usual deadline.
+    timeout_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    deadline = time.monotonic() + timeout_ms / 1000
+    with ExitStack() as stack:
+        conn.execute("PRAGMA busy_timeout=0")
+        try:
+            while not cancelled.is_set():
+                try:
+                    stack.enter_context(transaction(conn))
+                    break
+                except sqlite3.OperationalError as exc:
+                    remaining = deadline - time.monotonic()
+                    code = getattr(exc, "sqlite_errorcode", 0)
+                    if code & 0xFF != sqlite3.SQLITE_BUSY or remaining <= 0:
+                        raise
+                    cancelled.wait(min(remaining, 0.05))
+            else:
+                raise JobGone("Claim interrupted before acquiring the write lock")
+        finally:
+            conn.execute(f"PRAGMA busy_timeout={timeout_ms}")
+        yield
+
+
+def claim(
+    conn: sqlite3.Connection,
+    career_id: int,
+    selected: Job,
+    *,
+    active_only: bool = False,
+    prepare: Callable[[Job], Job] | None = None,
+    cancelled: Event | None = None,
+) -> Job:
+    """Validate, claim and optionally prepare a selection under one write lock."""
+    preparation_error: BaseException | None = None
+    with claim_transaction(conn, cancelled):
+        if active_only and active_career_id(conn) != career_id:
+            raise JobGone("The active career changed")
         current = next(iter(queued_jobs(conn, career_id, JobFilter(), job_id=selected.id)), None)
         if current != selected:
             raise JobGone(f"job {selected.id} changed or is no longer queued")
@@ -166,21 +217,35 @@ def claim(conn: sqlite3.Connection, career_id: int, selected: Job) -> Job:
             current = None
         else:
             conn.execute(
-                "UPDATE jobs SET status = 'running', error = NULL, updated_at = ? WHERE id = ?",
+                "UPDATE jobs SET status = 'running', revision = revision + 1,"
+                " error = NULL, updated_at = ? WHERE id = ?",
                 (now(), current.id),
             )
+            current = replace(current, revision=current.revision + 1)
+            if prepare is not None:
+                try:
+                    current = prepare(current)
+                except BaseException as exc:
+                    if not conn.in_transaction:
+                        raise  # SQLite already rolled back the entire claim.
+                    # Keep the interruption and any completed allocation in the job's
+                    # history. Re-raise only after the queued row has been committed.
+                    release(conn, current.id, str(exc)[:500], revision=current.revision)
+                    preparation_error = exc
+    if preparation_error is not None:
+        raise preparation_error
     if current is None:
         raise JobGone(f"job {selected.id}'s player is no longer eligible")
     return current
 
 
-def require_running(conn: sqlite3.Connection, job_id: int) -> None:
+def require_running(conn: sqlite3.Connection, job_id: int, *, revision: int | None = None) -> None:
     """A custom portrait, pin or photo scan can stop a job between GPU calls."""
     if (
         conn.execute(
-            "SELECT 1 FROM jobs WHERE id = ? AND status = 'running' AND "
-            + _WITHOUT_CUSTOM_PORTRAIT.format(job="jobs"),
-            (job_id,),
+            "SELECT 1 FROM jobs WHERE id = ? AND status = 'running'"
+            " AND (? IS NULL OR revision = ?) AND " + _WITHOUT_CUSTOM_PORTRAIT.format(job="jobs"),
+            (job_id, revision, revision),
         ).fetchone()
         is None
     ):
@@ -197,12 +262,14 @@ _INTERRUPTED_STATUS = f"""
 """
 
 
-def release(conn: sqlite3.Connection, job_id: int, error: str) -> None:
-    with transaction(conn):
+def release(
+    conn: sqlite3.Connection, job_id: int, error: str, *, revision: int | None = None
+) -> None:
+    with nullcontext() if conn.in_transaction else transaction(conn):
         conn.execute(
             f"UPDATE jobs SET status = {_INTERRUPTED_STATUS}, error = ?, updated_at = ?"
-            " WHERE id = ? AND status = 'running'",
-            (error, now(), job_id),
+            " WHERE id = ? AND status = 'running' AND (? IS NULL OR revision = ?)",
+            (error, now(), job_id, revision, revision),
         )
 
 
@@ -217,7 +284,7 @@ def requeue_stale(conn: sqlite3.Connection) -> int:
         return sum(row[0] == "queued" for row in statuses)
 
 
-def skip(conn: sqlite3.Connection, job_id: int) -> str | None:
+def skip(conn: sqlite3.Connection, job_id: int, *, revision: int | None = None) -> str | None:
     """Move the running job to the back of the queue with its assigned sheet and seeds.
     Return its new status, or None if it was no longer running. A withdrawn automatic
     selection is cancelled instead of being returned to the queue."""
@@ -226,8 +293,8 @@ def skip(conn: sqlite3.Connection, job_id: int) -> str | None:
             f"UPDATE jobs SET status = {_INTERRUPTED_STATUS}, updated_at = ?, skipped ="
             " (SELECT COALESCE(MAX(s.skipped), 0) + 1 FROM jobs s"
             " WHERE s.career_id = jobs.career_id)"
-            " WHERE id = ? AND status = 'running' RETURNING status",
-            (now(), job_id),
+            " WHERE id = ? AND status = 'running' AND (? IS NULL OR revision = ?) RETURNING status",
+            (now(), job_id, revision, revision),
         ).fetchone()
         return row[0] if row else None
 
@@ -307,6 +374,26 @@ def preview_man_sheet(career_key: str, job: Job, version: int, settings: Setting
     )
 
 
+@contextmanager
+def _sheet_transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    if not conn.in_transaction:
+        with transaction(conn):
+            yield
+        return
+    # A failed allocation rolls back its own writes. When preparing both kinds of
+    # sheet in a single claim, the first completed allocation survives the second.
+    conn.execute("SAVEPOINT allocate_sheet")
+    try:
+        yield
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK TO allocate_sheet")
+        raise
+    finally:
+        if conn.in_transaction:
+            conn.execute("RELEASE allocate_sheet")
+
+
 def allocate_sheet(
     conn: sqlite3.Connection,
     career: Career,
@@ -315,7 +402,7 @@ def allocate_sheet(
     personality_weight: int,
 ) -> tuple[int, CharacterSheet]:
     """Assign a sheet once per job, atomically with sampling, before GPU work starts."""
-    with transaction(conn):
+    with _sheet_transaction(conn):
         row = conn.execute(
             "SELECT traits_version FROM jobs WHERE id = ? AND status = 'running'", (job.id,)
         ).fetchone()
@@ -344,7 +431,7 @@ def allocate_man_sheet(
 ) -> ManSheet:
     """The men's sheet of the job's assigned sheet version (`allocate_sheet`), stored with it
     before GPU work starts, so an interrupted job draws the same man again."""
-    with transaction(conn):
+    with _sheet_transaction(conn):
         row = conn.execute(
             "SELECT traits_version FROM jobs WHERE id = ? AND status = 'running'", (job.id,)
         ).fetchone()

@@ -27,7 +27,7 @@ from PIL import Image
 from kitshot.core.job_records import JobFilter
 from kitshot.datasource import photos
 from kitshot.datasource.kits import load_kits
-from kitshot.persistence import image_checks, photo_index, publication
+from kitshot.persistence import image_checks, image_store, photo_index, publication
 from kitshot.persistence.db import transaction
 from kitshot.persistence.image_store import ImageStore
 from kitshot.persistence.jobs import load_career
@@ -774,6 +774,27 @@ def _picked_draw(env: Env) -> sqlite3.Row:
     return _image(env, MINE, 2)
 
 
+def test_pick_acquires_manual_encode_lock_before_sqlite_transaction(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check = _check(_picked_draw(env))
+    other = next(
+        c for c in check["candidates"] if c["passed"] and c["index"] != check["chosen"]["index"]
+    )
+    transactions_at_lock = []
+    file_lock = image_store.file_lock
+
+    def observe_lock(path: Path):
+        transactions_at_lock.append(env.conn.in_transaction)
+        return file_lock(path)
+
+    monkeypatch.setattr(image_store, "file_lock", observe_lock)
+    manual.pick_candidate(
+        env.conn, env.cid, env.key, MINE, other["attempt"], other["index"], env.settings
+    )
+    assert transactions_at_lock == [False]
+
+
 def test_pick_shows_another_candidate_and_the_automatic_pick_comes_back(env: Env) -> None:
     v2 = _picked_draw(env)
     data = env.settings.paths.data_dir
@@ -933,6 +954,7 @@ def test_pick_refuses_what_must_not_be_shown(env: Env) -> None:
     with pytest.raises(ManualError) as e:
         pick(MINE, other["attempt"], other["index"])
     assert e.value.code == "busy"
+    assert not (env.settings.paths.data_dir / "manual-encodes.active").exists()
     row = _image(env, MINE, 2)
     assert (row["master_path"], row["seed"]) == (v2["master_path"], v2["seed"])
 

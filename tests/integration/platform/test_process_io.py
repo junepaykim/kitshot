@@ -7,17 +7,43 @@ import json
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from kitshot.desktop.app_window import WindowProcess
-from kitshot.platform.pipes import JsonWriter
+from kitshot.platform import pipes
+from kitshot.platform.pipes import JsonWriter, wait_result
 from kitshot.runtime.contracts import LogLine, WorkerStatus
 from kitshot.runtime.worker_process import ChildLink, WorkerProxy
 from kitshot.setup import models
+
+
+def test_interruptible_wait_uses_one_deadline_and_preserves_operation_errors(monkeypatch) -> None:
+    now = 100.0
+    intervals = []
+
+    class Pending(Future):
+        def result(self, *, timeout):
+            nonlocal now
+            assert len(intervals) < 3, "wait continued past its deadline"
+            intervals.append(timeout)
+            now += timeout
+            raise TimeoutError
+
+    monkeypatch.setattr(pipes, "time", SimpleNamespace(monotonic=lambda: now))
+    with pytest.raises(TimeoutError):
+        wait_result(Pending(), deadline=now + 0.45)
+    assert intervals == pytest.approx([0.2, 0.2, 0.05])
+
+    failed = Future()
+    error = TimeoutError("encoder timed out")
+    failed.set_exception(error)
+    with pytest.raises(TimeoutError) as caught:
+        wait_result(failed)
+    assert caught.value is error
 
 
 class FragmentedOutput:

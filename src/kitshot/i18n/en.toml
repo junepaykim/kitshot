@@ -206,6 +206,11 @@ skip = "Skip"
 skip_title = "Stop generating {name} now; it is generated again after the rest of the queue"
 absent = "Pictures are not generated in this process (<code>kitshot serve --no-worker</code>)."
 
+[dash.worker.cpu]
+finalize = "Saving the checked portrait · {count:,} in progress"
+cutout = "Removing the portrait background · {count:,} in progress"
+publish = "Updating the FM graphics pack · {count:,} in progress"
+
 [dash.worker.generate_now_why]
 fm = "Generate now, even while FM27 is running"
 held = { one = "Also generate the {count:,} picture in groups not drawn automatically", other = "Also generate the {count:,} pictures in groups not drawn automatically" }
@@ -1200,6 +1205,7 @@ sync_started = "Sync started: reading the newest save."
 reload_hint = "In FM27: Settings -> Reload Skin (스킨 다시 불러오기) to see the pictures."
 skipped = "Skipped {name}: it is generated again after the rest of the queue."
 skip_gone = "Not skipped: that picture is already finished."
+skip_unconfirmed = "The worker hasn't confirmed whether {name} was skipped. Check the queue for the result."
 
 [msg.folder_open]
 unavailable = "Folders open in Explorer on Windows only."
@@ -1322,6 +1328,7 @@ improved = "Improved"
 fixed = "Fixed"
 
 [worker.reason]
+draining = "Finishing background work."
 cutout = "Removing the portrait background"
 starting = "Starting…"
 no_career = "No career yet: generating starts once Kitshot has read a save."
@@ -1354,6 +1361,7 @@ reroll = "Generating {name} · new face · {group}"
 redraw = "Generating {name} · new picture · {group}"
 
 [worker.short]
+draining = "Finishing"
 cutout = "Background removal"
 starting = "Starting"
 no_career = "No career yet"

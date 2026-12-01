@@ -206,6 +206,11 @@ skip = "건너뛰기"
 skip_title = "{name} 생성을 지금 멈추고, 대기열의 나머지를 먼저 생성한 뒤 다시 생성합니다"
 absent = "이 프로세스에서는 그림을 생성하지 않습니다(<code>kitshot serve --no-worker</code>)."
 
+[dash.worker.cpu]
+finalize = "검사를 마친 초상화 저장 중 · {count:,}건 처리 중"
+cutout = "초상화 배경 제거 중 · {count:,}건 처리 중"
+publish = "FM 그래픽 팩 갱신 중 · {count:,}건 처리 중"
+
 [dash.worker.generate_now_why]
 fm = "FM27이 실행 중이어도 지금 생성합니다"
 held = "자동으로 생성하지 않는 그룹의 그림 {count:,}장도 생성합니다"
@@ -1200,6 +1205,7 @@ sync_started = "동기화를 시작했습니다. 최신 세이브를 읽습니�
 reload_hint = "FM27에서 설정 → 스킨 다시 불러오기를 하면 그림이 보입니다."
 skipped = "{name} 건너뜀: 대기열의 나머지를 먼저 생성한 뒤 다시 생성합니다."
 skip_gone = "건너뛰지 않았습니다. 그 그림은 이미 끝났습니다."
+skip_unconfirmed = "{name}의 그림을 건너뛰었는지 아직 확인되지 않았습니다. 대기열에서 결과를 확인하세요."
 
 [msg.folder_open]
 unavailable = "폴더는 Windows에서만 탐색기로 열 수 있습니다."
@@ -1322,6 +1328,7 @@ improved = "개선"
 fixed = "수정"
 
 [worker.reason]
+draining = "백그라운드 작업을 마무리하고 있습니다."
 cutout = "초상화 배경을 제거하는 중입니다"
 starting = "시작하는 중…"
 no_career = "아직 커리어가 없습니다. 세이브를 읽으면 생성을 시작합니다."
@@ -1353,6 +1360,7 @@ reroll = "{name} 생성 중 · 새 얼굴 · {group}"
 redraw = "{name} 생성 중 · 새 그림 · {group}"
 
 [worker.short]
+draining = "마무리 중"
 cutout = "배경 제거"
 starting = "시작 중"
 no_career = "커리어 없음"

@@ -63,6 +63,7 @@ from kitshot.platform import fm_paths, native
 from kitshot.platform.output import utf8_output
 from kitshot.runtime.dependencies import Gpu
 from kitshot.runtime.dependencies import default_source as _default_source
+from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.runtime.report import describe_club_changes
 from kitshot.setup import hardware, models, native_wheel
 from kitshot.setup import operations as setup_operations
@@ -453,7 +454,7 @@ def cmd_run(
         return 0
     try:
         summary = worker.run(
-            f, limit=args.limit, publish=not args.no_publish, generate_now=args.now
+            f, limit=args.limit, publish=not args.no_publish, generate_now=args.now, unload=True
         )
     except WorkerBusy as exc:
         print(str(exc), file=out)
@@ -468,6 +469,9 @@ def cmd_run(
     )
     if summary.stopped:
         print(f"Stopped     {summary.stopped}", file=out)
+    if summary.publish_pending:
+        print(f"Publication pending: {summary.publish_pending}", file=out)
+        return 3
     if summary.publish is not None:
         for line in format_publish(summary.publish):
             print(line, file=out)
@@ -733,6 +737,7 @@ def build_parser() -> argparse.ArgumentParser:
         "worker", help="the GPU worker process that serve starts (JSON lines on stdin and stdout)"
     )
     w.add_argument("--generate-now", action="store_true", help="draw the whole queue at once")
+    sub.add_parser("companion", help="the worker CPU companion (private pipe protocol)")
     sub.add_parser(
         "sync-process",
         help="one sync in a process of its own, as serve and the app start it (JSON lines)",
@@ -811,6 +816,15 @@ def main(
         return cmd_models(args, out)
     if args.command == "hardware" and args.json:
         return cmd_hardware(args, out)
+    if args.command == "companion":
+        from kitshot.platform.pipes import protocol_streams
+        from kitshot.runtime.companion_process import serve_companion
+
+        commands: Iterable[str] = sys.stdin
+        if out is sys.stdout:
+            commands, out = protocol_streams(sys.stdin, sys.stdout)
+        serve_companion(Path(os.environ["KITSHOT_COMPANION_DB"]), args.config, commands, out)
+        return 0
     if args.command == "sync-process":  # the request names the database and defaults
         return cmd_sync_process(source_factory or _default_source, out)
     if args.command in ("app", "tray"):  # takes its lock before it opens the database
@@ -834,7 +848,7 @@ def main(
         return cmd_shortcuts(args, paths.data_dir, out)
     if args.command == "remove-pack":
         return cmd_remove_pack(args, paths, out)
-    conn = db.connect(paths.db_path)
+    conn = db.connect(paths.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)
     try:
         settings = load_settings(conn, defaults_path=args.config)
         if args.command == "sync":

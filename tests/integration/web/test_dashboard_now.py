@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -33,6 +35,7 @@ from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.sync import run_sync
 from kitshot.runtime.contracts import SyncControl, SyncStatus, WorkerStatus
 from kitshot.web.messages import clock, duration, worker_sentence
+from kitshot.web.routes import dashboard
 
 MINE = [1001, 1002, 1003]  # my club: group A
 KIDS = [NEWGEN + 2 * i for i in range(1, 7)]  # rivals in my league, CA 90, PA 152: group B
@@ -199,6 +202,21 @@ def test_the_picture_being_drawn_with_how_far_it_is(env: Env, drawn: TestClient)
     assert re.search(r"<span data-elapsed>\d+초</span> / 평균 20초", korean)
     assert "생성 중" in korean and '<span class="badge now-label">현재 그림</span>' in korean
     client.close()
+
+
+def test_repaired_cpu_failure_refreshes_dashboard_and_stays_in_report(env: Env) -> None:
+    error = "Publishing failed: disk full"
+    status = replace(drawing(MINE[1], "Mine 1", 10), cpu_last_error=error, cpu_active_error=error)
+    worker = StubWorker(status)
+    with client_for(env.config, env.db_path, worker) as client:
+        before = client.get("/").text
+        assert error in before
+        worker.current_status = replace(status, cpu_active_error=None)
+        after = client.get("/").text
+        assert error not in after
+        revision = r'data-topic="status" data-rev="([^"]+)"'
+        assert re.search(revision, before)[1] != re.search(revision, after)[1]
+        assert f"Last CPU error: {error}" in client.get("/log/report").text
 
 
 def test_someone_drawn_for_the_first_time_shimmers_in_the_placeholder(
@@ -604,6 +622,9 @@ def test_skip_asks_for_the_job_the_page_showed(env: Env, drawn: TestClient) -> N
     r = client.post("/worker/skip", data={"job": "99"})
     assert r.status_code == 303 and r.headers["location"].startswith("/?msg=Skipped%20Kid%203")
     assert worker.skipped == [99]
+    # A later claim can display the very same job ID. An older tab cannot skip it.
+    r = client.post("/worker/skip", data={"job": "99", "revision": "17"})
+    assert "err=Not%20skipped" in r.headers["location"] and worker.skipped == [99]
     # Another picture is drawn by now, or none: the page's job is not skipped.
     for job in ("98", "", "x"):
         r = client.post("/worker/skip", data={"job": job})
@@ -619,6 +640,61 @@ def test_skip_asks_for_the_job_the_page_showed(env: Env, drawn: TestClient) -> N
 class PausingWorker(SkippingWorker):
     def pause(self) -> None:
         self.current_status = replace(self.current_status, paused=True)
+
+
+@pytest.mark.parametrize("blocked, name", [("status", "#99"), ("skip", "Kid 3")])
+def test_skip_request_deadline_covers_status_and_delivery(
+    env: Env, monkeypatch: pytest.MonkeyPatch, blocked: str, name: str
+) -> None:
+    worker = SkippingWorker(drawing(KIDS[3], "Kid 3", 3))
+    entered, release = threading.Event(), threading.Event()
+    original = getattr(worker, blocked)
+
+    def wait(*args):
+        entered.set()
+        assert release.wait(5)
+        return original(*args)
+
+    with client_for(env.config, env.db_path, worker) as client, ThreadPoolExecutor(1) as pool:
+        monkeypatch.setattr(dashboard, "SKIP_TIMEOUT", 0.2)
+        monkeypatch.setattr(worker, blocked, wait)
+        response = pool.submit(
+            client.post, "/worker/skip", data={"job": "99"}, headers={"Accept": "application/json"}
+        )
+        try:
+            assert entered.wait(2)
+            assert response.result(timeout=1).json() == {
+                "ok": False,
+                "error": f"The worker hasn't confirmed whether {name} was skipped. "
+                "Check the queue for the result.",
+            }
+        finally:
+            release.set()
+    if blocked == "status":
+        assert worker.skipped == []
+
+
+def test_unconfirmed_skip_reports_the_unknown_outcome_in_both_languages(env: Env) -> None:
+    worker = Mock(spec=SkippingWorker)
+    worker.status.return_value = drawing(KIDS[3], "Kid 3", 3, "initial", "b")
+    worker.skip.return_value = None
+    with client_for(env.config, env.db_path, worker) as client:
+        for language, message in (
+            (
+                {},
+                "The worker hasn't confirmed whether Kid 3 was skipped. Check the queue for the result.",
+            ),
+            (
+                KOREAN_WINDOWS,
+                "Kid 3의 그림을 건너뛰었는지 아직 확인되지 않았습니다. 대기열에서 결과를 확인하세요.",
+            ),
+        ):
+            response = client.post(
+                "/worker/skip",
+                data={"job": "99"},
+                headers={"Accept": "application/json", **language},
+            )
+            assert response.json() == {"ok": False, "error": message}
 
 
 def test_the_worker_buttons_answer_the_script_and_the_page_stays(

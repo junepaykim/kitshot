@@ -522,6 +522,53 @@ def test_local_file_sets_this_pcs_paths(tmp_path: Path) -> None:
     assert load_local(defaults, local) == {"paths.fm_user_dir": "/mnt/c/Users/me/FM27"}
 
 
+def test_saved_config_path_reloads_local_toml_beside_the_symlink(
+    config_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    config = profile / "defaults.toml"
+    try:
+        config.symlink_to(config_file)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
+    data = profile / "data"
+    (profile / "local.toml").write_text(
+        f"[paths]\ndata_dir = '{data.as_posix()}'\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    settings = load_settings(defaults_path=config.relative_to(tmp_path))
+    assert settings.defaults_path == config
+    assert load_settings(defaults_path=settings.defaults_path).paths.data_dir == data
+
+
+def test_config_reload_follows_parent_link_before_dotdot(
+    config_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / "profile"
+    child = profile / "child"
+    child.mkdir(parents=True)
+    config = profile / config_file.name
+    config.write_bytes(config_file.read_bytes())
+    (profile / "local.toml").write_text(
+        f"[paths]\ndata_dir = '{profile.as_posix()}/data'\n", encoding="utf-8"
+    )
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(child, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
+    monkeypatch.chdir(tmp_path)
+    source = Path("link") / ".." / config.name
+    settings = load_settings(defaults_path=source)
+    # Match the OS's own traversal even on systems that normalize '..' on open.
+    assert settings.defaults_path.is_absolute() and settings.defaults_path.samefile(source)
+    assert (
+        load_settings(defaults_path=settings.defaults_path).paths.data_dir
+        == settings.paths.data_dir
+    )
+
+
 @pytest.mark.parametrize(
     "text",
     [

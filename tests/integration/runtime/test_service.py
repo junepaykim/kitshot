@@ -7,8 +7,11 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterator
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
+from unittest.mock import Mock
 
 import pytest
 from factories import ABROAD, MANUAL, NEWGEN, RIVAL, player, snapshot
@@ -18,6 +21,7 @@ from support.logs import Lines
 from support.paths import ROOT
 from support.tagger import TaggerBackend
 
+from kitshot.core.job_records import JobFilter
 from kitshot.core.records import Personality, Snapshot
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db
@@ -28,7 +32,8 @@ from kitshot.pipeline import manual
 from kitshot.pipeline.publish import RELOAD_HINT
 from kitshot.pipeline.reclassification import classify_and_plan
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import worker_lock
+from kitshot.pipeline.worker import WorkerBusy, gpu_lock, worker_lock
+from kitshot.runtime.companion_process import companion_client, exception_fields
 from kitshot.runtime.contracts import WORKER_REASONS, Exit, LogLine, WorkerStatus
 from kitshot.runtime.policy import FM_POLL_SECONDS
 from kitshot.runtime.poller_service import PollerService
@@ -231,6 +236,49 @@ def test_waits_while_fm27_runs_and_generate_now_overrides(env: Env) -> None:
     assert env.gpu.renderers[0].closed == 1
 
 
+@pytest.mark.parametrize("draw_waiting", [False, True], ids=["conversions-only", "models-missing"])
+def test_cutout_admission_replaces_fm_wait_status(
+    env: Env, tmp_path: Path, draw_waiting: bool
+) -> None:
+    import sys
+
+    from support.paths import TESTS
+
+    from kitshot.persistence import masks
+    from kitshot.pipeline.masking import MaskProcessor
+    from kitshot.platform import procs
+    from kitshot.runtime.companion_process import CompanionChild
+
+    assert env.service().step() == 0
+    if not draw_waiting:
+        env.conn.execute("UPDATE jobs SET status='cancelled' WHERE status='queued'")
+    data_dir = env.settings.paths.data_dir
+    assert masks.enqueue_batch(env.conn, env.cid, masks.MODEL, data_dir) == 1
+    (tmp_path / "fake-cutouts").touch()
+    (tmp_path / "release").touch()
+    command = procs.cli_command(
+        [sys.executable, str(TESTS / "companion_child.py"), str(tmp_path)],
+        "companion",
+        config=env.config,
+    )
+    with closing(CompanionChild(command, env.settings.paths.db_path)) as child:
+        svc = env.service(
+            companion=child.remote,
+            mask_processor=MaskProcessor(available=lambda _: True),
+            models_ready=lambda _: False,
+        )
+        env.fm[0] = True
+        assert svc.step() == FM_POLL_SECONDS
+        assert svc.status().reason == "fm_running"
+
+        env.fm[0] = False
+        assert svc.step() == 0
+        status = svc.status()
+        assert (status.state, status.reason, status.values) == ("running", "cutout", {})
+        child.remote.drain()
+        assert masks.batch_status(env.conn, env.cid, masks.MODEL, data_dir).done == 1
+
+
 def test_generate_now_does_not_follow_a_newer_career(env: Env) -> None:
     env.fm[0] = True
     svc = env.service()
@@ -244,6 +292,114 @@ def test_generate_now_does_not_follow_a_newer_career(env: Env) -> None:
     assert len(env.drawn()) == 1
     assert svc.generate_now()
     assert svc.step() == 0 and len(env.drawn()) == 2
+
+
+def test_generate_now_expires_during_old_career_ticket_wait(env: Env) -> None:
+    from kitshot.pipeline.publish import publish_lock
+
+    link = RecordingLink()
+    first = env.cid
+    env.settings.paths.fm_user_dir.mkdir(parents=True, exist_ok=True)
+    with companion_client(env.settings.paths.db_path, env.config) as cpu:
+        svc = env.service(companion=cpu, link=link)
+        assert svc.generate_now(first, request_id=17)
+        with publish_lock(env.settings.paths.data_dir):
+            assert svc.step() == 0
+            run_sync(
+                env.conn,
+                snapshot(world(), career="two"),
+                env.settings,
+                save_file="two.fm",
+                save_mtime=100,
+            )
+            assert svc.step() == FM_POLL_SECONDS
+            assert svc.status().cpu_pending == 1 and not svc.status().generate_now
+            assert link.finished == [17]
+
+            run_sync(
+                env.conn, snapshot(world()), env.settings, save_file="career.fm", save_mtime=200
+            )
+            env.fm[0] = True
+            assert svc.step() == FM_POLL_SECONDS
+            assert svc.status().reason == "fm_running" and svc.status().cpu_pending == 1
+
+
+@pytest.mark.parametrize("generate_now", [False, True])
+def test_requeued_player_waits_for_its_ticket_while_next_player_draws(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, generate_now: bool
+) -> None:
+    from kitshot.pipeline.publish import publish_lock
+
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    monkeypatch.setattr(env.gpu, "tagger", backend.load)
+    set_overrides(env.conn, {"render.tagger_keep_on_gpu": True}, env.config)
+    env.settings.paths.fm_user_dir.mkdir(parents=True, exist_ok=True)
+    with companion_client(env.settings.paths.db_path, env.config) as cpu:
+        svc = env.service(companion=cpu, generate_now=generate_now)
+        with publish_lock(env.settings.paths.data_dir):
+            assert svc.step() == 0
+            cpu.call("fence")  # master committed, pack publication still holds the ticket
+            manual.new_picture(env.conn, env.cid, MINE_2, env.settings)
+            assert env.queued()[0][:2] == (MINE_2, "redraw")
+            assert [job.unique_id for job in cpu.runnable(env.cid, JobFilter(), 1)] == [MINE]
+            assert svc.step() == 0
+            cpu.call("fence")
+            assert env.drawn() == [(MINE_2, "initial"), (MINE, "initial")]
+            assert backend.device == "cuda"
+
+            env.conn.execute(
+                "UPDATE jobs SET status='cancelled' WHERE status='queued' AND unique_id != ?",
+                (MINE_2,),
+            )
+            assert cpu.runnable(env.cid, JobFilter(), 1) == []
+            assert svc.step() == (IDLE_UNLOAD_SECONDS if generate_now else FM_POLL_SECONDS)
+            assert backend.device == "cpu" and svc.status().models_loaded
+            assert svc.status().generate_now == generate_now and svc.status().state != "idle"
+            assert not svc._wake.is_set()
+
+        assert svc._wake.wait(5)
+        assert svc.step() == 0
+        cpu.drain()
+        assert env.drawn()[-1] == (MINE_2, "redraw")
+
+
+def test_release_during_ticket_filtered_selection_wakes_the_redraw(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import ExitStack
+
+    from kitshot.pipeline.draw_files import SheetInputs
+    from kitshot.pipeline.publish import publish_lock
+
+    env.settings.paths.fm_user_dir.mkdir(parents=True, exist_ok=True)
+    with companion_client(env.settings.paths.db_path, env.config) as cpu, ExitStack() as pack:
+        svc = env.service(companion=cpu, generate_now=True)
+        pack.enter_context(publish_lock(env.settings.paths.data_dir))
+        assert svc.step() == 0
+        cpu.call("fence")
+        peer = cpu.runnable(env.cid, JobFilter(), 1)[0]
+        career = load_career(env.conn)
+        assert career is not None
+        # Keep a second ticket outstanding after the first player's pack finishes.
+        assert cpu.try_claim(career, peer, SheetInputs.for_job(peer, env.settings))
+        env.conn.execute("UPDATE jobs SET status='cancelled' WHERE status='queued'")
+        manual.new_picture(env.conn, env.cid, MINE_2, env.settings)
+        runnable = cpu.runnable
+
+        def finish_pack_after_selection(*args):
+            ready = runnable(*args)
+            assert not ready
+            pack.close()
+            cpu.ticket_released().result(timeout=5)
+            return ready
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cpu, "runnable", finish_pack_after_selection)
+            delay = svc.step()
+        assert delay == 0 or svc._wake.wait(1)
+        assert svc.status().generate_now and svc.step() == 0
+        cpu.drain()
+        assert env.drawn()[-1] == (MINE_2, "redraw")
 
 
 def test_empty_queue_read_cannot_consume_a_concurrent_generate_now(
@@ -522,6 +678,72 @@ def test_an_error_pauses_the_worker_and_keeps_the_job(env: Env) -> None:
     assert env.drawn() == [(MINE_2, "initial")]
 
 
+@pytest.mark.parametrize("remote", [False, True], ids=["inline", "companion"])
+def test_missing_assigned_sheet_pauses_on_the_named_job(env: Env, remote: bool) -> None:
+    env.conn.execute("UPDATE jobs SET traits_version=42 WHERE unique_id=?", (MINE_2,))
+    job_id, revision = env.conn.execute(
+        "SELECT id,revision FROM jobs WHERE unique_id=?", (MINE_2,)
+    ).fetchone()
+    with (
+        companion_client(env.settings.paths.db_path, env.config) if remote else nullcontext()
+    ) as cpu:
+        svc = env.service(companion=cpu, link=RecordingLink())
+        svc.step()
+        status = svc.status()
+        assert status.paused and not status.gpu_fault and status.reason == "job_error"
+        assert status.values["name"] == "Mine Two"
+        assert "assigned character sheet is missing" in status.values["error"]
+        assert svc.exit is not None and svc.exit.reason == "error"
+        assert "Mine Two" in svc.exit.message
+        assert env.queued()[0][0] == MINE_2 and env.gpu.renders == 0
+        row = env.conn.execute(
+            "SELECT revision,traits_version,error FROM jobs WHERE unique_id=?", (MINE_2,)
+        ).fetchone()
+        assert tuple(row) == (
+            revision + 1,
+            42,
+            f"job {job_id}'s assigned character sheet is missing",
+        )
+
+
+def test_database_contention_during_claim_retries_the_same_job(env: Env) -> None:
+    svc = env.service()
+    env.conn.execute("PRAGMA busy_timeout=1")
+    with closing(db.connect(env.settings.paths.db_path)) as other, transaction(other):
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            svc.step()
+        assert not svc.status().paused and env.gpu.renders == 0
+    assert svc.step() == 0
+    assert env.drawn() == [(MINE_2, "initial")]
+
+
+@pytest.mark.parametrize("disconnected", [False, True], ids=["busy", "broken-pipe"])
+def test_transient_companion_claim_reply_remains_retryable(env: Env, monkeypatch, disconnected):
+    busy = sqlite3.OperationalError("database is locked")
+    busy.sqlite_errorcode = sqlite3.SQLITE_BUSY_SNAPSHOT
+    error = BrokenPipeError("CPU companion disconnected") if disconnected else busy
+    with companion_client(env.settings.paths.db_path, env.config) as cpu:
+        svc = env.service(companion=cpu)
+        send = cpu.requests.send
+
+        def fail_claim(request):
+            if request["method"] == "try_claim":
+                cpu.requests.receive({**request, **exception_fields(error)})
+            else:
+                send(request)
+
+        with monkeypatch.context() as link:
+            link.setattr(cpu.requests, "send", fail_claim)
+            with pytest.raises(type(error)) as failure:
+                svc.step()
+            if not disconnected:
+                assert failure.value.sqlite_errorcode == sqlite3.SQLITE_BUSY_SNAPSHOT
+            assert not svc.status().paused and env.gpu.renders == 0
+        assert svc.step() == 0
+        cpu.drain()
+        assert env.drawn() == [(MINE_2, "initial")]
+
+
 def _illegal_access() -> RuntimeError:
     return RuntimeError("CUDA error: an illegal memory access was encountered")
 
@@ -545,29 +767,18 @@ def test_a_gpu_fault_stops_drawing_and_keeps_the_job(env: Env) -> None:
     assert len(env.gpu.renderers) == 1  # no new model was loaded onto the dead card
 
 
-def test_a_gpu_fault_whose_cleanup_fails_too_leaves_no_closed_model(env: Env) -> None:
-    """The crash of 2026-11-13: freeing the card failed as well, and the next job was given
-    the closed model (AttributeError: 'NoneType' object has no attribute 'text_encoder')."""
+def test_fatal_draw_releases_the_unsupervised_companion_claim_without_cuda(env: Env) -> None:
     env.gpu.fail_first_render = _illegal_access()
-    svc = env.service()
-
-    def broken_close() -> None:
-        raise _illegal_access()
-
-    original = env.gpu.renderer
-
-    def renderer(model):  # type: ignore[no-untyped-def]
-        r = original(model)
-        r.close = broken_close  # type: ignore[method-assign]
-        return r
-
-    svc._renderer_factory = renderer
-    assert svc.step() > 0  # does not raise
-    assert svc.status().state == "gpu-fault"
-    assert svc._worker is not None and not svc._worker.models_loaded
-    assert [
-        line.level for line in svc.status().log if "could not free the GPU cleanly" in line.text
-    ] == ["warning"]
+    renderer = env.gpu.renderer()
+    close = renderer.close = Mock(side_effect=_illegal_access())
+    with companion_client(env.settings.paths.db_path, env.config) as cpu:
+        svc = env.service(companion=cpu)
+        svc._renderer_factory = lambda _: renderer
+        assert svc.step() > 0
+        assert svc.status().state == "gpu-fault" and svc.status().paused
+        assert svc._worker is not None and not svc._worker.models_loaded
+        close.assert_not_called()
+        assert cpu.poll()["pending"] == 0 and env.queued()[0][0] == MINE_2
 
 
 def test_a_gpu_fault_outside_a_job_is_not_retried(env: Env) -> None:
@@ -682,6 +893,148 @@ def test_the_thread_draws_the_queue_and_stops(env: Env) -> None:
     assert svc.status().state == "stopped"
     with worker_lock(env.settings.paths.data_dir):  # released
         pass
+
+
+def test_gpu_owner_blocks_a_new_batch_when_the_supervisor_lock_is_free(env: Env) -> None:
+    loading, release = Event(), Event()
+    data_dir = env.settings.paths.data_dir
+    contender = env.service()._worker_for(env.conn)
+    assert contender is not None
+
+    def load_model(model):
+        loading.set()
+        assert release.wait(10)
+        renderer = env.gpu.renderer(model)
+        close = renderer.close
+
+        def unload():
+            with pytest.raises(WorkerBusy), gpu_lock(data_dir):
+                pytest.fail("gpu.lock released before model unload")
+            close()
+
+        renderer.close = unload
+        return renderer
+
+    with companion_client(env.settings.paths.db_path, env.config) as cpu:
+        service = env.service(link=RecordingLink(), companion=cpu)
+        service._renderer_factory = load_model
+        service.start()
+        try:
+            assert loading.wait(5)
+            with worker_lock(data_dir):
+                pass  # the renderer only owns gpu.lock
+            with pytest.raises(WorkerBusy):
+                contender.run(JobFilter(), limit=1, publish=False)
+            assert not contender.models_loaded
+        finally:
+            service.stop(timeout=0)
+            release.set()
+            service.stop(timeout=10)
+        assert service.status().state == "stopped"
+        assert env.gpu.renderers[0].closed == 1
+        with gpu_lock(data_dir):
+            pass
+
+
+@pytest.mark.parametrize("with_link", [False, True], ids=["thread", "cli-worker"])
+def test_locally_owned_companion_exit_ends_worker_and_releases_lock(
+    env: Env, monkeypatch: pytest.MonkeyPatch, with_link: bool
+) -> None:
+    from kitshot.runtime import companion_process
+
+    spawned = []
+    constructor = companion_process.CompanionChild
+
+    def start_child(*args, **kwargs):
+        child = constructor(*args, **kwargs)
+        spawned.append(child.process)
+        return child
+
+    monkeypatch.setattr(companion_process, "CompanionChild", start_child)
+    svc = WorkerService(
+        env.settings.paths.db_path,
+        renderer_factory=env.gpu.renderer,
+        tagger_factory=env.gpu.tagger,
+        defaults_path=env.config,
+        kits=load_kits(),
+        fm_check=lambda: True,
+        link=RecordingLink() if with_link else None,
+    )
+    svc.start()
+    try:
+        _wait_for(lambda: svc.status().reason == "fm_running")
+        (child,) = spawned
+        child.kill()
+        _wait_for(lambda: svc.status().state == "stopped", timeout=5)
+        assert svc.status().last_error == "CPU companion disconnected"
+        if with_link:
+            assert svc.exit and svc.exit.reason == "crashed"
+        with worker_lock(env.settings.paths.data_dir):
+            pass
+    finally:
+        svc.stop(timeout=5)
+
+
+def test_thread_draws_a_private_file_database_inline(env: Env, tmp_path: Path) -> None:
+    private_db = tmp_path / "private" / env.settings.paths.db_path.name
+    with closing(db.connect(private_db)) as private:
+        env.conn.backup(private)
+        svc = WorkerService(
+            private_db,
+            renderer_factory=env.gpu.renderer,
+            tagger_factory=env.gpu.tagger,
+            defaults_path=env.config,
+            kits=load_kits(),
+            fm_check=lambda: False,
+        )
+        svc.start()
+        try:
+            _wait_for(lambda: svc.status().state == "idle" and svc.status().done == 4)
+            assert svc._companion is None
+            assert private.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 4
+            assert env.drawn() == []
+        finally:
+            svc.stop(timeout=10)
+
+
+def test_thread_stopping_during_claim_collects_the_companions_shutdown_reply(env, monkeypatch):
+    from concurrent.futures import Future
+    from threading import Event
+
+    from kitshot.runtime.companion_process import Requests
+
+    request = Requests.request
+    claim_committed = Event()
+    withheld = Future()
+    methods = []
+
+    def hold_second_claim(channel, method, **args):
+        methods.append(method)
+        reply = request(channel, method, **args)
+        if method == "try_claim" and methods.count(method) == 2:
+            reply.add_done_callback(lambda _: claim_committed.set())
+            return withheld
+        return reply
+
+    monkeypatch.setattr(Requests, "request", hold_second_claim)
+    svc = WorkerService(
+        env.settings.paths.db_path,
+        renderer_factory=env.gpu.renderer,
+        tagger_factory=env.gpu.tagger,
+        defaults_path=env.config,
+        kits=load_kits(),
+        fm_check=lambda: False,
+    )
+    svc.start()
+    try:
+        assert claim_committed.wait(10)
+        svc.stop(timeout=3)
+        assert svc.status().state == "stopped" and not svc.status().models_loaded
+        assert svc.status().done == 1 and len(env.drawn()) == 1 and len(env.queued()) == 3
+        assert "abort" in methods and methods[-1] == "shutdown" and "drain" not in methods
+    finally:
+        withheld.set_result(None)
+        svc.stop(timeout=5)
 
 
 def test_the_thread_waits_for_another_worker(env: Env) -> None:
@@ -801,6 +1154,7 @@ class RecordingLink:
     lines: list[LogLine] = field(default_factory=list)
     statuses: list[WorkerStatus] = field(default_factory=list)
     exits: list[Exit] = field(default_factory=list)
+    finished: list[int] = field(default_factory=list)
 
     def line(self, line: LogLine) -> None:
         self.lines.append(line)
@@ -809,7 +1163,7 @@ class RecordingLink:
         self.statuses.append(read())
 
     def generate_now_finished(self, request_id: int) -> None:
-        pass
+        self.finished.append(request_id)
 
     def exit(self, ex: Exit) -> None:
         self.exits.append(ex)
@@ -990,7 +1344,7 @@ def test_freeing_the_gpu_survives_a_transient_publication_error(
     # Commit a portrait, leaving its publication pending while the database is locked.
     with pytest.raises(sqlite3.OperationalError, match="database is locked"):
         svc.step()
-    assert svc.status().models_loaded
+    assert svc.status().models_loaded and svc.status().cpu_pack_due
 
     ready = reason != "models_missing"
     env.fm[0] = reason == "fm_running"
@@ -1002,6 +1356,7 @@ def test_freeing_the_gpu_survives_a_transient_publication_error(
     fresh = env.service(link=RecordingLink(), models_ready=lambda _: ready)
     assert fresh.step() == FM_POLL_SECONDS and fresh.exit is None
     assert fresh.status().reason == reason
+    assert not fresh.status().cpu_pack_due
     published = env.conn.execute("SELECT published_path FROM images").fetchone()[0]
     assert Path(published).is_file()
 
@@ -1485,6 +1840,63 @@ def test_serve_publishes_once_at_start(env: Env) -> None:
     assert len(list(pack.glob("*.png"))) == 4 and env.gpu.renders == renders  # nothing drawn
 
 
+@pytest.mark.parametrize("control", ["pause", "quit"])
+@pytest.mark.parametrize("entered", [False, True], ids=["waiting-for-sqlite", "admitted"])
+def test_controls_free_gpu_during_first_idle_pack_retry(env: Env, monkeypatch, control, entered):
+    from concurrent.futures import Future
+
+    from kitshot.pipeline.publish import publish_lock
+
+    env.settings.paths.fm_user_dir.mkdir(parents=True, exist_ok=True)
+    path = env.settings.paths.db_path
+    with companion_client(path, env.config) as cpu, closing(db.connect(path)) as sync:
+        svc = env.service(companion=cpu, link=RecordingLink())
+        assert svc.step() == 0 and svc.status().models_loaded
+        cpu.drain()
+        env.conn.execute("UPDATE jobs SET status='cancelled' WHERE status='queued'")
+        picture = Path(env.conn.execute("SELECT published_path FROM images").fetchone()[0])
+        picture.unlink()
+        env.conn.execute("UPDATE images SET published_path=NULL")
+
+        waiting, withheld = Event(), Future()
+        request = cpu.requests.request
+
+        def observe(method, **args):
+            reply = request(method, **args)
+            if method == "retry_publish" and args["career_id"] is not None:
+                if entered:
+                    reply.add_done_callback(lambda _: waiting.set())
+                    return withheld  # control crosses the successful admission reply
+                waiting.set()
+            return reply
+
+        monkeypatch.setattr(cpu.requests, "request", observe)
+        try:
+            with publish_lock(env.settings.paths.data_dir) if entered else transaction(sync):
+                svc.start()
+                assert waiting.wait(5)
+                probe = cpu.requests.request("poll")
+                if not entered:
+                    with pytest.raises(TimeoutError):
+                        probe.result(0.15)  # the dispatcher is waiting for the sync writer
+                if control == "pause":
+                    svc.pause()
+                else:
+                    svc.stop_now(lambda _: pytest.fail("no draw is active"))
+                _wait_for(lambda: svc.status().state == "stopped", timeout=3)
+                assert not svc.status().models_loaded and svc.status().last_error is None
+                assert probe.result(2)["pending"] == int(entered)
+        finally:
+            withheld.set_result(True)
+            svc.stop(timeout=5)
+        cpu.drain()
+        assert picture.is_file() == entered
+        if not entered:
+            assert env.service(companion=cpu).step() > 0
+            cpu.drain()
+            assert picture.is_file()  # the next worker reconciles the interrupted startup
+
+
 # --- Phase 5: updates for tracked players -----------------------------------------------------
 
 
@@ -1742,3 +2154,172 @@ def test_skip_in_a_worker_process_says_why_and_ends_it_at_once(env: Env) -> None
     assert tuple(row) == ("queued", 1, 1)  # behind the rest, with its sheet
     assert env.drawn() == []
     assert "Skipped Mine Two" in link.lines[-1].text
+
+
+@pytest.mark.parametrize("transition", ["pause", "fm", "career"])
+def test_cpu_backpressure_and_drain_park_tagger_before_wait(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transition: str
+) -> None:
+    """Two admitted portraits fill the companion while the publisher holds the first ticket."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, get_ident
+
+    from kitshot.pipeline.publish import publish_lock
+
+    set_overrides(env.conn, {"render.tagger_keep_on_gpu": True}, env.config)
+    assert env.settings.paths.fm_user_dir is not None
+    env.settings.paths.fm_user_dir.mkdir(parents=True, exist_ok=True)
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    monkeypatch.setattr(env.gpu, "tagger", backend.load)
+    locked, unlock = Event(), Event()
+
+    def hold_publisher() -> None:
+        with publish_lock(env.settings.paths.data_dir):
+            locked.set()
+            assert unlock.wait(20)
+
+    with companion_client(env.settings.paths.db_path, env.config) as cpu:
+        svc = env.service(companion=cpu)
+        owner = get_ident()
+        drain = cpu.drain
+        waited = []
+
+        def observe_drain():
+            waited.append((get_ident(), backend.device, svc.status().current))
+            unlock.set()
+            drain()
+
+        monkeypatch.setattr(cpu, "drain", observe_drain)
+        with ThreadPoolExecutor(1) as pool:
+            block = pool.submit(hold_publisher)
+            try:
+                assert locked.wait(5)
+                assert svc.step() == 0
+                assert svc.step() == 0
+                draws = env.gpu.renders
+                assert svc.step() == FM_POLL_SECONDS
+                assert env.gpu.renders == draws and svc.status().current is None
+                assert svc.status().cpu_pending == 2 and backend.device == "cpu"
+                assert len(env.queued()) == 2
+
+                if transition == "pause":
+                    svc.pause()
+                elif transition == "fm":
+                    env.fm[0] = True
+                else:
+                    svc.generate_now()
+                    run_sync(
+                        env.conn,
+                        snapshot(world(), career="two", file_name="two.fm"),
+                        env.settings,
+                        save_file="two.fm",
+                        save_mtime=100,
+                    )
+                    env.fm[0] = True
+                assert svc.step() > 0
+            finally:
+                unlock.set()
+            block.result()
+        status = svc.status()
+        assert waited[0] == (owner, "cpu", None)
+        assert (status.done, status.failed, status.cpu_pending) == (2, 0, 0)
+        assert status.current is None and not status.models_loaded and not status.generate_now
+        assert status.reason == ("paused" if transition == "pause" else "fm_running")
+        rows = env.conn.execute("SELECT career_id, published_path FROM images").fetchall()
+        assert len(rows) == 2 and all(career == 1 and Path(path).is_file() for career, path in rows)
+
+
+@pytest.mark.parametrize("wake", ["capacity", "pause", "quit"])
+def test_full_companion_waits_for_a_ticket_or_control_before_rechecking_fm(
+    env: Env, monkeypatch: pytest.MonkeyPatch, wake: str
+) -> None:
+    from threading import Event
+
+    from kitshot.pipeline.publish import publish_lock
+
+    assert env.settings.paths.fm_user_dir is not None
+    env.settings.paths.fm_user_dir.mkdir(parents=True, exist_ok=True)
+    waiting, woke = Event(), Event()
+    checks = []
+
+    def fm_check() -> bool:
+        checks.append(True)
+        return env.fm[0] is True
+
+    svc = WorkerService(
+        env.settings.paths.db_path,
+        defaults_path=env.config,
+        renderer_factory=env.gpu.renderer,
+        tagger_factory=env.gpu.tagger,
+        kits=load_kits(),
+        fm_check=fm_check,
+    )
+    wait = svc._wait
+
+    def observe_wait(seconds: float | None) -> None:
+        if seconds == FM_POLL_SECONDS:
+            waiting.set()
+            wait(seconds)
+            woke.set()
+        else:
+            wait(seconds)
+
+    monkeypatch.setattr(svc, "_wait", observe_wait)
+    try:
+        with publish_lock(env.settings.paths.data_dir):
+            svc.start()
+            assert waiting.wait(10)
+            assert svc.status().cpu_pending == 2
+            queued_id = env.conn.execute("SELECT id FROM jobs WHERE status='queued'").fetchone()[0]
+            assert not svc.skip(queued_id)
+            assert not woke.wait(0.15)
+            assert len(checks) == 3  # two admissions, then the full companion
+            env.fm[0] = True
+            if wake == "pause":
+                svc.pause()
+            elif wake == "quit":
+                svc.stop_now(lambda code: pytest.fail("no draw is active"))
+            if wake != "capacity":
+                assert woke.wait(2)  # controls take effect while publication is still blocked
+        assert woke.wait(5)
+        if wake != "quit":
+            reason = "fm_running" if wake == "capacity" else "paused"
+            _wait_for(lambda: svc.status().reason == reason)
+        assert len(checks) == (4 if wake == "capacity" else 3)
+    finally:
+        svc.stop(timeout=10)
+    assert len(env.drawn()) == len(env.queued()) == 2
+
+
+@pytest.mark.parametrize("draws_waiting", [True, False], ids=["draws", "publish-only"])
+@pytest.mark.parametrize("deadline", ["fm", "idle"])
+def test_renderer_release_deadlines_while_pack_lock_holds_tickets(
+    env: Env, draws_waiting: bool, deadline: str
+) -> None:
+    from kitshot.pipeline.publish import publish_lock
+
+    assert env.settings.paths.fm_user_dir is not None
+    env.settings.paths.fm_user_dir.mkdir(parents=True, exist_ok=True)
+    if deadline == "idle":
+        set_overrides(env.conn, {"schedule.generate_while_fm_running": True}, env.config)
+    with companion_client(env.settings.paths.db_path, env.config) as cpu:
+        svc = env.service(companion=cpu, link=RecordingLink())
+        with publish_lock(env.settings.paths.data_dir):
+            assert svc.step() == 0
+            assert svc.step() == 0
+            if not draws_waiting:
+                env.conn.execute("UPDATE jobs SET status='cancelled' WHERE status='queued'")
+            delay = svc.step()
+            assert svc.status().models_loaded and svc.status().cpu_pending == 2
+            if deadline == "fm":
+                assert delay == FM_POLL_SECONDS
+                env.fm[0] = True
+                env.clock.advance(delay)
+            else:
+                assert delay == IDLE_UNLOAD_SECONDS
+                env.clock.advance(delay - 1)
+                assert svc.step() == 1 and svc.status().models_loaded
+                env.clock.advance(1)
+            svc.step()
+            assert svc.exit and svc.exit.reason == "freed"
+            assert not svc.status().models_loaded and svc.status().cpu_pending == 2

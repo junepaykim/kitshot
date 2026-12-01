@@ -11,9 +11,12 @@ PLAN has one step per process start, comma-separated; the last step repeats:
     error        ends with an error that pauses the worker
     freed        reports a loaded model, then ends having freed the GPU
     hang         reports "idle", reads commands and never ends (until killed, or after 30 s)
+    unread       reports "idle" and stops reading stdin
     junk         prints a line that is not a message, then behaves as idle
     drawing:ID   reports drawing job ID and obeys commands; `skip` of that job ends it as the
                  worker does (a line, exit "skipped", exit code 5), other skips are noted
+    cpu:ID       reports drawing job ID and contacts the CPU companion before obeying commands
+    fill-cpu     sends a request larger than a pipe can hold before obeying commands
 
 Each start appends its arguments to STATE_DIR/starts, and each command received to
 STATE_DIR/commands.
@@ -92,6 +95,18 @@ def obey(state: Path, *, hang: bool = False, drawing: int | None = None) -> None
         if hang:
             continue
         if cmd == "skip" and message["job"] == drawing:
+            if "request_id" in message:
+                while (state / "hold-skip").exists():
+                    time.sleep(0.02)
+                send(
+                    {
+                        "type": "skip-result",
+                        "request_id": message["request_id"],
+                        "job": drawing,
+                        "revision": message["revision"],
+                        "applied": True,
+                    }
+                )
             send({"type": "line", "time": "00:00:00", "text": f"Skipped Player {drawing}."})
             exit_("skipped", None, drawing)
             sys.stdout.flush()
@@ -136,8 +151,18 @@ def main() -> None:
             status("running", "drawing", job_id)
             print("Fatal Python error: Segmentation fault", file=sys.stderr, flush=True)
             os._exit(3)
-        case "drawing":
+        case "drawing" | "cpu" | "fill-cpu":
             status("running", "drawing", job_id)
+            if kind != "drawing":
+                send(
+                    {
+                        "type": "cpu-request",
+                        "session": os.environ["KITSHOT_WORKER_SESSION"],
+                        "id": 1,
+                        "method": "poll",
+                        "args": {"payload": "x" * (2 * 1024**2)} if kind == "fill-cpu" else {},
+                    }
+                )
             obey(state, drawing=job_id)
         case "error":
             status("running", "drawing", 5)
@@ -149,6 +174,9 @@ def main() -> None:
             status("idle", "hanging")
             threading.Thread(target=lambda: (time.sleep(30), os._exit(0)), daemon=True).start()
             obey(state, hang=True)
+        case "unread":
+            status("idle", "not reading")
+            time.sleep(30)
         case _:
             raise SystemExit(f"unknown step {step}")
 

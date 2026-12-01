@@ -765,6 +765,14 @@ def migration_lock(path: Path) -> Path:
     return path.with_name(path.name + ".migrate.lock")
 
 
+def uses_database(conn: sqlite3.Connection, path: Path) -> bool:
+    """Whether this connection's main database is the file at path."""
+    filename = conn.execute("PRAGMA database_list").fetchone()["file"]
+    return bool(
+        filename and path.is_file() and Path(filename).is_file() and path.samefile(filename)
+    )
+
+
 def check_database_path(path: Path, fm_user_dir: Path | None) -> None:
     """Opening SQLite may create its parent, migration lock, journal and WAL files."""
     if fm_user_dir is None or str(path) == ":memory:":
@@ -808,6 +816,12 @@ def connect(path: Path | str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connect
         with transaction(conn):
             _repair_press_officer_ids(conn)
     rename_settings(conn)
+    # Private, additive worker state. Keep older applications' migration version readable.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS worker_pack_due ("
+        "career_id INTEGER PRIMARY KEY REFERENCES careers(id) ON DELETE CASCADE,"
+        "generation INTEGER NOT NULL)"
+    )
     return conn
 
 

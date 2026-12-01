@@ -3,15 +3,17 @@ from __future__ import annotations
 import csv
 import io
 import os
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 import pytest
 from factories import ABROAD, MY_CLUB, NEWGEN, player, snapshot
 from support.config import old_style
 
-from kitshot.cli import main
+from kitshot.cli import Gpu, main
 from kitshot.core.records import Snapshot
 from kitshot.datasource.base import UnsupportedSaveError
+from kitshot.persistence import db, publication
 from kitshot.persistence.settings import DEFAULTS_PATH
 from kitshot.platform import native
 
@@ -274,14 +276,14 @@ def test_my_club_players_are_listed_first(env: dict[str, Path]) -> None:
     assert "A, my club" in lines[0] and f"Club {MY_CLUB}" in lines[0]
 
 
-def run_gpu(env: dict[str, Path], *args: str, fm: bool | None = False) -> tuple[int, str]:
+def run_gpu(
+    env: dict[str, Path], *args: str, fm: bool | None = False, gpu: Gpu | None = None
+) -> tuple[int, str]:
     from fakes import FakeRenderer, FakeTagger
 
-    from kitshot.cli import Gpu
-
     out = io.StringIO()
-    renderer, tagger = FakeRenderer(), FakeTagger()
-    gpu = Gpu(renderer=lambda _model: renderer, tagger=lambda: tagger, fm_check=lambda: fm)
+    if gpu is None:
+        gpu = Gpu(renderer=FakeRenderer, tagger=FakeTagger, fm_check=lambda: fm)
     code = main(
         ["--config", str(env["config"]), *args],
         source_factory=lambda: FakeSource(world()),
@@ -315,9 +317,14 @@ def test_run_dry_run_prints_prompts_and_draws_nothing(env: dict[str, Path]) -> N
 
 
 def test_run_publish_and_status(env: dict[str, Path]) -> None:
+    from fakes import FakeRenderer, FakeTagger
+
     run(env, "sync")
-    code, text = run_gpu(env, "run", "--group", "a", "--my-club")
+    renderer, tagger = FakeRenderer(), FakeTagger()
+    gpu = Gpu(renderer=lambda _model: renderer, tagger=lambda: tagger, fm_check=lambda: False)
+    code, text = run_gpu(env, "run", "--group", "a", "--my-club", gpu=gpu)
     assert code == 0, text
+    assert renderer.closed == tagger.closed == 1
     assert "Done        1 pictures, 0 sent to review" in text
     assert "Published   1 pictures" in text and "Reload Skin" in text
     packs = list((env["games"].parent / "graphics" / "kitshot").iterdir())
@@ -343,6 +350,114 @@ def test_run_stops_while_fm27_runs(env: dict[str, Path]) -> None:
     code, text = run_gpu(env, "run", "--no-publish", "--now", fm=True)
     assert code == 0 and "Done        2 pictures" in text and "Not published" in text
     assert not (env["games"].parent / "graphics").exists()
+
+
+def test_batch_progress_counts_jobs_requeued_at_companion_startup(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.platform.locking import file_lock
+    from kitshot.runtime.companion_process import RemoteCompanion
+
+    run(env, "sync")
+    with closing(db.connect(env["data"] / "facegen.db")) as conn:
+        conn.execute("UPDATE jobs SET status = 'running'")
+
+    # Hold startup recovery until the batch requests its first companion poll.
+    poll = RemoteCompanion.poll
+    with ExitStack() as startup:
+        startup.enter_context(file_lock(env["data"] / "worker-companion.lock"))
+
+        def allow_startup(remote: RemoteCompanion) -> dict:
+            startup.close()
+            return poll(remote)
+
+        monkeypatch.setattr(RemoteCompanion, "poll", allow_startup)
+        code, text = run_gpu(env, "run", "--no-publish")
+    assert code == 0, text
+    assert "[1/2] Old Hand" in text and "[2/2] Young Star" in text
+
+
+def test_batch_reconciles_once_after_all_publication_intents_commit(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.runtime.companion_process import Requests
+
+    run(env, "sync")
+    with closing(db.connect(env["data"] / "facegen.db")) as conn:
+        generations = []
+        request = Requests.request
+
+        def observe(remote: Requests, method: str, **args):
+            if method == "retry_publish":
+                generations.append(publication.worker_generation(conn, args["career_id"]))
+                count = conn.execute("SELECT count(*) FROM images WHERE is_current").fetchone()[0]
+                assert count == 2
+                assert not list((env["games"].parent / "graphics").rglob("*.png"))
+            return request(remote, method, **args)
+
+        monkeypatch.setattr(Requests, "request", observe)
+        code, text = run_gpu(env, "run")
+        assert code == 0, text
+        assert generations == [2]
+        assert "Published   2 pictures (0 already in place)" in text
+        assert conn.execute("SELECT count(*) FROM worker_pack_due").fetchone()[0] == 0
+
+
+def test_batch_interrupt_during_final_drain_still_publishes(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.runtime.companion_process import Requests
+
+    run(env, "sync")
+    request = Requests.request
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    def interrupt_drain(remote: Requests, method: str, **args):
+        reply = request(remote, method, **args)
+        if method == "drain":
+            monkeypatch.setattr(reply, "result", interrupt)
+        return reply
+
+    monkeypatch.setattr(Requests, "request", interrupt_drain)
+    with pytest.raises(KeyboardInterrupt):
+        run_gpu(env, "run", "--limit", "1", "--my-club")
+
+    graphics = env["games"].parent / "graphics" / "kitshot"
+    assert len(list(graphics.glob("*/1001.png"))) == 1
+    with closing(db.connect(env["data"] / "facegen.db")) as conn:
+        assert conn.execute("SELECT count(*) FROM jobs WHERE status='done'").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM worker_pack_due").fetchone()[0] == 0
+
+
+def test_batch_uses_configured_data_directory_for_a_symlinked_db(
+    env: dict[str, Path], tmp_path: Path
+) -> None:
+    physical_db = tmp_path / "storage" / "physical.db"
+    physical_db.parent.mkdir()
+    env["data"].mkdir()
+    try:
+        (env["data"] / "facegen.db").symlink_to(physical_db)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
+    run(env, "sync")
+    code, text = run_gpu(env, "run", "--limit", "1", "--no-publish")
+    assert code == 0 and "Done        1 pictures" in text, text
+    assert (env["data"] / "worker-slots").is_dir()
+    assert not (physical_db.parent / "worker-slots").exists()
+    with closing(db.connect(physical_db)) as conn:
+        assert conn.execute("SELECT count(*) FROM worker_pack_due").fetchone()[0] == 0
+
+
+def test_run_forwards_companion_log_to_the_caller(env: dict[str, Path]) -> None:
+    run(env, "sync")
+    graphics = env["games"].parent / "graphics"
+    graphics.mkdir(exist_ok=True)
+    (graphics / "kitshot").write_text("blocks directory creation", encoding="utf-8")
+    code, text = run_gpu(env, "run", "--limit", "1")
+    assert code == 3, text
+    assert "ERROR: Publishing failed:" in text
 
 
 def test_serve_starts_the_ui_and_the_worker_and_stops_cleanly(env: dict[str, Path]) -> None:

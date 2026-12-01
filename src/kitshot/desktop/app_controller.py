@@ -375,7 +375,13 @@ class AppController:
         if w.done != self._done_seen:
             self._done_seen, self._done_changed_at = w.done, now
         new = w.done - self._announced_done
-        if new > 0 and w.state != "running" and now - self._done_changed_at >= self._quiet:
+        if (
+            new > 0
+            and w.state != "running"
+            and w.cpu_pending == 0
+            and not w.cpu_pack_due
+            and now - self._done_changed_at >= self._quiet
+        ):
             self._announced_done = w.done  # counted as said when switched off, too
             if self._pictures_wanted():
                 out.append(

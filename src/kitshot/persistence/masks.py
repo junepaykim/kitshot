@@ -5,16 +5,21 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
+from typing import Literal
 
 from kitshot.core.settings_values import CUTOUT_MODEL
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.image_checks import PASSED_SQL
 from kitshot.persistence.image_store import mark_pictures_changed
-from kitshot.persistence.publication import mark_pending
+from kitshot.persistence.jobs import JobGone, claim_transaction
+from kitshot.persistence.publication import mark_pending, mark_worker_due
 
 MODEL = CUTOUT_MODEL
+type Publisher = Literal["worker", "sync"]
 
 
 def digest(path: Path) -> str:
@@ -89,6 +94,15 @@ WHERE i.career_id=? AND i.is_current=1 AND i.master_path IS NOT NULL
       AND {PASSED_SQL}
 ORDER BY i.id
 """
+
+
+def current_failures(conn: sqlite3.Connection) -> sqlite3.Cursor:
+    """Failed masks whose AI master still supplies the person's portrait."""
+    return conn.execute(
+        "SELECT i.career_id, m.image_id, m.master_path, m.error"
+        " FROM image_masks m JOIN images i ON i.id=m.image_id AND i.master_path=m.master_path"
+        f" WHERE i.is_current=1 AND m.status='failed' AND {_WITHOUT_CUSTOM} ORDER BY m.image_id"
+    )
 
 
 def _batch(
@@ -187,16 +201,31 @@ def queued_count(conn: sqlite3.Connection, career_id: int) -> int:
     return conn.execute("SELECT COUNT(*)" + _QUEUED, (career_id,)).fetchone()[0]
 
 
-def claim(conn: sqlite3.Connection, career_id: int, image_id: int | None = None) -> Task | None:
-    with transaction(conn):
+def claim(
+    conn: sqlite3.Connection,
+    career_id: int,
+    image_id: int | None = None,
+    *,
+    exclude_people: tuple[int, ...] = (),
+    cancelled: Event | None = None,
+) -> Task | None:
+    with claim_transaction(conn, cancelled):
         if image_id is None and active_career_id(conn) != career_id:
             return None
+        queued = _QUEUED
+        params = [career_id]
+        if image_id is not None:
+            queued += " AND i.id=?"
+            params.append(image_id)
+        if exclude_people:
+            placeholders = ",".join("?" for _ in exclude_people)
+            queued += f" AND i.unique_id NOT IN ({placeholders})"
+            params.extend(exclude_people)
         row = conn.execute(
             "SELECT m.image_id,m.master_path,m.model,m.revision"
-            + _QUEUED
-            + (" AND i.id=?" if image_id is not None else "")
+            + queued
             + " ORDER BY m.image_id LIMIT 1",
-            (career_id, image_id) if image_id is not None else (career_id,),
+            params,
         ).fetchone()
         if row is None:
             return None
@@ -206,6 +235,8 @@ def claim(conn: sqlite3.Connection, career_id: int, image_id: int | None = None)
             " WHERE image_id=? AND master_path=? AND model=?",
             (image_id, master, model),
         )
+        if cancelled is not None and cancelled.is_set():
+            raise JobGone("Mask claim interrupted before commit")
         return Task(image_id, master, model, previous + 1)
 
 
@@ -227,6 +258,14 @@ def recover(conn: sqlite3.Connection) -> None:
     )
 
 
+def release(conn: sqlite3.Connection, task: Task) -> None:
+    conn.execute(
+        "UPDATE image_masks SET status='queued',revision=revision+1"
+        " WHERE image_id=? AND master_path=? AND model=? AND revision=? AND status='running'",
+        (task.image_id, task.master, task.model, task.revision),
+    )
+
+
 def fail(conn: sqlite3.Connection, task: Task, error: str) -> None:
     conn.execute(
         "UPDATE image_masks SET status='failed',error=?,revision=revision+1"
@@ -243,7 +282,9 @@ def finish(
     stat: os.stat_result,
     mask: str,
     *,
-    publish_cutout: bool,
+    publish_cutout: bool | Callable[[], bool],
+    publish: bool = True,
+    publisher: Publisher = "sync",
 ) -> bool:
     with transaction(conn):
         key = (task.image_id, task.master, task.model, task.revision)
@@ -266,7 +307,12 @@ def finish(
         ).rowcount
         if changed:
             mark_pictures_changed(conn, career_id)
-            if publish_cutout:
+            selected = publish_cutout() if callable(publish_cutout) else publish_cutout
+            if selected:
                 conn.execute("UPDATE images SET published_path=NULL WHERE id=?", (task.image_id,))
-                mark_pending(conn)
+                if publish:
+                    if publisher == "worker":
+                        mark_worker_due(conn, career_id)
+                    else:
+                        mark_pending(conn)
         return bool(changed)

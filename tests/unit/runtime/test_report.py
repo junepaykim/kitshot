@@ -59,6 +59,9 @@ def facts(settings: Settings, **kw: object) -> ReportFacts:
             LogLine("18:55:11", "Published 1 picture(s)."),
         ),
         reason="drawing",
+        cpu_stage="publish",
+        cpu_pending=2,
+        cpu_last_error="Disk full",
         values={"name": "Mine Two", "kind": "initial", "group": "A"},
         since="2026-11-23T09:55:01+00:00",
     )
@@ -118,6 +121,8 @@ def test_the_report_says_what_helps_and_hides_the_home_folder(settings: Settings
         "Career: Sam Lee - Redwood",
         "  Drawing: Mine Two (1002), initial A",
         "  This run: 12 made, 1 sent to review; models loaded",
+        "  CPU: publish (2 pending)",
+        "  Last CPU error: Disk full",
         "Last sync: Sam Lee - 레드우드.fm at 2026-11-22T18:20:02",
         "  Warning: 2 kits unknown",
         r"FM27 folder: %USERPROFILE%\Documents\Sports Interactive\Football Manager 27",
@@ -153,6 +158,30 @@ def test_the_report_keeps_club_changes_after_a_restart(settings: Settings) -> No
         "  My club: 2 signings, 1 loan arrival, 1 loan return, 1 departure."
         in build(after_restart).splitlines()
     )
+
+
+@pytest.mark.parametrize(
+    ("last_error", "expected_lines"),
+    [
+        (None, ["  Active CPU error: Cutout failed"]),
+        ("Cutout failed", ["  Last CPU error: Cutout failed"]),
+        ("Disk full", ["  Last CPU error: Disk full", "  Active CPU error: Cutout failed"]),
+    ],
+)
+def test_restored_cpu_error_in_report(
+    settings: Settings, last_error: str | None, expected_lines: list[str]
+) -> None:
+    report = facts(settings)
+    assert report.worker is not None
+    worker = replace(
+        report.worker,
+        cpu_stage=None,
+        cpu_pending=0,
+        cpu_last_error=last_error,
+        cpu_active_error="Cutout failed",
+    )
+    lines = build(replace(report, worker=worker)).splitlines()
+    assert [line for line in lines if "CPU error:" in line] == expected_lines
 
 
 def test_the_report_without_a_worker_card_or_sync(settings: Settings) -> None:

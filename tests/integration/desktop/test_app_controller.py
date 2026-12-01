@@ -294,6 +294,29 @@ def test_new_pictures_are_announced_once_when_a_run_of_drawing_ends() -> None:
     ]
 
 
+def test_new_pictures_notice_accumulates_commits_until_publication_finishes() -> None:
+    clock = Clock()
+    w = FakeWorker(status("idle", done=4))
+    c = controller(w, clock=clock, quiet_seconds=10)
+    assert c.notices() == []
+    for done, pending in ((5, 2), (6, 1)):
+        w.s = dataclasses.replace(w.s, done=done, cpu_pending=pending)
+        assert c.notices() == []
+        clock.advance(11)
+        assert c.notices() == []
+
+    w.s = dataclasses.replace(w.s, cpu_pending=0, cpu_pack_due=True)
+    assert c.notices() == []  # no FM folder, so there is no CPU ticket to wait on
+    w.s = dataclasses.replace(w.s, cpu_active_error="Publishing failed: disk full")
+    clock.advance(11)
+    assert c.notices() == []  # the retry is in backoff
+    w.s = dataclasses.replace(w.s, cpu_pack_due=False, cpu_active_error="Portrait mask failed")
+    assert [n.message for n in c.notices()] == [
+        "2 new pictures: restart FM27 or reload the skin to see them."
+    ]
+    assert c.notices() == []
+
+
 def test_the_new_pictures_notice_can_be_switched_off() -> None:
     clock, wanted, asked = Clock(), [False], []
 
