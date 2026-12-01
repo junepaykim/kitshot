@@ -28,7 +28,9 @@ from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import Worker
 from kitshot.runtime import companion
 from kitshot.runtime.companion import Companion, claim_key, write_slot
-from kitshot.runtime.companion_process import RemoteCompanion, _report_state, companion_client
+from kitshot.runtime.companion_process import companion_client
+from kitshot.runtime.companion_rpc import RemoteCompanion
+from kitshot.runtime.companion_server import _report_state
 from kitshot.runtime.worker_process import WorkerProxy
 from kitshot.runtime.worker_service import WorkerService
 
@@ -1128,7 +1130,7 @@ def test_mask_tickets_wake_scheduler_after_admission_declines(
 ):
     from concurrent.futures import Future
 
-    from kitshot.runtime.companion_process import _dispatch
+    from kitshot.runtime.companion_server import _dispatch
 
     worker, config, renderer = mask_batch
     career_id = worker.career.id
@@ -1603,7 +1605,7 @@ def test_failed_second_sheet_retains_the_first_allocation_and_exact_error(world,
 
 @pytest.mark.parametrize("stage", ["draw", "finalize"])
 def test_batch_limit_refunds_a_job_cancelled_after_admission(world, monkeypatch, stage):
-    from kitshot.runtime.companion_process import RemoteFiles
+    from kitshot.runtime.companion_rpc import RemoteFiles
 
     worker, _, renderer = world
     first, second, third = worker.runnable(JobFilter())
@@ -1641,7 +1643,7 @@ def test_batch_limit_refunds_a_job_cancelled_after_admission(world, monkeypatch,
 
 
 def test_batch_offloads_while_waiting_then_rechecks_fm_before_claiming(world, monkeypatch):
-    from kitshot.runtime.companion_process import RemoteCompanion
+    from kitshot.runtime.companion_rpc import RemoteCompanion
 
     worker, _, renderer = world
     queue = worker.runnable(JobFilter())

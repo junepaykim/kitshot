@@ -356,7 +356,7 @@ def test_batch_progress_counts_jobs_requeued_at_companion_startup(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kitshot.platform.locking import file_lock
-    from kitshot.runtime.companion_process import RemoteCompanion
+    from kitshot.runtime.companion_rpc import RemoteCompanion
 
     run(env, "sync")
     with closing(db.connect(env["data"] / "facegen.db")) as conn:
@@ -380,7 +380,7 @@ def test_batch_progress_counts_jobs_requeued_at_companion_startup(
 def test_batch_reconciles_once_after_all_publication_intents_commit(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kitshot.runtime.companion_process import Requests
+    from kitshot.runtime.companion_rpc import Requests
 
     run(env, "sync")
     with closing(db.connect(env["data"] / "facegen.db")) as conn:
@@ -406,7 +406,7 @@ def test_batch_reconciles_once_after_all_publication_intents_commit(
 def test_batch_interrupt_during_final_drain_still_publishes(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kitshot.runtime.companion_process import Requests
+    from kitshot.runtime.companion_rpc import Requests
 
     run(env, "sync")
     request = Requests.request

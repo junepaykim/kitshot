@@ -33,7 +33,8 @@ from kitshot.pipeline.publish import RELOAD_HINT
 from kitshot.pipeline.reclassification import classify_and_plan
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import WorkerBusy, gpu_lock, worker_lock
-from kitshot.runtime.companion_process import companion_client, exception_fields
+from kitshot.runtime.companion_process import companion_client
+from kitshot.runtime.companion_rpc import exception_fields
 from kitshot.runtime.contracts import WORKER_REASONS, Exit, LogLine, WorkerStatus
 from kitshot.runtime.policy import FM_POLL_SECONDS
 from kitshot.runtime.poller_service import PollerService
@@ -1001,7 +1002,7 @@ def test_thread_stopping_during_claim_collects_the_companions_shutdown_reply(env
     from concurrent.futures import Future
     from threading import Event
 
-    from kitshot.runtime.companion_process import Requests
+    from kitshot.runtime.companion_rpc import Requests
 
     request = Requests.request
     claim_committed = Event()

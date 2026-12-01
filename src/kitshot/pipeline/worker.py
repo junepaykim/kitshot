@@ -103,7 +103,7 @@ the next ones in the queue (`Renderer.prepare`, `prompt_cache`)."""
 if TYPE_CHECKING:
     from PIL.Image import Image
 
-    from kitshot.runtime.companion_process import RemoteCompanion
+    from kitshot.runtime.companion_rpc import RemoteCompanion
 
 
 def fm_running() -> bool | None:

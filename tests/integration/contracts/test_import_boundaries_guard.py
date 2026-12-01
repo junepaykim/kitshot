@@ -31,8 +31,8 @@ PIPELINE_RUNTIME_IMPORTS = {
     "worker.py": [
         "kitshot.runtime.batch_results.BatchResults",
         "kitshot.runtime.companion.claim_key",
-        "kitshot.runtime.companion_process.RemoteCompanion",
         "kitshot.runtime.companion_process.companion_client",
+        "kitshot.runtime.companion_rpc.RemoteCompanion",
         "kitshot.runtime.contracts.LogFn",
         "kitshot.runtime.contracts.print_line",
     ],

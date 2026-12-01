@@ -87,7 +87,7 @@ if __name__ == "__main__":
     marker = Path(sys.argv[1])
     args = sys.argv[2:]
     if "--hold-handoff" in args:
-        from kitshot.runtime.companion_process import RemoteFiles
+        from kitshot.runtime.companion_rpc import RemoteFiles
         from kitshot.runtime.worker_process import ChildLink
 
         args.remove("--hold-handoff")

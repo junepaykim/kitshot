@@ -14,7 +14,7 @@ from kitshot.runtime.companion import claim_key
 from kitshot.runtime.worker_results import decode_outcome, decode_report
 
 if TYPE_CHECKING:
-    from kitshot.runtime.companion_process import RemoteCompanion
+    from kitshot.runtime.companion_rpc import RemoteCompanion
 
 
 class BatchResults:

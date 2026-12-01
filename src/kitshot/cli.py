@@ -802,7 +802,7 @@ def main(
         return cmd_hardware(args, out)
     if args.command == "companion":
         from kitshot.platform.pipes import protocol_streams
-        from kitshot.runtime.companion_process import serve_companion
+        from kitshot.runtime.companion_server import serve_companion
 
         commands: Iterable[str] = sys.stdin
         if out is sys.stdout:

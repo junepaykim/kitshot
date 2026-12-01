@@ -78,6 +78,8 @@ from kitshot.runtime.companion_process import (
     DRAIN_TIMEOUT,
     SESSION_ENV,
     CompanionChild,
+)
+from kitshot.runtime.companion_rpc import (
     CompanionDisconnected,
     RemoteCompanion,
     Requests,

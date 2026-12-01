@@ -36,7 +36,7 @@ from kitshot.pipeline.worker import (
 )
 from kitshot.render.gpu import is_fatal
 from kitshot.render.renderer import Renderer, Tagger
-from kitshot.runtime.companion_process import CompanionDisconnected
+from kitshot.runtime.companion_rpc import CompanionDisconnected
 from kitshot.runtime.contracts import (
     Exit,
     ExitReason,
@@ -51,7 +51,7 @@ from kitshot.runtime.policy import BUSY_TIMEOUT_MS, FM_POLL_SECONDS, IDLE_UNLOAD
 from kitshot.runtime.worker_results import decode_outcome, decode_report
 
 if TYPE_CHECKING:
-    from kitshot.runtime.companion_process import RemoteCompanion
+    from kitshot.runtime.companion_rpc import RemoteCompanion
 
 STOPPED_EXIT = 4
 """A worker process's exit code when Quit ended it while it was drawing (`stop_now`)."""
