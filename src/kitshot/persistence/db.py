@@ -358,25 +358,12 @@ def migrate(conn: sqlite3.Connection) -> int:
 # installations may share this database. They warn and skip unknown keys but reject newer schemas.
 
 
-def _at_least(value: Any) -> Any:
-    """An old "strictly above" number N as "at least" N+1, so the same people stay picked
-    (Phase 16); above 200 picks nobody, so 200 becomes "-"."""
-    if isinstance(value, bool) or not isinstance(value, int):
-        return value
-    return value + 1 if value < 200 else "-"
-
-
-_OLD_DETAIL = {"1344x1728": "x1.5", "1152x1472": "smaller"}
-
-
 @dataclass(frozen=True, slots=True)
 class Conversion:
     """An old setting and the key and value it becomes."""
 
     new_key: str
     convert: Callable[[Any], Any]
-    old_values: tuple[Any, ...] = ()
-    """For a conversion that keeps its key: the old values that need converting."""
     extra_keys: tuple[str, ...] = ()
     """Other settings that inherited the same value when the old control was split."""
 
@@ -387,63 +374,18 @@ CONVERTED_SETTINGS: dict[str, Conversion] = {
         lambda v: {"man": "male", "woman": "female"}.get(v) if isinstance(v, str) else None,
         extra_keys=("style.staff_gender",),
     ),
-    **{
-        f"groups.{g}.detail_pass": Conversion(
-            f"groups.{g}.detail_size", lambda v: {True: "x1.5", False: "off"}.get(v)
-        )
-        for g in ("a", "b", "c")
-    },
-    **{
-        f"groups.{g}.detail_size": Conversion(
-            f"groups.{g}.detail_size", lambda v: _OLD_DETAIL.get(v, v), tuple(_OLD_DETAIL)
-        )
-        for g in ("a", "b", "c")
-    },
-    "groups.a.ca_above": Conversion("cutoffs.everywhere.a_ca", _at_least),
-    "groups.a.pa_above": Conversion("cutoffs.everywhere.a_pa", _at_least),
-    "groups.b.any_ca_above": Conversion("cutoffs.everywhere.b_ca", _at_least),
-    "groups.b.any_pa_above": Conversion("cutoffs.everywhere.b_pa", _at_least),
-    "groups.b.league_ca_above": Conversion("cutoffs.manual.b_ca", _at_least),
-    "groups.b.league_pa_above": Conversion("cutoffs.manual.b_pa", _at_least),
-    "groups.c.league_ca_above": Conversion("cutoffs.manual.c_ca", _at_least),
-    "groups.c.league_pa_above": Conversion("cutoffs.manual.c_pa", _at_least),
-    "groups.b.my_academy": Conversion("cutoffs.my_club.academy_alumni", lambda v: v),
-    "youth.enabled": Conversion(
-        "cutoffs.my_club.youth", lambda v: {True: "b", False: "a"}.get(v, v)
-    ),
-    "cutoffs.adjacent_light": Conversion("cutoffs.light_below", lambda v: v),
     "eligibility.mens_football_only": Conversion(
         "eligibility.football", lambda v: {True: "men", False: "all"}.get(v)
     ),
 }
-"""Old key to what it becomes. The detail-pass switch used 1344x1728 when on (now "x1.5").
-Phase 16: thresholds "strictly above" N became "at least" N+1, group A's and B's "any club"
-numbers the global cuts, the league numbers the manual set; `youth.enabled` off put the youth
-teams in A with the first team. The one switch for the leagues above and below became two
-(user, 2026-11-22): the league above's is on by default, so the old switch carries over to the
-league below's. The men's-football-only switch became a choice of men, women or all
-(user, 2026-11-29)."""
-RENAMED_SETTINGS = CONVERTED_SETTINGS
-"""The earlier name of CONVERTED_SETTINGS."""
+"""Old setting keys and their conversions."""
 
 
 def _history_marks() -> tuple[str, list[str]]:
-    """A WHERE clause finding history entries that hold an old key or an old value."""
-    likes: list[str] = []
-    for old_key, c in CONVERTED_SETTINGS.items():
-        if c.new_key != old_key:
-            likes.append(f'%"{old_key}"%')
-        else:
-            likes += [f'%"{old_key}": {json.dumps(v)}%' for v in c.old_values]
+    """A WHERE clause finding history entries that hold an old key."""
+    likes = [f'%"{key}"%' for key in CONVERTED_SETTINGS]
     clause = " OR ".join("before LIKE ? OR after LIKE ?" for _ in likes)
     return clause, [x for like in likes for x in (like, like)]
-
-
-def _stale_override(key: str, value: Any) -> bool:
-    c = CONVERTED_SETTINGS.get(key)
-    if c is None:
-        return False
-    return c.new_key != key or value in c.old_values
 
 
 def rename_settings(conn: sqlite3.Connection) -> int:
@@ -454,15 +396,14 @@ def rename_settings(conn: sqlite3.Connection) -> int:
     way, so Undo still works across the change."""
     old_keys = list(CONVERTED_SETTINGS)
     marks, likes = _history_marks()
-    candidates = conn.execute(
-        f"SELECT key, value FROM settings WHERE key IN ({', '.join('?' * len(old_keys))})",
+    stale = conn.execute(
+        f"SELECT 1 FROM settings WHERE key IN ({', '.join('?' * len(old_keys))}) LIMIT 1",
         old_keys,
-    ).fetchall()
-    stale = [r for r in candidates if _stale_override(r[0], json.loads(r[1]))]
+    ).fetchone()
     history = conn.execute(
         f"SELECT 1 FROM settings_history WHERE {marks} LIMIT 1", likes
     ).fetchone()
-    if not stale and history is None:
+    if stale is None and history is None:
         return 0
     changed = 0
     with transaction(conn):
@@ -470,7 +411,7 @@ def rename_settings(conn: sqlite3.Connection) -> int:
             row = conn.execute(
                 "SELECT value, updated_at FROM settings WHERE key = ?", (old_key,)
             ).fetchone()
-            if row is not None and _stale_override(old_key, json.loads(row[0])):
+            if row is not None:
                 new_value = c.convert(json.loads(row[0]))
                 conn.execute("DELETE FROM settings WHERE key = ?", (old_key,))
                 if new_value is not None:
@@ -495,7 +436,7 @@ def rename_settings(conn: sqlite3.Connection) -> int:
             for text in (entry[1], entry[2]):
                 side = json.loads(text)
                 for old_key, c in CONVERTED_SETTINGS.items():
-                    if old_key in side and (c.new_key != old_key or side[old_key] in c.old_values):
+                    if old_key in side:
                         value = side.pop(old_key)
                         for key in (c.new_key, *c.extra_keys):
                             side.setdefault(key, None if value is None else c.convert(value))
