@@ -118,7 +118,6 @@ APP = r"C:\Users\me\AppData\Local\kitshot\.venv\Scripts\kitshot-app.exe"
 STARTUP = r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
 ROOT = r"C:\Users\me\AppData\Local\kitshot"
 ICON = ROOT + r"\data\app\kitshot-0123456789.ico"
-OLD_ICON = ROOT + r"\data\app\facegen.ico"
 START_BAT = ROOT + r"\Start.bat"
 
 
@@ -147,7 +146,7 @@ def test_refresh_points_only_our_earlier_shortcuts_at_the_app(
     assert f"$s.TargetPath = '{APP}'" in script
     assert "$s.Arguments = '-m kitshot.desktop app'" in script
     assert "WindowStyle" not in script
-    # None there under either name: PowerShell is not even started.
+    # No shortcuts there: PowerShell is not even started.
     assert shortcuts.refresh(links, replacing, run=run, exists=lambda p: False) == []
     assert len(calls) == 1
 
@@ -156,35 +155,6 @@ def test_refresh_points_only_our_earlier_shortcuts_at_the_app(
 
     with pytest.raises(shortcuts.ShortcutError, match="Access is denied"):
         shortcuts.refresh(links, replacing, run=fails, exists=lambda p: True)
-
-
-def test_refresh_renames_our_shortcuts_from_before_kitshot(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """facegen.lnk (before Phase 17c) beside a link: looked at when only it is there, made
-    into Kitshot.lnk when it starts Start.bat, pythonw.exe or the app, then deleted."""
-    links = shortcuts.app_shortcuts(FOLDERS, program=APP, root=ROOT, icon=ICON)
-    old = FOLDERS["programs"] + r"\facegen.lnk"
-    assert links[1].path == FOLDERS["programs"] + r"\Kitshot.lnk"
-    monkeypatch.setattr(procs, "windows_tool", lambda *a, **k: "powershell.exe")
-    calls: list[Sequence[str]] = []
-
-    def run(args: Sequence[str], **kw: object) -> subprocess.CompletedProcess[str]:
-        calls.append(args)
-        out = f"{links[1].path}\r\n{links[1].path}\r\n"  # said twice: reported once
-        return subprocess.CompletedProcess(args, 0, out, "")
-
-    done = shortcuts.refresh(links, [START_BAT, PYW], run=run, exists=lambda p: p == old)
-    assert done == [links[1].path]
-    script = decoded(calls[0])
-    assert f"if (Test-Path -LiteralPath '{old}') {{" in script
-    assert f"$o = $shell.CreateShortcut('{old}')" in script
-    assert f"if (@('{START_BAT}', '{PYW}', '{APP}') -icontains $o.TargetPath) {{" in script
-    assert f"if (-not (Test-Path -LiteralPath '{links[1].path}')) {{" in script
-    assert f"Remove-Item -LiteralPath '{old}' -Force" in script
-    # The new one is written in full, before the old one goes.
-    made = script.index(f"$s = $shell.CreateShortcut('{links[1].path}')")
-    assert made < script.index("$s.Save()", made) < script.index("Remove-Item")
 
 
 def test_refresh_gives_the_apps_shortcuts_the_new_icon() -> None:

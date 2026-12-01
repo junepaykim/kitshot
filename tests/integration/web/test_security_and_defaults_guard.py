@@ -25,7 +25,7 @@ from kitshot.web.app import AppContext, create_app
 
 NO_TOKEN = "Invalid form token; reload the page and try again."
 CROSS_SITE = "cross-site request refused"
-NOT_LOOPBACK = "facegen only answers on a loopback host"
+NOT_LOOPBACK = "Kitshot only answers on a loopback host"
 PATH_VALUES = {"uid": "1001", "action": "pause", "image_id": "1"}
 
 

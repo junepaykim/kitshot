@@ -530,8 +530,6 @@ def test_pythonw_counts_as_no_console_whatever_handles_it_has(
     assert not desktop.has_console()  # Start.bat's console closes right after starting it
     monkeypatch.setattr(sys, "executable", r"C:\kitshot\.venv\Scripts\kitshot-app.exe")
     assert not desktop.has_console()  # pythonw.exe's copy under Kitshot's name
-    monkeypatch.setattr(sys, "executable", r"C:\facegen\.venv\Scripts\facegen-app.exe")
-    assert not desktop.has_console()  # its name before Phase 17o (a taskbar pin)
     monkeypatch.setattr(sys, "executable", r"C:\kitshot\.venv\Scripts\python.exe")
     assert desktop.has_console()
     monkeypatch.setattr(sys, "stdout", None)

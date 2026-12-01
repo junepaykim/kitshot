@@ -16,14 +16,12 @@ from kitshot.pipeline.publish import (
     PublishError,
     config_xml,
     deactivate_packs,
-    legacy_packs_root,
     pack_dir,
     publish_active,
     publish_career,
     publish_pack,
     published_bytes,
     published_pictures,
-    remove_legacy_packs,
     remove_packs,
     unpublish,
     write_config,
@@ -497,98 +495,23 @@ def test_remove_packs_deletes_our_own_folder(tmp_path: Path) -> None:
     fm = tmp_path / "fm"
     write_config(pack_dir(fm, "k"), [1], fm)
     (fm / "graphics" / "theirs").mkdir()
+    other = fm / "graphics" / "facegen" / "config.xml"
+    other.parent.mkdir()
+    other.write_text(config_xml([2]))
     assert remove_packs(fm, tmp_path / "data")
     assert not (fm / "graphics" / "kitshot").exists() and (fm / "graphics" / "theirs").is_dir()
+    assert other.read_text() == config_xml([2])
 
 
-def _old_pack(fm: Path, key: str = "k") -> Path:
-    """Our pack as a version before Phase 17o published it, in graphics/facegen/."""
-    folder = legacy_packs_root(fm) / key
-    folder.mkdir(parents=True)
-    (folder / "10.png").write_bytes(b"old png")
-    (folder / "config.xml").write_text(config_xml([10]))
-    return folder
-
-
-def test_remove_packs_also_deletes_our_folder_from_before_the_rename(tmp_path: Path) -> None:
-    fm = tmp_path / "fm"
-    _old_pack(fm)
-    (fm / "graphics" / "theirs").mkdir()
-    assert remove_packs(fm, tmp_path / "data")  # only the old folder was there
-    assert not legacy_packs_root(fm).exists() and (fm / "graphics" / "theirs").is_dir()
-    write_config(pack_dir(fm, "k"), [1], fm)
-    _old_pack(fm)
-    assert remove_packs(fm, tmp_path / "data")
-    assert not (fm / "graphics" / "kitshot").exists() and not legacy_packs_root(fm).exists()
-    assert not remove_legacy_packs(fm)  # nothing left
-
-
-def test_remove_legacy_packs_refuses_a_graphics_folder_that_leads_elsewhere(
+def test_remove_packs_leaves_other_packs_at_a_redirected_graphics_folder(
     tmp_path: Path,
 ) -> None:
     fm, elsewhere = tmp_path / "fm", tmp_path / "other-disk" / "graphics"
     fm.mkdir()
     (elsewhere / "facegen" / "theirs").mkdir(parents=True)
     _link_directory(fm / "graphics", elsewhere)
-    with pytest.raises(PublishError, match="refusing to delete outside"):
-        remove_legacy_packs(fm)
+    assert not remove_packs(fm, tmp_path / "data")
     assert (elsewhere / "facegen" / "theirs").is_dir()
-
-
-def test_publishing_the_active_pack_moves_it_out_of_graphics_facegen(
-    conn: sqlite3.Connection, pack_settings: Settings
-) -> None:
-    """An installed copy updated from 0.1.x: its stored published paths point into
-    graphics/facegen/. The next publish of the active pack writes every picture into
-    graphics/kitshot/ and only then removes the old folder; FM27's other packs stay."""
-    fm, data = pack_settings.paths.fm_user_dir, pack_settings.paths.data_dir
-    assert fm is not None
-    _two_careers(conn, data)
-    conn.execute("UPDATE careers SET last_save_mtime = 100 WHERE id = 1")
-    old = _old_pack(fm)
-    conn.execute(
-        "UPDATE images SET published_path = ? WHERE career_id = 1 AND unique_id = 10",
-        (str(old / "10.png"),),
-    )
-    theirs = fm / "graphics" / "megapack"
-    theirs.mkdir()
-    (theirs / "config.xml").write_text(config_xml([10]))
-
-    # Another career's pack being written (not the active one) leaves the old folder.
-    inactive = publish_pack(conn, pack_settings, 2, "k2")
-    assert not inactive.active and not inactive.legacy_removed and old.is_dir()
-
-    report = publish_active(conn, pack_settings)
-    assert report is not None and report.legacy_removed and report.changed
-    assert report.written == 2 and _mapped(fm, "k") == {10, 11}
-    assert not legacy_packs_root(fm).exists()
-    assert (theirs / "config.xml").is_file()
-    path = conn.execute(
-        "SELECT published_path FROM images WHERE career_id = 1 AND unique_id = 10"
-    ).fetchone()[0]
-    assert Path(path) == fm / "graphics" / "kitshot" / "k" / "10.png"
-    again = publish_active(conn, pack_settings)
-    assert again is not None and not again.legacy_removed and not again.changed
-
-
-def test_an_old_folder_that_cannot_be_removed_does_not_fail_the_publish(
-    conn: sqlite3.Connection, pack_settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from kitshot.pipeline import publish
-
-    fm, data = pack_settings.paths.fm_user_dir, pack_settings.paths.data_dir
-    assert fm is not None
-    _two_careers(conn, data)
-    conn.execute("UPDATE careers SET last_save_mtime = 100 WHERE id = 1")
-    _old_pack(fm)
-
-    def in_use(path: object) -> None:
-        raise PermissionError("[WinError 32] being used by another process")
-
-    monkeypatch.setattr(publish.shutil, "rmtree", in_use)
-    report = publish_active(conn, pack_settings)
-    assert report is not None and not report.legacy_removed and _mapped(fm, "k") == {10, 11}
-    assert legacy_packs_root(fm).is_dir()  # tried again at the next publish
 
 
 def test_publish_pack_follows_the_newest_save(

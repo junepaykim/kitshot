@@ -76,13 +76,14 @@ def test_scan_reads_the_catalog_and_every_facepack_but_ours(paths: Paths) -> Non
     write(g / "megapack" / "config.xml", config_xml(2, 3))
     write(g / "faces" / "newgens" / "config.xml", config_xml(4))
     write(g / "kitshot" / "career" / "config.xml", config_xml(99))  # ours: never counts
-    write(g / "facegen" / "career" / "config.xml", config_xml(98))  # ours before Phase 17o
+    write(g / "facegen" / "career" / "config.xml", config_xml(98))
     result = scan(paths)
     assert result.index is not None
     assert result.index.game == {1, 2}
-    assert result.index.facepack == {2, 3, 4}
+    assert result.index.facepack == {2, 3, 4, 98}
     assert result.index.warnings == ()
     assert [c[0] for c in result.state["configs"]] == [
+        "facegen/career/config.xml",
         "faces/newgens/config.xml",
         "megapack/config.xml",
     ]

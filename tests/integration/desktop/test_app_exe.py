@@ -33,13 +33,13 @@ def venv(tmp_path: Path) -> Path:
     (tmp_path / "Scripts").mkdir()
     (tmp_path / "pyvenv.cfg").write_text("home = C:\\Python312\n", encoding="utf-8")
     (tmp_path / "Scripts" / "pythonw.exe").write_bytes(b"launcher")
-    (tmp_path / "facegen.ico").write_bytes(b"icon")
+    (tmp_path / "kitshot.ico").write_bytes(b"icon")
     return tmp_path
 
 
 def ensure(venv: Path, maker: Maker, version: str = "0.1.2", **kw: object) -> Path | None:
     kw.setdefault("os_name", "nt")
-    return app_exe.ensure(venv / "Scripts", venv / "facegen.ico", version, maker=maker, **kw)  # type: ignore[arg-type]
+    return app_exe.ensure(venv / "Scripts", venv / "kitshot.ico", version, maker=maker, **kw)  # type: ignore[arg-type]
 
 
 def leftovers(venv: Path) -> list[str]:
@@ -68,7 +68,7 @@ def test_the_copy_is_made_again_when_what_it_came_from_changed(venv: Path, chang
     if change == "launcher":
         (venv / "Scripts" / "pythonw.exe").write_bytes(b"new launcher")
     elif change == "icon":
-        (venv / "facegen.ico").write_bytes(b"new icon")
+        (venv / "kitshot.ico").write_bytes(b"new icon")
     elif change == "version":
         version = "0.1.3"
     elif change == "stamp":

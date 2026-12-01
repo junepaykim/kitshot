@@ -13,7 +13,7 @@
 ; The shortcuts start Start.bat; once the first setup has made .venv, `kitshot launch` points
 ; them at the app itself (desktop/shortcuts.py, refresh), so later starts show no console.
 ; Uninstalling removes the program and .venv\, then asks in one window what else goes (user,
-; 2026-11-29): FM27's graphics\kitshot\ (graphics\facegen\ before Phase 17o), Kitshot's data
+; 2026-11-29): FM27's graphics\kitshot\, Kitshot's data
 ; folder, its models in the Hugging Face cache and uv's download cache, each with its size
 ; (`python -m kitshot.setup.cleanup`). A silent uninstall keeps them all.
 ;
@@ -140,7 +140,7 @@ Type: files; Name: "{userprograms}\Kitshot.lnk"
 { What else the uninstaller deletes (user, 2026-11-29). Kitshot itself lists the items with their
   sizes (`python -m kitshot.setup.cleanup --out FILE`: one line per item, key TAB size TAB folder)
   and deletes those ticked but the data folder, which goes here once the program is gone. The
-  pack is only graphics\kitshot (and graphics\facegen), the models only Kitshot's repositories in
+  pack is only graphics\kitshot, the models only Kitshot's repositories in
   the Hugging Face cache, the cache uv's whole download cache. Without .venv (a first start that
   never finished) only the data folder is offered, as before. }
 const

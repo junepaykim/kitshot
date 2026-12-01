@@ -139,35 +139,6 @@ def test_start_with_windows_adds_and_removes_only_our_shortcut(tmp_path: Path) -
     switch.set(False)  # off already: nothing to do
 
 
-def test_start_with_windows_knows_the_name_before_kitshot(tmp_path: Path) -> None:
-    """An earlier version's facegen.lnk counts as on; turning it on again writes Kitshot.lnk
-    in its place, and turning it off removes either."""
-    old = tmp_path / "facegen.lnk"
-    old.write_text("lnk", encoding="utf-8")
-
-    def writer(links: Sequence[shortcuts.Shortcut]) -> None:
-        for link in links:
-            Path(link.path).write_text("lnk", encoding="utf-8")
-
-    switch = shortcuts.StartupShortcut(
-        str(tmp_path), shortcuts.AppPaths(ROOT, PYW, ICON), writer=writer
-    )
-    assert switch.legacy == [old] and switch.is_on()
-    switch.set(True)
-    assert switch.path.is_file() and not old.exists()
-    old.write_text("lnk", encoding="utf-8")
-    switch.set(False)
-    assert not switch.path.exists() and not old.exists() and not switch.is_on()
-
-
-def test_the_earlier_name_is_beside_the_shortcut() -> None:
-    link = shortcuts.startup_shortcut(FOLDERS["startup"], program=PYW, root=ROOT, icon=ICON)
-    assert shortcuts.legacy_paths(link.path) == [FOLDERS["startup"] + r"\facegen.lnk"]
-    assert shortcuts.legacy_paths(r"C:\x\FACEGEN.lnk") == []  # it is the earlier name itself
-    # Not a drive path, so it is this OS's own: Windows writes it with backslashes.
-    assert shortcuts.legacy_paths("/tmp/links/Kitshot.lnk") == [str(Path("/tmp/links/facegen.lnk"))]
-
-
 def test_the_shortcuts_command_is_for_windows(config_file: Path) -> None:
     if os.name == "nt":
         pytest.skip("this checks the message elsewhere")

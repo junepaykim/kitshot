@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -22,6 +23,7 @@ from typing import Any
 import pytest
 from support.paths import ROOT
 
+from kitshot.platform.procs import run_quiet
 from kitshot.setup import cleanup, update
 from kitshot.setup.update import Release, UpdateError, Updater
 
@@ -174,15 +176,43 @@ def test_the_repositorys_payload_has_what_a_start_needs(tmp_path: Path) -> None:
         "README.md",
         "config/default.toml",
         "config/kits.toml",
+        "native/kitshot_native.pyi",
         "native/pyproject.toml",
         "native/wheels.sha256",
         "src/kitshot/__init__.py",
+        "src/kitshot/cli.py",
+        "src/kitshot/data/icon/kitshot-16.png",
         "src/kitshot/i18n/ko.toml",
         "src/kitshot/data/kit_catalog.json",
         "src/kitshot/web/templates/base.html",
     ):
         assert needed in shipped
     assert not any(p.startswith(("tests/", "docs/", "scripts/", "installer/")) for p in shipped)
+
+    root = installed(tmp_path / "app")
+    update.apply_payload(root, ROOT, [PurePosixPath(p) for p in shipped], tmp_path / "backup")
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["name"] == "kitshot"
+    assert "-m kitshot.cli launch" in (root / "Start.bat").read_text(encoding="ascii")
+    env = {**os.environ, "PYTHONPATH": str(root / "src"), "PYTHONDONTWRITEBYTECODE": "1"}
+    commands = [
+        (["-c", "import kitshot; print(kitshot.__file__)"], str(root / "src/kitshot/__init__.py")),
+        (["-m", "kitshot.desktop", "--help"], "usage: python -m kitshot.desktop"),
+        (["-m", "kitshot.cli", "--help"], "usage: kitshot"),
+        *[
+            (["-m", "kitshot.cli", cmd, "--help"], f"usage: kitshot {cmd}")
+            for cmd in ("remove-pack", "launch", "update")
+        ],
+    ]
+    for args, expected in commands:
+        done = run_quiet(
+            [sys.executable, *args], cwd=root, env=env, capture_output=True, text=True, timeout=120
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.startswith(expected), done.stdout
+    assert (root / "data/facegen.db").read_bytes() == b"the database"
+    assert not (root / "data/kitshot.db").exists()
+    assert not (root / "data/logs/kitshot.log").exists()
 
 
 def source_zip(path: Path, files: dict[str, str | bytes], top: str = "kitshot-1.0.0") -> Path:
@@ -280,6 +310,9 @@ def installed(root: Path) -> Path:
         "config/kits.toml": "# my own edits\n",
         "data/facegen.db": "the database",
         ".venv/Scripts/python.exe": "python",
+        ".venv/Scripts/kitshot-app.exe": "launcher",
+        "data/app/kitshot.ico": "icon",
+        "data/logs/start.log": "log",
         ".bin/uv.exe": "uv",
         "README.md": "kitshot 0.9.0\n",
     }
@@ -309,6 +342,9 @@ def test_a_payload_replaces_the_releases_files_and_keeps_this_pcs(tmp_path: Path
     assert (root / "config/local.toml").read_text(encoding="utf-8").startswith("[paths]")
     assert (root / "data/facegen.db").read_text(encoding="utf-8") == "the database"
     assert (root / ".venv/Scripts/python.exe").is_file() and (root / ".bin/uv.exe").is_file()
+    assert (root / ".venv/Scripts/kitshot-app.exe").read_bytes() == b"launcher"
+    assert (root / "data/app/kitshot.ico").read_bytes() == b"icon"
+    assert (root / "data/logs/start.log").read_bytes() == b"log"
     # A file the release does not ship (here config/kits.toml) is left as it is.
     assert (root / "config/kits.toml").read_text(encoding="utf-8") == "# my own edits\n"
     # Everything replaced or removed is in the backup.
@@ -450,8 +486,6 @@ def test_another_installation_sharing_settings_cannot_overwrite_pending_recovery
 def test_bootstrap_can_undo_an_interruption_without_importing_the_installed_app(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kitshot.platform.procs import run_quiet
-
     root = installed(tmp_path / "app")
     stage, files = staged(tmp_path)
     original_replace = os.replace
@@ -565,7 +599,6 @@ def test_apps_and_other_updates_cannot_enter_an_updating_installation(
 @pytest.mark.skipif(os.name != "nt", reason="native Windows batch startup")
 def test_start_bat_stops_before_setup_while_an_update_owns_the_installation(tmp_path: Path) -> None:
     from kitshot.platform.locking import installation_lock
-    from kitshot.platform.procs import run_quiet
 
     root = installed(tmp_path / "app")
     shutil.copyfile(ROOT / "Start.bat", root / "Start.bat")
@@ -691,15 +724,17 @@ def test_the_pinned_uv_is_the_one_start_bat_installs() -> None:
 
 def test_the_installer_script_agrees_with_the_app() -> None:
     from kitshot.cli import build_parser
-    from kitshot.desktop import shell, shortcuts
+    from kitshot.desktop import app_exe, shell, shortcuts
 
     raw = (ROOT / "installer/kitshot.iss").read_bytes()
     assert raw.startswith(b"\xef\xbb\xbf")  # UTF-8 with BOM, for the Korean texts
     text = raw.decode("utf-8-sig")
     assert "PrivilegesRequired=lowest" in text
-    # New installs go to Kitshot; an upgrade keeps the folder it is in (facegen before 17o).
+    # New installs go to Kitshot; an upgrade keeps the folder it is in.
     assert r"DefaultDirName={localappdata}\Kitshot" in text and "UsePreviousAppDir=yes" in text
-    assert f"AppMutex={','.join(shell.APP_MUTEXES)}" in text
+    assert app_exe.APP_EXE == "kitshot-app.exe"
+    assert shell.APP_MUTEX == "kitshot-app"
+    assert f"AppMutex={shell.APP_MUTEX}" in text.splitlines()
     # The uninstaller's commands exist (its cleanup window, 2026-11-29; remove-pack stays for
     # the older uninstaller a copy updated in place keeps), its item keys are the cleanup's,
     # and the shortcut name is the one the app refreshes.
@@ -720,22 +755,51 @@ def test_the_installer_script_agrees_with_the_app() -> None:
     stage = load_stage()
     assert f"SetupIconFile={{#Stage}}\\{stage.ICO}" in text
     assert f"UninstallDisplayIcon={{app}}\\{stage.ICO}" in text
-    # An upgrade removes the shortcuts and icon named facegen; uninstalling removes ours
-    # under either name.
     installs = text.split("[InstallDelete]")[1].split("[Files]")[0]
-    for old in (
-        r"{app}\facegen.ico",
-        r"{userprograms}\facegen.lnk",
-        r"{userprograms}\Update facegen.lnk",
-        r"{userdesktop}\facegen.lnk",
-    ):
-        assert f'Name: "{old}"' in installs
+    assert r'Type: filesandordirs; Name: "{app}\src"' in installs
     removes = text.split("[UninstallDelete]")[1].split("[Code]")[0]
     for folder in ("{userstartup}", "{userdesktop}", "{userprograms}"):
-        for name in (shortcuts.LINK_NAME, *shortcuts.LEGACY_LINK_NAMES):
-            assert f'Name: "{folder}\\{name}"' in removes
+        assert f'Name: "{folder}\\{shortcuts.LINK_NAME}"' in removes
     # Uninstalling keeps data unless asked, and never deletes the data folder by itself.
     assert r'Name: "{app}\data"' not in text.split("[UninstallDelete]")[1].split("[Code]")[0]
+
+
+def test_the_app_holds_one_installer_mutex(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ctypes
+    from unittest.mock import Mock
+
+    from kitshot.desktop import shell
+
+    kernel = Mock()
+    kernel.CreateMutexW.return_value = 41
+    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=kernel), raising=False)
+    release = shell.hold_app_mutex("nt")
+    kernel.CreateMutexW.assert_called_once_with(None, False, "kitshot-app")
+    kernel.CloseHandle.assert_not_called()
+    release()
+    kernel.CloseHandle.assert_called_once_with(41)
+
+
+def test_launch_refreshes_the_minimized_startup_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from kitshot.desktop import shortcuts
+    from kitshot.setup import launch
+
+    app = shortcuts.AppPaths(r"C:\Kitshot", r"C:\Kitshot\Scripts\kitshot-app.exe", r"C:\app.ico")
+    monkeypatch.setattr(sys, "executable", r"C:\Kitshot\Scripts\python.exe")
+    monkeypatch.setattr(shortcuts, "windows_folders", lambda: {"startup": r"C:\Startup"})
+    monkeypatch.setattr(shortcuts, "this_app", lambda data_dir, config: app)
+    refresh = Mock(return_value=[])
+    monkeypatch.setattr(shortcuts, "refresh", refresh)
+    launch.refresh_shortcuts(tmp_path, None, io.StringIO(), os_name="nt")
+    refresh.assert_called_once()
+    [link], replacing = refresh.call_args.args
+    assert link.path == r"C:\Startup\Kitshot.lnk" and link.target == app.program
+    assert link.arguments == "-m kitshot.desktop app --minimized" and link.minimized
+    assert replacing == [str(ROOT / "Start.bat"), r"C:\Kitshot\Scripts\pythonw.exe"]
 
 
 def test_start_bat_updates_from_a_block_it_has_read_in_full() -> None:

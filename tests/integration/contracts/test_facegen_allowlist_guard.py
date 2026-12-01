@@ -5,8 +5,7 @@ from __future__ import annotations
 
 from support.paths import ROOT
 
-# W1-L1 Commit 4 sets this to True after removing the legacy entry points and pack handling.
-STRICT_FACEGEN_ALLOWLIST = False
+STRICT_FACEGEN_ALLOWLIST = True
 
 # Match complete lines within their owning files. The PNG key must survive on both sides.
 REQUIRED_ANCHORS = {
@@ -18,15 +17,7 @@ REQUIRED_ANCHORS = {
 
 # These comments may disappear. AppId and UsePreviousAppDir contain no legacy name.
 ALLOWED_COMMENTS = {
-    (
-        "installer/kitshot.iss",
-        (
-            "; writable (not Program Files). A copy installed before Phase 17o stays in "
-            r"%LOCALAPPDATA%\facegen"
-        ),
-    ),
-    ("installer/kitshot.iss", r"; Phase 17o was {localappdata}\facegen."),
-    # The package guide is updated separately with the repository instructions.
+    # W5 doc closeout (08-closeout.md) will remove these two lines.
     (
         "src/kitshot/AGENTS.md",
         "- `src/facegen/` (beside this package) holds only `facegen.cli` and `python -m",
@@ -35,6 +26,14 @@ ALLOWED_COMMENTS = {
         "src/kitshot/AGENTS.md",
         "facegen.desktop`, which forward here: copies updated in place keep a 0.1.x uninstaller",
     ),
+    (
+        "installer/kitshot.iss",
+        (
+            "; writable (not Program Files). A copy installed before Phase 17o stays in "
+            r"%LOCALAPPDATA%\facegen"
+        ),
+    ),
+    ("installer/kitshot.iss", r"; Phase 17o was {localappdata}\facegen."),
 }
 
 
@@ -62,3 +61,10 @@ def test_facegen_references_are_limited_to_the_compatibility_anchors() -> None:
     assert not missing, f"Missing facegen compatibility anchors: {missing}"
     if STRICT_FACEGEN_ALLOWLIST:
         assert not unexpected, "Unexpected facegen references:\n" + "\n".join(unexpected)
+
+
+def test_installer_preserves_the_installation_identity_and_directory() -> None:
+    script = (ROOT / "installer/kitshot.iss").read_text(encoding="utf-8-sig")
+    setup = script.split("[Setup]", 1)[1].split("\n[", 1)[0].splitlines()
+    assert "AppId={{328123DD-8BAD-4773-B1A0-9BC0E40350F2}" in setup
+    assert "UsePreviousAppDir=yes" in setup
