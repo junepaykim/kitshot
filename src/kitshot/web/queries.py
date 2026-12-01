@@ -19,68 +19,7 @@ from kitshot.core.traits import CharacterSheet, personality_from_json, personali
 from kitshot.datasource import kits
 from kitshot.persistence import image_checks, photo_index, player_queries
 from kitshot.persistence.jobs import QUEUE_ORDER
-from kitshot.persistence.player_queries import SORTS
-from kitshot.web.filters import (
-    FOLDED_FILTERS,
-    GALLERY_GROUPS,
-    GALLERY_PLAIN_SORTS,
-    GALLERY_SORTS,
-    GROUP_FILTERS,
-    LEAGUES,
-    ORIGINS,
-    PHOTO_FILTERS,
-    PICTURE_FILTERS,
-    ROLES,
-    SCOPES,
-    SHOWN,
-    WHERE_FILTERS,
-    ClubPageFilter,
-    GalleryFilter,
-    PlayerPageFilter,
-    one_page,
-    page_count,
-)
-
-__all__ = [
-    "FOLDED_FILTERS",
-    "GALLERY_GROUPS",
-    "GALLERY_PER_PAGE",
-    "GALLERY_PLAIN_SORTS",
-    "GALLERY_SORTS",
-    "GROUP_FILTERS",
-    "KIT_SOURCES",
-    "LEAGUES",
-    "ORIGINS",
-    "PHOTO_FILTERS",
-    "PICTURE_FILTERS",
-    "ROLES",
-    "SCOPES",
-    "SHOWN",
-    "SORTS",
-    "TIMING_PICTURES",
-    "WHERE_FILTERS",
-    "ClubPageFilter",
-    "GalleryFilter",
-    "PlayerPageFilter",
-    "careers",
-    "club_change_counts",
-    "counts",
-    "current_picture_id",
-    "drawn_times",
-    "first_picture_at",
-    "gallery_page",
-    "last_sync",
-    "managed_club_kit",
-    "one_page",
-    "page_count",
-    "player_detail",
-    "queue",
-    "queued_by_group",
-    "queued_count",
-    "recent_pictures",
-    "review_count",
-    "review_items",
-]
+from kitshot.web.filters import GALLERY_SORTS, GalleryFilter
 
 
 def player_detail(

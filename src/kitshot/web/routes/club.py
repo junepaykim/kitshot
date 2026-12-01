@@ -27,6 +27,7 @@ from kitshot.runtime.logging import logger
 from kitshot.web import queries
 from kitshot.web.actions import run_bulk
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
+from kitshot.web.filters import ClubPageFilter
 from kitshot.web.forms import form_of, parse_settings_changes
 from kitshot.web.messages import (
     manual_error_text,
@@ -37,7 +38,6 @@ from kitshot.web.messages import (
     settings_error_text,
 )
 from kitshot.web.presentation import Presentation
-from kitshot.web.queries import ClubPageFilter
 from kitshot.web.responses import _redirect, back_to, wants_json
 
 CLUB_POLICY_KEYS = frozenset(

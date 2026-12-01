@@ -32,8 +32,8 @@ from kitshot.core.records import PlayerRecord
 from kitshot.i18n import Translator
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.sync import run_sync
+from kitshot.web.filters import PlayerPageFilter
 from kitshot.web.messages import why_chip, why_chips, why_lines, why_sentence
-from kitshot.web.queries import PlayerPageFilter
 
 MINE = 1001
 STAR = 1002

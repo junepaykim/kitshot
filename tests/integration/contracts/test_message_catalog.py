@@ -35,6 +35,7 @@ from kitshot.core.settings_values import (
 from kitshot.core.whats_new import CATEGORIES as WHATS_NEW_CATEGORIES
 from kitshot.i18n import LANGUAGES, Translator, catalog
 from kitshot.persistence import club_queries
+from kitshot.persistence.player_queries import SORTS
 from kitshot.persistence.settings import load_defaults
 from kitshot.pipeline.manual import REFUSALS
 from kitshot.runtime.contracts import (
@@ -45,12 +46,9 @@ from kitshot.runtime.contracts import (
 )
 from kitshot.setup.models import REPOS
 from kitshot.web import presentation
-from kitshot.web.forms import TABS, editable_keys, settings_sections
-from kitshot.web.messages import CHECK_FAILURES
-from kitshot.web.queries import (
+from kitshot.web.filters import (
     GALLERY_SORTS,
     GROUP_FILTERS,
-    KIT_SOURCES,
     LEAGUES,
     ORIGINS,
     PHOTO_FILTERS,
@@ -58,9 +56,11 @@ from kitshot.web.queries import (
     ROLES,
     SCOPES,
     SHOWN,
-    SORTS,
     WHERE_FILTERS,
 )
+from kitshot.web.forms import TABS, editable_keys, settings_sections
+from kitshot.web.messages import CHECK_FAILURES
+from kitshot.web.queries import KIT_SOURCES
 from kitshot.web.routes.storage import ACTIONS as STORAGE_ACTIONS
 
 WEB = ROOT / "src" / "kitshot" / "web"

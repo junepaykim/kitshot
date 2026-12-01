@@ -20,13 +20,13 @@ from kitshot.pipeline import manual
 from kitshot.pipeline.manual import CareerChanged, ManualError
 from kitshot.pipeline.publish import PublishError
 from kitshot.runtime.logging import logger
-from kitshot.web import queries
+from kitshot.web import filters, queries
 from kitshot.web.actions import BULK_ACTIONS, run_bulk
 from kitshot.web.dependencies import AppDependencies, form_career, need_career, translator_for
+from kitshot.web.filters import PlayerPageFilter
 from kitshot.web.forms import form_of
 from kitshot.web.messages import manual_error_text, manual_summary, problem_line, review_problem
 from kitshot.web.presentation import Presentation, portrait_gender, uses_reference
-from kitshot.web.queries import PlayerPageFilter
 from kitshot.web.responses import _redirect, back_to, wants_json
 
 
@@ -43,7 +43,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         career = load_career(conn)
         settings = settings_now(conn)
         hide = settings.display.hide_abilities
-        f, rows, total, pages = queries.one_page(
+        f, rows, total, pages = filters.one_page(
             lambda asked: (
                 player_queries.players_page(conn, career.id, asked, hide_abilities=hide)
                 if career
@@ -74,17 +74,17 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             total=total,
             pages=pages,
             club_name=club_name,
-            leagues=queries.LEAGUES,
-            origins=queries.ORIGINS,
-            roles=queries.ROLES,
-            group_filters=queries.GROUP_FILTERS,
-            picture_filters=queries.PICTURE_FILTERS,
-            photo_filters=queries.PHOTO_FILTERS,
+            leagues=filters.LEAGUES,
+            origins=filters.ORIGINS,
+            roles=filters.ROLES,
+            group_filters=filters.GROUP_FILTERS,
+            picture_filters=filters.PICTURE_FILTERS,
+            photo_filters=filters.PHOTO_FILTERS,
             photo_status=photo_index.status(conn),
-            scopes=queries.SCOPES,
-            shown_options=queries.SHOWN,
+            scopes=filters.SCOPES,
+            shown_options=filters.SHOWN,
             everyone=everyone if everyone and everyone > total else None,
-            sorts=list(player_queries.PLAIN_SORTS if hide else queries.SORTS),
+            sorts=list(player_queries.PLAIN_SORTS if hide else player_queries.SORTS),
         )
 
     @router.post("/players/action")

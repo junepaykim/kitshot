@@ -34,6 +34,7 @@ from typing import Any
 from kitshot.persistence import db, player_queries
 from kitshot.persistence.player_queries import PER_PAGE, PlayerFilter
 from kitshot.web import queries
+from kitshot.web.filters import GalleryFilter
 
 REPEATS = 7
 
@@ -297,7 +298,7 @@ def other_queries(conn: sqlite3.Connection, career_id: int) -> dict[str, Callabl
         "dashboard counts": lambda: queries.counts(conn, career_id),
         "review count": lambda: queries.review_count(conn, career_id),
         "review items": lambda: len(queries.review_items(conn, career_id)),
-        "gallery": lambda: queries.gallery_page(conn, career_id, queries.GalleryFilter())[1],
+        "gallery": lambda: queries.gallery_page(conn, career_id, GalleryFilter())[1],
     }
 
 

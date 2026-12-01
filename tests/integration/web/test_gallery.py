@@ -21,7 +21,7 @@ from kitshot.pipeline import manual
 from kitshot.pipeline.sync import run_sync
 from kitshot.web import live, queries
 from kitshot.web.app import AppContext
-from kitshot.web.queries import GalleryFilter
+from kitshot.web.filters import GalleryFilter
 
 WORLD = [
     player(1001, name="Mine Alpha", ca=150, pa=160),
