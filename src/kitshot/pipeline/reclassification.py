@@ -115,7 +115,7 @@ def _stored_people(
     for r in conn.execute(
         "SELECT p.*, ph.unique_id IS NOT NULL AS has_photo, ph.facepack AS has_facepack,"
         " custom.unique_id IS NOT NULL AS custom_portrait,"
-        " c.league_offset, c.gender AS club_gender FROM players p"
+        " c.league_offset FROM players p"
         " LEFT JOIN custom_portraits custom ON custom.career_id = p.career_id"
         " AND custom.unique_id = p.unique_id"
         " LEFT JOIN photos ph ON ph.unique_id = p.unique_id"
@@ -293,11 +293,6 @@ def _classify(
                     photo=bool(r["has_photo"]),
                 )
                 is not None,
-                gender=settings.style.portrait_gender(
-                    staff_or_media=staff or who["media"],
-                    female=r["female"],
-                    club_gender=r["club_gender"],
-                ),
             )
         )
     return PlanResult(plan(states), classifications, tuple(moved)), changed

@@ -6,9 +6,7 @@ W12 are for staff and media. Settings choose each wording's first age, or spread
 looks evenly over an age span (Auto); ages below the first row use that row. Tracked players are redrawn when their wording changes.
 
 The wording key is everyone's age band: a woman's prompt uses its words, a man's states his
-age in years (core/style.py). Historical M1-M4 pictures show men and get a new
-face when that person's next portrait is drawn as a woman. Prompt text is fixed,
-independent of table settings.
+age in years (core/style.py). Prompt text is fixed, independent of table settings.
 """
 
 from __future__ import annotations
@@ -45,9 +43,6 @@ WORDINGS: dict[str, Wording] = {
     # Animagine (user, 2026-11-29).
     "W12": Wording("older woman, mature female, mature face, graceful, fine lines", young=False),
 }
-
-MEN_BANDS = frozenset({"M1", "M2", "M3", "M4"})
-"""Legacy men's wordings that stored pictures may still carry."""
 
 TABLES = ("a_my_club", "a_other_club", "b", "c", "staff", "media")
 PLAYER_TABLES = TABLES[:4]
@@ -104,11 +99,6 @@ def age_wording(
             break
         key = wording
     return key
-
-
-def drawn_as_man(band: str | None) -> bool:
-    """Whether a stored picture's age band is one of the dropped men's wordings."""
-    return band in MEN_BANDS
 
 
 def audience(row: Any) -> dict[str, bool]:

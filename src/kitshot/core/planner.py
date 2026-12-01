@@ -17,9 +17,7 @@ Rules:
 - A job that failed its checks and went to review is not re-queued for the same target.
 - A re-draw that keeps the character sheet may use the existing picture as a reference
   (`reference_scale`); by default only for players at my club.
-- When drawing the person as a woman, a picture with a legacy men's age
-  wording (M1 to M4, 2026-11-13) gets a new face, tracked or not (age.drawn_as_man). Other
-  pictures keep the gender and model they were drawn with until a re-draw for another
+- Pictures keep the gender and model they were drawn with until a re-draw for another
   reason: changing either setting re-draws nobody by itself (user, 2026-11-20).
 """
 
@@ -30,10 +28,9 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
-from kitshot.core.age import drawn_as_man
 from kitshot.core.classify import Classification, Group
 from kitshot.core.domain import JobKind, JobStatus
-from kitshot.core.settings_values import WOMAN, ReferenceSettings
+from kitshot.core.settings_values import ReferenceSettings
 
 # Queue order (spec section 2): manual requests; group A at my club, newest arrivals first;
 # the rest of group A; group B; group C. B, C and the rest of A go by PA, highest first.
@@ -87,8 +84,6 @@ class PlayerPlanState:
     """A journalist or press officer: no kit, so no club is needed to re-draw them."""
     automatic_photo_protection: bool = False
     """Photo coverage prevents an automatic draw, including one already in progress."""
-    gender: str = WOMAN
-    """The gender of this person's next portrait."""
     custom_portrait: bool = False
     """The user's portrait takes precedence over every AI job, including manual requests."""
 
@@ -177,7 +172,7 @@ def queue_position(
     return _GROUP_TIER[group], -float(pa or 0)
 
 
-def desired_job(s: PlayerPlanState, gender: str | None = None) -> DesiredJob | None:
+def desired_job(s: PlayerPlanState) -> DesiredJob | None:
     """The one automatic job this player needs now, or None."""
     group = s.classification.group
     if s.custom_portrait or group is None:
@@ -192,8 +187,6 @@ def desired_job(s: PlayerPlanState, gender: str | None = None) -> DesiredJob | N
         return job("initial", "first picture")
     if s.club_id is None and not s.media:
         return None  # a re-draw needs a kit; wait for the next club
-    if (gender or s.gender) == WOMAN and drawn_as_man(img.age_band):
-        return job("reroll", "drawn as a woman")
     if group is Group.A and img.group is not Group.A:
         return job("upgrade", f"promoted to A from {img.group.label}")
     if not s.classification.tracked:
@@ -205,8 +198,8 @@ def desired_job(s: PlayerPlanState, gender: str | None = None) -> DesiredJob | N
     return None
 
 
-def plan_player(s: PlayerPlanState, gender: str | None = None) -> Action | None:
-    want = desired_job(s, gender)
+def plan_player(s: PlayerPlanState) -> Action | None:
+    want = desired_job(s)
     active = s.active_job
     if active is not None:
         if s.custom_portrait and active.status in ("queued", "running"):
@@ -250,13 +243,13 @@ def plan_player(s: PlayerPlanState, gender: str | None = None) -> Action | None:
     return Enqueue(s.unique_id, want)
 
 
-def plan(states: Iterable[PlayerPlanState], gender: str | None = None) -> Plan:
-    """Every person's action, using their resolved portrait gender by default."""
+def plan(states: Iterable[PlayerPlanState]) -> Plan:
+    """Every person's action."""
     enqueue: list[Enqueue] = []
     update: list[Update] = []
     cancel: list[Cancel] = []
     for s in states:
-        match plan_player(s, gender):
+        match plan_player(s):
             case Enqueue() as a:
                 enqueue.append(a)
             case Update() as a:

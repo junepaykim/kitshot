@@ -10,7 +10,6 @@ from kitshot.core.age import (
     WORDINGS,
     age_wording,
     audience,
-    drawn_as_man,
     table_name,
 )
 from kitshot.core.classify import Group
@@ -203,11 +202,9 @@ def test_players_stay_within_w01_to_w10(settings: Settings, table: str) -> None:
     assert {w for _, w in settings.age.table(table)} <= {f"W{n:02d}" for n in range(1, 11)}
 
 
-def test_the_mens_wordings_are_gone_but_still_recognised() -> None:
-    """Everyone is drawn as a woman since 2026-11-14; a stored M1 to M4 band shows a man."""
+def test_there_are_no_mens_wordings() -> None:
+    """Every age band is a W wording; a man's prompt states his age in years."""
     assert not any(k.startswith("M") for k in WORDINGS)
-    assert all(drawn_as_man(b) for b in ("M1", "M2", "M3", "M4"))
-    assert not any(drawn_as_man(b) for b in ("W01", "W07", "W10", None))
 
 
 # Journalists and press officers by default (user, 2026-11-22, Phase 17l): Auto, W04 to W12

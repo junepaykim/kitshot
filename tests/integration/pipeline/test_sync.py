@@ -1498,23 +1498,6 @@ def test_men_on_the_staff_take_the_staff_table(
         assert jobs[s.unique_id] == ("initial", "a", "W07")
 
 
-def test_a_picture_of_a_man_gets_a_new_face(conn: sqlite3.Connection, settings: Settings) -> None:
-    from factories import staff_member
-
-    report = sync(
-        conn,
-        snapshot(world(), staff=[staff_member(COACH, age=45, female=False)], media=media_world()),
-        settings,
-    )
-    conn.execute("DELETE FROM jobs")
-    add_image(conn, COACH, "a", MY_CLUB, "M3")  # drawn as a man on 2026-11-13
-    add_image(conn, HOME_REPORTER, "b", None, "M3")  # untracked, drawn once
-    reclassify(conn, report.career.id, settings)
-    jobs = jobs_of(conn)
-    assert jobs[COACH] == ("reroll", "a", "W06")
-    assert jobs[HOME_REPORTER] == ("reroll", "b", "W10")
-
-
 def test_stored_gender_stays_when_the_people_reader_failed(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:

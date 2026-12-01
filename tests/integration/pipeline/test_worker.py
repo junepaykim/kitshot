@@ -830,10 +830,10 @@ def test_a_redraw_at_my_club_uses_the_current_picture_as_a_reference(env: Env) -
 def test_a_picture_of_a_man_is_never_a_reference(env: Env) -> None:
     w, _, _ = env.worker()
     w.run(MINE)
-    # The current picture was drawn as a man (2026-11-13; migration 13 records it as one): a
-    # new picture of her uses no reference, so no man's face carries over.
+    # The current picture was drawn as a man: a new picture of her uses no reference, so no
+    # man's face carries over.
     env.conn.execute(
-        "UPDATE images SET age_band = 'M2', gender = 'man' WHERE unique_id = ? AND is_current = 1",
+        "UPDATE images SET age_band = 'W07', gender = 'man' WHERE unique_id = ? AND is_current = 1",
         (OLD_HAND,),
     )
     _queue_job(env, OLD_HAND, "redraw", MY_CLUB, "W08")
