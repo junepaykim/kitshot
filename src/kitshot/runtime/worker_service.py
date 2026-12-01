@@ -11,7 +11,7 @@ import traceback
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
-from contextlib import closing, nullcontext
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -42,10 +42,11 @@ from kitshot.runtime.contracts import (
     LogLine,
     WorkerStatus,
 )
-from kitshot.runtime.locks import WorkerBusy, fm_running, gpu_lock, worker_lock
+from kitshot.runtime.locks import fm_running
 from kitshot.runtime.logging import LOG_LINES, PYTHON_LEVELS, logger, stamp, utc_now
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS, FM_POLL_SECONDS, IDLE_UNLOAD_SECONDS
 from kitshot.runtime.worker_results import decode_outcome, decode_report
+from kitshot.runtime.worker_session import run_worker_session
 from kitshot.runtime.worker_wire import (
     PAUSED_EXIT,
     SKIPPED_EXIT,
@@ -371,37 +372,55 @@ class WorkerService:
 
     def _main(self) -> None:
         conn = self._connection()
+
+        def on_started() -> None:
+            if self._link is None:
+                self.log("Worker started.")
+            else:  # one per process: the log file is enough
+                logger.info("worker process %d started its loop", os.getpid())
+
+        def on_busy() -> None:
+            self._set(
+                "waiting",
+                "another Kitshot worker is running (kitshot run?)",
+                reason="other_worker",
+            )
+            if not self._leave_if_paused():
+                self._wait(FM_POLL_SECONDS)
+
+        def set_companion(cpu: RemoteCompanion | None) -> None:
+            self._companion = cpu
+
+        def unload_after_companion() -> None:
+            if self._worker is not None:
+                self._worker.unload()
+
+        def unload_on_exit() -> None:
+            if self._worker is not None and (
+                self._worker.models_loaded or self._worker.cutouts.loaded
+            ):
+                self._worker.unload(faulted=self._gpu_fault)
+
         try:
-            while not self._stop.is_set():
-                settings = load_settings(conn, self.defaults_path)
-                try:
-                    # Only the session lock belongs to the supervisor. A renderer
-                    # stuck in native code must retain GPU ownership on parent death.
-                    data_dir = settings.paths.data_dir
-                    with (
-                        nullcontext() if self._companion is not None else worker_lock(data_dir),
-                        gpu_lock(data_dir),
-                    ):
-                        if self._link is None:
-                            self.log("Worker started.")
-                        else:  # one per process: the log file is enough
-                            logger.info("worker process %d started its loop", os.getpid())
-                        try:
-                            self._run_locked(conn, settings.paths.db_path)
-                        finally:
-                            if self._worker is not None and (
-                                self._worker.models_loaded or self._worker.cutouts.loaded
-                            ):
-                                self._worker.unload(faulted=self._gpu_fault)
-                    break
-                except WorkerBusy:
-                    self._set(
-                        "waiting",
-                        "another Kitshot worker is running (kitshot run?)",
-                        reason="other_worker",
-                    )
-                    if not self._leave_if_paused():
-                        self._wait(FM_POLL_SECONDS)
+            run_worker_session(
+                conn,
+                self.defaults_path,
+                stop=self._stop,
+                has_external_companion=self._companion is not None,
+                owns_conn=self._owns_conn,
+                has_custom_mask_processor=self._mask_processor is not None,
+                in_child_process=self._link is not None,
+                log=self.log,
+                wake=self.wake,
+                on_started=on_started,
+                on_busy=on_busy,
+                on_drained=self._record_cpu if self._link is None else None,
+                set_companion=set_companion,
+                on_inline_recovery=self._requeue_stale,
+                run_loop=lambda owns: self._loop(owns_companion=owns),
+                unload_after_companion=unload_after_companion,
+                unload_on_exit=unload_on_exit,
+            )
         except Exception as exc:  # noqa: BLE001 - never die silently: show it in the UI
             with self._lock:
                 self._last_error = str(exc)
@@ -414,38 +433,6 @@ class WorkerService:
             if self._owns_conn:
                 conn.close()
                 self._conn = None
-
-    def _run_locked(self, conn: sqlite3.Connection, configured_db: Path) -> None:
-        if self._companion is not None:
-            self._loop()
-        elif (
-            self._owns_conn
-            and self._mask_processor is None
-            and db.uses_database(conn, configured_db)
-        ):
-            from kitshot.runtime.companion_process import companion_client
-
-            # The bounded shutdown settles cancelled claims and returns final completions.
-            # A separate synchronous drain could stall before shutdown.
-            with companion_client(
-                configured_db,
-                self.defaults_path,
-                log=self.log,
-                disconnected=self.wake,
-                abandon=self._link is not None,
-                on_drained=self._record_cpu if self._link is None else None,
-            ) as cpu:
-                self._companion = cpu
-                try:
-                    self._loop(owns_companion=True)
-                finally:
-                    self._companion = None
-                    if self._worker is not None:
-                        self._worker.unload()
-        else:
-            masks.recover(conn)
-            self._requeue_stale(conn)
-            self._loop()
 
     def _loop(self, *, owns_companion: bool = False) -> None:
         while not self._stop.is_set():
@@ -606,34 +593,15 @@ class WorkerService:
         conn = self._connection()
         companion = self._companion
         if companion is not None:
-            if self._leave_if_paused():
-                return IDLE_POLL_SECONDS
-            # A fresh companion can still be waiting for a manual encode to finish.
-            # An inline service with admitted work retains its normal Pause drain.
-            wait = self._await_admission if self._link is not None or self._worker is None else None
-            if not self._collect_cpu(wait=wait):
-                if self._leave_if_paused() or self._stop.is_set():
-                    return 0.0
-                self._set("paused", reason="paused")
-                return None  # Resume or Stop wakes a paused thread with no admitted work.
+            ok, delay = self._poll_before_step()
+            if not ok:
+                return delay
         with self._lock:
             request = self._generate_now
-        previous = self._worker
-        if (
-            companion is not None
-            and previous is not None
-            and self._cpu_pending
-            and (active := db.active_career_id(conn)) != previous.career.id
-        ):
-            if request is not None and request.career_id != active:
-                self._finish_generate_now(request)
-            previous.offload_tagger()
-            if previous.models_loaded:
-                self._release_for_fm(previous, generate_now=False)
-            if self._link is not None or previous.models_loaded:
-                return self._wait_for_cpu(previous, generate_now=False)
-            companion.drain()
-            self._collect_cpu()
+        if companion is not None:
+            ok, delay = self._handle_career_switch(conn, companion, request)
+            if not ok:
+                return delay
         worker = self._worker_for(conn)
         if request is not None and (worker is None or worker.career.id != request.career_id):
             self._finish_generate_now(request)
@@ -656,50 +624,11 @@ class WorkerService:
             self._set("gpu-fault", GPU_FAULT_ADVICE, reason="gpu_fault", error=error)
             return IDLE_POLL_SECONDS
         if paused:
-            if worker.unload():
-                self.log("Paused: the GPU is free.")
-            if companion is not None and self._leave("paused"):
-                return IDLE_POLL_SECONDS  # the supervisor bounds the CPU drain
-            # Drain existing work. Starting a new pack reconciliation here would
-            # wait on the same sync writer that Pause just cancelled admission for.
-            self._publish_pending(worker, flush_masks=True, reconcile=False)
-            if companion is not None:
-                companion.drain()
-                self._collect_cpu()
-            with self._lock:
-                error = self._last_error
-            if error:
-                self._set("paused", error, reason="paused_error", error=error)
-            else:
-                self._set("paused", "", reason="paused")
-            self._leave("paused")
-            return IDLE_POLL_SECONDS
-
+            return self._handle_paused(worker, companion)
         if companion is None and masks.has_work(conn, worker.career.id) and worker.cutouts.ready():
-            worker.set_tagger_residency(False)
-            if self._waiting_for_fm(
-                worker, generate_now, lambda: masks.queued_count(conn, worker.career.id)
-            ):
-                return FM_POLL_SECONDS
-            with self._lock:
-                if self._paused or self._stop.is_set():
-                    return 0.0
-                self._cancel_mask_claim.clear()
-            try:
-                task = masks.claim(conn, worker.career.id, cancelled=self._cancel_mask_claim)
-            except JobGone:
-                return 0.0
-            if self._cancel_mask_claim.is_set():
-                if task is not None:
-                    masks.release(conn, task)
-                return 0.0
-            if task is not None:
-                self._set("running", "Removing the portrait background", reason="cutout")
-                worker.process_mask(task)
-                self._idle_since = None
-                if not masks.has_work(conn, worker.career.id):
-                    self._publish_pending(worker)
-                return 0.0
+            handled, delay = self._step_inline_cutout(conn, worker, generate_now)
+            if handled:
+                return delay
 
         if generate_now:
             f = JobFilter(manual_always=True)
@@ -711,82 +640,186 @@ class WorkerService:
             else companion.runnable(worker.career.id, f, PRE_ENCODE_JOBS)
         )
         if not ready:
-            if not self._offload_tagger(worker):
-                return IDLE_POLL_SECONDS
-            if companion is not None:
-                if self._cpu_pending and queued_counts(conn, worker.career.id, f):
-                    # Only ticketed people matched. Subscribe using the poll before selection
-                    # so a release during the queue read wakes us for a fresh selection.
-                    if worker.models_loaded:
-                        self._release_for_fm(worker, generate_now)
-                    return self._wait_for_cpu(worker, generate_now)
-                if masks.has_work(conn, worker.career.id) and worker.cutouts.ready():
-                    if self._waiting_for_fm(
-                        worker, generate_now, lambda: masks.queued_count(conn, worker.career.id)
-                    ):
-                        return FM_POLL_SECONDS
-                    if self._admit_mask(worker.career.id) is not False:
-                        return 0.0
-                had_pending = self._cpu_pending
-                if not self._publish_pending(worker):
-                    return 0.0
-                if self._cpu_pending:
-                    if worker.models_loaded:
-                        self._release_for_fm(worker, generate_now)
-                    return self._wait_for_cpu(worker, generate_now)
-                if had_pending:
-                    # A commit between our empty queue read and the last poll may have
-                    # replanned a transfer. Keep Generate Now until a fresh selection.
-                    return 0.0
-            if request is not None:
-                self._finish_generate_now(request)
-            if companion is None:
-                self._publish_pending(worker)
-            if self._reload_hint:
-                self._reload_hint = False
-                self.log(f"Queue done. {RELOAD_HINT}")
-            deadline = self._idle_unload_delay(worker)
-            self._idle(worker)
-            return min(IDLE_POLL_SECONDS, deadline) if deadline is not None else IDLE_POLL_SECONDS
-
+            return self._step_empty_queue(conn, worker, companion, f, request, generate_now)
         if self._models_ready is not None and not self._models_ready(settings.style.model):
-            # The model chosen before may still be loaded: free the GPU while we wait.
-            if worker.unload():
-                self.log("The chosen model is not downloaded: the GPU is free.")
-                self._leave("freed")
-            if (
-                companion is not None
-                and masks.has_work(conn, worker.career.id)
-                and worker.cutouts.ready()
-            ):
+            return self._step_models_missing(conn, worker, companion, f, generate_now)
+        if self._waiting_for_fm(
+            worker, generate_now, lambda: sum(queued_counts(conn, worker.career.id, f).values())
+        ):
+            return FM_POLL_SECONDS
+        return self._draw(worker, ready[0], ready[1:], generate_now)
+
+    def _poll_before_step(self) -> tuple[bool, float | None]:
+        if self._leave_if_paused():
+            return False, IDLE_POLL_SECONDS
+        # A fresh companion can still be waiting for a manual encode to finish.
+        # An inline service with admitted work retains its normal Pause drain.
+        wait = self._await_admission if self._link is not None or self._worker is None else None
+        if not self._collect_cpu(wait=wait):
+            if self._leave_if_paused() or self._stop.is_set():
+                return False, 0.0
+            self._set("paused", reason="paused")
+            return False, None  # Resume or Stop wakes a paused thread with no admitted work.
+        return True, None
+
+    def _handle_career_switch(
+        self,
+        conn: sqlite3.Connection,
+        companion: RemoteCompanion,
+        request: GenerateNow | None,
+    ) -> tuple[bool, float | None]:
+        previous = self._worker
+        if (
+            previous is None
+            or not self._cpu_pending
+            or (active := db.active_career_id(conn)) == previous.career.id
+        ):
+            return True, None
+        if request is not None and request.career_id != active:
+            self._finish_generate_now(request)
+        previous.offload_tagger()
+        if previous.models_loaded:
+            self._release_for_fm(previous, generate_now=False)
+        if self._link is not None or previous.models_loaded:
+            return False, self._wait_for_cpu(previous, generate_now=False)
+        companion.drain()
+        self._collect_cpu()
+        return True, None
+
+    def _handle_paused(self, worker: Worker, companion: RemoteCompanion | None) -> float:
+        if worker.unload():
+            self.log("Paused: the GPU is free.")
+        if companion is not None and self._leave("paused"):
+            return IDLE_POLL_SECONDS  # the supervisor bounds the CPU drain
+        # Drain existing work. Starting a new pack reconciliation here would
+        # wait on the same sync writer that Pause just cancelled admission for.
+        self._publish_pending(worker, flush_masks=True, reconcile=False)
+        if companion is not None:
+            companion.drain()
+            self._collect_cpu()
+        with self._lock:
+            error = self._last_error
+        if error:
+            self._set("paused", error, reason="paused_error", error=error)
+        else:
+            self._set("paused", "", reason="paused")
+        self._leave("paused")
+        return IDLE_POLL_SECONDS
+
+    def _step_inline_cutout(
+        self, conn: sqlite3.Connection, worker: Worker, generate_now: bool
+    ) -> tuple[bool, float | None]:
+        worker.set_tagger_residency(False)
+        if self._waiting_for_fm(
+            worker, generate_now, lambda: masks.queued_count(conn, worker.career.id)
+        ):
+            return True, FM_POLL_SECONDS
+        with self._lock:
+            if self._paused or self._stop.is_set():
+                return True, 0.0
+            self._cancel_mask_claim.clear()
+        try:
+            task = masks.claim(conn, worker.career.id, cancelled=self._cancel_mask_claim)
+        except JobGone:
+            return True, 0.0
+        if self._cancel_mask_claim.is_set():
+            if task is not None:
+                masks.release(conn, task)
+            return True, 0.0
+        if task is not None:
+            self._set("running", "Removing the portrait background", reason="cutout")
+            worker.process_mask(task)
+            self._idle_since = None
+            if not masks.has_work(conn, worker.career.id):
+                self._publish_pending(worker)
+            return True, 0.0
+        return False, None
+
+    def _step_empty_queue(
+        self,
+        conn: sqlite3.Connection,
+        worker: Worker,
+        companion: RemoteCompanion | None,
+        f: JobFilter,
+        request: GenerateNow | None,
+        generate_now: bool,
+    ) -> float | None:
+        if not self._offload_tagger(worker):
+            return IDLE_POLL_SECONDS
+        if companion is not None:
+            if self._cpu_pending and queued_counts(conn, worker.career.id, f):
+                # Only ticketed people matched. Subscribe using the poll before selection
+                # so a release during the queue read wakes us for a fresh selection.
+                if worker.models_loaded:
+                    self._release_for_fm(worker, generate_now)
+                return self._wait_for_cpu(worker, generate_now)
+            if masks.has_work(conn, worker.career.id) and worker.cutouts.ready():
                 if self._waiting_for_fm(
                     worker, generate_now, lambda: masks.queued_count(conn, worker.career.id)
                 ):
                     return FM_POLL_SECONDS
                 if self._admit_mask(worker.career.id) is not False:
                     return 0.0
-            pending_before_publish = self._cpu_pending
+            had_pending = self._cpu_pending
             if not self._publish_pending(worker):
                 return 0.0
-            count = sum(queued_counts(conn, worker.career.id, f).values())
-            self._set(
-                "setup",
-                MODELS_MISSING.format(n=count),
-                reason="models_missing",
-                count=count,
-            )
-            if self._cpu_pending < pending_before_publish:
-                return 0.0  # a ticket freed between mask admission and the publication poll
-            if companion is not None and self._cpu_pending:
-                self._wake_on_release(companion)
-            return FM_POLL_SECONDS
+            if self._cpu_pending:
+                if worker.models_loaded:
+                    self._release_for_fm(worker, generate_now)
+                return self._wait_for_cpu(worker, generate_now)
+            if had_pending:
+                # A commit between our empty queue read and the last poll may have
+                # replanned a transfer. Keep Generate Now until a fresh selection.
+                return 0.0
+        if request is not None:
+            self._finish_generate_now(request)
+        if companion is None:
+            self._publish_pending(worker)
+        if self._reload_hint:
+            self._reload_hint = False
+            self.log(f"Queue done. {RELOAD_HINT}")
+        deadline = self._idle_unload_delay(worker)
+        self._idle(worker)
+        return min(IDLE_POLL_SECONDS, deadline) if deadline is not None else IDLE_POLL_SECONDS
 
-        if self._waiting_for_fm(
-            worker, generate_now, lambda: sum(queued_counts(conn, worker.career.id, f).values())
+    def _step_models_missing(
+        self,
+        conn: sqlite3.Connection,
+        worker: Worker,
+        companion: RemoteCompanion | None,
+        f: JobFilter,
+        generate_now: bool,
+    ) -> float:
+        # The model chosen before may still be loaded: free the GPU while we wait.
+        if worker.unload():
+            self.log("The chosen model is not downloaded: the GPU is free.")
+            self._leave("freed")
+        if (
+            companion is not None
+            and masks.has_work(conn, worker.career.id)
+            and worker.cutouts.ready()
         ):
-            return FM_POLL_SECONDS
-
-        return self._draw(worker, ready[0], ready[1:], generate_now)
+            if self._waiting_for_fm(
+                worker, generate_now, lambda: masks.queued_count(conn, worker.career.id)
+            ):
+                return FM_POLL_SECONDS
+            if self._admit_mask(worker.career.id) is not False:
+                return 0.0
+        pending_before_publish = self._cpu_pending
+        if not self._publish_pending(worker):
+            return 0.0
+        count = sum(queued_counts(conn, worker.career.id, f).values())
+        self._set(
+            "setup",
+            MODELS_MISSING.format(n=count),
+            reason="models_missing",
+            count=count,
+        )
+        if self._cpu_pending < pending_before_publish:
+            return 0.0  # a ticket freed between mask admission and the publication poll
+        if companion is not None and self._cpu_pending:
+            self._wake_on_release(companion)
+        return FM_POLL_SECONDS
 
     def _draw(
         self, worker: Worker, job: Job, upcoming: list[Job], generate_now: bool
