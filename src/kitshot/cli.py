@@ -371,10 +371,6 @@ def format_publish(report: PublishReport) -> list[str]:
                 f"Packs       {report.folder.name} is the newest save's career; other careers'"
                 f" packs now map nothing: {', '.join(report.deactivated)}."
             )
-        if report.legacy_removed:
-            lines.append(
-                "Packs       removed the old graphics/facegen folder (now graphics/kitshot)."
-            )
         if report.withdrawn:
             lines.append(
                 f"Withdrawn   {report.withdrawn:,} Kitshot pictures removed from the pack for"
@@ -671,30 +667,18 @@ def cmd_shortcuts(args: argparse.Namespace, data_dir: Path, out: TextIO) -> int:
 
 
 def cmd_remove_pack(args: argparse.Namespace, paths: Paths, out: TextIO) -> int:
-    """Delete Kitshot's pictures from FM27's graphics folder (graphics/kitshot/, and
-    graphics/facegen/ from before Phase 17o), as the uninstaller offers. Asks first unless
-    --yes. Exit 1 when not done."""
-    from kitshot.pipeline.publish import (
-        PublishError,
-        legacy_packs_root,
-        packs_root,
-        remove_packs,
-    )
+    """Delete graphics/kitshot/, as the uninstaller offers. Ask first unless --yes."""
+    from kitshot.pipeline.publish import PublishError, packs_root, remove_packs
 
     if paths.fm_user_dir is None:
         print("FM27's folder is not set, so there is no picture pack to remove.", file=out)
         return 0
-    roots = [
-        root
-        for root in (packs_root(paths.fm_user_dir), legacy_packs_root(paths.fm_user_dir))
-        if root.exists() or root.is_symlink()
-    ]
-    if not roots:
-        print(f"There is no picture pack to remove ({packs_root(paths.fm_user_dir)}).", file=out)
+    root = packs_root(paths.fm_user_dir)
+    if not (root.exists() or root.is_symlink()):
+        print(f"There is no picture pack to remove ({root}).", file=out)
         return 0
-    named = " and ".join(str(root) for root in roots)
     if not args.yes:
-        answer = input(f"Delete {named} and every picture in it? [y/N] ")
+        answer = input(f"Delete {root} and every picture in it? [y/N] ")
         if answer.strip().lower() not in ("y", "yes"):
             print("Nothing was removed.", file=out)
             return 1
@@ -703,7 +687,7 @@ def cmd_remove_pack(args: argparse.Namespace, paths: Paths, out: TextIO) -> int:
     except (OSError, PublishError) as exc:
         print(f"Not removed: {exc}", file=out)
         return 1
-    print(f"Removed {named}. FM27 shows its own photos after a restart or Reload Skin.", file=out)
+    print(f"Removed {root}. FM27 shows its own photos after a restart or Reload Skin.", file=out)
     return 0
 
 

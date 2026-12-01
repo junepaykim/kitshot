@@ -55,7 +55,7 @@ def install_security(app: FastAPI, templates: Jinja2Templates) -> None:
             origin_tuple(f"{request.scope['scheme']}://{hosts[0]}") if len(hosts) == 1 else None
         )
         if target is None:
-            return Response("facegen only answers on a loopback host", status_code=403)
+            return Response("Kitshot only answers on a loopback host", status_code=403)
         if request.method not in SAFE_METHODS:
             origins = request.headers.getlist("origin")
             if origins and (len(origins) != 1 or origin_tuple(origins[0]) != target):

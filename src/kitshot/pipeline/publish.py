@@ -4,10 +4,6 @@ Each pack has <unique_id>.png portraits and config.xml mappings for numeric and 
 Portrait height is the group's published size; non-3:4 masters are cropped centrally.
 FM27 loads changes on Reload Skin or restart.
 
-Before Phase 17o the packs were in graphics/facegen/. The next publish of the active pack
-writes every picture into graphics/kitshot/ (the stored published paths no longer match),
-then removes that old folder of ours (`remove_legacy_packs`).
-
 Never draw and existing native or external pictures suppress Kitshot's pack copy and both
 aliases while retaining its master. Publication checks the person, pin and photo index each
 time, including after they leave a club or disappear from the latest roster.
@@ -24,7 +20,6 @@ publishing idempotent.
 from __future__ import annotations
 
 import json
-import logging
 import os
 import re
 import shutil
@@ -69,16 +64,10 @@ PACKS = "kitshot"
 """Our folder in FM27's graphics folder (AGENTS.md rule 2)."""
 CUSTOM_PACK = "!Kitshot_Custom"
 """The first pack inside graphics/kitshot/, showing only the active career's custom pictures."""
-LEGACY_PACKS = "facegen"
-"""Our folder's name before Phase 17o: removed once the active pack is in PACKS."""
 
 
 def packs_root(fm_user_dir: Path) -> Path:
     return fm_user_dir / "graphics" / PACKS
-
-
-def legacy_packs_root(fm_user_dir: Path) -> Path:
-    return fm_user_dir / "graphics" / LEGACY_PACKS
 
 
 def pack_dir(fm_user_dir: Path, career_key: str) -> Path:
@@ -347,8 +336,6 @@ class PublishReport:
     """Whether this is the active career's pack, the one FM27 is shown."""
     deactivated: tuple[str, ...] = ()
     """Other careers' packs whose mappings were just removed."""
-    legacy_removed: bool = False
-    """Our pack folder from before Phase 17o (graphics/facegen/) was just removed."""
     facepack_kept: int = 0
     """People whose Kitshot portrait is left out in favor of an external facepack."""
     withdrawn: int = 0
@@ -356,13 +343,7 @@ class PublishReport:
 
     @property
     def changed(self) -> bool:
-        return bool(
-            self.written
-            or self.config_changed
-            or self.deactivated
-            or self.legacy_removed
-            or self.withdrawn
-        )
+        return bool(self.written or self.config_changed or self.deactivated or self.withdrawn)
 
 
 @dataclass(frozen=True, slots=True)
@@ -821,24 +802,14 @@ def deactivate_packs(fm_user_dir: Path, keep: str | None) -> tuple[str, ...]:
 
 def remove_packs(fm_user_dir: Path, data_dir: Path) -> bool:
     """Delete graphics/kitshot/ and everything in it, which the uninstaller offers: FM27
-    shows its own photos again from its next start or Reload Skin. Our folder from before
-    Phase 17o, graphics/facegen/, goes too. Nothing else in graphics/ is touched (AGENTS.md
-    rule 2). False when there was nothing to remove. A later publish writes every picture
-    again, as their files are gone.
+    shows its own photos again from its next start or Reload Skin. Return False when there
+    was nothing to remove. A later publish writes the pictures again.
 
     Refuses (PublishError) when FM27's graphics folder leads elsewhere (a junction or a
     symbolic link): publishing refuses to write there too, so a folder of ours found there
     is not ours. A link or junction with our name is removed, not what it leads to."""
     with publish_lock(data_dir):
-        removed = _remove_root(packs_root(fm_user_dir), fm_user_dir)
-        return _remove_root(legacy_packs_root(fm_user_dir), fm_user_dir) or removed
-
-
-def remove_legacy_packs(fm_user_dir: Path) -> bool:
-    """Delete our pack folder from before Phase 17o (graphics/facegen/), as `remove_packs`
-    would; False when there is none. Callers hold `publish_lock` and have just published the
-    active pack into graphics/kitshot/."""
-    return _remove_root(legacy_packs_root(fm_user_dir), fm_user_dir)
+        return _remove_root(packs_root(fm_user_dir), fm_user_dir)
 
 
 def _remove_root(root: Path, fm_user_dir: Path) -> bool:
@@ -939,23 +910,6 @@ def _publish_locked(
     return report
 
 
-def _remove_legacy_after_publish(report: PublishReport, settings: Settings) -> PublishReport:
-    """`remove_legacy_packs` once the active pack is in place and committed, still under the
-    publish lock but outside the transaction: removing a whole old pack takes a while. A
-    failure is only logged: the new pack is published, and the next publish tries again."""
-    if not report.active:
-        return report
-    fm_user_dir = _fm_user_dir(settings)
-    try:
-        removed = remove_legacy_packs(fm_user_dir)
-    except (OSError, PublishError) as exc:
-        logging.getLogger("kitshot").warning(
-            "the old pack folder %s could not be removed: %s", legacy_packs_root(fm_user_dir), exc
-        )
-        return report
-    return replace(report, legacy_removed=removed)
-
-
 def publish_pack(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -976,10 +930,9 @@ def publish_pack(
             if read_settings is not None:
                 settings = read_settings()
             active = active_career_id(conn) == career_id
-            report = _publish_locked(
+            return _publish_locked(
                 conn, settings, career_id, career_key, active=active, staged=staged
             )
-        return _remove_legacy_after_publish(report, settings)
 
 
 def publish_active(
@@ -1021,7 +974,7 @@ def publish_active(
                 conn, settings, row["id"], row["key"], active=True, staged=staged
             )
             publication.finish(conn)
-        return _remove_legacy_after_publish(report, settings)
+        return report
 
 
 def unpublish(

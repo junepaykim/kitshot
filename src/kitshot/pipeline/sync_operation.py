@@ -223,8 +223,6 @@ def describe_activation(report: PublishReport | None) -> str | None:
     parts = [f"FM27 pack {report.folder.name}: {report.mapped} picture(s) mapped"]
     if report.deactivated:
         parts.append(f"other careers' packs unmapped ({', '.join(report.deactivated)})")
-    if report.legacy_removed:
-        parts.append("the old graphics/facegen folder removed")
     if report.withdrawn:
         parts.append(f"{report.withdrawn} Kitshot picture(s) withdrawn")
     return "; ".join(parts) + ". FM27 loads it at its next start or on Reload Skin."

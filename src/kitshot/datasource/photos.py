@@ -55,9 +55,8 @@ __all__ = [
 CATALOG_DIR = Path("fm_Data", "StreamingAssets", "AddrData")
 CATALOG_FILE = "catalog_info.bin"
 CATALOG_HASH = "catalog_info.hash"
-OUR_PACKS = ("kitshot", "facegen")
-"""graphics/kitshot/ (graphics/facegen/ before Phase 17o): our own pictures, which never
-count as a photo."""
+OUR_PACKS = ("kitshot",)
+"""Pictures in graphics/kitshot/ never count as existing photos."""
 
 # Keys are length-prefixed strings; "person_default" and "person_default_w" (the silhouettes)
 # have no digits and do not match.

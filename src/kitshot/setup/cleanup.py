@@ -7,8 +7,8 @@ and deletes one that is not in use with `remove_model`.
 
 The items, by key:
 
-  pack          Kitshot's pictures in FM27: graphics/kitshot/, and graphics/facegen/ from before
-                Phase 17o (`pipeline.publish.remove_packs`, under the publish lock).
+  pack          Kitshot's pictures in FM27: graphics/kitshot/
+                (`pipeline.publish.remove_packs`, under the publish lock).
   data          The data folder: pictures, the database and the settings. Listed only: the
                 uninstaller deletes it itself once the program is gone.
   models        Kitshot's model repositories in the Hugging Face cache (`models.REPOS`), never
@@ -315,14 +315,14 @@ def clean_uv_cache(uv: Uv, cwd: Path = PROJECT_ROOT, *, timeout: float = CLEAN_T
 
 
 def pack_folders(fm_user_dir: Path | None) -> list[Path]:
-    """graphics/kitshot/ and graphics/facegen/ where they are. Loads pipeline.publish, and with
+    """List graphics/kitshot/ if present. Loads pipeline.publish, and with
     it the native extension: never before `clean_uv_cache` in the same process."""
     if fm_user_dir is None:
         return []
-    from kitshot.pipeline.publish import legacy_packs_root, packs_root
+    from kitshot.pipeline.publish import packs_root
 
-    roots = (packs_root(fm_user_dir), legacy_packs_root(fm_user_dir))
-    return [root for root in roots if _present(root)]
+    root = packs_root(fm_user_dir)
+    return [root] if _present(root) else []
 
 
 def remove_pack(paths: Paths) -> None:
