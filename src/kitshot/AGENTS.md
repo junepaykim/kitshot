@@ -25,9 +25,10 @@ Use the web/datasource guides for HTTP, adapters and bundled kit data; use
   out of those layers; runtime composition connects them to the front ends.
 - `runtime/contracts.py` holds plain service protocols/records; dependency factories in
   `runtime/dependencies.py` defer reader/renderer/tagger construction until use.
-- `src/facegen/` (beside this package) holds only `facegen.cli` and `python -m
-  facegen.desktop`, which forward here: copies updated in place keep a 0.1.x uninstaller
-  and taskbar pins that start them. Add nothing there; never import it from `kitshot`.
+- Preserve the three pre-rename compatibility anchors documented in
+  `docs/architecture/data-and-state.md` (database filename, trait seed text in
+  `core/traits.py`, and PNG metadata key in `persistence/image_store.py` and
+  `persistence/image_checks.py`). Never change them or add new pre-rename compatibility shims.
 - Package initializers, `desktop/shell.py` and `setup/venv_check.py` must import with only
   the standard library available. Entry-point `--help` must not create runtime state.
 - Use `locations.py` for repository/config/native paths, not parent-counting in moved
@@ -43,13 +44,14 @@ Use the web/datasource guides for HTTP, adapters and bundled kit data; use
 
 - `persistence.db.connect` migrates immediately and uses autocommit; group writes with
   `db.transaction` (`BEGIN IMMEDIATE`). Use temporary databases for validation.
-- Older installations can share a database. Setting renames belong in
-  `persistence.db.RENAMED_SETTINGS`, including history conversion, not a new schema version.
+- Schema 18 (0.1.8) is the baseline: `_BASELINE_V18` plus numbered upgrades to
+  `LATEST_VERSION`; schemas 1–17 are refused. A schema change is a new numbered upgrade.
+  Setting renames belong in `persistence.db.CONVERTED_SETTINGS`, including history conversion.
 - `persistence/jobs.py` owns queue transitions. Claims revalidate revision and eligibility
   under the write transaction; do not render a stale selection. Persist sheet allocation
   before GPU work and retain it across interruptions.
-- `pipeline/worker.py` prepares the same portrait prompt for dry-run previews, encoding
-  upcoming jobs and drawing. Preview reads or samples a sheet without storing it. A
+- `pipeline/worker.py` uses one preparation (`portrait_setup.prepare_portrait`) for dry-run
+  previews, encoding upcoming jobs and drawing. Preview reads or samples a sheet without storing it. A
   running job uses the sheet assigned by `persistence/jobs.py`.
 - Sync ingestion, planning and manual actions use the settings current inside the write
   transaction (`read_settings`). Settings changes, Undo and Redo reclassify stored facts in
@@ -57,6 +59,9 @@ Use the web/datasource guides for HTTP, adapters and bundled kit data; use
 - Commit the pending publication with the sync. In `pipeline/publish.py`,
   `publish_active` clears that marker only after publishing the active pack succeeds.
   The CLI publish command, worker and restore action call `publish_pack` for a selected career.
+  `pipeline/pack_files.py` owns the pack paths, `_guard`, and atomic writes; every write
+  or delete under `graphics/kitshot/` goes through its `_guard` (`pack_plan.py` decides
+  eligibility and the diff, `pack_encoding.py` makes the PNG bytes).
 - When holding both locks, take the publish lock before the database transaction. Encode
   and write pictures outside long transactions (`stage_pictures`); the publish transaction
   holds SQLite's write lock only for checks and mappings, or syncs time out behind it.

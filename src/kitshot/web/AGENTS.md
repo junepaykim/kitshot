@@ -22,8 +22,10 @@ uv run --no-sync ruff check src/kitshot/web
 - Each request or blocking work function owns and closes its SQLite connection.
   Put blocking operations behind `run_in_threadpool`; never share a request connection
   with long-lived services.
-- `queries.py` builds page read models and handles roster query strings.
-  `persistence/player_queries.py` owns roster filtering, ordering and pagination in SQLite.
+- `queries.py` builds page read models; `filters.py` owns URL filters and pagination for
+  Players, Gallery and My Club; `settings_view.py` owns the settings pages' live parts and
+  view helpers, keeping `routes/settings.py` to request handling. Import each from its owner
+  (no re-export shims). `persistence/player_queries.py` owns roster filtering, ordering and pagination in SQLite.
   Read photo counts and scan status from `persistence/photo_index.py`.
   Mutations use pipeline/settings-history APIs. Wake the worker after changes that affect its queue.
 
@@ -40,7 +42,12 @@ uv run --no-sync ruff check src/kitshot/web
 - Settings autosaves are serialized and send only dirty fields. Preserve edits made while
   a save is in flight; undo/redo/reset wait for pending saves. Basic (`/settings`) and
   Advanced (`/settings/advanced`) share one history; presets live in `core/presets.py`.
-- Keep template `data-*` attributes aligned with `static/app.js`; a live part has
+- `base.html` loads six flat scripts under `static/` in order with `defer`:
+  `app-core.js` (texts, shared helpers; load first), `app-live.js`, `app-ui.js`,
+  `app-lightbox.js`, `app-settings.js`, `app-club.js`; `_custom_portraits.html` loads
+  `custom-portraits.js` and `custom-portraits.css`. Put new code in the file that owns its
+  feature; no bundler or modules. `style.css` stays one file.
+- Keep template `data-*` attributes aligned with the `static/app-*.js` scripts; a live part has
   `data-refresh`, `data-topic` and `data-rev` (`web/live.py`), and the career marker reloads
   the page after the first sync. A `data-pictures` section's cards are merged by `data-id`.
   Asset URLs include `static_version`.

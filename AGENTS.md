@@ -35,7 +35,6 @@ Local guides add only directory-specific instructions; commands below use the re
 | Path | Responsibility / local guide |
 |---|---|
 | `src/kitshot/` | Python implementation; [guide](src/kitshot/AGENTS.md). |
-| `src/facegen/` | Entry points older installs still start; forward to `kitshot` only. |
 | `src/kitshot/core/` | Plain records, classification, sheets, prompts and planning. |
 | `src/kitshot/{persistence,pipeline,render}/` | Storage, application operations, image generation/QC. |
 | `src/kitshot/{runtime,platform,setup,desktop}/` | Services/processes, OS adapters, installation and Windows shell. |
@@ -101,8 +100,7 @@ Windows GUI acceptance. Do not synchronize dependencies just to run a check.
 1. **Never modify saves.** Do not write, move or delete anything in FM27's `games/`.
    Copy a save to `data/snapshots/` and parse the copy.
 2. **Stay in our graphics folder.** Under the FM27 user folder, write only inside
-   `graphics/kitshot/`; never edit/delete other packs. Our own pre-rename folder,
-   `graphics/facegen/`, may only be removed whole (Phase 17o).
+   `graphics/kitshot/`; never edit/delete other packs.
 3. **Content is fixed.** Fully clothed, non-sexual sports portraits only. No setting,
    prompt, wardrobe or pose may weaken this; never publish an image that failed QC.
 4. **Ask before large downloads.** Get approval before model weights or GPU libraries.
