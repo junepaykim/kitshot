@@ -8,15 +8,19 @@ settings/manual-request UI; Windows adds a tray and pywebview window.
 
 ## Project references and workflow
 
-Read the relevant sections before changing behavior:
+Read the relevant sections before changing behavior (start with `docs/README.md` for routing):
 
 | Local document | Authority |
 |---|---|
-| `docs/spec.md` | Source of truth over code; raise any conflict. |
-| `docs/architecture.md` | Data flow, database and file formats. |
-| `docs/implementation-plan.md` | Current phase, tasks and exit tests; keep status here. |
-| `docs/research.md` | Verified save-format, model and platform facts. |
-| `docs/decisions.md` | User decisions versus proposals and open questions. |
+| `docs/README.md` | Entry point and directory-to-doc routing table. |
+| `docs/spec/` | Source of truth over code; raise any conflict. |
+| `docs/architecture/` | System design, data flow, database and file formats. |
+| `docs/decisions/` | Active user decisions, proposals and open questions. |
+| `docs/research/` | Verified save-format, model and platform facts (`README.md` maps legacy section numbers). |
+| `docs/status/implementation-plan.md` | Current status, remaining tasks and unverified checks; keep status here. |
+
+`docs/plans/` holds active one-off plans only; `docs/archive/` is historical and excluded
+from default reading.
 
 - Work on the current phase or the user's explicitly requested task. Tick tasks as they
   land; advance the phase only after its exit test passes.
@@ -103,8 +107,9 @@ Windows GUI acceptance. Do not synchronize dependencies just to run a check.
    prompt, wardrobe or pose may weaken this; never publish an image that failed QC.
 4. **Ask before large downloads.** Get approval before model weights or GPU libraries.
 5. **Pin `fmsave` exactly** in `pyproject.toml`. An intentional bump requires Phase 0.1
-   checks and a result in `docs/research.md`.
+   checks and a result in `docs/research/fm-save-and-data.md`.
 6. **Nothing leaves this PC.** Do not upload saves, player data or pictures.
 7. **Keep generated data out of git:** root `data/`, models, pictures and saves.
-   Only small made-up README samples in `docs/images/` are excepted. `docs/*.md` stays
-   ignored and must never be added back to git; bundled `src/kitshot/data/` is source data.
+   Only small made-up README samples in `docs/images/` are excepted. `docs/` stays
+   ignored except `docs/images/` and must never be added back to git; bundled
+   `src/kitshot/data/` is source data.
