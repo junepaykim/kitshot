@@ -120,11 +120,11 @@ def test_closing_with_the_box_ticked_turns_the_switch_off(env: Env) -> None:
     with env.client() as client:
         assert client.post("/whats-new/seen", data={"auto": "0"}).status_code == 204
         assert env.show_setting() is False
-        env.install("0.3.1")  # newer notes, but the switch is off
+        env.install("0.4.0")  # newer notes, but the switch is off
     with env.client() as client:
         assert not opens(client)
         assert "data-wn-hide checked" in (unescape(client.get("/players").text))
-    assert whats_new.last_seen(env.data_dir) == "0.3.1"  # recorded quietly
+    assert whats_new.last_seen(env.data_dir) == "0.4.0"  # recorded quietly
 
 
 def test_the_switch_off_never_opens_it(env: Env) -> None:
@@ -194,3 +194,20 @@ def test_the_bundled_notes_have_both_languages() -> None:
     for release in notes:
         assert release.lines("en") and release.lines("ko"), release.version
         assert [k for k, _ in release.lines("en")] == [k for k, _ in release.lines("ko")]
+
+
+def test_v040_upgrade_renders_all_note_groups_in_both_languages(
+    config_file: Path, tmp_path: Path
+) -> None:
+    env = Env(config_file, tmp_path, "0.3.0")
+    with env.client():
+        pass
+    env.install("0.4.0")
+    with env.client() as client:
+        assert opens(client)
+        en = unescape(client.get("/players").text)
+        ko = unescape(client.get("/players", headers=KOREAN_WINDOWS).text)
+    for heading in ("What's new in v0.4.0", "New", "Improved", "Default changes", "Fixed", "Notes"):
+        assert f">{heading}" in en or heading in en
+    for heading in ("v0.4.0 새로운 점", "새 기능", "개선", "기본 설정 변경", "수정", "참고 사항"):
+        assert heading in ko

@@ -1364,7 +1364,9 @@ ok = "확인"
 [whats_new.kind]
 new = "새 기능"
 improved = "개선"
+changed = "기본 설정 변경"
 fixed = "수정"
+notes = "참고 사항"
 
 [worker.reason]
 draining = "백그라운드 작업을 마무리하고 있습니다."

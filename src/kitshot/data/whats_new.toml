@@ -1,25 +1,74 @@
 # What's new in each release, shown once after an update (and from the version in the sidebar).
 # Short, user-facing lines only, in English ("en") and Korean ("ko"); groups: new, improved,
-# fixed. A release with no lines opens no window. Newest first; keep `version` as X.Y.Z and
-# `date` as YYYY-MM-DD (leave it out until the release is out).
+# changed, fixed, notes. A release with no lines opens no window. Newest first; keep `version`
+# as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
-version = "0.3.1"
+version = "0.4.0"
+date = "2026-12-01"
 
 [release.en]
 new = [
-  "A What's new window after each update. Click the version in the sidebar to open it again.",
+  "My Club page: manage First Team, Youth, Loans, Staff, and Academy Alumni in one place with search, filters, sorting, and bulk actions. You can also set squads to Manual only (-), check club kits, and redraw portraits made with older kit info in one click.",
+  "Use your own portraits (Custom portraits): drag and drop a JPG, PNG, or WebP photo onto a portrait (or search by name or FM ID), crop and zoom, preview the FM thumbnail, and optionally remove the background. Saved custom photos stay locked from AI redraws and aging until removed.",
+  "Football selection: choose Men, Women, or All under Settings → Advanced → Cutoffs (applies from the next sync).",
+]
+improved = [
+  "Redesigned Player page: portrait beside club, age, group, and status; Redraw and New face placed first with Send to Review and Remove picture separated; group pins apply immediately; selectable candidates show \"Use this picture\".",
+  "Better realistic portraits for women: RealVisXL and Z-Image-Turbo now draw women looking their actual age and more naturally.",
+  "Faster portrait generation: background removal, saving, and FM graphics pack updates run in the background while the next portrait is drawn, and generation and prompt preparation are optimized across Animagine XL, RealVisXL, and Z-Image-Turbo.",
+  "\"Hide CA/PA\" moved to Settings → Advanced → System → Language and look, replacing the old Players page checkbox.",
+  "Smarter Review badge: the sidebar count now tracks only items added since you last opened Review and clears cleanly once checked.",
+  "More age looks for staff and media, and tidier Settings controls for automatic age ranges and Storage deletion.",
+]
+changed = [
+  "Existing photos at your club (FM27 and facepacks) are now protected by default. Enable \"Replace FM27 / facepack photos at my club\" at the top of My Club (or in Settings → Basic) to replace them as before.",
+  "Pre-existing players without a photo at other clubs are now off by default. Turn \"Existing players with no photo\" back on in Settings → Basic to include them automatically.",
+  "\"Hide CA/PA\" is now on by default. Turn it off in Settings → Advanced → System → Language and look if you want to see CA/PA.",
 ]
 fixed = [
-  "Fixed a black loading screen that could keep the dashboard from opening on Windows.",
+  "Fixed a Windows startup issue that could leave the dashboard stuck on a black loading screen.",
+  "\"Generate now\" now applies only to the career currently on screen; other careers keep their normal schedule.",
+  "If a tracked player transfers while their portrait is being drawn, their new-kit portrait is queued automatically once the current job finishes.",
+  "Known staff roles are preserved when a save read returns incomplete staff data.",
+  "Fixed journalist portraits in FM27 showing on a different journalist or not at all. Existing pictures move to the right journalist automatically, with no redraw.",
+  "Publishing or restoring an AI portrait now verifies passing quality-check records. Older unverified entries are withdrawn from the FM pack while keeping history; custom photos keep priority.",
+  "Exports and internal Kitshot files are checked before writing so they can never accidentally be saved inside your FM27 user folder.",
+]
+notes = [
+  "Database upgrade: 0.4.0 upgrades your local database to a new format automatically. Older versions (0.3.x and below) cannot open an upgraded database.",
 ]
 
 [release.ko]
 new = [
-  "업데이트하면 새로운 점을 한 번 보여줍니다. 사이드바의 버전을 누르면 다시 볼 수 있습니다.",
+  "내 구단 페이지 추가: 전체·1군·유스·임대·스태프·유스 출신을 한곳에서 검색·필터·정렬하고 일괄 작업할 수 있습니다. 팀별로 ‘선택한 선수만 (-)’을 설정하거나, 구단 유니폼 정보 확인 및 예전 유니폼 초상화 일괄 다시 그리기도 지원합니다.",
+  "내 사진 직접 등록 (커스텀 초상화): JPG·PNG·WebP 사진을 선수 초상화 위에 끌어다 놓거나 이름·FM 고유 ID로 검색해 등록할 수 있습니다. 정사각형 크롭·확대, FM 썸네일 미리보기, 배경 제거를 지원하며, 저장한 사진은 커스텀 해제 전까지 AI 재생성·노화 업데이트에 덮어쓰이지 않습니다.",
+  "대상 축구 선택: 설정 → 고급 → 선정 기준에서 남자·여자·모두 중 선택할 수 있습니다(다음 동기화부터 적용).",
+]
+improved = [
+  "선수 상세 페이지 개편: 초상화 옆에 구단·나이·그룹·현재 진행 상태를 한눈에 정리했고, ‘다시 그리기’·‘새 얼굴’을 앞에 두고 ‘검토로 보내기’·‘그림 지우기’는 분리했습니다. 그룹 고정은 선택 즉시 적용되며, 선택할 수 있는 후보 그림에 ‘이 그림으로 바꾸기’ 안내가 표시됩니다.",
+  "실사 모델의 여성 초상화 개선: RealVisXL과 Z-Image-Turbo에서 여성 초상화가 실제 나이에 어울리는 모습으로 더 자연스럽게 그려집니다.",
+  "초상화 생성 속도 향상: 배경 제거·파일 저장·FM 그래픽 팩 반영을 다음 초상화를 그리는 동안 백그라운드에서 함께 처리하며, Animagine XL·RealVisXL·Z-Image-Turbo의 생성과 프롬프트 준비 과정을 최적화했습니다.",
+  "‘CA/PA 숨기기’를 설정으로 통합: 기존 선수 페이지의 ‘CA/PA 표시’ 체크박스 대신 설정 → 고급 → 시스템 → 언어와 화면에서 설정할 수 있습니다.",
+  "검토(Review) 알림 숫자 개선: 사이드바 ‘검토’ 옆 숫자가 마지막으로 검토 페이지를 연 뒤 새로 추가된 항목만 세며, 확인하면 깔끔하게 사라집니다.",
+  "스태프·기자·홍보 담당자용 중년·장년 나이 표현 단계를 추가했고, 설정 화면의 자동 나이 범위 버튼과 저장 공간 삭제 버튼 배치를 정돈했습니다.",
+]
+changed = [
+  "내 구단의 기존 사진(FM27 기본 사진·페이스팩) 보호가 기본값으로 변경되었습니다. 기존처럼 Kitshot 그림으로 대체하려면 내 구단 상단의 ‘내 구단의 FM27·페이스팩 사진 대체’ 또는 설정 → 기본에서 켜세요.",
+  "다른 구단의 ‘사진 없는 기존 선수’ 자동 생성이 기본 꺼짐으로 변경되었습니다. 사진 없는 실존 선수도 자동으로 그리려면 설정 → 기본에서 ‘사진 없는 기존 선수’를 켜세요.",
+  "‘CA/PA 숨기기’가 기본 켜짐으로 변경되었습니다. CA/PA를 보고 싶다면 설정 → 고급 → 시스템 → 언어와 화면에서 끌 수 있습니다.",
 ]
 fixed = [
-  "Windows에서 대시보드를 열 때 검은 로딩 화면에서 멈추는 문제를 수정했습니다.",
+  "Windows에서 Kitshot을 실행할 때 검은 로딩 화면에서 멈추며 대시보드가 열리지 않던 문제를 수정했습니다.",
+  "‘생성 시작’ 버튼이 현재 보고 있는 커리어에만 적용되도록 수정했습니다. 다른 커리어는 원래 스케줄을 유지합니다.",
+  "연동 중인 선수의 초상화를 그리는 도중 이적해도 현재 작업이 끝나자마자 새 유니폼 초상화가 자동으로 대기열에 등록됩니다.",
+  "세이브 동기화 중 스태프 정보가 일부만 읽히더라도 기존에 알려진 스태프 직책이 사라지지 않도록 수정했습니다.",
+  "FM27에서 기자 초상화가 다른 기자에게 붙거나 아예 보이지 않던 문제를 수정했습니다. 이미 그린 그림은 다시 그리지 않고 해당 기자에게 자동으로 옮겨집니다.",
+  "AI 초상화를 FM27에 반영하거나 이전 그림으로 되돌릴 때 품질 검사 통과 여부를 확인합니다. 통과 기록이 없는 예전 그림은 FM27 팩에서 제외되며(원본 기록 유지), 직접 등록한 커스텀 사진은 그대로 우선 적용됩니다.",
+  "내보내기 파일이나 Kitshot 내부 데이터가 실수로 FM27 사용자 폴더 안에 저장되지 않도록 보호 검사를 추가했습니다.",
+]
+notes = [
+  "데이터 업그레이드: 0.4.0을 실행하면 내부 데이터가 새 형식으로 자동 업그레이드되며, 이후 이전 버전(0.3.x 이하)에서는 데이터를 다시 열 수 없습니다.",
 ]
 
 [[release]]

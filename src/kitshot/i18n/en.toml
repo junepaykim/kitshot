@@ -1364,7 +1364,9 @@ ok = "Got it"
 [whats_new.kind]
 new = "New"
 improved = "Improved"
+changed = "Default changes"
 fixed = "Fixed"
+notes = "Notes"
 
 [worker.reason]
 draining = "Finishing background work."
