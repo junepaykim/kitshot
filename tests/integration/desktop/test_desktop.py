@@ -25,11 +25,11 @@ from support.paths import TESTS
 from support.processes import has_exited
 
 from kitshot.cli import Gpu, main
-from kitshot.desktop import instance
+from kitshot.desktop import app_exe, app_icon, instance, shortcuts
 from kitshot.desktop import shell as desktop
-from kitshot.desktop.app_controller import AppController, Notice, View
+from kitshot.desktop.app_controller import AppController, Notice, StartupSwitch, View
 from kitshot.desktop.app_window import NO_WEBVIEW2
-from kitshot.runtime.composition import CannotStart, port_answers
+from kitshot.runtime.composition import CannotStart, Runtime, ServerThread, port_answers
 
 
 @pytest.fixture(autouse=True)
@@ -412,14 +412,90 @@ def test_started_in_the_tray_the_window_waits_hidden(config_file: Path) -> None:
     app.quit()
 
 
+@pytest.mark.parametrize(("mode", "change"), [("app", "version"), ("tray", "icon")])
+def test_windows_refreshes_the_launcher_once_before_children_start(
+    mode: str,
+    change: str,
+    config_file: Path,
+    launcher_scripts: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target, stamp = launcher_scripts / app_exe.APP_EXE, launcher_scripts / app_exe.STAMP
+    target.write_bytes(b"old copy")
+    data = config_file.parent / "data"
+    icon = app_icon.write_ico(data / "app").read_bytes()
+    old_key = app_exe.stamp_key(
+        b"launcher", b"old icon" if change == "icon" else icon, "1" if change == "version" else "2"
+    )
+    stamp.write_text(old_key + "\n", encoding="ascii")
+    folder = tmp_path / "Startup"
+    folders = {"startup": str(folder)} if mode == "app" else {}
+    monkeypatch.setattr(shortcuts, "windows_folders", lambda: folders)
+    monkeypatch.setattr(shortcuts, "_version", lambda: "2")
+
+    calls: list[str] = []
+    record = Record()
+    shell = record.shell()
+    ensure = app_exe.ensure
+
+    def ensure_before_window(scripts_dir: Path, icon_path: Path, version: str) -> Path | None:
+        result = ensure(scripts_dir, icon_path, version)
+        assert result == target and target.read_bytes() == icon + b"2"
+        key = app_exe.stamp_key(b"launcher", icon, "2")
+        assert stamp.read_text(encoding="ascii") == key + "\n"
+        assert record.windows == []
+        calls.append("ensure")
+        return result
+
+    def startup(data_dir: Path, config: Path | None) -> StartupSwitch | None:
+        assert (data_dir, config) == (data, config_file)
+        calls.append("startup")
+        return desktop._startup_switch(data_dir, config, os_name="nt")
+
+    shell.startup = startup
+    monkeypatch.setattr(app_exe, "ensure", ensure_before_window)
+    monkeypatch.setattr(ServerThread, "start", lambda self: calls.append("server"))
+    monkeypatch.setattr(ServerThread, "stop", lambda self: None)
+    monkeypatch.setattr(Runtime, "start", lambda self: calls.append("runtime"))
+    monkeypatch.setattr(FakeTray, "run", lambda self: None)
+    assert desktop.run(mode, args_for(config_file, 8765), gpu=fake_gpu(), shell=shell) == 0
+    assert calls == ["server", "startup", "ensure", "runtime"]
+    assert len(record.windows) == (1 if mode == "app" else 0)
+    switch = record.trays[0].controller.startup
+    if folders:
+        assert isinstance(switch, shortcuts.StartupShortcut)
+        assert switch.path == folder / shortcuts.LINK_NAME and switch.shortcut.target == str(target)
+    else:
+        assert switch is None
+
+
+def test_windows_startup_survives_an_app_icon_write_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def cannot_write_icon(data_dir: Path, config: Path | None) -> shortcuts.AppPaths:
+        raise OSError("icon folder is read-only")
+
+    monkeypatch.setattr(shortcuts, "this_app", cannot_write_icon)
+    monkeypatch.setattr(desktop.logger, "propagate", True)
+    with caplog.at_level(logging.WARNING, logger="kitshot"):
+        assert desktop._startup_switch(tmp_path, None, os_name="nt") is None
+    assert any(
+        r.levelno == logging.WARNING and "icon folder is read-only" in r.getMessage()
+        for r in caplog.records
+    )
+
+
 def test_a_port_in_use_stops_before_anything_starts(config_file: Path) -> None:
     record = Record()
+    shell = record.shell()
+    shell.startup = lambda *_: pytest.fail("a port conflict must precede launcher refresh")
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))
         taken.listen()
         port = int(taken.getsockname()[1])
         with pytest.raises(CannotStart, match="Another program already answers"):
-            desktop.run("app", args_for(config_file, port), gpu=fake_gpu(), shell=record.shell())
+            desktop.run("app", args_for(config_file, port), gpu=fake_gpu(), shell=shell)
     assert record.trays == [] and record.windows == []
     assert not instance.held_elsewhere(config_file.parent / "data")
 

@@ -38,7 +38,6 @@ def _iso(d: date | None) -> str | None:
 class _PlayerRow(NamedTuple):
     """Named snapshot facts in the players table; booleans use SQLite integers."""
 
-    career_id: int
     unique_id: int
     name: str
     birth_date: str | None
@@ -61,8 +60,6 @@ class _PlayerRow(NamedTuple):
     first_club_id: int | None
     academy: int
     present: int
-    first_seen_sync: int
-    last_seen_sync: int
     is_staff: int
     staff_job: str | None
     youth_team: int
@@ -74,8 +71,20 @@ class _PlayerRow(NamedTuple):
     fm_skin_tone: int | None = None
     fm_hair_colour: int | None = None
 
+    def upsert_values(self, career_id: int, sync_id: int) -> tuple[int | str | None, ...]:
+        return (career_id, *self[:_SYNC_STAMPS_AT], sync_id, sync_id, *self[_SYNC_STAMPS_AT:])
 
-_PLAYER_COLUMNS = _PlayerRow._fields
+
+# The existing INSERT layout places the sync stamps immediately after present.
+# Keep them out of the fact tuple so equality compares only the saved person.
+_SYNC_STAMPS_AT = _PlayerRow._fields.index("present") + 1
+_PLAYER_COLUMNS = (
+    "career_id",
+    *_PlayerRow._fields[:_SYNC_STAMPS_AT],
+    "first_seen_sync",
+    "last_seen_sync",
+    *_PlayerRow._fields[_SYNC_STAMPS_AT:],
+)
 _KEEP_ON_UPDATE = {"career_id", "unique_id", "first_seen_sync"}
 _UPSERT_PLAYER = (
     f"INSERT INTO players ({', '.join(_PLAYER_COLUMNS)})"
@@ -85,11 +94,11 @@ _UPSERT_PLAYER = (
 )
 
 
-def _nation(read: int | None, old: sqlite3.Row | None) -> int | None:
+def _nation(read: int | None, old: _PlayerRow | None) -> int | None:
     """The nation read now, or the one an earlier sync read when this one could not."""
     if read is not None:
         return read
-    return old["nation"] if old is not None else None
+    return old.nation if old is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +112,9 @@ class IngestStats:
     """The cutoff scopes found ("league", "above", "below", "continental") and their
     competitions; a scope not found is left out."""
     club_changes: dict[str, int] = field(default_factory=dict)
+    players_upserted: int = 0
+    players_marked_absent: int = 0
+    clubs_upserted: int = 0
 
 
 def found_scopes(
@@ -158,27 +170,36 @@ def _leagues_read(snapshot: Snapshot, elig: Eligibility) -> _Leagues:
     )
 
 
-def _leagues_kept(conn: sqlite3.Connection, career_id: int, my_club: int | None) -> _Leagues | None:
+class _ClubRow(NamedTuple):
+    club_id: int
+    name: str
+    gender: str
+    nation_id: int | None
+    in_my_league: int
+    continental: int
+    reputation: int | None
+    league_id: int | None
+    league_offset: int | None
+
+
+def _leagues_kept(
+    conn: sqlite3.Connection, career_id: int, my_club: int | None, clubs: dict[int, _ClubRow]
+) -> _Leagues | None:
     """The leagues the last sync stored, for a save whose competitions could not be read.
 
     None when there are none to keep: no league was found before, or my club is not in it
     (a new job elsewhere), so the stored leagues are not mine. Then nothing is in my league.
     """
-    rows = conn.execute(
-        "SELECT club_id, in_my_league, continental, league_id, league_offset FROM clubs"
-        " WHERE career_id = ?",
-        (career_id,),
-    ).fetchall()
-    league = {r["club_id"] for r in rows if r["in_my_league"]}
+    league = {r.club_id for r in clubs.values() if r.in_my_league}
     if my_club is None or my_club not in league:
         return None
     return _Leagues(
         league_clubs=league,
-        continental_clubs={r["club_id"] for r in rows if r["continental"]},
+        continental_clubs={r.club_id for r in clubs.values() if r.continental},
         ladder_clubs={
-            r["club_id"]: (r["league_id"], r["league_offset"])
-            for r in rows
-            if r["league_id"] is not None
+            r.club_id: (r.league_id, r.league_offset)
+            for r in clubs.values()
+            if r.league_id is not None
         },
         scopes={scope: s.competitions for scope, s in league_stats.load(conn, career_id).items()},
         kept=True,
@@ -189,7 +210,7 @@ def _count_club_changes(
     counts: dict[str, int],
     my_club: int,
     player: PlayerRecord,
-    old: sqlite3.Row | None,
+    old: _PlayerRow | None,
 ) -> None:
     """Compare the contract club and the club the player represents, independently."""
     club, parent = player.club_id, player.loan_parent_club_id
@@ -203,7 +224,7 @@ def _count_club_changes(
             counts["new_players"] += 1
         return
 
-    old_club, old_parent = old["club_id"], old["loan_parent_club_id"]
+    old_club, old_parent = old.club_id, old.loan_parent_club_id
     was_owned = (old_parent if old_parent is not None else old_club) == my_club
     was_on_loan_here = old_club == my_club and old_parent is not None and not was_owned
     if owned and not was_owned:
@@ -220,7 +241,7 @@ def _count_club_changes(
 def _identity(
     career: Career,
     unique_id: int,
-    old: sqlite3.Row | None,
+    old: _PlayerRow | None,
     first_sync: bool,
     elig: Eligibility,
     club: ClubRecord | None,
@@ -228,12 +249,52 @@ def _identity(
     newgen = is_newgen(
         unique_id,
         career.newgen_min_id,
-        previously_newgen=bool(old and old["is_newgen"]),
+        previously_newgen=bool(old and old.is_newgen),
         first_seen_mid_career=old is None and not first_sync,
     )
     # Without a known club (for example, a free agent), keep the last scope.
-    in_scope = elig.counts(club.gender) if club is not None else bool(old and old["in_scope"])
+    in_scope = elig.counts(club.gender) if club is not None else bool(old and old.in_scope)
     return int(newgen), int(in_scope)
+
+
+@dataclass(slots=True)
+class IngestPlan:
+    """Differences against one career's last sync. Apply only while that baseline is current."""
+
+    career_id: int
+    players: dict[int, _PlayerRow]
+    vanished: list[tuple[int, int]]
+    clubs: dict[int, _ClubRow]
+    stats: IngestStats
+
+    @property
+    def changed_player_ids(self) -> set[int]:
+        return set(self.players).union(uid for _, uid in self.vanished)
+
+    def apply(self, conn: sqlite3.Connection, sync_id: int) -> IngestStats:
+        if self.players:
+            conn.executemany(
+                _UPSERT_PLAYER,
+                (row.upsert_values(self.career_id, sync_id) for row in self.players.values()),
+            )
+        if self.vanished:
+            conn.executemany(
+                "UPDATE players SET present = 0 WHERE career_id = ? AND unique_id = ?",
+                self.vanished,
+            )
+        if self.clubs:
+            conn.executemany(
+                "INSERT INTO clubs (career_id, club_id, name, gender, nation_id, in_my_league,"
+                " continental, reputation, league_id, league_offset)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (career_id, club_id) DO UPDATE SET"
+                " name = excluded.name, gender = excluded.gender, nation_id = excluded.nation_id,"
+                " in_my_league = excluded.in_my_league, continental = excluded.continental,"
+                " reputation = excluded.reputation, league_id = excluded.league_id,"
+                " league_offset = excluded.league_offset",
+                ((self.career_id, *row) for row in self.clubs.values()),
+            )
+        return self.stats
 
 
 def ingest(
@@ -243,7 +304,13 @@ def ingest(
     settings: Settings,
     sync_id: int,
 ) -> IngestStats:
-    """Store the snapshot's clubs and people with the facts classification needs.
+    return prepare_ingest(conn, career, snapshot, settings).apply(conn, sync_id)
+
+
+def prepare_ingest(
+    conn: sqlite3.Connection, career: Career, snapshot: Snapshot, settings: Settings
+) -> IngestPlan:
+    """Find changes to the club and person facts classification needs.
 
     Staff are stored as rows beside the players (`is_staff`), keyed on the same unique ID, and
     so are journalists and press officers (`media_role`). A person who is also a player (a
@@ -254,21 +321,25 @@ def ingest(
     do the other clubs' managers it read, rather than counting as gone.
     """
     cid = career.id
+    cursor = conn.cursor()
+    cursor.row_factory = None
     prev = {
-        r["unique_id"]: r
-        for r in conn.execute(
-            "SELECT unique_id, is_newgen, in_scope, first_club_id, club_id, club_since,"
-            " at_my_club, present, academy, is_staff, media_role, female, nation,"
-            " name, birth_date, loan_parent_club_id, fm_skin_tone, fm_hair_colour FROM players"
-            " WHERE career_id = ?",
-            (cid,),
+        r[0]: _PlayerRow(*r)
+        for r in cursor.execute(
+            f"SELECT {', '.join(_PlayerRow._fields)} FROM players WHERE career_id = ?", (cid,)
+        )
+    }
+    prev_clubs = {
+        r[0]: _ClubRow(*r)
+        for r in cursor.execute(
+            f"SELECT {', '.join(_ClubRow._fields)} FROM clubs WHERE career_id = ?", (cid,)
         )
     }
     first_sync = not prev
     my_club = snapshot.managed_club_id
     elig = settings.eligibility
     leagues = (
-        None if snapshot.competitions_read else _leagues_kept(conn, cid, my_club)
+        None if snapshot.competitions_read else _leagues_kept(conn, cid, my_club, prev_clubs)
     ) or _leagues_read(snapshot, elig)
     league_clubs, continental_clubs = leagues.league_clubs, leagues.continental_clubs
     game_date = snapshot.meta.game_date
@@ -281,7 +352,18 @@ def ingest(
     )
     club_changes = dict.fromkeys(CLUB_CHANGE_NUMBERS, 0)
 
-    rows = []
+    changed_rows: dict[int, _PlayerRow] = {}
+    seen_uids: set[int] = set()
+
+    def compare(row: _PlayerRow) -> None:
+        uid = row.unique_id
+        if row != prev.get(uid):
+            changed_rows[uid] = row
+        else:
+            # A later copy of a duplicate UID can even restore the original facts.
+            changed_rows.pop(uid, None)
+        seen_uids.add(uid)
+
     arrivals = 0
     for p in snapshot.players:
         old = prev.get(p.unique_id)
@@ -293,8 +375,8 @@ def ingest(
         )
         # "First seen at my club" only counts for players who appear after the first sync;
         # on the first sync, only home-grown data establishes academy membership.
-        first_club = old["first_club_id"] if old else (None if first_sync else p.club_id)
-        academy = bool(old and old["academy"]) or (
+        first_club = old.first_club_id if old else (None if first_sync else p.club_id)
+        academy = bool(old and old.academy) or (
             newgen
             and my_club is not None
             and (first_club == my_club or my_club in p.home_grown_club_ids)
@@ -302,46 +384,45 @@ def ingest(
         if (
             at_my_club
             and not first_sync
-            and not (old and old["present"] and old["at_my_club"] and not old["is_staff"])
+            and not (old and old.present and old.at_my_club and not old.is_staff)
         ):
             arrivals += 1
         # When a read is incomplete, keep the last known colours only for the same person.
         # FM may reuse a retired player's ID after an intake.
         dob = _iso(p.birth_date)
         same_person = old is not None and (
-            old["birth_date"] == dob if old["birth_date"] and dob else old["name"] == p.name
+            old.birth_date == dob if old.birth_date and dob else old.name == p.name
         )
         if my_club is not None and compare_roster:
             previous = (
                 old
                 if same_person
                 and old is not None
-                and old["present"]
-                and not old["is_staff"]
-                and old["media_role"] is None
+                and old.present
+                and not old.is_staff
+                and old.media_role is None
                 else None
             )
             _count_club_changes(club_changes, my_club, p, previous)
-        last_skin = old["fm_skin_tone"] if same_person else None
-        last_hair = old["fm_hair_colour"] if same_person else None
+        last_skin = old.fm_skin_tone if same_person else None
+        last_hair = old.fm_hair_colour if same_person else None
         club_since = _club_since(old, p.club_id, p.club_join_date, game_date)
         youth = p.club_id is not None and p.club_id == my_club and p.team_slot not in (None, 0)
         # Old player rows can lack a gender flag. Their previous club can still identify
         # a free agent on the first sync after upgrading.
-        female = old["female"] if old is not None and old["female"] is not None else p.female
+        female = old.female if old is not None and old.female is not None else p.female
         gender_club = club
         if gender_club is None or gender_club.gender == Gender.UNKNOWN:
             parent = p.loan_parent_club_id
             gender_club = snapshot.clubs.get(parent) if parent is not None else None
         if gender_club is not None and gender_club.gender != Gender.UNKNOWN:
             female = gender_club.gender == Gender.WOMEN
-        elif female is None and old is not None and old["club_id"] is not None:
-            previous_club = snapshot.clubs.get(old["club_id"])
+        elif female is None and old is not None and old.club_id is not None:
+            previous_club = snapshot.clubs.get(old.club_id)
             if previous_club is not None and previous_club.gender != Gender.UNKNOWN:
                 female = previous_club.gender == Gender.WOMEN
-        rows.append(
+        compare(
             _PlayerRow(
-                career_id=cid,
                 unique_id=p.unique_id,
                 name=p.name,
                 birth_date=dob,
@@ -354,7 +435,9 @@ def ingest(
                 personality=personality_to_json(p.personality),
                 club_id=p.club_id,
                 loan_parent_club_id=p.loan_parent_club_id,
-                home_grown_club_ids=json.dumps(list(p.home_grown_club_ids)),
+                home_grown_club_ids=json.dumps(p.home_grown_club_ids)
+                if p.home_grown_club_ids
+                else "[]",
                 club_since=club_since,
                 is_newgen=newgen,
                 in_scope=in_scope,
@@ -364,8 +447,6 @@ def ingest(
                 first_club_id=first_club,
                 academy=int(academy),
                 present=1,
-                first_seen_sync=sync_id,
-                last_seen_sync=sync_id,
                 is_staff=0,
                 staff_job=None,
                 youth_team=int(youth),
@@ -377,52 +458,45 @@ def ingest(
                 fm_hair_colour=p.fm_hair_colour if p.fm_hair_colour is not None else last_hair,
             )
         )
-    staff_rows = _staff_rows(
-        career, snapshot, elig, sync_id, prev, first_sync, league_clubs, continental_clubs
-    )
-    staff_arrivals = sum(
-        1
-        for r in staff_rows
-        if not first_sync
-        and r.at_my_club
-        and not ((old := prev.get(r.unique_id)) and old["present"] and old["at_my_club"])
-    )
-    rows.extend(staff_rows)
-    rows.extend(_media_rows(career, snapshot, sync_id, prev))
-    conn.executemany(_UPSERT_PLAYER, rows)
-    # People a reader could not read this time are left as they were, not counted as gone:
-    # without the competitions, the other clubs' managers could not be picked out.
-    conn.execute(
-        "UPDATE players SET present = 0 WHERE career_id = ? AND last_seen_sync != ?"
-        + ("" if snapshot.staff_read else " AND is_staff = 0")
-        + ("" if snapshot.media_read else " AND media_role IS NULL")
-        + (" AND NOT (is_staff = 1 AND at_my_club = 0)" if leagues.kept else ""),
-        (cid, sync_id),
-    )
-    conn.executemany(
-        "INSERT INTO clubs (career_id, club_id, name, gender, nation_id, in_my_league, continental,"
-        " reputation, league_id, league_offset) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT (career_id, club_id) DO UPDATE SET"
-        " name = excluded.name, gender = excluded.gender, nation_id = excluded.nation_id,"
-        " in_my_league = excluded.in_my_league, continental = excluded.continental,"
-        " reputation = excluded.reputation, league_id = excluded.league_id,"
-        " league_offset = excluded.league_offset",
-        [
-            (
-                cid,
-                c.club_id,
-                c.name,
-                c.gender.value,
-                c.nation_id,
-                int(c.club_id in league_clubs),
-                int(c.club_id in continental_clubs),
-                c.reputation,
-                *leagues.ladder_clubs.get(c.club_id, (None, None)),
-            )
-            for c in snapshot.clubs.values()
-        ],
-    )
-    return IngestStats(
+    staff_arrivals = 0
+    for row in _staff_rows(
+        career, snapshot, elig, prev, first_sync, league_clubs, continental_clubs, seen_uids
+    ):
+        old = prev.get(row.unique_id)
+        if not first_sync and row.at_my_club and not (old and old.present and old.at_my_club):
+            staff_arrivals += 1
+        compare(row)
+    for row in _media_rows(snapshot, prev, seen_uids):
+        compare(row)
+
+    # Readers that failed cannot report departures. Without competitions, this also
+    # applies to the other clubs' managers when keeping the previous leagues.
+    vanished = [
+        (cid, uid)
+        for uid, old in prev.items()
+        if uid not in seen_uids
+        and old.present
+        and (snapshot.staff_read or not old.is_staff)
+        and (snapshot.media_read or old.media_role is None)
+        and not (leagues.kept and old.is_staff and not old.at_my_club)
+    ]
+    changed_clubs = {}
+    for club in snapshot.clubs.values():
+        club_row = _ClubRow(
+            club.club_id,
+            club.name,
+            club.gender.value,
+            club.nation_id,
+            int(club.club_id in league_clubs),
+            int(club.club_id in continental_clubs),
+            club.reputation,
+            *leagues.ladder_clubs.get(club.club_id, (None, None)),
+        )
+        if club_row != prev_clubs.get(club.club_id):
+            changed_clubs[club.club_id] = club_row
+        else:
+            changed_clubs.pop(club.club_id, None)
+    stats = IngestStats(
         first_sync,
         len(league_clubs),
         len(continental_clubs),
@@ -430,16 +504,20 @@ def ingest(
         staff_arrivals,
         leagues.scopes,
         club_changes,
+        players_upserted=len(changed_rows),
+        players_marked_absent=len(vanished),
+        clubs_upserted=len(changed_clubs),
     )
+    return IngestPlan(cid, changed_rows, vanished, changed_clubs, stats)
 
 
 def _club_since(
-    old: sqlite3.Row | None, club_id: int | None, joined: date | None, game_date: date | None
+    old: _PlayerRow | None, club_id: int | None, joined: date | None, game_date: date | None
 ) -> str | None:
     """When the person arrived at their club: kept while they stay, else the join date, never
     after the in-game date (the save holds some join dates still to come)."""
-    if old is not None and old["club_id"] == club_id and old["club_since"]:
-        return old["club_since"]
+    if old is not None and old.club_id == club_id and old.club_since:
+        return old.club_since
     arrived = joined or game_date
     if arrived and game_date and arrived > game_date:
         arrived = game_date
@@ -450,15 +528,14 @@ def _staff_rows(
     career: Career,
     snapshot: Snapshot,
     elig: Eligibility,
-    sync_id: int,
-    prev: dict[int, sqlite3.Row],
+    prev: dict[int, _PlayerRow],
     first_sync: bool,
     league_clubs: Collection[int],
     continental_clubs: Collection[int],
+    players: set[int],
 ) -> list[_PlayerRow]:
     """Snapshot facts for my staff and league managers."""
     my_club = snapshot.managed_club_id
-    players = {p.unique_id for p in snapshot.players}
     rows = []
     for s in snapshot.staff:
         if s.unique_id in players:
@@ -468,11 +545,10 @@ def _staff_rows(
         newgen, in_scope = _identity(career, s.unique_id, old, first_sync, elig, club)
         # Without the people reader this time, keep what an earlier sync read.
         female = s.female
-        if female is None and not snapshot.media_read and old and old["female"] is not None:
-            female = bool(old["female"])
+        if female is None and not snapshot.media_read and old and old.female is not None:
+            female = bool(old.female)
         rows.append(
             _PlayerRow(
-                career_id=career.id,
                 unique_id=s.unique_id,
                 name=s.name,
                 birth_date=_iso(s.birth_date),
@@ -492,11 +568,9 @@ def _staff_rows(
                 at_my_club=int(my_club is not None and s.club_id == my_club),
                 in_my_league=int(s.club_id in league_clubs),
                 in_continental=int(s.club_id in continental_clubs),
-                first_club_id=old["first_club_id"] if old else (None if first_sync else s.club_id),
+                first_club_id=old.first_club_id if old else (None if first_sync else s.club_id),
                 academy=0,
                 present=1,
-                first_seen_sync=sync_id,
-                last_seen_sync=sync_id,
                 is_staff=1,
                 staff_job=HUMAN_MANAGER_JOB if s.is_human_manager else s.job,
                 youth_team=0,
@@ -510,7 +584,7 @@ def _staff_rows(
 
 
 def _media_rows(
-    career: Career, snapshot: Snapshot, sync_id: int, prev: dict[int, sqlite3.Row]
+    snapshot: Snapshot, prev: dict[int, _PlayerRow], players_and_staff: set[int]
 ) -> list[_PlayerRow]:
     """Snapshot facts for journalists and my club's press officers.
 
@@ -521,21 +595,22 @@ def _media_rows(
     my_club = snapshot.managed_club_id
     club = snapshot.clubs.get(my_club) if my_club is not None else None
     my_nation = club.nation_id if club is not None else None
-    taken = {p.unique_id for p in snapshot.players} | {s.unique_id for s in snapshot.staff}
+    media_seen: set[int] = set()
     rows = []
     for m in snapshot.media:
         old = prev.get(m.unique_id)
-        if m.unique_id in taken or (
-            not snapshot.staff_read and old is not None and old["is_staff"]
+        if (
+            m.unique_id in players_and_staff
+            or m.unique_id in media_seen
+            or (not snapshot.staff_read and old is not None and old.is_staff)
         ):
             continue
         # The reader lists journalists first. Keep their identity if an officer maps to it.
-        taken.add(m.unique_id)
+        media_seen.add(m.unique_id)
         at_my_club = my_club is not None and m.club_id == my_club
         local = at_my_club if m.role == "press officer" else m.nation_id == my_nation
         rows.append(
             _PlayerRow(
-                career_id=career.id,
                 unique_id=m.unique_id,
                 name=m.name,
                 birth_date=_iso(m.birth_date),
@@ -555,11 +630,9 @@ def _media_rows(
                 at_my_club=int(at_my_club),
                 in_my_league=0,
                 in_continental=0,
-                first_club_id=old["first_club_id"] if old else None,
+                first_club_id=old.first_club_id if old else None,
                 academy=0,
                 present=1,
-                first_seen_sync=sync_id,
-                last_seen_sync=sync_id,
                 is_staff=0,
                 staff_job=None,
                 youth_team=0,

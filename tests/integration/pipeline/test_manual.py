@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
@@ -27,12 +28,12 @@ from PIL import Image
 from kitshot.core.job_records import JobFilter
 from kitshot.datasource import photos
 from kitshot.datasource.kits import load_kits
-from kitshot.persistence import image_checks, image_store, photo_index, publication
+from kitshot.persistence import db, image_checks, image_store, photo_index, publication
 from kitshot.persistence.db import transaction
 from kitshot.persistence.image_store import ImageStore
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import Paths, Settings, set_overrides
-from kitshot.pipeline import manual
+from kitshot.pipeline import manual, publish
 from kitshot.pipeline.custom_portraits import clear_portrait, normalize_picture, set_portrait
 from kitshot.pipeline.manual import ManualError
 from kitshot.pipeline.publish import publish_active
@@ -315,6 +316,113 @@ def test_remove_picture_brings_back_the_games_photo(env: Env) -> None:
     # A new sync does not queue the player again.
     report = run_sync(env.conn, snapshot(world()), env.settings, save_file="career.fm")
     assert env.active(MINE) == [] and not report.enqueued
+
+
+@pytest.mark.parametrize("action", ["manual", "direct"])
+def test_removal_retries_changed_mappings_and_keeps_pack_io_outside_write_lock(
+    env: Env, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    cid, key = env.cid, env.key
+    fm = env.settings.paths.fm_user_dir
+    folder = publish.pack_dir(fm, key)
+    path = env.tmp / "removal.db"
+    with closing(db.connect(path)) as conn, closing(db.connect(path, busy_timeout_ms=0)) as other:
+        env.conn.backup(conn)
+        if action == "direct":
+            publication.mark_worker_due(conn, cid)  # One removal cannot flush other due pictures.
+        expected_generation = 2 if action == "direct" else 1
+        stages = []
+        settings_reads = []
+        repair, unlink, write = publish._repair_officer_pack, Path.unlink, publish.write_config
+        pictures = publish._current_pictures
+
+        def probe(stage):
+            stages.append(stage)
+            assert not conn.in_transaction
+            with transaction(other):
+                assert publication.worker_generation(other, cid) == expected_generation
+                assert other.execute(
+                    "SELECT is_current, published_path FROM images WHERE unique_id=?", (MINE,)
+                ).fetchone()[:] == (0, None)
+                other.execute("UPDATE jobs SET updated_at='busy' WHERE unique_id=?", (MINE,))
+
+        def check_repair(*args):
+            probe("repair")
+            return repair(*args)
+
+        def check_pictures(*args, **kwargs):
+            assert not conn.in_transaction
+            return pictures(*args, **kwargs)
+
+        def read_settings():
+            with transaction(other):
+                other.execute("UPDATE jobs SET updated_at='busy' WHERE unique_id=?", (MINE,))
+                if not settings_reads:
+                    other.execute(
+                        "INSERT INTO settings VALUES ('paths.fm_user_dir', ?, '')",
+                        (json.dumps(str(fm)),),
+                    )
+            # The first settings snapshot still sees the old destination.
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key='paths.fm_user_dir'"
+            ).fetchone()
+            root = Path(json.loads(row[0])) if row else env.tmp / "old-fm"
+            settings_reads.append(root)
+            return replace(env.settings, paths=replace(env.settings.paths, fm_user_dir=root))
+
+        def check_unlink(path, *args, **kwargs):
+            if path == folder / f"{MINE}.png":
+                probe("unlink")
+            return unlink(path, *args, **kwargs)
+
+        def check_config(*args):
+            probe("config")
+            changed = write(*args)
+            if stages.count("config") == 1:
+                # This edit changes the mappings after the first XML is already on disk.
+                with transaction(other):
+                    other.execute("UPDATE players SET pin='never' WHERE unique_id=?", (A_NEWGEN,))
+            return changed
+
+        monkeypatch.setattr(publish, "_repair_officer_pack", check_repair)
+        monkeypatch.setattr(publish, "_current_pictures", check_pictures)
+        monkeypatch.setattr(Path, "unlink", check_unlink)
+        monkeypatch.setattr(publish, "write_config", check_config)
+        if action == "manual":
+            assert manual.remove_picture(
+                conn, cid, key, MINE, env.settings, read_settings=read_settings
+            )
+            assert settings_reads == [env.tmp / "old-fm", fm, fm, fm]
+        else:
+            assert publish.unpublish(conn, cid, key, MINE, fm, data_dir=env.settings.paths.data_dir)
+        assert stages == ["repair", "unlink", "config", "config"]
+        assert publication.worker_generation(conn, cid) == (2 if action == "direct" else None)
+    assert (folder / "config.xml").read_text() == publish.config_xml([])
+
+
+def test_interrupted_manual_removal_recovers_the_retired_png_and_xml(env, monkeypatch):
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    cid, key = env.cid, env.key
+    pack = publish.pack_dir(env.settings.paths.fm_user_dir, key)
+    png = pack / f"{MINE}.png"
+    unlink = Path.unlink
+
+    def interrupt(path, *args, **kwargs):
+        if path == png:
+            raise OSError("interrupted removal")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(Path, "unlink", interrupt)
+        with pytest.raises(OSError, match="interrupted removal"):
+            manual.remove_picture(env.conn, cid, key, MINE, env.settings)
+    assert png.is_file() and env.player(MINE)["pin"] == "never"
+    assert publication.worker_generation(env.conn, cid) == 1
+    report = publish.publish_pack(env.conn, env.settings, cid, key)
+    assert report.withdrawn == 1 and not png.exists()
+    assert (pack / "config.xml").read_text() == publish.config_xml([A_NEWGEN])
+    assert publication.worker_generation(env.conn, cid) is None
 
 
 def test_photo_protection_survives_pin_changes_restart_and_departure(env: Env) -> None:

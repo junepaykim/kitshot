@@ -94,13 +94,13 @@ def create_masker(
     """Load the pinned local checkpoint. No pretrained backbone or remote code is fetched."""
     if model != CUTOUT_MODEL:
         raise ValueError(f"unknown cutout model {model!r}")
+    prepare_environment()
     cache = cache or HubCache(hub_cache_root())
     if not cache.has(CUTOUT_FILE):
         raise FileNotFoundError(
             f"Background removal weights missing or invalid. Run kitshot models "
             f"--model {CUTOUT_MODEL} --download."
         )
-    prepare_environment()
     from safetensors.torch import load_file
 
     from kitshot.render._birefnet import BiRefNetLiteMatting
@@ -117,6 +117,7 @@ def create_masker(
 
 def _custom_mask() -> int:
     """One local CPU matte on binary pipes. The web process can run alongside the GPU worker."""
+    prepare_environment()
     import io
     import os
     import sys

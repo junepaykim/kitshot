@@ -328,6 +328,60 @@ def test_unpublish_removes_file_and_mapping(conn: sqlite3.Connection, tmp_path: 
     assert publish_career(conn, 1, "k", fm, SIZES, data_dir=data).written == 0
 
 
+def test_unpublish_in_a_caller_transaction_recovers_only_after_commit(
+    conn, pack_settings, monkeypatch
+):
+    from kitshot.persistence import db, publication
+    from kitshot.pipeline import publish
+
+    fm, data = pack_settings.paths.fm_user_dir, pack_settings.paths.data_dir
+    _career(conn)
+    _masters(data, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    folder = publish_pack(conn, pack_settings, 1, "k").folder
+    png = folder / "7.png"
+
+    def no_pack_scan(*_):
+        pytest.fail("deferred removal scanned the pack under the caller's write lock")
+
+    for rollback in (True, False):
+        with db.transaction(conn, rollback=rollback), monkeypatch.context() as patch:
+            patch.setattr(publish, "_folder_entries", no_pack_scan)
+            assert not unpublish(conn, 1, "k", 7, fm)
+            assert png.is_file() and publication.worker_generation(conn, 1) == 1
+        assert publication.worker_due(conn) != rollback
+    assert publish_pack(conn, pack_settings, 1, "k").withdrawn == 1
+    assert not png.exists() and not publication.worker_due(conn)
+
+
+@pytest.mark.parametrize("remove", ["withdraw", "unpublish"])
+def test_uppercase_numeric_png_is_reused_replaced_and_removed(conn, pack_settings, remove):
+    fm, data = pack_settings.paths.fm_user_dir, pack_settings.paths.data_dir
+    _career(conn)
+    _masters(data, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    _attach_mask(conn, data, 7)  # The in-place check must read this PNG's header.
+    folder = publish_career(conn, 1, "k", fm, SIZES, data_dir=data).folder
+    png = (folder / "7.png").rename(folder / "7.PNG")
+    if remove == "withdraw":
+        conn.execute("UPDATE images SET published_path=? WHERE unique_id=7", (str(png),))
+
+    same = publish_career(conn, 1, "k", fm, SIZES, data_dir=data)
+    assert (same.written, same.unchanged) == (0, 1)
+    cutout = publish_career(conn, 1, "k", fm, SIZES, data_dir=data, background="cutout")
+    assert cutout.written == 1
+    assert {p.name for p in folder.iterdir()} == {"config.xml", "7.PNG"}
+    with Image.open(png) as image:
+        assert image.mode == "RGBA"
+
+    if remove == "unpublish":
+        assert unpublish(conn, 1, "k", 7, fm)
+    else:
+        conn.execute("INSERT INTO photos VALUES (7,1,0)")
+        assert publish_career(conn, 1, "k", fm, SIZES, data_dir=data).withdrawn == 1
+    assert not png.exists() and (folder / "config.xml").read_text() == config_xml([])
+
+
 @pytest.mark.parametrize("source", ["facepack", "game", "never"])
 def test_protection_withdraws_both_aliases_and_preserves_the_master(
     conn: sqlite3.Connection, tmp_path: Path, source: str
@@ -921,3 +975,716 @@ def test_mask_completed_while_staging_republishes_the_checked_source(
     with Image.open(report.folder / "7.png") as final:
         assert final.mode == "RGBA" and final.getpixel((0, 0))[3] == 0
     assert conn.execute("SELECT published_background FROM images").fetchone()[0] == "cutout"
+
+
+@pytest.mark.parametrize("active", [False, True], ids=["publish-pack", "publish-active"])
+def test_each_publish_plans_once_including_its_new_portraits(
+    conn, pack_settings, monkeypatch, active
+):
+    from kitshot.pipeline import publish
+
+    _career(conn)
+    _masters(pack_settings.paths.data_dir, [7, 8])
+    _image(conn, 7, "c", "masters/7.png")
+    plan = publish._plan
+    scans = 0
+
+    def count_scan(*args, **kwargs):
+        nonlocal scans
+        assert not conn.in_transaction
+        scans += 1
+        return plan(*args, **kwargs)
+
+    monkeypatch.setattr(publish, "_plan", count_scan)
+    for expected_scans, (written, unchanged) in enumerate(((1, 0), (0, 1), (1, 1)), start=1):
+        if expected_scans == 3:
+            _image(conn, 8, "c", "masters/8.png")
+        report = (
+            publish_active(conn, pack_settings)
+            if active
+            else publish_pack(conn, pack_settings, 1, "k")
+        )
+        assert report and (report.written, report.unchanged) == (written, unchanged)
+        assert scans == expected_scans
+
+
+def test_unrelated_writes_during_staging_and_finalization_publish_in_one_pass(
+    pack_settings, tmp_path, monkeypatch
+):
+    from contextlib import closing
+
+    from kitshot.persistence import db, publication
+    from kitshot.pipeline import publish
+
+    database = tmp_path / "state.db"
+    with (
+        closing(db.connect(database)) as conn,
+        closing(db.connect(database, busy_timeout_ms=0)) as other,
+    ):
+        _career(conn)
+        _masters(pack_settings.paths.data_dir, [7])
+        _image(conn, 7, "c", "masters/7.png")
+        publication.mark_pending(conn)
+        publication.mark_worker_due(conn, 1)
+        calls = []
+
+        def interleave(name, sql):
+            original = getattr(publish, name)
+
+            def commit_and_continue(*args, **kwargs):
+                calls.append(name)
+                with db.transaction(other):
+                    other.execute(sql)
+                return original(*args, **kwargs)
+
+            monkeypatch.setattr(publish, name, commit_and_continue)
+
+        interleave("_plan", "UPDATE careers SET updated_at='saved'")
+        interleave(
+            "_write_atomic",
+            "INSERT INTO jobs (career_id, unique_id, kind, group_name, tier, rank, status,"
+            " reason, created_at, updated_at) VALUES (1, 7, 'initial','c', 1, 0, 'done','','','')",
+        )
+        interleave(
+            "write_config",
+            "INSERT INTO traits (career_id, unique_id, version, base_seed, sheet, created_at)"
+            " VALUES (1, 7, 1, 9, '{}', '')",
+        )
+        interleave(
+            "deactivate_packs",
+            "INSERT INTO sync_runs (career_id, started_at, save_file) VALUES (1, '', 'save')",
+        )
+        report = publish_active(conn, pack_settings)
+        assert report and (report.written, report.mapped) == (1, 1)
+        assert calls == ["_plan", "_write_atomic", "write_config", "deactivate_packs"]
+        assert not publication.pending(conn) and not publication.worker_due(conn)
+        assert (report.folder / "config.xml").read_text() == config_xml([7])
+
+
+def test_concurrent_writer_during_disk_finalization_is_covered_before_acknowledgement(
+    pack_settings, tmp_path, monkeypatch
+):
+    from contextlib import closing
+
+    from kitshot.persistence import db, publication
+    from kitshot.pipeline import publish
+
+    database = tmp_path / "state.db"
+    with (
+        closing(db.connect(database)) as conn,
+        closing(db.connect(database, busy_timeout_ms=0)) as other,
+    ):
+        _career(conn)
+        _masters(pack_settings.paths.data_dir, [7, 8, 9])
+        for uid in (7, 8):
+            _image(conn, uid, "c", f"masters/{uid}.png")
+        folder = publish_pack(conn, pack_settings, 1, "k").folder
+        conn.execute("UPDATE images SET check_result = NULL WHERE unique_id = 7")
+        _image(conn, 9, "c", "masters/9.png")
+        publication.mark_pending(conn)
+        publication.mark_worker_due(conn, 1)
+        configs = []
+        deactivations = []
+        unlinks = []
+        png_writes = []
+        acknowledged = []
+
+        def write_xml(dest, ids, fm, **kwargs):
+            assert not conn.in_transaction
+            ids = tuple(ids)
+            changed = write_config(dest, ids, fm, **kwargs)
+            if dest == folder:
+                assert publication.pending(other)
+                if not configs:
+                    with db.transaction(other):
+                        other.execute("UPDATE images SET check_result = NULL WHERE unique_id = 8")
+                        publication.mark_worker_due(other, 1)
+                configs.append(ids)
+            return changed
+
+        def deactivate(fm, key):
+            assert not conn.in_transaction
+            if not deactivations:
+                with db.transaction(other):
+                    other.execute("UPDATE careers SET updated_at = 'concurrent save'")
+            deactivations.append(key)
+            return deactivate_packs(fm, key)
+
+        unlink = Path.unlink
+
+        def unlink_png(path, *args, **kwargs):
+            if path.suffix == ".png" and path.parent == folder:
+                assert not conn.in_transaction
+                unlinks.append(path.name)
+            return unlink(path, *args, **kwargs)
+
+        atomic = publish._write_atomic
+
+        def write_png(path, payload):
+            assert not conn.in_transaction
+            png_writes.append(path.name)
+            atomic(path, payload)
+
+        finish = publication.finish
+
+        def acknowledge(owner):
+            assert owner.in_transaction and configs[-1] == (9,)
+            acknowledged.append(True)
+            finish(owner)
+
+        monkeypatch.setattr(publish, "write_config", write_xml)
+        monkeypatch.setattr(publish, "deactivate_packs", deactivate)
+        monkeypatch.setattr(publish, "_write_atomic", write_png)
+        monkeypatch.setattr(Path, "unlink", unlink_png)
+        monkeypatch.setattr(publication, "finish", acknowledge)
+        report = publish_active(conn, pack_settings)
+        assert report and report.mapped == 1 and configs == [(8, 9), (9,)]
+        assert set(unlinks) == {"7.png", "8.png"} and png_writes == ["9.png"]
+        assert acknowledged == [True] and len(deactivations) == 2
+        assert publication.worker_generation(conn, 1) == 2 and not publication.pending(conn)
+        assert (folder / "config.xml").read_text() == config_xml([9])
+        assert _published(conn) == 1
+
+
+def test_withdrawal_of_an_unrecorded_link_still_checks_the_pack_boundary(conn, pack_settings):
+    fm = pack_settings.paths.fm_user_dir
+    folder = pack_dir(fm, "k")
+    folder.mkdir(parents=True)
+    other = fm / "graphics" / "other-pack"
+    other.mkdir()
+    png = other / "7.png"
+    png.write_bytes(b"another pack's picture")
+    try:
+        (folder / "7.png").symlink_to(png)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows does not grant this process symlink creation privileges")
+        raise
+    _career(conn)
+    _image(conn, 7, "c", "masters/7.png", passed=False)
+    with pytest.raises(PublishError):
+        publish_pack(conn, pack_settings, 1, "k")
+    assert (folder / "7.png").is_symlink() and png.read_bytes() == b"another pack's picture"
+
+
+def _seed_large_pack(conn, pack_settings):
+    from PIL.PngImagePlugin import PngInfo
+
+    _career(conn)
+    folder = pack_dir(pack_settings.paths.fm_user_dir, "k")
+    folder.mkdir(parents=True)
+    uids = range(1, 385)
+    pixel = Image.new("RGB", (3, 4), "blue")
+    output = io.BytesIO()
+    pixel.save(output, format="PNG")
+    data = pack_settings.paths.data_dir
+    for uid in uids:
+        # Candidate paths include the UID, giving every automatic master its own QC evidence.
+        base = Path("masters") / "large-pack" / str(uid)
+        name = "v001-pick-a0c0.png" if uid == 1 else "v001.png"
+        master = (base / name).as_posix()
+        dest = folder / f"{uid}.png"
+        chosen = {"attempt": 0, "index": 0, "seed": 1}
+        candidate = {
+            **chosen,
+            "passed": True,
+            "path": (base / "v001-candidates/a0c0-1.webp").as_posix(),
+        }
+        check = {"passed": True, "chosen": chosen, "candidates": [candidate]}
+        if uid == 1:
+            check["auto"] = {}
+            picked_master = data / master
+            picked_master.parent.mkdir(parents=True)
+            info = PngInfo()
+            info.add_text(
+                "facegen",
+                json.dumps(
+                    {
+                        "picked": {"attempt": 0, "index": 0},
+                        "seed": 1,
+                        "model": "m",
+                        "prompt": "p",
+                        "negative": "n",
+                    }
+                ),
+            )
+            pixel.save(picked_master, pnginfo=info)
+        dest.write_bytes(output.getvalue())
+        _image(conn, uid, "c", master)
+        conn.execute(
+            "UPDATE images SET published_path=?, check_result=?, render='{}' WHERE unique_id=?",
+            (str(dest), json.dumps(check), uid),
+        )
+
+    # Known-bad rows have no pack file. Neither render JSON decoding nor file stats are needed.
+    for uid in range(385, 449):
+        _image(conn, uid, "c", f"masters/large-pack/{uid}/v001.png", passed=False)
+    conn.execute("UPDATE images SET render='invalid-render' WHERE unique_id >= 385")
+
+    return folder, uids, picked_master
+
+
+@pytest.fixture
+def large_pack(pack_settings, tmp_path):
+    from contextlib import ExitStack, closing
+
+    from kitshot.persistence import db, image_checks
+    from kitshot.pipeline import pack_plan
+
+    with ExitStack() as stack, closing(db.connect(tmp_path / "large.db")) as conn:
+        for cache in (image_checks._evidence, pack_plan._png_background):
+            cache.cache_clear()
+            stack.callback(cache.cache_clear)
+        with db.transaction(conn):
+            folder, uids, picked_master = _seed_large_pack(conn, pack_settings)
+        yield conn, folder, uids, picked_master
+
+
+def test_large_pack_reuses_qc_and_directory_entries_but_rechecks_changes_and_picks(
+    large_pack, pack_settings, monkeypatch, record_property
+):
+    import os
+    from contextlib import contextmanager
+    from functools import wraps
+    from time import perf_counter_ns
+    from types import SimpleNamespace
+
+    from kitshot.pipeline import pack_plan, publish
+
+    conn, folder, uids, picked_master = large_pack
+    parses = 0
+    parse = json.loads
+
+    def count_parses(raw, *args, **kwargs):
+        nonlocal parses
+        assert raw != "invalid-render"
+        parses += 1
+        return parse(raw, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", count_parses)
+    assert publish_pack(conn, pack_settings, 1, "k").mapped == len(uids)
+    assert parses >= len(uids) * 2
+
+    class StudioEntry:
+        def __init__(self, entry):
+            self.name = entry.name
+            self.is_file = entry.is_file
+
+        def stat(self):
+            pytest.fail(f"unnecessary DirEntry.stat on {self.name}")
+
+    scans = 0
+
+    @contextmanager
+    def studio_entries(path):
+        nonlocal scans
+        assert path == folder and not conn.in_transaction
+        scans += 1
+        with os.scandir(path) as entries:
+            yield (StudioEntry(entry) for entry in entries)
+
+    stat = Path.stat
+
+    def track_stat(path, *args, **kwargs):
+        assert not conn.in_transaction, path
+        assert not (path.parent == folder and path.suffix == ".png"), path
+        return stat(path, *args, **kwargs)
+
+    def outside_transaction(operation):
+        @wraps(operation)
+        def checked(*args, **kwargs):
+            assert not conn.in_transaction, operation.__name__
+            return operation(*args, **kwargs)
+
+        return checked
+
+    transaction = publish.transaction
+    lock_ms = []
+    locked_sql = []
+
+    @contextmanager
+    def timed_transaction(owner):
+        with transaction(owner) as locked:
+            began = perf_counter_ns()
+            owner.set_trace_callback(locked_sql.append)
+            try:
+                yield locked
+            finally:
+                owner.set_trace_callback(None)
+        lock_ms.append((perf_counter_ns() - began) / 1_000_000)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pack_plan, "os", SimpleNamespace(scandir=studio_entries))
+        patch.setattr(Path, "stat", track_stat)
+        patch.setattr(Path, "open", outside_transaction(Path.open))
+        patch.setattr(publish, "write_config", outside_transaction(publish.write_config))
+        patch.setattr(publish, "deactivate_packs", outside_transaction(publish.deactivate_packs))
+        patch.setattr(publish, "transaction", timed_transaction)
+        samples = []
+        for scan in range(1, 4):
+            parses = 0
+            lock_ms.clear()
+            locked_sql.clear()
+            report = publish_pack(conn, pack_settings, 1, "k")
+            assert report.unchanged == len(uids) and not report.changed
+            assert scans == scan and parses == 1  # the hand-picked PNG's metadata
+            # An unchanged pack takes the write lock only to confirm its metadata.
+            assert all(
+                sql == "PRAGMA DATA_VERSION" or sql.startswith("SELECT ID FROM CAREERS ")
+                for sql in (statement.upper() for statement in locked_sql)
+            ), locked_sql
+            samples.append(max(lock_ms))
+    record_property("steady_state_max_write_lock_ms", max(samples))
+
+    # Every part of the cache key affects these previously accepted rows. The hand pick
+    # also changes on disk alone, while all its SQLite fields retain their original values.
+    picked_master.write_bytes((folder / "1.png").read_bytes())
+    conn.execute("""UPDATE images SET check_result='{"passed":true,"result":{"passed":false}}'
+                    WHERE unique_id=2""")
+    conn.execute("""UPDATE images SET render='{"detail":{"used":true,"check":{"passed":false}}}'
+                    WHERE unique_id=3""")
+    conn.execute("UPDATE images SET master_path='masters/large-pack/4/v002.png' WHERE unique_id=4")
+    conn.execute("UPDATE images SET version=2 WHERE unique_id=5")
+    conn.execute("UPDATE images SET seed=2 WHERE unique_id=6")
+    parses = 0
+    report = publish_pack(conn, pack_settings, 1, "k")
+    assert report.withdrawn == 6 and report.unchanged == len(uids) - 6
+    assert parses <= 12
+    assert (folder / "config.xml").read_text() == config_xml(range(7, 385))
+    assert all(not (folder / f"{uid}.png").exists() for uid in range(1, 7))
+
+
+def test_publish_active_stages_a_switched_career_and_acknowledges_its_own_generation(
+    conn, pack_settings, monkeypatch
+):
+    from kitshot.persistence import publication
+    from kitshot.pipeline import publish
+
+    _two_careers(conn, pack_settings.paths.data_dir)
+    conn.execute("UPDATE careers SET last_save_mtime = 10 WHERE id = 1")
+    for career in (1, 2):
+        publication.mark_worker_due(conn, career)
+    publication.mark_pending(conn)
+    stage = publish.stage_pictures
+    plans = []
+    plan = publish._plan
+
+    def track_plan(owner, career_id, *args, **kwargs):
+        plans.append(career_id)
+        return plan(owner, career_id, *args, **kwargs)
+
+    def switch_after_first_stage(owner, career_id, *args, **kwargs):
+        staged = stage(owner, career_id, *args, **kwargs)
+        assert isinstance(staged, frozenset)
+        if career_id == 1:
+            owner.execute("UPDATE careers SET last_save_mtime = 20 WHERE id = 2")
+            publication.mark_worker_due(owner, 2)
+        return staged
+
+    monkeypatch.setattr(publish, "_plan", track_plan)
+    monkeypatch.setattr(publish, "stage_pictures", switch_after_first_stage)
+    report = publish_active(conn, pack_settings)
+    assert report and report.active and report.folder.name == "k2"
+    assert plans == [1, 2] and (report.written, report.mapped) == (1, 1)
+    assert (report.folder / "config.xml").read_text() == config_xml([10])
+    assert publication.worker_generation(conn, 1) == 1
+    assert publication.worker_generation(conn, 2) is None and not publication.pending(conn)
+
+
+@pytest.mark.parametrize("active", [False, True], ids=["publish-pack", "publish-active"])
+def test_career_renamed_during_xml_write_is_published_under_its_current_key(
+    conn, pack_settings, monkeypatch, active
+):
+    from kitshot.persistence import publication
+    from kitshot.pipeline import publish
+
+    _career(conn)
+    _masters(pack_settings.paths.data_dir, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    publication.mark_worker_due(conn, 1)
+    folders = []
+
+    def rename_after_write(folder, *args, **kwargs):
+        changed = write_config(folder, *args, **kwargs)
+        folders.append(folder.name)
+        if folder.name == "k":
+            conn.execute("UPDATE careers SET key='renamed' WHERE id=1")
+        return changed
+
+    monkeypatch.setattr(publish, "write_config", rename_after_write)
+    report = (
+        publish_active(conn, pack_settings) if active else publish_pack(conn, pack_settings, 1, "k")
+    )
+    assert report and report.folder.name == "renamed" and report.mapped == 1
+    assert folders == ["k", "renamed"] and not publication.worker_due(conn)
+    assert _mapped(pack_settings.paths.fm_user_dir, "k") == set()
+    assert (report.folder / "config.xml").read_text() == config_xml([7])
+
+
+def test_repeated_commits_during_xml_writes_leave_intent_for_a_later_retry(
+    conn, pack_settings, monkeypatch
+):
+    from kitshot.persistence import publication
+    from kitshot.pipeline import publish
+
+    _career(conn)
+    _masters(pack_settings.paths.data_dir, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    publication.mark_pending(conn)
+    publication.mark_worker_due(conn, 1)
+    writes = 0
+
+    def race(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        assert writes <= 16 and not conn.in_transaction
+        result = write_config(*args, **kwargs)
+        conn.execute("UPDATE images SET prompt=? WHERE unique_id=7", (str(writes),))
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publish, "write_config", race)
+        with pytest.raises(publish.PublishConflictError):
+            publish_active(conn, pack_settings)
+    assert writes > 1 and publication.pending(conn) and publication.worker_due(conn)
+    assert publish_active(conn, pack_settings).mapped == 1
+    assert not publication.pending(conn) and not publication.worker_due(conn)
+
+
+def test_height_changed_on_last_xml_attempt_leaves_only_the_staged_portrait_due(
+    conn, pack_settings, config_file, monkeypatch
+):
+    from kitshot.persistence import publication
+    from kitshot.pipeline import publish
+
+    _career(conn)
+    _masters(pack_settings.paths.data_dir, [7, 8])
+    _image(conn, 7, "c", "masters/7.png")
+    folder = publish_pack(conn, pack_settings, 1, "k").folder
+    _image(conn, 8, "c", "masters/8.png")
+    publication.mark_pending(conn)
+    publication.mark_worker_due(conn, 1)
+
+    def resize_after_xml(*args, **kwargs):
+        changed = write_config(*args, **kwargs)
+        conn.execute("INSERT INTO settings VALUES ('groups.c.published_long_edge', '256', '')")
+        return changed
+
+    with monkeypatch.context() as race:
+        race.setattr(publish, "write_config", resize_after_xml)
+        race.setattr(publish, "_MAX_ATTEMPTS", 1)
+        with pytest.raises(publish.PublishConflictError):
+            publish_active(
+                conn, pack_settings, read_settings=lambda: load_settings(conn, config_file)
+            )
+    assert publication.pending(conn) and publication.worker_due(conn)
+    paths = dict(conn.execute("SELECT unique_id, published_path FROM images"))
+    assert paths == {7: str(folder / "7.png"), 8: None}
+    report = publish_active(conn, load_settings(conn, config_file))
+    assert report and (report.unchanged, report.written) == (1, 1)
+    with Image.open(folder / "7.png") as prior, Image.open(folder / "8.png") as staged:
+        assert prior.height == pack_settings.groups.c.published_long_edge and staged.height == 256
+    assert not publication.pending(conn) and not publication.worker_due(conn)
+
+
+@pytest.mark.parametrize("setting", ["size", "data_dir"])
+def test_changed_publish_settings_apply_to_the_pixels_staged_by_the_first_pass(
+    conn, pack_settings, tmp_path, monkeypatch, setting
+):
+    from dataclasses import replace
+
+    from kitshot.pipeline import publish
+
+    _career(conn)
+    _masters(pack_settings.paths.data_dir, [7, 8])
+    _image(conn, 8, "c", "masters/8.png")
+    previous = publish_pack(conn, pack_settings, 1, "k").folder / "8.png"
+    previous_bytes = previous.read_bytes()
+    _image(conn, 7, "c", "masters/7.png")
+    if setting == "size":
+        groups = pack_settings.groups
+        updated = replace(
+            pack_settings,
+            groups=replace(groups, c=replace(groups.c, published_long_edge=256)),
+        )
+        expected_pixel = (7, 0, 0)
+    else:
+        new_data = tmp_path / "moved-data"
+        (new_data / "masters").mkdir(parents=True)
+        Image.new("RGB", (48, 64), "blue").save(new_data / "masters/7.png")
+        updated = replace(pack_settings, paths=replace(pack_settings.paths, data_dir=new_data))
+        expected_pixel = (0, 0, 255)
+    current = iter([pack_settings, updated])
+    writes = []
+    atomic = publish._write_atomic
+
+    def write_staged(dest, data):
+        writes.append(dest.name)
+        atomic(dest, data)
+
+    monkeypatch.setattr(publish, "_write_atomic", write_staged)
+    report = publish_pack(conn, pack_settings, 1, "k", read_settings=lambda: next(current))
+    assert writes == ["7.png", "7.png"]
+    assert report.written == 1 and report.unchanged == 1 and report.mapped == 2
+    assert previous.read_bytes() == previous_bytes
+    with Image.open(report.folder / "7.png") as final:
+        assert final.height == updated.groups.c.published_long_edge
+        assert final.getpixel((0, 0)) == expected_pixel
+
+
+def test_officer_repair_arriving_with_the_plan_is_finished_before_staging(
+    conn, pack_settings, monkeypatch
+):
+    from kitshot.pipeline import publish
+
+    _career(conn)
+    _image(conn, 8, "c", "missing-master.png")
+    folder = pack_dir(pack_settings.paths.fm_user_dir, "k")
+    folder.mkdir(parents=True)
+    old = folder / "7.png"
+    Image.new("RGB", (3, 4), "red").save(old)
+    original = old.read_bytes()
+    conn.execute("UPDATE images SET published_path=?", (str(old),))
+    metadata = publish._pack_metadata
+    queued = False
+
+    def queue_repair(*args, **kwargs):
+        nonlocal queued
+        if not queued:
+            queued = True
+            conn.execute(
+                "INSERT INTO press_officer_pack_repairs SELECT career_id, 7, 8, id FROM images"
+            )
+        return metadata(*args, **kwargs)
+
+    monkeypatch.setattr(publish, "_pack_metadata", queue_repair)
+    report = publish_pack(conn, pack_settings, 1, "k")
+    assert report.unchanged == 1 and report.mapped == 1
+    assert (folder / "8.png").read_bytes() == original and not old.exists()
+    assert conn.execute("SELECT 1 FROM press_officer_pack_repairs").fetchone() is None
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["on-disk", "needs-blob"])
+def test_custom_portrait_replaced_then_restored_during_finalization(
+    conn, pack_settings, monkeypatch, missing
+):
+    import hashlib
+
+    from kitshot.persistence import publication
+    from kitshot.pipeline import publish
+
+    def save_custom(color):
+        png = io.BytesIO()
+        Image.new("RGB", (3, 4), color).save(png, format="PNG")
+        digest = hashlib.sha256(png.getvalue()).hexdigest()
+        conn.execute(
+            "INSERT OR REPLACE INTO custom_portraits (career_id, unique_id, digest, png)"
+            " VALUES (1, 221, ?, ?)",
+            (digest, png.getvalue()),
+        )
+        return f"221-{digest}"
+
+    _career(conn)
+    _masters(pack_settings.paths.data_dir, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    original = save_custom("blue")
+    folder = publish_pack(conn, pack_settings, 1, "k").folder
+    custom = folder.parent / publish.CUSTOM_PACK
+    if missing:
+        (custom / f"{original}.png").unlink()
+    publication.mark_pending(conn)
+    swapped = False
+
+    def swap_after_career_xml(dest, ids, fm, **kwargs):
+        nonlocal swapped
+        if dest == custom:
+            assert all(
+                (custom / f"{name}.png").is_file() for name in kwargs["custom_names"].values()
+            )
+        changed = write_config(dest, ids, fm, **kwargs)
+        if dest == folder and not swapped:
+            swapped = True
+            save_custom("red")
+        return changed
+
+    def restore_before_acknowledgement(fm, key):
+        save_custom("blue")
+        return deactivate_packs(fm, key)
+
+    monkeypatch.setattr(publish, "write_config", swap_after_career_xml)
+    monkeypatch.setattr(publish, "deactivate_packs", restore_before_acknowledgement)
+    report = publish_active(conn, pack_settings)
+    assert report and report.mapped == 2 and not publication.pending(conn)
+    assert [p.stem for p in custom.glob("*.png")] == [original]
+    assert (custom / "config.xml").read_text() == config_xml([221], custom_names={221: original})
+
+
+def test_worker_reconciles_shared_packs_if_active_career_changes_during_deactivation(
+    conn, pack_settings, monkeypatch
+):
+    import hashlib
+
+    from kitshot.persistence import publication
+    from kitshot.pipeline import publish
+
+    fm = pack_settings.paths.fm_user_dir
+    _two_careers(conn, pack_settings.paths.data_dir)
+    roots = {career: pack_dir(fm, key) for career, key in [(1, "k"), (2, "k2")]}
+    for career in roots:
+        png = io.BytesIO()
+        Image.new("RGB", (3, 4), (100 * career, 0, 0)).save(png, format="PNG")
+        conn.execute(
+            "INSERT INTO custom_portraits (career_id, unique_id, digest, png) VALUES (?,?,?,?)",
+            (career, 200 + career, hashlib.sha256(png.getvalue()).hexdigest(), png.getvalue()),
+        )
+    conn.execute("UPDATE careers SET last_save_mtime=20 WHERE id=2")
+    assert publish_active(conn, pack_settings).folder == roots[2]
+    custom = roots[2].parent / publish.CUSTOM_PACK
+    expected_custom_files = {p.name: p.read_bytes() for p in custom.iterdir()}
+
+    conn.execute("UPDATE careers SET last_save_mtime=30 WHERE id=1")
+    publication.mark_pending(conn)
+    for career in roots:
+        publication.mark_worker_due(conn, career)
+
+    def switch_during_deactivation(user_dir, key):
+        assert not conn.in_transaction
+        if key == "k":
+            conn.execute("UPDATE careers SET last_save_mtime=40 WHERE id=2")
+        return deactivate_packs(user_dir, key)
+
+    monkeypatch.setattr(publish, "deactivate_packs", switch_during_deactivation)
+    report = publish_pack(conn, pack_settings, 1, "k")
+    assert not report.active and report.mapped == 0
+    assert (roots[1] / "config.xml").read_text() == config_xml([])
+    assert (roots[2] / "config.xml").read_text() == config_xml([10])
+    assert {p.name: p.read_bytes() for p in custom.iterdir()} == expected_custom_files
+    assert publication.worker_generation(conn, 1) is None
+    assert publication.worker_generation(conn, 2) == 1 and publication.pending(conn)
+
+
+def test_redirecting_the_pack_while_encoding_cannot_write_into_another_pack(
+    conn, pack_settings, monkeypatch
+):
+    from kitshot.pipeline import pack_plan
+
+    fm = pack_settings.paths.fm_user_dir
+    folder = pack_dir(fm, "k")
+    folder.mkdir(parents=True)
+    elsewhere = fm / "graphics" / "other-pack"
+    elsewhere.mkdir()
+    _career(conn)
+    _masters(pack_settings.paths.data_dir, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    encode = pack_plan.published_pictures
+
+    def redirect(items):
+        for payload in encode(items):
+            folder.rename(folder.with_name("moved-k"))
+            _link_directory(folder, elsewhere)
+            yield payload
+
+    monkeypatch.setattr(pack_plan, "published_pictures", redirect)
+    with pytest.raises(PublishError):
+        publish_pack(conn, pack_settings, 1, "k")
+    assert not list(elsewhere.iterdir()) and _published(conn) == 0

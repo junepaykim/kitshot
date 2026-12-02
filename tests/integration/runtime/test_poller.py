@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import stat
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
 
 from kitshot.datasource import snapshots
-from kitshot.datasource.base import SaveReadError
+from kitshot.datasource.base import SaveBusyError, SaveReadError
 from kitshot.runtime import poller
 
 
@@ -17,6 +20,10 @@ def make(path: Path, data: bytes = b"save", mtime: int | None = None) -> Path:
     if mtime is not None:
         os.utime(path, (mtime, mtime))
     return path
+
+
+def recorded(*paths: Path) -> dict[str, snapshots.ManagedSnapshot]:
+    return {path.name: snapshots.ManagedSnapshot.of(path) for path in paths}
 
 
 def test_list_saves_newest_first_without_the_backup(tmp_path: Path) -> None:
@@ -32,6 +39,70 @@ def test_list_saves_newest_first_without_the_backup(tmp_path: Path) -> None:
 def test_no_saves(tmp_path: Path) -> None:
     assert poller.find_latest_save(tmp_path / "missing") is None
     assert poller.find_latest_save(tmp_path) is None
+
+
+def test_manifest_round_trips_only_valid_file_records(tmp_path: Path) -> None:
+    save = make(tmp_path / "career.fm")
+    manifest = tmp_path / "manifest.json"
+    managed = recorded(save)
+    snapshots.write_manifest(manifest, managed)
+    data = json.loads(manifest.read_bytes())
+    (entry,) = data["entries"]
+    assert data["version"] == 2 and entry == asdict(managed[save.name])
+    data["entries"].extend(
+        {**entry, "name": name} for name in [None, "", ".", "..", "sub/career.fm", r"sub\career.fm"]
+    )
+    for field, value in [("size", -1), ("size", 1.5), ("mtime_ns", "123"), ("mtime_ns", False)]:
+        data["entries"].append({**entry, "name": f"bad-{field}-{value}.fm", field: value})
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    assert snapshots.read_manifest(manifest) == managed
+
+
+@pytest.mark.parametrize("payload", [b"{broken", b'["career.fm"]', b"\xff", b"[" * 2000])
+def test_unverified_manifest_data_confers_no_ownership(tmp_path: Path, payload: bytes) -> None:
+    manifest = make(tmp_path / "manifest.json", payload)
+    assert snapshots.read_manifest(manifest) == {}
+
+
+def test_unreadable_manifest_confers_no_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = tmp_path / "manifest.json"
+    manifest.mkdir()
+    assert snapshots.read_manifest(manifest) == {}
+
+    def denied(*args, **kwargs):
+        raise PermissionError("cannot read manifest")
+
+    monkeypatch.setattr(Path, "open", denied)
+    assert snapshots.read_manifest(manifest) == {}
+
+
+def test_manifest_identity_and_pruning_work_when_the_filesystem_returns_zero_inodes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save = make(tmp_path / "career.fm")
+    stale = make(tmp_path / "old.fm")
+    partial = make(tmp_path / "old.fm.part")
+    info = save.lstat()
+    tracked = snapshots.ManagedSnapshot.of(save)
+    original_stat = Path.stat
+
+    def stat_without_inode(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        actual = original_stat(path, follow_symlinks=follow_symlinks)
+        fields = list(actual)
+        fields[stat.ST_INO] = 0
+        return os.stat_result(fields, {"st_mtime_ns": actual.st_mtime_ns})
+
+    monkeypatch.setattr(Path, "stat", stat_without_inode)
+    record = snapshots.ManagedSnapshot.of(save)
+    assert record.dev is record.ino is None
+    assert tracked.matches(save.lstat()) and record.matches(info)
+    assert not replace(record, size=record.size + 1).matches(info)
+    assert not replace(record, mtime_ns=record.mtime_ns + 1).matches(info)
+    removed = snapshots.prune_snapshots(tmp_path, keep=save, managed=recorded(save, stale))
+    assert set(removed) == {stale, partial}
+    assert list(tmp_path.iterdir()) == [save]
 
 
 def test_copy_snapshot_copies_and_keeps_the_mtime(tmp_path: Path) -> None:
@@ -53,6 +124,154 @@ def test_copy_snapshot_recovers_an_interrupted_copy(tmp_path: Path) -> None:
 
     assert dest.read_bytes() == b"current save"
     assert not partial.exists()
+
+
+def test_matching_snapshot_is_reused_and_regular_partial_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = make(tmp_path / "games" / "career.fm")
+    dest = poller.copy_snapshot(source, tmp_path / "snapshots")
+    partial = make(dest.with_suffix(".fm.part"))
+    monkeypatch.setattr(shutil, "copyfile", lambda *args: pytest.fail("copied matching snapshot"))
+    assert poller.copy_snapshot(source, dest.parent) == dest
+    assert dest.read_bytes() == source.read_bytes()
+    assert not partial.exists()
+
+
+@pytest.mark.parametrize("changed", ["size", "mtime"])
+def test_snapshot_is_replaced_if_either_part_of_the_signature_changed(
+    tmp_path: Path, changed: str
+) -> None:
+    source = make(tmp_path / "games" / "career.fm", b"old", mtime=1_000)
+    dest = poller.copy_snapshot(source, tmp_path / "snapshots")
+    if changed == "size":
+        make(source, b"longer", mtime=1_000)
+    else:
+        make(source, b"new", mtime=2_000)
+    assert poller.copy_snapshot(source, dest.parent) == dest
+    assert dest.read_bytes() == source.read_bytes()
+    assert dest.stat().st_mtime_ns == source.stat().st_mtime_ns
+
+
+def test_standalone_copy_of_same_named_save_checks_the_contents(tmp_path: Path) -> None:
+    first = make(tmp_path / "first" / "career.fm", b"first", mtime=1000)
+    second = make(tmp_path / "second" / first.name, b"other", mtime=1000)
+    copied = poller.copy_snapshot(first, tmp_path / "snapshots")
+    assert poller.copy_snapshot(second, copied.parent).read_bytes() == b"other"
+
+
+@pytest.mark.parametrize("attempts", [1, 2])
+def test_matching_snapshot_is_rechecked_before_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, attempts: int
+) -> None:
+    source = make(tmp_path / "games" / "career.fm", b"first")
+    dest = poller.copy_snapshot(source, tmp_path / "snapshots")
+    real_signature = snapshots._signature
+    calls = 0
+
+    def autosave_after_first_stat(path: Path) -> tuple[int, int]:
+        nonlocal calls
+        signature = real_signature(path)
+        calls += 1
+        if calls == 1:
+            source.write_bytes(b"second")
+        return signature
+
+    monkeypatch.setattr(snapshots, "_signature", autosave_after_first_stat)
+    sleeps = []
+    if attempts == 1:
+        with pytest.raises(SaveBusyError):
+            poller.copy_snapshot(source, dest.parent, attempts=attempts, sleep=sleeps.append)
+        assert calls == 2 and sleeps == []
+        assert dest.read_bytes() == b"first"
+    else:
+        poller.copy_snapshot(source, dest.parent, attempts=attempts, sleep=sleeps.append)
+        assert calls == 4 and sleeps == [5.0]
+        assert dest.read_bytes() == b"second"
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_linked_destination_is_replaced_without_writing_through_it(
+    tmp_path: Path, link: str
+) -> None:
+    source = make(tmp_path / "games" / "career.fm", b"source")
+    dest = tmp_path / "snapshots" / source.name
+    dest.parent.mkdir()
+    try:
+        if link == "hardlink":
+            dest.hardlink_to(source)
+        else:
+            dest.symlink_to(source)
+    except OSError as exc:
+        pytest.skip(f"cannot create {link}: {exc}")
+    assert poller.copy_snapshot(source, dest.parent) == dest
+    assert not dest.samefile(source)
+    assert dest.read_bytes() == source.read_bytes() == b"source"
+
+
+def test_overlapping_copies_of_the_same_filename_have_independent_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = make(tmp_path / "first" / "career.fm", b"first career")
+    second = make(tmp_path / "second" / "career.fm", b"second career")
+    folder = tmp_path / "snapshots"
+    copyfile = shutil.copyfile
+    staging = []
+
+    def overlap(source: Path, partial: Path) -> None:
+        staging.append(partial)
+        copyfile(source, partial)
+        if source == first:
+            assert snapshots.copy_snapshot(second, folder).read_bytes() == b"second career"
+
+    monkeypatch.setattr(shutil, "copyfile", overlap)
+    assert snapshots.copy_snapshot(first, folder).read_bytes() == b"first career"
+    assert len(set(staging)) == 2
+    assert list(folder.iterdir()) == [folder / first.name]
+
+
+def test_copy_preserves_a_managed_destination_replaced_while_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = make(tmp_path / "games" / "career.fm")
+    folder = tmp_path / "snapshots"
+    dest = snapshots.copy_snapshot(source, folder, managed={})
+    managed = recorded(dest)
+    user_save = make(tmp_path / "personal.fm", b"personal save")
+    source.write_bytes(b"new autosave")
+    copyfile = shutil.copyfile
+
+    def replace_during_copy(src: Path, staging: Path) -> None:
+        copyfile(src, staging)
+        user_save.replace(dest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", replace_during_copy)
+        with pytest.raises(SaveReadError):
+            snapshots.copy_snapshot(source, folder, managed=managed)
+    assert list(folder.iterdir()) == [dest]
+    redirected = snapshots.copy_snapshot(source, folder, managed=managed)
+    assert redirected != dest and redirected.read_bytes() == b"new autosave"
+    assert dest.read_bytes() == b"personal save"
+
+
+def test_copy_retries_if_a_standalone_cleanup_removed_its_staging_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = make(tmp_path / "games" / "career.fm", b"complete")
+    folder = tmp_path / "snapshots"
+    copyfile = shutil.copyfile
+    sleeps = []
+
+    def interrupted_copy(src: Path, partial: Path) -> None:
+        copyfile(src, partial)
+        if not sleeps:
+            assert snapshots.prune_snapshots(folder) == [partial]
+
+    monkeypatch.setattr(shutil, "copyfile", interrupted_copy)
+    dest = snapshots.copy_snapshot(source, folder, sleep=sleeps.append)
+    assert sleeps == [5.0] and dest.read_bytes() == b"complete"
+    assert list(folder.iterdir()) == [dest]
 
 
 @pytest.mark.parametrize("link", ["symlink", "dangling", "hardlink"])
@@ -79,6 +298,145 @@ def test_copy_snapshot_refuses_a_linked_partial(tmp_path: Path, link: str) -> No
         assert not target.exists()
     else:
         assert target.read_bytes() == b"original save"
+
+    # An already complete copy can be reused, leaving even a dangling partial untouched.
+    linked = partial.lstat()
+    shutil.copy2(source, dest)
+    assert poller.copy_snapshot(source, partial.parent) == dest
+    assert os.path.samestat(partial.lstat(), linked)
+
+
+def test_prune_removes_only_stale_save_files_and_tolerates_locks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "snapshots"
+    kept = make(folder / "latest.fm")
+    also_kept = make(folder / "KEEP.FM")
+    nested = make(folder / "inside.fm" / "other.fm")
+    text = make(folder / "notes.txt")
+    locked = make(folder / "locked.fm")
+    user_save = make(folder / "user-kept.fm")
+    stale = make(folder / "stale.FM")
+    partial = make(folder / "old.FM.PART")
+
+    unlink = Path.unlink
+
+    def unlink_unless_locked(path: Path, **kwargs: bool) -> None:
+        if path == locked:
+            raise PermissionError("temporarily locked")
+        unlink(path, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink_unless_locked)
+    managed = recorded(also_kept, locked, kept, nested.parent, text)
+    managed["stale.fm"] = replace(snapshots.ManagedSnapshot.of(stale), name="stale.fm")
+    removed = snapshots.prune_snapshots(
+        folder,
+        keep=[kept, tmp_path / "keep.fm"],
+        managed=managed,
+    )
+    assert set(removed) == {stale, partial}
+    assert not stale.exists() and not partial.exists()
+    assert all(path.is_file() for path in (kept, also_kept, nested, text, locked, user_save))
+    assert snapshots.prune_snapshots(folder) == []
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_prune_ignores_linked_entries(tmp_path: Path, link: str) -> None:
+    folder = tmp_path / "snapshots"
+    stale = make(folder / "stale.fm")
+    saved = make(tmp_path / "games" / "original.fm")
+    linked = folder / "linked.fm"
+    try:
+        if link == "hardlink":
+            linked.hardlink_to(saved)
+        else:
+            linked.symlink_to(saved)
+    except OSError as exc:
+        pytest.skip(f"cannot create {link}: {exc}")
+    assert snapshots.prune_snapshots(folder, managed=recorded(stale, linked)) == [stale]
+    assert linked.samefile(saved) and saved.read_bytes() == b"save"
+
+
+def test_prune_keeps_a_snapshot_referred_to_by_an_alias(tmp_path: Path) -> None:
+    folder = tmp_path / "snapshots"
+    keep = make(folder / "latest.fm")
+    stale = make(folder / "old.fm")
+    alias = tmp_path / "alias.fm"
+    try:
+        alias.symlink_to(keep)
+    except OSError as exc:
+        pytest.skip(f"cannot create a symlink: {exc}")
+    assert snapshots.prune_snapshots(folder, keep=alias, managed=recorded(stale, keep)) == [stale]
+    assert alias.samefile(keep)
+
+
+@pytest.mark.parametrize("link", ["symlink", "junction"])
+def test_snapshot_copy_supports_a_linked_directory_and_pruning_skips_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str
+) -> None:
+    physical = tmp_path / "relocated"
+    stale = make(physical / "stale.fm")
+    partial = make(physical / "stale.fm.part")
+    fm_user_dir = tmp_path / "fm"
+    source = make(fm_user_dir / "games" / "copy.fm")
+    if link == "symlink":
+        folder = tmp_path / "snapshots"
+        try:
+            folder.symlink_to(physical, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"cannot create a directory symlink: {exc}")
+    else:
+        # A junction's lstat mode is a directory on Windows.
+        folder = physical
+        monkeypatch.setattr(Path, "is_junction", lambda path: path == folder)
+    dest = snapshots.copy_snapshot(source, folder, fm_user_dir=fm_user_dir)
+    assert dest == physical / source.name
+    assert snapshots.prune_snapshots(folder, managed=recorded(stale, dest)) == []
+    assert set(physical.iterdir()) == {dest, stale, partial}
+    assert dest.read_bytes() == source.read_bytes() == b"save"
+
+
+@pytest.mark.parametrize("link", ["symlink", "junction"])
+def test_copy_refuses_a_linked_games_directory_when_fm_folder_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str
+) -> None:
+    live = make(tmp_path / "games" / "career.fm")
+    source = make(tmp_path / "external" / live.name, b"new career")
+    partial = make(live.with_suffix(".fm.part"), b"keep")
+    managed = recorded(live)
+    if link == "symlink":
+        folder = tmp_path / "snapshots"
+        try:
+            folder.symlink_to(live.parent, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"cannot create directory symlink: {exc}")
+    else:
+        folder = live.parent
+        monkeypatch.setattr(Path, "is_junction", lambda path: path == folder)
+    original_dir_mtime = live.parent.stat().st_mtime_ns
+    with pytest.raises(SaveReadError, match="snapshots folder"):
+        poller.copy_snapshot(source, folder, fm_user_dir=None, managed=managed)
+    assert set(live.parent.iterdir()) == {live, partial}
+    assert live.parent.stat().st_mtime_ns == original_dir_mtime
+    assert recorded(live) == managed
+    assert live.read_bytes() == b"save" and partial.read_bytes() == b"keep"
+
+
+def test_snapshot_copy_and_cleanup_support_a_relocated_data_folder(tmp_path: Path) -> None:
+    physical = tmp_path / "relocated-data"
+    physical.mkdir()
+    alias = tmp_path / "data"
+    try:
+        alias.symlink_to(physical, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot create a directory symlink: {exc}")
+    source = make(tmp_path / "games" / "career.fm")
+    folder = alias / "snapshots"
+    stale = make(folder / "old.fm")
+    dest = snapshots.copy_snapshot(source, folder)
+    assert dest == physical / "snapshots" / source.name
+    assert snapshots.prune_snapshots(folder, keep=dest, managed=recorded(stale, dest)) == [stale]
+    assert dest.read_bytes() == source.read_bytes()
 
 
 def test_copy_snapshot_keeps_the_time_it_checked_not_a_later_save(
@@ -223,8 +581,6 @@ def test_save_version_reads_the_file(tmp_path: Path) -> None:
 
 def test_copy_snapshot_reports_a_busy_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A save that keeps changing is a busy save: the watcher tries it again later."""
-    from kitshot.datasource.base import SaveBusyError
-
     src = make(tmp_path / "games" / "c.fm")
     real_copy = shutil.copyfile
 

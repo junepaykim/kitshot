@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from factories import NEWGEN, RIVAL, player
@@ -20,6 +22,7 @@ from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import manual
 from kitshot.pipeline.worker import Worker
+from kitshot.web import queries
 from kitshot.web.messages import check_failure_text
 
 ONE, TWO, THREE = NEWGEN + 2, NEWGEN + 4, NEWGEN + 6
@@ -247,6 +250,137 @@ def section(page: str, uid: int) -> str:
     )
     assert found is not None, uid
     return found[0]
+
+
+@pytest.fixture
+def legacy_age_failure(env: Env) -> Env:
+    with closing(env.conn()) as conn:
+        conn.execute(
+            "UPDATE players SET age = NULL, group_name = NULL WHERE unique_id = ?", (MINE,)
+        )
+        conn.execute(
+            "UPDATE jobs SET status = 'failed', target_band = NULL, error = 'age unknown'"
+            " WHERE unique_id = ? AND status = 'queued'",
+            (MINE,),
+        )
+    return env
+
+
+def test_legacy_age_failure_is_excluded_from_review_lists_and_counts(
+    legacy_age_failure: Env,
+) -> None:
+    env = legacy_age_failure
+    with closing(env.conn()) as conn:
+        assert queries.review_count(conn, 1) == queries.review_unseen_count(conn, 1) == 3
+    assert review_badge(env.client.get("/log").text) == "3"
+    assert sorted(listed(env.client.get("/review").text)) == [ONE, TWO, THREE]
+
+    player_link = f'href="/players/{MINE}"'
+    players = env.client.get("/players?picture=review&shown=everyone").text
+    assert player_link not in players and f'href="/players/{ONE}"' in players
+    assert player_link in env.client.get("/club").text
+    club_review = env.client.get("/club?status=review").text
+    assert (
+        player_link not in club_review
+        and 'data-summary-chip="review">In Review 0</a>' in club_review
+    )
+
+
+@pytest.mark.parametrize(("lang", "age_label"), [("en", "age ?"), ("ko", "?세")])
+def test_legacy_age_failure_is_explained_in_the_players_job_history(
+    legacy_age_failure: Env, lang: str, age_label: str
+) -> None:
+    t = Translator(lang)
+    path = f"/players/{MINE}"
+    page = unescape(legacy_age_failure.client.get(path, headers={"Accept-Language": lang}).text)
+    assert age_label in page and "age None" not in page and "None세" not in page
+    assert t("player.age_unknown") in page and t("player.nothing_queued") not in page
+    assert f">{t('status.in_review')}</a>" not in page
+    for action in ("generate", "retry", "new-face", "new-picture"):
+        assert f'action="{path}/{action}"' not in page
+
+    jobs_table = page.split('<details class="fold-card jobs" open>')[1].split("</table>")[0]
+    assert f"<td>{t('job_status.failed')}</td>" in jobs_table
+    details = re.search(
+        r'<details class="problem-detail" id="[^"]+">.*?</details>', jobs_table, re.DOTALL
+    )
+    assert details is not None and "<pre>age unknown</pre>" in details[0]
+    assert "age unknown" not in page.replace(details[0], "")
+    visible = jobs_table.replace(details[0], "")
+    assert t("problem.cause.age_unknown") in visible and t("problem.do.age_unknown") in visible
+    assert t("problem.cause.unknown") not in page and "Try again." not in page
+
+
+@pytest.mark.parametrize(
+    ("lang", "refusal"),
+    [("en", "age is unknown in the save"), ("ko", "세이브에서 나이를 알 수 없습니다")],
+)
+def test_unknown_age_draw_requests_redirect_with_the_reason(
+    legacy_age_failure: Env, lang: str, refusal: str
+) -> None:
+    env = legacy_age_failure
+    path = f"/players/{MINE}"
+    for action in ("retry", "new-face", "generate"):
+        r = post_player_action(env.client, f"{path}/{action}", headers={"Accept-Language": lang})
+        assert r.status_code == 303
+        location = unquote(r.headers["location"])
+        assert location.startswith(f"{path}?err=") and refusal in location
+        assert env.jobs(MINE) == [("initial", "failed")]
+
+
+@pytest.mark.parametrize(("lang", "age_label"), [("en", "age ?"), ("ko", "?세")])
+def test_unknown_age_review_items_keep_their_non_drawing_actions(
+    env: Env, lang: str, age_label: str
+) -> None:
+    env.draw([], frozenset({"a"}))
+    path = f"/players/{MINE}"
+    post_player_action(env.client, f"{path}/flag")
+    with closing(env.conn()) as conn:
+        conn.execute("UPDATE players SET age = NULL")
+    headers = {"Accept-Language": lang}
+    t = Translator(lang)
+    page = unescape(env.client.get("/review", headers=headers).text)
+    assert sorted(listed(page)) == [MINE, ONE, TWO, THREE]
+    assert 'name="action" value="pin" data-needs-tick' in page
+    for action in ("retry", "new-picture", "new-face"):
+        assert f'name="action" value="{action}"' not in page
+    for uid in (MINE, ONE, TWO, THREE):
+        card = section(page, uid)
+        assert age_label in card and "age None" not in card and "None세" not in card
+        assert (
+            f'formaction="/players/{uid}/pin"' in card
+            and f">{t('review.pin_never')}</button>" in card
+        )
+        for action in ("retry", "new-picture", "new-face"):
+            assert f'formaction="/players/{uid}/{action}"' not in card
+    mine = section(page, MINE)
+    assert f'formaction="{path}/keep"' in mine and f">{t('review.keep')}</button>" in mine
+    failed = section(page, ONE)
+    assert "failed the quality check 3 times: rated sensitive" in failed
+    assert f'data-compare="compare-{ONE}">{t("review.compare")}</button>' in failed
+
+    post_player_action(env.client, f"{path}/keep")
+    assert MINE not in listed(env.client.get("/review", headers=headers).text)
+    own = unescape(env.client.get(path, headers=headers).text)
+    assert t("player.age_unknown") in own and t("player.nothing_queued") not in own
+    assert f'action="{path}/new-picture"' not in own and f'action="{path}/new-face"' not in own
+
+
+def test_bulk_retry_skips_unknown_age_qc_failure_and_queues_drawable_player(env: Env) -> None:
+    env.draw([], frozenset({"a"}))
+    post_player_action(env.client, f"/players/{MINE}/flag")
+    with closing(env.conn()) as conn:
+        conn.execute("UPDATE players SET age = NULL WHERE unique_id IN (?, ?)", (ONE, MINE))
+    page = env.client.get("/review").text
+    assert sorted(listed(page)) == [MINE, ONE, TWO, THREE]
+    for action in ("retry", "new-face"):
+        assert f'name="action" value="{action}" data-needs-tick' in page
+    assert 'name="action" value="new-picture"' not in page  # only the undrawable picture is flagged
+    page = post(env, "retry", ONE, TWO)
+    assert "Retry: 1 queued, 1 skipped (age is unknown in the save)." in page
+    assert sorted(listed(page)) == [MINE, ONE, THREE]
+    assert env.jobs(ONE) == [("initial", "failed")]
+    assert env.jobs(TWO) == [("initial", "failed"), ("initial", "queued")]
 
 
 def test_a_picture_sent_here_is_listed_with_its_own_actions(env: Env) -> None:

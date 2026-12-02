@@ -65,6 +65,7 @@ REFUSALS: dict[str, str] = {
     "absent": "not in the latest save",
     "not_mens": "not in the chosen football",
     "drawing": "being drawn right now",
+    "age_unknown": "age is unknown in the save",
     "never": "pinned to never; unpin first",
     "no_picture": "no picture to draw again; use Draw",
     "no_group": "in no group; use Draw and choose one",
@@ -135,6 +136,8 @@ def _refusal(p: sqlite3.Row) -> str | None:
         return REFUSALS["not_mens"]
     if p["job_status"] == "running":
         return REFUSALS["drawing"]
+    if p["age"] is None:
+        return REFUSALS["age_unknown"]
     return None
 
 

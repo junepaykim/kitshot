@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import builtins
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
+from support.hub import run_with_fresh_hub
 
+from kitshot.render import cutout
 from kitshot.render.cutout import PortraitMasker, create_masker
 from kitshot.setup.models import CUTOUT_MODEL, HubCache
 
@@ -18,6 +22,70 @@ def test_model_unavailable_fails_locally_before_loading_libraries(tmp_path: Path
     with pytest.raises(ValueError, match="unknown cutout"):
         create_masker("other", cache=cache)
     assert not any(tmp_path.iterdir())
+
+
+def test_create_masker_prepares_environment_before_cache_and_model_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepare = Mock()
+    monkeypatch.setattr(cutout, "prepare_environment", prepare)
+
+    def cache_root() -> Path:
+        prepare.assert_called_once_with()
+        return tmp_path
+
+    monkeypatch.setattr(cutout, "hub_cache_root", cache_root)
+    monkeypatch.setattr(HubCache, "has", lambda self, file: True)
+    import_module = builtins.__import__
+    backend = Mock()
+
+    def import_backend(name, *args, **kwargs):
+        if name in {"safetensors.torch", "kitshot.render._birefnet"}:
+            prepare.assert_called_once_with()
+            return backend
+        return import_module(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_backend)
+    create_masker(CUTOUT_MODEL, cpu_only=True)
+    backend.load_file.assert_called_once()
+
+
+@pytest.mark.parametrize("entry", ["create_masker", "_custom_mask"])
+def test_cutout_startup_sets_offline_mode_before_hub_import(tmp_path: Path, entry: str) -> None:
+    pytest.importorskip("huggingface_hub")
+    run_with_fresh_hub(
+        tmp_path,
+        """
+        import os
+        import sys
+        from pathlib import Path
+        from unittest.mock import patch
+        from kitshot.render import cutout
+
+        assert cutout.hub_cache_root() == Path(os.environ["HF_HUB_CACHE"])
+        assert "huggingface_hub" not in sys.modules
+        if sys.argv[1] == "create_masker":
+            try:
+                cutout.create_masker(cutout.CUTOUT_MODEL)
+            except FileNotFoundError:
+                pass
+            else:
+                raise AssertionError("expected an empty model cache")
+        else:
+            with (
+                open(os.devnull) as stdin,
+                patch.object(sys, "stdin", stdin),
+                patch.object(cutout, "create_masker", side_effect=FileNotFoundError),
+            ):
+                assert cutout._custom_mask() == 2
+
+        assert not {"huggingface_hub", "torch", "timm", "safetensors"}.intersection(sys.modules)
+        from huggingface_hub import constants
+        assert constants.HF_HUB_OFFLINE is True
+        assert constants.HF_HUB_DISABLE_TELEMETRY is True
+        """,
+        entry,
+    )
 
 
 @pytest.mark.parametrize("size", [(13, 19), (20, 20)])

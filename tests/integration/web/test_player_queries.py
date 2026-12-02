@@ -328,3 +328,15 @@ def test_the_targets_are_found_by_the_players_key(conn: sqlite3.Connection) -> N
     assert any("players_pinned" in step for step in plan)
     assert sum("jobs_queue (status=?)" in step for step in plan) == 2
     assert not any(step.startswith("SCAN") for step in plan)
+
+
+def test_age_failure_only_makes_a_target_when_age_is_known(conn: sqlite3.Connection) -> None:
+    uid = add(conn, 70, 70, None)  # ungrouped, unpinned and without a current portrait
+    job(conn, uid, "failed")
+    conn.execute("UPDATE jobs SET error = 'age unknown' WHERE unique_id = ?", (uid,))
+    targets = PlayerFilter(shown="targets")
+    assert players_page(conn, CAREER, targets) == ([], 0)
+
+    conn.execute("UPDATE players SET age = 17 WHERE unique_id = ?", (uid,))
+    rows, total = players_page(conn, CAREER, targets)
+    assert total == 1 and rows[0]["unique_id"] == uid and rows[0]["latest_job"] == "failed"

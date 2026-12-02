@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import builtins
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
-from kitshot.render.renderer import ANIMAGINE, REALVIS, SdxlRenderer
+from kitshot.render import gpu
+from kitshot.render.renderer import ANIMAGINE, REALVIS, SdxlModel, SdxlRenderer
 
 
 def test_realvis_decodes_in_tiles_of_animagines_size() -> None:
@@ -16,6 +19,38 @@ def test_realvis_decodes_in_tiles_of_animagines_size() -> None:
     (Phase 15i, docs/research.md section 20). Animagine keeps its own config (512)."""
     assert REALVIS.vae_tile == 512 and REALVIS.vae_upcast_off
     assert ANIMAGINE.vae_tile is None and not ANIMAGINE.vae_upcast_off
+
+
+@pytest.mark.parametrize("spec", [ANIMAGINE, REALVIS], ids=["animagine", "realvis"])
+def test_checkpoint_and_text_encoder_loads_are_offline(
+    spec: SdxlModel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    torch = SimpleNamespace(float16=object())
+    diffusers = Mock()
+    load = diffusers.StableDiffusionXLPipeline.from_pretrained
+    pipe = load.return_value
+    pipe.components = {}
+    pipe.unet.dtype = pipe.vae.dtype = torch.float16
+
+    prepare = Mock()
+    monkeypatch.setattr(gpu, "prepare_environment", prepare)
+    libraries = {"torch": torch, "diffusers": diffusers}
+    real_import = builtins.__import__
+
+    def import_after_prepare(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name in libraries:
+            prepare.assert_called_once_with()
+            return libraries[name]
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_after_prepare)
+    renderer = SdxlRenderer(spec, int8_weights=False)
+    assert load.call_count == 1
+    renderer._load_text_encoders()
+    assert load.call_count == 2
+    for request in load.call_args_list:
+        assert request.args == (spec.repo,)
+        assert request.kwargs["local_files_only"] is True
 
 
 @pytest.mark.parametrize("fail_at", ["load", "offload"])
@@ -46,6 +81,7 @@ def test_adapter_load_restores_unet_before_retry(fail_at: str) -> None:
     encoder = Mock()
 
     def load(*args: object, **kwargs: object) -> None:
+        assert kwargs["local_files_only"] is True
         assert unet.attn_processors == original_processors
         assert unet.config.encoder_hid_dim_type == "original"
         assert pipe.image_encoder is None and pipe.feature_extractor is None

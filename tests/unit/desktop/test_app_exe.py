@@ -1,11 +1,13 @@
-"""The bytes of kitshot-app.exe's resources: version information, icons and the launcher
-without its signature (desktop/app_exe.py)."""
+"""Launcher resources, stamps and backup names (desktop/app_exe.py)."""
 
 from __future__ import annotations
 
 import io
+import os
 import struct
 from dataclasses import dataclass, field
+from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from support.pe import IMAGE_SIZE, SECURITY_AT, synthetic_pe
@@ -137,3 +139,32 @@ def test_a_new_product_name_makes_the_copy_again(monkeypatch: pytest.MonkeyPatch
     key = app_exe.stamp_key(b"launcher", b"icon", "0.1.2")
     monkeypatch.setattr(app_exe, "NAME", "kitshot")
     assert app_exe.stamp_key(b"launcher", b"icon", "0.1.2") != key
+
+
+def test_rename_retries_if_another_process_claims_the_backup_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = Path("Scripts") / app_exe.APP_EXE
+    monkeypatch.setattr(Path, "exists", lambda path: False)
+    rename = Mock(side_effect=[FileExistsError(), FileExistsError(), None])
+    monkeypatch.setattr(os, "rename", rename)
+    backup = app_exe._rename_aside(target)
+    pid_name = f"{target.name}.{os.getpid()}"
+    assert [call.args for call in rename.call_args_list] == [
+        (target, target.with_name(f"{target.name}.old")),
+        (target, target.with_name(f"{pid_name}.old")),
+        (target, backup),
+    ]
+    assert backup.parent == target.parent
+    assert backup.name.removeprefix(f"{pid_name}.").removesuffix(".old").isdigit()
+
+
+def test_rename_gives_up_when_every_backup_name_is_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+    target = Path("Scripts") / app_exe.APP_EXE
+    # Finite input also catches a retry loop that never gives up.
+    exists = Mock(side_effect=[True] * 1024)
+    monkeypatch.setattr(Path, "exists", exists)
+    monkeypatch.setattr(os, "rename", lambda *args: pytest.fail("rename over an existing backup"))
+    with pytest.raises(FileExistsError):
+        app_exe._rename_aside(target)
+    assert exists.call_count >= 3

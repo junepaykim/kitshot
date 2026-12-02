@@ -82,6 +82,7 @@ from kitshot.runtime.worker_wire import (
     current_queue_career,
     job_from_json,
     line_from_json,
+    outcome_log_from_wire,
     status_from_json,
 )
 
@@ -100,8 +101,11 @@ CHILD_ENV = {
     "PYTHONIOENCODING": "utf-8",
     "TQDM_DISABLE": "1",
     "HF_HUB_DISABLE_PROGRESS_BARS": "1",
+    "HF_HUB_OFFLINE": "1",
+    "TRANSFORMERS_OFFLINE": "1",
+    "HF_HUB_DISABLE_TELEMETRY": "1",
 }
-"""Keep progress bars out of the log file that receives the child's stderr."""
+"""Start inference offline with telemetry and progress bars disabled."""
 
 logger = logging.getLogger("kitshot")
 child_logger = logging.getLogger("kitshot.child")
@@ -630,7 +634,8 @@ class WorkerProxy:
             self._mirror.accept_poll(state, reported)
         if report:
             for outcome in state["outcomes"]:
-                self.log(f"{outcome['job']['name']}: {outcome['message']}")
+                text, level = outcome_log_from_wire(outcome)
+                self.log(text, level)
             for item in state["errors"]:
                 self.log(f"Job {item['job_id']}: {item['error']}", "error")
             for pack in state["published"]:

@@ -8,9 +8,11 @@ narrower kinds come first (a "CUDA error: out of memory" is a memory problem, no
 
 from __future__ import annotations
 
+import re
+
 UNKNOWN = "unknown"
 
-_KINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+_KINDS: tuple[tuple[str, tuple[str | re.Pattern[str], ...]], ...] = (
     (
         "gpu_memory",
         (
@@ -51,6 +53,7 @@ _KINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("folder", ("folder is not set", "fm27's folder is not")),
     ("no_save", ("no save found", "no such save")),
     ("save_busy", ("kept changing while it was copied",)),
+    ("age_unknown", (re.compile(r"\bage unknown\b"),)),
     (
         "models_missing",
         (
@@ -82,7 +85,7 @@ KINDS = (*(kind for kind, _ in _KINDS), UNKNOWN)
 def diagnose(text: str | None) -> str:
     """The kind of problem an error's text describes; UNKNOWN when none fits."""
     low = (text or "").lower()
-    for kind, words in _KINDS:
-        if any(word in low for word in words):
+    for kind, patterns in _KINDS:
+        if any(pat in low if isinstance(pat, str) else pat.search(low) for pat in patterns):
             return kind
     return UNKNOWN

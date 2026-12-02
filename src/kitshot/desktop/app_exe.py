@@ -10,8 +10,8 @@ processes under Kitshot's name and icon.
 `ensure` makes the copy in the venv's Scripts folder on Windows. The Win32 resource
 functions replace its icons and version information and keep its other resources, such
 as the manifest. The copy loses the launcher's Authenticode signature, which would no
-longer match its contents. A copy that cannot start Python is deleted, and callers keep
-using pythonw.exe. A stamp beside the copy records its launcher, icon and version
+longer match its contents. Each new copy must start Python before it can replace the
+installed copy. A stamp beside the copy records its launcher, icon and version
 information (the name and version), so a change to any of them makes it again.
 """
 
@@ -23,6 +23,7 @@ import os
 import re
 import struct
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -370,6 +371,53 @@ def _read_stamp(path: Path) -> str:
         return ""
 
 
+def cleanup_old(scripts: Path) -> None:
+    """Remove launcher backups once Windows releases their running images."""
+    for backup in (scripts / f"{APP_EXE}.old", *scripts.glob(f"{APP_EXE}.*.old")):
+        with suppress(OSError):
+            backup.unlink(missing_ok=True)
+
+
+def _rename_aside(target: Path) -> Path:
+    """Move the installed launcher to a free backup name in its own directory."""
+    pid_name = f"{target.name}.{os.getpid()}"
+    names = [f"{target.name}.old", f"{pid_name}.old"]
+    names.extend(f"{pid_name}.{n}.old" for n in range(1, 100))
+    for name in names:
+        backup = target.with_name(name)
+        if backup.exists():
+            continue
+        try:
+            os.rename(target, backup)
+        except FileExistsError:
+            continue  # Another process claimed the name.
+        return backup
+    raise FileExistsError(f"No free backup name for {target}")
+
+
+def _install_exe(part: Path, target: Path) -> None:
+    """Install a verified copy, renaming a mapped Windows image out of the way if needed."""
+    try:
+        os.replace(part, target)
+        return
+    except PermissionError:
+        if not target.is_file():
+            raise
+
+    backup = _rename_aside(target)
+    try:
+        os.replace(part, target)
+    except BaseException:
+        try:
+            if not target.exists():
+                os.rename(backup, target)
+        except OSError as exc:
+            logger.warning("Could not restore %s from %s: %s", target, backup, exc)
+        raise
+    with suppress(OSError):
+        backup.unlink(missing_ok=True)
+
+
 def ensure(
     scripts: Path,
     icon: Path,
@@ -378,15 +426,17 @@ def ensure(
     os_name: str = os.name,
     maker: Callable[[Path, bytes, bytes, str], None] = make,
 ) -> Path | None:
-    """kitshot-app.exe in the venv's Scripts folder, made again when its launcher, icon or
-    version information changed. None off Windows, outside a venv, or when it could not be
-    made (the reason is logged): the caller then uses pythonw.exe. A copy the app runs from
-    cannot be replaced; it is kept until a later start."""
+    """Return the branded launcher in a Windows venv, or None when none is available.
+
+    Rebuild on launcher, icon or version changes. A running copy can be renamed aside
+    while its process keeps using it. Each call retries removing any such backups.
+    """
     if os_name != "nt":
         return None
     launcher, target, stamp = scripts / LAUNCHER, scripts / APP_EXE, scripts / STAMP
     if not launcher.is_file() or not (scripts.parent / "pyvenv.cfg").is_file():
         return None
+    cleanup_old(scripts)
     existing = target if target.is_file() else None
     try:
         data, ico = launcher.read_bytes(), icon.read_bytes()
@@ -396,21 +446,21 @@ def ensure(
     key = stamp_key(data, ico, version)
     if existing is not None and _read_stamp(stamp) == key:
         return existing
-    if existing is not None and in_use(existing):
-        logger.info("%s is in use, so it is made again at a later start", APP_EXE)
-        return existing
     part = scripts / f".{APP_EXE.removesuffix('.exe')}-{os.getpid()}.exe"
     try:
         maker(part, data, ico, version)
         try:
-            os.replace(part, target)
+            _install_exe(part, target)
         except PermissionError as exc:
-            logger.info("%s is in use, so it is made again later: %s", APP_EXE, exc)
-            return existing
-        stamp.write_text(key + "\n", encoding="ascii")
-        logger.info("%s made: Task Manager shows %s's name and icon", APP_EXE, NAME)
+            logger.info("%s is in use, so it is made again at a later start: %s", APP_EXE, exc)
+        else:
+            stamp.write_text(key + "\n", encoding="ascii")
+            logger.info("%s made: Task Manager shows %s's name and icon", APP_EXE, NAME)
     except (AppExeError, OSError) as exc:
-        logger.warning("%s could not be made, so pythonw.exe is used: %s", APP_EXE, exc)
+        logger.warning("%s could not be made: %s", APP_EXE, exc)
     finally:
-        part.unlink(missing_ok=True)
+        try:
+            part.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("Could not remove %s: %s", part, exc)
     return target if target.is_file() else None

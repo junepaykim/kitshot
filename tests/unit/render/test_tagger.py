@@ -1,10 +1,99 @@
 from __future__ import annotations
 
+from unittest.mock import call
+
 import pytest
 from PIL import Image
+from support.hub import make_snapshot, run_with_fresh_hub
 from support.tagger import TaggerBackend
 
-from kitshot.render.tagger import Eva02Tagger
+from kitshot.render.tagger import TAGGER_REPO, Eva02Tagger
+
+
+def test_loads_catalog_files_from_the_local_snapshot(tmp_path, monkeypatch):
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    Eva02Tagger()
+    assert backend.hf_hub_download.call_args_list == [
+        call(TAGGER_REPO, filename, local_files_only=True)
+        for filename in ("config.json", "model.safetensors", "selected_tags.csv")
+    ]
+    backend.timm.create_model.assert_called_once_with(
+        f"local-dir:{backend.cache_dir}", pretrained=True
+    )
+
+
+def test_rejects_weights_from_another_snapshot(tmp_path, monkeypatch):
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    backend.hf_hub_download.side_effect = [
+        tmp_path / "config.json",
+        tmp_path / "another-revision" / "model.safetensors",
+        tmp_path / "selected_tags.csv",
+    ]
+    with pytest.raises(RuntimeError, match="different cache snapshots"):
+        Eva02Tagger()
+    backend.timm.create_model.assert_not_called()
+
+
+def test_timm_tags_an_image_from_an_offline_cache(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("huggingface_hub")
+    pytest.importorskip("httpx2")
+    timm = pytest.importorskip("timm")
+    from timm.models._hub import save_for_hf
+
+    snapshot = make_snapshot(tmp_path, TAGGER_REPO)
+    model = timm.create_model("resnet10t", pretrained=False, num_classes=2)
+    # Known classifier outputs distinguish the saved weights from a fresh model.
+    with torch.no_grad():
+        model.get_classifier().weight.zero_()
+        model.get_classifier().bias.zero_()
+    save_for_hf(model, snapshot, safe_serialization=True, data_config={"input_size": (3, 32, 32)})
+    (snapshot / "selected_tags.csv").write_text(
+        "name,category\ngeneral,9\nsolo,0\n", encoding="utf-8"
+    )
+
+    run_with_fresh_hub(
+        tmp_path,
+        """
+        import os
+        import sys
+        from unittest.mock import patch
+
+        import httpx2
+        from PIL import Image
+        from kitshot.render.tagger import TAGGER_REPO, Eva02Tagger
+
+        os.environ["OMP_NUM_THREADS"] = "1"
+        with patch.object(
+            httpx2.Client, "send", side_effect=AssertionError("unexpected HTTP request")
+        ) as send:
+            assert "huggingface_hub" not in sys.modules
+            tagger = Eva02Tagger(device="cpu")
+            from huggingface_hub import constants
+            assert constants.HF_HUB_OFFLINE is True
+            assert constants.HF_HUB_DISABLE_TELEMETRY is True
+            assert tagger.model.pretrained_cfg["source"] == "local-dir"
+            result, = tagger([Image.new("RGB", (8, 8))])
+            assert result.ratings == {"general": 0.5}
+            assert result.tags == {"solo": 0.5}
+            send.assert_not_called()
+
+        from timm.data import resolve_data_config
+        from timm.models._hub import load_model_config_from_hf
+
+        # The reference loader uses the Hub's offline hook to resolve the same cached config.
+        hf_cfg, _, _ = load_model_config_from_hf(TAGGER_REPO)
+        # timm preserves JSON lists for pretrained_cfg statistics and returns tuples for args.
+        for key in ("mean", "std"):
+            hf_cfg[key] = tuple(hf_cfg[key])
+        local_data = resolve_data_config(tagger.model.pretrained_cfg, model=tagger.model)
+        hf_data = resolve_data_config(pretrained_cfg=hf_cfg)
+        assert hf_cfg["input_size"] == (3, 32, 32)
+        assert local_data == hf_data
+        assert local_data["input_size"] == (3, 32, 32)
+        """,
+        timeout=90,
+    )
 
 
 def test_resident_and_transient_transfers_leave_identical_qc_tags(tmp_path, monkeypatch):

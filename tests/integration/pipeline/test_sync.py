@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import replace
 from datetime import date
@@ -29,16 +31,20 @@ from factories import (
     staff_member,
 )
 
+from kitshot.core.domain import ACTIVE_JOB_STATUSES
 from kitshot.core.planner import TIER_B, TIER_C
 from kitshot.core.records import Gender, PlayerRecord, Snapshot
 from kitshot.core.traits import personality_from_json
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
+from kitshot.persistence import db
 from kitshot.persistence.db import connect
 from kitshot.persistence.settings import Settings, load_settings, set_override, set_overrides
 from kitshot.pipeline import manual, settings_history
 from kitshot.pipeline.reclassification import ChangeReport, reclassify, reclassify_with_report
-from kitshot.pipeline.sync import SyncReport, record_failed_sync, run_sync, sync_of_save
+from kitshot.pipeline.sync import Career, SyncReport, record_failed_sync, run_sync, sync_of_save
+from kitshot.pipeline.sync_ingest import IngestPlan, IngestStats
 from kitshot.pipeline.sync_operation import describe_sync, sync_numbers
+from kitshot.web import queries
 
 
 @pytest.fixture
@@ -155,6 +161,25 @@ def test_manual_jobs_refresh_current_targets_and_cancel_when_absent(
         conn.execute("SELECT status FROM jobs WHERE id = ?", (after["id"],)).fetchone()[0]
         == "cancelled"
     )
+
+
+def test_sync_cancels_automatic_and_manual_jobs_when_ages_disappear(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    people = [player(MINE_OLD), player(MINE_NEW)]
+    sync(conn, snapshot(people), settings)
+    assert manual.new_face(conn, 1, MINE_NEW, settings).queued == [MINE_NEW]
+    assert queued(conn) == {MINE_OLD: ("initial", "a"), MINE_NEW: ("reroll", "a")}
+
+    report = sync(conn, snapshot(replace(p, age=None) for p in people), settings)
+    assert report.cancelled == 2 and not queued(conn)
+    assert groups(conn) == {MINE_OLD: "a", MINE_NEW: "a"}
+    jobs = conn.execute("SELECT unique_id, manual, status, error FROM jobs ORDER BY unique_id")
+    assert [tuple(r) for r in jobs] == [
+        (MINE_OLD, 0, "cancelled", "age unknown"),
+        (MINE_NEW, 1, "cancelled", "age unknown"),
+    ]
+    assert queries.review_items(conn, 1) == [] and queries.review_count(conn, 1) == 0
 
 
 def test_scope_replans_stored_rosters_and_keeps_manual_requests_and_images(
@@ -291,6 +316,10 @@ def test_first_sync_classifies_and_queues(conn: sqlite3.Connection, settings: Se
     assert report.my_league_clubs == 3
 
 
+def test_active_job_statuses_match_the_jobs_one_active_query() -> None:
+    assert ACTIVE_JOB_STATUSES == ("queued", "running")
+
+
 def test_queue_order_follows_the_spec(conn: sqlite3.Connection, settings: Settings) -> None:
     report = sync(conn, snapshot(world()), settings)
     # My club newest first, then the rest of A, then B, then C.
@@ -318,6 +347,53 @@ def test_second_identical_sync_changes_nothing(
     assert conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0] == 2
 
 
+def test_repeat_sync_reduces_write_lock_time_and_wal_growth(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.pipeline import sync as sync_module
+
+    clubs = {**DEFAULT_CLUBS, **{i: club(i) for i in range(1000, 3500)}}
+    snap = snapshot(
+        (
+            player(
+                NEWGEN + i if i % 5 == 0 else 10000 + i,
+                club_id=1000 + i % 2500 if i % 100 else MY_CLUB,
+                ca=70 + i % 85,
+                pa=100 + i % 80,
+                personality=PLAIN_PERSONALITY,
+            )
+            for i in range(5000)
+        ),
+        clubs=clubs,
+    )
+    path = tmp_path / "state.db"
+    wal = tmp_path / "state.db-wal"
+    writes: list[tuple[int, int, int]] = []
+    prepare = sync_module.prepare_ingest
+
+    def measured_prepare(
+        conn: sqlite3.Connection, career: Career, snap: Snapshot, current: Settings
+    ) -> IngestPlan:
+        plan = prepare(conn, career, snap, current)
+        stats = plan.stats
+        writes.append((stats.players_upserted, stats.clubs_upserted, stats.players_marked_absent))
+        return plan
+
+    wal_bytes: list[int] = []
+    monkeypatch.setattr(sync_module, "prepare_ingest", measured_prepare)
+    with closing(connect(path)) as conn, closing(connect(path)):
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()  # Exclude schema setup.
+        for _ in range(3):  # Initial ingest followed by two identical saves.
+            sync(conn, snap, settings, checkpoint=False)
+            wal_bytes.append(wal.stat().st_size)
+            db.checkpoint_wal(conn)
+            assert wal.stat().st_size == 0
+
+    assert writes == [(len(snap.players), len(snap.clubs), 0), (0, 0, 0), (0, 0, 0)]
+    initial_bytes, *repeat_bytes = wal_bytes
+    assert 0 < max(repeat_bytes) < initial_bytes / 10, wal_bytes
+
+
 def test_dry_run_stores_nothing(conn: sqlite3.Connection, settings: Settings) -> None:
     report = sync(conn, snapshot(world()), settings, dry_run=True, with_table=True)
     assert report.dry_run
@@ -326,6 +402,43 @@ def test_dry_run_stores_nothing(conn: sqlite3.Connection, settings: Settings) ->
     assert any(row["unique_id"] == MINE_OLD and row["group"] == "A" for row in report.table)
     for table in ("careers", "players", "clubs", "jobs", "sync_runs"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
+
+
+@pytest.mark.parametrize("commits", [1, 2])
+def test_repeat_sync_revalidates_roster_and_queue_after_a_concurrent_write(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch, commits: int
+) -> None:
+    from kitshot.pipeline import reclassification
+
+    snap = snapshot(world())
+    path = tmp_path / "state.db"
+    with closing(connect(path)) as conn, closing(connect(path, busy_timeout_ms=0)) as editor:
+        sync(conn, snap, settings)
+        preview = reclassification.sync_candidates
+        attempts = 0
+
+        def concurrent_edit(*args):
+            nonlocal attempts
+            result = preview(*args)
+            attempts += 1
+            if attempts <= commits:
+                # Commit after the diff and queue preview on the sync connection.
+                with db.transaction(editor):
+                    editor.execute(
+                        "UPDATE players SET ca = ?, pin = 'never' WHERE unique_id = ?",
+                        (attempts, MINE_NEW),
+                    )
+                    editor.execute("DELETE FROM jobs WHERE unique_id = ?", (MINE_OLD,))
+            return result
+
+        monkeypatch.setattr(reclassification, "sync_candidates", concurrent_edit)
+        report = sync(conn, snap, settings)
+        assert attempts == 2
+        assert report.cancelled == 1 and sum(report.enqueued.values()) == 1
+        assert player_row(conn, MINE_NEW)["ca"] == 60
+        assert player_row(conn, MINE_NEW)["pin"] == "never"
+        assert MINE_NEW not in queued(conn) and MINE_OLD in queued(conn)
+        assert conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0] == 2
 
 
 def test_sync_reads_classification_settings_while_holding_the_write_lock(tmp_path: Path) -> None:
@@ -342,6 +455,51 @@ def test_sync_reads_classification_settings_while_holding_the_write_lock(tmp_pat
         report = sync(conn, snapshot(world()), before_parse, read_settings=read_settings)
         assert report.counts["c"] == 0
         assert RIVAL_C not in queued(conn)
+
+
+def test_repeat_replans_unchanged_people_when_another_player_moves_the_league_cut(
+    conn: sqlite3.Connection,
+) -> None:
+    settings = set_override(conn, "cutoffs.mode", "auto")
+    players = [player(NEWGEN + i, ca=50 + i, pa=70 + i, club_id=RIVAL) for i in range(1, 10)]
+    sync(conn, snapshot(players), settings)
+    runner_up = players[-2].unique_id
+    assert queued(conn)[runner_up] == ("initial", "b")
+
+    players[-1] = replace(players[-1], ca=40, pa=50)
+    sync(conn, snapshot(players), settings)
+    assert queued(conn)[runner_up] == ("initial", "a")
+    assert player_row(conn, runner_up)["last_seen_sync"] == 1
+
+
+def test_repeat_reconciles_missing_jobs_in_full_roster_order(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    snap = snapshot(world())
+    sync(conn, snap, settings)
+    uids = (ABROAD_A, RIVAL_NEWGEN)  # group A precedes B, while the B player has a lower UID
+    conn.execute("DELETE FROM jobs WHERE unique_id IN (?, ?)", uids)
+    report = sync(conn, snap, settings)
+    assert sum(report.enqueued.values()) == 2
+    rows = conn.execute("SELECT unique_id FROM jobs WHERE unique_id IN (?, ?) ORDER BY id", uids)
+    assert tuple(r[0] for r in rows) == uids
+
+
+def test_repeat_replans_on_photo_coverage_change_without_replacing_ids(
+    conn: sqlite3.Connection,
+) -> None:
+    settings = set_override(conn, "no_photo.enabled", True)
+    snap = snapshot([player(STAR_ELSEWHERE, club_id=ABROAD, ca=190)])
+    complete = {"configs": []}
+    sync(conn, snap, settings, photos=PhotoScan(complete, PhotoIndex(frozenset(), frozenset())))
+    assert STAR_ELSEWHERE in queued(conn)
+
+    partial = {**complete, "facepack_incomplete": True}
+    sync(conn, snap, settings, photos=PhotoScan(partial, None, "scan failed", complete))
+    assert STAR_ELSEWHERE not in queued(conn)
+    sync(conn, snap, settings, photos=PhotoScan(complete, None, base_state=partial))
+    assert STAR_ELSEWHERE in queued(conn)
+    assert player_row(conn, STAR_ELSEWHERE)["last_seen_sync"] == 1
 
 
 def test_player_table_has_the_phase_0_columns(conn: sqlite3.Connection, settings: Settings) -> None:
@@ -694,6 +852,30 @@ def test_pin_never_cancels_and_pin_brings_a_player_in(
     sync(conn, snapshot(world()), settings)
     assert player_row(conn, STAR_ELSEWHERE)["pin"] == "b"
     assert queued(conn)[STAR_ELSEWHERE] == ("initial", "b")
+
+
+def test_manual_actions_refuse_an_unknown_age_but_allow_never_draw(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    people = [player(MINE_OLD, age=None), player(STAR_ELSEWHERE, club_id=ABROAD)]
+    sync(conn, snapshot(people), settings)
+    why = "age is unknown in the save"
+
+    result = manual.generate(conn, 1, [MINE_OLD, STAR_ELSEWHERE], settings)
+    assert result.skipped == [(MINE_OLD, why)]
+    assert result.queued == [STAR_ELSEWHERE]
+    assert manual.apply(conn, 1, MINE_OLD, settings).skipped == [(MINE_OLD, why)]
+    assert manual.set_pin(conn, 1, [MINE_OLD], "a", settings).skipped == [(MINE_OLD, why)]
+    for action in (manual.new_face, manual.new_picture, manual.retry):
+        with pytest.raises(manual.ManualError, match=why) as refused:
+            action(conn, 1, MINE_OLD, settings)
+        assert refused.value.code == "age_unknown"
+    for bulk_action in (manual.new_faces, manual.new_pictures, manual.retry_many):
+        assert bulk_action(conn, 1, [MINE_OLD], settings).skipped == [(MINE_OLD, why)]
+    assert player_row(conn, MINE_OLD)["pin"] is None
+    assert manual.set_pin(conn, 1, [MINE_OLD], "never", settings).pinned == [MINE_OLD]
+    assert player_row(conn, MINE_OLD)["pin"] == "never"
+    assert not conn.execute("SELECT 1 FROM jobs WHERE unique_id = ?", (MINE_OLD,)).fetchone()
 
 
 def test_failed_job_is_not_requeued(conn: sqlite3.Connection, settings: Settings) -> None:
@@ -1511,3 +1693,727 @@ def test_stored_gender_stays_when_the_people_reader_failed(
     sync(conn, snapshot(world(), staff=[staff_member(COACH, female=True)]), settings)
     sync(conn, snapshot(world(), staff=[staff_member(COACH)], media_read=False), settings)
     assert player_row(conn, COACH)["female"] == 1
+
+
+def _legacy_ingest(
+    conn: sqlite3.Connection, snap: Snapshot, settings: Settings, career: Career, sync_id: int
+) -> IngestStats:
+    """Materialize every person and club, as the sync before BUG-005 did.
+
+    Each incoming record compares against the previous sync, including duplicate UIDs.
+    SQL conflict resolution then gives the last player/staff record precedence.
+    """
+    from kitshot.core.records import (
+        CLUB_CHANGE_NUMBERS,
+        HUMAN_MANAGER_JOB,
+        MediaRecord,
+        StaffRecord,
+    )
+    from kitshot.core.traits import personality_to_json
+    from kitshot.pipeline import sync_ingest as ingest
+
+    cid, my_club, game_date = career.id, snap.managed_club_id, snap.meta.game_date
+    old_people = {
+        row["unique_id"]: ingest._PlayerRow(*row)
+        for row in conn.execute(
+            f"SELECT {', '.join(ingest._PlayerRow._fields)} FROM players WHERE career_id = ?",
+            (cid,),
+        )
+    }
+    leagues = None
+    if not snap.competitions_read:
+        old_clubs = {
+            row["club_id"]: ingest._ClubRow(*row)
+            for row in conn.execute(
+                f"SELECT {', '.join(ingest._ClubRow._fields)} FROM clubs WHERE career_id = ?",
+                (cid,),
+            )
+        }
+        leagues = ingest._leagues_kept(conn, cid, my_club, old_clubs)
+    leagues = leagues or ingest._leagues_read(snap, settings.eligibility)
+
+    compare_roster = (
+        bool(old_people)
+        and my_club == career.previous_managed_club_id
+        and (
+            not game_date or not career.previous_game_date or game_date >= career.previous_game_date
+        )
+    )
+    club_changes = dict.fromkeys(CLUB_CHANGE_NUMBERS, 0)
+    arrivals = staff_arrivals = 0
+    my_nation = snap.clubs[my_club].nation_id if my_club in snap.clubs else None
+    players = {p.unique_id for p in snap.players}
+    taken = players | {s.unique_id for s in snap.staff}
+    rows = []
+    for person in (*snap.players, *snap.staff, *snap.media):
+        uid = person.unique_id
+        old = old_people.get(uid)
+        staff = isinstance(person, StaffRecord)
+        media = isinstance(person, MediaRecord)
+        if staff and uid in players:
+            continue
+        if media:
+            if uid in taken or (not snap.staff_read and old and old.is_staff):
+                continue
+            taken.add(uid)
+        club_id = person.club_id
+        club = snap.clubs.get(club_id) if club_id is not None else None
+        newgen, in_scope = ingest._identity(
+            career, uid, old, not old_people, settings.eligibility, club
+        )
+        first_club = old.first_club_id if old else (club_id if old_people and not media else None)
+        dob = ingest._iso(person.birth_date)
+        at_my_club = my_club is not None and club_id == my_club
+        joined = getattr(person, "club_join_date", None)
+        row = {
+            "career_id": cid,
+            "unique_id": uid,
+            "name": person.name,
+            "birth_date": dob,
+            "age": person.age,
+            "height_cm": None,
+            "ca": getattr(person, "ca", None) or 0,
+            "pa": getattr(person, "pa", None),
+            "is_goalkeeper": False,
+            "strength": None,
+            "club_id": club_id,
+            "loan_parent_club_id": None,
+            "home_grown_club_ids": "[]",
+            "club_since": ingest._club_since(old, club_id, joined, game_date),
+            "is_newgen": newgen,
+            "in_scope": in_scope,
+            "at_my_club": at_my_club,
+            "in_my_league": club_id in leagues.league_clubs,
+            "in_continental": club_id in leagues.continental_clubs,
+            "first_club_id": first_club,
+            "academy": False,
+            "present": True,
+            "first_seen_sync": sync_id,
+            "last_seen_sync": sync_id,
+            "personality": personality_to_json(getattr(person, "personality", None)),
+            "is_staff": staff,
+            "staff_job": None,
+            "youth_team": False,
+            "media_role": None,
+            "local_media": False,
+            "female": person.female,
+            "nation": ingest._nation(person.nation, old),
+            "fm_skin_tone": None,
+            "fm_hair_colour": None,
+        }
+        if isinstance(person, PlayerRecord):
+            same_person = old and (
+                old.birth_date == dob if old.birth_date and dob else old.name == person.name
+            )
+            at_my_club |= (
+                my_club is not None
+                and settings.eligibility.loaned_out_at_my_club
+                and person.loan_parent_club_id == my_club
+            )
+            if (
+                at_my_club
+                and old_people
+                and not (old and old.present and old.at_my_club and not old.is_staff)
+            ):
+                arrivals += 1
+            if compare_roster and my_club is not None:
+                previous = (
+                    old
+                    if same_person and old.present and not old.is_staff and not old.media_role
+                    else None
+                )
+                ingest._count_club_changes(club_changes, my_club, person, previous)
+            female = old.female if old and old.female is not None else person.female
+            gender_club = club
+            if not gender_club or gender_club.gender == Gender.UNKNOWN:
+                gender_club = snap.clubs.get(person.loan_parent_club_id)
+            if gender_club and gender_club.gender != Gender.UNKNOWN:
+                female = gender_club.gender == Gender.WOMEN
+            elif female is None and old and old.club_id in snap.clubs:
+                previous_gender = snap.clubs[old.club_id].gender
+                if previous_gender != Gender.UNKNOWN:
+                    female = previous_gender == Gender.WOMEN
+            row.update(
+                height_cm=person.height_cm,
+                is_goalkeeper=person.is_goalkeeper,
+                strength=person.strength,
+                loan_parent_club_id=person.loan_parent_club_id,
+                home_grown_club_ids=json.dumps(person.home_grown_club_ids),
+                at_my_club=at_my_club,
+                academy=bool(old and old.academy)
+                or (
+                    newgen
+                    and my_club is not None
+                    and (first_club == my_club or my_club in person.home_grown_club_ids)
+                ),
+                youth_team=club_id is not None
+                and club_id == my_club
+                and person.team_slot not in (None, 0),
+                female=female,
+                fm_skin_tone=person.fm_skin_tone
+                if person.fm_skin_tone is not None
+                else (old.fm_skin_tone if same_person else None),
+                fm_hair_colour=person.fm_hair_colour
+                if person.fm_hair_colour is not None
+                else (old.fm_hair_colour if same_person else None),
+            )
+        elif isinstance(person, StaffRecord):
+            row["staff_job"] = HUMAN_MANAGER_JOB if person.is_human_manager else person.job
+            if person.female is None and not snap.media_read and old:
+                row["female"] = old.female
+            if at_my_club and old_people and not (old and old.present and old.at_my_club):
+                staff_arrivals += 1
+        else:
+            local = at_my_club if person.role == "press officer" else person.nation_id == my_nation
+            row.update(
+                is_newgen=0,
+                in_scope=1,
+                in_my_league=0,
+                in_continental=0,
+                media_role=person.role,
+                local_media=my_nation is not None and local,
+            )
+        rows.append(row)
+
+    if rows:
+        columns = rows[0].keys()
+        assignments = ", ".join(
+            f"{c} = excluded.{c}"
+            for c in columns
+            if c not in {"career_id", "unique_id", "first_seen_sync"}
+        )
+        conn.executemany(
+            f"INSERT INTO players ({', '.join(columns)}) VALUES ({', '.join(':' + c for c in columns)})"
+            f" ON CONFLICT (career_id, unique_id) DO UPDATE SET {assignments}",
+            rows,
+        )
+    conn.execute(
+        "UPDATE players SET present = 0 WHERE career_id = ? AND last_seen_sync != ?"
+        + ("" if snap.staff_read else " AND is_staff = 0")
+        + ("" if snap.media_read else " AND media_role IS NULL")
+        + (" AND NOT (is_staff = 1 AND at_my_club = 0)" if leagues.kept else ""),
+        (cid, sync_id),
+    )
+    conn.executemany(
+        "INSERT INTO clubs (career_id, club_id, name, gender, nation_id, in_my_league, continental,"
+        " reputation, league_id, league_offset) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT (career_id, club_id) DO UPDATE SET name = excluded.name, gender = excluded.gender,"
+        " nation_id = excluded.nation_id, in_my_league = excluded.in_my_league, continental = excluded.continental,"
+        " reputation = excluded.reputation, league_id = excluded.league_id, league_offset = excluded.league_offset",
+        (
+            (
+                cid,
+                c.club_id,
+                c.name,
+                c.gender.value,
+                c.nation_id,
+                c.club_id in leagues.league_clubs,
+                c.club_id in leagues.continental_clubs,
+                c.reputation,
+                *leagues.ladder_clubs.get(c.club_id, (None, None)),
+            )
+            for c in snap.clubs.values()
+        ),
+    )
+    return IngestStats(
+        not old_people,
+        len(leagues.league_clubs),
+        len(leagues.continental_clubs),
+        arrivals,
+        staff_arrivals,
+        leagues.scopes,
+        club_changes,
+    )
+
+
+def _full_upsert_sync(
+    conn: sqlite3.Connection,
+    snap: Snapshot,
+    settings: Settings,
+    *,
+    photos: PhotoScan | None = None,
+    read_settings: Callable[[], Settings] | None = None,
+) -> SyncReport:
+    """Run the legacy full-upsert/full-classify transaction on a separate reference DB."""
+    from kitshot.persistence import jobs, league_stats, photo_index
+    from kitshot.pipeline import reclassification
+    from kitshot.pipeline import sync as sync_module
+
+    with db.transaction(conn):
+        scanned_paths = settings.paths
+        if read_settings is not None:
+            settings = read_settings()
+        career, warnings = sync_module.resolve_career(conn, snap, settings)
+        if photos is not None and settings.paths == scanned_paths:
+            sync_module.apply_photo_scan(conn, photos, settings, syncing_career=career.id)
+        save_file, build, game_date = snap.meta.file_name, snap.meta.build, snap.meta.game_date
+        sync_id = conn.execute(
+            "INSERT INTO sync_runs (career_id, started_at, save_file, build, game_date)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (career.id, jobs.now(), save_file, build, game_date.isoformat() if game_date else None),
+        ).lastrowid
+        assert sync_id is not None
+        stats = _legacy_ingest(conn, snap, settings, career, sync_id)
+        league_stats.store(
+            conn,
+            career.id,
+            league_stats.collect(
+                conn,
+                career.id,
+                stats.scopes,
+                ignore_at_my_club=settings.facepacks.ignore_at_my_club,
+            ),
+            game_date,
+        )
+        result = reclassification.classify_and_plan(conn, career.id, settings)
+        counts = sync_module._counts(conn, career.id, snap)
+        conn.execute(
+            "UPDATE sync_runs SET finished_at = ?, counts = ? WHERE id = ?",
+            (jobs.now(), json.dumps({**counts, "club_changes": stats.club_changes}), sync_id),
+        )
+        # These fixtures all have a managed men's club in a known league.
+        managed = snap.clubs[snap.managed_club_id]
+        assert settings.eligibility.counts(managed.gender) and stats.my_league_clubs
+        if status := photo_index.status(conn):
+            warnings.extend(status.warnings)
+        return SyncReport(
+            dry_run=False,
+            career=career,
+            save_file=save_file,
+            build=build,
+            game_date=game_date,
+            managed_club=managed.name,
+            managed_club_gender=managed.gender.value,
+            my_league_clubs=stats.my_league_clubs,
+            continental_clubs=stats.continental_clubs,
+            counts=counts,
+            enqueued=Counter((a.job.kind, a.job.group.value) for a in result.plan.enqueue),
+            updated=len(result.plan.update),
+            cancelled=len(result.plan.cancel),
+            queue=sync_module.queue_preview(conn, career.id, 20),
+            warnings=[*warnings, *snap.meta.warnings],
+            new_at_my_club=stats.arrivals_at_my_club,
+            new_staff=stats.staff_arrivals,
+            leagues=league_stats.found_leagues(conn, career.id),
+            club_changes=stats.club_changes,
+        )
+
+
+def _compare_ingested_state(actual: sqlite3.Connection, reference: sqlite3.Connection) -> None:
+    for table, order in (
+        ("careers", "id"),
+        ("players", "unique_id"),
+        ("clubs", "club_id"),
+        ("league_stats", "scope"),
+        ("jobs", "id"),
+        ("sync_runs", "id"),
+    ):
+        columns = [row[1] for row in actual.execute(f"PRAGMA table_info({table})")]
+        if table == "careers":
+            columns.remove("updated_at")
+            columns.remove("last_save_mtime")
+        elif table == "players":
+            columns.remove("last_seen_sync")
+        sql = f"SELECT {', '.join(columns)} FROM {table} ORDER BY {order}"
+        assert actual.execute(sql).fetchall() == reference.execute(sql).fetchall(), table
+
+
+def test_diff_writes_match_full_upserts_across_incomplete_and_changed_saves(
+    conn: sqlite3.Connection, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factories import media_person
+
+    from kitshot.core.records import CompetitionRules, DivisionList, LeagueTableRecord
+    from kitshot.persistence import jobs
+
+    monkeypatch.setattr(jobs, "now", lambda: "2026-03-01T12:00:00+00:00")
+    settings = replace(
+        settings,
+        eligibility=replace(
+            settings.eligibility, continental_competition_ids=frozenset({CONTINENTAL_COMP})
+        ),
+    )
+    conn.executescript("""
+        CREATE TEMP TABLE writes (kind TEXT, uid INTEGER);
+        CREATE TEMP TRIGGER player_write BEFORE INSERT ON players BEGIN
+            INSERT INTO writes VALUES ('person', NEW.unique_id); END;
+        CREATE TEMP TRIGGER absent_write AFTER UPDATE OF present ON players WHEN NEW.present = 0 BEGIN
+            INSERT INTO writes VALUES ('absent', NEW.unique_id); END;
+        CREATE TEMP TRIGGER club_write BEFORE INSERT ON clubs BEGIN
+            INSERT INTO writes VALUES ('club', NEW.club_id); END;
+    """)
+    veteran = player(MINE_OLD, age=29)
+    star = player(STAR_ELSEWHERE, club_id=ABROAD, ca=190, pa=195)
+    prospects = [player(NEWGEN + 1000 + i, ca=90 + i, pa=110 + i, club_id=RIVAL) for i in range(9)]
+    failed_uid = NEWGEN + 10
+    # Each pin and worker job belongs to a different person.
+    picks = [
+        player(ABROAD_LOW, club_id=ABROAD),
+        player(RIVAL_C, club_id=RIVAL),
+        player(CONT_NEWGEN, club_id=CONTINENTAL),
+        player(ABROAD_A, club_id=ABROAD, ca=165),
+        player(failed_uid, club_id=ABROAD, ca=180),
+    ]
+    returning = player(MINE_NEW)
+    mover = player(RIVAL_NEWGEN, club_id=ABROAD)
+    coach = staff_member(COACH)
+    manager = staff_member(RIVAL_MANAGER, club_id=RIVAL, job="manager")
+    reporter = media_person(HOME_REPORTER)
+    lower = MY_LEAGUE_COMP + 10
+    first = snapshot(
+        [veteran, star, *prospects, *picks, returning, mover],
+        staff=[coach, manager],
+        media=[reporter],
+        competition_rules=CompetitionRules(
+            division_lists=(DivisionList(1, False, (MY_LEAGUE_COMP, lower)),)
+        ),
+        tables=(
+            LeagueTableRecord(MY_LEAGUE_COMP, (MY_CLUB, RIVAL)),
+            LeagueTableRecord(lower, (RIVAL_2,)),
+        ),
+    )
+    missing = replace(
+        first,
+        players=tuple(p for p in first.players if p.unique_id != MINE_NEW),
+        staff=(),
+        media=(),
+        staff_read=False,
+        media_read=False,
+    )
+    leagues_kept = replace(
+        missing,
+        staff_read=True,
+        competitions_read=False,
+        league_tables=(),
+        fixture_counts={},
+        competition_rules=None,
+    )
+    loan = replace(
+        mover,
+        club_id=MY_CLUB,
+        loan_parent_club_id=ABROAD,
+        team_slot=1,
+        ca=145,
+        pa=160,
+        personality=PLAIN_PERSONALITY,
+        fm_skin_tone=12,
+        fm_hair_colour=3,
+    )
+    changed = replace(
+        first,
+        meta=replace(first.meta, game_date=date(2031, 3, 1)),
+        # The last copy of the star restores his previous facts.
+        players=tuple(replace(p, age=34) if p == veteran else p for p in first.players[:-1])
+        + (loan, replace(star, ca=1), star),
+        staff=(replace(coach, job="head coach"), manager),
+        media=(replace(reporter, name="Renamed Reporter"),),
+        clubs={
+            **first.clubs,
+            RIVAL_2: replace(first.clubs[RIVAL_2], name="Promoted", reputation=2100),
+        },
+        league_tables=(LeagueTableRecord(MY_LEAGUE_COMP, (MY_CLUB, RIVAL, RIVAL_2)),),
+        fixture_counts={CONTINENTAL_COMP: {MY_CLUB: 6, CONTINENTAL: 6}},
+    )
+    all_people = {p.unique_id for p in (*first.players, *first.staff, *first.media)}
+    with closing(connect(":memory:")) as reference:
+
+        def check(
+            snap: Snapshot,
+            people: set[int],
+            absent: set[int],
+            clubs: set[int],
+            *,
+            photos: PhotoScan | None = None,
+            read_latest: bool = False,
+        ) -> SyncReport:
+            conn.execute("DELETE FROM writes")
+            before = dict(conn.execute("SELECT unique_id, last_seen_sync FROM players"))
+            result = sync(
+                conn,
+                snap,
+                settings,
+                photos=photos,
+                read_settings=(lambda: load_settings(conn)) if read_latest else None,
+            )
+            expected = _full_upsert_sync(
+                reference,
+                snap,
+                settings,
+                photos=photos,
+                read_settings=(lambda: load_settings(reference)) if read_latest else None,
+            )
+            assert result == expected
+            _compare_ingested_state(conn, reference)
+            writes = [tuple(r) for r in conn.execute("SELECT kind, uid FROM writes")]
+            wanted = [
+                (kind, uid)
+                for kind, ids in (("person", people), ("absent", absent), ("club", clubs))
+                for uid in ids
+            ]
+            assert sorted(writes) == sorted(wanted)
+            sync_id = conn.execute("SELECT MAX(id) FROM sync_runs").fetchone()[0]
+            for uid, last_seen in conn.execute("SELECT unique_id, last_seen_sync FROM players"):
+                assert last_seen == (sync_id if uid in people else before[uid])
+            return result
+
+        check(first, all_people, set(), set(first.clubs))
+        for state in (conn, reference):
+            for uid, pin in [
+                (mover.unique_id, "a"),
+                (ABROAD_LOW, "b"),
+                (RIVAL_C, "c"),
+                (CONT_NEWGEN, "never"),
+            ]:
+                manual.set_pin(state, 1, [uid], pin, settings, now=123)
+            for uid in (MINE_OLD, mover.unique_id):
+                group, image_club, band = state.execute(
+                    "SELECT group_name, target_club_id, target_band FROM jobs WHERE unique_id = ?"
+                    " AND status = 'queued'",
+                    (uid,),
+                ).fetchone()
+                add_image(state, uid, group, image_club, band)
+            assert (
+                state.execute(
+                    "UPDATE jobs SET status = 'running' WHERE unique_id = ? AND status = 'queued'",
+                    (ABROAD_A,),
+                ).rowcount
+                == 1
+            )
+            failed_id = state.execute(
+                "SELECT id FROM jobs WHERE unique_id = ? AND status = 'queued'", (failed_uid,)
+            ).fetchone()[0]
+            assert jobs.send_to_review(state, failed_id, "QC failed")
+        check(first, set(), set(), set())
+        check(missing, set(), {MINE_NEW}, set())
+        check(replace(leagues_kept, staff_read=False), set(), set(), set())
+        # The club staff reader recovered, while competitions and media are still unread.
+        check(leagues_kept, set(), {COACH}, set())
+        assert player_row(conn, COACH)["present"] == 0
+        assert (
+            player_row(conn, RIVAL_MANAGER)["present"]
+            == player_row(conn, HOME_REPORTER)["present"]
+            == 1
+        )
+        check(leagues_kept, set(), set(), set())
+        report = check(
+            changed,
+            {MINE_NEW, MINE_OLD, RIVAL_NEWGEN, COACH, HOME_REPORTER, CONT_NEWGEN},
+            set(),
+            {MY_CLUB, CONTINENTAL, RIVAL_2},
+        )
+        assert report.club_changes["loan_arrivals"] == 1 and report.club_changes["new_players"] == 1
+        club_state = conn.execute(
+            "SELECT name, reputation, in_my_league, league_id, league_offset FROM clubs WHERE club_id = ?",
+            (RIVAL_2,),
+        ).fetchone()
+        assert tuple(club_state) == ("Promoted", 2100, 1, MY_LEAGUE_COMP, 0)
+        assert report.continental_clubs == 2
+        assert player_row(conn, MINE_NEW)["present"] == 1
+        assert player_row(conn, MINE_OLD)["club_since"] == "2026-03-01"
+        assert player_row(conn, RIVAL_NEWGEN)["club_since"] == "2031-03-01"
+        assert queued(conn)[MINE_OLD] == ("age", "a")
+        assert queued(conn)[RIVAL_NEWGEN] == ("kit", "a")
+        assert set(
+            map(tuple, conn.execute("SELECT unique_id, pin FROM players WHERE pin IS NOT NULL"))
+        ) == {(RIVAL_NEWGEN, "a"), (ABROAD_LOW, "b"), (RIVAL_C, "c"), (CONT_NEWGEN, "never")}
+        assert set(
+            map(
+                tuple,
+                conn.execute(
+                    "SELECT unique_id, status, manual FROM jobs WHERE unique_id IN (?, ?, ?)"
+                    " AND status != 'cancelled'",
+                    (ABROAD_LOW, ABROAD_A, failed_uid),
+                ),
+            )
+        ) == {(ABROAD_LOW, "queued", 1), (ABROAD_A, "running", 0), (failed_uid, "failed", 0)}
+        check(changed, set(), set(), set())
+
+        # Settings saved since parsing and fresh photo coverage affect untouched people.
+        assert STAR_ELSEWHERE not in queued(conn)
+        for state in (conn, reference):
+            set_overrides(
+                state,
+                {
+                    **MANUAL,
+                    "eligibility.continental_competition_ids": [CONTINENTAL_COMP],
+                    "cutoffs.mode": "auto",
+                    "no_photo.enabled": True,
+                },
+            )
+        check(changed, set(), set(), set(), photos=photo_scan(set()), read_latest=True)
+        assert queued(conn)[STAR_ELSEWHERE] == ("initial", "a")
+        settings = load_settings(conn)
+        check(changed, set(), set(), set(), photos=photo_scan({STAR_ELSEWHERE}, version="v2"))
+        assert STAR_ELSEWHERE not in queued(conn)
+
+        # A measured cutoff moves for the runner-up although his saved facts are unchanged.
+        runner_up = prospects[-2].unique_id
+        assert queued(conn)[runner_up] == ("initial", "c")
+        reduced = replace(
+            changed,
+            players=tuple(
+                replace(p, ca=1, pa=1) if p == prospects[-1] else p for p in changed.players
+            ),
+        )
+        check(reduced, {prospects[-1].unique_id}, set(), set())
+        assert queued(conn)[runner_up] == ("initial", "b")
+
+        new_club = replace(reduced, managed_club_id=RIVAL)
+        report = check(
+            new_club,
+            {
+                MINE_OLD,
+                MINE_NEW,
+                RIVAL_NEWGEN,
+                COACH,
+                RIVAL_MANAGER,
+                CONT_NEWGEN,
+                RIVAL_C,
+                *(p.unique_id for p in prospects),
+            },
+            set(),
+            {MY_CLUB, CONTINENTAL},
+        )
+        assert report.career.previous_managed_club_id == MY_CLUB
+        assert not any(report.club_changes.values())
+
+
+def test_duplicate_snapshot_uid_uses_the_final_row_even_when_it_restores_original_facts(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    original = player(MINE_NEW)
+    edited = replace(original, ca=170, name="Last player")
+    coach = staff_member(COACH)
+    promoted = replace(coach, job="head coach")
+    sync(conn, snapshot([original], staff=[coach]), settings)
+    sync(conn, snapshot([edited, original], staff=[promoted, coach]), settings)
+    for uid in (MINE_NEW, COACH):
+        assert player_row(conn, uid)["last_seen_sync"] == 1
+    sync(conn, snapshot([original, edited], staff=[coach, promoted]), settings)
+    assert player_row(conn, MINE_NEW)["name"] == edited.name
+    assert player_row(conn, COACH)["staff_job"] == promoted.job
+
+
+@pytest.mark.parametrize("worker_during", ["ingest", "shortlist"])
+def test_worker_progress_keeps_off_lock_ingest_and_replans_only_changed_people(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch, worker_during: str
+) -> None:
+    from kitshot.core.job_records import JobFilter
+    from kitshot.persistence import jobs, publication
+    from kitshot.persistence.sheet_store import select_sheet
+    from kitshot.pipeline import reclassification
+    from kitshot.pipeline import sync as sync_module
+
+    monkeypatch.setattr(jobs, "now", lambda: "2026-03-01T12:00:00+00:00")
+    snap = snapshot(world())
+    path = tmp_path / "state.db"
+
+    def worker_progress(worker: sqlite3.Connection) -> None:
+        career = jobs.load_career(worker)
+        assert career is not None
+        ready = {job.unique_id: job for job in jobs.queued_jobs(worker, career.id, JobFilter())}
+        if MINE_NEW in ready:
+            job = jobs.claim(worker, career.id, ready[MINE_NEW])
+            version, _ = jobs.allocate_sheet(
+                worker, career, job, settings.body, settings.personality.weight
+            )
+            with db.transaction(worker):
+                # A picture completed for an earlier kit now needs a redraw.
+                add_image(worker, MINE_NEW, job.group, RIVAL, job.target_band)
+                select_sheet(worker, career.id, MINE_NEW, version)
+        if RIVAL_C in ready:
+            jobs.claim(worker, career.id, ready[RIVAL_C])
+        if RIVAL_NEWGEN in ready:
+            assert jobs.send_to_review(worker, ready[RIVAL_NEWGEN].id, "quality check failed")
+        with db.transaction(worker):
+            publication.mark_worker_due(worker, career.id)  # A commit on EVERY preparation attempt.
+
+    with (
+        closing(connect(path)) as conn,
+        closing(connect(path, busy_timeout_ms=0)) as worker,
+        closing(connect(":memory:")) as reference,
+    ):
+        assert sync(conn, snap, settings) == _full_upsert_sync(reference, snap, settings)
+        worker_progress(reference)
+        expected = _full_upsert_sync(reference, snap, settings)
+        prepare = sync_module.prepare_ingest
+        candidates = reclassification.sync_candidates
+        classify = reclassification.classify_and_plan
+        attempts = 0
+        replanned = []
+
+        def prepare_with_worker(*args):
+            nonlocal attempts
+            attempts += 1
+            with db.transaction(worker):  # Would fail if prepare_ingest held BEGIN IMMEDIATE.
+                pass
+            if worker_during == "ingest":
+                worker_progress(worker)
+            return prepare(*args)
+
+        def candidates_with_worker(*args):
+            result = candidates(*args)
+            if worker_during == "shortlist":
+                worker_progress(worker)
+            return result
+
+        def classify_changed(*args, only=None, **kwargs):
+            assert only is not None  # No full-roster fallback inside the write transaction.
+            replanned.append(set(only))
+            return classify(*args, only=only, **kwargs)
+
+        monkeypatch.setattr(sync_module, "prepare_ingest", prepare_with_worker)
+        monkeypatch.setattr(reclassification, "sync_candidates", candidates_with_worker)
+        monkeypatch.setattr(reclassification, "classify_and_plan", classify_changed)
+        actual = sync(conn, snap, settings)
+        assert attempts == 1
+        assert replanned == [{MINE_NEW, RIVAL_NEWGEN, RIVAL_C}]
+        assert actual == expected
+        assert actual.enqueued == {("kit", "a"): 1}
+        assert player_row(conn, MINE_NEW)["active_traits_version"] == 1
+        _compare_ingested_state(conn, reference)
+
+
+@pytest.mark.parametrize("change", ["publication", "image_target", "raw_player"])
+def test_concurrent_commit_must_have_evidence_of_worker_progress_to_keep_preparation(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from kitshot.persistence import publication
+    from kitshot.pipeline import reclassification
+
+    snap = snapshot(world())
+    path = tmp_path / "state.db"
+    with closing(connect(path)) as conn, closing(connect(path, busy_timeout_ms=0)) as editor:
+        first = sync(conn, snap, settings)
+        band = conn.execute(
+            "SELECT target_band FROM jobs WHERE unique_id = ?", (MINE_NEW,)
+        ).fetchone()[0]
+        add_image(conn, MINE_NEW, "a", MY_CLUB, band)
+        preview = reclassification.sync_candidates
+        attempts = 0
+
+        def concurrent_progress(*args):
+            nonlocal attempts
+            prepared = preview(*args)
+            attempts += 1
+            if attempts == 1:
+                with db.transaction(editor):
+                    if change == "publication":
+                        # No change to per-person planning inputs.
+                        publication.mark_pending(editor)
+                    elif change == "image_target":
+                        # No change in aggregate counts, only an image planner input.
+                        editor.execute(
+                            "UPDATE images SET club_id = ? WHERE unique_id = ?", (RIVAL, MINE_NEW)
+                        )
+                    else:
+                        # No worker evidence. The saved facts must be checked again.
+                        editor.execute("UPDATE players SET ca=1 WHERE unique_id = ?", (MINE_NEW,))
+            return prepared
+
+        monkeypatch.setattr(reclassification, "sync_candidates", concurrent_progress)
+        report = sync(conn, snap, settings)
+        assert attempts == (2 if change == "raw_player" else 1)
+        assert player_row(conn, MINE_NEW)["ca"] == 60
+        assert report.enqueued == ({("kit", "a"): 1} if change == "image_target" else {})
+        assert report.counts == first.counts

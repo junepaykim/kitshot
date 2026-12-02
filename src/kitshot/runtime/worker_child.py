@@ -15,6 +15,7 @@ from kitshot.core.kit_values import KitError, KitTable
 from kitshot.core.settings_values import Settings
 from kitshot.datasource.kits import load_kits
 from kitshot.platform.pipes import PipeLink, decode
+from kitshot.render.gpu import prepare_environment
 from kitshot.render.renderer import Renderer, Tagger
 from kitshot.runtime.companion_process import SESSION_ENV
 from kitshot.runtime.companion_rpc import RemoteCompanion, Requests
@@ -180,6 +181,7 @@ def serve_child(
 ) -> Exit:
     """`kitshot worker`: run the worker loop, talking to the parent, until it ends. Returns
     why it ended, as told to the parent. Pause and Quit while a job is drawn call `exit_now`."""
+    prepare_environment()
     link = ChildLink(out)
     handler = _ForwardHandler(link)
     saved = logger.level, logger.propagate

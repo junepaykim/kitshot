@@ -320,14 +320,14 @@ def club_change_counts(numbers: Mapping[str, int]) -> list[tuple[str, int]]:
 
 
 def _review_where() -> str:
-    """Failed pictures (`jobs` as `j`): the player's latest job that was not cancelled failed
-    its checks, and the player is not pinned to never (no retry is coming; the player's key
-    finds the pin)."""
+    """Latest non-cancelled failures for Review, excluding Never draw pins, custom portraits
+    and legacy age failures while the player's age is still missing."""
     return (
         "j.career_id = ? AND j.status = 'failed' AND j.id = (SELECT MAX(jj.id) FROM jobs jj"
         " WHERE jj.career_id = j.career_id AND jj.unique_id = j.unique_id"
         " AND jj.status != 'cancelled') AND NOT EXISTS (SELECT 1 FROM players np"
-        " WHERE np.career_id = j.career_id AND np.unique_id = j.unique_id AND np.pin = 'never')"
+        " WHERE np.career_id = j.career_id AND np.unique_id = j.unique_id"
+        " AND (np.pin = 'never' OR (np.age IS NULL AND j.error = 'age unknown')))"
         " AND NOT EXISTS (SELECT 1 FROM custom_portraits cp"
         " WHERE cp.career_id=j.career_id AND cp.unique_id=j.unique_id)"
     )

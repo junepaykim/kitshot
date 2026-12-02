@@ -5,7 +5,8 @@ with the job already queued for them. There is at most one queued or running job
 player, so planning twice from the same state changes nothing.
 
 Rules:
-- An eligible player with no picture gets an initial picture.
+- A portrait waits until the save supplies an age. An eligible player with no picture
+  then gets an initial picture.
 - A player in group A whose picture was drawn at B or C quality is re-drawn (upgrade).
 - A tracked player is re-drawn on a club change (new kit) or a new age band, i.e. a new
   age wording (age.py). A free agent has no kit to draw, so their re-draw waits until
@@ -175,7 +176,7 @@ def queue_position(
 def desired_job(s: PlayerPlanState) -> DesiredJob | None:
     """The one automatic job this player needs now, or None."""
     group = s.classification.group
-    if s.custom_portrait or group is None:
+    if s.custom_portrait or group is None or s.age_band is None:
         return None
     tier, rank = queue_position(group, s.at_my_club, s.club_since, s.pa)
 
@@ -193,7 +194,7 @@ def desired_job(s: PlayerPlanState) -> DesiredJob | None:
         return None
     if s.club_id != img.club_id and not s.media:
         return job("kit", "changed club")
-    if s.age_band is not None and img.age_band is not None and s.age_band != img.age_band:
+    if img.age_band is not None and s.age_band != img.age_band:
         return job("age", f"age band {img.age_band} to {s.age_band}")
     return None
 
@@ -214,6 +215,8 @@ def plan_player(s: PlayerPlanState) -> Action | None:
         if active.manual:
             if not s.manual_allowed:
                 return Cancel(active.job_id, s.unique_id, "player no longer eligible")
+            if s.manual_band is None:
+                return Cancel(active.job_id, s.unique_id, "age unknown")
             # Keep the user's kind, group and priority; refresh only snapshot targets.
             refreshed = DesiredJob(
                 active.kind,
@@ -230,7 +233,12 @@ def plan_player(s: PlayerPlanState) -> Action | None:
                 else None
             )
         if want is None:
-            why = "no longer qualifies" if s.classification.group is None else "no longer needed"
+            if s.classification.group is None:
+                why = "no longer qualifies"
+            elif s.age_band is None:
+                why = "age unknown"
+            else:
+                why = "no longer needed"
             return Cancel(active.job_id, s.unique_id, why)
         if not want.same_as(active):
             return Update(active.job_id, s.unique_id, want)

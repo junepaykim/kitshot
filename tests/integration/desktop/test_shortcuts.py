@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import os
 import subprocess
 import sys
@@ -180,15 +181,18 @@ def test_the_shortcuts_run_the_copy_once_it_is_made(
 
 
 def test_a_changed_icon_reaches_the_shortcuts_and_the_app_copy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launcher_scripts: Path
 ) -> None:
     """A new icon is a new .ico file: the shortcuts and the window are given its path, and
     kitshot-app.exe is made again from it (its stamp holds the .ico's bytes)."""
     from PIL import Image
 
-    asked: list[Path] = []
-    monkeypatch.setattr(app_exe, "ensure", lambda scripts, icon, version: asked.append(icon))
     before = Path(shortcuts.this_app(tmp_path).icon)
+    exe = launcher_scripts / app_exe.APP_EXE
+    stamp = launcher_scripts / app_exe.STAMP
+    version = kitshot.__version__
+    assert exe.read_bytes() == before.read_bytes() + version.encode("ascii")
+    old_stamp = stamp.read_text("ascii")
     original = app_icon.bundled_png
 
     def recoloured(size: int) -> bytes:
@@ -205,6 +209,39 @@ def test_a_changed_icon_reaches_the_shortcuts_and_the_app_copy(
     finally:
         app_icon._decoded.cache_clear()
         app_icon.icon_key.cache_clear()
-    assert after != before and after.is_file() and asked == [before, after]
-    key = app_exe.stamp_key(b"launcher", before.read_bytes(), "0.1.7")
-    assert key != app_exe.stamp_key(b"launcher", after.read_bytes(), "0.1.7")
+    assert after != before and after.is_file()
+    assert exe.read_bytes() == after.read_bytes() + version.encode("ascii")
+    key = app_exe.stamp_key(b"launcher", after.read_bytes(), version)
+    assert stamp.read_text("ascii") == key + "\n"
+    assert stamp.read_text("ascii") != old_stamp
+
+
+def test_this_app_refreshes_a_running_launcher_on_version_change(
+    tmp_path: Path,
+    launcher_scripts: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(shortcuts, "_version", lambda: "1.0")
+    first = shortcuts.this_app(tmp_path)
+    exe = launcher_scripts / app_exe.APP_EXE
+    stamp = launcher_scripts / app_exe.STAMP
+    icon = Path(first.icon).read_bytes()
+    assert first.program == str(exe) and exe.read_bytes() == icon + b"1.0"
+    assert stamp.read_text("ascii") == app_exe.stamp_key(b"launcher", icon, "1.0") + "\n"
+
+    replace = os.replace
+
+    def replace_while_running(part: Path, target: Path) -> None:
+        if target == exe and exe.exists():
+            raise PermissionError("the launcher is running")
+        replace(part, target)
+
+    monkeypatch.setattr(os, "replace", replace_while_running)
+    monkeypatch.setattr(shortcuts, "_version", lambda: "2.0")
+    assert shortcuts.this_app(tmp_path) == first
+    assert exe.read_bytes() == icon + b"2.0"
+    assert stamp.read_text("ascii") == app_exe.stamp_key(b"launcher", icon, "2.0") + "\n"
+    with caplog.at_level(logging.INFO, logger="kitshot"):
+        assert shortcuts.this_app(tmp_path) == first
+    assert "is in use" not in caplog.text

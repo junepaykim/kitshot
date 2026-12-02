@@ -316,9 +316,11 @@ def _version() -> str:
 
 
 def this_app(data_dir: Path, config: Path | None = None) -> AppPaths:
-    """This checkout: the repository folder, the program the shortcuts run (kitshot-app.exe,
-    made or updated here on Windows, else the venv's pythonw.exe) and the icon (written into
-    the data folder if this icon is not there yet)."""
+    """Prepare this checkout's icon and Windows launcher and return the shortcut paths.
+
+    Desktop startup calls this before spawning children, even without a Startup folder.
+    The shortcuts use the venv's pythonw.exe when a branded launcher is unavailable.
+    """
     from kitshot.desktop import app_exe
     from kitshot.desktop.app_icon import write_ico
     from kitshot.locations import PROJECT_ROOT

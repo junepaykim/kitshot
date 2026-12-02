@@ -1,8 +1,8 @@
 """Offline GPU setup, fatal-error detection and temporary model placement.
 
-Call `prepare_environment` before importing torch. Rendering and tagging use only the
-local Hugging Face cache. Expandable CUDA segments limit reserved memory and spilling
-into system RAM when Windows holds part of the card's memory.
+Call `prepare_environment` before importing huggingface_hub, diffusers, timm or torch.
+Rendering and tagging use only the local Hugging Face cache. Expandable CUDA segments
+limit reserved memory and spilling into system RAM when Windows holds part of the card's memory.
 """
 
 from __future__ import annotations
@@ -15,16 +15,13 @@ from typing import Any
 
 from kitshot.platform.memory import release_free_memory
 
-_ENV = {
-    "HF_HUB_OFFLINE": "1",
-    "HF_HUB_DISABLE_TELEMETRY": "1",
-    "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
-}
+_OFFLINE_FLAGS = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_DISABLE_TELEMETRY")
 
 
 def prepare_environment() -> None:
-    for key, value in _ENV.items():
-        os.environ.setdefault(key, value)
+    for key in _OFFLINE_FLAGS:
+        os.environ[key] = "1"
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     if "torch" in sys.modules and "expandable_segments" not in os.environ.get(
         "PYTORCH_CUDA_ALLOC_CONF", ""
     ):

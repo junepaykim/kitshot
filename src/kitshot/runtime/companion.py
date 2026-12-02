@@ -43,6 +43,9 @@ from kitshot.runtime.policy import BUSY_TIMEOUT_MS, FM_POLL_SECONDS
 
 __all__ = ["Companion", "claim_key", "write_slot"]
 
+PUBLISH_BATCH_SIZE = 10
+PUBLISH_CADENCE_SECONDS = 30.0
+
 
 def claim_key(job: Job) -> str:
     return f"{job.id}:{job.revision}"
@@ -70,6 +73,8 @@ class Companion:
         *,
         log: LogFn = no_log,
         mask_processor: MaskProcessor | None = None,
+        publish_batch_size: int = PUBLISH_BATCH_SIZE,
+        publish_cadence_seconds: float = PUBLISH_CADENCE_SECONDS,
     ) -> None:
         self.defaults_path = defaults_path
         self.log = log
@@ -124,6 +129,13 @@ class Companion:
         self._reconcile_cutout_errors(self.conn)
         self._retry_at: dict[int, float] = {}
         self._standalone_mask_packs: set[int] = set()
+        self._publish_batch_size = publish_batch_size
+        self._publish_cadence_seconds = publish_cadence_seconds
+        # The ticket distinguishes successful publishes even on a coarse monotonic clock.
+        self._last_publish: dict[int, tuple[str, float]] = {}
+        self._deferred_draw_counts: dict[int, int] = {}
+        self._deferred_draw_packs: set[int] = set()
+        self._deferred_mask_tickets: set[str] = set()
 
     def _settings(self, conn: sqlite3.Connection) -> Settings:
         return load_settings(conn, self.defaults_path)
@@ -144,6 +156,7 @@ class Companion:
             )
 
     def runnable(self, career_id: int, selection: JobFilter, limit: int) -> list[Job]:
+        self._flush_previous_careers(career_id, reserved_tickets=0)
         return jobs.queued_jobs(
             self.conn,
             career_id,
@@ -173,7 +186,25 @@ class Companion:
         self._draws[claim] = _Draw(career, job, defer_publish)
         with self._lock:
             self._tickets[claim] = (career.id, job.unique_id)
+        self._flush_previous_careers(career.id, reserved_tickets=1)
         return job
+
+    def _flush_previous_careers(self, career_id: int, *, reserved_tickets: int) -> None:
+        # Leave room for the new career's draw when called before admission.
+        with self._lock:
+            if len(self._tickets) > reserved_tickets:
+                return
+            previous = self._deferred_draw_packs - {career_id}
+        for other in previous:
+            if not self._can_publish(other):
+                continue
+            try:
+                if self._retry_publish(other, flush_masks=True):
+                    break
+            except Exception as exc:  # noqa: BLE001 - keep the new career's claim alive
+                with self._lock:
+                    self._retry_at[other] = time.monotonic() + FM_POLL_SECONDS
+                self._log_error(f"Publishing failed: {exc}", operation=(other, "publish"))
 
     def require_running(self, job: Job) -> None:
         if claim_key(job) not in self._draws:
@@ -322,12 +353,25 @@ class Companion:
             finally:
                 self._release_ticket(claim)
         else:
+            defer_if_published = None
             with self._lock:
                 self._outcomes.append(asdict(outcome))
                 if outcome.status == "done":
                     self._done += 1
                     if record.publish:
                         self._pack_due = True
+                        if not defer_publish:
+                            defer_publish = self._defer_draw_publish(conn, record.career_id)
+                            if defer_publish and outcome.mask_queued:
+                                self._deferred_mask_tickets.add(claim)
+                            if not defer_publish:
+                                # Keep backpressure while a preceding ticket publishes.
+                                # Its success may start a new batch before this one runs.
+                                defer_if_published = partial(
+                                    self._defer_after_publish,
+                                    record.career_id,
+                                    self._last_publish.get(record.career_id),
+                                )
                 else:
                     self._failed += 1
             if outcome.status == "done" and (
@@ -343,6 +387,7 @@ class Companion:
                     source=source,
                     publish=record.publish,
                     defer_publish=defer_publish,
+                    defer_if_published=defer_if_published,
                 )
             else:
                 self._release_ticket(claim, completed=outcome.status == "done")
@@ -351,6 +396,30 @@ class Companion:
         finally:
             with self._lock:
                 self._committing = False
+
+    def _defer_after_publish(
+        self, career_id: int, previous: tuple[str, float] | None, conn: sqlite3.Connection
+    ) -> bool:
+        with self._lock:
+            return previous != self._last_publish.get(career_id) and self._defer_draw_publish(
+                conn, career_id
+            )
+
+    def _defer_draw_publish(self, conn: sqlite3.Connection, career_id: int) -> bool:
+        """Decide under the state lock, after the checked master and its intent commit."""
+        last = self._last_publish.get(career_id)
+        count = self._deferred_draw_counts.get(career_id, 0) + 1
+        if (
+            last is None
+            or time.monotonic() - last[1] >= self._publish_cadence_seconds
+            or count >= self._publish_batch_size
+            or db.active_career_id(conn) != career_id
+        ):
+            self._deferred_draw_counts[career_id] = 0
+            return False
+        self._deferred_draw_packs.add(career_id)
+        self._deferred_draw_counts[career_id] = count
+        return True
 
     def _release_ticket(self, ticket: str, *, completed: bool = False) -> None:
         with self._lock:
@@ -419,9 +488,11 @@ class Companion:
 
     def _finish_post(self, conn: sqlite3.Connection, result: PostOutcome) -> None:
         try:
-            if result.publish_error is not None:
+            if result.publish_conflict or result.publish_error is not None:
                 with self._lock:
+                    self._last_publish.pop(result.career_id, None)
                     self._retry_at[result.career_id] = time.monotonic() + FM_POLL_SECONDS
+            if result.publish_error is not None:
                 self._log_error(result.publish_error, operation=(result.career_id, "publish"))
             if result.fatal_error is not None:
                 operation, message = result.fatal_error
@@ -433,7 +504,14 @@ class Companion:
                         self._converted += 1
                     if result.cleared_cutout is not None:
                         self._active_errors.pop(result.cleared_cutout, None)
+                    if result.ticket in self._deferred_mask_tickets:
+                        self._deferred_mask_tickets.remove(result.ticket)
+                        # A manual publish may have acknowledged the studio master
+                        # while this cutout was running. Its mask has a new generation.
+                        self._deferred_draw_packs.add(result.career_id)
                     if result.publish_report is not None:
+                        self._last_publish[result.career_id] = (result.ticket, time.monotonic())
+                        self._deferred_draw_counts[result.career_id] = 0
                         self._retry_at.pop(result.career_id, None)
                         self._active_errors.pop((result.career_id, "publish"), None)
                         self._reports.append(result.publish_report)
@@ -545,7 +623,11 @@ class Companion:
                 return False
             ticket = uuid4().hex
             self._tickets[ticket] = (selected, None)
-        self._post.submit(ticket, selected)
+        try:
+            self._post.submit(ticket, selected)
+        except Exception:
+            self._release_ticket(ticket)
+            raise
         self._standalone_mask_packs.discard(selected)
         return True
 
@@ -571,11 +653,15 @@ class Companion:
         """Under the state lock, account for generations acknowledged by any publisher."""
         due = {row[0] for row in conn.execute("SELECT career_id FROM worker_pack_due")}
         self._pack_due = bool(due)
+        self._deferred_draw_packs.intersection_update(due)
+        for career_id in self._deferred_draw_counts.keys() - due:
+            del self._deferred_draw_counts[career_id]
+        for career_id in self._retry_at.keys() - due:
+            del self._retry_at[career_id]
         for operation in tuple(self._active_errors):
             career_id, kind = operation[:2]
             if kind == "publish" and career_id not in due:
                 del self._active_errors[operation]
-                self._retry_at.pop(career_id, None)
 
     def _reconcile_cutout_errors(self, conn: sqlite3.Connection) -> None:
         # A manual pick can change just the master, and a restore can change the image ID.
@@ -626,7 +712,9 @@ class Companion:
     def drain(self, *, abandon: bool = False) -> None:
         # All finalizers have dispatched their cutout/publish work to this serial lane.
         _settle_all((partial(self.fence, abandon=abandon), self._post.join))
-        for career_id in tuple(self._standalone_mask_packs):
+        with self._lock:
+            pending = self._standalone_mask_packs | self._deferred_draw_packs
+        for career_id in pending:
             self._standalone_mask_packs.discard(career_id)
             if self._retry_publish(career_id, flush_masks=True):
                 self._post.join()

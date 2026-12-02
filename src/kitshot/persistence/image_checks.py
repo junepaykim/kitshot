@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -117,6 +120,36 @@ def png_matches(path: Path, row: sqlite3.Row, seed: int, picked: dict | None) ->
         return False  # Pillow could not identify or read the PNG header.
 
 
+type _Selection = tuple[bool, bool, tuple[int, int] | None]
+
+
+def _selection(row: sqlite3.Row, check: dict | None, render: dict | None) -> _Selection:
+    ok = restorable(
+        row["master_path"], check, version=row["version"], seed=row["seed"], render=render
+    )
+    has_chosen = check is not None and "chosen" in check
+    if ok and has_chosen and "auto" in check:
+        return True, True, (check["chosen"]["attempt"], check["chosen"]["index"])
+    return ok, has_chosen, None
+
+
+def _matches_selection(
+    row: sqlite3.Row, selection: _Selection, data_dir: Path | None, restoring: bool
+) -> bool:
+    ok, has_chosen, picked = selection
+    if not ok:
+        return False
+    # Legacy summary-only rows have no per-candidate identity. Modern automatic masters
+    # are checked on restoration. Every use of a hand pick checks the on-disk selection:
+    # older pick actions could reuse the wrong PNG solely by its filename.
+    if picked is None and not (restoring and has_chosen):
+        return True
+    provenance = {"attempt": picked[0], "index": picked[1]} if picked is not None else None
+    return data_dir is not None and png_matches(
+        data_dir / row["master_path"], row, row["seed"], provenance
+    )
+
+
 def selected_master_passed(
     row: sqlite3.Row,
     check: dict | None,
@@ -125,18 +158,34 @@ def selected_master_passed(
     *,
     restoring: bool = False,
 ) -> bool:
-    if not restorable(
-        row["master_path"], check, version=row["version"], seed=row["seed"], render=render
-    ):
+    return _matches_selection(row, _selection(row, check, render), data_dir, restoring)
+
+
+@dataclass(slots=True)
+class _Evidence:
+    selection: _Selection | None = None
+
+
+@lru_cache(maxsize=16384)
+def _evidence(digest: bytes) -> _Evidence:
+    """Retain only the digest and its decoded decision, even for long candidate histories."""
+    return _Evidence()
+
+
+def accepted_master_passed(row: sqlite3.Row, data_dir: Path | None) -> bool:
+    """Check the publisher's raw SQLite evidence and re-open every hand-picked PNG."""
+    check = row["accepted_check"]
+    if check is None:
         return False
-    # Legacy summary-only rows have no per-candidate identity. Modern automatic masters
-    # are checked on restoration. Every use of a hand pick checks the on-disk selection:
-    # older pick actions could reuse the wrong PNG solely by its filename.
-    if check is None or "chosen" not in check or ("auto" not in check and not restoring):
-        return True
-    picked = (
-        {key: check["chosen"][key] for key in ("attempt", "index")} if "auto" in check else None
-    )
-    return data_dir is not None and png_matches(
-        data_dir / row["master_path"], row, row["seed"], picked
-    )
+    render = row["render"]
+    digest = hashlib.blake2b(digest_size=16)
+    for value in (row["master_path"], row["version"], row["seed"], check, render):
+        # SQLite can distinguish NULL, empty TEXT and BLOBs. Preserve that distinction.
+        raw = value if isinstance(value, bytes) else str(value).encode()
+        digest.update(type(value).__name__.encode())
+        digest.update(len(raw).to_bytes(4))
+        digest.update(raw)
+    evidence = _evidence(digest.digest())
+    if evidence.selection is None:
+        evidence.selection = _selection(row, json_record(check), json_record(render))
+    return _matches_selection(row, evidence.selection, data_dir, restoring=False)

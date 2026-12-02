@@ -16,7 +16,7 @@ from typing import Any
 from kitshot.core.settings_values import Settings
 from kitshot.persistence import masks, publication
 from kitshot.pipeline.masking import MaskProcessor
-from kitshot.pipeline.publish import FolderNotSetError, publish_pack
+from kitshot.pipeline.publish import FolderNotSetError, PublishConflictError, publish_pack
 from kitshot.runtime.contracts import LogLevel
 from kitshot.runtime.policy import IDLE_UNLOAD_SECONDS
 
@@ -48,6 +48,7 @@ class PostOutcome:
     cleared_cutout: Operation | None = None
     publish_report: dict[str, Any] | None = None
     publish_error: str | None = None
+    publish_conflict: bool = False
     fatal_error: tuple[Operation, str] | None = None
 
 
@@ -88,6 +89,7 @@ class PostProcessor:
         source: tuple[int, str] | None = None,
         publish: bool = True,
         defer_publish: bool = False,
+        defer_if_published: Callable[[sqlite3.Connection], bool] | None = None,
     ) -> None:
         # Both the dispatcher and finalizer submit to the same serial lane. Collect
         # completed results continuously so the lane holds only its bounded tickets.
@@ -95,6 +97,8 @@ class PostProcessor:
         with self._lock:
             while self._posts and self._posts[0].done():
                 finished.append(self._posts.popleft())
+            # A submission error leaves the new ticket with its caller.
+            settle_all(future.result for future in finished)
             self._posts.append(
                 self._executor.submit(
                     self._run,
@@ -104,9 +108,9 @@ class PostProcessor:
                     source=source,
                     publish=publish,
                     defer_publish=defer_publish,
+                    defer_if_published=defer_if_published,
                 )
             )
-        settle_all(future.result for future in finished)
 
     def join(self) -> None:
         with self._lock:
@@ -137,6 +141,7 @@ class PostProcessor:
         source: tuple[int, str] | None = None,
         publish: bool = True,
         defer_publish: bool = False,
+        defer_if_published: Callable[[sqlite3.Connection], bool] | None = None,
     ) -> None:
         conn = self.conn
         operation: Operation = (career_id, "publish")
@@ -145,6 +150,7 @@ class PostProcessor:
         cleared_cutout: Operation | None = None
         publish_report: dict[str, Any] | None = None
         publish_error: str | None = None
+        publish_conflict = False
         fatal_error: tuple[Operation, str] | None = None
         try:
             mask_finished = source is None and task is None
@@ -180,7 +186,14 @@ class PostProcessor:
                             self._mask_unload_at = time.monotonic() + IDLE_UNLOAD_SECONDS
             if publish and not defer_publish:
                 operation = (career_id, "publish")
-                published, publish_report, publish_error = self._publish(career_id)
+                try:
+                    published, publish_report = self._publish(career_id, defer_if_published)
+                except PublishConflictError:
+                    publish_conflict = True
+                    return
+                except Exception as exc:  # noqa: BLE001 - retry independently of drawing
+                    publish_error = f"Publishing failed: {exc}"
+                    return
                 if not published:
                     return
             completed = mask_finished
@@ -197,17 +210,22 @@ class PostProcessor:
                     cleared_cutout=cleared_cutout,
                     publish_report=publish_report,
                     publish_error=publish_error,
+                    publish_conflict=publish_conflict,
                     fatal_error=fatal_error,
                 ),
             )
 
-    def _publish(self, career_id: int) -> tuple[bool, dict[str, Any] | None, str | None]:
-        """Return (covered_or_published, report_dict_if_published, error_message_if_failed)."""
+    def _publish(
+        self, career_id: int, defer_if_published: Callable[[sqlite3.Connection], bool] | None
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Return whether the ticket completed, with a report when it published the pack."""
         if not self._can_publish(career_id):
-            return False, None, None
+            return False, None
         conn = self.conn
         if publication.worker_generation(conn, career_id) is None:
-            return True, None, None
+            return True, None
+        if defer_if_published is not None and defer_if_published(conn):
+            return True, None
 
         def configured() -> Settings:
             current = self._read_settings(conn)
@@ -219,16 +237,13 @@ class PostProcessor:
         try:
             settings = configured()
         except FolderNotSetError:
-            return False, None, None
+            return False, None
         self._on_stage("publish")
         key = conn.execute("SELECT key FROM careers WHERE id=?", (career_id,)).fetchone()
         if not key:
-            return False, None, None
-        try:
-            report = publish_pack(conn, settings, career_id, key[0], read_settings=configured)
-        except Exception as exc:  # noqa: BLE001 - retry publication independently of drawing
-            return False, None, f"Publishing failed: {exc}"
-        return True, {**asdict(report), "folder": str(report.folder)}, None
+            return False, None
+        report = publish_pack(conn, settings, career_id, key[0], read_settings=configured)
+        return True, {**asdict(report), "folder": str(report.folder)}
 
     def close(self) -> None:
         settle_all(

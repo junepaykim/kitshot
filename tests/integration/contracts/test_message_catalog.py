@@ -122,6 +122,13 @@ def test_every_text_formats() -> None:
             assert "{{" not in text, key
 
 
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_sync_eta_formats_start_time_without_the_old_thirty_second_estimate(lang: str) -> None:
+    message = Translator(lang)("dash.sync.running", started="14:05")
+    assert "14:05" in message
+    assert "30" not in message and "half a minute" not in message
+
+
 # Values that count something: shown with a thousands separator, "1,552" (Phase 17a). The
 # durations ("{count} min") and the download sizes are worded by their own helpers.
 COUNT_FIELDS = {"count", "current", "published", "picked", "mapped", "done", "failed", "before",

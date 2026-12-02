@@ -269,6 +269,7 @@ class SdxlRenderer:
         self._load_options: dict[str, Any] = {
             "dtype": torch.float16,
             "use_safetensors": True,
+            "local_files_only": True,
             **variant,
         }
         """How the checkpoint's parts are read, the same for a trip's text encoders."""
@@ -427,6 +428,7 @@ class SdxlRenderer:
                 subfolder=IPA_SUBFOLDER,
                 weight_name=IPA_WEIGHT,
                 image_encoder_folder=IPA_ENCODER,
+                local_files_only=True,
             )
             self.pipe.image_encoder.to("cpu")
             adapter = (dict(unet.attn_processors), unet.encoder_hid_proj)

@@ -78,16 +78,22 @@ class TaggerBackend:
             float32="fp32",
             cuda=SimpleNamespace(OutOfMemoryError=OutOfMemoryError, empty_cache=self.empty_cache),
         )
-        timm = Mock()
-        timm.create_model.return_value = model
-        timm.data.resolve_data_config.return_value = {}
-        timm.data.create_transform.return_value = lambda image: image
-        csv = tmp_path / "selected_tags.csv"
-        csv.write_text("name,category\ngeneral,9\nsensitive,9\nsolo,0\n1girl,0\nother,0\n")
+        self.timm = Mock()
+        self.timm.create_model.return_value = model
+        self.timm.data.resolve_data_config.return_value = {}
+        self.timm.data.create_transform.return_value = lambda image: image
+        self.cache_dir = tmp_path
+        self.hf_hub_download = Mock(
+            side_effect=lambda repo, filename, **kwargs: tmp_path / filename
+        )
+        csv = self.cache_dir / "selected_tags.csv"
+        csv.write_text(
+            "name,category\ngeneral,9\nsensitive,9\nsolo,0\n1girl,0\nother,0\n", encoding="utf-8"
+        )
         monkeypatch.setitem(sys.modules, "torch", torch)
-        monkeypatch.setitem(sys.modules, "timm", timm)
+        monkeypatch.setitem(sys.modules, "timm", self.timm)
         monkeypatch.setitem(
-            sys.modules, "huggingface_hub", SimpleNamespace(hf_hub_download=lambda *_: csv)
+            sys.modules, "huggingface_hub", SimpleNamespace(hf_hub_download=self.hf_hub_download)
         )
 
     def load(self) -> Eva02Tagger:

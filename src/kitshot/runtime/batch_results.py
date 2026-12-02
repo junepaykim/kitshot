@@ -11,7 +11,7 @@ from kitshot.pipeline.worker import JobOutcome, RunSummary, Worker
 from kitshot.platform.pipes import wait_result
 from kitshot.render.gpu import is_fatal
 from kitshot.runtime.companion import claim_key
-from kitshot.runtime.worker_results import decode_outcome, decode_report
+from kitshot.runtime.worker_results import decode_outcome, decode_report, outcome_log
 
 if TYPE_CHECKING:
     from kitshot.runtime.companion_rpc import RemoteCompanion
@@ -26,12 +26,10 @@ class BatchResults:
         self.awaiting_outcome: set[str] = set()
         self.last_error: str | None = None
 
-    def record(self, outcome: JobOutcome) -> None:
+    def record(self, outcome: JobOutcome, *, indented: bool = True) -> None:
         (self.summary.done if outcome.status == "done" else self.summary.failed).append(outcome)
-        self.worker.log(
-            f"  {outcome.message} ({outcome.seconds:.1f} s)",
-            "info" if outcome.status == "done" else "warning",
-        )
+        text, level = outcome_log(outcome, indented=indented)
+        self.worker.log(text, level)
 
     def collect(self) -> int:
         if self.cpu is None:
@@ -44,7 +42,7 @@ class BatchResults:
         for item in event["outcomes"]:
             outcome = decode_outcome(item)
             self.awaiting_outcome.discard(claim_key(outcome.job))
-            self.record(outcome)
+            self.record(outcome, indented=False)
         for item in event["published"]:
             self.summary.publish = decode_report(item)
         errors = event["errors"]

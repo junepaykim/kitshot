@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,6 +20,7 @@ from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
 LATEST_VERSION = 22
+WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BASELINE_V18 = """
 CREATE TABLE careers (
@@ -568,6 +569,8 @@ def connect(path: Path | str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connect
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
     on_disk = str(path) != ":memory:"
+    if on_disk:
+        conn.execute(f"PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES}")
     if on_disk and schema_version(conn) < LATEST_VERSION:
         # The app's processes may open a new or older database at once (the first start, or
         # after an update): one switches it to WAL and migrates at a time, and the next reads
@@ -585,6 +588,30 @@ def connect(path: Path | str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connect
             _repair_press_officer_ids(conn)
     rename_settings(conn)
     return conn
+
+
+def checkpoint_wal(conn: sqlite3.Connection, *, timeout_ms: int = 100) -> tuple[int, int, int]:
+    """Checkpoint available frames and try to truncate within the lock-wait budget.
+
+    Returns SQLite's (busy, log frames, checkpointed frames). Frame counts are -1
+    when SQLite could not report them.
+    """
+    try:
+        if conn.in_transaction:
+            return (0, 0, 0)
+        if not conn.execute("PRAGMA database_list").fetchone()[2]:  # main database filename
+            return (0, 0, 0)
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+        saved_timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        try:
+            conn.execute(f"PRAGMA busy_timeout = {max(0, int(timeout_ms))}")
+            return tuple(conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone())
+        finally:
+            with suppress(sqlite3.Error):
+                conn.execute(f"PRAGMA busy_timeout = {saved_timeout}")
+    except sqlite3.Error:
+        # An open cursor on this connection, for example, can return SQLITE_LOCKED.
+        return (1, -1, -1)
 
 
 @contextmanager

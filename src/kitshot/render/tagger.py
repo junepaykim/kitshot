@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import logging
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kitshot.render.gpu import is_cuda_oom, is_fatal
@@ -38,11 +39,18 @@ class Eva02Tagger:
         self.device = device
         self.offload = device != "cpu"
         self._dtype = torch.float16
-        model = timm.create_model(f"hf-hub:{TAGGER_REPO}", pretrained=True)
+        config_path = Path(hf_hub_download(TAGGER_REPO, "config.json", local_files_only=True))
+        weights_path = Path(
+            hf_hub_download(TAGGER_REPO, "model.safetensors", local_files_only=True)
+        )
+        tags_path = Path(hf_hub_download(TAGGER_REPO, "selected_tags.csv", local_files_only=True))
+        if weights_path.parent != config_path.parent:
+            raise RuntimeError("Tagger config and weights belong to different cache snapshots")
+        model = timm.create_model(f"local-dir:{config_path.parent}", pretrained=True)
         self.model = model.eval().to("cpu", self._dtype)
         config = timm.data.resolve_data_config(model.pretrained_cfg, model=model)
         self.transform = timm.data.create_transform(**config)
-        with open(hf_hub_download(TAGGER_REPO, "selected_tags.csv"), newline="") as f:
+        with tags_path.open(newline="", encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
         self.names = [r["name"].replace("_", " ") for r in rows]
         categories = [int(r["category"]) for r in rows]

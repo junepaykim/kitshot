@@ -20,7 +20,7 @@ from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db, jobs, masks, publication
 from kitshot.persistence.settings import load_paths, set_overrides
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
-from kitshot.pipeline import draw_files, publish
+from kitshot.pipeline import draw_files, pack_files, publish
 from kitshot.pipeline.custom_portraits import clear_portrait, normalize_picture, set_portrait
 from kitshot.pipeline.manual import new_picture, pick_candidate, restore_picture
 from kitshot.pipeline.masking import MaskProcessor
@@ -106,6 +106,321 @@ def draw(cpu, worker, *, publish=True):
     job = claim(cpu, worker)
     worker.draw_claimed(job, [], Files(cpu, job), publish=publish)
     return job
+
+
+def draw_and_wait(cpu, worker):
+    released = cpu.state()["released"]
+    job = draw(cpu, worker)
+    cpu.ticket_released(released).result(timeout=5)
+    return job
+
+
+@pytest.mark.parametrize("background", ["studio", "cutout"])
+def test_continuous_draws_batch_pngs_and_config_writes(world, monkeypatch, background):
+    worker, config, _ = world
+    worker.settings = set_overrides(worker.conn, {"picture.background": background}, config)
+    people = [player(NEWGEN + n) for n in range(1, 13)]
+    run_sync(worker.conn, snapshot(people), worker.settings, save_file="career.fm")
+
+    def alpha(image):
+        result = Image.new("L", image.size)
+        result.putpixel((1, 1), 255)
+        return result
+
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(companion, "time", clock)
+    publisher = Mock(wraps=companion_postprocess.publish_pack)
+    monkeypatch.setattr(companion_postprocess, "publish_pack", publisher)
+    write = Mock(wraps=pack_files._write_atomic)
+    monkeypatch.setattr(pack_files, "_write_atomic", write)
+    proc = MaskProcessor(lambda _: alpha, lambda _: True)
+    with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
+        for count in range(1, 13):
+            draw_and_wait(cpu, worker)
+            # Publish the first portrait, then the next ten as one batch.
+            assert publisher.call_count == (1 if count <= 10 else 2)
+        assert cpu.poll()["pack_due"]
+        cpu.drain()
+        assert not cpu.poll()["pack_due"]
+        assert publisher.call_count == 3
+    folder = pack_files.pack_dir(worker.settings.paths.fm_user_dir, worker.career.key)
+    assert sum(call.args[0] == folder / "config.xml" for call in write.call_args_list) == 3
+    xml = (folder / "config.xml").read_text()
+    for person in people:
+        assert (folder / f"{person.unique_id}.png").is_file()
+        assert f'from="{person.unique_id}"' in xml
+    assert worker.conn.execute(
+        "SELECT count(*) FROM images WHERE published_background=?", (background,)
+    ).fetchone()[0] == len(people)
+
+
+def test_elapsed_cadence_publishes_the_whole_deferred_batch(world, monkeypatch):
+    worker, config, _ = world
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(companion, "time", clock)
+    with closing(
+        Companion(worker.settings.paths.db_path, config, publish_cadence_seconds=8)
+    ) as cpu:
+        draw_and_wait(cpu, worker)
+        assert [report["written"] for report in cpu.poll()["published"]] == [1]
+        clock.monotonic.return_value += 7
+        draw_and_wait(cpu, worker)
+        assert not cpu.poll()["published"]
+        clock.monotonic.return_value += 1
+        draw_and_wait(cpu, worker)
+        assert [report["written"] for report in cpu.poll()["published"]] == [2]
+        assert not publication.worker_due(worker.conn)
+
+
+@pytest.mark.parametrize("trigger", ["queue_empty", "pause", "fm_running", "quit"])
+def test_service_flushes_deferred_draws_on_queue_and_control_transitions(world, trigger):
+    worker, config, renderer = world
+    fm_running = Mock(return_value=False)
+    with companion_client(worker.settings.paths.db_path, config) as cpu:
+        service = WorkerService(
+            worker.settings.paths.db_path,
+            defaults_path=config,
+            conn=worker.conn,
+            renderer_factory=lambda _: renderer,
+            tagger_factory=FakeTagger,
+            clock=lambda: 100,
+            fm_check=fm_running,
+            companion=cpu,
+        )
+        count = 3 if trigger == "queue_empty" else 2
+        for _ in range(count):
+            assert service.step() == 0
+            cpu.ticket_released().result(timeout=5)
+        assert publication.worker_due(worker.conn)
+        assert (
+            worker.conn.execute(
+                "SELECT count(*) FROM images WHERE published_path IS NOT NULL"
+            ).fetchone()[0]
+            == 1
+        )
+
+        if trigger == "quit":
+            service.stop_now(lambda _: pytest.fail("between jobs"))
+        else:
+            if trigger == "pause":
+                service.pause()
+            if trigger == "fm_running":
+                fm_running.return_value = True
+            service.step()
+            if cpu.poll()["pending"]:
+                cpu.ticket_released().result(timeout=5)
+            assert not publication.worker_due(worker.conn)
+    assert not publication.worker_due(worker.conn)
+    assert (
+        worker.conn.execute(
+            "SELECT count(*) FROM images WHERE published_path IS NOT NULL"
+        ).fetchone()[0]
+        == count
+    )
+
+
+@pytest.mark.parametrize("admission", ["runnable", "claim_settings_error", "claim_submit_error"])
+def test_career_switch_flushes_the_previous_deferred_pack(world, admission, monkeypatch):
+    worker, config, _ = world
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(companion, "time", clock)
+    log = Mock()
+    with closing(Companion(worker.settings.paths.db_path, config, log=log)) as cpu:
+        draw_and_wait(cpu, worker)
+        deferred = draw_and_wait(cpu, worker)
+        before = cpu.poll()
+        assert before["pack_due"] and len(before["published"]) == 1
+        new = run_sync(
+            worker.conn,
+            snapshot([player(NEWGEN + 10)], career="new"),
+            worker.settings,
+            save_file="new.fm",
+            save_mtime=100,
+        ).career
+        if admission == "runnable":
+            assert cpu.runnable(new.id, JobFilter(), 1)
+        else:
+            selected = jobs.queued_jobs(worker.conn, new.id, JobFilter(), limit=1)[0]
+            inputs = draw_files.SheetInputs.for_job(selected, worker.settings)
+            original_generation = publication.worker_generation(worker.conn, worker.career.id)
+            with monkeypatch.context() as fault:
+                target = (
+                    (cpu, "_settings")
+                    if admission == "claim_settings_error"
+                    else (cpu._post, "submit")
+                )
+                fault.setattr(*target, Mock(side_effect=OSError("disk busy")))
+                claimed = cpu.try_claim(new, selected, inputs)
+            assert claimed is not None
+            cpu.require_running(claimed)
+            before = cpu.poll()
+            assert before["pending"] == 1 and not before["errors"]
+            assert before["active_error"] == before["error"] == "Publishing failed: disk busy"
+            log.assert_called_once_with("Publishing failed: disk busy", "error")
+            assert original_generation is not None
+            assert (
+                publication.worker_generation(worker.conn, worker.career.id) == original_generation
+            )
+            assert not cpu.retry_publish()
+            clock.monotonic.return_value += companion.FM_POLL_SECONDS
+            assert cpu.retry_publish()
+        cpu.ticket_released(before["released"]).result(timeout=5)
+        state = cpu.poll()
+        assert state["active_error"] is None
+        (report,) = state["published"]
+        assert not report["active"] and report["mapped"] == 0 and report["written"] == 1
+        assert publication.worker_generation(worker.conn, worker.career.id) is None
+        folder = pack_files.pack_dir(worker.settings.paths.fm_user_dir, worker.career.key)
+        assert (folder / f"{deferred.unique_id}.png").is_file()
+        assert "graphics/pictures/person" not in (folder / "config.xml").read_text()
+        if admission != "runnable":
+            cpu.require_running(claimed)
+            cpu.abort(claim_key(claimed))
+
+
+def test_external_publish_resets_the_deferred_draw_count(world):
+    worker, config, _ = world
+    with closing(Companion(worker.settings.paths.db_path, config, publish_batch_size=2)) as cpu:
+        draw_and_wait(cpu, worker)
+        draw_and_wait(cpu, worker)
+        assert cpu.poll()["pack_due"]
+        assert worker.publish().written == 1
+        assert not cpu.state()["pack_due"]
+        draw_and_wait(cpu, worker)
+        state = cpu.poll()
+        assert state["pack_due"] and not state["published"]
+        cpu.drain()
+        assert not cpu.state()["pack_due"]
+        assert [report["written"] for report in cpu.poll()["published"]] == [1]
+
+
+def test_new_generation_during_batch_publication_still_flushes_at_drain(world, monkeypatch):
+    worker, config, _ = world
+    people = [player(NEWGEN + n) for n in range(1, 5)]
+    run_sync(worker.conn, snapshot(people), worker.settings, save_file="career.fm")
+    staged, resume = Event(), Event()
+    stage_pictures = publish.stage_pictures
+
+    def hold_after_staging(*args, **kwargs):
+        result = stage_pictures(*args, **kwargs)
+        staged.set()
+        assert resume.wait(5)
+        return result
+
+    with closing(Companion(worker.settings.paths.db_path, config, publish_batch_size=2)) as cpu:
+        draw_and_wait(cpu, worker)
+        draw_and_wait(cpu, worker)
+        assert [report["written"] for report in cpu.poll()["published"]] == [1]
+        monkeypatch.setattr(publish, "stage_pictures", hold_after_staging)
+        before = cpu.state()["released"]
+        draw(cpu, worker)
+        try:
+            assert staged.wait(5)
+            draw(cpu, worker)
+            cpu.ticket_released(before).result(timeout=5)
+        finally:
+            resume.set()
+        cpu.drain()
+        assert len(cpu.poll()["published"]) == 2
+        assert not publication.worker_due(worker.conn)
+        assert worker.conn.execute(
+            "SELECT count(*) FROM images WHERE published_path IS NOT NULL"
+        ).fetchone()[0] == len(people)
+
+
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "cadence_elapsed"])
+def test_second_draw_committed_during_publish_waits_for_drain(world, monkeypatch, warm):
+    worker, config, _ = world
+    staged, resume = Event(), Event()
+    stage_pictures = publish.stage_pictures
+
+    def hold_first_stage(*args, **kwargs):
+        result = stage_pictures(*args, **kwargs)
+        staged.set()
+        assert resume.wait(10)
+        return result
+
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(companion, "time", clock)
+    publisher = Mock(wraps=companion_postprocess.publish_pack)
+    monkeypatch.setattr(companion_postprocess, "publish_pack", publisher)
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        if warm:
+            draw_and_wait(cpu, worker)
+            publisher.reset_mock()
+            clock.monotonic.return_value += companion.PUBLISH_CADENCE_SECONDS
+        monkeypatch.setattr(publish, "stage_pictures", hold_first_stage)
+        draw(cpu, worker)
+        try:
+            assert staged.wait(5)
+            draw(cpu, worker)
+            cpu.master_ready().result(timeout=5)
+            assert publication.worker_generation(worker.conn, worker.career.id) == 2
+            assert cpu.state()["pending"] == 2
+        finally:
+            resume.set()
+        cpu._post.join()
+        publisher.assert_called_once()
+        state = cpu.poll()
+        assert state["completed"] == (3 if warm else 2)
+        assert state["pending"] == 0 and state["pack_due"]
+        assert cpu._deferred_draw_counts[worker.career.id] == 1
+        cpu.drain()
+        assert publisher.call_count == 2
+        assert not publication.worker_due(worker.conn)
+        assert not cpu.state()["pack_due"]
+
+
+def test_explicit_publish_deferral_remains_under_the_callers_control(world):
+    worker, config, _ = world
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        draw_and_wait(cpu, worker)
+        assert [report["written"] for report in cpu.poll()["published"]] == [1]
+        selected = worker.runnable(JobFilter())[0]
+        claimed = cpu.try_claim(worker.career, selected, defer_publish=True)
+        assert claimed is not None
+        worker.draw_claimed(claimed, [], Files(cpu, claimed))
+        cpu.drain()
+        assert not cpu.poll()["published"]
+    assert publication.worker_due(worker.conn)
+
+
+def test_deferred_cutout_flushes_after_external_publish_of_its_studio_master(cutout_world):
+    worker, config, _ = cutout_world
+    masking, resume = Event(), Event()
+
+    def alpha(image):
+        masking.set()
+        assert resume.wait(5)
+        result = Image.new("L", image.size)
+        result.putpixel((1, 1), 255)
+        return result
+
+    proc = MaskProcessor(lambda _: alpha, lambda _: True)
+    with closing(Companion(worker.settings.paths.db_path, config, mask_processor=proc)) as cpu:
+        resume.set()
+        draw_and_wait(cpu, worker)
+        masking.clear()
+        resume.clear()
+        second = draw(cpu, worker)
+        try:
+            assert masking.wait(5)
+            assert worker.publish().written == 1
+            assert not cpu.state()["pack_due"]
+        finally:
+            resume.set()
+        cpu.drain()
+        assert not publication.worker_due(worker.conn)
+        assert (
+            worker.conn.execute(
+                "SELECT published_background FROM images WHERE unique_id=?", (second.unique_id,)
+            ).fetchone()[0]
+            == "cutout"
+        )
 
 
 def test_replacement_cleans_reference_left_by_an_interrupted_gpu(world):
@@ -370,6 +685,49 @@ def test_publication_crash_and_newer_generation_are_retried(world, monkeypatch):
         assert not recovered.state()["pack_due"]
         assert len(recovered.poll()["published"]) == 2 and not recovered.retry_publish()
         assert recovered.state()["completed"] == 2
+
+
+def test_pack_conflicts_back_off_without_a_worker_error(world, monkeypatch):
+    worker, config, _ = world
+    career_id = worker.career.id
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(companion, "time", clock)
+    log = Mock()
+    write_config = publish.write_config
+
+    def edit_pin_during_write(*args, **kwargs):
+        changed = write_config(*args, **kwargs)
+        with db.transaction(worker.conn):
+            worker.conn.execute(
+                "UPDATE players SET pin = CASE pin WHEN 'a' THEN 'b' ELSE 'a' END"
+                " WHERE career_id=?",
+                (career_id,),
+            )
+        return changed
+
+    with closing(Companion(worker.settings.paths.db_path, config, log=log)) as cpu:
+        with db.transaction(worker.conn):
+            publication.mark_pending(worker.conn)
+        with monkeypatch.context() as conflict:
+            conflict.setattr(publish, "_MAX_ATTEMPTS", 3)
+            writer = Mock(side_effect=edit_pin_during_write)
+            conflict.setattr(publish, "write_config", writer)
+            draw(cpu, worker)
+            cpu.drain()
+        assert writer.call_count == 3
+        state = cpu.poll()
+        assert state["pack_due"] and state["pending"] == 0 and not state["published"]
+        assert state["error"] is None and state["active_error"] is None and not state["errors"]
+        log.assert_not_called()
+        assert publication.worker_generation(worker.conn, career_id) == 1
+        assert publication.pending(worker.conn)
+        assert not cpu.retry_publish()
+        clock.monotonic.return_value += companion.FM_POLL_SECONDS
+        assert cpu.retry_publish()
+        cpu.drain()
+        assert len(cpu.poll()["published"]) == 1
+        assert not publication.worker_due(worker.conn)
 
 
 def test_publish_completion_resets_backoff_while_next_draw_holds_a_ticket(world, monkeypatch):

@@ -303,10 +303,10 @@ def test_bulk_pin(env: Env) -> None:
     assert env.one("SELECT COUNT(*) FROM jobs WHERE status = 'queued' AND manual = 1") == 0
 
 
-def test_player_actions_read_the_settings_again_under_the_write_lock(
+def test_player_actions_validate_their_settings_under_the_write_lock(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kitshot.pipeline import manual_common
+    from kitshot.pipeline import manual, manual_common
 
     read: list[bool] = []
     real = manual_common._action_transaction
@@ -317,6 +317,14 @@ def test_player_actions_read_the_settings_again_under_the_write_lock(
         return real(conn, career_id, active_only, settings, read_settings)
 
     monkeypatch.setattr(manual_common, "_action_transaction", seen)
+    removal_checks = []
+    settings_rows = manual._settings_rows
+
+    def see_removal_check(conn):
+        removal_checks.append(conn.in_transaction)
+        return settings_rows(conn)
+
+    monkeypatch.setattr(manual, "_settings_rows", see_removal_check)
     for action, data in (
         ("generate", {"group": "c"}),
         ("new-picture", {}),
@@ -339,7 +347,10 @@ def test_player_actions_read_the_settings_again_under_the_write_lock(
         ("remove", {}),
     ):
         post_player_action(env.client, f"/players/{STAR}/{action}", data=data)
-    assert read == [True] * 14  # every action the two pages post
+    # Removal loads settings and guards paths in preflight, then verifies the DB
+    # overrides under the same writer lock as its pin and image changes.
+    assert read == [True] * 13 + [False]
+    assert removal_checks == [True]
 
 
 def test_player_page_actions(env: Env) -> None:

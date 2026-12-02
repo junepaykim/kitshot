@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import dataclasses
 import sqlite3
+from collections.abc import Mapping
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from kitshot.core.job_records import Job
 from kitshot.persistence import db
-from kitshot.runtime.contracts import LOG_LEVELS, LogLine, WorkerStatus
+from kitshot.runtime.contracts import LOG_LEVELS, LogLevel, LogLine, WorkerStatus
 from kitshot.runtime.logging import stamp
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 
@@ -40,6 +41,35 @@ def job_from_json(data: dict[str, Any] | None) -> Job | None:
     from kitshot.pipeline.draw_files import job_from_wire
 
     return job_from_wire(data)
+
+
+def format_outcome_log(
+    message: str,
+    seconds: float | None,
+    status: str = "done",
+    *,
+    name: str | None = None,
+    unique_id: int | None = None,
+) -> tuple[str, LogLevel]:
+    """Format an outcome with the person's identity, or indent it under the inline draw header."""
+    duration = f" ({seconds:.1f} s)" if seconds is not None else ""
+    level: LogLevel = "info" if status == "done" else "warning"
+    if name is None:
+        return f"  {message}{duration}", level
+    person = f"{name} ({unique_id})" if unique_id is not None else name
+    return f"{person}: {message}{duration}", level
+
+
+def outcome_log_from_wire(data: Mapping[str, Any]) -> tuple[str, LogLevel]:
+    """Format a drained Companion outcome directly from its wire fields."""
+    job = data["job"]
+    return format_outcome_log(
+        data["message"],
+        data.get("seconds"),
+        data.get("status", "done"),
+        name=job["name"],
+        unique_id=job.get("unique_id"),
+    )
 
 
 _STATUS_FIELDS = (

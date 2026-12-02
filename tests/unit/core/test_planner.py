@@ -3,7 +3,9 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date
 
-from kitshot.core.classify import Classification, Group
+import pytest
+
+from kitshot.core.classify import Classification, Group, Why, classified
 from kitshot.core.planner import (
     TIER_A,
     TIER_A_MY_CLUB,
@@ -78,6 +80,29 @@ def test_eligible_player_without_a_picture_gets_an_initial_one() -> None:
         10,
         "W04",
     )
+
+
+@pytest.mark.parametrize(
+    ("classification", "image", "kind"),
+    [
+        (A, None, "initial"),
+        (B, None, "initial"),
+        (C, None, "initial"),
+        (
+            classified(Group.A, True, [Why("pin", group="a")]),
+            ImageState(Group.B, 10, "W04"),
+            "upgrade",
+        ),
+        (B_TRACKED, ImageState(Group.B, 5, "W04"), "kit"),
+        (A, ImageState(Group.A, 10, "W02"), "age"),
+    ],
+)
+def test_automatic_jobs_wait_for_a_known_age(
+    classification: Classification, image: ImageState | None, kind: str
+) -> None:
+    player = state(classification, image=image)
+    assert kind_of(player) == kind
+    assert desired_job(replace(player, age_band=None)) is None
 
 
 def test_free_agent_can_get_a_first_picture() -> None:
@@ -209,6 +234,12 @@ def test_queued_job_is_cancelled_when_the_player_no_longer_qualifies() -> None:
     assert action == Cancel(99, 1, "no longer qualifies")
 
 
+def test_queued_automatic_job_is_cancelled_when_age_disappears() -> None:
+    player = state(B, age_band=None, active_job=job())
+    assert plan_player(player) == Cancel(99, 1, "age unknown")
+    assert plan_player(replace(player, classification=NONE)) == Cancel(99, 1, "no longer qualifies")
+
+
 def test_queued_job_is_cancelled_when_no_longer_needed() -> None:
     img = ImageState(Group.B, club_id=10, age_band="W04")
     action = plan_player(state(B, image=img, active_job=job(kind="kit")))
@@ -244,6 +275,11 @@ def test_manual_request_is_cancelled_when_player_is_out_of_scope() -> None:
     assert action == Cancel(99, 1, "player no longer eligible")
 
 
+def test_queued_manual_job_is_cancelled_when_its_age_band_disappears() -> None:
+    player = state(manual_band=None, active_job=job(manual=True))
+    assert plan_player(player) == Cancel(99, 1, "age unknown")
+
+
 def test_queued_job_follows_a_group_change() -> None:
     action = plan_player(state(A_NEWGEN, active_job=job()))
     assert isinstance(action, Update)
@@ -268,6 +304,14 @@ def test_failed_job_is_not_requeued_for_the_same_target() -> None:
 def test_failed_job_does_not_block_a_new_target() -> None:
     failed = job(status="failed", target_club_id=5)
     assert isinstance(plan_player(state(last_failed_job=failed)), Enqueue)
+
+
+def test_failed_unknown_age_job_is_requeued_when_age_becomes_known() -> None:
+    failed = job(status="failed", target_band=None)
+    action = plan_player(state(age_band="W02", last_failed_job=failed))
+    assert isinstance(action, Enqueue)
+    assert (action.job.kind, action.job.target_band) == ("initial", "W02")
+    assert not action.job.same_target(failed)
 
 
 def test_plan_collects_actions() -> None:

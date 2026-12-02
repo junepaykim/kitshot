@@ -45,7 +45,6 @@ from collections.abc import Iterable
 
 from kitshot.core.settings_values import Settings
 from kitshot.persistence import jobs
-from kitshot.persistence.db import active_career_id
 from kitshot.pipeline import manual_common
 from kitshot.pipeline.manual_common import (
     DEFAULT_GROUP,
@@ -82,7 +81,14 @@ from kitshot.pipeline.picture_history import (
     pick_candidate,
     restore_picture,
 )
-from kitshot.pipeline.publish import publish_lock, unpublish
+from kitshot.pipeline.publish import (
+    _finish_removal,
+    _removal_folder,
+    _removal_settings,
+    _retire_picture,
+    _settings_rows,
+    publish_lock,
+)
 from kitshot.pipeline.reclassification import classify_and_plan
 
 __all__ = [
@@ -287,36 +293,43 @@ def remove_picture(
     The master pictures and their history stay in data/. Returns whether a published
     picture or mapping was removed.
     """
-    # The publish lock before the transaction, as publish_pack takes them.
-    with (
-        publish_lock(settings.paths.data_dir),
-        manual_common._action_transaction(
-            conn, career_id, active_only, settings, read_settings
-        ) as current,
-    ):
-        p = _player(conn, career_id, uid)
-        _require_ai_portrait(p)
-        _require_idle(p)
-        conn.execute(
-            "UPDATE jobs SET status = 'cancelled', error = 'picture removed', updated_at = ?"
-            " WHERE career_id = ? AND unique_id = ? AND status = 'queued'",
-            (jobs.now(), career_id, uid),
-        )
-        _set_pin(conn, career_id, uid, "never")
-        active = active_career_id(conn) == career_id
-        fm_user_dir = current.paths.fm_user_dir
-        removed = unpublish(
+    with publish_lock(settings.paths.data_dir):
+        while True:
+            # Loading settings can read TOML and resolve paths. Check just the saved
+            # overrides under the writer lock before acting on the preflight.
+            saved, current = (
+                _removal_settings(conn, read_settings) if read_settings else (None, settings)
+            )
+            fm_user_dir = current.paths.fm_user_dir
+            folder = _removal_folder(fm_user_dir, career_key, uid)
+            assert fm_user_dir is not None
+            with manual_common._action_transaction(conn, career_id, active_only, current, None):
+                if saved is not None and saved != _settings_rows(conn):
+                    continue
+                p = _player(conn, career_id, uid)
+                _require_ai_portrait(p)
+                _require_idle(p)
+                conn.execute(
+                    "UPDATE jobs SET status = 'cancelled', error = 'picture removed', updated_at = ?"
+                    " WHERE career_id = ? AND unique_id = ? AND status = 'queued'",
+                    (jobs.now(), career_id, uid),
+                )
+                _set_pin(conn, career_id, uid, "never")
+                generation = _retire_picture(conn, career_id, uid)
+                classify_and_plan(conn, career_id, current, only=(uid,))
+            break
+        return _finish_removal(
             conn,
             career_id,
-            career_key,
+            folder,
             uid,
             fm_user_dir,
-            active=active,
+            generation,
+            active=None,
             ignore_at_my_club=current.facepacks.ignore_at_my_club,
             data_dir=current.paths.data_dir,
+            read_settings=read_settings,
         )
-        classify_and_plan(conn, career_id, current, only=(uid,))
-    return removed
 
 
 def retry(

@@ -28,16 +28,11 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Protocol
 
-from kitshot.desktop.app_exe import APP_EXE
-from kitshot.locations import PROJECT_ROOT
-
 if TYPE_CHECKING:
     from kitshot.datasource.base import DataSource
     from kitshot.desktop.app_controller import AppController, Notice, StartupSwitch, View
     from kitshot.runtime.dependencies import Gpu
 
-FALLBACK_LOG = PROJECT_ROOT / "data" / "logs" / "kitshot.log"
-"""Where a failure is written when it happens before the settings say where the log is."""
 REFRESH_SECONDS = 1.0
 """How often the tray reads the state, answers a second start and shows notifications."""
 QUIT_WAIT_SECONDS = 120.0
@@ -50,6 +45,19 @@ APP_MUTEX = "kitshot-app"
 WEBVIEW2_URL = "https://developer.microsoft.com/microsoft-edge/webview2/"
 
 logger = logging.getLogger("kitshot")
+
+
+def __getattr__(name: str) -> Path:
+    """Expose the installation paths without loading any Kitshot modules on shell import."""
+    if name in {"PROJECT_ROOT", "FALLBACK_LOG"}:
+        from kitshot.locations import PROJECT_ROOT
+
+        return (
+            PROJECT_ROOT
+            if name == "PROJECT_ROOT"
+            else PROJECT_ROOT / "data" / "logs" / "kitshot.log"
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class TrayLike(Protocol):
@@ -115,16 +123,21 @@ def _window_icon(data_dir: Path) -> str | None:
         return None
 
 
-def _startup_switch(data_dir: Path, config: Path | None) -> StartupSwitch | None:
-    """Start with Windows, on Windows only."""
-    if os.name != "nt":
+def _startup_switch(
+    data_dir: Path, config: Path | None, *, os_name: str | None = None
+) -> StartupSwitch | None:
+    """Prepare the Windows launcher and, when its folder is known, the Startup shortcut."""
+    if (os_name or os.name) != "nt":
         return None
     from kitshot.desktop import shortcuts
 
-    folder = shortcuts.windows_folders().get("startup")
-    if not folder:
+    try:
+        app = shortcuts.this_app(data_dir, config)
+    except OSError as exc:
+        logger.warning("could not prepare the Windows launcher and startup shortcut: %s", exc)
         return None
-    return shortcuts.StartupShortcut(folder, shortcuts.this_app(data_dir, config))
+    folder = shortcuts.windows_folders().get("startup")
+    return shortcuts.StartupShortcut(folder, app) if folder else None
 
 
 def _open_browser(url: str) -> None:
@@ -133,10 +146,11 @@ def _open_browser(url: str) -> None:
     webbrowser.open(url)
 
 
-def _can_update_here(os_name: str = os.name, root: Path = PROJECT_ROOT) -> bool:
+def _can_update_here(os_name: str = os.name, root: Path | None = None) -> bool:
     """Update now works on Windows, in a folder with Start.bat that is not a git checkout."""
     from kitshot.setup import update
 
+    root = root if root is not None else sys.modules[__name__].PROJECT_ROOT
     return os_name == "nt" and (root / "Start.bat").is_file() and not update.is_checkout(root)
 
 
@@ -144,7 +158,8 @@ def _start_update() -> None:
     """`Start.bat --update` in a console of its own: it waits for Kitshot to quit."""
     from kitshot.platform import procs
 
-    procs.start_console(str(PROJECT_ROOT / "Start.bat"), "--update", cwd=str(PROJECT_ROOT))
+    root = sys.modules[__name__].PROJECT_ROOT
+    procs.start_console(str(root / "Start.bat"), "--update", cwd=str(root))
 
 
 def hold_app_mutex(os_name: str = os.name) -> Callable[[], None]:
@@ -251,6 +266,8 @@ class LogStream(io.TextIOBase):
 def has_console() -> bool:
     """Start.bat closes its console after launching pythonw.exe or kitshot-app.exe.
     Other launchers need both stdout and stderr to use the console."""
+    from kitshot.desktop.app_exe import APP_EXE
+
     if PureWindowsPath(sys.executable or "").name.lower() in ("pythonw.exe", APP_EXE):
         return False
     return sys.stdout is not None and sys.stderr is not None
@@ -354,16 +371,17 @@ def run(
     app was asked to open its window instead."""
     from kitshot.platform.locking import LockBusy, installation_lock
 
-    if (PROJECT_ROOT / ".git").exists() or not (PROJECT_ROOT / "Start.bat").is_file():
+    root = sys.modules[__name__].PROJECT_ROOT
+    if (root / ".git").exists() or not (root / "Start.bat").is_file():
         return _run(mode, args, source_factory, gpu, shell, started)
     with ExitStack() as stack:
         try:
-            stack.enter_context(installation_lock(PROJECT_ROOT, app=True))
+            stack.enter_context(installation_lock(root, app=True))
         except LockBusy as exc:
             raise RuntimeError(
                 "Kitshot is updating. Start the app after the update finishes."
             ) from exc
-        if (PROJECT_ROOT / "data" / "update-recovery" / "pending.json").exists():
+        if (root / "data" / "update-recovery" / "pending.json").exists():
             raise RuntimeError(
                 "An update was interrupted. Run Start.bat to repair the installation."
             )
@@ -504,6 +522,8 @@ def _run(
             notices.append(notice)
             announce(notice, browser=True)
 
+        # The window, worker and sync processes may all run from this launcher.
+        startup = shell.startup(paths.data_dir, config)
         if want_window:
             window = shell.make_window(
                 rt.url,
@@ -539,7 +559,7 @@ def _run(
             open_dashboard=open_dashboard,
             quit_steps=[*rt.stop_steps(), ("web server", server.stop)],
             on_quit_done=close_shell,
-            startup=shell.startup(paths.data_dir, config),
+            startup=startup,
             updates=rt.updates,
             pictures_notice=lambda: pictures_notice_enabled(paths.db_path, config),
         )
@@ -619,7 +639,7 @@ def report_crash(exc: BaseException, show: Callable[[str, str], None] = show_err
         logger.error("Kitshot could not start", exc_info=exc)
     else:
         text = "".join(traceback.format_exception(exc))
-        path = FALLBACK_LOG
+        path = sys.modules[__name__].FALLBACK_LOG
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as f:

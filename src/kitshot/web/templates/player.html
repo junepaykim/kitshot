@@ -49,11 +49,12 @@
         {% if redraw_reference and p.job_kind in reference_kinds %}<span class="tag">{{ t("player.with_reference") }}</span>{% endif %}
       {% elif p.latest_job == "failed" and p.pin != "never" %}<a class="st bad" href="/review">{{ t("status.in_review") }}</a>
       {% elif cur and cur.flagged_at %}<a class="st bad" href="/review">{{ t("status.sent_to_review") }}</a>
+      {% elif p.age is none and p.present and p.in_scope and p.pin != "never" %}<span class="muted">{{ t("player.age_unknown") }}</span>
       {% else %}<span class="muted">{{ t("player.nothing_queued") }}</span>{% endif %}
     </p>
 
     {# Primary: draw something; secondary: Review; apart from both, Remove picture. #}
-    {% set can_draw = not p.custom_override and p.present and p.in_scope and p.job_status != "running" %}
+    {% set can_draw = not p.custom_override and p.present and p.in_scope and p.age is not none and p.job_status != "running" %}
     {% set main_actions %}
       {% if can_draw %}
         {% if not cur %}

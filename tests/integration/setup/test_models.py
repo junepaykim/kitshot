@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from support.hub import COMMIT, put, run_with_fresh_hub
 from support.paths import ROOT
 
 from kitshot.cli import cmd_models
@@ -34,19 +35,6 @@ from kitshot.setup.model_catalog import (
 )
 from kitshot.setup.model_download import ModelDownload, child_env, run_child
 from kitshot.setup.models import HubCache, status
-
-COMMIT = "0123456789abcdef0123456789abcdef01234567"
-
-
-def put(cache: Path, f: ModelFile, data: bytes | None = None) -> None:
-    """A file in the cache as huggingface_hub leaves it: blob, snapshot entry, refs/main."""
-    repo = cache / ("models--" + f.repo.replace("/", "--"))
-    (repo / "refs").mkdir(parents=True, exist_ok=True)
-    (repo / "refs" / "main").write_text(COMMIT, encoding="utf-8")
-    target = repo / "snapshots" / COMMIT / f.filename
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data if data is not None else b"x")
-
 
 SMALL = (
     ModelFile("org/one", "config.json", 10),
@@ -214,6 +202,78 @@ def test_the_cache_folder_follows_huggingface_hubs_rules_without_it(tmp_path: Pa
     ) == (tmp_path / "c")
     assert models.hub_cache_root({"HUGGINGFACE_HUB_CACHE": str(tmp_path / "old")}) == (
         tmp_path / "old"
+    )
+
+
+@pytest.mark.parametrize(
+    ("variable", "suffix"),
+    [
+        ("HF_HUB_CACHE", ""),
+        ("HUGGINGFACE_HUB_CACHE", ""),
+        ("HF_HOME", "hub"),
+        ("XDG_CACHE_HOME", "huggingface/hub"),
+    ],
+)
+def test_cache_folder_expands_process_environment_variables(
+    variable: str, suffix: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setenv("KITSHOT_TEST_HUB_FOLDER", "expanded")
+    value = "~/$KITSHOT_TEST_HUB_FOLDER"
+    monkeypatch.setenv(variable, value)
+    assert models.hub_cache_root() == Path.home() / "expanded" / suffix
+    assert (
+        models.hub_cache_root({variable: value})
+        == Path.home() / "$KITSHOT_TEST_HUB_FOLDER" / suffix
+    )
+
+
+def test_cache_default_expands_the_resolved_hub_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising=False)
+    monkeypatch.setenv("KITSHOT_TEST_BASE", "~/hf")
+    monkeypatch.setenv("HF_HOME", "$KITSHOT_TEST_BASE")
+    assert models.hub_cache_root() == Path.home() / "hf" / "hub"
+
+    monkeypatch.setenv("HF_HUB_CACHE", "$KITSHOT_TEST_BASE")
+    assert models.hub_cache_root() == Path("~/hf")
+
+
+def test_model_cache_checks_do_not_import_huggingface_hub(tmp_path: Path) -> None:
+    run_with_fresh_hub(
+        tmp_path,
+        """
+        import os
+        import sys
+        from pathlib import Path
+        from kitshot.setup import models
+
+        assert models.hub_cache_root() == Path(os.environ["HF_HUB_CACHE"])
+        assert "huggingface_hub" not in sys.modules
+        assert not models.status("animagine").ready
+        assert "huggingface_hub" not in sys.modules
+        assert not models.ready_now("animagine")
+        assert "huggingface_hub" not in sys.modules
+        """,
+    )
+
+
+def test_model_readiness_check_before_gpu_setup_preserves_offline_mode(tmp_path: Path) -> None:
+    pytest.importorskip("huggingface_hub")
+    run_with_fresh_hub(
+        tmp_path,
+        """
+        from kitshot.setup import models
+
+        assert not models.ready_now("animagine")
+        from kitshot.render.gpu import prepare_environment
+        prepare_environment()
+
+        from huggingface_hub import constants
+        assert constants.HF_HUB_OFFLINE is True
+        assert constants.HF_HUB_DISABLE_TELEMETRY is True
+        """,
     )
 
 

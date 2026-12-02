@@ -45,7 +45,7 @@ from kitshot.runtime.contracts import (
 from kitshot.runtime.locks import fm_running
 from kitshot.runtime.logging import LOG_LINES, PYTHON_LEVELS, logger, stamp, utc_now
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS, FM_POLL_SECONDS, IDLE_UNLOAD_SECONDS
-from kitshot.runtime.worker_results import decode_outcome, decode_report
+from kitshot.runtime.worker_results import decode_outcome, decode_report, outcome_log
 from kitshot.runtime.worker_session import run_worker_session
 from kitshot.runtime.worker_wire import (
     PAUSED_EXIT,
@@ -939,16 +939,14 @@ class WorkerService:
             self._publish_pending(worker, flush_masks=True)
         return IDLE_POLL_SECONDS
 
-    def _record_outcome(self, outcome: JobOutcome) -> None:
+    def _record_outcome(self, outcome: JobOutcome, *, indented: bool = True) -> None:
         with self._lock:
             if outcome.status == "done":
                 self._done += 1
             else:
                 self._failed += 1
-        self.log(
-            f"  {outcome.message} ({outcome.seconds:.1f} s)",
-            "info" if outcome.status == "done" else "warning",
-        )
+        text, level = outcome_log(outcome, indented=indented)
+        self.log(text, level)
 
     def _collect_cpu(self, *, wait: Callable[[Future], bool] | None = None) -> bool:
         assert self._companion is not None
@@ -967,7 +965,7 @@ class WorkerService:
                 self._cpu_last_error = event["error"]
             self._cpu_active_error = event.get("active_error")
         for data in event["outcomes"]:
-            self._record_outcome(decode_outcome(data))
+            self._record_outcome(decode_outcome(data), indented=False)
         for report in event["published"]:
             self._record_publish(decode_report(report))
         for failure in event["errors"]:

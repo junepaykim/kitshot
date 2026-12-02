@@ -176,6 +176,59 @@ def test_upgrade_keeps_a_player_already_using_the_corrected_id(
         assert portrait.getpixel((0, 0)) == (0, 0, 255)
 
 
+def test_unrelated_worker_writes_do_not_retry_an_officer_move(tmp_path, config_file, monkeypatch):
+    from kitshot.pipeline import publish
+
+    settings = load_settings(defaults_path=config_file)
+    folder = pack_dir(settings.paths.fm_user_dir, "club")
+    folder.mkdir(parents=True)
+    old = folder / f"{STORED_ID}.png"
+    corrected = folder / f"{GAME_ID}.png"
+    Image.new("RGB", (48, 64), "red").save(old)
+    original = old.read_bytes()
+    path = tmp_path / "legacy.db"
+    _legacy_database(path, old, tmp_path / "missing-master.png")
+    with (
+        closing(db.connect(path)) as conn,
+        closing(db.connect(path, busy_timeout_ms=0)) as worker,
+    ):
+        check_png = publish._published_png
+        checks = []
+
+        def check_during_work(png):
+            if png == corrected:
+                with db.transaction(worker):
+                    worker.execute("UPDATE traits SET base_seed = base_seed + 1")
+                    worker.execute("UPDATE jobs SET rank = rank + 1")
+                checks.append(png)
+            return check_png(png)
+
+        monkeypatch.setattr(publish, "_published_png", check_during_work)
+        publish.publish_pack(conn, settings, 1, "club")
+        assert checks == [corrected]
+        assert conn.execute("SELECT published_path FROM images").fetchone()[0] == str(corrected)
+        assert conn.execute("SELECT 1 FROM press_officer_pack_repairs").fetchone() is None
+        assert corrected.read_bytes() == original and not old.exists()
+
+
+def test_removing_an_officer_before_the_pending_id_move_retires_the_old_png(tmp_path, config_file):
+    from kitshot.pipeline.publish import unpublish
+
+    settings = load_settings(defaults_path=config_file)
+    fm = settings.paths.fm_user_dir
+    folder = pack_dir(fm, "club")
+    folder.mkdir(parents=True)
+    old = folder / f"{STORED_ID}.png"
+    Image.new("RGB", (48, 64), "red").save(old)
+    (folder / "config.xml").write_text(config_xml([STORED_ID]))
+    path = tmp_path / "legacy.db"
+    _legacy_database(path, old, tmp_path / "missing-master.png")
+    with closing(db.connect(path)) as conn:
+        assert unpublish(conn, 1, "club", GAME_ID, fm)
+        assert conn.execute("SELECT 1 FROM press_officer_pack_repairs").fetchone() is None
+    assert not old.exists() and (folder / "config.xml").read_text() == config_xml([])
+
+
 def test_reusing_the_officers_old_id_preserves_its_master(tmp_path: Path) -> None:
     relative = f"masters/club/{STORED_ID}/v001.png"
     master = tmp_path / relative

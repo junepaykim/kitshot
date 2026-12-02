@@ -8,6 +8,7 @@ re-evaluates each current picture against person, pin, QC and photo records.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
@@ -68,6 +69,7 @@ class _Outstanding:
 class _Plan:
     """What a career's pack needs, from one read of its current pictures."""
 
+    pictures: tuple[sqlite3.Row, ...]
     in_place: tuple[int, ...]
     """Image IDs whose published copy is in place."""
     missing: tuple[int, ...]
@@ -76,6 +78,7 @@ class _Plan:
     kept: tuple[tuple[int, int, str | None], ...]
     """Image ID, person UID and recorded path for each suppressed current portrait."""
     facepack_kept: int
+    entries: dict[str, os.DirEntry[str]]
 
 
 def _current_pictures(
@@ -102,8 +105,7 @@ def _current_pictures(
         " i.published_background, m.status AS mask_status, m.source_sha256,"
         " CASE WHEN m.status='done' THEN m.mask_path END AS mask_path,"
         " m.source_size, m.source_mtime_ns,"
-        " p.pin, (p.present AND p.at_my_club) AS at_my_club, p.media_role,"
-        " CASE WHEN p.group_name IS NULL AND p.pin IS NULL THEN p.why END AS excluded_why,"
+        " p.pin, p.present, p.at_my_club, p.media_role, p.group_name AS player_group, p.why,"
         " ph.facepack, ph.game FROM images i"
         " LEFT JOIN image_masks m ON m.image_id = i.id AND m.master_path = i.master_path"
         " AND m.model = ?"
@@ -120,25 +122,22 @@ def _current_pictures(
 def _withheld_reason(
     row: sqlite3.Row, ignore_at_my_club: bool, data_dir: Path | None
 ) -> str | None:
-    if not image_checks.selected_master_passed(
-        row,
-        image_checks.json_record(row["accepted_check"]),
-        image_checks.json_record(row["render"]),
-        data_dir,
-    ):
+    if not image_checks.accepted_master_passed(row, data_dir):
         return "quality_check"
     if row["custom"]:
         return "custom"
     # Other exclusions (such as leaving the managed club) retain historical portraits.
+    at_my_club = bool(row["present"] and row["at_my_club"])
     if (
-        row["at_my_club"]
-        and row["excluded_why"]
-        and any(w.code == "my_club_manual" for w in whys_from_json(row["excluded_why"]) or ())
+        at_my_club
+        and row["player_group"] is None
+        and row["pin"] is None
+        and any(w.code == "my_club_manual" for w in whys_from_json(row["why"]) or ())
     ):
         return "my_club_manual"
     return portrait_protection(
         pin=row["pin"],
-        at_my_club=bool(row["at_my_club"]),
+        at_my_club=at_my_club,
         ignore_at_my_club=ignore_at_my_club,
         media=row["media_role"],
         facepack=bool(row["facepack"]),
@@ -165,9 +164,12 @@ def publication_needs_reconciliation(
     return False
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=16384)
 def _png_background(path: Path, file_key: tuple[int, int, int]) -> str | None:
-    """Both encoders write 8-bit RGB or RGBA. Cache by the atomic replacement's stat."""
+    """Both encoders write 8-bit RGB or RGBA. Cache by the atomic replacement's stat.
+
+    Windows DirEntry.stat().st_ino can be zero, leaving st_size and st_mtime_ns as the key.
+    """
     with path.open("rb") as stream:
         header = stream.read(26)
     if len(header) != 26 or not header.startswith(
@@ -177,12 +179,31 @@ def _png_background(path: Path, file_key: tuple[int, int, int]) -> str | None:
     return {2: "studio", 6: "cutout"}.get(header[25]) if header[24] == 8 else None
 
 
-def _published_file_matches(path: Path, background: str, has_mask_history: bool) -> bool:
+def _folder_entries(folder: Path) -> dict[str, os.DirEntry[str]]:
+    """Index exact names first, accepting the case variants FM can open on NTFS."""
+    if not folder.is_dir():
+        return {}
+    entries = {}
+    with os.scandir(folder) as listing:
+        for entry in listing:
+            entries[entry.name] = entry
+            entries.setdefault(entry.name.casefold(), entry)
+    return entries
+
+
+def _published_file_matches(
+    path: Path, background: str, has_mask_history: bool, entries: dict[str, os.DirEntry[str]]
+) -> bool:
+    entry = entries.get(path.name) or entries.get(path.name.casefold())
     if not has_mask_history:
-        return path.is_file()
+        return entry is not None and entry.is_file()
+    if entry is None:
+        return False
     try:
-        stat = path.stat()
-        return _png_background(path, (stat.st_ino, stat.st_size, stat.st_mtime_ns)) == background
+        stat = entry.stat()
+        actual_path = path.with_name(entry.name)
+        key = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        return _png_background(actual_path, key) == background
     except (FileNotFoundError, IsADirectoryError):
         return False
 
@@ -203,7 +224,11 @@ def _plan(
     outstanding: list[_Outstanding] = []
     kept: list[tuple[int, int, str | None]] = []
     facepack_kept = 0
-    for r in _current_pictures(conn, career_id):
+    entries = _folder_entries(folder)
+    remaining = {name[:-4] for name in entries if name.endswith(".png") and name[:-4].isdecimal()}
+    pictures = tuple(_current_pictures(conn, career_id))
+    for r in pictures:
+        remaining.discard(str(r["unique_id"]))
         if reason := _withheld_reason(r, ignore_at_my_club, data_dir):
             if reason == "custom":
                 continue  # Keep a valid generated copy for when the user clears the override.
@@ -224,10 +249,14 @@ def _plan(
         actual = "cutout" if mask is not None else "studio"
         # A crash can occur after replacing the numeric PNG and before SQLite records
         # which variant was written. Check the file when the portrait has had mask work.
+        entry = entries.get(dest.name)
+        recorded_here = r["published_path"] == str(dest) or (
+            entry is not None and r["published_path"] == str(dest.with_name(entry.name))
+        )
         if (
-            r["published_path"] == str(dest)
+            recorded_here
             and r["published_background"] == actual
-            and _published_file_matches(dest, actual, r["mask_status"] is not None)
+            and _published_file_matches(dest, actual, r["mask_status"] is not None, entries)
         ):
             in_place.append(r["id"])
             mapped.append(r["unique_id"])
@@ -246,34 +275,51 @@ def _plan(
             )
         )
         mapped.append(r["unique_id"])
+    if remaining:
+        # A removal may commit before its PNG is unlinked. Only clean slots that
+        # belong to this career's retained image history and have no current portrait.
+        kept.extend(
+            (r[0], r[1], None)
+            for r in conn.execute(
+                "SELECT MAX(id), unique_id FROM images WHERE career_id=?"
+                " AND unique_id IN (SELECT value FROM json_each(?))"
+                " GROUP BY unique_id HAVING MAX(is_current)=0",
+                (career_id, json.dumps(sorted(remaining))),
+            )
+        )
     return _Plan(
+        pictures,
         tuple(in_place),
         tuple(missing),
         tuple(mapped),
         tuple(outstanding),
         tuple(kept),
         facepack_kept,
+        entries,
     )
 
 
-def _withdraw(
-    conn: sqlite3.Connection,
-    kept: Sequence[tuple[int, int, str | None]],
-    folder: Path,
-    fm_user_dir: Path,
-) -> int:
+def _withdraw(plan: _Plan, folder: Path, fm_user_dir: Path) -> set[int]:
     """Withdraw only the numeric PNG at its canonical place, even after interrupted staging."""
-    withdrawn = 0
-    for image_id, unique_id, published in kept:
-        path = folder / f"{unique_id}.png"
-        existed = path.is_file()
-        if existed:
-            _guard(path, fm_user_dir)
-            path.unlink(missing_ok=True)
-        if published is not None:
-            conn.execute("UPDATE images SET published_path = NULL WHERE id = ?", (image_id,))
-        withdrawn += existed or published is not None
+    withdrawn: set[int] = set()
+    for image_id, unique_id, published in plan.kept:
+        name = f"{unique_id}.png"
+        entry = plan.entries.get(name)
+        existed = _unlink_entry(entry, folder, fm_user_dir)
+        if existed or published is not None:
+            withdrawn.add(image_id)
     return withdrawn
+
+
+def _unlink_entry(entry: os.DirEntry[str] | None, folder: Path, fm_user_dir: Path) -> bool:
+    if entry is None:
+        return False
+    path = folder / entry.name
+    _guard(path, fm_user_dir)
+    if not (entry.is_file() or entry.is_symlink()):
+        return False
+    path.unlink(missing_ok=True)
+    return True
 
 
 def _encoded(items: Sequence[_Outstanding]) -> Iterator[tuple[_Outstanding, bytes]]:

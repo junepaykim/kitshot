@@ -9,14 +9,19 @@
 <form method="post" action="/players/action" id="bulk">{% include "_player_action_fields.html" %}
   <input type="hidden" name="next" value="/review"><input type="hidden" name="pin" value="never">
   {% if multiple %}
-  {% set sent = items|selectattr("job_id", "none")|list %}{% set failed = items|length > sent|length %}
+  {% set bulk = namespace(new_face=false, retry=false, redraw=false) %}
+  {% for it in items if it.present and it.in_scope and it.age is not none %}
+    {% set bulk.new_face = true %}
+    {% if it.job_id %}{% set bulk.retry = true %}
+    {% elif it.pin != "never" %}{% set bulk.redraw = true %}{% endif %}
+  {% endfor %}
   <div class="bulk sticky">
     <label class="tick-all"><input type="checkbox" data-tick-all> {{ t("review.tick_all") }}</label>
     <div class="bulk-acts" data-when-ticked>
       <span class="ticked muted" data-ticked>{{ t("js.ticked", count=0) }}</span>
-      {% if failed %}<button class="primary" name="action" value="retry" data-needs-tick>{{ t("player.retry") }}</button>{% endif %}
-      {% if sent %}<button{% if not failed %} class="primary"{% endif %} name="action" value="new-picture" data-needs-tick title="{{ t('player.new_picture_title') }}">{{ t("players.redraw") }}</button>{% endif %}
-      <button name="action" value="new-face" data-needs-tick>{{ t("player.new_face") }}</button>
+      {% if bulk.retry %}<button class="primary" name="action" value="retry" data-needs-tick>{{ t("player.retry") }}</button>{% endif %}
+      {% if bulk.redraw %}<button{% if not bulk.retry %} class="primary"{% endif %} name="action" value="new-picture" data-needs-tick title="{{ t('player.new_picture_title') }}">{{ t("players.redraw") }}</button>{% endif %}
+      {% if bulk.new_face %}<button name="action" value="new-face" data-needs-tick>{{ t("player.new_face") }}</button>{% endif %}
       <button name="action" value="pin" data-needs-tick title="{{ t('review.give_up') }}">{{ t("review.pin_never") }}</button>
     </div>
   </div>
@@ -25,10 +30,10 @@
   {% set cands = it.image.check.candidates if it.image else [] %}
   <section class="card review" id="review-{{ it.unique_id }}">
     <div class="head">
-      <h2>{% if multiple %}<input type="checkbox" name="uid" value="{{ it.unique_id }}" aria-label="{{ t('players.tick', name=it.name) }}"> {% endif %}<a href="/players/{{ it.unique_id }}">{{ it.name }}</a>{% if it.flagged %} <span class="badge tone-accent review-flag" title="{{ t('review.flagged_title') }}">{{ t("review.flagged") }}</span>{% endif %} <span class="muted small">{{ it.club or t("common.free_agent") }} · {{ t("review.age", age=it.age) }}{% if it.kind %} · {{ t("kind." ~ it.kind) }}{% endif %} · {{ grp(it.group_name) }} · <time datetime="{{ it.updated_at }}">{{ it.updated_at[:16]|replace("T", " ") }}</time></span></h2>
+      <h2>{% if multiple %}<input type="checkbox" name="uid" value="{{ it.unique_id }}" aria-label="{{ t('players.tick', name=it.name) }}"> {% endif %}<a href="/players/{{ it.unique_id }}">{{ it.name }}</a>{% if it.flagged %} <span class="badge tone-accent review-flag" title="{{ t('review.flagged_title') }}">{{ t("review.flagged") }}</span>{% endif %} <span class="muted small">{{ it.club or t("common.free_agent") }} · {{ t("review.age", age=it.age if it.age is not none else "?") }}{% if it.kind %} · {{ t("kind." ~ it.kind) }}{% endif %} · {{ grp(it.group_name) }} · <time datetime="{{ it.updated_at }}">{{ it.updated_at[:16]|replace("T", " ") }}</time></span></h2>
       <div class="buttons">
         {% if it.flagged %}<button{% if not it.job_id %} class="primary"{% endif %} formaction="/players/{{ it.unique_id }}/keep" title="{{ t('review.keep_title') }}">{{ t("review.keep") }}</button>{% endif %}
-        {% if it.present and it.in_scope %}
+        {% if it.present and it.in_scope and it.age is not none %}
         {% if it.job_id %}<button class="primary" formaction="/players/{{ it.unique_id }}/retry">{{ t("player.retry") }}</button>
         {% elif it.pin != "never" %}<button formaction="/players/{{ it.unique_id }}/new-picture" title="{{ t('player.new_picture_title') }}">{{ t("players.redraw") }}</button>{% endif %}
         <button formaction="/players/{{ it.unique_id }}/new-face">{{ t("player.new_face") }}</button>

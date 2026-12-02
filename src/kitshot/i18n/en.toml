@@ -241,7 +241,7 @@ when = "When"
 failed = "Failed: {error}"
 never = "Never synced."
 syncing = "syncing"
-running = "Started {started}; this takes about half a minute."
+running = "Started {started}; this can take a minute or two on large saves."
 nothing_new = "Nothing new in the save."
 warnings = { one = "{count:,} warning", other = "{count:,} warnings" }
 now = "Sync now"
@@ -612,6 +612,7 @@ drawing = "generating: {kind}"
 requested = " (requested)"
 with_reference = "with the current face as a reference"
 nothing_queued = "nothing queued"
+age_unknown = "Age is unknown in the save; portraits cannot be drawn until a save reads it"
 new_face = "New face"
 new_face_title = "A new character, then a picture of it"
 new_picture_title = "A new picture of the same character"
@@ -1469,6 +1470,7 @@ gpu = "The graphics driver failed while this picture was being made."
 failed = "This picture could not be made."
 
 [problem.cause]
+age_unknown = "This person's age could not be read from the save."
 gpu_memory = "The graphics card ran out of memory."
 no_gpu = "No usable NVIDIA graphics card was found."
 gpu_fault = "The graphics driver reported an error."
@@ -1484,6 +1486,7 @@ network = "The internet connection failed."
 unknown = "Something unexpected went wrong."
 
 [problem.do]
+age_unknown = "Kitshot needs an age to draw a portrait. It will pick them up automatically if a later save or update reads their age."
 gpu_memory = "Close other programs that use the graphics card, or let Auto-configure use less memory, then press Resume."
 no_gpu = "Install or update the NVIDIA driver, then start Kitshot again."
 gpu_fault = "If it keeps happening, update the graphics driver or restart the PC."
@@ -1499,6 +1502,7 @@ network = "Check the internet connection and download again. Completed files are
 unknown = "Try again. If it happens again, the details below and the Log page say more."
 
 [manual.refusal]
+age_unknown = "age is unknown in the save"
 custom_portrait = "remove the custom portrait first"
 absent = "not in the latest save"
 not_mens = "not in the chosen football"

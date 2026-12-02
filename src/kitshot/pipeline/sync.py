@@ -7,13 +7,17 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from bisect import bisect_left
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
+from operator import attrgetter
 from typing import Any
 
 from kitshot.core.identity import (
+    FINGERPRINT_SIZE,
     Person,
     best_career,
     career_key,
@@ -24,11 +28,11 @@ from kitshot.core.identity import (
 from kitshot.core.records import Snapshot
 from kitshot.core.settings_values import Settings
 from kitshot.datasource.photos import PhotoScan
-from kitshot.persistence import jobs, league_stats, photo_index
+from kitshot.persistence import db, jobs, league_stats, photo_index, publication
 from kitshot.persistence.db import transaction
 from kitshot.persistence.jobs import QUEUE_ORDER
 from kitshot.pipeline import reclassification
-from kitshot.pipeline.sync_ingest import _iso, ingest
+from kitshot.pipeline.sync_ingest import IngestPlan, _iso, prepare_ingest
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,24 +91,80 @@ class SyncReport:
     club_changes: dict[str, int] = field(default_factory=dict)
 
 
+@dataclass
+class _SaveIdentity:
+    people: list[Person]
+    hashes: set[str]
+    detected_boundary: int | None
+
+    @classmethod
+    def of(cls, snapshot: Snapshot) -> _SaveIdentity:
+        people = [Person(p.unique_id, p.name, p.birth_date) for p in snapshot.players]
+        people.sort(key=attrgetter("unique_id"))
+        hashes = {person_hash(p) for p in people}
+        hashes.update(fingerprint((), None, snapshot.meta.file_name))
+        return cls(people, hashes, detect_newgen_boundary(p.unique_id for p in people))
+
+    def sample(self, boundary: int | None, file_name: str) -> tuple[str, ...]:
+        # The stored boundary may differ from today's detected one. Look up only the
+        # fingerprint sample under the lock, even when settings or career matching change.
+        start = (
+            len(self.people)
+            if boundary is None
+            else bisect_left(self.people, boundary, key=attrgetter("unique_id"))
+        )
+        return fingerprint(self.people[start : start + FINGERPRINT_SIZE], boundary, file_name)
+
+
+def _matching_career(
+    conn: sqlite3.Connection, identity: _SaveIdentity, display: str
+) -> Career | None:
+    rows = conn.execute(
+        "SELECT id, key, fingerprint, newgen_min_id, newgen_id_source,"
+        " managed_club_id, last_game_date FROM careers"
+    ).fetchall()
+    match = best_career(((r["id"], json.loads(r["fingerprint"])) for r in rows), identity.hashes)
+    for row in rows:
+        if row["id"] == match:
+            previous_date = row["last_game_date"]
+            return Career(
+                match,
+                row["key"],
+                display,
+                row["newgen_min_id"],
+                row["newgen_id_source"],
+                is_new=False,
+                previous_managed_club_id=row["managed_club_id"],
+                previous_game_date=date.fromisoformat(previous_date) if previous_date else None,
+            )
+    return None
+
+
 def resolve_career(
     conn: sqlite3.Connection, snapshot: Snapshot, settings: Settings
 ) -> tuple[Career, list[str]]:
     """Find the career this save belongs to, or create it."""
+    identity = _SaveIdentity.of(snapshot)
+    display = snapshot.meta.save_name or snapshot.meta.file_name
+    return _store_career(
+        conn, snapshot, settings, identity, _matching_career(conn, identity, display)
+    )
+
+
+def _store_career(
+    conn: sqlite3.Connection,
+    snapshot: Snapshot,
+    settings: Settings,
+    identity: _SaveIdentity,
+    existing: Career | None,
+) -> tuple[Career, list[str]]:
     warnings: list[str] = []
-    people = [Person(p.unique_id, p.name, p.birth_date) for p in snapshot.players]
+    detected = identity.detected_boundary
     file_name = snapshot.meta.file_name
-    current = {person_hash(p) for p in people} | set(fingerprint((), None, file_name))
-    rows = conn.execute(
-        "SELECT id, key, display_name, fingerprint, newgen_min_id, newgen_id_source,"
-        " managed_club_id, last_game_date FROM careers"
-    ).fetchall()
-    match = best_career(((r["id"], json.loads(r["fingerprint"])) for r in rows), current)
-    detected = detect_newgen_boundary(p.unique_id for p in snapshot.players)
     now = jobs.now()
     display = snapshot.meta.save_name or file_name
 
-    if match is None:
+    if existing is None:
         if detected is not None:
             boundary, source = detected, "detected"
         else:
@@ -113,9 +173,9 @@ def resolve_career(
                 "no clear gap between database and created IDs; using the configured "
                 f"newgen boundary {boundary:,}"
             )
-        fp = fingerprint(people, boundary, file_name)
+        fp = identity.sample(boundary, file_name)
         key = career_key(fp)
-        taken = {r["key"] for r in rows}
+        taken = {r[0] for r in conn.execute("SELECT key FROM careers")}
         suffix = 2
         while key in taken:
             key = f"{career_key(fp)}-{suffix}"
@@ -140,8 +200,7 @@ def resolve_career(
         assert cur.lastrowid is not None
         return Career(cur.lastrowid, key, display, boundary, source, True), warnings
 
-    row = next(r for r in rows if r["id"] == match)
-    boundary = row["newgen_min_id"]
+    boundary = existing.newgen_min_id
     if detected is not None and boundary is not None and detected < boundary:
         warnings.append(
             f"IDs from {detected:,} look game-created but the stored newgen boundary is "
@@ -152,27 +211,16 @@ def resolve_career(
         "UPDATE careers SET fingerprint = ?, display_name = ?, managed_club_id = ?,"
         " last_game_date = ?, last_save_file = ?, updated_at = ? WHERE id = ?",
         (
-            json.dumps(fingerprint(people, boundary, file_name)),
+            json.dumps(identity.sample(boundary, file_name)),
             display,
             snapshot.managed_club_id,
             _iso(snapshot.meta.game_date),
             file_name,
             now,
-            match,
+            existing.id,
         ),
     )
-    previous_date = row["last_game_date"]
-    career = Career(
-        match,
-        row["key"],
-        display,
-        boundary,
-        row["newgen_id_source"],
-        is_new=False,
-        previous_managed_club_id=row["managed_club_id"],
-        previous_game_date=date.fromisoformat(previous_date) if previous_date else None,
-    )
-    return career, warnings
+    return existing, warnings
 
 
 def queue_preview(conn: sqlite3.Connection, career_id: int, limit: int) -> list[QueueEntry]:
@@ -293,6 +341,172 @@ def apply_photo_scan(
     return True
 
 
+def _database_version(conn: sqlite3.Connection) -> tuple[int, int]:
+    # data_version covers commits by other connections, total_changes covers this one.
+    return conn.execute("PRAGMA main.data_version").fetchone()[0], conn.total_changes
+
+
+def _roster_watermark(conn: sqlite3.Connection, career_id: int) -> tuple[list[sqlite3.Row], ...]:
+    """App writes to roster facts come with a sync, pin, photo, custom portrait or settings edit."""
+
+    def rows(sql: str, *args: int) -> list[sqlite3.Row]:
+        return conn.execute(sql, args).fetchall()
+
+    return (
+        rows("SELECT (SELECT MAX(id) FROM sync_runs), (SELECT COUNT(*) FROM sync_runs)"),
+        rows(
+            "SELECT id, updated_at, managed_club_id, last_game_date, newgen_min_id, fingerprint"
+            " FROM careers ORDER BY id"
+        ),
+        rows("SELECT key, value, updated_at FROM settings ORDER BY key"),
+        rows("SELECT MAX(id), COUNT(*), SUM(undone) FROM settings_history"),
+        rows("SELECT * FROM photo_scan"),
+        rows("SELECT * FROM league_stats WHERE career_id = ? ORDER BY scope", career_id),
+        rows(
+            "SELECT unique_id, digest, updated_at FROM custom_portraits"
+            " WHERE career_id = ? ORDER BY unique_id",
+            career_id,
+        ),
+        rows(
+            "SELECT unique_id, pin FROM players WHERE career_id = ? AND pin IS NOT NULL"
+            " ORDER BY unique_id",
+            career_id,
+        ),
+    )
+
+
+def _worker_watermark(conn: sqlite3.Connection) -> tuple[Any, ...]:
+    """Evidence of worker/publisher progress, including work that leaves planner targets intact."""
+    return (
+        # Scalar subqueries let SQLite use the rowid endpoints and fast count opcodes.
+        # The indexed status counts also catch claims and completions within one clock tick.
+        conn.execute(
+            "SELECT (SELECT MAX(id) FROM jobs), (SELECT COUNT(*) FROM jobs),"
+            " (SELECT COUNT(*) FROM jobs WHERE status='queued'),"
+            " (SELECT COUNT(*) FROM jobs WHERE status='running'),"
+            " (SELECT COUNT(*) FROM jobs WHERE status='failed'),"
+            " (SELECT MAX(updated_at) FROM jobs WHERE status='running'),"
+            " (SELECT MAX(rowid) FROM traits), (SELECT COUNT(*) FROM traits)"
+        ).fetchone(),
+        conn.execute(
+            "SELECT MAX(id), COUNT(published_path), COUNT(flagged_at) FROM images WHERE is_current=1"
+        ).fetchone(),
+        conn.execute("SELECT COUNT(*), SUM(revision) FROM image_masks").fetchone(),
+        conn.execute(
+            "SELECT career_id, generation FROM worker_pack_due ORDER BY career_id"
+        ).fetchall(),
+        publication.pending(conn),
+    )
+
+
+@contextmanager
+def _sync_transaction(
+    conn: sqlite3.Connection,
+    snapshot: Snapshot,
+    settings: Settings,
+    photos: PhotoScan | None,
+    read_settings: Callable[[], Settings] | None,
+    dry_run: bool,
+) -> Iterator[
+    tuple[Settings, Career, list[str], IngestPlan, reclassification.SyncCandidates | None, set[int]]
+]:
+    """Diff and plan against the previous roster before acquiring the writer lock.
+
+    Worker progress changes only per-person planner inputs. Other or unexplained commits
+    invalidate the preview: retry once outside the lock, then recompute under the lock.
+    """
+    identity = _SaveIdentity.of(snapshot)
+    display = snapshot.meta.save_name or snapshot.meta.file_name
+    for attempt in range(2):
+        # One WAL read snapshot keeps the watermarks, roster and worker inputs at the same
+        # instant even when a worker commits halfway through preparation. It takes no writer lock.
+        conn.execute("BEGIN")
+        try:
+            version = _database_version(conn)
+            existing = _matching_career(conn, identity, display)
+            prepared = candidates = None
+            if existing:
+                roster_before = _roster_watermark(conn, existing.id)
+                worker_before = _worker_watermark(conn)
+                prepared = prepare_ingest(conn, existing, snapshot, settings)
+                if existing.previous_managed_club_id == snapshot.managed_club_id and (
+                    photos is None or photos.index is None
+                ):
+                    candidates = reclassification.sync_candidates(conn, existing.id, settings)
+        finally:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+        with transaction(conn, rollback=dry_run):
+            current = read_settings() if read_settings is not None else settings
+            stale = _database_version(conn) != version
+            worker_changes: set[int] = set()
+            if (
+                stale
+                and existing
+                and current == settings
+                and _roster_watermark(conn, existing.id) == roster_before
+            ):
+                worker_progress = _worker_watermark(conn) != worker_before
+                if candidates is not None:
+                    worker_changes = candidates.changed_job_or_image_ids(conn, existing.id)
+                stale = not (worker_progress or worker_changes)
+            if attempt == 0 and existing and (stale or current != settings):
+                settings = current
+                continue
+            if stale:
+                existing = _matching_career(conn, identity, display)
+                candidates = None
+                prepared = None
+            if settings != current:
+                candidates = None
+                if current.eligibility != settings.eligibility:
+                    prepared = None
+            career, warnings = _store_career(conn, snapshot, current, identity, existing)
+            if prepared is None:
+                prepared = prepare_ingest(conn, career, snapshot, current)
+            yield current, career, warnings, prepared, candidates, worker_changes
+            return
+
+
+def _plan_ingested(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    prepared: IngestPlan,
+    candidates: reclassification.SyncCandidates | None,
+    worker_changes: set[int],
+) -> reclassification.PlanResult:
+    cid = prepared.career_id
+    if candidates is None or candidates.photo_coverage != reclassification.photo_coverage(conn):
+        return reclassification.classify_and_plan(conn, cid, settings)
+
+    affected = candidates.people | prepared.changed_player_ids | worker_changes
+    if prepared.clubs:
+        affected.update(
+            r[0]
+            for r in conn.execute(
+                "SELECT unique_id FROM players WHERE career_id = ?"
+                " AND club_id IN (SELECT value FROM json_each(?))",
+                (cid, json.dumps(list(prepared.clubs))),
+            )
+        )
+    if candidates.cutoffs != reclassification.cutoffs_for(conn, cid, settings):
+        # Settings still match the preview. Only the measured league/continental cuts
+        # can have moved. They apply to these clubs and to higher tiers at my club.
+        affected.update(
+            r[0]
+            for r in conn.execute(
+                "SELECT p.unique_id FROM players p LEFT JOIN clubs c"
+                " ON c.career_id = p.career_id AND c.club_id = p.club_id"
+                " WHERE p.career_id = ? AND (p.at_my_club OR p.in_my_league OR p.in_continental"
+                " OR c.league_offset IN (-1, 1))",
+                (cid,),
+            )
+        )
+    return reclassification.classify_and_plan(
+        conn, cid, settings, only=affected, full_roster_order=True
+    )
+
+
 def run_sync(
     conn: sqlite3.Connection,
     snapshot: Snapshot,
@@ -307,6 +521,7 @@ def run_sync(
     photos: PhotoScan | None = None,
     read_settings: Callable[[], Settings] | None = None,
     before_commit: Callable[[], None] | None = None,
+    checkpoint: bool = True,
 ) -> SyncReport:
     """Run one sync in a transaction; a dry run rolls everything back.
 
@@ -316,12 +531,13 @@ def run_sync(
     FM27 shows a photo for (photos.scan); without it the stored one stands. File-based sync
     supplies `read_settings` so changes saved while parsing are seen under the write lock.
     `before_commit` runs inside the transaction, once a non-dry run is ready to commit.
+    A caller with more writes to perform can pass `checkpoint=False` and checkpoint afterward.
     """
-    with transaction(conn, rollback=dry_run):
-        scanned_paths = settings.paths
-        if read_settings is not None:
-            settings = read_settings()
-        career, warnings = resolve_career(conn, snapshot, settings)
+    scanned_paths = settings.paths
+    with _sync_transaction(
+        conn, snapshot, settings, photos, read_settings, dry_run
+    ) as prepared_sync:
+        settings, career, warnings, prepared, candidates, worker_changes = prepared_sync
         if photos is not None and settings.paths == scanned_paths:
             apply_photo_scan(conn, photos, settings, syncing_career=career.id)
         cur = conn.execute(
@@ -345,7 +561,7 @@ def run_sync(
                 " WHERE id = ?",
                 (save_mtime, save_mtime, career.id),
             )
-        stats = ingest(conn, career, snapshot, settings, sync_id)
+        stats = prepared.apply(conn, sync_id)
         league_stats.store(
             conn,
             career.id,
@@ -357,7 +573,7 @@ def run_sync(
             ),
             snapshot.meta.game_date,
         )
-        result = reclassification.classify_and_plan(conn, career.id, settings)
+        result = _plan_ingested(conn, settings, prepared, candidates, worker_changes)
         counts = _counts(conn, career.id, snapshot)
         conn.execute(
             "UPDATE sync_runs SET finished_at = ?, counts = ? WHERE id = ?",
@@ -405,7 +621,9 @@ def run_sync(
         )
         if not dry_run and before_commit is not None:
             before_commit()
-        return report
+    if not dry_run and checkpoint:
+        db.checkpoint_wal(conn)
+    return report
 
 
 def record_failed_sync(

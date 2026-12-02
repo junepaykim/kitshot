@@ -404,6 +404,20 @@ def cmd_run(
     except KitError as exc:
         print(f"kits: {exc}", file=out)
         return 2
+    if not args.dry_run:
+        from kitshot.render.gpu import prepare_environment
+
+        prepare_environment()
+        check = gpu.models_check()
+        model = settings.style.model
+        if check is not None and not check(model):
+            print(
+                f"The {model} model is not downloaded yet. Run `kitshot models --download` (about"
+                f" {models.gigabytes(models.total_size(models.files_for(model)))}), or use the"
+                " dashboard.",
+                file=out,
+            )
+            return 2
     worker = Worker(
         conn,
         settings,
@@ -418,16 +432,6 @@ def cmd_run(
         ),
     )
     f = JobFilter(groups=frozenset(args.group) if args.group else None, my_club_only=args.my_club)
-    check = gpu.models_check()
-    model = settings.style.model
-    if not args.dry_run and check is not None and not check(model):
-        print(
-            f"The {model} model is not downloaded yet. Run `kitshot models --download` (about"
-            f" {models.gigabytes(models.total_size(models.files_for(model)))}), or use the"
-            " dashboard.",
-            file=out,
-        )
-        return 2
     if args.dry_run:
         with db.transaction(conn, rollback=True):
             settings_now = load_settings(conn, args.config)

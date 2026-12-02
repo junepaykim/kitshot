@@ -87,6 +87,95 @@ def test_file_database_uses_wal(tmp_path: Path) -> None:
         conn.close()
 
 
+def test_checkpoint_truncates_large_wal_with_an_idle_connection(tmp_path: Path) -> None:
+    path = tmp_path / "facegen.db"
+    wal = Path(f"{path}-wal")
+    with closing(db.connect(path)) as writer, closing(db.connect(path)) as idle:
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        writer.execute("CREATE TABLE probe (data BLOB)")
+        writer.execute("INSERT INTO probe VALUES (zeroblob(?))", (db.WAL_SIZE_LIMIT_BYTES,))
+        assert wal.stat().st_size > db.WAL_SIZE_LIMIT_BYTES
+        assert db.checkpoint_wal(writer) == (0, 0, 0)
+        assert wal.stat().st_size == 0
+        assert (
+            idle.execute("SELECT length(data) FROM probe").fetchone()[0] == db.WAL_SIZE_LIMIT_BYTES
+        )
+
+
+@pytest.mark.parametrize("holder", ["reader", "writer"])
+def test_checkpoint_bounds_lock_wait_and_restores_timeout(tmp_path: Path, holder: str) -> None:
+    path = tmp_path / "facegen.db"
+    with (
+        closing(db.connect(path, busy_timeout_ms=5000)) as conn,
+        closing(db.connect(path)) as other,
+    ):
+        conn.execute("CREATE TABLE probe (n INTEGER)")
+        other.execute("BEGIN" if holder == "reader" else "BEGIN IMMEDIATE")
+        if holder == "reader":
+            other.execute("SELECT * FROM probe").fetchall()  # pin the reader's WAL end mark
+            conn.execute("INSERT INTO probe VALUES (1)")
+        start = time.monotonic()
+        busy, _, _ = db.checkpoint_wal(conn, timeout_ms=20)
+        assert time.monotonic() - start < 1
+        assert busy == 1
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+        other.rollback()
+        assert db.checkpoint_wal(conn) == (0, 0, 0)
+
+
+def test_checkpoint_skips_memory_and_own_transaction(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    assert db.checkpoint_wal(conn) == (0, 0, 0)
+    with closing(db.connect(tmp_path / "on-disk.db")) as disk, db.transaction(disk):
+        assert db.checkpoint_wal(disk) == (0, 0, 0)
+        assert disk.in_transaction
+
+
+def test_checkpoint_handles_an_open_cursor_on_the_same_connection(tmp_path: Path) -> None:
+    with (
+        closing(db.connect(tmp_path / "on-disk.db")) as disk,
+        closing(disk.execute("SELECT name FROM sqlite_schema")) as reading,
+    ):
+        assert db.checkpoint_wal(disk)[0] == 1
+        assert reading.fetchall()
+
+
+@pytest.mark.parametrize(
+    "truncate_error", [sqlite3.OperationalError, sqlite3.DatabaseError, sqlite3.ProgrammingError]
+)
+def test_checkpoint_restores_timeout_after_a_truncate_error(
+    tmp_path: Path, truncate_error: type[sqlite3.Error]
+) -> None:
+    class FailingTruncate(sqlite3.Connection):
+        def execute(self, sql: str, parameters: tuple = ()) -> sqlite3.Cursor:
+            if sql == "PRAGMA wal_checkpoint(TRUNCATE)":
+                assert super().execute("PRAGMA busy_timeout").fetchone()[0] == 0
+                raise truncate_error("simulated checkpoint I/O error")
+            return super().execute(sql, parameters)
+
+    path = tmp_path / "facegen.db"
+    db.connect(path).close()
+    with closing(sqlite3.connect(path, factory=FailingTruncate)) as conn:
+        conn.execute("PRAGMA busy_timeout = 3030")
+        assert db.checkpoint_wal(conn, timeout_ms=-1)[0] == 1
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 3030
+
+
+def test_checkpoint_handles_connection_closing_during_truncate(tmp_path: Path) -> None:
+    class ClosingConnection(sqlite3.Connection):
+        def execute(self, sql: str, parameters: tuple = ()) -> sqlite3.Cursor:
+            if sql == "PRAGMA wal_checkpoint(TRUNCATE)":
+                self.close()
+            return super().execute(sql, parameters)
+
+    path = tmp_path / "facegen.db"
+    db.connect(path).close()
+    with closing(sqlite3.connect(path, factory=ClosingConnection)) as conn:
+        assert db.checkpoint_wal(conn) == (1, -1, -1)  # timeout restoration also fails
+        assert db.checkpoint_wal(conn) == (1, -1, -1)  # already closed on entry
+
+
 def test_an_older_database_is_migrated_by_one_connection_at_a_time(tmp_path: Path) -> None:
     path = tmp_path / "facegen.db"
     with closing(sqlite3.connect(path, isolation_level=None)) as old:
@@ -376,8 +465,10 @@ def test_with_nothing_to_rename_a_connection_writes_nothing(tmp_path: Path) -> N
     writer = sqlite3.connect(path, isolation_level=None)
     writer.execute("BEGIN IMMEDIATE")  # a sync holding the write lock
     try:
-        quick = db.connect(path, busy_timeout_ms=100)  # would time out if it wanted to write
-        quick.close()
+        with closing(db.connect(path, busy_timeout_ms=100)) as quick:  # would time out on a write
+            assert (
+                quick.execute("PRAGMA journal_size_limit").fetchone()[0] == db.WAL_SIZE_LIMIT_BYTES
+            )
     finally:
         writer.execute("ROLLBACK")
         writer.close()

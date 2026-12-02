@@ -1,11 +1,13 @@
-"""Z-Image lookahead encoding without torch or model files."""
+"""Z-Image startup and lookahead encoding without torch or model files."""
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -13,7 +15,22 @@ from kitshot.core.prompt import Prompt
 from kitshot.render.gpu import DenoiserOffload
 from kitshot.render.prompt_cache import EmbeddingCache
 from kitshot.render.renderer import TEXT_CACHE_SIZE
-from kitshot.render.zimage import ZImageRenderer
+from kitshot.render.zimage import ZImageRenderer, load_transformer_nf4
+
+
+def test_standalone_nf4_loader_prepares_environment_before_model_imports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    libraries = ("torch", "accelerate", "diffusers", "huggingface_hub", "safetensors")
+    for library in libraries:
+        monkeypatch.setitem(sys.modules, library, None)
+    prepare = Mock()
+    monkeypatch.setattr("kitshot.render.zimage.prepare_environment", prepare)
+
+    with pytest.raises(ModuleNotFoundError) as unavailable:
+        load_transformer_nf4()
+    assert unavailable.value.name in libraries
+    prepare.assert_called_once_with()
 
 
 class Tokenizer:

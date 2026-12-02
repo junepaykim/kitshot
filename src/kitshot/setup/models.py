@@ -74,25 +74,20 @@ final place before moving it, and the disk should not be left full."""
 
 
 def hub_cache_root(env: Mapping[str, str] | None = None) -> Path:
-    """The Hugging Face cache folder, as huggingface_hub works it out (HF_HUB_CACHE, HF_HOME,
-    then ~/.cache/huggingface/hub). Without huggingface_hub (an install without the GPU group,
-    such as CI's), the same rules from its documentation, so the status still answers."""
-    if env is None:
-        try:
-            from huggingface_hub import constants
-        except ImportError:
-            pass
-        else:
-            return Path(constants.HF_HUB_CACHE)
-        env = os.environ
-    cache = env.get("HF_HUB_CACHE") or env.get("HUGGINGFACE_HUB_CACHE")
-    if cache:
-        return Path(cache).expanduser()
-    home = env.get("HF_HOME")
-    if not home:
-        base = env.get("XDG_CACHE_HOME") or str(Path("~/.cache").expanduser())
-        home = str(Path(base) / "huggingface")
-    return Path(home).expanduser() / "hub"
+    """Resolve the Hub cache from environment variables without importing huggingface_hub."""
+
+    def expand(path: str) -> str:
+        path = os.path.expanduser(path)
+        return os.path.expandvars(path) if env is None else path
+
+    values = os.environ if env is None else env
+    cache = values.get("HF_HUB_CACHE") or values.get("HUGGINGFACE_HUB_CACHE")
+    if not cache:
+        base = values.get("XDG_CACHE_HOME") or "~/.cache"
+        home = values.get("HF_HOME") or os.path.join(base, "huggingface")
+        # The Hub expands HF_HOME before using it to build the default cache path.
+        cache = os.path.join(expand(home), "hub")
+    return Path(expand(cache))
 
 
 def _snapshot_has(snapshot: Path | None, filename: str) -> bool:

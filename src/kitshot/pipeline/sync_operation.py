@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 
 from kitshot.core.settings_values import Settings
@@ -27,6 +29,8 @@ from kitshot.pipeline.sync import (
     run_sync,
     sync_of_save,
 )
+from kitshot.platform.fm_paths import UnsafeOutputPath, require_outside_fm
+from kitshot.platform.locking import file_lock
 from kitshot.runtime.contracts import (
     FAILED,
     SYNCED,
@@ -102,14 +106,20 @@ def sync_save(
     trigger: str | None = None,
     read_settings: Callable[[], Settings] | None = None,
     before_commit: Callable[[], None] | None = None,
+    on_committed: Callable[[], None] | None = None,
+    checkpoint: bool = True,
 ) -> SyncReport:
     """Copy a save (default: the newest in FM27's games folder), parse the copy and sync it.
 
-    A save already inside data/snapshots/ is read in place. A save that cannot be read is
+    A save already inside data/snapshots/ is read in place. After a successful external
+    sync, older Kitshot-managed copies are pruned. A save that cannot be read is
     recorded as a failed sync (except in a dry run) and raises SaveUnreadableError. The
     recorded save time is the copy's, which keeps the source's time from when it was copied.
     Each sync also looks again at who FM27 shows a photo for (photos.py): its own photo list
     and the user's facepacks, read again only if they changed.
+
+    A successful commit invokes `on_committed` before snapshot cleanup. A publishing caller
+    can pass `checkpoint=False` to checkpoint once after its final database write.
     """
     snapshots = settings.paths.snapshots_dir
     if save is None:
@@ -121,49 +131,102 @@ def sync_save(
             raise NoSaveError(f"No save found in {games}")
     if not save.is_file():
         raise NoSaveError(f"No such save: {save}")
-    save_mtime: float | None = None
-    try:
-        if save.resolve().is_relative_to(snapshots.resolve()):
-            snapshot_path = save
-        else:
-            snapshot_path = snapshots_io.copy_snapshot(save, snapshots)
-        save_mtime = snapshot_path.stat().st_mtime
-        snapshot = source.load(snapshot_path)
-    except (UnsupportedSaveError, SaveReadError) as exc:
-        if not dry_run:
-            record_failed_sync(
-                conn,
-                save.name,
-                str(exc),
-                getattr(exc, "build", None),
-                # A save still being written is tried again; any other failure waits for the
-                # save to change.
-                save_mtime=None if isinstance(exc, SaveBusyError) else save_mtime,
-                unsupported=isinstance(exc, UnsupportedSaveError),
-                trigger=trigger,
-            )
-        raise SaveUnreadableError(save, exc) from exc
+    # fmsave reopens the copy across passes. Another sync may replace or prune it only
+    # after this sync has finished with the snapshot directory. The worker needs no lock here.
+    lock = settings.paths.data_dir / "sync-snapshots.lock"
+    fm_user_dir = settings.paths.fm_user_dir
+    allow_links = fm_user_dir is not None
+    require_outside_fm(fm_user_dir, lock)
+    with file_lock(lock):
+        manifest = settings.paths.data_dir / "snapshots-manifest.json"
+        save_mtime: float | None = None
+        try:
+            snapshots_root, original_dir = snapshots_io.prepare_directory(snapshots, fm_user_dir)
+            resolved_save = save.resolve()
+            from_snapshots = resolved_save.is_relative_to(snapshots_root)
+            if from_snapshots:
+                snapshot_path = resolved_save
+                if snapshot_path.stat().st_nlink > 1:
+                    raise SaveReadError(f"cannot parse a hard-linked snapshot in place: {save}")
+            elif any(parent.resolve() == snapshots_root for parent in save.absolute().parents):
+                raise SaveReadError(f"snapshot links outside the snapshots folder: {save}")
+            else:
+                require_outside_fm(fm_user_dir, manifest)
+                managed = snapshots_io.read_manifest(manifest)
+                snapshot_path = snapshots_io.copy_snapshot(
+                    resolved_save, snapshots, fm_user_dir=fm_user_dir, managed=managed
+                )
+                snapshots_io.check_directory(snapshots, original_dir, allow_links=allow_links)
+                record = snapshots_io.ManagedSnapshot.of(snapshot_path, source=resolved_save)
+                if managed.get(record.name) != record:
+                    managed[record.name] = record
+                    require_outside_fm(fm_user_dir, manifest)
+                    # An unwritable manifest leaves this copy unmanaged on the next sync.
+                    with suppress(PermissionError, IsADirectoryError):
+                        snapshots_io.write_manifest(manifest, managed)
+            snapshots_io.check_directory(snapshots, original_dir, allow_links=allow_links)
+            save_mtime = snapshot_path.stat().st_mtime
+            snapshot = source.load(snapshot_path)
+            if not from_snapshots and snapshot_path.name != resolved_save.name:
+                snapshot = replace(
+                    snapshot, meta=replace(snapshot.meta, file_name=resolved_save.name)
+                )
+        except (UnsupportedSaveError, SaveReadError) as exc:
+            if not dry_run:
+                record_failed_sync(
+                    conn,
+                    save.name,
+                    str(exc),
+                    getattr(exc, "build", None),
+                    # A save still being written is tried again; any other failure waits for the
+                    # save to change.
+                    save_mtime=None if isinstance(exc, SaveBusyError) else save_mtime,
+                    unsupported=isinstance(exc, UnsupportedSaveError),
+                    trigger=trigger,
+                )
+            raise SaveUnreadableError(save, exc) from exc
 
-    def record_publication() -> None:
-        # In the same transaction as the new active career and queue.
-        publication.mark_pending(conn)
-        if before_commit is not None:
-            before_commit()
+        def record_publication() -> None:
+            # In the same transaction as the new active career and queue.
+            publication.mark_pending(conn)
+            if before_commit is not None:
+                before_commit()
 
-    return run_sync(
-        conn,
-        snapshot,
-        settings,
-        save_file=save.name,
-        save_mtime=save_mtime,
-        dry_run=dry_run,
-        preview=preview,
-        with_table=with_table,
-        trigger=trigger,
-        read_settings=read_settings,
-        before_commit=record_publication,
-        photos=photos.scan(settings.paths, photo_index.stored_state(conn) or {}),
-    )
+        report = run_sync(
+            conn,
+            snapshot,
+            settings,
+            save_file=save.name,
+            save_mtime=save_mtime,
+            dry_run=dry_run,
+            preview=preview,
+            with_table=with_table,
+            trigger=trigger,
+            read_settings=read_settings,
+            before_commit=record_publication,
+            checkpoint=False,
+            photos=photos.scan(settings.paths, photo_index.stored_state(conn) or {}),
+        )
+        if not dry_run and on_committed is not None:
+            on_committed()
+        if not from_snapshots and not dry_run:
+            # The configured directory could have been redirected during the long parse.
+            with suppress(UnsafeOutputPath, OSError, SaveReadError):
+                require_outside_fm(fm_user_dir, snapshots, manifest)
+                snapshots_io.check_directory(snapshots, original_dir, allow_links=allow_links)
+                snapshots_io.prune_snapshots(snapshots, keep=snapshot_path, managed=managed)
+                snapshots_io.check_directory(snapshots, original_dir, allow_links=allow_links)
+                retained = {}
+                for name, record in managed.items():
+                    with suppress(OSError):
+                        if record.matches((snapshots_root / name).lstat()):
+                            retained[name] = record
+                if retained != managed:
+                    require_outside_fm(fm_user_dir, manifest)
+                    snapshots_io.write_manifest(manifest, retained)
+        if not dry_run and checkpoint:
+            db.checkpoint_wal(conn)
+        return report
 
 
 def sync_numbers(report: SyncReport) -> dict[str, int]:
@@ -280,8 +343,9 @@ def execute_sync(
                 trigger=trigger,
                 read_settings=lambda: load_settings(conn, defaults_path),
                 before_commit=before_commit,
+                on_committed=on_committed,
+                checkpoint=False,
             )
-            on_committed()
             message = describe_sync(report)
             numbers = sync_numbers(report)
             warnings = list(report.warnings)
@@ -319,7 +383,13 @@ def execute_sync(
         log(error, "error")
     finally:
         if conn is not None:
-            conn.close()
+            try:
+                if not conn.in_transaction:
+                    db.checkpoint_wal(conn)
+            except sqlite3.Error:
+                pass
+            finally:
+                conn.close()
         result = SyncResult(
             outcome=outcome,
             message=message,

@@ -27,6 +27,7 @@ from kitshot.core.records import Personality
 from kitshot.persistence import db
 from kitshot.persistence.jobs import Job
 from kitshot.persistence.settings import load_settings
+from kitshot.pipeline.draw_files import JobOutcome
 from kitshot.pipeline.sync import run_sync
 from kitshot.platform import procs
 from kitshot.platform.pipes import decode, encode
@@ -504,6 +505,44 @@ def test_drained_cpu_progress_resets_backoff_and_preserves_error_history(
     p._observe({**pending, **progress, "revision": 2, "completed": 1, "error": None})
     p._companion_failure()
     assert p._restart_at == 102.0 and not p.status().paused
+
+
+def test_supervisor_drain_identifies_both_outcomes_on_log_page_and_report(
+    fake: Fake, config_file: Path
+) -> None:
+    from support.web import client_for
+
+    proxy = fake.proxy("idle")
+    done = JobOutcome(job(), "done", 1, 1, 6.28, "v1 W03, detail pass")
+    failed = JobOutcome(
+        job(id=8, unique_id=1003, name="Jo Park"), "failed", 0, 1, 0.0, "to review: blurry"
+    )
+    proxy._accept_poll(
+        {
+            "revision": 2,
+            "stage": None,
+            "pending": 0,
+            "error": None,
+            "done": 1,
+            "failed": 1,
+            "outcomes": [dataclasses.asdict(done), dataclasses.asdict(failed)],
+            "ticket_ids": [],
+            "errors": [],
+            "published": [],
+        },
+        report=True,
+    )
+    log = proxy.status().log
+    assert [(line.level, line.text) for line in log] == [
+        ("info", "James Rodríguez (1002): v1 W03, detail pass (6.3 s)"),
+        ("warning", "Jo Park (1003): to review: blurry (0.0 s)"),
+    ]
+    with client_for(config_file, fake.db_path, proxy, token_path=None) as client:
+        page = client.get("/log").text
+        report = client.get("/log/report").text
+    for line in log:
+        assert f'<span class="ll ll-{line.level}">{line.time}  {line.text}\n</span>' in page
+        assert f"{line.time} {line.level.upper():<7} {line.text}" in report.splitlines()
 
 
 def test_another_gpu_job_error_preserves_the_finalizer_pause(fake: Fake) -> None:

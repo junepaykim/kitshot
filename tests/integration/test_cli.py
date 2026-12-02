@@ -567,7 +567,9 @@ def test_serve_refuses_to_listen_beyond_this_pc(env: dict[str, Path]) -> None:
 # --- Phase 10: the model files and the graphics card ------------------------------------------
 
 
-def test_run_without_the_models_says_how_to_get_them(env: dict[str, Path]) -> None:
+def test_run_without_the_models_says_how_to_get_them(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     from fakes import FakeRenderer, FakeTagger
 
     from kitshot.cli import Gpu
@@ -575,19 +577,29 @@ def test_run_without_the_models_says_how_to_get_them(env: dict[str, Path]) -> No
     run(env, "sync")
     out = io.StringIO()
     renderer = FakeRenderer()
-    asked: list[str] = []
+    calls: list[str] = []
+    monkeypatch.setattr("kitshot.render.gpu.prepare_environment", lambda: calls.append("prepare"))
+
+    def missing(model: str) -> bool:
+        calls.append(model)
+        return False
+
     gpu = Gpu(
-        renderer=lambda _model: renderer, tagger=FakeTagger, fm_check=lambda: False,
-        models_ready=lambda model: asked.append(model) and False,
-    )  # fmt: skip
+        renderer=lambda _model: renderer,
+        tagger=FakeTagger,
+        fm_check=lambda: False,
+        models_ready=missing,
+    )
     code = main(["--config", str(env["config"]), "run"], gpu=gpu, out=out)
     assert code == 2 and "kitshot models --download" in out.getvalue()
-    assert asked == ["animagine"] and "about 11.6 GB" in out.getvalue()
+    assert calls == ["prepare", "animagine"] and "about 11.6 GB" in out.getvalue()
     assert renderer.calls == []
     # A dry run needs no models.
+    calls.clear()
     out = io.StringIO()
     code = main(["--config", str(env["config"]), "run", "--dry-run"], gpu=gpu, out=out)
     assert code == 0 and "DRY RUN" in out.getvalue()
+    assert calls == []
 
 
 def test_only_the_real_renderer_asks_for_the_model_files() -> None:

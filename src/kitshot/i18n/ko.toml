@@ -241,7 +241,7 @@ when = "시각"
 failed = "실패: {error}"
 never = "아직 동기화하지 않았습니다."
 syncing = "동기화 중"
-running = "{started}에 시작했습니다. 30초쯤 걸립니다."
+running = "{started}에 시작했습니다. 큰 세이브는 1~2분쯤 걸릴 수 있습니다."
 nothing_new = "세이브에 바뀐 내용이 없습니다."
 warnings = "경고 {count:,}개"
 now = "지금 동기화"
@@ -612,6 +612,7 @@ drawing = "생성 중: {kind}"
 requested = " (직접 요청)"
 with_reference = "현재 얼굴 참고"
 nothing_queued = "대기 중인 작업 없음"
+age_unknown = "세이브에서 나이를 읽지 못해 나이가 확인되기 전까지 초상화를 그릴 수 없습니다"
 new_face = "새 얼굴"
 new_face_title = "캐릭터를 새로 만들어 그립니다"
 new_picture_title = "같은 캐릭터로 새 그림을 그립니다"
@@ -1468,6 +1469,7 @@ gpu = "이 그림을 만드는 중에 그래픽 드라이버 오류가 반복됐
 failed = "이 그림을 만들지 못했습니다."
 
 [problem.cause]
+age_unknown = "세이브에서 나이를 읽지 못했습니다."
 gpu_memory = "그래픽카드 메모리가 부족했습니다."
 no_gpu = "사용할 수 있는 NVIDIA 그래픽카드를 찾지 못했습니다."
 gpu_fault = "그래픽 드라이버에서 오류가 났습니다."
@@ -1483,6 +1485,7 @@ network = "인터넷 연결에 실패했습니다."
 unknown = "예상하지 못한 문제가 생겼습니다."
 
 [problem.do]
+age_unknown = "초상화를 그리려면 나이가 필요합니다. 이후 세이브나 업데이트에서 나이를 읽으면 자동으로 다시 처리합니다."
 gpu_memory = "그래픽카드를 쓰는 다른 프로그램을 닫거나 ‘내 GPU에 맞게 자동 설정’으로 메모리를 덜 쓰게 한 뒤 ‘다시 시작’을 누르세요."
 no_gpu = "NVIDIA 드라이버를 설치하거나 업데이트한 뒤 Kitshot을 다시 시작하세요."
 gpu_fault = "계속 반복되면 그래픽 드라이버를 업데이트하거나 PC를 다시 시작하세요."
@@ -1498,6 +1501,7 @@ network = "인터넷 연결을 확인한 뒤 다시 다운로드하세요. 이�
 unknown = "다시 시도해 보세요. 또 생기면 아래 ‘자세히’와 기록 페이지에서 내용을 확인할 수 있습니다."
 
 [manual.refusal]
+age_unknown = "세이브에서 나이를 알 수 없습니다"
 custom_portrait = "먼저 커스텀 사진을 해제하세요"
 absent = "최신 세이브에 없습니다"
 not_mens = "대상 축구 선수가 아닙니다"

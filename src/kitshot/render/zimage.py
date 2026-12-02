@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import IMAGE_MODELS
-from kitshot.render.gpu import DenoiserOffload, is_cuda_oom, is_fatal, on_gpu
+from kitshot.render.gpu import DenoiserOffload, is_cuda_oom, is_fatal, on_gpu, prepare_environment
 from kitshot.render.prompt_cache import EmbeddingCache
 from kitshot.render.renderer import (
     DETAIL_STRENGTH,
@@ -64,6 +64,7 @@ def load_transformer_nf4(device: str = "cuda") -> tuple[Any, int]:
     Each weight is rounded to BF16 as `from_pretrained(dtype=torch.bfloat16)` rounds it, so
     the model is the same.
     """
+    prepare_environment()
     import json
     from pathlib import Path
 
@@ -136,8 +137,6 @@ class ZImageRenderer:
         transformer_off_for_encoding: bool = True,
         detail_vae_tiling: bool = True,
     ) -> None:
-        from kitshot.render.gpu import prepare_environment
-
         prepare_environment()
         import torch
         from diffusers import (

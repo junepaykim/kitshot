@@ -23,7 +23,6 @@ from kitshot.core.classify import (
     whys_to_json,
 )
 from kitshot.core.cutoffs import TIERS, Cutoffs, effective_cutoffs
-from kitshot.core.domain import ACTIVE_JOB_STATUSES
 from kitshot.core.planner import ImageState, JobState, Plan, PlayerPlanState, plan
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import CUTOFF_SCOPES, Settings
@@ -99,14 +98,18 @@ def _selection(only: Collection[int] | None, column: str) -> tuple[str, tuple[An
     return f" AND {column} IN (SELECT value FROM json_each(?))", (json.dumps(sorted(only)),)
 
 
+def photo_coverage(conn: sqlite3.Connection) -> tuple[bool, bool]:
+    """Whether external coverage is complete and a missing ID means no known portrait."""
+    status = photo_index.status(conn)
+    return status is None or status.facepack_complete, status is not None and status.coverage_known
+
+
 def _stored_people(
     conn: sqlite3.Connection, career_id: int, where: str, args: tuple[Any, ...]
 ) -> Iterator[tuple[sqlite3.Row, PlayerFacts]]:
     """Yield the stored facts used by both the queue planner and scope previews."""
     # Who FM27 shows a photo for is known only once a sync has read its photo list.
-    photo_status = photo_index.status(conn)
-    facepacks_complete = photo_status is None or photo_status.facepack_complete
-    photos_known = photo_status is not None and photo_status.coverage_known
+    facepacks_complete, photos_known = photo_coverage(conn)
 
     managed = conn.execute(
         "SELECT managed_club_id FROM careers WHERE id = ?", (career_id,)
@@ -200,17 +203,15 @@ def scope_tier_counts(
     return counts
 
 
-def _classify(
+type _JobAndImageStates = tuple[dict[int, ImageState], dict[int, JobState], dict[int, JobState]]
+
+
+def job_and_image_states(
     conn: sqlite3.Connection,
     career_id: int,
-    settings: Settings,
     only: Collection[int] | None = None,
-) -> tuple[PlanResult, list[tuple[Any, ...]]]:
-    """Classify the stored players (`only` these, if given) and plan their jobs, reading only.
-
-    Returns the plan and the player rows whose group, tracking or reasons (as text or as
-    records, `players.why`) would change.
-    """
+) -> _JobAndImageStates:
+    """The current image, active job and latest failed job that the planner uses per person."""
     where, args = _selection(only, "unique_id")
     images = {
         r["unique_id"]: image_state(r)
@@ -221,29 +222,66 @@ def _classify(
             (career_id, *args),
         )
     }
-    active_in = ", ".join("?" * len(ACTIVE_JOB_STATUSES))
+    job_columns = (
+        "unique_id, id, kind, group_name, status, manual, tier, rank, target_club_id,"
+        " target_band, reason"
+    )
     active = {
         r["unique_id"]: _job_state(r)
         for r in conn.execute(
-            f"SELECT * FROM jobs WHERE career_id = ? AND status IN ({active_in})" + where,
-            (career_id, *ACTIVE_JOB_STATUSES, *args),
-        )
-    }
-    failed = {
-        r["unique_id"]: _job_state(r)
-        for r in conn.execute(
-            "SELECT * FROM jobs WHERE career_id = ? AND status = 'failed'" + where + " ORDER BY id",
+            f"SELECT {job_columns} FROM jobs INDEXED BY jobs_one_active WHERE career_id = ?"
+            " AND status IN ('queued', 'running')" + where,
             (career_id, *args),
         )
     }
+    # With no UID filter, read failed jobs from the status index instead of every historical job.
+    failed_index = " INDEXED BY jobs_queue" if only is None else ""
+    failed = {
+        r["unique_id"]: _job_state(r)
+        for r in conn.execute(
+            f"SELECT {job_columns} FROM jobs{failed_index} WHERE career_id = ? AND status = 'failed'"
+            + where
+            + " ORDER BY id",
+            (career_id, *args),
+        )
+    }
+    return images, active, failed
 
+
+def _classify(
+    conn: sqlite3.Connection,
+    career_id: int,
+    settings: Settings,
+    only: Collection[int] | None = None,
+    *,
+    cuts: Cutoffs | None = None,
+    states_before: _JobAndImageStates | None = None,
+    full_roster_order: bool = False,
+) -> tuple[PlanResult, list[tuple[Any, ...]]]:
+    """Classify the stored players (`only` these, if given) and plan their jobs, reading only.
+
+    Returns the plan and the player rows whose group, tracking or reasons (as text or as
+    records, `players.why`) would change.
+    """
+    images, active, failed = (
+        job_and_image_states(conn, career_id, only) if states_before is None else states_before
+    )
     rules = Rules.of(settings)
-    cuts = cutoffs_for(conn, career_id, settings)
+    if cuts is None:
+        cuts = cutoffs_for(conn, career_id, settings)
     classifications: dict[int, Classification] = {}
     changed: list[tuple[Any, ...]] = []
     moved: list[Move] = []
     states: list[PlayerPlanState] = []
     player_where, player_args = _selection(only, "p.unique_id")
+    # A full sync visits the players_by_group index (rowid breaks ties). Preserve
+    # that order for job IDs even when the sync now visits just a handful of people.
+    if only is None:
+        player_where += " ORDER BY p.group_name, p.rowid"
+    elif full_roster_order:
+        # Sort the matching IDs. An unadorned group_name makes SQLite scan the entire
+        # group index to obtain the same ordering even for a single changed player.
+        player_where += " ORDER BY +p.group_name, p.rowid"
     for r, facts in _stored_people(conn, career_id, player_where, player_args):
         uid, staff = facts.unique_id, facts.is_staff
         if r["present"]:
@@ -298,12 +336,48 @@ def _classify(
     return PlanResult(plan(states), classifications, tuple(moved)), changed
 
 
+@dataclass(frozen=True, slots=True)
+class SyncCandidates:
+    cutoffs: Cutoffs
+    people: set[int]
+    photo_coverage: tuple[bool, bool]
+    images: dict[int, ImageState]
+    active: dict[int, JobState]
+    failed: dict[int, JobState]
+
+    def changed_job_or_image_ids(self, conn: sqlite3.Connection, career_id: int) -> set[int]:
+        current = job_and_image_states(conn, career_id)
+        return {
+            uid
+            for before, after in zip((self.images, self.active, self.failed), current, strict=True)
+            for uid in before.keys() | after.keys()
+            if before.get(uid) != after.get(uid)
+        }
+
+
+def sync_candidates(conn: sqlite3.Connection, career_id: int, settings: Settings) -> SyncCandidates:
+    """People whose existing classification or jobs already need a write before ingest.
+
+    A sync adds changed people and members of changed clubs, then replans that set under
+    the write lock. Keep the worker state that produced this shortlist so a job or image
+    change during preparation can be reconciled for just that person.
+    """
+    cutoffs = cutoffs_for(conn, career_id, settings)
+    states = job_and_image_states(conn, career_id)
+    result, changed = _classify(conn, career_id, settings, cuts=cutoffs, states_before=states)
+    people = {row[-1] for row in changed}
+    for actions in (result.plan.enqueue, result.plan.update, result.plan.cancel):
+        people.update(action.unique_id for action in actions)
+    return SyncCandidates(cutoffs, people, photo_coverage(conn), *states)
+
+
 def classify_and_plan(
     conn: sqlite3.Connection,
     career_id: int,
     settings: Settings,
     *,
     only: Collection[int] | None = None,
+    full_roster_order: bool = False,
 ) -> PlanResult:
     """Classify every stored player of a career, or `only` these, and bring the queue in line.
 
@@ -311,7 +385,11 @@ def classify_and_plan(
     and jobs never depend on another's (the cutoffs come from the last sync's stored
     candidates), so a manual request, which changes only its own players, re-plans just them.
     """
-    result, changed = _classify(conn, career_id, settings, only)
+    if only is not None and not only:
+        return PlanResult(Plan(), {})
+    result, changed = _classify(
+        conn, career_id, settings, only, full_roster_order=full_roster_order
+    )
     conn.executemany(
         "UPDATE players SET group_name = ?, tracked = ?, reasons = ?, why = ?"
         " WHERE career_id = ? AND unique_id = ?",

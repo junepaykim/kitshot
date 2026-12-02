@@ -216,6 +216,115 @@ def test_draws_my_club_first_publishes_and_goes_idle(env: Env) -> None:
     assert {line.level for line in status.log} == {"info"}
 
 
+def test_companion_logs_two_completions_after_the_second_header(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import logging
+    import sys
+    from typing import Any
+
+    from PIL import Image
+    from support.paths import TESTS
+    from support.web import client_for
+
+    from kitshot.platform import procs
+    from kitshot.runtime.companion_process import CompanionChild
+
+    hold_first_master = tmp_path / "fail-master"
+    hold_first_master.touch()
+    (tmp_path / "release").touch()  # allow publication as soon as the master is ready
+    command = procs.cli_command(
+        [sys.executable, str(TESTS / "companion_child.py"), str(tmp_path)],
+        "companion",
+        config=env.config,
+    )
+    with closing(CompanionChild(command, env.settings.paths.db_path)) as child:
+        svc = env.service(companion=child.remote)
+        try:
+            assert svc.step() == 0
+            # The first master stays in the encoder until the next player's draw starts.
+            renderer = env.gpu.renderers[0]
+            render = renderer.render
+
+            def render_second(*args: Any, **kwargs: Any) -> Image.Image:
+                hold_first_master.unlink(missing_ok=True)
+                return render(*args, **kwargs)
+
+            monkeypatch.setattr(renderer, "render", render_second)
+            env.gpu.taggers[0].default = "two"
+            assert svc._worker is not None
+            svc._worker.clock = env.clock  # model a QC failure that takes 0.0 s
+            assert svc.step() == 0
+            before = svc.status()
+            assert (before.done, before.failed) == (0, 0)
+            headers = [line.text for line in before.log if line.text.endswith(", initial A")]
+            assert headers == [f"Mine Two ({MINE_2}), initial A", f"Mine ({MINE}), initial A"]
+        finally:
+            hold_first_master.unlink(missing_ok=True)
+
+        child.remote.drain()
+        records: list[tuple[str, int, str]] = []
+
+        class Capture(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append((record.name, record.levelno, record.getMessage()))
+
+        logger = logging.getLogger("kitshot")
+        previous_level = logger.level
+        handler = Capture()
+        logger.addHandler(handler)
+        try:
+            logger.setLevel(logging.INFO)
+            assert svc._collect_cpu()
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(previous_level)
+            handler.close()
+        after = svc.status()
+        assert (after.done, after.failed) == (1, 1)
+        done, failed = after.log[len(before.log) : len(before.log) + 2]
+        assert re.fullmatch(rf"Mine Two \({MINE_2}\): v1 .+ \(\d+\.\d s\)", done.text)
+        (error,) = env.conn.execute(
+            "SELECT error FROM jobs WHERE unique_id = ?", (MINE,)
+        ).fetchone()
+        assert failed.text == f"Mine ({MINE}): to review: {error} (0.0 s)"
+        assert (done.level, failed.level) == ("info", "warning")
+        assert [record for record in records if record[2] in (done.text, failed.text)] == [
+            ("kitshot", logging.INFO, done.text),
+            ("kitshot", logging.WARNING, failed.text),
+        ]
+        with client_for(env.config, env.settings.paths.db_path, svc, token_path=None) as client:
+            response = client.get("/log/report")
+        assert response.status_code == 200
+        assert (
+            f"{done.time} INFO    {done.text}\n{failed.time} WARNING {failed.text}\n"
+            in response.text
+        )
+
+
+def test_inline_outcomes_stay_indented_under_each_header(env: Env) -> None:
+    svc = env.service()
+    assert svc.step() == 0
+    first = svc.status().log
+    *before_done, done, published = first
+    headers = [line.text for line in before_done if re.match(r".+ \(\d+\), ", line.text)]
+    assert headers == [f"Mine Two ({MINE_2}), initial A"]
+    assert re.fullmatch(r"  v1 .+ \(\d+\.\d s\)", done.text)
+    assert done.level == "info"
+    assert published.text == "Published 1 picture(s)."
+
+    env.gpu.taggers[0].default = "two"
+    assert svc.step() == 0
+    header, *attempts, failed = svc.status().log[len(first) :]
+    assert header.text == f"Mine ({MINE}), initial A"
+    assert attempts
+    for number, attempt in enumerate(attempts, start=1):
+        assert attempt.text.startswith(f"  attempt {number} failed the check: ")
+        assert attempt.level == "warning"
+    assert re.fullmatch(r"  to review: .+ \(\d+\.\d s\)", failed.text)
+    assert failed.level == "warning"
+
+
 def test_waits_while_fm27_runs_and_generate_now_overrides(env: Env) -> None:
     env.fm[0] = True
     svc = env.service()
@@ -1036,6 +1145,36 @@ def test_thread_stopping_during_claim_collects_the_companions_shutdown_reply(env
     finally:
         withheld.set_result(None)
         svc.stop(timeout=5)
+
+
+def test_shutdown_logs_the_last_outcome_after_clearing_the_companion(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc = WorkerService(
+        env.settings.paths.db_path,
+        defaults_path=env.config,
+        renderer_factory=env.gpu.renderer,
+        tagger_factory=env.gpu.tagger,
+        kits=load_kits(),
+        fm_check=lambda: False,
+    )
+    step = svc.step
+
+    def stop_after_handoff() -> float | None:
+        delay = step()
+        svc.stop()  # leave the outcome for the shutdown acknowledgement
+        assert svc._companion is not None and svc.status().done == 0
+        return delay
+
+    monkeypatch.setattr(svc, "step", stop_after_handoff)
+    svc.run()
+    status = svc.status()
+    assert svc._companion is None and status.done == 1 and status.last_error is None
+    assert any(
+        re.fullmatch(rf"Mine Two \({MINE_2}\): v1 .+ \(\d+\.\d s\)", line.text)
+        and line.level == "info"
+        for line in status.log
+    )
 
 
 def test_the_thread_waits_for_another_worker(env: Env) -> None:

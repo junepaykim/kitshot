@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 from factories import (
+    ABROAD,
     GAME_DATE,
     MANUAL,
     MY_CLUB,
@@ -32,11 +33,18 @@ from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
 from kitshot.core.traits import personality_to_json, sample_sheet
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence.jobs import load_career
-from kitshot.persistence.settings import Paths, PersonalitySettings, Settings, set_overrides
+from kitshot.persistence.settings import (
+    Paths,
+    PersonalitySettings,
+    Settings,
+    load_settings,
+    set_overrides,
+)
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import MAX_ATTEMPTS, Worker
 from kitshot.runtime.locks import WorkerBusy, worker_lock
+from kitshot.web import queries
 
 OLD_HAND = 1001  # my club, 29: W08
 KEEPER = 1002  # my club goalkeeper, 17: W02 (under 18)
@@ -912,6 +920,57 @@ def test_unknown_age_previews_without_a_prompt_and_fails_before_rendering(env: E
     outcome = w.run_job(preview.job)
     assert outcome.status == "failed" and "age unknown" in outcome.message
     assert not w.models_loaded and env.current(OLD_HAND) is None
+
+
+@pytest.mark.parametrize("legacy_failure", [False, True], ids=["fresh", "legacy-failed-job"])
+def test_unknown_ages_wait_for_a_later_sync_before_drawing_and_publishing(
+    conn: sqlite3.Connection, config_file: Path, legacy_failure: bool
+) -> None:
+    settings = load_settings(conn, config_file)
+    assert settings.paths.fm_user_dir is not None
+    env = Env(conn, settings, settings.paths.fm_user_dir, settings.paths.data_dir)
+    abroad = player(STAR, club_id=ABROAD, pa=173, age=None)
+    keeper = player(KEEPER, goalkeeper=True, age=None)
+    others = [player(OLD_HAND), player(LEAGUE_B, club_id=RIVAL, pa=152)]
+    run_sync(conn, snapshot([abroad, keeper, *others]), settings, save_file="career.fm")
+
+    assert dict(
+        conn.execute("SELECT unique_id, group_name FROM players WHERE group_name IS NOT NULL")
+    ) == {
+        STAR: "a",
+        KEEPER: "a",
+        OLD_HAND: "a",
+        LEAGUE_B: "b",
+    }
+    assert env.jobs() == {OLD_HAND: "queued", LEAGUE_B: "queued"}
+    worker, _, _ = env.worker()
+    result = worker.run(EVERY)
+    assert {o.job.unique_id for o in result.done} == {OLD_HAND, LEAGUE_B}
+    assert result.failed == []
+    if legacy_failure:
+        conn.execute(
+            "INSERT INTO jobs (career_id, unique_id, kind, group_name, tier, rank, status,"
+            " target_club_id, target_band, reason, error, created_at, updated_at)"
+            " VALUES (1, ?, 'initial', 'a', 2, 0, 'failed', ?, NULL, '', 'age unknown', '', '')",
+            (STAR, ABROAD),
+        )
+    assert queries.review_items(conn, 1) == [] and queries.review_count(conn, 1) == 0
+
+    report = run_sync(
+        conn, snapshot([replace(abroad, age=17), keeper, *others]), settings, save_file="career.fm"
+    )
+    assert report.enqueued == {("initial", "a"): 1}
+    (job,) = worker.runnable(EVERY)
+    assert (job.unique_id, job.kind, job.target_band, job.manual) == (STAR, "initial", "W02", False)
+    result = worker.run(EVERY)
+    assert [o.job.unique_id for o in result.done] == [STAR] and result.failed == []
+    image = env.current(STAR)
+    assert image is not None and image["age_band"] == "W02"
+    assert YOUNG_NEGATIVE in image["negative_prompt"]
+    assert (env.pack / f"{STAR}.png").is_file()
+    assert f'from="{STAR}"' in (env.pack / "config.xml").read_text()
+    assert KEEPER not in env.jobs()
+    assert queries.review_items(conn, 1) == [] and queries.review_count(conn, 1) == 0
 
 
 def test_the_sheet_is_weighted_by_the_players_personality(env: Env) -> None:
