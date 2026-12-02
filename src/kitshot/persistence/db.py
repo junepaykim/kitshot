@@ -476,36 +476,41 @@ MEDIA_ID_REPAIRS = (
     MediaIdRepair("journalist_pack_repairs", "journalist"),  # 2026-12-01
 )
 
-_PERSON_TABLES = ("players", "traits", "images", "jobs", "custom_portraits")
+_HISTORY_TABLES = ("players", "traits", "images", "jobs")
 
 
-def _media_ids_corrected(conn: sqlite3.Connection, repair: MediaIdRepair) -> bool:
-    return (
-        conn.execute(
+def _unapplied_media_repairs(conn: sqlite3.Connection) -> dict[str, str]:
+    return {
+        repair.role: repair.table
+        for repair in MEDIA_ID_REPAIRS
+        if conn.execute(
             "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (repair.table,)
         ).fetchone()
-        is not None
-    )
+        is None
+    }
 
 
-def _repair_media_ids(conn: sqlite3.Connection, repair: MediaIdRepair) -> None:
-    """Move each legacy person of the role's history to the ID used in FM27's portraits."""
+def _repair_media_ids(conn: sqlite3.Connection) -> None:
+    """Move legacy media history to the IDs used in FM27's portraits."""
     # Another process may have finished the repair before we acquired the write lock.
-    if _media_ids_corrected(conn, repair):
+    pending = _unapplied_media_repairs(conn)
+    if not pending:
         return
-    conn.execute(
-        f"CREATE TABLE {repair.table} (career_id INTEGER NOT NULL REFERENCES careers(id),"
-        " old_uid INTEGER NOT NULL, new_uid INTEGER, image_id INTEGER NOT NULL,"
-        " PRIMARY KEY (career_id, old_uid))"
-    )
-    # Descending order frees the next ID first when two legacy people are adjacent:
-    # journalists' IDs run on without gaps, so most of them move into a neighbour's old ID.
+    for table in pending.values():
+        conn.execute(
+            f"CREATE TABLE {table} (career_id INTEGER NOT NULL REFERENCES careers(id),"
+            " old_uid INTEGER NOT NULL, new_uid INTEGER, image_id INTEGER NOT NULL,"
+            " PRIMARY KEY (career_id, old_uid))"
+        )
+    # Free each destination first, including when adjacent people have different roles.
+    placeholders = ", ".join("?" for _ in pending)
     people = conn.execute(
-        "SELECT career_id, unique_id FROM players WHERE media_role = ?"
+        f"SELECT career_id, unique_id, media_role FROM players WHERE media_role IN ({placeholders})"
         " ORDER BY career_id, unique_id DESC",
-        (repair.role,),
+        tuple(pending),
     ).fetchall()
-    for career_id, old_uid in people:
+    pack_changes = 0
+    for career_id, old_uid, role in people:
         new_uid = old_uid + 1
         key = (career_id, old_uid)
         occupied = any(
@@ -513,14 +518,14 @@ def _repair_media_ids(conn: sqlite3.Connection, repair: MediaIdRepair) -> None:
                 f"SELECT 1 FROM {table} WHERE career_id = ? AND unique_id = ? LIMIT 1",
                 (career_id, new_uid),
             ).fetchone()
-            for table in _PERSON_TABLES
+            for table in (*_HISTORY_TABLES, "custom_portraits")
         )
-        conn.execute(
-            f"INSERT INTO {repair.table} (career_id, old_uid, new_uid, image_id)"
+        pack_changes += conn.execute(
+            f"INSERT INTO {pending[role]} (career_id, old_uid, new_uid, image_id)"
             " SELECT career_id, unique_id, ?, id FROM images"
             " WHERE career_id = ? AND unique_id = ? AND is_current = 1",
             (None if occupied else new_uid, *key),
-        )
+        ).rowcount
         if occupied:
             # Preserve both histories. A different person already owns the game's portrait slot.
             conn.execute(
@@ -534,16 +539,22 @@ def _repair_media_ids(conn: sqlite3.Connection, repair: MediaIdRepair) -> None:
             conn.execute(
                 "UPDATE jobs SET status = 'cancelled', error = ?"
                 " WHERE career_id = ? AND unique_id = ? AND status IN ('queued', 'running')",
-                (f"{repair.role} ID already in use", *key),
+                (f"{role} ID already in use", *key),
             )
             continue
         # The stored master and candidate paths still point to the original files.
-        for table in _PERSON_TABLES:
+        for table in _HISTORY_TABLES:
             conn.execute(
                 f"UPDATE {table} SET unique_id = ? WHERE career_id = ? AND unique_id = ?",
                 (new_uid, *key),
             )
-    if conn.execute(f"SELECT 1 FROM {repair.table} LIMIT 1").fetchone():
+        # The custom pack names the PNG by UID and digest even when there is no AI image.
+        pack_changes += conn.execute(
+            "UPDATE custom_portraits SET unique_id = ?, published = 0"
+            " WHERE career_id = ? AND unique_id = ?",
+            (new_uid, *key),
+        ).rowcount
+    if pack_changes:
         mark_pending(conn)
 
 
@@ -606,10 +617,9 @@ def connect(path: Path | str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connect
         if on_disk:
             conn.execute("PRAGMA journal_mode = WAL")  # already, once it has been migrated
         migrate(conn)  # nothing to apply, or a newer schema, which it refuses
-    for repair in MEDIA_ID_REPAIRS:
-        if not _media_ids_corrected(conn, repair):
-            with transaction(conn):
-                _repair_media_ids(conn, repair)
+    if _unapplied_media_repairs(conn):
+        with transaction(conn):
+            _repair_media_ids(conn)
     rename_settings(conn)
     return conn
 

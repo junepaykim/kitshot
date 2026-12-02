@@ -126,6 +126,83 @@ def test_upgrade_keeps_press_officer_portrait_at_its_in_game_id(
             assert portrait.getpixel((0, 0)) == (255, 0, 0)
 
 
+@pytest.mark.parametrize(
+    ("reporter_id", "officer_migrated"),
+    [
+        pytest.param(STORED_ID - 1, False, id="reporter-first"),
+        pytest.param(STORED_ID + 1, False, id="officer-first"),
+        pytest.param(STORED_ID - 1, True, id="officer-pack-move-pending"),
+    ],
+)
+def test_upgrade_preserves_adjacent_press_officer_and_journalist(
+    tmp_path: Path, config_file: Path, reporter_id: int, officer_migrated: bool
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    folder = pack_dir(tmp_path / "fm", "club")
+    folder.mkdir(parents=True)
+    officer_png = folder / f"{STORED_ID}.png"
+    reporter_png = folder / f"{reporter_id}.png"
+    Image.new("RGB", (48, 64), "red").save(officer_png)
+    Image.new("RGB", (48, 64), "blue").save(reporter_png)
+    config = folder / "config.xml"
+    config.write_text(config_xml(sorted([STORED_ID, reporter_id])), encoding="utf-8")
+    path = tmp_path / "legacy.db"
+    # The pack holds the only surviving copies of both portraits.
+    _legacy_database(path, officer_png, tmp_path / "missing-officer.png")
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE careers SET last_save_mtime = 1 WHERE id = 1")
+        conn.execute(
+            "UPDATE players SET career_id = 1, unique_id = ? WHERE career_id = 2",
+            (reporter_id,),
+        )
+        conn.execute(
+            "INSERT INTO images (career_id, unique_id, version, reason, group_name, model,"
+            " prompt, negative_prompt, seed, master_path, published_path, is_current,"
+            " created_at, check_result) SELECT career_id, ?, version, reason, group_name,"
+            " model, prompt, negative_prompt, 456, ?, ?, is_current, created_at, check_result"
+            " FROM images WHERE unique_id = ?",
+            (reporter_id, str(tmp_path / "missing-reporter.png"), str(reporter_png), STORED_ID),
+        )
+        if officer_migrated:
+            # The previous version committed this repair, then exited before publishing.
+            conn.execute(
+                "CREATE TABLE press_officer_pack_repairs (career_id INTEGER NOT NULL REFERENCES careers(id),"
+                " old_uid INTEGER NOT NULL, new_uid INTEGER, image_id INTEGER NOT NULL,"
+                " PRIMARY KEY (career_id, old_uid))"
+            )
+            conn.execute(
+                "INSERT INTO press_officer_pack_repairs SELECT career_id, unique_id, ?, id"
+                " FROM images WHERE unique_id = ?",
+                (GAME_ID, STORED_ID),
+            )
+            for table in ("players", "images", "traits", "jobs"):
+                conn.execute(
+                    f"UPDATE {table} SET unique_id = ? WHERE career_id = 1 AND unique_id = ?",
+                    (GAME_ID, STORED_ID),
+                )
+
+    for attempt in range(2):
+        with closing(db.connect(path)) as conn:
+            if officer_migrated and attempt == 0:
+                queue = conn.execute(
+                    "SELECT r.old_uid, r.new_uid, i.unique_id FROM press_officer_pack_repairs r"
+                    " JOIN images i ON i.id = r.image_id WHERE r.career_id = 1"
+                )
+                assert list(map(tuple, queue)) == [(STORED_ID, GAME_ID, GAME_ID)]
+            assert publish_active(conn, settings) is not None
+            people = conn.execute("SELECT name, unique_id, present FROM players ORDER BY name")
+            assert list(map(tuple, people)) == [
+                ("Alex Reed", GAME_ID, 1),
+                ("Sam Lee", reporter_id + 1, 1),
+            ]
+            images = conn.execute("SELECT seed, unique_id, is_current FROM images ORDER BY seed")
+            assert list(map(tuple, images)) == [(123, GAME_ID, 1), (456, reporter_id + 1, 1)]
+        assert config.read_text(encoding="utf-8") == config_xml(sorted([GAME_ID, reporter_id + 1]))
+        for uid, colour in [(GAME_ID, (255, 0, 0)), (reporter_id + 1, (0, 0, 255))]:
+            with Image.open(folder / f"{uid}.png") as portrait:
+                assert portrait.getpixel((0, 0)) == colour
+
+
 def test_upgrade_keeps_a_player_already_using_the_corrected_id(
     tmp_path: Path, config_file: Path
 ) -> None:

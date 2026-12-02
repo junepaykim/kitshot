@@ -6,6 +6,8 @@ stored IDs run on without gaps: most of them move into a neighbour's old ID.
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import sqlite3
 from contextlib import closing
@@ -16,11 +18,12 @@ from fixtures.db.v18 import install_v18
 from PIL import Image
 
 from kitshot.core.identity import fingerprint
-from kitshot.persistence import db
+from kitshot.persistence import db, publication
 from kitshot.persistence.image_store import ImageStore
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import load_settings
-from kitshot.pipeline.publish import config_xml, pack_dir, publish_active
+from kitshot.pipeline.custom_portraits import set_portrait
+from kitshot.pipeline.publish import CUSTOM_PACK, config_xml, pack_dir, publish_active
 from kitshot.pipeline.sync import run_sync
 
 FIRST = 2_002_097_970
@@ -115,6 +118,50 @@ def test_upgrade_moves_each_journalist_portrait_to_its_in_game_id(
         for uid, colour in COLOURS.items():
             with Image.open(folder / f"{uid + 1}.png") as portrait:
                 assert portrait.getpixel((0, 0)) == colour
+
+
+def test_upgrade_republishes_a_journalist_with_only_a_custom_portrait(
+    tmp_path: Path, config_file: Path
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    path = tmp_path / "legacy.db"
+    folder = tmp_path / "fm" / "graphics" / "kitshot" / CUSTOM_PACK
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), "blue").save(buffer, format="PNG")
+    png = buffer.getvalue()
+    digest = hashlib.sha256(png).hexdigest()
+    old_name = f"{FIRST}-{digest}"
+    new_uid = FIRST + 1
+    new_name = f"{new_uid}-{digest}"
+
+    with closing(db.connect(path)) as conn:
+        snap = snapshot(media=[media_person(FIRST)])
+        career = run_sync(conn, snap, settings, save_file="career.fm").career
+        set_portrait(conn, settings, career.id, FIRST, png)
+        assert (folder / f"{old_name}.png").read_bytes() == png
+        assert (folder / "config.xml").read_text() == config_xml(
+            [FIRST], custom_names={FIRST: old_name}
+        )
+        assert not publication.pending(conn)
+        # This installed build had the press officer correction but not the journalist correction.
+        conn.execute("DROP TABLE journalist_pack_repairs")
+
+    with closing(db.connect(path)) as conn:
+        assert publication.pending(conn)
+        row = conn.execute("SELECT unique_id, published FROM custom_portraits").fetchone()
+        assert tuple(row) == (new_uid, 0)
+        assert publish_active(conn, settings) is not None
+        assert not publication.pending(conn)
+        assert conn.execute("SELECT published FROM custom_portraits").fetchone()[0] == 1
+
+    with closing(db.connect(path)) as conn:
+        assert not publication.pending(conn)
+        assert not publish_active(conn, settings).changed
+    assert not (folder / f"{old_name}.png").exists()
+    assert (folder / f"{new_name}.png").read_bytes() == png
+    assert (folder / "config.xml").read_text() == config_xml(
+        [new_uid], custom_names={new_uid: new_name}
+    )
 
 
 def test_a_journalist_takes_over_a_neighbours_master_folder(tmp_path: Path) -> None:
