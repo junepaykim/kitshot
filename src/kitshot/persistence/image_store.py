@@ -90,7 +90,7 @@ class ImageStore:
         version = int(row[0])
         folder = master_dir(self.data_dir, self.career.key, unique_id)
         if any(folder.glob(f"v{version:03d}*")):
-            # A rekeyed officer's masters and candidates stay in their original folder.
+            # A rekeyed journalist's or press officer's masters stay in their original folder.
             # If this UID now owns that folder, allocate past the other person's versions.
             prefix = self.rel(folder) + "/"
             reserved = self.conn.execute(

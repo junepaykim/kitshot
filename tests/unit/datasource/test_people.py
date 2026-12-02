@@ -59,6 +59,8 @@ def test_a_text_is_a_womans_name_by_most_of_its_entries() -> None:
 def test_journalists_are_found_and_chance_bytes_are_not() -> None:
     found = journalists(db(), **SIZES)
     assert [r.unique_id for r in found] == [2002097912, 2002097939]
+    # FM27 shows a journalist under the next ID (checked in game, 2026-12-01).
+    assert [r.game_unique_id for r in found] == [2002097913, 2002097940]
     jake, emma = found
     assert (jake.first_name_id, jake.surname_id, jake.nation_id) == (0, 0, 139)
     assert jake.birth_date == date(1970, 10, 24)

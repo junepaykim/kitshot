@@ -26,7 +26,8 @@ block is the players' (first, surname and common name IDs, each followed by a ze
 legal name's length and text), then the birth date (day of year and year, as fmsave reads
 them), the save-local nation ID as a u16 at 14 bytes past it, and eight personality bytes from
 1 to 20 at 22. The repeated unique ID, a known name, a valid birth date and the personality
-run together tell a record from chance bytes.
+run together tell a record from chance bytes. FM27 shows journalists and press officers under
+the next ID (`PersonRecord.game_unique_id`); other club people's IDs are not used.
 """
 
 from __future__ import annotations
@@ -133,8 +134,11 @@ class PersonRecord:
 
     @property
     def game_unique_id(self) -> int:
-        """FM27 uses the next ID for a press officer's in-game identity and portrait."""
-        if self.role == PRESS_OFFICER_ROLE:
+        """FM27 uses the next ID for a journalist's or press officer's identity and portrait.
+
+        Checked in game for a press officer (2026-11-29) and a journalist (2026-12-01).
+        """
+        if self.person_type == JOURNALIST_TYPE or self.role == PRESS_OFFICER_ROLE:
             return self.unique_id + 1
         return self.unique_id
 

@@ -109,7 +109,8 @@ def test_upgrade_keeps_press_officer_portrait_at_its_in_game_id(
                 "SELECT career_id, unique_id, pin, active_traits_version FROM players"
                 " WHERE media_role IS NOT NULL ORDER BY career_id"
             )
-            assert list(map(tuple, media)) == [(1, GAME_ID, "b", 1), (2, STORED_ID, "b", 1)]
+            # The other career's journalist moves to the next ID too (test_journalist_upgrade).
+            assert list(map(tuple, media)) == [(1, GAME_ID, "b", 1), (2, GAME_ID, "b", 1)]
             traits = conn.execute("SELECT unique_id, base_seed FROM traits")
             assert list(map(tuple, traits)) == [(GAME_ID, 123)]
             jobs = conn.execute("SELECT unique_id, kind, status FROM jobs ORDER BY id")

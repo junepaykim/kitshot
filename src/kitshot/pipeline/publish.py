@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kitshot.persistence import publication
-from kitshot.persistence.db import active_career_id, transaction
+from kitshot.persistence.db import MEDIA_ID_REPAIRS, active_career_id, transaction
 from kitshot.persistence.image_store import mark_pictures_changed
 from kitshot.pipeline.pack_encoding import _CHUNK, published_bytes, published_pictures
 from kitshot.pipeline.pack_files import (
@@ -109,6 +109,14 @@ class FolderNotSetError(PublishError):
 
 _MAX_ATTEMPTS = 8
 
+# Both migrations can leave adjacent IDs to move in the same pack. Keep the table
+# identity so each successful move acknowledges only its own migration row.
+_PENDING_MEDIA = " UNION ALL ".join(
+    f"SELECT '{repair.table}' AS repair_table, career_id, old_uid, new_uid, image_id"
+    f" FROM {repair.table}"
+    for repair in MEDIA_ID_REPAIRS
+)
+
 
 def _version(conn: sqlite3.Connection) -> tuple[int, int]:
     """Detect other connections' commits and changes made on this connection."""
@@ -116,18 +124,19 @@ def _version(conn: sqlite3.Connection) -> tuple[int, int]:
 
 
 @dataclass(frozen=True, slots=True)
-class _OfficerRepair:
+class _MediaRepair:
     row: sqlite3.Row
     claims: tuple[sqlite3.Row, ...]
 
 
-def _next_officer_repair(
+def _next_media_repair(
     conn: sqlite3.Connection, career_id: int, folder: Path
-) -> _OfficerRepair | None:
+) -> _MediaRepair | None:
     row = conn.execute(
-        "SELECT r.old_uid, r.new_uid, r.image_id, i.id, i.unique_id, i.is_current, i.published_path"
-        " FROM press_officer_pack_repairs r LEFT JOIN images i ON i.id = r.image_id"
-        " AND i.career_id = r.career_id WHERE r.career_id = ? ORDER BY r.old_uid DESC LIMIT 1",
+        "SELECT r.repair_table, r.old_uid, r.new_uid, r.image_id, i.id, i.unique_id,"
+        f" i.is_current, i.published_path FROM ({_PENDING_MEDIA}) r"
+        " LEFT JOIN images i ON i.id = r.image_id AND i.career_id = r.career_id"
+        " WHERE r.career_id = ? ORDER BY r.old_uid DESC, r.repair_table LIMIT 1",
         (career_id,),
     ).fetchone()
     if row is None:
@@ -136,16 +145,16 @@ def _next_officer_repair(
     dest = folder / f"{row['new_uid']}.png"
     claims = conn.execute(
         "SELECT i.id, i.unique_id, i.published_path, r.image_id AS moving_here FROM images i"
-        " LEFT JOIN press_officer_pack_repairs r ON r.image_id = i.id"
+        f" LEFT JOIN ({_PENDING_MEDIA}) r ON r.image_id = i.id"
         " AND r.career_id = i.career_id AND r.new_uid = i.unique_id"
         " WHERE i.career_id = ? AND i.is_current = 1 AND i.id != ?"
         " AND (i.unique_id = ? OR i.published_path IN (?, ?)) ORDER BY i.id",
         (career_id, row["image_id"], row["old_uid"], str(old), str(dest)),
     )
-    return _OfficerRepair(row, tuple(claims))
+    return _MediaRepair(row, tuple(claims))
 
 
-def _move_officer_png(repair: _OfficerRepair, old: Path, fm_user_dir: Path) -> str | None:
+def _move_media_png(repair: _MediaRepair, old: Path, fm_user_dir: Path) -> str | None:
     _guard(old, fm_user_dir)
     row = repair.row
     claims = [
@@ -153,8 +162,8 @@ def _move_officer_png(repair: _OfficerRepair, old: Path, fm_user_dir: Path) -> s
         for c in repair.claims
         if c["unique_id"] == row["old_uid"] or c["published_path"] == str(old)
     ]
-    # With adjacent officers the lower one is moving into this slot. The higher
-    # officer moves out first, but after a rollback the slot may already hold its
+    # With adjacent IDs the lower one is moving into this slot. The higher
+    # ID moves out first, but after a rollback the slot may already hold its
     # new owner's picture. Leave it there when the higher one's destination exists.
     can_move = all(c["moving_here"] and c["published_path"] != str(old) for c in claims)
     published = None
@@ -177,40 +186,36 @@ def _move_officer_png(repair: _OfficerRepair, old: Path, fm_user_dir: Path) -> s
     return published
 
 
-def _repair_officer_pack(
+def _repair_media_pack(
     conn: sqlite3.Connection, career_id: int, folder: Path, fm_user_dir: Path
 ) -> None:
-    """Finish interrupted officer ID moves in descending order before ordinary staging."""
-    assert not conn.in_transaction, "officer PNG moves must run outside a database transaction"
+    """Finish interrupted media ID moves in descending order before ordinary staging."""
+    assert not conn.in_transaction, "media PNG moves must run outside a database transaction"
     revisions = 0
     while True:
         before = _version(conn)
-        repair = _next_officer_repair(conn, career_id, folder)
+        repair = _next_media_repair(conn, career_id, folder)
         if repair is None:
             return
         row = repair.row
         if _is_link(folder):
-            raise PublishError(
-                f"refusing to move press officer portraits in a linked pack: {folder}"
-            )
+            raise PublishError(f"refusing to move media portraits in a linked pack: {folder}")
         old = folder / f"{row['old_uid']}.png"
         move = row["published_path"] == str(old)
         retired = row["is_current"] == 0 and row["published_path"] is None
-        published = _move_officer_png(repair, old, fm_user_dir) if move or retired else None
+        published = _move_media_png(repair, old, fm_user_dir) if move or retired else None
         with transaction(conn):
-            if _version(conn) != before and _next_officer_repair(conn, career_id, folder) != repair:
+            if _version(conn) != before and _next_media_repair(conn, career_id, folder) != repair:
                 revisions += 1
                 if revisions == _MAX_ATTEMPTS:
-                    raise PublishConflictError(
-                        "Press officer records changed repeatedly during repair"
-                    )
+                    raise PublishConflictError("Media records changed repeatedly during repair")
                 continue
             if move:
                 conn.execute(
                     "UPDATE images SET published_path = ? WHERE id = ?", (published, row["id"])
                 )
             conn.execute(
-                "DELETE FROM press_officer_pack_repairs WHERE career_id=? AND old_uid=?",
+                f"DELETE FROM {row['repair_table']} WHERE career_id=? AND old_uid=?",
                 (career_id, row["old_uid"]),
             )
             mark_pictures_changed(conn, career_id)
@@ -280,8 +285,8 @@ def _pack_metadata(
         conn.execute("SELECT scanned_at, changed_at FROM photo_scan").fetchone(),
         tuple(
             conn.execute(
-                "SELECT old_uid, new_uid, image_id FROM press_officer_pack_repairs"
-                " WHERE career_id=? ORDER BY old_uid",
+                f"SELECT repair_table, old_uid, new_uid, image_id FROM ({_PENDING_MEDIA})"
+                " WHERE career_id=? ORDER BY old_uid, repair_table",
                 (career_id,),
             )
         ),
@@ -346,8 +351,8 @@ def _stage_plan(
         if not metadata.repairs:
             break
         if attempt == _MAX_ATTEMPTS:
-            raise PublishConflictError("New press officer repairs kept arriving during publication")
-        _repair_officer_pack(conn, career_id, folder, options.fm_user_dir)
+            raise PublishConflictError("New media repairs kept arriving during publication")
+        _repair_media_pack(conn, career_id, folder, options.fm_user_dir)
     plan = _plan(
         conn,
         career_id,
@@ -376,7 +381,7 @@ def _stage_plan(
                     "UPDATE images SET published_path = ?, published_background = ?"
                     " WHERE id = ? AND is_current = 1 AND master_path IS ?"
                     " AND group_name IS ? AND aspect IS ? AND NOT EXISTS ("
-                    " SELECT 1 FROM press_officer_pack_repairs r"
+                    f" SELECT 1 FROM ({_PENDING_MEDIA}) r"
                     " WHERE r.career_id=images.career_id AND r.image_id=images.id)",
                     (
                         str(item.dest),
@@ -842,7 +847,7 @@ def _finish_removal(
 ) -> bool:
     """Unlink the retired PNG and map the remaining published pictures under the pack lock."""
     assert not conn.in_transaction
-    _repair_officer_pack(conn, career_id, folder, fm_user_dir)
+    _repair_media_pack(conn, career_id, folder, fm_user_dir)
     entry = _folder_entries(folder).get(f"{uid}.png")
     changed = _unlink_entry(entry, folder, fm_user_dir)
     for _ in range(_MAX_ATTEMPTS):

@@ -334,7 +334,7 @@ def test_removal_retries_changed_mappings_and_keeps_pack_io_outside_write_lock(
         expected_generation = 2 if action == "direct" else 1
         stages = []
         settings_reads = []
-        repair, unlink, write = publish._repair_officer_pack, Path.unlink, publish.write_config
+        repair, unlink, write = publish._repair_media_pack, Path.unlink, publish.write_config
         pictures = publish._current_pictures
 
         def probe(stage):
@@ -385,7 +385,7 @@ def test_removal_retries_changed_mappings_and_keeps_pack_io_outside_write_lock(
                     other.execute("UPDATE players SET pin='never' WHERE unique_id=?", (A_NEWGEN,))
             return changed
 
-        monkeypatch.setattr(publish, "_repair_officer_pack", check_repair)
+        monkeypatch.setattr(publish, "_repair_media_pack", check_repair)
         monkeypatch.setattr(publish, "_current_pictures", check_pictures)
         monkeypatch.setattr(Path, "unlink", check_unlink)
         monkeypatch.setattr(publish, "write_config", check_config)

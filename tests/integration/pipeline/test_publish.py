@@ -1532,8 +1532,9 @@ def test_changed_publish_settings_apply_to_the_pixels_staged_by_the_first_pass(
         assert final.getpixel((0, 0)) == expected_pixel
 
 
-def test_officer_repair_arriving_with_the_plan_is_finished_before_staging(
-    conn, pack_settings, monkeypatch
+@pytest.mark.parametrize("repair_table", ["press_officer_pack_repairs", "journalist_pack_repairs"])
+def test_media_repair_arriving_with_the_plan_is_finished_before_staging(
+    conn, pack_settings, monkeypatch, repair_table
 ):
     from kitshot.pipeline import publish
 
@@ -1552,16 +1553,14 @@ def test_officer_repair_arriving_with_the_plan_is_finished_before_staging(
         nonlocal queued
         if not queued:
             queued = True
-            conn.execute(
-                "INSERT INTO press_officer_pack_repairs SELECT career_id, 7, 8, id FROM images"
-            )
+            conn.execute(f"INSERT INTO {repair_table} SELECT career_id, 7, 8, id FROM images")
         return metadata(*args, **kwargs)
 
     monkeypatch.setattr(publish, "_pack_metadata", queue_repair)
     report = publish_pack(conn, pack_settings, 1, "k")
     assert report.unchanged == 1 and report.mapped == 1
     assert (folder / "8.png").read_bytes() == original and not old.exists()
-    assert conn.execute("SELECT 1 FROM press_officer_pack_repairs").fetchone() is None
+    assert conn.execute(f"SELECT 1 FROM {repair_table}").fetchone() is None
 
 
 @pytest.mark.parametrize("missing", [False, True], ids=["on-disk", "needs-blob"])

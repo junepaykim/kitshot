@@ -627,8 +627,8 @@ def test_journalists_press_officers_and_genders(monkeypatch: pytest.MonkeyPatch)
     snap = FmsaveDataSource().load(Path("Career.fm"))
     assert snap.media_read
     assert [(m.unique_id, m.role, m.nation_id, m.club_id, m.female) for m in snap.media] == [
-        (2002097912, "journalist", 139, None, False),
-        (2002097939, "journalist", 140, None, True),
+        (2002097913, "journalist", 139, None, False),
+        (2002097940, "journalist", 140, None, True),
         (2002071000, "press officer", 139, 1010, True),
     ]
     assert snap.media[2].name == "Lauren Rouse"

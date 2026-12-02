@@ -272,6 +272,14 @@ END;
 GOLDEN_SCHEMA = (
     SCHEMA_V20
     + """
+CREATE TABLE journalist_pack_repairs (
+    career_id INTEGER NOT NULL REFERENCES careers(id),
+    old_uid INTEGER NOT NULL,
+    new_uid INTEGER,
+    image_id INTEGER NOT NULL,
+    PRIMARY KEY (career_id, old_uid)
+);
+
 CREATE INDEX players_my_club ON players (career_id, unique_id)
     WHERE present = 1 AND in_scope = 1
         AND (at_my_club = 1 OR academy = 1 OR media_role = 'press officer');

@@ -343,9 +343,9 @@ portraits; the published size is the height. With these defaults my test saves h
 - **The people around the club.** Journalists and press officers get one picture each, in
   work clothes with a press pass or a lanyard. The other clubs' managers in your league
   get one too if FM27 has no photo of them. Pin someone you see often to Detailed and they
-  are kept up to date like your own staff. On upgrade, Kitshot fixes press officer portraits
-  published under an ID one below the in-game ID. The next publish updates the PNG filename
-  and both `config.xml` mappings using the existing picture.
+  are kept up to date like your own staff. On upgrade, Kitshot fixes journalist and press
+  officer portraits published under an ID one below the in-game ID. The next publish updates
+  the PNG filename and both `config.xml` mappings using the existing picture.
 - **Settings are live.** Each setting is saved as you change it in the web UI, the page
   says who moved and what was queued, and Undo puts it back, several steps at once if you
   like. Shares are measured again at every sync. Newly eligible players join the queue,
