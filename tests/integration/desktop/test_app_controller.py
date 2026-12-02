@@ -380,6 +380,41 @@ def test_faults_and_errors_are_announced_once_per_occurrence(
     assert [n.kind for n in c.notices()] == [kind]  # a second fault is
 
 
+def test_a_faulted_child_ending_is_not_announced_as_stopped_before_it_restarts() -> None:
+    """BUG-003: "gpu-fault" with reason gpu_fault_child passes while the process ends; only
+    the supervisor's choice (here: restarting) is announced."""
+    w = FakeWorker(status("running", current=job(), paused=False))
+    c = controller(w)
+    assert c.notices() == []
+    w.s = status("gpu-fault", reason="gpu_fault_child", paused=False)
+    assert c.notices() == []
+    assert "stopped" not in c.view().tooltip and "restarting" in c.view().tooltip
+    w.s = status("restarting", reason="restarting")
+    assert [n.title for n in c.notices()] == ["Graphics driver error"]
+    w.s = status("running", current=job(), paused=False)
+    assert c.notices() == []
+
+
+def test_a_faulted_child_whose_restarts_are_given_up_is_announced_as_stopped_once() -> None:
+    w = FakeWorker(status("running", current=job(), paused=False))
+    c = controller(w)
+    c.notices()
+    w.s = status("gpu-fault", reason="gpu_fault_child", paused=False)
+    assert c.notices() == []
+    w.s = status("gpu-fault", reason="gave_up")
+    assert [n.title for n in c.notices()] == ["Drawing has stopped"]
+    assert c.notices() == []
+    assert "drawing stopped" in c.view().tooltip
+
+
+def test_an_in_process_gpu_fault_is_announced_as_stopped() -> None:
+    w = FakeWorker(status("running", current=job(), paused=False))
+    c = controller(w)
+    c.notices()
+    w.s = status("gpu-fault", reason="gpu_fault")
+    assert [n.title for n in c.notices()] == ["Drawing has stopped"]
+
+
 def test_an_error_names_what_failed() -> None:
     w = FakeWorker(status("idle"))
     c = controller(w)

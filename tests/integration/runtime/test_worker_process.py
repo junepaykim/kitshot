@@ -359,7 +359,7 @@ def test_a_job_drawn_during_two_faults_goes_to_review(fake: Fake) -> None:
 def test_three_failures_give_up_and_resume_tries_again(fake: Fake) -> None:
     p = fake.proxy("fault,die,fault,idle")
     p.start()
-    wait_for(lambda: p.status().state == "gpu-fault")
+    wait_for(lambda: p.status().reason == "gave_up")  # not the child's passing gpu-fault
     status = p.status()
     assert status.paused and not status.gpu_fault  # Resume is offered: a new process can start
     assert "failed 3 times within 30 minutes" in status.detail and "Resume" in status.detail
@@ -374,6 +374,45 @@ def test_three_failures_give_up_and_resume_tries_again(fake: Fake) -> None:
     assert p.resume()
     wait_for(lambda: p.status().state == "idle")
     assert p.starts == 4 and p.status().last_error is None
+
+
+def tray_notices_until(
+    p: WorkerProxy, done: Callable[[WorkerStatus], bool]
+) -> tuple[list[str], set[str]]:
+    """BUG-003: the tray's notice titles and the gpu-fault reasons seen, polling the proxy."""
+    from kitshot.desktop.app_controller import AppController
+
+    c = AppController(worker=p, syncer=None, open_dashboard=lambda: None)
+    titles: list[str] = []
+    reasons: set[str] = set()
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        s = p.status()
+        if s.state == "gpu-fault":
+            reasons.add(s.reason)
+        titles += [n.title for n in c.notices() if n.kind == "fault"]
+        if done(s):
+            return titles, reasons
+        time.sleep(0.01)
+    raise AssertionError("timed out")
+
+
+def test_a_faulted_child_is_announced_only_as_restarting(fake: Fake) -> None:
+    p = fake.proxy("fault,idle", policy=RestartPolicy(backoff=(0.5,)))
+    p.start()
+    titles, reasons = tray_notices_until(p, lambda s: p.starts == 2 and s.state == "idle")
+    assert reasons == {"gpu_fault_child"}  # running -> gpu-fault (child) -> restarting
+    assert titles == ["Graphics driver error"]
+
+
+def test_a_faulted_child_given_up_is_announced_as_stopped_once(fake: Fake) -> None:
+    p = fake.proxy("fault,fault,idle", policy=RestartPolicy(backoff=(0.5,), max_failures=2))
+    p.start()
+    titles, reasons = tray_notices_until(
+        p, lambda s: s.state == "gpu-fault" and s.reason == "gave_up"
+    )
+    assert reasons == {"gpu_fault_child", "gave_up"}
+    assert titles == ["Graphics driver error", "Drawing has stopped"]
 
 
 def test_persistent_companion_loss_pauses_without_gpu_fault_or_review(

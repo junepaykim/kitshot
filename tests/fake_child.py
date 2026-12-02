@@ -6,7 +6,8 @@ so WorkerProxy can be tested without a worker loop.
 PLAN has one step per process start, comma-separated; the last step repeats:
 
     idle         reports "idle" and obeys commands: pause and stop end it, others are noted
-    fault[:ID]   reports drawing job ID (default: no job), then ends with a GPU fault
+    fault[:ID]   reports drawing job ID (default: no job), then "gpu-fault" (gpu_fault_child)
+                 for 0.2 s, then ends with a GPU fault
     die[:ID]     reports drawing job ID, writes to stderr and exits with code 3, saying nothing
     error        ends with an error that pauses the worker
     freed        reports a loaded model, then ends having freed the GPU
@@ -72,6 +73,7 @@ def status(state: str, detail: str = "", job_id: int | None = None, **extra: obj
                 "done": int(extra.get("done", 0)),  # type: ignore[call-overload]
                 "failed": 0,
                 "last_error": None,
+                "reason": str(extra.get("reason", "")),
             },
         }
     )
@@ -143,6 +145,10 @@ def main() -> None:
             obey(state)
         case "fault":
             status("running", "drawing", job_id)
+            # As WorkerService._fault does in a child: a passing status while the process ends,
+            # held long enough for a tray poll to see it (BUG-003).
+            status("gpu-fault", "starting again by itself", job_id, reason="gpu_fault_child")
+            time.sleep(0.2)
             exit_(
                 "fault",
                 "RuntimeError: CUDA error: an illegal memory access was encountered",

@@ -45,6 +45,10 @@ picture has been added for this long, so one run of drawing is one notification.
 FAULT_STATES = frozenset({"gpu-fault", "error", "restarting"})
 """Worker states shown with the fault dot."""
 PAUSED_STATES = frozenset({"paused", "stopped"})
+CHILD_FAULT_REASON = "gpu_fault_child"
+"""A worker process that faulted reports "gpu-fault" with this reason while it ends; its
+supervisor then starts it again ("restarting") or gives up ("gpu-fault", "gave_up"). Until
+then drawing has not stopped for good (BUG-003)."""
 
 PICTURES_ADVICE = "restart FM27 or reload the skin to see them."
 UPDATE_LOOK_SECONDS = 60.0
@@ -155,6 +159,8 @@ def describe_worker(worker: WorkerStatus | None) -> str:
             return "starting"
         case "restarting":
             return "restarting after a graphics driver error"
+        case "gpu-fault" if worker.reason == CHILD_FAULT_REASON:
+            return "graphics driver error, restarting"
         case "gpu-fault":
             return "drawing stopped: the graphics driver failed"
         case "error":
@@ -393,6 +399,10 @@ class AppController:
                 )
         elif new < 0:  # a counter that went back (cannot happen with one worker); start afresh
             self._announced_done = w.done
+        if w.state == "gpu-fault" and w.reason == CHILD_FAULT_REASON:
+            # The supervisor has not yet chosen between restarting and giving up; its choice
+            # is the news, so this passing state is neither announced nor remembered.
+            return [self._clipped(n) for n in out]
         previous, self._last_state = self._last_state, w.state
         if w.state != previous:
             if w.state == "restarting":
