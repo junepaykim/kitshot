@@ -118,7 +118,9 @@ def test_sync_reads_fm27s_photo_list_and_picks_pre_existing_players_without_one(
     (ours / "config.xml").write_bytes(config_xml(1002))
     config = env["config"].read_text(encoding="utf-8")
     off = "[no_photo]\n" + config.split("[no_photo]\n", 1)[1].split("enabled = false", 1)[0]
-    env["config"].write_text(config.replace(off + "enabled = false", off + "enabled = true"))
+    env["config"].write_text(
+        config.replace(off + "enabled = false", off + "enabled = true"), encoding="utf-8"
+    )
 
     code, text = run(env, "sync", source=FakeSource(snap))
     assert code == 0

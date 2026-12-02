@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -161,6 +162,32 @@ def test_companion_walks_archive_only_after_an_unclean_session(config_file, monk
         assert not partial.exists()
     with closing(Companion(paths.db_path, config_file)):
         cleanup.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path resolution")
+def test_worker_accepts_candidate_when_another_writer_creates_its_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.pipeline.draw_files import master_output_path
+
+    name = "masters/career/9/v001-candidates/a0c2.webp"
+    target = tmp_path.resolve() / name
+    original_resolve = Path.resolve
+
+    def resolve(path: Path, strict: bool = False) -> Path:
+        resolved = original_resolve(path, strict=strict)
+        if path == target and not target.parent.exists():
+            target.parent.mkdir(parents=True)
+            # Windows can retain the extended prefix if the parent appeared mid-lookup.
+            spelling = resolved.as_posix()
+            return Path(
+                "//?/UNC/" + spelling[2:] if spelling.startswith("//") else "//?/" + spelling
+            )
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    assert master_output_path(tmp_path, name) == target
+    assert target.parent.is_dir()
 
 
 def test_redirected_worker_output_cannot_replace_a_selected_master(tmp_path: Path) -> None:

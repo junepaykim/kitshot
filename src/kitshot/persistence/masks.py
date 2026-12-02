@@ -29,7 +29,12 @@ def digest(path: Path) -> str:
 
 def data_file(data_dir: Path, name: str, folder: str) -> Path:
     root = data_dir.resolve()
-    path = (root / name).resolve()
+    requested = root / name
+    path = requested.resolve()
+    if os.name == "nt" and path.drive != root.drive:
+        # If another writer creates the parent during resolve(), Windows can retain
+        # its extended path prefix. Resolve afresh before checking containment.
+        path = requested.resolve()
     if not path.is_relative_to(root / folder):
         raise ValueError(f"Invalid {folder} file: {name}")
     return path
