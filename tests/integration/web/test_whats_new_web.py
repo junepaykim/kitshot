@@ -207,6 +207,30 @@ def test_v040_upgrade_renders_all_note_groups_in_both_languages(
         assert opens(client)
         en = unescape(client.get("/players").text)
         ko = unescape(client.get("/players", headers=KOREAN_WINDOWS).text)
+    for page, heading, highlights in (
+        (
+            en,
+            "Three highlights at a glance",
+            [
+                "New My Club page",
+                "Upload your own portraits",
+                "Much faster image generation",
+            ],
+        ),
+        (
+            ko,
+            "바쁜 현대인을 위한 3줄 요약",
+            [
+                "내 구단 페이지 추가",
+                "개인 선수 화면에서 사진 직접 등록 기능 추가",
+                "이미지 생성 속도 대폭 증가",
+            ],
+        ),
+    ):
+        body = page.split('<div class="wn-body">', 1)[1]
+        first_group = re.search(r"<h3>(.*?)</h3>\s*<ul>(.*?)</ul>", body, re.DOTALL)
+        assert first_group and first_group[1] == heading
+        assert re.findall(r"<li>(.*?)</li>", first_group[2]) == highlights
     for heading in ("What's new in v0.4.0", "New", "Improved", "Default changes", "Fixed", "Notes"):
         assert f">{heading}" in en or heading in en
     for heading in ("v0.4.0 새로운 점", "새 기능", "개선", "기본 설정 변경", "수정", "참고 사항"):

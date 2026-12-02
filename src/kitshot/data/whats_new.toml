@@ -1,5 +1,5 @@
 # What's new in each release, shown once after an update (and from the version in the sidebar).
-# Short, user-facing lines only, in English ("en") and Korean ("ko"); groups: new, improved,
+# Short, user-facing lines only, in English ("en") and Korean ("ko"); groups: summary, new, improved,
 # changed, fixed, notes. A release with no lines opens no window. Newest first; keep `version`
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
@@ -8,6 +8,11 @@ version = "0.4.0"
 date = "2026-12-01"
 
 [release.en]
+summary = [
+  "New My Club page",
+  "Upload your own portraits",
+  "Much faster image generation",
+]
 new = [
   "My Club page: manage First Team, Youth, Loans, Staff, and Academy Alumni in one place with search, filters, sorting, and bulk actions. You can also set squads to Manual only (-), check club kits, and redraw portraits made with older kit info in one click.",
   "Use your own portraits (Custom portraits): drag and drop a JPG, PNG, or WebP photo onto a portrait (or search by name or FM ID), crop and zoom, preview the FM thumbnail, and optionally remove the background. Saved custom photos stay locked from AI redraws and aging until removed.",
@@ -40,6 +45,11 @@ notes = [
 ]
 
 [release.ko]
+summary = [
+  "내 구단 페이지 추가",
+  "개인 선수 화면에서 사진 직접 등록 기능 추가",
+  "이미지 생성 속도 대폭 증가",
+]
 new = [
   "내 구단 페이지 추가: 전체·1군·유스·임대·스태프·유스 출신을 한곳에서 검색·필터·정렬하고 일괄 작업할 수 있습니다. 팀별로 ‘선택한 선수만 (-)’을 설정하거나, 구단 유니폼 정보 확인 및 예전 유니폼 초상화 일괄 다시 그리기도 지원합니다.",
   "내 사진 직접 등록 (커스텀 초상화): JPG·PNG·WebP 사진을 선수 초상화 위에 끌어다 놓거나 이름·FM 고유 ID로 검색해 등록할 수 있습니다. 정사각형 크롭·확대, FM 썸네일 미리보기, 배경 제거를 지원하며, 저장한 사진은 커스텀 해제 전까지 AI 재생성·노화 업데이트에 덮어쓰이지 않습니다.",

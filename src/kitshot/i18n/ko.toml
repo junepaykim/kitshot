@@ -1362,6 +1362,7 @@ all = "이전 버전"
 ok = "확인"
 
 [whats_new.kind]
+summary = "바쁜 현대인을 위한 3줄 요약"
 new = "새 기능"
 improved = "개선"
 changed = "기본 설정 변경"

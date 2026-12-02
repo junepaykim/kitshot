@@ -1362,6 +1362,7 @@ all = "Older releases"
 ok = "Got it"
 
 [whats_new.kind]
+summary = "Three highlights at a glance"
 new = "New"
 improved = "Improved"
 changed = "Default changes"
