@@ -637,7 +637,7 @@ wheels = [
 
 [[package]]
 name = "kitshot"
-version = "0.4.0"
+version = "0.4.1"
 source = { editable = "." }
 dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
