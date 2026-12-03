@@ -1188,6 +1188,8 @@ card = "Card"
 no_cuda = "no CUDA graphics card"
 why = "Why"
 ask_again = "Ask the card again"
+vc_runtime = "The Microsoft Visual C++ runtime is missing or too old, so pictures cannot be made yet. Install it, then restart Kitshot."
+vc_runtime_link = "Download"
 preset_heading = "Preset: {title}"
 tip = "Who gets a picture never changes here: a smaller card is slower, it does not draw fewer people. Pictures already made stay as they are."
 apply = { one = "Apply this {count:,} change", other = "Apply these {count:,} changes" }
@@ -1331,6 +1333,7 @@ not_saved = "Not saved: {error}"
 
 [msg.hardware]
 no_card = "Nothing changed: no CUDA graphics card ({why})."
+vc_runtime = "Nothing changed: the Microsoft Visual C++ runtime is missing or too old. Install it from {url}, then restart Kitshot."
 suits = "Nothing to change: the settings already suit the {card}."
 configured = "Auto-configured for the {card} ({preset}). {outcome} Undo puts it all back."
 

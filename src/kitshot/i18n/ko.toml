@@ -1188,6 +1188,8 @@ card = "그래픽카드"
 no_cuda = "CUDA 그래픽카드 없음"
 why = "이유"
 ask_again = "다시 확인"
+vc_runtime = "Microsoft Visual C++ 런타임이 없거나 오래되어 아직 그림을 만들 수 없습니다. 설치한 뒤 Kitshot을 다시 시작하세요."
+vc_runtime_link = "내려받기"
 preset_heading = "프리셋: {title}"
 tip = "여기서는 누가 그림을 받는지가 바뀌지 않습니다. 그래픽카드가 작으면 느려질 뿐, 그리는 사람이 줄지는 않습니다. 이미 생성한 그림도 그대로입니다."
 apply = "변경 {count:,}개 적용"
@@ -1331,6 +1333,7 @@ not_saved = "저장하지 못했습니다: {error}"
 
 [msg.hardware]
 no_card = "바꾸지 않았습니다. CUDA 그래픽카드가 없습니다({why})."
+vc_runtime = "바꾸지 않았습니다. Microsoft Visual C++ 런타임이 없거나 오래됐습니다. {url} 에서 설치한 뒤 Kitshot을 다시 시작하세요."
 suits = "바꿀 것이 없습니다. 이미 {card}에 맞는 설정입니다."
 configured = "{card}에 맞게 자동 설정했습니다({preset}). {outcome} 실행 취소로 모두 되돌릴 수 있습니다."
 

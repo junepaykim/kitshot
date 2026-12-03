@@ -83,7 +83,11 @@ def _card_step(f: Facts) -> Step | None:
     if f.card is None:
         return Step("gpu", WORKING)
     if not f.card.has_gpu:
-        return Step("gpu", PROBLEM, {"why": f.card.reason})
+        return Step(
+            "gpu",
+            PROBLEM,
+            {"why": f.card.reason, "problem": f.card.problem, "url": hardware.VC_RUNTIME_URL},
+        )
     preset = hardware.recommend(f.card.vram_gib)
     data = {"card": f.card.name, "gib": round(f.card.vram_gib or 0), "preset": preset.name}
     changes = hardware.changes(preset, f.current_values)

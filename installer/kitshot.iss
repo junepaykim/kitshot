@@ -87,6 +87,9 @@ en.CleanupContinue=Continue
 en.CleanupChecking=Checking what Kitshot keeps on this PC...
 en.CleanupRunning=Deleting what you chose...
 en.CleanupFailed=These could not be deleted. You can delete them yourself:%n%n%1
+en.RuntimeTitle=Microsoft Visual C++ runtime
+en.RuntimeNote=Kitshot needs it to draw pictures. Windows asks for permission to install it.
+en.RuntimeFailed=The Microsoft Visual C++ runtime was not installed. Kitshot needs it to draw pictures.%n%nInstall it later from %1, then start Kitshot again.
 #if FileExists(KoreanIsl)
 ko.DesktopIcon=바탕 화면에 바로 가기 만들기
 ko.StartNow=지금 Kitshot 시작(처음 시작할 때 Python과 라이브러리 약 3GB를 설치합니다)
@@ -105,6 +108,9 @@ ko.CleanupContinue=계속
 ko.CleanupChecking=Kitshot이 이 PC에 둔 파일을 확인하는 중...
 ko.CleanupRunning=고른 항목을 지우는 중...
 ko.CleanupFailed=다음 항목은 지우지 못했습니다. 직접 지우셔도 됩니다.%n%n%1
+ko.RuntimeTitle=Microsoft Visual C++ 런타임
+ko.RuntimeNote=그림을 그리려면 필요합니다. 설치할 때 Windows가 권한을 묻습니다.
+ko.RuntimeFailed=Microsoft Visual C++ 런타임을 설치하지 못했습니다. 그림을 그리려면 필요합니다.%n%n나중에 %1 에서 설치한 뒤 Kitshot을 다시 시작하세요.
 #endif
 
 [Tasks]
@@ -137,6 +143,62 @@ Type: files; Name: "{userdesktop}\Kitshot.lnk"
 Type: files; Name: "{userprograms}\Kitshot.lnk"
 
 [Code]
+{ BUG-012: PyTorch's DLLs need a Microsoft Visual C++ runtime from late 2023 or later
+  (torch_cpu.dll imports vcruntime140_threads.dll), which neither PyTorch nor Python ships. Setup
+  itself needs no administrator, so only a PC whose System32 lacks one of these files sees
+  anything: the download, then Windows' administrator prompt. A PC that has them sees nothing
+  new, and so does a silent install. The names are setup/hardware.py's VC_RUNTIME_DLLS. }
+const
+  RuntimeUrl = 'https://aka.ms/vc14/vc_redist.x64.exe';
+
+var
+  RuntimePage: TDownloadWizardPage;
+
+function RuntimeMissing(): Boolean;
+begin
+  Result := not (FileExists(ExpandConstant('{sys}\vcruntime140.dll'))
+    and FileExists(ExpandConstant('{sys}\vcruntime140_1.dll'))
+    and FileExists(ExpandConstant('{sys}\vcruntime140_threads.dll'))
+    and FileExists(ExpandConstant('{sys}\msvcp140.dll'))
+    and FileExists(ExpandConstant('{sys}\msvcp140_atomic_wait.dll')));
+end;
+
+procedure InitializeWizard();
+begin
+  RuntimePage := CreateDownloadPage(CustomMessage('RuntimeTitle'), CustomMessage('RuntimeNote'), nil);
+end;
+
+{ After Ready, before the files: Microsoft's redistributable over HTTPS, run elevated (Windows
+  shows its publisher). Any failure, a declined prompt included, is told once and setup goes on:
+  Kitshot's graphics card check names the runtime again. }
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Code: Integer;
+begin
+  Result := True;
+  if (CurPageID <> wpReady) or WizardSilent() or not RuntimeMissing() then
+    Exit;
+  RuntimePage.Clear;
+  RuntimePage.Add(RuntimeUrl, 'vc_redist.x64.exe', '');
+  RuntimePage.Show;
+  try
+    try
+      RuntimePage.Download;
+      if not ShellExec('runas', ExpandConstant('{tmp}\vc_redist.x64.exe'),
+                       '/install /passive /norestart', '', SW_SHOW, ewWaitUntilTerminated, Code) then
+        Log('Visual C++ runtime not started: ' + SysErrorMessage(Code))
+      else
+        Log('Visual C++ runtime installer exit code: ' + IntToStr(Code));
+    except
+      Log('Visual C++ runtime download failed: ' + GetExceptionMessage);
+    end;
+  finally
+    RuntimePage.Hide;
+  end;
+  if RuntimeMissing() then
+    MsgBox(FmtMessage(CustomMessage('RuntimeFailed'), [RuntimeUrl]), mbInformation, MB_OK);
+end;
+
 { What else the uninstaller deletes (user, 2026-11-29). Kitshot itself lists the items with their
   sizes (`python -m kitshot.setup.cleanup --out FILE`: one line per item, key TAB size TAB folder)
   and deletes those ticked but the data folder, which goes here once the program is gone. The

@@ -12,7 +12,7 @@
   {% else %}
     <table class="kv">
       <tr><th>{{ t("hardware.card") }}</th><td>{% if card.has_gpu %}<strong>{{ card.name }}</strong>, {{ "%.1f"|format(card.vram_gib) }} GiB{% else %}<span class="bad">{{ t("hardware.no_cuda") }}</span>{% endif %}</td></tr>
-      {% if not card.has_gpu %}<tr><th>{{ t("hardware.why") }}</th><td>{{ card.reason }}</td></tr>{% endif %}
+      {% if not card.has_gpu %}<tr><th>{{ t("hardware.why") }}</th><td>{% if card.problem == "vc_runtime" %}{{ t("hardware.vc_runtime") }} <a href="{{ vc_runtime_url }}" target="_blank" rel="noopener noreferrer">{{ t("hardware.vc_runtime_link") }}</a><br><span class="muted small">{{ card.reason }}</span>{% else %}{{ card.reason }}{% endif %}</td></tr>{% endif %}
       {% if card.torch %}<tr><th>torch</th><td>{{ card.torch }}, CUDA {{ card.cuda or t("common.none") }}</td></tr>{% endif %}
     </table>
     <p class="small"><a href="/hardware?again=1">{{ t("hardware.ask_again") }}</a></p>

@@ -764,6 +764,22 @@ def test_the_installer_script_agrees_with_the_app() -> None:
     assert r'Name: "{app}\data"' not in text.split("[UninstallDelete]")[1].split("[Code]")[0]
 
 
+def test_the_installer_checks_the_runtime_the_app_names() -> None:
+    """BUG-012: setup installs the Visual C++ runtime only where System32 lacks it, and never
+    in a silent install; the files and the link are the app's."""
+    from kitshot.setup import hardware
+
+    text = (ROOT / "installer/kitshot.iss").read_text(encoding="utf-8-sig")
+    check = text.split("function RuntimeMissing(): Boolean;")[1].split("end;")[0]
+    assert set(re.findall(r"\{sys\}\\([a-z0-9_]+\.dll)", check)) == set(hardware.VC_RUNTIME_DLLS)
+    assert f"RuntimeUrl = '{hardware.VC_RUNTIME_URL}';" in text
+    assert "if (CurPageID <> wpReady) or WizardSilent() or not RuntimeMissing() then" in text
+    assert text.count("ShellExec('runas'") == 1
+    for lang in ("en", "ko"):
+        for key in ("RuntimeTitle", "RuntimeNote", "RuntimeFailed"):
+            assert f"{lang}.{key}=" in text
+
+
 def test_the_app_holds_one_installer_mutex(monkeypatch: pytest.MonkeyPatch) -> None:
     import ctypes
     from unittest.mock import Mock

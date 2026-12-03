@@ -15,7 +15,9 @@ transformer off the card during text encoding and needs about 5.9 GiB for render
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -30,6 +32,24 @@ cold disk."""
 
 PRESET_KEYS = tuple(QUALITY["high"])
 
+VC_RUNTIME = "vc_runtime"
+"""`Hardware.problem` when torch's DLLs could not load and Windows lacks the Visual C++ runtime."""
+
+VC_RUNTIME_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
+"""Microsoft's link to its current x64 Visual C++ Redistributable; the installer uses it too."""
+
+VC_RUNTIME_DLLS = (
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "vcruntime140_threads.dll",
+    "msvcp140.dll",
+    "msvcp140_atomic_wait.dll",
+)
+"""The Visual C++ runtime files torch 2.15's DLLs import and neither torch nor Python ships
+(BUG-012). `torch_cpu.dll` imports `vcruntime140_threads.dll`, new in late 2023 (14.38), so an
+older runtime fails `import torch` with WinError 126 naming `shm.dll`. The installer checks the
+same names (installer/kitshot.iss, RuntimeMissing)."""
+
 
 @dataclass(frozen=True, slots=True)
 class Hardware:
@@ -40,6 +60,8 @@ class Hardware:
     """Why there is no CUDA card to draw on."""
     torch: str | None = None
     cuda: str | None = None
+    problem: str | None = None
+    """A cause the pages explain and say how to fix: `VC_RUNTIME`, or None."""
 
     @property
     def has_gpu(self) -> bool:
@@ -72,7 +94,18 @@ class Hardware:
             reason=str(data["reason"]) if data.get("reason") else None,
             torch=str(data["torch"]) if data.get("torch") else None,
             cuda=str(data["cuda"]) if data.get("cuda") else None,
+            problem=str(data["problem"]) if data.get("problem") else None,
         )
+
+
+def missing_vc_runtime(system_dir: Path | None = None) -> list[str]:
+    """The `VC_RUNTIME_DLLS` missing from Windows' System32, or from `system_dir`; none
+    elsewhere than Windows, which needs no such runtime."""
+    if system_dir is None:
+        if sys.platform != "win32":
+            return []
+        system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    return [name for name in VC_RUNTIME_DLLS if not (system_dir / name).is_file()]
 
 
 def detect() -> Hardware:
@@ -83,7 +116,18 @@ def detect() -> Hardware:
         prepare_environment()
         import torch
     except Exception as exc:  # noqa: BLE001 - no torch, or a broken one
-        return Hardware(reason=f"torch could not be loaded: {type(exc).__name__}: {exc}")
+        failed = f"{type(exc).__name__}: {exc}"
+        # WinError 126: a DLL torch needs was not found. Named only when the files are absent.
+        missing = missing_vc_runtime() if getattr(exc, "winerror", None) == 126 else []
+        if missing:
+            return Hardware(
+                reason=(
+                    "the Microsoft Visual C++ runtime is missing or too old"
+                    f" (no {', '.join(missing)}): {failed}"
+                ),
+                problem=VC_RUNTIME,
+            )
+        return Hardware(reason=f"torch could not be loaded: {failed}")
     version = getattr(torch, "__version__", None)
     cuda = getattr(getattr(torch, "version", None), "cuda", None)
     try:

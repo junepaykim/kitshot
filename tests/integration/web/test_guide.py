@@ -22,6 +22,7 @@ from kitshot.persistence.settings import DEFAULTS_PATH, load_defaults, load_sett
 from kitshot.runtime.contracts import WorkerStatus
 from kitshot.runtime.sync_service import SyncService
 from kitshot.runtime.worker_service import WorkerService
+from kitshot.setup import hardware
 from kitshot.setup.hardware import Hardware
 from kitshot.setup.models import ModelsStatus, files_for
 from kitshot.web import guide
@@ -213,6 +214,29 @@ def test_the_cards_suggestion_is_applied_from_the_guide(tmp_path: Path) -> None:
     r = client.post("/settings/auto-configure", data={"next": "/"})
     assert r.status_code == 303 and r.headers["location"].startswith("/?msg=")
     assert "Fake 8 GB, 8 GB: the settings suit it." in client.get("/status").text
+
+
+def test_a_missing_vc_runtime_says_what_to_install(tmp_path: Path) -> None:
+    """BUG-012: the guide, the card page and auto-configure name the runtime and its link."""
+    card = Hardware(
+        reason="the Microsoft Visual C++ runtime is missing or too old (no vcruntime140_threads.dll)",
+        problem=hardware.VC_RUNTIME,
+    )
+    client, _, _ = make_client(tmp_path, lambda: card)
+    for _ in range(50):
+        page = client.get("/status").text
+        if "Visual C++" in page:
+            break
+    head = step_head(page, "Graphics card")
+    assert "Visual C++ runtime is missing or too old" in head and hardware.VC_RUNTIME_URL in head
+    assert "No NVIDIA graphics card" not in head
+    korean = client.get("/status", headers=KOREAN_WINDOWS).text
+    assert "Microsoft Visual C++ 런타임이 없거나 오래되어" in korean
+    shown = client.get("/hardware").text
+    assert f'href="{hardware.VC_RUNTIME_URL}"' in shown and "vcruntime140_threads.dll" in shown
+    r = client.post("/settings/auto-configure")
+    assert r.status_code == 303 and r.headers["location"].startswith("/hardware?err=")
+    assert hardware.VC_RUNTIME_URL in client.get(r.headers["location"]).text
 
 
 def test_pages_share_one_background_card_check(tmp_path: Path) -> None:

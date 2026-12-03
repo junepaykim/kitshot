@@ -18,6 +18,7 @@
           {% if s.state == "working" %}{{ t("guide.gpu.asking") }}
           {% elif s.state == "done" %}{{ t("guide.gpu.fine", card=s.data.card, gib=s.data.gib) }}
           {% elif s.state == "ask" %}{{ t("guide.gpu.suggest", card=s.data.card, gib=s.data.gib, count=s.data.lines|length) }}
+          {% elif s.data.problem == "vc_runtime" %}{{ t("hardware.vc_runtime") }} <a href="{{ s.data.url }}" target="_blank" rel="noopener noreferrer">{{ t("hardware.vc_runtime_link") }}</a>
           {% else %}{{ t("guide.gpu.none") }}{% endif %}
         {%- elif s.key == "models" %}
           {% if s.state == "done" %}{{ t("guide.models.done") }}

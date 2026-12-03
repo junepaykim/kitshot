@@ -178,6 +178,63 @@ def test_detect_without_torch_is_an_answer_not_an_error(monkeypatch: pytest.Monk
     assert not found.has_gpu and "torch could not be loaded" in (found.reason or "")
 
 
+def test_a_card_problem_survives_json() -> None:
+    card = Hardware(reason="no vcruntime140_threads.dll", problem=hardware.VC_RUNTIME)
+    assert Hardware.from_json(json.loads(json.dumps(card.to_json()))) == card
+    assert Hardware.from_json({"name": None, "reason": "old answer"}).problem is None
+
+
+def test_missing_vc_runtime_names_the_absent_files(tmp_path: Path) -> None:
+    for name in hardware.VC_RUNTIME_DLLS:
+        (tmp_path / name).write_bytes(b"")
+    assert hardware.missing_vc_runtime(tmp_path) == []
+    (tmp_path / "vcruntime140_threads.dll").unlink()
+    assert hardware.missing_vc_runtime(tmp_path) == ["vcruntime140_threads.dll"]
+
+
+class DllNotFound(OSError):
+    """Windows' OSError for a DLL that could not be found (WinError 126)."""
+
+    winerror = 126
+
+
+def failing_torch(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> None:
+    real_import = builtins.__import__
+
+    def broken(name: str, *args: object, **kw: object) -> object:
+        if name == "torch":
+            raise exc
+        return real_import(name, *args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    monkeypatch.setattr(builtins, "__import__", broken)
+
+
+def test_detect_names_a_missing_vc_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BUG-012: an old runtime fails torch's DLLs with WinError 126 naming shm.dll."""
+    error = DllNotFound(r'Error loading "D:\Kitshot\.venv\Lib\site-packages\torch\lib\shm.dll"')
+    failing_torch(monkeypatch, error)
+    monkeypatch.setattr(hardware, "missing_vc_runtime", lambda: ["vcruntime140_threads.dll"])
+    found = hardware.detect()
+    assert not found.has_gpu and found.problem == hardware.VC_RUNTIME
+    assert "no vcruntime140_threads.dll" in (found.reason or "")
+    assert "shm.dll" in (found.reason or "")
+
+
+def test_detect_does_not_blame_a_runtime_that_is_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    failing_torch(monkeypatch, DllNotFound("Error loading shm.dll"))
+    monkeypatch.setattr(hardware, "missing_vc_runtime", list)
+    found = hardware.detect()
+    assert found.problem is None and "torch could not be loaded" in (found.reason or "")
+
+    def never() -> list[str]:
+        raise AssertionError("only WinError 126 looks for the runtime")
+
+    failing_torch(monkeypatch, ImportError("No module named 'torch'"))
+    monkeypatch.setattr(hardware, "missing_vc_runtime", never)
+    assert hardware.detect().problem is None
+
+
 def test_detect_with_a_torch_without_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
     import types
 

@@ -359,6 +359,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     card=found,
                     preset=preset,
                     lines=lines,
+                    vc_runtime_url=hardware.VC_RUNTIME_URL,
                 )
             finally:
                 conn.close()
@@ -376,6 +377,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         t = await run_in_threadpool(deps.translator, request)
 
         def run() -> Response:
+            if found is not None and found.problem == hardware.VC_RUNTIME:
+                return _redirect(
+                    "/hardware", err=t("msg.hardware.vc_runtime", url=hardware.VC_RUNTIME_URL)
+                )
             if found is None or not found.has_gpu:
                 why = found.reason if found else t("hardware.cannot_ask")
                 return _redirect("/hardware", err=t("msg.hardware.no_card", why=why))
