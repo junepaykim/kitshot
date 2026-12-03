@@ -49,13 +49,21 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         career = load_career(conn)
         settings = settings_now(conn)
         hide = settings.display.hide_abilities
+        filters_asked = PlayerPageFilter.from_query(request.query_params, hide_abilities=hide)
+        ranks = (
+            queries.old_kit_ranks(conn, career.id, settings)
+            if career and filters_asked.picture == "old_kit"
+            else None
+        )
         f, rows, total, pages = filters.one_page(
             lambda asked: (
-                player_queries.players_page(conn, career.id, asked, hide_abilities=hide)
+                player_queries.players_page(
+                    conn, career.id, asked, hide_abilities=hide, kit_ranks=ranks
+                )
                 if career
                 else ([], 0)
             ),
-            PlayerPageFilter.from_query(request.query_params, hide_abilities=hide),
+            filters_asked,
             player_queries.PER_PAGE,
         )
         club_name = None
@@ -68,7 +76,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         everyone = None
         searched = f.q or f.club or f.club_id is not None or not total
         if career is not None and f.shown == "targets" and searched:
-            everyone = player_queries.player_count(conn, career.id, replace(f, shown="everyone"))
+            everyone = player_queries.player_count(
+                conn, career.id, replace(f, shown="everyone"), ranks
+            )
         return page(
             request,
             "players.html",

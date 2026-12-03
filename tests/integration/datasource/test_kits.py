@@ -283,6 +283,36 @@ def write_report(data_dir: Path, *rows: dict, generated: str | None = None) -> P
     return path
 
 
+def test_bulk_ranks_reuse_sources_and_keep_readable_kits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = tmp_path / "fm"
+    game_db.install(install, game_db.CLUBS)
+    report = write_report(tmp_path, estimate(UNKNOWN_CLUB, "sky"))
+    club_ids = {688, 679, 1708, UNKNOWN_CLUB, *range(30)}
+    worker = load_kits(data_dir=tmp_path, install_dir=install)
+    ranks = {"table": 2, "game": 2, "catalog": 1, "bundled": 1, "fallback": 0}
+    expected = {club: ranks[worker.kit_for(club, False)[1]] for club in club_ids}
+    game = Mock(wraps=kit_sources.load_game_kits)
+    monkeypatch.setattr(kit_sources, "load_game_kits", game)
+
+    def lookup(clubs: set[int]) -> dict[int, int]:
+        return kit_sources.club_kit_ranks(clubs, data_dir=tmp_path, install_dir=install)
+
+    assert lookup(club_ids) == {club: rank for club, rank in expected.items() if rank}
+    for club, rank in expected.items():
+        assert lookup({club}).get(club, 0) == rank
+    game.assert_called_once()
+    report.write_text("broken", encoding="utf-8")
+    assert UNKNOWN_CLUB not in lookup(club_ids)
+    assert lookup({1708}) == {1708: 2}
+    assert lookup({679}) == {679: expected[679]}
+    broken_table = tmp_path / "kits.toml"
+    broken_table.write_text("broken", encoding="utf-8")
+    monkeypatch.setattr(kit_sources, "KITS_PATH", broken_table)
+    assert lookup({1708}) == {1708: 2}
+
+
 def test_the_table_comes_before_the_catalog(tmp_path: Path) -> None:
     write_report(tmp_path, estimate(688, "red"), estimate(602, "red"))
     kits = load_kits(ROOT / "config" / "kits.toml", data_dir=tmp_path, bundled=False)

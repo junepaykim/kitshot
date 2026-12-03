@@ -435,6 +435,14 @@ KIT_SOURCES = tuple(dict.fromkeys(_KIT_SOURCE_MAP.values()))
 """Kit provenance labels for the My Club kit strip."""
 
 
+def old_kit_ranks(conn: sqlite3.Connection, career_id: int, settings: Settings) -> dict[int, int]:
+    return kits.club_kit_ranks(
+        player_queries.kit_candidate_clubs(conn, career_id),
+        data_dir=settings.paths.data_dir,
+        install_dir=settings.paths.fm_install_dir,
+    )
+
+
 def managed_club_kit(club_id: int | None, settings: Settings) -> dict[str, Any]:
     """Resolve the managed club's home and goalkeeper kit summary safely.
 

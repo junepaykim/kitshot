@@ -167,8 +167,8 @@ def _setup_world(
         (cid, ids["youth_newgen"]),
     )
     conn.execute(
-        "UPDATE jobs SET status = 'done' WHERE career_id = ? AND unique_id = ?",
-        (cid, ids["youth_newgen"]),
+        "UPDATE jobs SET status = 'done' WHERE career_id = ? AND unique_id IN (?, ?, ?)",
+        (cid, ids["youth_newgen"], ids["ft_old_kit"], ids["alumni_newgen"]),
     )
     # Give youth_manual a failed job so it is in review; cancel its active queued job if any.
     conn.execute(
@@ -218,7 +218,8 @@ def test_tab_partitions_counts_and_summary(
     assert counts["alumni"] == cq.TabCount(applied=1, total=1)
     assert counts["all"] == cq.TabCount(applied=7, total=10)
 
-    summary = cq.club_summary(conn, cid)
+    ranks = {MY_CLUB: 2, ABROAD: 2}
+    summary = cq.club_summary(conn, cid, ranks)
     # Managed tabs total = 5 + 2 + 1 + 2 = 10 (alumni excluded!)
     assert summary.total == 10
     assert summary.applied == 7  # 3 + 2 + 0 + 2
@@ -226,7 +227,43 @@ def test_tab_partitions_counts_and_summary(
     assert summary.review == 2  # youth_newgen (flagged) + youth_manual (failed)
     assert summary.old_kit == 1  # ft_old_kit only (alumni_newgen excluded)
     assert summary.queued > 0
-    assert cq.old_kit_uids(conn, cid) == [ids["ft_old_kit"]]
+    assert cq.old_kit_uids(conn, cid, ranks) == [ids["ft_old_kit"]]
+
+
+def test_old_kit_agrees_across_roster_summary_and_redraw_targets(
+    conn: sqlite3.Connection, settings: Settings, tmp_path: Path
+) -> None:
+    cid, ids = _setup_world(conn, settings, tmp_path)
+    uid = ids["ft_old_kit"]
+    # Loaned out: only the loan club's current kit can improve this picture.
+    conn.execute(
+        "UPDATE players SET club_id = ?, loan_parent_club_id = ? WHERE unique_id = ?",
+        (RIVAL, MY_CLUB, uid),
+    )
+    f = cq.ClubFilter(tab="all", status="old_kit", q="Delta")
+
+    def check(ranks: dict[int, int], expected: bool) -> None:
+        targets = [uid] if expected else []
+        assert cq.old_kit_uids(conn, cid, ranks) == targets
+        assert cq.club_summary(conn, cid, ranks).old_kit == len(targets)
+        assert cq.club_member(conn, cid, uid, ranks)["old_kit"] is expected
+        assert [r["unique_id"] for r in cq.club_roster(conn, cid, f, ranks)] == targets
+        assert cq.roster_membership(conn, cid, f, uid, ranks) == (len(targets), expected)
+
+    estimate = {MY_CLUB: 2, RIVAL: 1}
+    exact = {RIVAL: 2}
+    check({MY_CLUB: 2}, False)
+    check(estimate, True)
+    conn.execute(
+        "UPDATE images SET render = ? WHERE unique_id = ?", ('{"kit_source":"catalog"}', uid)
+    )
+    check(estimate, False)
+    check(exact, True)
+    for status in ("queued", "running", "failed"):
+        conn.execute("UPDATE jobs SET status = ? WHERE unique_id = ?", (status, uid))
+        check(exact, status == "failed")
+    conn.execute("UPDATE images SET render = ? WHERE unique_id = ?", ('{"kit_source":"game"}', uid))
+    check(exact, False)
 
 
 def test_all_roster_combines_active_sections_and_retains_each_members_tab(
@@ -290,9 +327,10 @@ def test_roster_filters_search_sort_and_member_lookup(
     assert [
         r["unique_id"] for r in cq.club_roster(conn, cid, cq.ClubFilter(status="photo_protected"))
     ] == [ids["ft_photo"]]
-    assert [r["unique_id"] for r in cq.club_roster(conn, cid, cq.ClubFilter(status="old_kit"))] == [
-        ids["ft_old_kit"]
-    ]
+    assert [
+        r["unique_id"]
+        for r in cq.club_roster(conn, cid, cq.ClubFilter(status="old_kit"), {MY_CLUB: 1})
+    ] == [ids["ft_old_kit"]]
     assert [
         r["unique_id"] for r in cq.club_roster(conn, cid, cq.ClubFilter(status="no_picture"))
     ] == [ids["ft_applied"], ids["ft_photo"], ids["ft_unapplied"]]

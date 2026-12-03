@@ -71,10 +71,10 @@ def _summary_json(summary: club_queries.ClubSummary) -> dict[str, int]:
     }
 
 
-def _counts(conn: sqlite3.Connection, career_id: int) -> dict[str, Any]:
+def _counts(conn: sqlite3.Connection, career_id: int, ranks: dict[int, int]) -> dict[str, Any]:
     return {
         "tab_counts": _tab_counts_json(club_queries.tab_counts(conn, career_id)),
-        "summary_counts": _summary_json(club_queries.club_summary(conn, career_id)),
+        "summary_counts": _summary_json(club_queries.club_summary(conn, career_id, ranks)),
     }
 
 
@@ -142,6 +142,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         conn: sqlite3.Connection,
         career: Career,
         member: dict[str, Any],
+        ranks: dict[int, int],
         back: str,
         t: Translator,
     ) -> dict[str, Any]:
@@ -153,8 +154,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             hide_abilities=settings.display.hide_abilities,
         )
         uid = member["unique_id"]
-        count, visible = club_queries.roster_membership(conn, career.id, filters, uid)
-        counts = _counts(conn, career.id)
+        count, visible = club_queries.roster_membership(conn, career.id, filters, uid, ranks)
+        counts = _counts(conn, career.id, ranks)
         state, state_label = _member_state(member, t)
         member.update(state=state, state_label=state_label)
         photo_status = photo_index.status(conn)
@@ -199,8 +200,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             club_name = (managed[1] if managed and managed[1] else None) or career.display_name
             kit = queries.managed_club_kit(club_id, settings)
             tabs = club_queries.tab_counts(conn, career.id)
-            summary = club_queries.club_summary(conn, career.id)
-            rows = club_queries.club_roster(conn, career.id, f)
+            ranks = queries.old_kit_ranks(conn, career.id, settings)
+            summary = club_queries.club_summary(conn, career.id, ranks)
+            rows = club_queries.club_roster(conn, career.id, f, ranks)
             translator = translator_for(request, settings)
             for row in rows:
                 row["state"], row["state_label"] = _member_state(row, translator)
@@ -276,7 +278,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             )
             if r.skipped:
                 raise ManualError(r.skipped[0][1])
-            member = club_queries.club_member(conn, career.id, uid)
+            ranks = queries.old_kit_ranks(conn, career.id, settings_now(conn))
+            member = club_queries.club_member(conn, career.id, uid, ranks)
             if mode == "apply":
                 eff_group = (member["group_name"] if member else None) or group or "b"
                 key = "msg.club.applied_queued" if r.queued else "msg.club.applied_ready"
@@ -285,7 +288,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 message = t("msg.club.unapplied" if mode == "unapply" else "msg.club.auto_reset")
             payload = {"ok": True, "message": message}
             if back is not None and member is not None:
-                payload.update(member_response(request, conn, career, member, back, t))
+                payload.update(member_response(request, conn, career, member, ranks, back, t))
             return 200, payload
 
         return await _answer(request, form, toggle)
@@ -301,8 +304,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         ) -> _Reply:
             settings = settings_now(conn)
             fresh = partial(settings_now, conn)
+            ranks = queries.old_kit_ranks(conn, career.id, settings)
             if action == "redraw-old-kit":
-                uids = club_queries.old_kit_uids(conn, career.id)
+                uids = club_queries.old_kit_uids(conn, career.id, ranks)
                 if uids:
                     r = manual.new_pictures(
                         conn, career.id, uids, settings, active_only=True, read_settings=fresh
@@ -346,15 +350,15 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 if back is not None and len(uids) == 1:
                     if r is not None and r.skipped:
                         raise ManualError(r.skipped[0][1])
-                    member = club_queries.club_member(conn, career.id, uids[0])
+                    member = club_queries.club_member(conn, career.id, uids[0], ranks)
                     if member is not None:
                         return 200, {
                             "ok": True,
                             "message": message,
-                            **member_response(request, conn, career, member, back, t),
+                            **member_response(request, conn, career, member, ranks, back, t),
                         }
 
-            return 200, {"ok": True, "message": message, **_counts(conn, career.id)}
+            return 200, {"ok": True, "message": message, **_counts(conn, career.id, ranks)}
 
         return await _answer(request, form, edit)
 
@@ -415,7 +419,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "changed": outcome.changed,
                 "reload": outcome.changed,
                 "message": message,
-                **_counts(conn, career.id),
+                **_counts(
+                    conn, career.id, queries.old_kit_ranks(conn, career.id, outcome.settings)
+                ),
             }
 
         return await _answer(request, form, save)

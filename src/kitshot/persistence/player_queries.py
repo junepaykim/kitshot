@@ -100,13 +100,41 @@ class PlayerFilter:
     page: int = 1
 
 
-# A current picture drawn before FM27's own kits were read (or for a club they lack): the
-# fallback kit, or the colours estimated from FM27's kit image, which carry no pattern. A
-# picture's render records where its kit came from (`kit_source`); the oldest only `kit_known`.
-_OLD_KIT = (
-    "i.id IS NOT NULL AND (json_extract(i.render, '$.kit_source') IN"
-    " ('fallback', 'catalog', 'bundled') OR json_extract(i.render, '$.kit_known') = 0)"
+_KIT_SOURCE = "json_extract(i.render, '$.kit_source')"
+_STORED_KIT_RANK = (
+    f"CASE WHEN {_KIT_SOURCE} IN ('catalog', 'bundled') THEN 1"
+    f" WHEN {_KIT_SOURCE} = 'fallback' OR"
+    f" ({_KIT_SOURCE} IS NULL AND json_extract(i.render, '$.kit_known') = 0) THEN 0 END"
 )
+# A current AI picture with no custom portrait qualifies when its stored kit ranks below
+# what the person's current club offers now (fallback 0, catalog/bundled 1, table/game 2).
+# The two ? placeholders take _kit_args(kit_ranks).
+_OLD_KIT = (
+    f"(i.id IS NOT NULL AND cp.unique_id IS NULL AND CASE {_STORED_KIT_RANK}"
+    " WHEN 0 THEN p.club_id IN (SELECT value FROM json_each(?))"
+    " WHEN 1 THEN p.club_id IN (SELECT value FROM json_each(?)) ELSE 0 END)"
+)
+
+
+def kit_candidate_clubs(conn: sqlite3.Connection, career_id: int) -> set[int]:
+    """Current clubs with a portrait that might qualify for an improved kit."""
+    rows = conn.execute(
+        "SELECT DISTINCT p.club_id FROM images i JOIN players p"
+        " ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
+        " WHERE i.career_id = ? AND i.is_current = 1 AND p.club_id IS NOT NULL"
+        f" AND ({_STORED_KIT_RANK}) IS NOT NULL",
+        (career_id,),
+    )
+    return {row[0] for row in rows}
+
+
+def _kit_args(kit_ranks: dict[int, int] | None) -> tuple[str, str]:
+    """Clubs that improve a fallback and clubs that improve an estimate, respectively."""
+    ranks = kit_ranks or {}
+    return (
+        json.dumps([club for club, rank in ranks.items() if rank >= 1]),
+        json.dumps([club for club, rank in ranks.items() if rank == 2]),
+    )
 
 
 def _substring_pattern(term: str) -> str:
@@ -130,7 +158,9 @@ def name_or_id_match(
     return name_match, args
 
 
-def _where(f: PlayerFilter, career_id: int) -> tuple[str, list[Any]]:
+def _where(
+    f: PlayerFilter, career_id: int, kit_ranks: dict[int, int] | None = None
+) -> tuple[str, list[Any]]:
     """The filter's condition and its arguments, the career's first."""
     clauses = ["p.career_id = ?", "p.present = 1"]
     args: list[Any] = [career_id]
@@ -201,8 +231,9 @@ def _where(f: PlayerFilter, career_id: int) -> tuple[str, list[Any]]:
                 "NOT EXISTS (SELECT 1 FROM custom_portraits cr"
                 " WHERE cr.career_id = p.career_id AND cr.unique_id = p.unique_id)"
             )
-        case "old_kit":  # drawn without FM27's kit: the fallback, or colours from its image
-            clauses.append(f"({_OLD_KIT} AND cp.unique_id IS NULL)")
+        case "old_kit":
+            clauses.append(_OLD_KIT)
+            args.extend(_kit_args(kit_ranks))
     match f.photo:
         case "game":
             clauses.append("ph.game = 1")
@@ -260,13 +291,18 @@ def _decode_player(r: sqlite3.Row) -> dict[str, Any]:
     return row
 
 
-def player_count(conn: sqlite3.Connection, career_id: int, f: PlayerFilter) -> int:
+def player_count(
+    conn: sqlite3.Connection,
+    career_id: int,
+    f: PlayerFilter,
+    kit_ranks: dict[int, int] | None = None,
+) -> int:
     """How many players match the filter."""
     if f.photo == "none":
         photos = photo_index.status(conn)
         if photos is None or not photos.coverage_known:
             return 0
-    where, args = _where(f, career_id)
+    where, args = _where(f, career_id, kit_ranks)
     return conn.execute(f"SELECT COUNT(*){_count_from(where)} WHERE {where}", args).fetchone()[0]
 
 
@@ -277,11 +313,12 @@ def players_page(
     per_page: int = PER_PAGE,
     *,
     hide_abilities: bool = False,
+    kit_ranks: dict[int, int] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """One page and the total number of matches. The unique ID breaks sort ties in both
     the page of IDs and the final result. `hide_abilities` sorts by PLAIN_SORTS."""
-    where, args = _where(f, career_id)
-    total = player_count(conn, career_id, f)
+    where, args = _where(f, career_id, kit_ranks)
+    total = player_count(conn, career_id, f, kit_ranks)
     if f.photo == "none" and not total:
         # An incomplete photo scan cannot supply any confirmed blanks.
         return [], 0

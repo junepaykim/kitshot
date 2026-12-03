@@ -42,7 +42,13 @@ from kitshot.core.kit_values import (  # noqa: F401 - compatibility exports
     parse_kit,
     parse_kits,
 )
-from kitshot.datasource.game_kits import load_game_club_kit, load_game_kits
+from kitshot.datasource.game_kits import (
+    CACHE_NAME,
+    Database,
+    find_database,
+    load_game_club_kit,
+    load_game_kits,
+)
 from kitshot.locations import CONFIG_DIR
 
 KITS_PATH = CONFIG_DIR / "kits.toml"
@@ -80,9 +86,11 @@ def _catalog_clubs(rows: list[Any], *, only: int | None = None) -> dict[int, Clu
             continue
         if only is not None and club_id != only:
             continue
-        primary = (row.get("primary") or {}).get("name")
-        secondary = (row.get("secondary") or {}).get("name")
-        kits = estimated_kits(primary, secondary)
+        primary, secondary = row.get("primary"), row.get("secondary")
+        if not isinstance(primary, Mapping) or not isinstance(primary.get("name"), str):
+            continue
+        second = secondary.get("name") if isinstance(secondary, Mapping) else None
+        kits = estimated_kits(primary["name"], second if isinstance(second, str) else None)
         if kits is not None:
             clubs[club_id] = kits
     return clubs
@@ -146,7 +154,12 @@ def _bundle_data(
         where = f"bundled kit catalog: club {key}"
         if not str(key).isdigit():
             raise KitError(f"{where}: club keys are the game's unique club IDs")
-        if not isinstance(shirt, list) or not 1 <= len(shirt) <= 2 or len(set(shirt)) < len(shirt):
+        if (
+            not isinstance(shirt, list)
+            or not 1 <= len(shirt) <= 2
+            or not all(isinstance(colour, str) for colour in shirt)
+            or len(set(shirt)) < len(shirt)
+        ):
             raise KitError(f"{where}: needs one or two different colours")
         for colour in shirt:
             _colour(where, colour)
@@ -254,15 +267,76 @@ def load_kits(
 
 def _read_table(path: Path) -> KitTable:
     with path.open("rb") as f:
-        return parse_kits(tomllib.load(f))
+        try:
+            return parse_kits(tomllib.load(f))
+        except (AttributeError, TypeError, UnicodeDecodeError) as exc:
+            raise KitError(f"kit table {path}: {exc}") from exc
 
 
 def _file_stamp(path: Path) -> tuple[int, int] | None:
     try:
         stat = path.stat()
-    except FileNotFoundError:
+    except OSError:
         return None
     return stat.st_mtime_ns, stat.st_size
+
+
+@dataclass(frozen=True, slots=True)
+class KitInputs:
+    data_dir: Path
+    install_dir: Path | None
+    database: Database | None
+    table_path: Path
+    table_stamp: tuple[int, int] | None
+    catalog_stamp: tuple[int, int] | None
+
+
+def kit_inputs(data_dir: Path, install_dir: Path | None) -> KitInputs:
+    return KitInputs(
+        data_dir,
+        install_dir,
+        find_database(install_dir),
+        KITS_PATH,
+        _file_stamp(KITS_PATH),
+        _file_stamp(catalog_path(data_dir)),
+    )
+
+
+@lru_cache(maxsize=4)
+def _source_ranks(inputs: KitInputs, _game_cache_stamp: tuple[int, int] | None) -> dict[int, int]:
+    """Map club IDs to their best available non-fallback rank, cached on kit input stamps."""
+    ranks: dict[int, int] = {}
+    try:
+        shirts, *_ = _bundle_data(_read_bundle())
+        ranks.update(dict.fromkeys(shirts, 1))
+    except KitError:
+        pass
+    if inputs.catalog_stamp is not None:
+        try:
+            rows, _ = _read_report(catalog_path(inputs.data_dir))
+            ranks.update(dict.fromkeys(_catalog_clubs(rows), 1))
+        except KitError:
+            pass
+    if inputs.database is not None:
+        game = load_game_kits(inputs.install_dir, inputs.data_dir)
+        if game is not None:
+            ranks.update(dict.fromkeys(game.shirts, 2))
+    try:
+        table = _club_table(inputs.table_path, inputs.table_stamp)
+        ranks.update(dict.fromkeys(table.clubs, 2))
+    except (KitError, tomllib.TOMLDecodeError, OSError):
+        pass
+    return ranks
+
+
+def club_kit_ranks(clubs: set[int], *, data_dir: Path, install_dir: Path | None) -> dict[int, int]:
+    """Available non-fallback ranks for just the clubs in the query."""
+    if not clubs:
+        return {}
+    inputs = kit_inputs(data_dir, install_dir)
+    stamp = _file_stamp(data_dir / CACHE_NAME) if inputs.database is not None else None
+    ranks = _source_ranks(inputs, stamp)
+    return {club: ranks[club] for club in clubs if club in ranks}
 
 
 @lru_cache(maxsize=8)

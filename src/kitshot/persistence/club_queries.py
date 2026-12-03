@@ -25,6 +25,7 @@ from kitshot.persistence.player_queries import (
     _OLD_KIT,
     _count_from,
     _decode_player,
+    _kit_args,
     name_or_id_match,
 )
 
@@ -72,8 +73,10 @@ _REVIEW = (
     " WHERE cr.career_id = p.career_id AND cr.unique_id = p.unique_id))"
 )
 _NO_PICTURE = "(i.id IS NULL AND cp.unique_id IS NULL)"
-_CLUB_OLD_KIT = f"({_OLD_KIT} AND cp.unique_id IS NULL AND {_APPLIED})"
-"""Only active AI portraits are eligible for the club-wide kit redraw."""
+_CLUB_OLD_KIT = f"(j.id IS NULL AND {_APPLIED} AND {_OLD_KIT})"
+"""Club-wide kit redraws cover active AI portraits and exclude people with a queued or running job.
+When this predicate is in the SELECT list, pass `_kit_args(kit_ranks)` before the other parameters.
+"""
 _HAS_PHOTO = "(COALESCE(ph.game, 0) = 1 OR COALESCE(ph.facepack, 0) = 1)"
 _PROTECTION_CODES = ("game_photo", "facepack", "facepack_unknown")
 # The unary + keeps the status filter from searching every ungrouped player in the
@@ -263,7 +266,9 @@ def tab_counts(conn: sqlite3.Connection, career_id: int) -> dict[str, TabCount]:
     return counts
 
 
-def club_summary(conn: sqlite3.Connection, career_id: int) -> ClubSummary:
+def club_summary(
+    conn: sqlite3.Connection, career_id: int, kit_ranks: dict[int, int] | None = None
+) -> ClubSummary:
     """Applied, queued (or running), unapplied, in Review and old-kit members of my club."""
     managed = managed_club_id(conn, career_id)
     totals = (
@@ -273,11 +278,15 @@ def club_summary(conn: sqlite3.Connection, career_id: int) -> ClubSummary:
     )
     where = f"{_BASE} AND {_any_tab(managed, MANAGED_TABS)}"
     source = _count_from(f"{totals} {where}")
-    row = conn.execute(f"{totals}{source} WHERE {where}", (career_id,)).fetchone()
+    row = conn.execute(
+        f"{totals}{source} WHERE {where}", (*_kit_args(kit_ranks), career_id)
+    ).fetchone()
     return ClubSummary(*(int(v) for v in row))
 
 
-def _roster_where(f: ClubFilter, managed: int | None) -> tuple[str, list[Any]]:
+def _roster_where(
+    f: ClubFilter, managed: int | None, kit_ranks: dict[int, int] | None
+) -> tuple[str, list[Any]]:
     clauses = [_BASE, _tab_conditions(managed)[f.tab]]
     args: list[Any] = []
     if f.q:
@@ -286,27 +295,35 @@ def _roster_where(f: ClubFilter, managed: int | None) -> tuple[str, list[Any]]:
         args += match_args
     if f.status != "all":
         clauses.append(_STATUS[f.status])
+        if f.status == "old_kit":
+            args.extend(_kit_args(kit_ranks))
     if f.origin != "all":
         clauses.append(_ORIGIN[f.origin])
     return " AND ".join(clauses), args
 
 
-def club_roster(conn: sqlite3.Connection, career_id: int, f: ClubFilter) -> list[dict[str, Any]]:
+def club_roster(
+    conn: sqlite3.Connection, career_id: int, f: ClubFilter, kit_ranks: dict[int, int] | None = None
+) -> list[dict[str, Any]]:
     """The tab's members matching the filter, sorted (the unique ID breaks ties)."""
     managed = managed_club_id(conn, career_id)
-    where, args = _roster_where(f, managed)
+    where, args = _roster_where(f, managed, kit_ranks)
     rows = conn.execute(
         f"{_columns(managed)}{_FROM} WHERE {where} ORDER BY {SORTS[f.sort]}, p.unique_id",
-        (career_id, *args),
+        (*_kit_args(kit_ranks), career_id, *args),
     ).fetchall()
     return [_decode(r) for r in rows]
 
 
 def roster_membership(
-    conn: sqlite3.Connection, career_id: int, f: ClubFilter, uid: int
+    conn: sqlite3.Connection,
+    career_id: int,
+    f: ClubFilter,
+    uid: int,
+    kit_ranks: dict[int, int] | None = None,
 ) -> tuple[int, bool]:
     """Return the filtered roster size and whether a changed row still belongs in it."""
-    where, args = _roster_where(f, managed_club_id(conn, career_id))
+    where, args = _roster_where(f, managed_club_id(conn, career_id), kit_ranks)
     row = conn.execute(
         f"SELECT COUNT(*), COUNT(*) FILTER (WHERE p.unique_id = ?){_count_from(where)} WHERE {where}",
         (uid, career_id, *args),
@@ -314,13 +331,15 @@ def roster_membership(
     return row[0], bool(row[1])
 
 
-def club_member(conn: sqlite3.Connection, career_id: int, uid: int) -> dict[str, Any] | None:
+def club_member(
+    conn: sqlite3.Connection, career_id: int, uid: int, kit_ranks: dict[int, int] | None = None
+) -> dict[str, Any] | None:
     """One person's row as the roster shows it (after a toggle); `tab` is None for someone
     who is not a present, in-scope member of any tab. None for an unknown person."""
     managed = managed_club_id(conn, career_id)
     r = conn.execute(
         f"{_columns(managed)}{_FROM} WHERE p.career_id = ? AND p.unique_id = ?",
-        (career_id, uid),
+        (*_kit_args(kit_ranks), career_id, uid),
     ).fetchone()
     return _decode(r) if r is not None else None
 
@@ -338,7 +357,9 @@ def tab_uids(conn: sqlite3.Connection, career_id: int, tab: str) -> list[int]:
     return [r[0] for r in rows]
 
 
-def old_kit_uids(conn: sqlite3.Connection, career_id: int) -> list[int]:
+def old_kit_uids(
+    conn: sqlite3.Connection, career_id: int, kit_ranks: dict[int, int] | None = None
+) -> list[int]:
     """My club's members whose current picture has older kit info and can be redrawn: the
     Old kit callout's Redraw (`redraw-old-kit`)."""
     managed = managed_club_id(conn, career_id)
@@ -346,6 +367,6 @@ def old_kit_uids(conn: sqlite3.Connection, career_id: int) -> list[int]:
         f"SELECT p.unique_id FROM players p{_JOINS['i']}{_JOINS['cp']}{_JOINS['j']}"
         f" WHERE {_BASE} AND {_any_tab(managed, MANAGED_TABS)} AND {_CLUB_OLD_KIT}"
         f" ORDER BY {SORTS[DEFAULT_SORT]}, p.unique_id",
-        (career_id,),
+        (career_id, *_kit_args(kit_ranks)),
     ).fetchall()
     return [r[0] for r in rows]

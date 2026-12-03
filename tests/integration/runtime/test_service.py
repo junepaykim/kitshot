@@ -14,8 +14,9 @@ from threading import Event
 from unittest.mock import Mock
 
 import pytest
-from factories import ABROAD, MANUAL, NEWGEN, RIVAL, player, snapshot
+from factories import ABROAD, MANUAL, MY_CLUB, NEWGEN, RIVAL, player, snapshot
 from fakes import FakeRenderer, FakeTagger
+from support import game_db
 from support.clock import Clock
 from support.logs import Lines
 from support.paths import ROOT
@@ -23,6 +24,7 @@ from support.tagger import TaggerBackend
 
 from kitshot.core.job_records import JobFilter
 from kitshot.core.records import Personality, Snapshot
+from kitshot.datasource import kits
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db
 from kitshot.persistence.db import transaction
@@ -144,6 +146,79 @@ def run_until_idle(svc: WorkerService, steps: int = 20) -> None:
         if svc.step() > 0:
             return
     raise AssertionError("the worker never went idle")
+
+
+@pytest.mark.parametrize("startup", ["lazy", "preloaded", "fixed"])
+def test_worker_draws_with_changed_kit_sources_unless_fixed(
+    env: Env, tmp_path: Path, startup: str
+) -> None:
+    paths = env.settings.paths
+    inputs = None
+    table = None
+    if startup == "preloaded":
+        inputs = kits.kit_inputs(paths.data_dir, paths.fm_install_dir)
+    if startup != "lazy":
+        table = load_kits(data_dir=paths.data_dir, install_dir=paths.fm_install_dir)
+    svc = WorkerService(
+        env.settings.paths.db_path,
+        renderer_factory=env.gpu.renderer,
+        tagger_factory=env.gpu.tagger,
+        defaults_path=env.config,
+        kits=table,
+        kit_inputs=inputs,
+        fm_check=lambda: False,
+        conn=env.conn,
+    )
+    svc.step()
+    if table is not None:
+        assert svc._worker is not None and svc._worker.kits is table
+    install = tmp_path / "new-install"
+    home = game_db.Entry(("FFFFFF", "FFFFFF", "FFFFFF"))
+    game_db.install(install, [game_db.Club(MY_CLUB, kits=(home,))])
+    previous_install = env.settings.paths.fm_install_dir
+    assert previous_install is not None
+    env.config.write_text(
+        env.config.read_text(encoding="utf-8").replace(
+            previous_install.as_posix(), install.as_posix()
+        ),
+        encoding="utf-8",
+    )
+    svc.step()
+    sources = env.conn.execute(
+        "SELECT json_extract(render, '$.kit_source') FROM images WHERE unique_id IN (?, ?) ORDER BY id",
+        (MINE, MINE_2),
+    ).fetchall()
+    first, second = [row[0] for row in sources]
+    assert first != "game"
+    assert second == (first if startup == "fixed" else "game")
+
+
+def test_failed_kit_reload_keeps_previous_table_until_repaired(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    table = tmp_path / "kits.toml"
+    original = kits.KITS_PATH.read_bytes()
+    table.write_bytes(original)
+    monkeypatch.setattr(kits, "KITS_PATH", table)
+    svc = WorkerService(
+        env.settings.paths.db_path,
+        renderer_factory=env.gpu.renderer,
+        tagger_factory=env.gpu.tagger,
+        defaults_path=env.config,
+        start_paused=True,
+        conn=env.conn,
+    )
+    svc.step()
+    worker = svc._worker
+    assert worker is not None
+    previous = worker.kits
+    table.write_text("[clubs]", encoding="utf-8")  # valid TOML without the required fallback
+    svc.step()
+    assert worker.kits is previous
+    assert any(line.level == "warning" and "fallback" in line.text for line in svc.status().log)
+    table.write_bytes(original + b"\n")
+    svc.step()
+    assert worker.kits is not previous
 
 
 def test_queue_filters_and_lookahead_apply_before_jobs_are_loaded(

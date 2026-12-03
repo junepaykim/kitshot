@@ -203,8 +203,15 @@ def test_the_older_kit_filter_finds_pictures_drawn_without_fm27s_kit(
     drawn(conn, redrawn, '{"kit_source": "fallback"}', current=0)
     drawn(conn, redrawn, '{"kit_source": "game"}')
     add(conn, 100, 100, 10)  # no picture
-    rows, total = players_page(conn, CAREER, PlayerFilter(picture="old_kit"))
+    drawn(conn, add(conn, 100, 100, None), '{"kit_source":"fallback"}')
+    drawn(conn, add(conn, 100, 100, 11), '{"kit_source":"fallback"}')
+    drawn(conn, add(conn, 100, 100, 10), '{"kit_source":"table","kit_known":false}')
+    job(conn, oldest, "queued")  # The Players filter includes pending redraws.
+    f = PlayerFilter(picture="old_kit")
+    rows, total = players_page(conn, CAREER, f, kit_ranks={10: 2})
     assert {r["unique_id"] for r in rows} == {*older.values(), oldest} and total == 4
+    rows, total = players_page(conn, CAREER, f, kit_ranks={10: 1})
+    assert {r["unique_id"] for r in rows} == {older["fallback"], oldest} and total == 2
 
 
 def test_the_auto_update_filter_is_the_tracked_players(conn: sqlite3.Connection) -> None:

@@ -71,6 +71,32 @@ def test_worker_prepares_environment_before_loading_kits(
     assert result.message == "kits: stop after checking startup"
 
 
+def test_worker_starts_service_with_preloaded_kit_inputs(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = load_settings(defaults_path=config_file)
+    paths = settings.paths
+    inputs = worker_child.kit_inputs(paths.data_dir, paths.fm_install_dir)
+    load = Mock()
+    service = Mock()
+    service.return_value.exit = None
+    monkeypatch.setattr(worker_child, "prepare_environment", Mock())
+    monkeypatch.setattr(worker_child, "load_kits", load)
+    monkeypatch.setattr(worker_child, "WorkerService", service)
+    worker_child.serve_child(
+        settings,
+        defaults_path=config_file,
+        renderer_factory=FakeRenderer,
+        tagger_factory=FakeTagger,
+        fm_check=lambda: False,
+        commands=(),
+        out=io.StringIO(),
+    )
+    load.assert_called_once_with(data_dir=paths.data_dir, install_dir=paths.fm_install_dir)
+    assert service.call_args.kwargs["kits"] is load.return_value
+    assert service.call_args.kwargs["kit_inputs"] == inputs
+
+
 def test_worker_checks_cache_before_model_factories_import_hub(
     config_file: Path, tmp_path: Path
 ) -> None:

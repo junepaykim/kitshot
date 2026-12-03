@@ -7,6 +7,7 @@ import os
 import sqlite3
 import threading
 import time
+import tomllib
 import traceback
 from collections import deque
 from collections.abc import Callable
@@ -16,8 +17,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kitshot.core.job_records import Job, JobFilter
-from kitshot.core.kit_values import KitTable
-from kitshot.datasource.kits import load_kits
+from kitshot.core.kit_values import KitError, KitTable
+from kitshot.core.settings_values import Paths
+from kitshot.datasource.kits import KitInputs, kit_inputs, load_kits
 from kitshot.persistence import db, jobs, masks, publication
 from kitshot.persistence.jobs import JobGone, load_career, queued_counts
 from kitshot.persistence.settings import load_settings
@@ -92,6 +94,7 @@ class WorkerService:
         tagger_factory: Callable[[], Tagger],
         defaults_path: Path | None = None,
         kits: KitTable | None = None,
+        kit_inputs: KitInputs | None = None,
         fm_check: Callable[[], bool | None] = fm_running,
         start_paused: bool = False,
         generate_now: bool = False,
@@ -117,6 +120,8 @@ class WorkerService:
         `style.model` before each job; None: not asked, as with the tests' fake renderers."""
         self.defaults_path = defaults_path
         self._kits = kits
+        self._fixed_kits = kits is not None and kit_inputs is None
+        self._kit_inputs = kit_inputs if kits is not None else None
         self._renderer_factory = renderer_factory
         self._tagger_factory = tagger_factory
         self._fm_check = fm_check
@@ -558,21 +563,34 @@ class WorkerService:
         if worker is not None and (n := worker.requeue_stale()):
             self.log(f"Put {n} interrupted job(s) back in the queue.")
 
+    def _kits_for(self, paths: Paths) -> KitTable:
+        if not self._fixed_kits:
+            inputs = kit_inputs(paths.data_dir, paths.fm_install_dir)
+            if inputs != self._kit_inputs:
+                try:
+                    self._kits = load_kits(
+                        data_dir=paths.data_dir, install_dir=paths.fm_install_dir
+                    )
+                except (KitError, tomllib.TOMLDecodeError, OSError) as exc:
+                    if self._kits is None:
+                        raise
+                    self.log(f"Could not reload kits. Keeping the previous kits: {exc}", "warning")
+                self._kit_inputs = inputs
+        assert self._kits is not None
+        return self._kits
+
     def _worker_for(self, conn: sqlite3.Connection) -> Worker | None:
         """The worker for the latest career, with fresh settings; models are kept."""
         career = load_career(conn)
         if career is None:
             return None
         settings = load_settings(conn, self.defaults_path)
+        kits = self._kits_for(settings.paths)
         if self._worker is None:
             self._worker = Worker(
                 conn,
                 settings,
-                self._kits
-                or load_kits(
-                    data_dir=settings.paths.data_dir,
-                    install_dir=settings.paths.fm_install_dir,
-                ),
+                kits,
                 career,
                 renderer_factory=self._renderer_factory,
                 mask_processor=self._mask_processor,
@@ -586,6 +604,7 @@ class WorkerService:
                 self.log(f"Now working on career {career.display_name} (its save is the newest).")
             self._worker.career = career
             self._worker.settings = settings
+            self._worker.kits = kits
         return self._worker
 
     def step(self) -> float | None:

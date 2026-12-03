@@ -13,7 +13,7 @@ from typing import Any, TextIO
 
 from kitshot.core.kit_values import KitError, KitTable
 from kitshot.core.settings_values import Settings
-from kitshot.datasource.kits import load_kits
+from kitshot.datasource.kits import KitInputs, kit_inputs, load_kits
 from kitshot.platform.pipes import PipeLink, decode
 from kitshot.render.gpu import prepare_environment
 from kitshot.render.renderer import Renderer, Tagger
@@ -189,8 +189,10 @@ def serve_child(
     logger.setLevel(logging.INFO)
     logger.propagate = False
     try:
+        inputs: KitInputs | None = None  # None: an injected table stays fixed
         if kits is None:
             try:
+                inputs = kit_inputs(settings.paths.data_dir, settings.paths.fm_install_dir)
                 kits = load_kits(
                     data_dir=settings.paths.data_dir,
                     install_dir=settings.paths.fm_install_dir,
@@ -217,6 +219,7 @@ def serve_child(
             tagger_factory=tagger_factory,
             defaults_path=defaults_path,
             kits=kits,
+            kit_inputs=inputs,
             fm_check=fm_check,
             generate_now=generate_now,
             link=link,

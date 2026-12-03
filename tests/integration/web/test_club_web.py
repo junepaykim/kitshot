@@ -24,6 +24,8 @@ from factories import (
     snapshot,
     staff_member,
 )
+from fakes import FakeRenderer, FakeTagger
+from support import game_db
 from support.web import BASE, KOREAN_WINDOWS, WorkerWebEnv, client_for, fake_worker, form_token
 
 from kitshot.core.records import PlayerRecord
@@ -36,6 +38,7 @@ from kitshot.pipeline.reclassification import reclassify
 from kitshot.pipeline.sync import run_sync
 from kitshot.runtime.contracts import SyncStatus
 from kitshot.runtime.sync_service import SyncService
+from kitshot.runtime.worker_service import WorkerService
 
 FT_APPLIED = 1001
 FT_PHOTO = 1002
@@ -100,6 +103,13 @@ class Env(WorkerWebEnv):
     career_key: str
 
 
+def install_club_kit(env: Env) -> None:
+    install = env.settings.paths.fm_install_dir
+    assert install is not None
+    home = game_db.Entry(("FFFFFF", "FFFFFF", "FFFFFF"))
+    game_db.install(install, [game_db.Club(MY_CLUB, kits=(home,))])
+
+
 @pytest.fixture
 def env(config_file: Path) -> Iterator[Env]:
     settings = load_settings(defaults_path=config_file)
@@ -122,7 +132,13 @@ def env(config_file: Path) -> Iterator[Env]:
     finally:
         conn.close()
 
-    worker = fake_worker(config_file, settings.paths.db_path)
+    worker = WorkerService(
+        settings.paths.db_path,
+        defaults_path=config_file,
+        renderer_factory=FakeRenderer,
+        tagger_factory=FakeTagger,
+        fm_check=lambda: False,
+    )
     client = client_for(config_file, settings.paths.db_path, worker)
     yield Env(client, settings.paths.db_path, worker, updated, config_file, career.id, career.key)
     client.close()
@@ -504,6 +520,7 @@ def test_toggle_json_and_form_with_publish_and_unpublish(env: Env) -> None:
 
 
 def test_redraw_controls_and_kit_banner_match_page_after_reapply(env: Env) -> None:
+    install_club_kit(env)
     env.drain(limit=30)
     uid = FT_APPLIED
     conn = env.conn()
@@ -647,12 +664,16 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
         )
         conn.execute(
             "UPDATE images SET render = ? WHERE career_id = ? AND unique_id = ? AND is_current = 1",
-            (json.dumps({"kit_source": "fallback", "kit_known": 0}), env.career_id, FT_APPLIED),
+            (json.dumps({"kit_source": "catalog"}), env.career_id, FT_APPLIED),
         )
         conn.commit()
     finally:
         conn.close()
 
+    players = "/players?picture=old_kit"
+    assert "data-old-kit-banner" not in env.client.get("/club").text
+    assert f'href="/players/{FT_APPLIED}"' not in env.client.get(players).text
+    install_club_kit(env)
     page = env.client.get("/club").text
     assert "data-old-kit-banner" in page
     assert "1 club portrait was drawn with older kit info." in page
@@ -668,6 +689,27 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
         env.one("SELECT status FROM jobs WHERE unique_id = ? AND status = 'queued'", FT_APPLIED)
         == "queued"
     )
+    assert r.json()["summary_counts"]["old_kit"] == 0
+    assert "data-old-kit-banner" not in env.client.get("/club").text
+    assert f'href="/players/{FT_APPLIED}"' in env.client.get(players).text
+    jobs = env.one("SELECT COUNT(*) FROM jobs")
+    again = env.client.post(
+        "/club/action",
+        data={"career_id": cid, "action": "redraw-old-kit"},
+        headers={"Accept": "application/json"},
+    )
+    assert again.json()["message"] == "No old-kit portraits need redrawing."
+    assert env.one("SELECT COUNT(*) FROM jobs") == jobs
+    env.drain(limit=30)
+    assert (
+        env.one(
+            "SELECT json_extract(render, '$.kit_source') FROM images WHERE unique_id = ? AND is_current = 1",
+            FT_APPLIED,
+        )
+        == "game"
+    )
+    assert "data-old-kit-banner" not in env.client.get("/club").text
+    assert f'href="/players/{FT_APPLIED}"' not in env.client.get(players).text
 
 
 def test_all_tab_json_updates_follow_filters_across_sections(env: Env) -> None:
@@ -1135,6 +1177,7 @@ def test_row_responses_follow_filters_and_reflect_quick_actions(env: Env) -> Non
 
 
 def test_manual_policy_withdraws_pack_and_history_restores_it(env: Env) -> None:
+    install_club_kit(env)
     env.drain(limit=30)
     uid = FT_APPLIED
     pack = env.settings.paths.fm_user_dir / "graphics" / "kitshot" / env.career_key
