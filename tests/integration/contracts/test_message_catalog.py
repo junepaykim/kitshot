@@ -217,6 +217,7 @@ def vocabulary_keys() -> list[str]:
     keys += [f"worker.drawing.{k}" for k in JOB_KINDS]
     keys += list(presentation.JS_TEXTS)
     keys += [f"worker.reason.{code}" for code in WORKER_REASONS]
+    keys += [f"hardware.{problem}" for problem in ("unsupported_card", "small_card")]
     keys += [f"worker.short.{code}" for code in WORKER_REASONS]
     keys += [f"worker.cause.{c}" for c in ("gpu", "crash", "spawn")]
     keys += [f"worker.then.{c}" for c in ("review", "queue")]

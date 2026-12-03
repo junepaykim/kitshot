@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from kitshot.datasource.base import DataSource
     from kitshot.render.renderer import Renderer, Tagger
+    from kitshot.setup.hardware import Hardware
 
 
 def default_source() -> DataSource:
@@ -61,6 +62,14 @@ class Gpu:
     """Whether the files of a model (a `style.model` key) are on this PC; None: asked of the
     Hugging Face cache when the real renderer is used (models.ready_now), and not at all with
     the tests' fakes."""
+    detect_card: Callable[[], Hardware] | None = None
+
+    def card_check(self) -> Callable[[], Hardware] | None:
+        if self.detect_card is not None:
+            return self.detect_card
+        from kitshot.setup import hardware
+
+        return hardware.detect if self.renderer is default_renderer else None
 
     def models_check(self) -> Callable[[str], bool] | None:
         if self.models_ready is not None:

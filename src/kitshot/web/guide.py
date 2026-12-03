@@ -86,7 +86,12 @@ def _card_step(f: Facts) -> Step | None:
         return Step(
             "gpu",
             PROBLEM,
-            {"why": f.card.reason, "problem": f.card.problem, "url": hardware.VC_RUNTIME_URL},
+            {
+                "why": f.card.reason,
+                "problem": f.card.problem,
+                "url": hardware.VC_RUNTIME_URL,
+                **f.card.problem_values,
+            },
         )
     preset = hardware.recommend(f.card.vram_gib)
     data = {"card": f.card.name, "gib": round(f.card.vram_gib or 0), "preset": preset.name}
@@ -125,6 +130,8 @@ def _pictures_step(f: Facts, models_done: bool) -> Step | None:
     if f.career is None or not models_done:
         return Step("pictures", WAIT)
     reason = w.reason
+    if reason == "card_blocked":
+        return Step("pictures", WAIT, {"why": reason})
     if reason == "drawing":
         return Step("pictures", WORKING, {"name": w.values.get("name")})
     if reason in ("fm_running", "fm_unknown", "held"):

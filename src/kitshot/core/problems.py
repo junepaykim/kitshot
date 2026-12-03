@@ -22,13 +22,13 @@ _KINDS: tuple[tuple[str, tuple[str | re.Pattern[str], ...]], ...] = (
             "cudaerrormemoryallocation",
         ),
     ),
+    ("unsupported_card", ("no kernel image is available",)),
     (
         "no_gpu",
         (
             "torch not compiled with cuda",
             "no cuda gpus are available",
             "cuda driver version is insufficient",
-            "no kernel image is available",
             "found no nvidia driver",
             "no cuda graphics card",
         ),

@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable
 from functools import partial
 from pathlib import Path
 from queue import Queue
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from kitshot.core.kit_values import KitError, KitTable
 from kitshot.core.settings_values import Settings
@@ -22,6 +22,9 @@ from kitshot.runtime.companion_rpc import RemoteCompanion, Requests
 from kitshot.runtime.contracts import Exit, LogLine, WorkerStatus
 from kitshot.runtime.worker_service import WorkerService
 from kitshot.runtime.worker_wire import job_to_json, line_to_json, status_to_json
+
+if TYPE_CHECKING:
+    from kitshot.setup.hardware import Hardware
 
 logger = logging.getLogger("kitshot")
 
@@ -177,6 +180,7 @@ def serve_child(
     generate_now: bool = False,
     kits: KitTable | None = None,
     models_ready: Callable[[str], bool] | None = None,
+    card_check: Callable[[], Hardware] | None = None,
     exit_now: Callable[[int], Any] = os._exit,
 ) -> Exit:
     """`kitshot worker`: run the worker loop, talking to the parent, until it ends. Returns
@@ -225,6 +229,7 @@ def serve_child(
             link=link,
             companion=remote,
             models_ready=models_ready,
+            card_check=card_check,
         )
         reader = threading.Thread(
             target=_read_commands,

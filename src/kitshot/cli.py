@@ -339,12 +339,14 @@ def cmd_hardware(
     print(f"Graphics card  {found.describe()}", file=out)
     if found.torch:
         print(f"torch          {found.torch}, CUDA {found.cuda or 'none'}", file=out)
+    if not found.has_gpu:
+        return 1
     preset = hardware.recommend(found.vram_gib)
     print(f"Preset         {preset.title}: {preset.note}", file=out)
     if current is not None:
         for c in hardware.changes(preset, current):
             print(f"  would change {c.key}: {c.before} -> {c.after}", file=out)
-    return 0 if found.has_gpu else 1
+    return 0
 
 
 def _career(conn: sqlite3.Connection, key: str | None, out: TextIO) -> Career | None:
@@ -408,6 +410,10 @@ def cmd_run(
         from kitshot.render.gpu import prepare_environment
 
         prepare_environment()
+        card_check = gpu.card_check()
+        if card_check is not None and (card := card_check()).blocked:
+            print(card.describe(), file=out)
+            return 2
         check = gpu.models_check()
         model = settings.style.model
         if check is not None and not check(model):
@@ -604,6 +610,7 @@ def cmd_worker(args: argparse.Namespace, settings: Settings, gpu: Gpu, out: Text
         out=out,
         generate_now=args.generate_now,
         models_ready=gpu.models_check(),
+        card_check=gpu.card_check(),
     )
     if process and ended.reason == "fault":
         # The CUDA context is dead, and torch tearing it down at exit could hang or abort.

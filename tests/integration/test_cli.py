@@ -604,16 +604,43 @@ def test_run_without_the_models_says_how_to_get_them(
     assert calls == []
 
 
-def test_only_the_real_renderer_asks_for_the_model_files() -> None:
+def test_only_the_real_renderer_checks_the_card_and_model_files() -> None:
     from fakes import FakeRenderer
 
     from kitshot.cli import Gpu
-    from kitshot.setup import models
+    from kitshot.setup import hardware, models
 
     assert Gpu().models_check() is models.ready_now
     assert Gpu(renderer=FakeRenderer).models_check() is None  # the tests' fakes need none
     check = lambda model: True
     assert Gpu(renderer=FakeRenderer, models_ready=check).models_check() is check
+    assert Gpu().card_check() is hardware.detect
+    assert Gpu(renderer=FakeRenderer).card_check() is None
+    assert Gpu(renderer=FakeRenderer, detect_card=hardware.detect).card_check() is hardware.detect
+
+
+@pytest.mark.parametrize("problem", ["unsupported_card", "small_card", None, "vc_runtime"])
+def test_run_stops_only_for_a_blocked_card(env: dict[str, Path], problem: str | None) -> None:
+    from fakes import FakeRenderer, FakeTagger
+
+    from kitshot.setup.hardware import Hardware
+
+    run(env, "sync")
+    blocked = problem in ("unsupported_card", "small_card")
+    card = Hardware("Test card" if blocked else None, reason="Probe detail", problem=problem)
+    renderer = FakeRenderer()
+    gpu = Gpu(
+        renderer=lambda _model: renderer,
+        tagger=FakeTagger,
+        fm_check=lambda: False,
+        detect_card=lambda: card,
+    )
+    out = io.StringIO()
+    code = main(["--config", str(env["config"]), "run", "--limit", "1"], gpu=gpu, out=out)
+    if blocked:
+        assert code == 2 and card.reason in out.getvalue() and not renderer.calls
+    else:
+        assert code == 0 and renderer.calls
 
 
 def test_serve_with_the_real_worker_offers_the_model_download(

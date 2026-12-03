@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import re
 import sqlite3
@@ -41,7 +43,9 @@ from kitshot.runtime.locks import WorkerBusy, gpu_lock, worker_lock
 from kitshot.runtime.policy import FM_POLL_SECONDS
 from kitshot.runtime.poller_service import PollerService
 from kitshot.runtime.sync_service import SyncService
+from kitshot.runtime.worker_child import ChildLink
 from kitshot.runtime.worker_service import IDLE_UNLOAD_SECONDS, WorkerService
+from kitshot.setup import hardware
 
 MINE = 1001  # my club: A
 MINE_2 = 1002  # my club: A, arrived later, so drawn first
@@ -1032,6 +1036,7 @@ def test_an_empty_queue_frees_the_gpu_after_a_while(env: Env) -> None:
 
 def test_no_career_yet(config_file: Path) -> None:
     settings = load_settings(defaults_path=config_file)
+    check = Mock()
     svc = WorkerService(
         settings.paths.db_path,
         renderer_factory=FakeRenderer,
@@ -1039,6 +1044,7 @@ def test_no_career_yet(config_file: Path) -> None:
         defaults_path=config_file,
         kits=load_kits(),
         fm_check=lambda: True,
+        card_check=check,
         generate_now=True,  # worker --generate-now started before the first sync
     )
     assert svc.step() > 0
@@ -1050,6 +1056,7 @@ def test_no_career_yet(config_file: Path) -> None:
     finally:
         conn.close()
     assert svc.step() == FM_POLL_SECONDS and svc.status().reason == "fm_running"
+    check.assert_not_called()
 
 
 def _wait_for(check, timeout: float = 10.0) -> None:  # type: ignore[no-untyped-def]
@@ -2194,12 +2201,70 @@ def test_one_encoder_trip_serves_the_jobs_drawn_one_step_at_a_time(env: Env) -> 
     assert renderer.trips[1][0] == renderer.prompts[3]  # drawn next: manual requests come first
 
 
+@pytest.mark.parametrize(
+    ("problem", "name", "capability", "gb"),
+    [
+        (hardware.UNSUPPORTED_CARD, "GTX 1080", "6.1", 8),
+        (hardware.SMALL_CARD, "GTX 1650", "7.5", 4),
+    ],
+)
+def test_blocked_card_waits_without_loading_or_restarting(
+    env: Env, problem, name, capability, gb
+) -> None:
+    card = hardware.Hardware(
+        name, gb * 2**30, reason="Cannot draw on this card.", problem=problem, capability=capability
+    )
+    check = Mock(return_value=card)
+    out = io.StringIO()
+    svc = env.service(
+        card_check=check, models_ready=lambda model: True, link=ChildLink(out), generate_now=True
+    )
+    queued = env.queued()
+    assert queued and svc.status().generate_now
+    for _ in range(3):
+        assert svc.step() == FM_POLL_SECONDS
+    check.assert_called_once_with()
+    status = svc.status()
+    assert (status.state, status.reason, status.detail) == ("setup", "card_blocked", card.reason)
+    assert status.values == {"problem": problem, "card": name, "sm": card.sm, "gb": gb}
+    assert not status.models_loaded and not status.gpu_fault and svc.exit is None
+    assert not status.generate_now
+    assert (
+        not env.gpu.renderers and not env.gpu.taggers and not env.drawn() and env.queued() == queued
+    )
+    finished, message = map(json.loads, out.getvalue().splitlines())
+    assert finished == {"type": "generate-now-finished", "request_id": 0}
+    assert message["type"] == "status" and message["status"]["reason"] == "card_blocked"
+    svc.pause()
+    svc.step()
+    assert svc.exit is not None and svc.exit.reason == "paused"
+
+
+def test_empty_queue_does_not_check_the_card(env: Env) -> None:
+    env.conn.execute("DELETE FROM jobs")
+    check = Mock()
+    svc = env.service(card_check=check)
+    assert svc.step() > 0 and svc.status().reason == "queue_empty"
+    check.assert_not_called()
+
+
+@pytest.mark.parametrize("problem", [None, hardware.VC_RUNTIME])
+def test_other_card_check_failures_allow_drawing(env: Env, problem: str | None) -> None:
+    card = hardware.Hardware(reason="the card could not be read", problem=problem)
+    assert not card.has_gpu
+    svc = env.service(card_check=lambda: card)
+    assert svc.step() == 0.0 and env.drawn() == [(MINE_2, "initial")]
+
+
 def test_missing_models_are_a_setup_state_not_an_error(env: Env) -> None:
     """Phase 10b: with the models not downloaded the worker waits and loads nothing; once the
     download has finished it draws."""
     present = [False]
     asked: list[str] = []
-    svc = env.service(models_ready=lambda model: asked.append(model) or present[0])
+    check = Mock(return_value=hardware.Hardware("RTX 4080", 16 * 2**30))
+    svc = env.service(
+        models_ready=lambda model: asked.append(model) or present[0], card_check=check
+    )
     assert svc.step() == FM_POLL_SECONDS
     status = svc.status()
     assert status.state == "setup" and "not downloaded" in status.detail
@@ -2207,6 +2272,7 @@ def test_missing_models_are_a_setup_state_not_an_error(env: Env) -> None:
     assert (status.reason, status.values) == ("models_missing", {"count": 4})
     assert status.last_error is None and not status.paused
     assert env.gpu.renderers == [] and env.drawn() == []
+    check.assert_not_called()
     present[0] = True
     assert svc.step() == 0.0
     assert env.drawn() == [(MINE_2, "initial")]

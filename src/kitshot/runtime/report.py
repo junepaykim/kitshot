@@ -118,6 +118,7 @@ def _card(facts: ReportFacts) -> str:
     extra = ", ".join(
         part
         for part in (
+            card.sm,
             f"torch {card.torch}" if card.torch else "",
             f"CUDA {card.cuda}" if card.cuda else "",
         )

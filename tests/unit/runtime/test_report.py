@@ -71,7 +71,9 @@ def facts(settings: Settings, **kw: object) -> ReportFacts:
         "install": "installed",
         "system": "Windows 11 (10.0.26100)",
         "python": "3.12.8",
-        "card": Hardware("NVIDIA GeForce RTX 4080", 16 * 2**30, torch="2.9.0", cuda="13.2"),
+        "card": Hardware(
+            "NVIDIA GeForce RTX 4080", 16 * 2**30, torch="2.9.0", cuda="13.2", capability="8.9"
+        ),
         "card_asked": True,
         "settings": replace(settings, paths=paths),
         "models_ready": True,
@@ -107,7 +109,7 @@ def test_the_report_says_what_helps_and_hides_the_home_folder(settings: Settings
     for expected in (
         "Version: 0.1.6 (installed)",
         "System: Windows 11 (10.0.26100); Python 3.12.8",
-        "Graphics card: NVIDIA GeForce RTX 4080, 16.0 GiB (torch 2.9.0, CUDA 13.2)",
+        "Graphics card: NVIDIA GeForce RTX 4080, 16.0 GiB (sm_89, torch 2.9.0, CUDA 13.2)",
         "Image model: RealVisXL V5.0 (fp16, INT8 UNet blocks); files on this PC",
         "Portrait gender: players in_game, staff and media in_game",
         "Portrait framing: face; background: studio",

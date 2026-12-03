@@ -13,6 +13,7 @@ from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import closing
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -58,6 +59,7 @@ from kitshot.runtime.worker_wire import (
 
 if TYPE_CHECKING:
     from kitshot.runtime.companion_rpc import RemoteCompanion
+    from kitshot.setup.hardware import Hardware
 
 IDLE_POLL_SECONDS = 15.0
 """How often an idle worker looks at the queue when nothing wakes it."""
@@ -102,10 +104,12 @@ class WorkerService:
         conn: sqlite3.Connection | None = None,
         link: Link | None = None,
         models_ready: Callable[[str], bool] | None = None,
+        card_check: Callable[[], Hardware] | None = None,
         mask_processor: MaskProcessor | None = None,
         companion: RemoteCompanion | None = None,
     ) -> None:
         self.db_path = db_path
+        self._card_check = cache(card_check) if card_check is not None else None
         self._mask_processor = mask_processor
         self._companion = companion
         self._cpu_stage: str | None = None
@@ -666,6 +670,8 @@ class WorkerService:
             worker, generate_now, lambda: sum(queued_counts(conn, worker.career.id, f).values())
         ):
             return FM_POLL_SECONDS
+        if self._card_blocked(request):
+            return FM_POLL_SECONDS
         return self._draw(worker, ready[0], ready[1:], generate_now)
 
     def _poll_before_step(self) -> tuple[bool, float | None]:
@@ -839,6 +845,20 @@ class WorkerService:
         if companion is not None and self._cpu_pending:
             self._wake_on_release(companion)
         return FM_POLL_SECONDS
+
+    def _card_blocked(self, request: GenerateNow | None) -> bool:
+        if self._card_check is None or not (card := self._card_check()).blocked:
+            return False
+        if request is not None:
+            self._finish_generate_now(request)
+        self._set(
+            "setup",
+            card.describe(),
+            reason="card_blocked",
+            problem=card.problem,
+            **card.problem_values,
+        )
+        return True
 
     def _draw(
         self, worker: Worker, job: Job, upcoming: list[Job], generate_now: bool

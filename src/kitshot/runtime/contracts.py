@@ -108,7 +108,7 @@ class WorkerStatus:
 
 
 WORKER_REASONS = (
-    "starting", "no_career", "queue_empty", "held", "paused", "paused_error", "models_missing",
+    "starting", "no_career", "queue_empty", "held", "paused", "paused_error", "models_missing", "card_blocked",
     "fm_running", "fm_unknown", "other_worker", "drawing", "cutout", "next_job", "job_error", "retrying",
     "crashed", "gpu_fault", "gpu_fault_child", "restarting", "gave_up", "draining", "stopped",
 )  # fmt: skip

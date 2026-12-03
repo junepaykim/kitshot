@@ -74,6 +74,12 @@ Local guides add only directory-specific instructions; commands below use the re
 - Launch subprocesses through `platform.procs.run_quiet` / `popen_quiet` so Windows
   shows no console. Poll files on `/mnt/c`; change events do not work there.
 
+## Old NVIDIA cards
+
+Cards older than GTX 16 / RTX 20 (pre-Turing) are not supported. The card check blocks any
+card the installed PyTorch cannot run, and any card under 6 GB (BUG-013). Do not add a
+separate PyTorch build or old-card code paths for them.
+
 ## Full-project verification
 
 Use the prepared environment; targeted checks live in the local guides. The default

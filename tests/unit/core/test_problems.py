@@ -16,6 +16,7 @@ from kitshot.core.problems import KINDS, UNKNOWN, diagnose
         ("OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB", "gpu_memory"),
         ("RuntimeError: CUDA error: out of memory", "gpu_memory"),  # memory, not a fault
         ("AssertionError: Torch not compiled with CUDA enabled", "no_gpu"),
+        ("CUDA error: no kernel image is available for execution on the device", "unsupported_card"),
         ("OSError: [Errno 28] No space left on device: 'data/masters/x.png'", "disk_full"),
         ("PermissionError: [WinError 5] Access is denied: 'C:\\\\FM\\\\graphics'", "no_permission"),
         ("PermissionError: [Errno 13] Permission denied: '/fm/graphics/kitshot'", "no_permission"),

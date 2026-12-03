@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from factories import player, snapshot
@@ -18,6 +19,7 @@ from support.config import old_style
 from support.web import KOREAN_WINDOWS, client_for, fake_worker
 
 from kitshot.core.records import Snapshot
+from kitshot.i18n import Translator
 from kitshot.persistence.settings import DEFAULTS_PATH, load_defaults, load_settings
 from kitshot.runtime.contracts import WorkerStatus
 from kitshot.runtime.sync_service import SyncService
@@ -26,6 +28,7 @@ from kitshot.setup import hardware
 from kitshot.setup.hardware import Hardware
 from kitshot.setup.models import ModelsStatus, files_for
 from kitshot.web import guide
+from kitshot.web.messages import worker_sentence
 
 GIB = 2**30
 NOW = datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
@@ -237,6 +240,46 @@ def test_a_missing_vc_runtime_says_what_to_install(tmp_path: Path) -> None:
     r = client.post("/settings/auto-configure")
     assert r.status_code == 303 and r.headers["location"].startswith("/hardware?err=")
     assert hardware.VC_RUNTIME_URL in client.get(r.headers["location"]).text
+
+
+@pytest.mark.parametrize(
+    ("problem", "name", "capability", "gb", "en", "ko"),
+    [
+        (
+            hardware.UNSUPPORTED_CARD,
+            "GTX 1080",
+            "6.1",
+            8,
+            "GTX 16 / RTX 20 series or newer",
+            "GTX 16 / RTX 20 시리즈 이상",
+        ),
+        (hardware.SMALL_CARD, "GTX 1650", "7.5", 4, "at least 6 GB", "6GB 이상"),
+    ],
+)
+def test_blocked_card_shows_the_same_reason_without_a_preset(
+    tmp_path, problem, name, capability, gb, en, ko
+):
+    card = Hardware(name, gb * GIB, reason="Probe detail", problem=problem, capability=capability)
+    client, _, _ = make_client(tmp_path, lambda: card)
+    assert states(guide.build(facts(card=card)))["gpu"] == "problem"
+    for lang, headers, expected in [("en", {}, en), ("ko", KOREAN_WINDOWS, ko)]:
+        shown = client.get("/hardware", headers=headers).text
+        page = client.get("/status", headers=headers).text
+        head = step_head(page, "Graphics card" if lang == "en" else "그래픽카드")
+        assert expected in head and name in head
+        detail = (
+            "sm_61" if problem == hardware.UNSUPPORTED_CARD else ("4 GB" if lang == "en" else "4GB")
+        )
+        assert detail in head
+        assert head in shown and '<span class="muted small">Probe detail</span>' in shown
+        assert 'action="/settings/auto-configure"' not in shown + page
+        assert ("Preset:" if lang == "en" else "프리셋:") not in shown
+        response = client.post("/settings/auto-configure", headers=headers)
+        assert response.status_code == 303
+        redirect = urlsplit(response.headers["location"])
+        assert redirect.path == "/hardware" and head in parse_qs(redirect.query)["err"][0]
+        blocked = status("card_blocked", problem=problem, **card.problem_values)
+        assert worker_sentence(blocked, Translator(lang)) == head
 
 
 def test_pages_share_one_background_card_check(tmp_path: Path) -> None:

@@ -1190,6 +1190,8 @@ why = "Why"
 ask_again = "Ask the card again"
 vc_runtime = "The Microsoft Visual C++ runtime is missing or too old, so pictures cannot be made yet. Install it, then restart Kitshot."
 vc_runtime_link = "Download"
+unsupported_card = "{card} ({sm}) is not supported. Kitshot needs an NVIDIA GTX 16 / RTX 20 series or newer card."
+small_card = "{card} has {gb} GB of graphics memory. Kitshot needs at least 6 GB."
 preset_heading = "Preset: {title}"
 tip = "Who gets a picture never changes here: a smaller card is slower, it does not draw fewer people. Pictures already made stay as they are."
 apply = { one = "Apply this {count:,} change", other = "Apply these {count:,} changes" }
@@ -1334,6 +1336,7 @@ not_saved = "Not saved: {error}"
 [msg.hardware]
 no_card = "Nothing changed: no CUDA graphics card ({why})."
 vc_runtime = "Nothing changed: the Microsoft Visual C++ runtime is missing or too old. Install it from {url}, then restart Kitshot."
+card_blocked = "Nothing changed: {why}"
 suits = "Nothing to change: the settings already suit the {card}."
 configured = "Auto-configured for the {card} ({preset}). {outcome} Undo puts it all back."
 
@@ -1375,6 +1378,7 @@ fixed = "Fixed"
 notes = "Notes"
 
 [worker.reason]
+card_blocked = "{why}"
 draining = "Finishing background work."
 cutout = "Removing the portrait background"
 starting = "Starting…"
@@ -1408,6 +1412,7 @@ reroll = "Generating {name} · new face · {group}"
 redraw = "Generating {name} · new picture · {group}"
 
 [worker.short]
+card_blocked = "Graphics card unavailable"
 draining = "Finishing"
 cutout = "Background removal"
 starting = "Starting"
@@ -1478,6 +1483,7 @@ gpu = "The graphics driver failed while this picture was being made."
 failed = "This picture could not be made."
 
 [problem.cause]
+unsupported_card = "This graphics card is too old for Kitshot."
 age_unknown = "This person's age could not be read from the save."
 gpu_memory = "The graphics card ran out of memory."
 no_gpu = "No usable NVIDIA graphics card was found."
@@ -1494,6 +1500,7 @@ network = "The internet connection failed."
 unknown = "Something unexpected went wrong."
 
 [problem.do]
+unsupported_card = "Use an NVIDIA GTX 16 / RTX 20 series or newer card. Updating the driver cannot add support for this card."
 age_unknown = "Kitshot needs an age to draw a portrait. It will pick them up automatically if a later save or update reads their age."
 gpu_memory = "Close other programs that use the graphics card, or let Auto-configure use less memory, then press Resume."
 no_gpu = "Install or update the NVIDIA driver, then start Kitshot again."
@@ -1605,6 +1612,7 @@ unlock = "Remove custom photo"
 unlock_confirm = "Remove this custom photo and allow Kitshot to generate portraits for this person again?"
 
 [guide.pictures]
+card_blocked = "Pictures cannot be made on this graphics card."
 done = { one = "{count:,} picture made. In FM27: Settings → Reload Skin to see it.", other = "{count:,} pictures made. In FM27: Settings → Reload Skin to see them." }
 wait = "Starts once the save is read and the models are here."
 drawing = "Generating {name}…"

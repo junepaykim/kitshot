@@ -7,7 +7,7 @@ Presets set candidates, detail size, VAE tiling, SDXL UNet offloading and tagger
 The RTX 4080 measurements (docs/research.md section 12) put reference redraws at 7.70,
 6.66 and 5.00 GiB for high, medium and low, with about 3 GB held by Windows. The defaults
 therefore target 12 GB or more. Medium targets 10–11 GB and Memory saver targets 8–9 GB.
-Smaller cards get the Low preset targeting 6 GB on SDXL. Z-Image-Turbo already moves its
+6–7 GB cards get the Low preset targeting 6 GB on SDXL. Z-Image-Turbo already moves its
 transformer off the card during text encoding and needs about 5.9 GiB for rendering alone
 (research section 20). No CUDA card means no changes.
 """
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -31,6 +32,9 @@ PROBE_SECONDS = 180.0
 cold disk."""
 
 PRESET_KEYS = tuple(QUALITY["high"])
+MIN_MEMORY_GB = 6
+UNSUPPORTED_CARD = "unsupported_card"
+SMALL_CARD = "small_card"
 
 VC_RUNTIME = "vc_runtime"
 """`Hardware.problem` when torch's DLLs could not load and Windows lacks the Visual C++ runtime."""
@@ -57,15 +61,30 @@ class Hardware:
     """The CUDA card's name; None when there is none."""
     total_bytes: int | None = None
     reason: str | None = None
-    """Why there is no CUDA card to draw on."""
+    """Detection failure or the explanation for an unsupported_card or small_card."""
     torch: str | None = None
     cuda: str | None = None
     problem: str | None = None
-    """A cause the pages explain and say how to fix: `VC_RUNTIME`, or None."""
+    """A localizable cause: vc_runtime, unsupported_card or small_card."""
+    capability: str | None = None
+    """The detected CUDA compute capability, e.g. "8.9"."""
+
+    @property
+    def blocked(self) -> bool:
+        return self.problem in (UNSUPPORTED_CARD, SMALL_CARD)
 
     @property
     def has_gpu(self) -> bool:
-        return self.name is not None and self.total_bytes is not None
+        """Whether Kitshot can draw on this card."""
+        return self.name is not None and self.total_bytes is not None and self.problem is None
+
+    @property
+    def sm(self) -> str | None:
+        return "sm_" + self.capability.replace(".", "") if self.capability else None
+
+    @property
+    def problem_values(self) -> dict[str, str | int | None]:
+        return {"card": self.name, "sm": self.sm, "gb": self.memory_gb}
 
     @property
     def vram_gib(self) -> float | None:
@@ -80,6 +99,8 @@ class Hardware:
         if self.has_gpu:
             assert self.vram_gib is not None
             return f"{self.name}, {self.vram_gib:.1f} GiB"
+        if self.name and self.reason:
+            return self.reason
         return f"no CUDA graphics card ({self.reason or 'unknown reason'})"
 
     def to_json(self) -> dict[str, Any]:
@@ -95,6 +116,7 @@ class Hardware:
             torch=str(data["torch"]) if data.get("torch") else None,
             cuda=str(data["cuda"]) if data.get("cuda") else None,
             problem=str(data["problem"]) if data.get("problem") else None,
+            capability=str(data["capability"]) if data.get("capability") else None,
         )
 
 
@@ -106,6 +128,37 @@ def missing_vc_runtime(system_dir: Path | None = None) -> list[str]:
             return []
         system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     return [name for name in VC_RUNTIME_DLLS if not (system_dir / name).is_file()]
+
+
+def arch_supported(capability: tuple[int, int], arch_list: Sequence[str]) -> bool:
+    """A binary kernel needs the same major. PTX can compile for later majors too."""
+    for arch in arch_list:
+        match = re.fullmatch(r"(sm|compute)_([0-9]+)([0-9])", arch)
+        if match:
+            kind, major, minor = match.groups()
+            target = int(major), int(minor)
+            if target <= capability and (kind == "compute" or target[0] == capability[0]):
+                return True
+    return False
+
+
+def card_problem(
+    name: str, capability: tuple[int, int], arches: Sequence[str], vram_gib: float
+) -> tuple[str | None, str | None]:
+    """Return the blocking code and its English reason for a detected card."""
+    unsupported = bool(arches) and not arch_supported(capability, arches)
+    if unsupported:
+        major, minor = capability
+        return UNSUPPORTED_CARD, (
+            f"{name} (sm_{major}{minor}) is not supported. "
+            "Kitshot needs an NVIDIA GTX 16 / RTX 20 series or newer card."
+        )
+    gb = round(vram_gib)
+    if gb < MIN_MEMORY_GB:
+        return SMALL_CARD, (
+            f"{name} has {gb} GB of graphics memory. Kitshot needs at least {MIN_MEMORY_GB} GB."
+        )
+    return None, None
 
 
 def detect() -> Hardware:
@@ -143,8 +196,22 @@ def detect() -> Hardware:
                 cuda=cuda,
             )
         props = torch.cuda.get_device_properties(0)
+        capability = torch.cuda.get_device_capability(0)
+        try:
+            arches = torch.cuda.get_arch_list()
+        except Exception:  # noqa: BLE001 - an unavailable arch list is inconclusive
+            arches = []
+        name = str(props.name)
+        total_bytes = int(props.total_memory)
+        problem, reason = card_problem(name, capability, arches, total_bytes / 2**30)
         return Hardware(
-            name=str(props.name), total_bytes=int(props.total_memory), torch=version, cuda=cuda
+            name=name,
+            total_bytes=total_bytes,
+            reason=reason,
+            torch=version,
+            cuda=cuda,
+            capability=f"{capability[0]}.{capability[1]}",
+            problem=problem,
         )
     except Exception as exc:  # noqa: BLE001 - a driver error is an answer too
         return Hardware(
@@ -254,7 +321,7 @@ def recommend(vram_gib: float | None) -> Preset:
         return MEDIUM
     if whole >= 8:
         return LOW
-    return LOW_6GB
+    return LOW_6GB if whole >= MIN_MEMORY_GB else NONE
 
 
 @dataclass(frozen=True, slots=True)

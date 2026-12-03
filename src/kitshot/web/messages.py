@@ -87,6 +87,9 @@ def worker_sentence(status: WorkerStatus, t: Translator) -> str:
     values = dict(status.values)
     if status.reason == "drawing":
         key = drawing_key(str(values.get("kind") or ""), t, key)
+    if status.reason == "card_blocked":
+        problem = values["problem"]
+        values["why"] = t(f"hardware.{problem}", **values)
     if "kind" in values:
         values["kind"] = t(f"kind.{values['kind']}")
     if "group" in values:
@@ -243,6 +246,7 @@ class Problem:
 
 LINKS = {
     "gpu_memory": ("/hardware", "problem.link.autoconfig"),
+    "unsupported_card": ("/hardware", "hardware.page_title"),
     "models_missing": ("/#setup", "problem.link.models"),
     "folder": ("/settings#folders", "problem.link.settings"),
 }

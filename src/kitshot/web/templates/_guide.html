@@ -19,6 +19,7 @@
           {% elif s.state == "done" %}{{ t("guide.gpu.fine", card=s.data.card, gib=s.data.gib) }}
           {% elif s.state == "ask" %}{{ t("guide.gpu.suggest", card=s.data.card, gib=s.data.gib, count=s.data.lines|length) }}
           {% elif s.data.problem == "vc_runtime" %}{{ t("hardware.vc_runtime") }} <a href="{{ s.data.url }}" target="_blank" rel="noopener noreferrer">{{ t("hardware.vc_runtime_link") }}</a>
+          {% elif s.data.problem in ("unsupported_card", "small_card") %}{{ t("hardware." ~ s.data.problem, card=s.data.card, sm=s.data.sm, gb=s.data.gb) }}
           {% else %}{{ t("guide.gpu.none") }}{% endif %}
         {%- elif s.key == "models" %}
           {% if s.state == "done" %}{{ t("guide.models.done") }}
@@ -31,7 +32,7 @@
           {% else %}{{ t("guide.sync.save" if s.data.watching else "guide.sync.press") }}{% endif %}
         {%- elif s.key == "pictures" %}
           {% if s.state == "done" %}{{ t("guide.pictures.done", count=s.data.count) }}
-          {% elif s.state == "wait" %}{{ t("guide.pictures.wait") }}
+          {% elif s.state == "wait" %}{{ t("guide.pictures.card_blocked" if s.data.why == "card_blocked" else "guide.pictures.wait") }}
           {% elif s.state == "working" %}{% if s.data.name %}{{ t("guide.pictures.drawing", name=s.data.name) }}{% else %}{{ t("guide.pictures.starting") }}{% endif %}
           {% elif s.state == "ask" %}{{ t("guide.pictures." ~ ("fm" if s.data.why in ("fm_running", "fm_unknown") else s.data.why)) }}
           {% else %}{{ worker_text }}{% endif %}

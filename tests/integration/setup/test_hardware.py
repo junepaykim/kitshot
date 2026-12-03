@@ -40,7 +40,9 @@ GIB = 2**30
         (7.99, LOW),
         (7.0, LOW_6GB),
         (5.99, LOW_6GB),
-        (4.0, LOW_6GB),  # the least demanding option is still available below the target
+        (5.5, LOW_6GB),
+        (5.49, NONE),
+        (4.0, NONE),
         (None, NONE),
     ],
 )
@@ -249,21 +251,58 @@ def test_detect_with_a_torch_without_cuda(monkeypatch: pytest.MonkeyPatch) -> No
     assert found.torch == "2.15.0+cpu"
 
 
-def test_detect_with_a_card(monkeypatch: pytest.MonkeyPatch) -> None:
-    import types
-
-    props = types.SimpleNamespace(name="NVIDIA GeForce RTX 3080", total_memory=10 * GIB)
-    fake = types.SimpleNamespace(
+@pytest.mark.parametrize(
+    ("name", "capability", "gib", "arches", "problem", "preset"),
+    [
+        ("RTX 3080", (8, 6), 10, ["sm_86"], None, MEDIUM),
+        ("RTX 4080", (8, 9), 16, ["sm_86"], None, HIGH),
+        ("GTX 1660", (7, 5), 5.5, ["sm_75"], None, LOW_6GB),
+        ("GTX 1650", (7, 5), 4, ["sm_75"], hardware.SMALL_CARD, NONE),
+        ("GTX 1080", (6, 1), 8, ["sm_75"], hardware.UNSUPPORTED_CARD, NONE),
+        ("GTX 1050", (6, 1), 4, ["sm_75"], hardware.UNSUPPORTED_CARD, NONE),
+        ("GTX 1080", (6, 1), 8, [], None, LOW),
+        ("GTX 1650", (7, 5), 4, RuntimeError("no arch list"), hardware.SMALL_CARD, NONE),
+    ],
+)
+def test_detect_with_a_card(monkeypatch, name, capability, gib, arches, problem, preset) -> None:
+    get_arch_list = (
+        Mock(side_effect=arches) if isinstance(arches, Exception) else Mock(return_value=arches)
+    )
+    props = SimpleNamespace(name=name, total_memory=int(gib * GIB))
+    fake = SimpleNamespace(
         __version__="2.15.0",
-        version=types.SimpleNamespace(cuda="13.2"),
-        cuda=types.SimpleNamespace(
-            is_available=lambda: True, get_device_properties=lambda i: props
+        version=SimpleNamespace(cuda="13.2"),
+        cuda=SimpleNamespace(
+            is_available=lambda: True,
+            get_device_properties=lambda i: props,
+            get_device_capability=lambda i: capability,
+            get_arch_list=get_arch_list,
         ),
     )
     monkeypatch.setitem(sys.modules, "torch", fake)
     found = hardware.detect()
-    assert found == Hardware("NVIDIA GeForce RTX 3080", 10 * GIB, None, "2.15.0", "13.2")
-    assert recommend(found.vram_gib) is MEDIUM
+    assert (found.name, found.total_bytes, found.torch, found.cuda) == (
+        name,
+        int(gib * GIB),
+        "2.15.0",
+        "13.2",
+    )
+    assert found.capability == f"{capability[0]}.{capability[1]}"
+    assert Hardware.from_json(found.to_json()) == found
+    assert found.problem == problem and found.has_gpu is (problem is None)
+    if problem:
+        assert name in found.describe() and found.describe() == found.reason
+        expected = (
+            ("sm_61", "GTX 16 / RTX 20")
+            if problem == hardware.UNSUPPORTED_CARD
+            else ("4 GB", "at least 6 GB")
+        )
+        assert all(word in found.describe() for word in expected)
+        out = io.StringIO()
+        assert cmd_hardware(argparse.Namespace(json=False), out, detect=lambda: found) == 1
+        assert "Preset" not in out.getvalue() and found.reason in out.getvalue()
+    else:
+        assert recommend(found.vram_gib) is preset
 
 
 # --- the probe: `kitshot hardware --json` in a child process -----------------------------------
@@ -287,6 +326,7 @@ def test_the_probe_reads_the_childs_answer(tmp_path: Path) -> None:
         """,
     )
     found = hardware.probe(prog)
+    assert found.capability is None
     assert found.name == "Fake 8 GB" and recommend(found.vram_gib) is LOW
 
 
