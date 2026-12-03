@@ -17,6 +17,7 @@ from kitshot.core.cutoffs import (
     CELL_SCOPE,
     LEAGUE_CELLS,
     OTHER_CELLS,
+    Histogram,
     ScopeStats,
     cut_for_share,
     share_at_or_above,
@@ -140,15 +141,15 @@ OFF_SCOPES = ("league", "above", "below")
 """The scopes whose cells are shown turned off when the latest sync did not find them: my league
 (unknown, or its seasons conflict) and the leagues above and below it."""
 NONE = "–"
-"""What a live value shows before any save is synced, or where no league was found."""
+"""What a live value shows before any save is synced, or beside a cell switched off."""
 
 
 @dataclass(frozen=True, slots=True)
 class CutoffView:
     effective: dict[str, str]
     """Setting key to its value in the latest save, in grey beside the field: a share's cut
-    ("≈ CA 84+", "" while CA and PA are hidden), a number's share ("≈ top 12%"); NONE without
-    one."""
+    ("≈ CA 84+", "CA/PA hidden" while they are hidden), a number's share ("≈ top 12%"), "No
+    players" where its scope has no candidates; NONE before a sync or for a cell switched off."""
     leagues: list[FoundLeague] = field(default_factory=list)
     synced: bool = False
     off: tuple[str, ...] = ()
@@ -172,33 +173,48 @@ def tier_summary(
 def effective_texts(
     settings: Settings, stats: dict[str, ScopeStats], t: Translator
 ) -> dict[str, str]:
-    """Every cutoff cell's live value as text, by setting key. A share's cut is a CA or PA:
-    none while they are hidden (display.hide_abilities)."""
+    """Every cutoff cell's live value as text, by setting key. A cell switched off shows NONE;
+    one whose scope has no candidates in the latest save says so. A share's cut is a CA or PA:
+    while they are hidden (display.hide_abilities) the cell says they are hidden instead."""
     no_photo = settings.no_photo.enabled
     hide = settings.display.hide_abilities
     out: dict[str, str] = {}
 
-    def cut_text(scope: str, cell: str, share: float | None) -> str:
-        if hide:
-            return ""
-        if share is None or scope not in stats:
-            return NONE
+    def candidates(scope: str, cell: str) -> Histogram | None:
+        """The cell's candidates in the latest save; None if its scope has none."""
+        if scope not in stats:
+            return None
         _, attribute = split_cell(cell)
-        cut = cut_for_share(stats[scope].candidates(attribute, no_photo), share)
+        found = stats[scope].candidates(attribute, no_photo)
+        return found if found.total else None
+
+    def cut_text(scope: str, cell: str, share: float | None) -> str:
+        if share is None:
+            return NONE
+        found = candidates(scope, cell)
+        if found is None:
+            return t("cutoffs.effective.no_players")
+        if hide:
+            return t("cutoffs.effective.hidden")
+        cut = cut_for_share(found, share)
         if cut is None:
             return NONE
+        _, attribute = split_cell(cell)
         return t("cutoffs.effective.value", name=attribute.upper(), value=cut)
+
+    def share_of(cell: str, number: int | None) -> str:
+        """A Manual number's share of my league: a typed number, so shown with CA/PA hidden."""
+        if number is None:
+            return NONE
+        found = candidates("league", cell)
+        if found is None:
+            return t("cutoffs.effective.no_players")
+        share = share_at_or_above(found, number)
+        return NONE if share is None else t("cutoffs.effective.share", share=share_text(share))
 
     for cell in LEAGUE_CELLS:
         out[f"cutoffs.share.{cell}"] = cut_text("league", cell, settings.cutoffs.share.get(cell))
-        number = settings.cutoffs.manual.get(cell)
-        text = NONE
-        if number is not None and "league" in stats:
-            _, attribute = split_cell(cell)
-            share = share_at_or_above(stats["league"].candidates(attribute, no_photo), number)
-            if share is not None:
-                text = t("cutoffs.effective.share", share=share_text(share))
-        out[f"cutoffs.manual.{cell}"] = text
+        out[f"cutoffs.manual.{cell}"] = share_of(cell, settings.cutoffs.manual.get(cell))
     for cell in OTHER_CELLS:
         out[f"cutoffs.share.{cell}"] = cut_text(
             CELL_SCOPE[cell], cell, settings.cutoffs.share.get(cell)

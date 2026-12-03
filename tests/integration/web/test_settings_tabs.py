@@ -118,7 +118,7 @@ def test_cutoff_max_ages_can_be_set_and_cleared(client: TestClient) -> None:
     assert data["ok"] and data["changed"]
     assert data["fields"][league] == {"value": 19, "text": "19", "changed": True}
     assert data["fields"][everywhere] == {"value": 23, "text": "23", "changed": True}
-    assert data["effective"]["cutoffs.share.a_ca"] == "–"
+    assert data["effective"]["cutoffs.share.a_ca"] == "No players"  # all are 20
     assert "Age 23 or younger" in data["parts"]["everywhere-summary"]
     assert "Maximum age in my league" in data["history_html"]
     assert "Age 19 or younger" in data["history_html"]
@@ -198,7 +198,7 @@ def test_the_cutoffs_tab_shows_live_values_counts_and_the_leagues(client: TestCl
     # My league's 10 candidates, CA 60-150: top 2.5% is rank 1 (150), top 12% rank 2 (140).
     assert 'data-effective="cutoffs.share.a_ca">≈ CA 150+' in page
     assert 'data-effective="cutoffs.share.b_ca">≈ CA 140+' in page
-    assert 'data-effective="cutoffs.share.above_b_ca">–' in page  # no league above found
+    assert 'data-effective="cutoffs.share.above_b_ca">No players' in page  # no league above
     summary = re.search(r'data-part="tier-summary".*?</div>', page, re.DOTALL)[0]
     assert "Now:" in summary and re.search(r"Standard</span>\s*<strong>\d+</strong>", summary)
     assert "My league:" in page and "Club 101" in page
@@ -238,15 +238,24 @@ def test_hidden_ca_and_pa_leave_no_cut_number_and_no_pa_of_who_moved(client: Tes
     assert "Hide CA/PA" in display
     data = autosave(client, **{"display.hide_abilities": "on"})
     assert data["ok"] and data["reload"]
-    assert data["effective"]["cutoffs.share.a_ca"] == data["effective"]["cutoffs.share.c_ca"] == ""
+    effective = data["effective"]
+    assert effective["cutoffs.share.a_ca"] == effective["cutoffs.share.c_ca"] == "CA/PA hidden"
+    # A scope without candidates says so, and a cell switched off shows a dash, as before.
+    assert effective["cutoffs.share.above_b_ca"] == "No players"
+    assert effective["cutoffs.share.c_pa"] == "–"
     page = unescape(client.get("/settings/advanced").text)
-    assert 'data-effective="cutoffs.share.a_ca"></span>' in page and "≈ CA" not in page
+    assert 'data-effective="cutoffs.share.a_ca">CA/PA hidden</span>' in page
+    assert "≈ CA" not in page
     assert '<th class="num">PA</th>' not in page and "players changed group" in page
     # A number set by hand still shows its share.
     data = autosave(client, **{"cutoffs.mode": "manual"})
     assert data["ok"] and data["effective"]["cutoffs.manual.b_ca"].startswith("≈ top ")
     korean = unescape(client.get("/settings/advanced", headers=KOREAN_WINDOWS).text)
     assert "CA/PA 숨기기" in korean
+    assert autosave(client, **{"cutoffs.mode": "auto"})["ok"]
+    korean = unescape(client.get("/settings/advanced", headers=KOREAN_WINDOWS).text)
+    assert 'data-effective="cutoffs.share.b_ca">CA/PA 숨김' in korean
+    assert 'data-effective="cutoffs.share.above_b_ca">대상 선수 없음' in korean
 
 
 def off(page: str, key: str) -> bool:
@@ -290,7 +299,7 @@ def test_my_league_is_off_when_its_season_conflicts_with_another(config_file: Pa
     page = unescape(c.get("/settings/advanced").text)
     for key in ("a_ca", "a_pa", "b_ca", "b_pa", "c_ca", "c_pa"):
         assert off(page, f"cutoffs.share.{key}")
-    assert 'data-effective="cutoffs.share.b_ca">–' in page
+    assert 'data-effective="cutoffs.share.b_ca">No players' in page
     assert not off(page, "cutoffs.share.continental_b_ca")
     assert re.search(r"My league:</span> none", page) or "No league was found" in page
     c.close()

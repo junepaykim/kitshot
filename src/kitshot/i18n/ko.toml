@@ -1128,6 +1128,8 @@ elsewhere = "다른 리그"
 [cutoffs.effective]
 value = "≈ {name} {value} 이상"
 share = "≈ 상위 {share}%"
+hidden = "CA/PA 숨김"
+no_players = "대상 선수 없음"
 
 [cutoffs.found]
 league = "내 리그:"

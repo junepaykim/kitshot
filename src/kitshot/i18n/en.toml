@@ -1128,6 +1128,8 @@ elsewhere = "Other leagues"
 [cutoffs.effective]
 value = "≈ {name} {value}+"
 share = "≈ top {share}%"
+hidden = "CA/PA hidden"
+no_players = "No players"
 
 [cutoffs.found]
 league = "My league:"
