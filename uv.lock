@@ -453,14 +453,14 @@ wheels = [
 
 [[package]]
 name = "fmsave"
-version = "0.14.9"
+version = "0.17.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/70/6c/8fd9c9b28e6653c94bff812ee48b1d7acbc2236c936875a863b8108080ae/fmsave-0.14.9.tar.gz", hash = "sha256:39f5f514dfc9c3caa638cb306b686245dca117c4689637663322ded33cf32203", size = 505712, upload-time = "2026-11-29T04:01:30.482Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/65/7b3fa539bcb3c2b60ab3795cae4b0a64cddcabf7568e3dea2df49ef1f916/fmsave-0.17.1.tar.gz", hash = "sha256:9cfcfd406f27babdafad87df74097e0d64d814c39f4fcd0cc6da14c7dde23fa9", size = 534067, upload-time = "2026-12-03T23:10:20.903Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a6/d2/279aa075ea72953fe47f7b32a33d1e80442f16c5b4d8ec8e6691a88e1848/fmsave-0.14.9-py3-none-any.whl", hash = "sha256:94836dffddbd06443d596f8c00a84df75c20d863ba23bdd5055a99a27b194596", size = 549673, upload-time = "2026-11-29T04:01:28.656Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/50/50e21c62f4a6752028630ef2800e74700287b946bb308c687c45a27ed616/fmsave-0.17.1-py3-none-any.whl", hash = "sha256:d7c5161d8cd8e0b486ab17771f9aadbd2e8777860c0ba5992ffe4bad8be7244f", size = 583206, upload-time = "2026-12-03T23:10:18.707Z" },
 ]
 
 [[package]]
@@ -676,7 +676,7 @@ native = [
 requires-dist = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'", specifier = ">=1.8" },
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "fmsave", specifier = "==0.14.9" },
+    { name = "fmsave", specifier = "==0.17.1" },
     { name = "jinja2", specifier = ">=3.1" },
     { name = "pillow", specifier = ">=10" },
     { name = "python-multipart", specifier = ">=0.0.9" },
