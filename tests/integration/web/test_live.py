@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-import threading
+import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from itertools import chain, repeat
@@ -83,27 +83,43 @@ def test_each_part_is_sent_once_then_only_pings(setup: tuple[TestClient, WorkerS
     assert f'data-topic="manager" data-rev="{sent[3][1]["rev"]}"' in client.get("/manager").text
 
 
-def test_a_change_sends_the_part_again(setup: tuple[TestClient, WorkerService]) -> None:
+@pytest.fixture
+def events_during_draw(
+    setup: tuple[TestClient, WorkerService], monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, dict]]:
     client, worker = setup
-    later = threading.Timer(0.15, worker.step)  # a picture is drawn while the page is open
-    later.start()
-    body = client.get("/events").text
-    later.join()
-    statuses = [data for topic, data in events(body) if topic == "status"]
-    logs = [data for topic, data in events(body) if topic == "log"]
+    read_snapshot = live.snapshot
+    drawn = False
+
+    def snapshot_then_draw(
+        ctx: AppContext, conn: sqlite3.Connection, extra: object
+    ) -> dict[str, dict]:
+        nonlocal drawn
+        parts = read_snapshot(ctx, conn, extra)
+        if drawn:
+            close_streams(client.app)  # type: ignore[arg-type]
+        else:
+            # Capture the initial state, then finish a draw before the next tick reads it.
+            worker.step()
+            drawn = True
+        return parts
+
+    monkeypatch.setattr(live, "snapshot", snapshot_then_draw)
+    monkeypatch.setattr(live, "STREAM_SECONDS", 30.0)  # fail-safe if the stream never reads again
+    return events(client.get("/events").text)
+
+
+def test_a_change_sends_the_part_again(events_during_draw: list[tuple[str, dict]]) -> None:
+    statuses = [data for topic, data in events_during_draw if topic == "status"]
+    logs = [data for topic, data in events_during_draw if topic == "log"]
     assert len(statuses) >= 2 and statuses[0]["rev"] != statuses[-1]["rev"]
     assert statuses[-1]["state"] == "running"
     assert len(logs) >= 2  # the worker's log grew
 
 
-def test_the_status_event_carries_the_sidebar(setup: tuple[TestClient, WorkerService]) -> None:
+def test_the_status_event_carries_the_sidebar(events_during_draw: list[tuple[str, dict]]) -> None:
     """Phase 17d: pictures left, the card's words and its buttons' state on every page."""
-    client, worker = setup
-    later = threading.Timer(0.15, worker.step)  # a picture is drawn while the page is open
-    later.start()
-    body = client.get("/events").text
-    later.join()
-    statuses = [data for topic, data in events(body) if topic == "status"]
+    statuses = [data for topic, data in events_during_draw if topic == "status"]
     first, last = statuses[0], statuses[-1]
     left = first["queued"]
     assert left > 0 and first["short"] == f"Starting · {left:,} left"
