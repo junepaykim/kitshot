@@ -33,7 +33,14 @@ from factories import (
 
 from kitshot.core.domain import ACTIVE_JOB_STATUSES
 from kitshot.core.planner import TIER_B, TIER_C
-from kitshot.core.records import Appointment, Gender, OutletRecord, PlayerRecord, Snapshot
+from kitshot.core.records import (
+    Appointment,
+    Gender,
+    MatchConference,
+    OutletRecord,
+    PlayerRecord,
+    Snapshot,
+)
 from kitshot.core.traits import personality_from_json
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
 from kitshot.persistence import db
@@ -553,16 +560,17 @@ def test_each_persons_nation_is_stored_and_kept_when_not_read(
     ]  # fmt: skip
 
 
-def test_unchanged_save_from_before_fm_colours_is_synced_once(
-    conn: sqlite3.Connection, settings: Settings
+@pytest.mark.parametrize("missing", ["fm_appearance_players", "youth_coaches"])
+def test_unchanged_save_missing_new_facts_is_synced_once(
+    conn: sqlite3.Connection, settings: Settings, missing: str
 ) -> None:
     snap = snapshot(world())
     record_failed_sync(conn, "career.fm", "initial read failed", save_mtime=100)
     run_sync(conn, snap, settings, save_file="career.fm", save_mtime=100)
-    conn.execute("UPDATE sync_runs SET counts = json_remove(counts, '$.fm_appearance_players')")
+    conn.execute("UPDATE sync_runs SET counts = json_remove(counts, ?)", (f"$.{missing}",))
     assert sync_of_save(conn, "career.fm", 100) is None
     report = run_sync(conn, snap, settings, save_file="career.fm", save_mtime=100)
-    assert report.counts["fm_appearance_players"] == 0
+    assert report.counts[missing] == 0
     assert sync_of_save(conn, "career.fm", 100) is not None
 
 
@@ -1294,6 +1302,130 @@ def test_sync_stores_outfit_facts_without_scheduling_a_picture(
     assert facts(COACH) == (0, 1, "a")
 
 
+def test_youth_coach_quality_survives_partial_reads_and_respects_current_roles_and_pins(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    coach = staff_member(COACH)
+    first_team = Appointment("coach", 0, 0)
+    youth = Appointment("coach", 2, 12)
+    unread = Appointment("coach", 2)
+
+    def sync_roles(*appointments: Appointment) -> None:
+        person = replace(coach, team_slot=appointments[0].team_slot, appointments=appointments)
+        sync(conn, snapshot(staff=[person]), settings)
+
+    sync_roles(unread)
+    assert queued(conn)[COACH] == ("initial", "a")
+    sync_roles(youth)
+    assert queued(conn)[COACH] == ("initial", "b")
+    assert not settings.outfits.seasonal
+    sync_roles(youth)
+    assert (
+        conn.execute("SELECT count(*) FROM jobs WHERE unique_id = ?", (COACH,)).fetchone()[0] == 1
+    )
+    add_image(conn, COACH, "b", MY_CLUB, jobs_of(conn)[COACH][2])
+    sync_roles(unread)
+    assert groups(conn)[COACH] == "b" and COACH not in queued(conn)
+
+    sync_roles(youth, first_team)
+    assert queued(conn)[COACH] == ("upgrade", "a")
+    sync_roles(unread)
+    assert groups(conn)[COACH] == "a"
+    sync_roles(youth)
+    assert COACH not in queued(conn)
+    assert tuple(
+        conn.execute(
+            "SELECT group_name, is_current FROM images WHERE unique_id = ?", (COACH,)
+        ).fetchone()
+    ) == ("b", 1)
+
+    manual.set_pin(conn, 1, [COACH], "c", settings)
+    sync_roles(youth)
+    assert groups(conn)[COACH] == "c"
+    manual.set_pin(conn, 1, [COACH], "never", settings)
+    sync_roles(first_team)
+    assert COACH not in groups(conn) and COACH not in queued(conn)
+
+
+def test_assigning_first_team_coach_to_u23_keeps_detailed_portrait_and_apply_defaults_to_b(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    coach = replace(staff_member(COACH), appointments=(Appointment("coach", 0, 0),))
+    career = sync(conn, snapshot(staff=[coach]), settings).career
+    add_image(conn, COACH, "a", MY_CLUB, jobs_of(conn)[COACH][2])
+    junior = replace(coach, appointments=(Appointment("coach", 1, 9),))
+    report = sync(conn, snapshot(staff=[junior]), settings)
+    assert report.counts["youth_coaches"] == 1 and groups(conn)[COACH] == "b"
+    assert COACH not in queued(conn)
+    assert tuple(
+        conn.execute(
+            "SELECT group_name, is_current FROM images WHERE unique_id = ?", (COACH,)
+        ).fetchone()
+    ) == ("a", 1)
+    manual.apply_players(conn, career.id, [COACH], settings)
+    assert player_row(conn, COACH)["pin"] == "b"
+    assert not player_row(conn, COACH)["tracked"]
+
+
+def test_manager_outfits_follow_youth_team_and_stop_after_switching_clubs(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    manager = replace(
+        staff_member(COACH, job="manager"), appointments=(Appointment("manager", 1, 9),)
+    )
+    junior = replace(staff_member(COACH + 1), appointments=(Appointment("coach", 1, 10),))
+    scout = replace(
+        manager,
+        unique_id=COACH + 2,
+        appointments=(*manager.appointments, Appointment("chief scout", 0, 0)),
+    )
+    first = date(2026, 8, 1)
+    snap = replace(
+        snapshot(
+            game_date=first, staff=[manager, junior, scout], fixture_seasons={MY_LEAGUE_COMP: 2026}
+        ),
+        fixture_bounds={MY_LEAGUE_COMP: (first, date(2027, 5, 28))},
+    )
+    sync(conn, snap, settings)
+    for person, group in ((manager, "a"), (junior, "b"), (scout, "a")):
+        assert groups(conn)[person.unique_id] == group
+        add_image(conn, person.unique_id, group, MY_CLUB, jobs_of(conn)[person.unique_id][2])
+    assert player_row(conn, COACH)["outfit_cadence"] == 2
+    assert player_row(conn, COACH + 1)["outfit_cadence"] == 0
+    settings = settings_history.save(conn, {"outfits.seasonal": True}).settings
+    assert COACH not in queued(conn)
+    second = replace(snap, meta=replace(snap.meta, game_date=date(2027, 2, 1)))
+    missing_staff = replace(second, staff=(), staff_read=False)
+    # First sync across the half-season boundary cannot verify this manager's team.
+    sync(conn, missing_staff, settings)
+    assert groups(conn)[COACH] == "a" and COACH not in queued(conn)
+    assert groups(conn)[junior.unique_id] == "b"
+    assert queued(conn)[scout.unique_id] == ("redraw", "a")
+    sync(conn, second, settings)
+    assert queued(conn)[COACH] == ("redraw", "a") and COACH + 1 not in queued(conn)
+    target = conn.execute(
+        "SELECT target_outfit FROM jobs WHERE unique_id = ? AND status='queued'", (COACH,)
+    ).fetchone()
+    assert target[0] == "2026:1/2"
+    # A later failure withdraws an already queued look, and a valid read restores it.
+    sync(conn, missing_staff, settings)
+    assert groups(conn)[COACH] == "a" and COACH not in queued(conn)
+    assert (
+        conn.execute(
+            "SELECT outfit_period FROM images WHERE unique_id = ? AND is_current = 1", (COACH,)
+        ).fetchone()[0]
+        == "2026:0/2"
+    )
+    sync(conn, second, settings)
+    assert queued(conn)[COACH] == ("redraw", "a")
+    unread_manager = replace(manager, appointments=(Appointment("manager", 1),))
+    sync(conn, replace(second, staff=(unread_manager, junior)), settings)
+    assert groups(conn)[COACH] == "a" and COACH not in queued(conn)
+    sync(conn, replace(second, managed_club_id=RIVAL, staff=(), staff_read=False), settings)
+    assert COACH not in groups(conn) and junior.unique_id not in groups(conn)
+    assert conn.execute("SELECT COUNT(*) FROM images WHERE is_current = 1").fetchone()[0] == 3
+
+
 def test_sync_keeps_league_dates_until_it_finds_another_season(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:
@@ -1699,6 +1831,45 @@ def test_regular_journalists_recomputed_only_with_readable_media_and_outlets(
     assert player_row(conn, HOME_REPORTER)["regular_journalist"] == 1
     sync(conn, replace(base, media=(), outlets_read=True), settings)
     assert regulars() == []
+
+
+def test_conference_pick_recomputed_on_branch_and_reader_failure(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    club = OutletRecord(31, (), (MY_CLUB,), (HOME_REPORTER,), True)
+    press = tuple(
+        MatchConference(date(2026, 2, day), 0, frozenset({AWAY_REPORTER})) for day in range(1, 6)
+    )
+    base = replace(snapshot(world(), media=media_world()), outlets=(club,), outlets_read=True)
+    later = replace(base, match_conferences=press)
+
+    def status(uid: int) -> tuple:
+        row = player_row(conn, uid)
+        return tuple(row[k] for k in ("regular_journalist", "conference_regular", "outfit_cadence"))
+
+    sync(conn, later, settings)
+    assert status(HOME_REPORTER) == (1, 0, 3) and status(AWAY_REPORTER) == (1, 1, 3)
+    assert jobs_of(conn)[AWAY_REPORTER][1] == "a"
+    for branch in (
+        replace(
+            base, meta=replace(base.meta, game_date=date(2026, 2, 4)), match_conferences=press[:4]
+        ),
+        base,  # Same game date, different set of completed conferences.
+        replace(later, competitions_read=False),
+        replace(later, outlets_read=False, outlets=()),
+        replace(later, media_read=False, media=(), outlets_read=False, outlets=()),
+    ):
+        sync(conn, branch, settings)
+        assert status(HOME_REPORTER) == (1, 0, 3) and status(AWAY_REPORTER) == (0, 0, 0)
+        assert not player_row(conn, AWAY_REPORTER)["at_my_club"]
+        assert AWAY_REPORTER not in jobs_of(conn)
+        sync(conn, later, settings)
+        assert status(AWAY_REPORTER) == (1, 1, 3)
+
+    settings = set_override(conn, "facepacks.ignore_at_my_club", False)
+    sync(conn, later, settings, photos=photo_scan({AWAY_REPORTER}))
+    assert status(AWAY_REPORTER) == (1, 1, 3)
+    assert AWAY_REPORTER not in jobs_of(conn)
 
 
 def test_a_journalist_from_abroad_can_be_hand_picked(

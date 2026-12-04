@@ -147,6 +147,7 @@ def _stored_people(
             pin=r["pin"],
             is_staff=staff,
             staff_job=r["staff_job"],
+            youth_coach_only=bool(r["youth_coach_only"]),
             photo=True if r["has_photo"] else (False if photos_known else None),
             youth=bool(r["youth_team"]),
             media=r["media_role"],
@@ -314,7 +315,7 @@ def _classify(
             changed.append((group, int(c.tracked), reasons, why, career_id, uid))
             if (group, c.tracked) != (r["group_name"], bool(r["tracked"])):
                 moved.append(Move(uid, r["group_name"], bool(r["tracked"]), group, c.tracked))
-        period = periods.get(r["outfit_cadence"])
+        period = periods.get(r["outfit_cadence"]) if r["present"] else None
         image = images.get(uid)
         if (
             period

@@ -10,13 +10,13 @@ from datetime import date
 from typing import TYPE_CHECKING, NamedTuple
 
 from kitshot.core.identity import is_newgen
-from kitshot.core.journalists import regular_journalists
+from kitshot.core.journalists import conference_regular, regular_journalists
 from kitshot.core.leagues import (
     Ladder,
     clubs_in_competitions,
     continental_competitions,
 )
-from kitshot.core.outfits import outfits_per_season
+from kitshot.core.outfits import outfits_per_season, staff_outfit_cadence, youth_coach_only
 from kitshot.core.records import (
     CLUB_CHANGE_NUMBERS,
     HUMAN_MANAGER_JOB,
@@ -75,6 +75,9 @@ class _PlayerRow(NamedTuple):
     staff_team_slot: int | None = None
     outfit_cadence: int = 0
     regular_journalist: int = 0
+    conference_regular: int = 0
+    youth_coach_only: int = 0
+    outfit_requires_youth_squad: int = 0
 
     def upsert_values(self, career_id: int, sync_id: int) -> tuple[int | str | None, ...]:
         return (career_id, *self[:_SYNC_STAMPS_AT], sync_id, sync_id, *self[_SYNC_STAMPS_AT:])
@@ -104,6 +107,11 @@ def _nation(read: int | None, old: _PlayerRow | None) -> int | None:
     if read is not None:
         return read
     return old.nation if old is not None else None
+
+
+def _same_person(old: _PlayerRow, dob: str | None, name: str) -> bool:
+    """FM can reuse a retired person's ID. Compare birth dates when both are available."""
+    return old.birth_date == dob if old.birth_date and dob else old.name == name
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,10 +280,13 @@ class IngestPlan:
     clubs: dict[int, _ClubRow]
     stats: IngestStats
     absent_regulars: list[int]
+    deferred_manager_outfits: list[int]
 
     @property
     def changed_player_ids(self) -> set[int]:
-        return set(self.players).union(uid for _, uid in self.vanished)
+        return set(self.players).union(
+            (uid for _, uid in self.vanished), self.absent_regulars, self.deferred_manager_outfits
+        )
 
     def apply(self, conn: sqlite3.Connection, sync_id: int) -> IngestStats:
         if self.players:
@@ -288,9 +299,16 @@ class IngestPlan:
                 "UPDATE players SET present = 0 WHERE career_id = ? AND unique_id = ?",
                 self.vanished,
             )
+        if self.deferred_manager_outfits:
+            conn.executemany(
+                "UPDATE players SET outfit_cadence = 0, outfit_requires_youth_squad = 0"
+                " WHERE career_id = ? AND unique_id = ?",
+                ((self.career_id, uid) for uid in self.deferred_manager_outfits),
+            )
         if self.absent_regulars:
             conn.executemany(
-                "UPDATE players SET regular_journalist = 0, outfit_cadence = 0, at_my_club = 0"
+                "UPDATE players SET regular_journalist = 0, conference_regular = 0,"
+                " outfit_cadence = 0, at_my_club = 0"
                 " WHERE career_id = ? AND unique_id = ?",
                 ((self.career_id, uid) for uid in self.absent_regulars),
             )
@@ -402,9 +420,7 @@ def prepare_ingest(
         # When a read is incomplete, keep the last known colours only for the same person.
         # FM may reuse a retired player's ID after an intake.
         dob = _iso(p.birth_date)
-        same_person = old is not None and (
-            old.birth_date == dob if old.birth_date and dob else old.name == p.name
-        )
+        same_person = old is not None and _same_person(old, dob, p.name)
         if my_club is not None and compare_roster:
             previous = (
                 old
@@ -483,20 +499,30 @@ def prepare_ingest(
         snapshot, prev, seen_uids, league_ids[0] if len(league_ids) == 1 else None
     ):
         compare(row)
-    absent_regulars = (
-        [uid for uid, old in prev.items() if old.regular_journalist and uid not in seen_uids]
-        if snapshot.outlets_read and snapshot.media_read
-        else []
-    )
+    clear_absent_statics = snapshot.outlets_read and snapshot.media_read
+    absent_regulars = [
+        uid
+        for uid, old in prev.items()
+        if old.regular_journalist
+        and uid not in seen_uids
+        and (old.conference_regular or clear_absent_statics)
+    ]
+    deferred_manager_outfits = []
+    if not snapshot.staff_read:
+        deferred_manager_outfits = [
+            uid
+            for uid, old in prev.items()
+            if old.present and old.outfit_requires_youth_squad and uid not in seen_uids
+        ]
 
-    # Readers that failed cannot report departures. Without competitions, this also
-    # applies to the other clubs' managers when keeping the previous leagues.
+    # A failed reader cannot report departures, but a move to another managed club
+    # ends the old staff's own-club eligibility even when the new staff could not be read.
     vanished = [
         (cid, uid)
         for uid, old in prev.items()
         if uid not in seen_uids
         and old.present
-        and (snapshot.staff_read or not old.is_staff)
+        and (snapshot.staff_read or not old.is_staff or (old.at_my_club and old.club_id != my_club))
         and (snapshot.media_read or old.media_role is None)
         and not (leagues.kept and old.is_staff and not old.at_my_club)
     ]
@@ -528,7 +554,9 @@ def prepare_ingest(
         players_marked_absent=len(vanished),
         clubs_upserted=len(changed_clubs),
     )
-    return IngestPlan(cid, changed_rows, vanished, changed_clubs, stats, absent_regulars)
+    return IngestPlan(
+        cid, changed_rows, vanished, changed_clubs, stats, absent_regulars, deferred_manager_outfits
+    )
 
 
 def _club_since(
@@ -567,11 +595,24 @@ def _staff_rows(
         female = s.female
         if female is None and not snapshot.media_read and old and old.female is not None:
             female = bool(old.female)
+        dob = _iso(s.birth_date)
+        cadence, requires_youth_squad = staff_outfit_cadence(s, my_club)
+        youth_coach = youth_coach_only(s, my_club)
+        if youth_coach is None:
+            # An unresolved coaching squad cannot establish a promotion for a returning coach.
+            youth_coach = bool(
+                old
+                and old.present
+                and old.youth_coach_only
+                and old.at_my_club
+                and old.club_id == my_club
+                and _same_person(old, dob, s.name)
+            )
         rows.append(
             _PlayerRow(
                 unique_id=s.unique_id,
                 name=s.name,
-                birth_date=_iso(s.birth_date),
+                birth_date=dob,
                 age=s.age,
                 height_cm=None,
                 ca=s.ca or 0,
@@ -594,7 +635,9 @@ def _staff_rows(
                 is_staff=1,
                 staff_job=HUMAN_MANAGER_JOB if s.is_human_manager else s.job,
                 staff_team_slot=s.team_slot,
-                outfit_cadence=outfits_per_season(s, my_club),
+                outfit_cadence=cadence,
+                outfit_requires_youth_squad=int(requires_youth_squad),
+                youth_coach_only=int(youth_coach),
                 youth_team=0,
                 media_role=None,
                 local_media=0,
@@ -625,6 +668,11 @@ def _media_rows(
         if snapshot.media_read and snapshot.outlets_read
         else None
     )
+    observed = (
+        conference_regular(regulars, snapshot.outlets, my_club, snapshot.match_conferences)
+        if regulars and league_key is not None and snapshot.competitions_read
+        else None
+    )
     media_seen: set[int] = set()
     rows = []
     for m in snapshot.media:
@@ -638,9 +686,9 @@ def _media_rows(
         # The reader lists journalists first. Keep their identity if a club contact maps to it.
         media_seen.add(m.unique_id)
         regular = m.role == "journalist" and (
-            m.unique_id in regulars
+            (m.unique_id in regulars or m.unique_id == observed)
             if regulars is not None
-            else bool(old and old.regular_journalist)
+            else bool(old and old.regular_journalist and not old.conference_regular)
         )
         at_my_club = regular or (my_club is not None and m.club_id == my_club)
         local = (
@@ -677,6 +725,7 @@ def _media_rows(
                 youth_team=0,
                 media_role=m.role,
                 regular_journalist=int(regular),
+                conference_regular=int(regular and m.unique_id == observed),
                 outfit_cadence=outfits_per_season(m, my_club, regular_journalist=regular),
                 local_media=int(local),
                 female=None if m.female is None else int(m.female),

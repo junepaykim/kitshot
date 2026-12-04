@@ -4,8 +4,8 @@ Every number means "at least" and CA/PA conditions use OR (Phase 16). Who each t
 from the effective cutoffs (core/cutoffs.py): my club's tiers, shares of my league, the league
 above and below and the continental competitions my club plays in, and global numbers. The
 share rules pick only candidates: newgens and, when enabled, known photo-less players; academy
-rules stay newgens' own. My-club staff are group A; the player rules never apply to staff or
-media. Regular journalists and the personal assistant are tracked in group A; other eligible
+rules stay newgens' own. Own-club youth coaches are group B and other staff at my club are
+group A. Regular journalists and the personal assistant are tracked in group A; other eligible
 media are group B and untracked unless pinned to A. Players, staff and media keep existing
 FM or external portraits unless a group pin or the club override applies.
 """
@@ -79,6 +79,8 @@ class PlayerFacts:
     age: int | None = None
     """Age in years at the last save date."""
     regular_journalist: bool = False
+    youth_coach_only: bool = False
+    """All of this staff member's jobs at my club are coaching its U23, U21 or U18 squads."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +135,7 @@ MY_CLUB_MANUAL = OFF
 unless hand-picked or pinned."""
 _TEXT = {
     "staff": "on my club's staff",
+    "youth_coach": "coaches my club's U23, U21 or U18 squad",
     "manager_no_photo": "manager in my league without a photo",
     "journalist": "journalist from my club's country",
     "regular_journalist": "a regular journalist at my club",
@@ -378,7 +381,10 @@ def rule_matches(
         if f.at_my_club:
             if f.staff_job == HUMAN_MANAGER_JOB and not rules.include_human_manager:
                 return matches
-            matches.append((Group.A, Why("staff")))
+            if f.youth_coach_only:
+                matches.append((Group.B, Why("youth_coach")))
+            else:
+                matches.append((Group.A, Why("staff")))
         elif f.in_my_league and is_first_team_manager(f.staff_job) and f.photo is False:
             matches.append((Group.C, Why("manager_no_photo")))
         return matches
@@ -473,7 +479,8 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
     - Otherwise the person takes the highest group any rule gives.
     - Group A players are tracked; so is a player at my club while there (a loanee while I
       hold the contract), and an academy newgen, for good.
-    - My club's staff and my manager's personal assistant are in group A while `rules.staff` is on.
+    - My club's staff are tracked. Youth-only coaches receive group B and other staff and my
+      manager's personal assistant receive group A while `rules.staff` is on.
       My manager also needs `rules.include_human_manager`.
     - Players, staff and media keep FM photos and external facepack portraits. The club switch
       bypasses protection at my club, and a positive pin bypasses it for that person.
@@ -514,12 +521,15 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
             whys.append(Why("tracked_regular"))
         return classified(group, regular, whys)
     part = my_club_part(f)
-    tracked = group is Group.A or academy_tracked or part is not None
+    tracked_at_club = part is not None or (
+        f.is_staff and f.at_my_club and f.youth_coach_only and f.pin is None
+    )
+    tracked = group is Group.A or academy_tracked or tracked_at_club
     if group is not Group.A:
         if academy_tracked:
             whys.append(Why("tracked_academy"))
         elif part == "loans":
             whys.append(Why("tracked_loan"))
-        elif part is not None:
+        elif tracked_at_club:
             whys.append(Why("tracked_at_club"))
     return classified(group, tracked, whys)

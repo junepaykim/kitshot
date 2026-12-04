@@ -1,7 +1,9 @@
+from datetime import date
+
 import pytest
 
-from kitshot.core.journalists import regular_journalists
-from kitshot.core.records import OutletRecord
+from kitshot.core.journalists import conference_regular, regular_journalists
+from kitshot.core.records import MatchConference, OutletRecord
 
 
 def club(outlet_id: int, *reporters: int) -> OutletRecord:
@@ -47,3 +49,35 @@ def test_regular_journalists_with_unknown_league_or_club() -> None:
     outlets = [club(13, 2), league(18, 3)]
     assert regular_journalists(outlets, 10, None) == (2,)
     assert regular_journalists(outlets, None, 20) == ()
+
+
+def matches(*appearances: tuple[int, ...]) -> tuple[MatchConference, ...]:
+    return tuple(
+        MatchConference(date(2026, 1, 1), slot, frozenset(reporters))
+        for slot, reporters in enumerate(appearances)
+    )
+
+
+@pytest.mark.parametrize("size", [0, 2, 3, 4])
+def test_conferences_only_fill_one_vacant_second_place(size: int) -> None:
+    assert conference_regular(tuple(range(size)), (), 10, matches(*[(8,)] * 5)) is None
+
+
+def test_five_distinct_conferences_three_appearances_and_consistent_copies() -> None:
+    events = matches((1, 8, 8), (1, 8), (1, 8), (1,), (1,))
+    assert conference_regular((1,), (), 10, events[:4] + events[:2]) is None
+    assert conference_regular((1,), (), 10, reversed(events + events)) == 8
+    assert conference_regular((1,), (), 10, matches((8,), (8,), (1,), (1,), (1,))) is None
+    conflicting = MatchConference(events[-1].day, events[-1].slot, frozenset({9}))
+    assert conference_regular((1,), (), 10, events + (conflicting,)) is None
+
+
+def test_replay_current_snapshot_windows_to_resolve_an_incumbent_tie() -> None:
+    events = matches((8,), (8, 9), (8, 9), (8, 9), (1,), (1,))
+    # The first window names 8, then 8 and 9 both have three appearances.
+    assert conference_regular((1,), (), 10, events) == 8
+    # This branch has no earlier window proving an incumbent.
+    assert conference_regular((1,), (), 10, events[1:]) is None
+    direct = (club(77, 9, 77),)
+    assert conference_regular((1,), direct, 10, events) == 9
+    assert conference_regular((1,), direct, 10, events[:-1]) == 8

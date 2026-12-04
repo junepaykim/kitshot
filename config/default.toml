@@ -145,7 +145,7 @@ c_pa = "-"
 
 [staff]
 # My club's staff (coaches, physios, scouts, analysts, and the board) get
-# pictures like the players at my club: group A quality, tracked while at my club, re-drawn
+# tracked pictures at group A quality, or B for U18/U21/U23 coaches, re-drawn
 # when their age wording changes. They wear club wear for their job (src/kitshot/core/wardrobe.py:
 # suits, coats, training wear, lab coats) with the club's colours on one piece, not the
 # playing kit, and their age wording comes from [age.staff]. Staff at other clubs are not

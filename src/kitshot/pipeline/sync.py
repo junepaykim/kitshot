@@ -292,6 +292,7 @@ def _counts(conn: sqlite3.Connection, career_id: int, snapshot: Snapshot) -> dic
         " SUM(at_my_club AND media_role IS NULL) AS at_my_club,"
         " SUM(academy) AS academy,"
         " SUM(youth_team) AS youth_team,"
+        " SUM(youth_coach_only) AS youth_coaches,"
         " SUM(media_role = 'journalist') AS journalists,"
         " SUM(media_role = 'journalist' AND local_media) AS local_journalists,"
         " SUM(media_role = 'press officer') AS press_officers,"
@@ -670,13 +671,14 @@ def record_failed_sync(
 def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) -> sqlite3.Row | None:
     """The latest sync, successful or not, that dealt with this version of a save, if any.
 
-    An older successful sync without FM colour counts gets one new read after upgrading.
+    Older successful syncs missing FM colour or youth coach facts get one new read after upgrading.
     A failure recorded without a save time (the save was still being written) does not count.
     """
     return conn.execute(
         "SELECT id, error, unsupported FROM ("
         " SELECT id, error, unsupported, counts FROM sync_runs"
         " WHERE save_file = ? AND save_mtime BETWEEN ? AND ? ORDER BY id DESC LIMIT 1"
-        ") WHERE error IS NOT NULL OR json_type(counts, '$.fm_appearance_players') = 'integer'",
+        ") WHERE error IS NOT NULL OR (json_type(counts, '$.fm_appearance_players') = 'integer'"
+        " AND json_type(counts, '$.youth_coaches') = 'integer')",
         (save_file, save_mtime - 0.001, save_mtime + 0.001),
     ).fetchone()

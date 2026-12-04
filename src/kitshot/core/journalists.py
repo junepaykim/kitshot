@@ -1,12 +1,16 @@
 """Select the journalists regularly covering the managed club's press conferences."""
 
+from collections import Counter
 from collections.abc import Iterable
+from datetime import date
 
-from kitshot.core.records import OutletRecord
+from kitshot.core.records import MatchConference, OutletRecord
 
 CLUB_ALL_UP_TO = 4
 CLUB_CAP = 2
 PLACES = 2
+CONFERENCE_WINDOW = 5
+MIN_SPEAKING_APPEARANCES = 3
 
 
 def regular_journalists(
@@ -37,3 +41,40 @@ def regular_journalists(
         if len(reporters) == 1 and reporters[0] not in chosen:
             chosen.append(reporters[0])
     return tuple(chosen)
+
+
+def conference_regular(
+    static: tuple[int, ...],
+    outlets: Iterable[OutletRecord],
+    my_club_id: int | None,
+    conferences: Iterable[MatchConference],
+) -> int | None:
+    """Fill one vacancy from five match conferences. Replay earlier windows to establish a tied incumbent."""
+    if len(static) != 1 or my_club_id is None:
+        return None
+
+    by_clock: dict[tuple[date, int], frozenset[int]] = {}
+    for conference in conferences:
+        key = (conference.day, conference.slot)
+        if key in by_clock and by_clock[key] != conference.speakers:
+            return None
+        by_clock[key] = conference.speakers
+    events = [by_clock[key] for key in sorted(by_clock)]
+    if len(events) < CONFERENCE_WINDOW:
+        return None
+
+    direct = {r for outlet in outlets if my_club_id in outlet.clubs for r in outlet.reporters}
+    incumbent = None
+    for end in range(CONFERENCE_WINDOW, len(events) + 1):
+        window = events[end - CONFERENCE_WINDOW : end]
+        counts = Counter(reporter for event in window for reporter in event)
+        scores = {
+            reporter: (hits, reporter in direct)
+            for reporter, hits in counts.items()
+            if reporter != static[0] and hits >= MIN_SPEAKING_APPEARANCES
+        }
+        best = max(scores.values(), default=None)
+        leaders = [reporter for reporter, score in scores.items() if score == best]
+        if incumbent not in leaders:
+            incumbent = leaders[0] if len(leaders) == 1 else None
+    return incumbent

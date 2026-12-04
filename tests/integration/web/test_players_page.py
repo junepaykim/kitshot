@@ -564,7 +564,9 @@ def test_why_chips_name_the_cut_each_player_met(env: WorkerWebEnv) -> None:
     assert "<dt>CA / PA</dt><dd>90 / 152</dd>" in detail
 
 
-def test_hidden_ca_and_pa_leave_the_cut_out_of_the_reasons(env: WorkerWebEnv) -> None:
+def test_hidden_ca_and_pa_leave_the_cut_out_of_the_reasons(
+    env: WorkerWebEnv, tmp_path: Path
+) -> None:
     """ "My league", not "My league · PA 151+"; the player page has no CA / PA either."""
     hide_abilities(env)
     page = rows(env.client.get("/players").text)
@@ -577,7 +579,10 @@ def test_hidden_ca_and_pa_leave_the_cut_out_of_the_reasons(env: WorkerWebEnv) ->
     )
     detail = env.client.get(f"/players/{KID}").text
     assert "Newgen, in my league<" in detail
-    assert "CA / PA" not in detail and "152" not in detail and "151" not in detail
+    assert "CA / PA" not in detail
+    # The setup banner prints FM27's folder under tmp_path, which can hold .../pytest-151/...
+    page_text = detail.replace(str(tmp_path), "")
+    assert "152" not in page_text and "151" not in page_text
 
 
 def test_hidden_reasons_name_where_and_what_but_no_cut() -> None:

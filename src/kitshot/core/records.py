@@ -101,6 +101,8 @@ class PlayerRecord:
 class Appointment:
     job: str | None
     team_slot: int | None
+    team_type: int | None = None
+    """FM's team type from the appointed team's record, when verified."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +166,16 @@ class OutletRecord:
     clubs: tuple[int, ...]
     reporters: tuple[int, ...]
     attends_press_conferences: bool
+
+
+@dataclass(frozen=True, slots=True)
+class MatchConference:
+    """A completed first-team match conference attributable to the current spell and league."""
+
+    day: date
+    slot: int
+    speakers: frozenset[int]
+    """Game-facing journalist IDs, counted once per conference."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,6 +268,9 @@ class Snapshot:
     outlets: tuple[OutletRecord, ...] = ()
     outlets_read: bool = False
     """Whether outlet coverage can replace the career's stored regular journalists."""
+
+    match_conferences: tuple[MatchConference, ...] = ()
+    """Eligible conferences from this snapshot, including enough history to resolve ties."""
 
     def __post_init__(self, read_domestic: DomesticMembership | None) -> None:
         from kitshot.core.leagues import domestic_membership

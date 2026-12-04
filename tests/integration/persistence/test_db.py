@@ -73,7 +73,7 @@ def test_v21_to_v22_indexes_existing_club_members_and_preserves_rows(tmp_path: P
         )
         assert [r[0] for r in members] == [7]
         assert [tuple(r) for r in upgraded.execute("SELECT * FROM players ORDER BY unique_id")] == [
-            (*row, 0, None, 0) for row in before
+            (*row, 0, None, 0, 0, 0, 0) for row in before
         ]
         assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
@@ -112,7 +112,7 @@ def test_v22_to_v23_preserves_people_and_accepts_assistant(
     with closing(db.connect(path)) as upgraded:
         assert db.schema_version(upgraded) == db.LATEST_VERSION
         assert [tuple(r) for r in upgraded.execute("SELECT * FROM players ORDER BY unique_id")] == [
-            (*row, 0, None, 0) for row in before
+            (*row, 0, None, 0, 0, 0, 0) for row in before
         ]
         with pytest.raises(sqlite3.IntegrityError, match="empty name"):
             upgraded.execute("UPDATE players SET name = '' WHERE unique_id = 1")

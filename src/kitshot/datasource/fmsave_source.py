@@ -18,6 +18,7 @@ from operator import attrgetter
 from pathlib import Path
 from typing import Any
 
+from kitshot.core.journalists import regular_journalists
 from kitshot.core.leagues import UEFA_CLUB_COMPETITIONS, domestic_membership, uefa_season
 from kitshot.core.records import (
     Appointment,
@@ -25,6 +26,7 @@ from kitshot.core.records import (
     CompetitionRules,
     Gender,
     LeagueTableRecord,
+    MatchConference,
     MediaRecord,
     OutletRecord,
     Personality,
@@ -34,7 +36,7 @@ from kitshot.core.records import (
     StaffRecord,
     is_first_team_manager,
 )
-from kitshot.datasource import appearance, league_rules, people
+from kitshot.datasource import appearance, conference_source, league_rules, people, staff_squads
 from kitshot.datasource.base import SaveReadError, UnsupportedSaveError
 
 _GENDERS = {"MEN": Gender.MEN, "WOMEN": Gender.WOMEN}
@@ -215,12 +217,13 @@ def convert_staff(
     club_uid: int,
     game_date: date | None,
     *,
+    team_types: Mapping[int, int] | None = None,
     manager_club_ids: frozenset[int] = frozenset(),
     nations: Mapping[int, int] | None = None,
 ) -> tuple[StaffRecord, ...]:
     """My club's staff and first-team managers of the supplied stable club IDs."""
-    seen: set[int] = set()
-    out: list[StaffRecord] = []
+    team_types = team_types or {}
+    out: dict[int, StaffRecord] = {}
     appointments: dict[int, list[Appointment]] = defaultdict(list)
     for s in staff:
         mine = s.club_uid == club_uid
@@ -234,32 +237,44 @@ def convert_staff(
             continue
         job = staff_job(s.job)
         if mine:
-            appointments[s.unique_id].append(Appointment(job, slot))
-        if s.unique_id in seen:
+            own = appointments[s.unique_id]
+            first_own_row = not own
+            roles = [job]
+            # fmsave reads the optional secondary job from the same current contract.
+            if (secondary := getattr(s, "secondary_job", None)) is not None:
+                roles.append(staff_job(secondary))
+            team_type = team_types.get(getattr(s, "team_id", None))
+            for role in roles:
+                appointment = Appointment(role, slot, team_type)
+                if appointment not in own:
+                    own.append(appointment)
+            # Prefer the first own row even if another club's manager row came first.
+            if not first_own_row:
+                continue
+        elif s.unique_id in out:
             continue
-        seen.add(s.unique_id)
         age = s.age
         if age is None and s.birth_date is not None and game_date is not None:
             age = _age_on(s.birth_date, game_date)
         ability = s.ability
-        out.append(
-            StaffRecord(
-                unique_id=s.unique_id,
-                name=s.name or s.full_name or s.legal_name or f"Staff {s.unique_id}",
-                birth_date=s.birth_date,
-                age=age,
-                club_id=uid_map.get(s.club_uid, s.club_uid),
-                job=job,
-                team_slot=slot,
-                ca=ability.current if ability is not None else None,
-                pa=ability.potential if ability is not None else None,
-                club_join_date=s.contract_start,
-                is_human_manager=bool(s.is_human_manager),
-                personality=convert_personality(s.personality),
-                nation=nation_of(getattr(s, "nation_id", None), nations),
-            )
+        out[s.unique_id] = StaffRecord(
+            unique_id=s.unique_id,
+            name=s.name or s.full_name or s.legal_name or f"Staff {s.unique_id}",
+            birth_date=s.birth_date,
+            age=age,
+            club_id=uid_map.get(s.club_uid, s.club_uid),
+            job=job,
+            team_slot=slot,
+            ca=ability.current if ability is not None else None,
+            pa=ability.potential if ability is not None else None,
+            club_join_date=s.contract_start,
+            is_human_manager=bool(s.is_human_manager),
+            personality=convert_personality(s.personality),
+            nation=nation_of(getattr(s, "nation_id", None), nations),
         )
-    return tuple(replace(s, appointments=tuple(appointments.get(s.unique_id, ()))) for s in out)
+    return tuple(
+        replace(s, appointments=tuple(appointments.get(s.unique_id, ()))) for s in out.values()
+    )
 
 
 def convert_media(
@@ -291,12 +306,11 @@ def convert_media(
 
 
 def convert_outlets(
-    db: bytes,
+    outlets: list[people.Outlet] | None,
     journalists: list[people.PersonRecord],
     comp_keys: Mapping[int, int],
     editor_clubs: frozenset[int],
 ) -> tuple[OutletRecord, ...] | None:
-    outlets = people.media_sources(db, journalists)
     if outlets is None:
         return None
     reporters = {j.local_id + 1: j.game_unique_id for j in journalists}
@@ -329,7 +343,11 @@ def read_people(
     comp_keys: Mapping[int, int],
     editor_clubs: frozenset[int],
 ) -> tuple[
-    tuple[MediaRecord, ...], dict[int, bool], dict[int, bool], tuple[OutletRecord, ...] | None
+    tuple[MediaRecord, ...],
+    dict[int, bool],
+    dict[int, bool],
+    tuple[OutletRecord, ...] | None,
+    conference_source.ReporterLinks | None,
 ]:
     """Media records, staff genders, and unambiguous genders for players without a gendered club.
 
@@ -366,7 +384,13 @@ def read_people(
         }
         journalists = people.journalists(db, **sizes)
         media = convert_media(journalists, "journalist", names, flags, game_date)
-        outlets = convert_outlets(db, journalists, comp_keys, editor_clubs)
+        raw_outlets = people.media_sources(db, journalists)
+        outlets = convert_outlets(raw_outlets, journalists, comp_keys, editor_clubs)
+        links = (
+            conference_source.reporter_links(journalists, raw_outlets)
+            if raw_outlets and outlets
+            else None
+        )
         if managed_uid is not None:
             by_index = context.club_index().uid_by_club_index
             mine = [index for index, uid in by_index.items() if uid == managed_uid]
@@ -386,7 +410,7 @@ def read_people(
             for uid, name in player_first_names.items()
             if name in player_names
         }
-    return tuple(media), female, player_female, outlets
+    return tuple(media), female, player_female, outlets, links
 
 
 def convert_league_tables(
@@ -472,6 +496,8 @@ class Leagues:
     competitions_read: bool = False
     notes: tuple[str, ...] = ()
     fixture_bounds: dict[int, tuple[date, date]] = field(default_factory=dict)
+    conference_team: conference_source.Team | None = None
+    managed_matches: tuple[conference_source.ScheduledMatch, ...] = ()
 
 
 def game_db_borrowed(save: Any) -> ExitStack:
@@ -510,15 +536,18 @@ def read_leagues(save: Any, fmsave: Any) -> Leagues:
             comp_keys = {c.id: competition_key(c.database_id, c.id) for c in save.competitions()}
         except fmsave.FmsaveError as exc:
             notes.append(f"competition data unavailable, {kept}: {exc}")
+    team = conference_source.managed_team(save.info, managed, raw_clubs)
     leagues = Leagues(clubs, uid_map, managed_uid, comp_keys or {}, editor_clubs)
     if comp_keys is None:
         return replace(leagues, notes=tuple(notes))
     # Outside the borrow: the fixtures stream the span once the game database is let go of,
     # so the two are never held at once.
     try:
+        fixtures = save.fixtures()
         counts, seasons, bounds = convert_fixtures(
-            save.fixtures(), uid_map, comp_keys, save.info.game_date, managed_uid
+            fixtures, uid_map, comp_keys, save.info.game_date, managed_uid
         )
+        matches = conference_source.scheduled_matches(fixtures, team, comp_keys) if team else ()
     except fmsave.FmsaveError as exc:
         notes.append(f"fixtures unavailable, {kept}: {exc}")
         return replace(leagues, notes=tuple(notes))
@@ -535,6 +564,8 @@ def read_leagues(save: Any, fmsave: Any) -> Leagues:
         competitions_read=True,
         notes=tuple(notes),
         fixture_bounds=bounds,
+        conference_team=team,
+        managed_matches=matches,
     )
 
 
@@ -655,24 +686,33 @@ class FmsaveDataSource:
             # Staff-reader failures must not prevent player syncs.
             staff: tuple[StaffRecord, ...] = ()
             staff_read = True
+            appointment = None
             first_names: dict[int, str | None] = {}
             if managed_uid is not None:
                 try:
                     all_staff = list(save.staff())
+                    try:
+                        team_types = staff_squads.read_team_types(save, managed_uid)
+                    except Exception as exc:  # noqa: BLE001 - optional team categories
+                        notes.append(f"staff squad types unavailable ({type(exc).__name__}: {exc})")
+                        team_types = {}
                     staff = convert_staff(
                         all_staff,
                         uid_map,
                         managed_uid,
                         info.game_date,
+                        team_types=team_types,
                         manager_club_ids=domestic.club_ids,
                         nations=nations,
                     )
-                    selected = {s.unique_id for s in staff}
-                    first_names = {
-                        s.unique_id: getattr(s, "first_name", None)
-                        for s in all_staff
-                        if s.unique_id in selected
-                    }
+                    if leagues.conference_team is not None:
+                        appointment = conference_source.appointment_start(
+                            all_staff, leagues.conference_team
+                        )
+                    selected = {(s.unique_id, s.club_id) for s in staff}
+                    for row in all_staff:
+                        if (row.unique_id, uid_map.get(row.club_uid, row.club_uid)) in selected:
+                            first_names.setdefault(row.unique_id, getattr(row, "first_name", None))
                 except fmsave.FmsaveError as exc:
                     staff_read = False
                     notes.append(f"staff data unavailable, staff pictures left as they were: {exc}")
@@ -680,8 +720,9 @@ class FmsaveDataSource:
             media: tuple[MediaRecord, ...] = ()
             media_read = True
             outlets = None
+            links = None
             try:
-                media, female, player_female, outlets = read_people(
+                media, female, player_female, outlets, links = read_people(
                     save,
                     managed_uid,
                     managed_id,
@@ -692,7 +733,9 @@ class FmsaveDataSource:
                     leagues.editor_clubs,
                 )
                 if outlets is None:
-                    notes.append("media outlets unreadable; regular journalists left as they were")
+                    notes.append(
+                        "media outlets unreadable. Only previous outlet-based regulars are retained."
+                    )
                 if player_female:
                     players = tuple(
                         replace(p, female=player_female[p.unique_id])
@@ -708,6 +751,30 @@ class FmsaveDataSource:
                     "journalists, club contacts and staff genders unavailable "
                     f"({type(exc).__name__}: {exc}); their pictures are left as they were"
                 )
+
+        # Read news and the completed-conference section after releasing the large game_db.
+        conferences: tuple[MatchConference, ...] = ()
+        if (
+            leagues.conference_team
+            and appointment
+            and links
+            and len(domestic.competition_ids) == 1
+            and media_read
+            and outlets is not None
+            and leagues.competitions_read
+        ):
+            league = next(iter(domestic.competition_ids))
+            season = leagues.fixture_seasons.get(league)
+            if season is not None and len(regular_journalists(outlets, managed_id, league)) == 1:
+                fixtures = conference_source.current_fixtures(
+                    leagues.managed_matches, league, season
+                )
+                try:
+                    conferences = conference_source.read_conferences(
+                        save, leagues.conference_team, appointment, fixtures, links
+                    )
+                except Exception as exc:  # noqa: BLE001 - optional evidence, static picks still work
+                    notes.append(f"match conference history unavailable ({type(exc).__name__})")
 
         return Snapshot(
             meta=SaveMeta(
@@ -734,6 +801,7 @@ class FmsaveDataSource:
             media=media,
             media_read=media_read,
             outlets=outlets or (),
+            match_conferences=conferences,
             # Without competitions the outlets' league coverage is unknown: keep the stored picks.
             outlets_read=media_read and outlets is not None and leagues.competitions_read,
             competitions_read=leagues.competitions_read,

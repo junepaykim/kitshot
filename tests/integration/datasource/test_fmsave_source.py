@@ -421,6 +421,23 @@ def test_load_reads_and_closes_the_save(monkeypatch: pytest.MonkeyPatch) -> None
     assert not any("not one fmsave" in w for w in snap.meta.warnings)
 
 
+def test_squad_reader_failure_preserves_staff_and_marks_team_type_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kitshot.datasource import staff_squads
+
+    def unavailable(*_args: object) -> None:
+        raise ValueError("unavailable team table")
+
+    save = FakeSave()
+    _patch_open(monkeypatch, save)
+    monkeypatch.setattr(staff_squads, "read_team_types", unavailable)
+    snap = FmsaveDataSource().load(Path("Career.fm"))
+    assert snap.staff_read and [s.unique_id for s in snap.staff] == [3001, 3003]
+    assert all(a.team_type is None for s in snap.staff for a in s.appointments)
+    assert any("staff squad types unavailable" in w for w in snap.meta.warnings)
+
+
 def test_load_keeps_independent_appearance_fields_by_local_uid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -805,3 +822,110 @@ def test_without_the_gender_table_the_people_stay_as_they_were(
     snap = FmsaveDataSource().load(Path("Career.fm"))
     assert not snap.media_read and snap.media == ()
     assert any("gender table was not found" in w for w in snap.meta.warnings)
+
+
+@pytest.mark.parametrize(
+    ("static_count", "human_count", "expect_news"),
+    [(1, 1, True), (0, 1, False), (2, 1, False), (1, 2, False)],
+)
+def test_match_conference_snapshot_reads_news_only_for_a_vacancy_under_one_manager(
+    monkeypatch: pytest.MonkeyPatch,
+    static_count: int,
+    human_count: int,
+    expect_news: bool,
+) -> None:
+    import struct
+
+    from support.people import db, outlet
+
+    from kitshot.core.records import MatchConference
+    from kitshot.datasource import conference_recaps
+
+    day = date(2026, 7, 13)
+    save = FakeSave(people=True)
+    save.info.build = "27.1.1+2511875"
+    save.info.time_slot = 12
+    save.info.section_schemas = {
+        "humans": 24,
+        "news": 2964,
+        "press_conference_manager": 10,
+        "game_db": 4000,
+    }
+    club = fm_club(10, 1010)
+    club.teams = (NS(team_id=21, slot=0, is_affiliate=False),)
+    monkeypatch.setattr(save, "clubs", lambda: [club, fm_club(11, 1011)])
+    monkeypatch.setattr(save, "managed_clubs", lambda: [NS(club_uid=10, manager_staff_uid=200)])
+    monkeypatch.setattr(save, "competitions", lambda: [NS(id=7, database_id=11)])
+    f = fixture(7, 2026, 10, 11, day=day)
+    f.home_team_id, f.away_team_id, f.stage_id = 21, 33, 719
+    monkeypatch.setattr(save, "fixtures", lambda: [f])
+    manager = fm_staff(
+        999,
+        uid=200,
+        team_id=21,
+        team_slot=0,
+        job=NS(raw=16, label=NS(name="MANAGER")),
+        is_human_manager=True,
+    )
+    monkeypatch.setattr(save, "staff", lambda: [manager])
+    raw = db()
+    first = {"clubs": (1010, 10, 11), "competitions": (7, 8, 9)}
+    if static_count == 0:
+        raw = raw.replace(outlet(0, (280913,), **first), outlet(0, (280913,), mapc=0, **first))
+    elif static_count == 2:
+        raw = raw.replace(outlet(1, (280940,), mapc=0), outlet(1, (280940,), clubs=(1010,)))
+    humans = b"\x03\x01tad.\x18\0" + struct.pack("<HI", human_count, 135)
+    sections = {
+        "game_db": raw,
+        "humans": humans,
+        "news": b"news",
+        "press_conference_manager": b"pcm",
+    }
+    opened: list[str] = []
+    active: list[str] = []
+
+    @contextmanager
+    def section(name: str) -> Iterator[bytes]:
+        if name in ("news", "press_conference_manager"):
+            assert "game_db" not in active
+        active.append(name)
+        opened.append(name)
+        try:
+            yield sections[name]
+        finally:
+            active.pop()
+
+    def decode(news, links, human, team, pcm):
+        assert (news, links, human, team, pcm) == (b"news", {280913: 1, 280940: 2}, 135, 21, b"pcm")
+        record = conference_recaps.Recap(
+            0,
+            100,
+            day,
+            9,
+            day,
+            11,
+            human,
+            team,
+            2,
+            1,
+            8,
+            day,
+            719,
+            1,
+            33,
+            (280940, 280940),
+            (2,),
+            b"fixture",
+        )
+        return [record], []
+
+    monkeypatch.setattr(conference_recaps, "read_recaps", decode)
+    monkeypatch.setattr(save._context, "section", section)
+    _patch_open(monkeypatch, save)
+    snap = FmsaveDataSource().load(Path("Career.fm"))
+    assert snap.outlets_read and snap.media_read and len(snap.media) == 4
+    assert ("news" in opened) == expect_news
+    assert ("press_conference_manager" in opened) == expect_news
+    assert snap.match_conferences == (
+        (MatchConference(day, 9, frozenset({2002097940})),) if expect_news else ()
+    )

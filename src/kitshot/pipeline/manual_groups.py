@@ -101,13 +101,13 @@ def apply_group(p: sqlite3.Row, settings: Settings, managed_club_id: int | None)
 
     A player at my club takes their part's configured tier (`cutoffs.my_club.*`), or, with
     that part set to Manual only, A for the first team and B for youth and loans. My club's
-    staff are A, media B, anyone else the hand-pick default.
+    staff use their automatic quality, media B, anyone else the hand-pick default.
     """
     if p["media_role"]:
         return "b"
     if p["at_my_club"]:
         if p["is_staff"]:
-            return "a"
+            return "b" if p["youth_coach_only"] else "a"
         loaned = (
             managed_club_id is not None
             and p["loan_parent_club_id"] == managed_club_id

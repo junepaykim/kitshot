@@ -320,10 +320,28 @@ ALTER TABLE players ADD COLUMN regular_journalist INTEGER NOT NULL DEFAULT 0
 """
 )
 
-GOLDEN_SCHEMA = (
+SCHEMA_V26 = (
     SCHEMA_V25
     + """
 ALTER TABLE images ADD COLUMN outfit_period TEXT;
 ALTER TABLE jobs ADD COLUMN target_outfit TEXT;
+"""
+)
+
+SCHEMA_V27 = (
+    SCHEMA_V26
+    + """
+ALTER TABLE players ADD COLUMN conference_regular INTEGER NOT NULL DEFAULT 0
+    CHECK (conference_regular IN (0, 1));
+"""
+)
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V27
+    + """
+ALTER TABLE players ADD COLUMN youth_coach_only INTEGER NOT NULL DEFAULT 0
+    CHECK (youth_coach_only IN (0, 1));
+ALTER TABLE players ADD COLUMN outfit_requires_youth_squad INTEGER NOT NULL DEFAULT 0
+    CHECK (outfit_requires_youth_squad IN (0, 1));
 """
 )

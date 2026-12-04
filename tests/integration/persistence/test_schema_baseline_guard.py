@@ -7,12 +7,20 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
-from fixtures.db.schema_v20 import GOLDEN_SCHEMA, SCHEMA_V20, SCHEMA_V23, SCHEMA_V25, normalized_sql
+from fixtures.db.schema_v20 import (
+    GOLDEN_SCHEMA,
+    SCHEMA_V20,
+    SCHEMA_V23,
+    SCHEMA_V25,
+    SCHEMA_V26,
+    SCHEMA_V27,
+    normalized_sql,
+)
 from fixtures.db.v18 import install_v18, populate_v18
 
 from kitshot.persistence import db
 
-EXPECTED_USER_VERSION = 26
+EXPECTED_USER_VERSION = 28
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -83,7 +91,9 @@ def test_v18_upgrade_matches_fresh_schema_and_preserves_rows(
             assert dict(row) == expected, table
 
 
-@pytest.mark.parametrize(("version", "schema"), [(23, SCHEMA_V23), (25, SCHEMA_V25)])
+@pytest.mark.parametrize(
+    ("version", "schema"), [(23, SCHEMA_V23), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27)]
+)
 def test_upgrade_adds_empty_facts_and_preserves_rows(
     tmp_path: Path, conn: sqlite3.Connection, version: int, schema: str
 ) -> None:
@@ -92,6 +102,10 @@ def test_upgrade_adds_empty_facts_and_preserves_rows(
         old.executescript(schema)
         old.executescript(f"PRAGMA user_version = {version}; PRAGMA foreign_keys = ON;")
         populate_v18(old)
+        if version >= 25:
+            old.execute("UPDATE players SET regular_journalist = 1")
+        if version >= 27:
+            old.execute("UPDATE players SET conference_regular = 1")
         old.execute(
             "INSERT INTO image_masks (image_id, master_path, model, status)"
             " SELECT id, master_path, 'test', 'queued' FROM images"
@@ -111,7 +125,16 @@ def test_upgrade_adds_empty_facts_and_preserves_rows(
         assert tuple(
             upgraded.execute("SELECT outfit_cadence, staff_team_slot FROM players").fetchone()
         ) == (0, None)
-        assert upgraded.execute("SELECT regular_journalist FROM players").fetchone()[0] == 0
+        assert tuple(
+            upgraded.execute(
+                "SELECT regular_journalist, conference_regular FROM players"
+            ).fetchone()
+        ) == (int(version >= 25), int(version >= 27))
+        assert tuple(
+            upgraded.execute(
+                "SELECT youth_coach_only, outfit_requires_youth_squad FROM players"
+            ).fetchone()
+        ) == (0, 0)
         assert upgraded.execute("SELECT outfit_period FROM images").fetchone()[0] is None
         assert upgraded.execute("SELECT target_outfit FROM jobs").fetchone()[0] is None
         assert tuple(
@@ -124,7 +147,7 @@ def test_upgrade_adds_empty_facts_and_preserves_rows(
         assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-@pytest.mark.parametrize("version", [1, 17, 27, 28])
+@pytest.mark.parametrize("version", [1, 17, 29, 30])
 def test_connect_rejects_unsupported_version(tmp_path: Path, version: int) -> None:
     path = tmp_path / "unsupported.db"
     with closing(sqlite3.connect(path)) as existing:

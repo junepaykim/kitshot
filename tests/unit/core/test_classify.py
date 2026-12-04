@@ -318,6 +318,18 @@ def test_my_clubs_staff_are_group_a_and_tracked(cuts: Cutoffs) -> None:
     assert (c.group, c.tracked, c.reasons) == (Group.A, True, ("on my club's staff",))
 
 
+def test_automatic_youth_coach_is_standard_and_tracked_while_at_club(cuts: Cutoffs) -> None:
+    coach = facts(is_staff=True, at_my_club=True, youth_coach_only=True)
+    selected = classify(coach, cuts)
+    assert (selected.group, selected.tracked) == (Group.B, True)
+    assert selected.why == (Why("youth_coach"), Why("tracked_at_club"))
+    assert classify(replace(coach, at_my_club=False), cuts).group is None
+    assert classify(coach, cuts, Rules(staff=False)).group is None
+    assert classify(replace(coach, photo=True), cuts).group is None
+    assert classify(replace(coach, pin="a"), cuts).group is Group.A
+    assert classify(replace(coach, pin="never"), cuts).group is None
+
+
 def test_only_my_manager_needs_the_extra_staff_opt_in(cuts: Cutoffs) -> None:
     me = facts(is_staff=True, at_my_club=True, staff_job="manager (you)")
     excluded = classify(me, cuts)
