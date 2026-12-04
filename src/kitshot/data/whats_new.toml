@@ -7,47 +7,23 @@
 version = "0.4.2"
 
 [release.en]
-summary = [
-  "Choose your own manager portrait in Manager Studio",
-  "Give existing portraits a club-colour Gunzo card",
-  "Give familiar staff and journalists seasonal outfits",
-]
 new = [
-  "Open Manager Studio from My Club. Choose an outfit and expression, add a description, and draw two to four drafts. Pick one to lock it and publish it to the FM27 facepack, or restore a previous portrait.",
-  "Choose Gunzo card as the portrait background to add the person's name and a frame in their club colours. Switching backgrounds updates the facepack without redrawing the portraits.",
-  "Turn on seasonal outfits in My Club → Staff or Basic Settings. Familiar staff and regular journalists keep the same face and get two or three outfits per season. Your personal assistant now appears in the Staff list.",
+  "Manager Studio — Create your manager’s portrait in My Club by choosing an outfit and expression and adding any details you’d like. The portrait you choose is applied to the FM27 facepack and automatically locked.",
+  "Gunzo Background — Turn existing portraits into Gunzo-style cards with the person’s name and a border in their club’s colors.",
+  "Seasonal Outfits — Turn on this option to give familiar staff and regular journalists two or three different outfits over the course of a season.",
 ]
 improved = [
-  "Check for updates from the sidebar on any page. You can also reopen an update you put off.",
-  "Kitshot uses media outlets and recent first-team press conferences to identify regular journalists. Reporters, press officers and personal assistants with an existing FM27 or facepack photo keep it by default.",
-]
-fixed = [
-  "My Club now shows clubs added with FM27's Pre-Game Editor, along with their players and staff.",
-]
-notes = [
-  "On first use, Kitshot upgrades its local database to schema 30. Kitshot 0.4.1 and earlier cannot open the upgraded database.",
+  "Check for Updates — Use the sidebar to see whether a new version is available.",
 ]
 
 [release.ko]
-summary = [
-  "감독 스튜디오에서 내 감독 초상화 선택",
-  "기존 초상화를 구단색 건조폼 카드로 변경",
-  "자주 보는 스태프와 기자의 시즌별 착장 추가",
-]
 new = [
-  "내 구단에서 감독 스튜디오를 열어 옷과 표정을 고르고 원하는 모습을 글로 적어 후보 2~4장을 그릴 수 있습니다. 한 장을 고르면 초상화가 잠기고 FM27 페이스팩에 적용됩니다. 예전에 그린 그림도 다시 선택할 수 있습니다.",
-  "초상화 배경에서 건조폼을 고르면 이름과 구단색 테두리가 들어갑니다. 배경을 바꾸면 기존 그림을 다시 그리지 않고 페이스팩에 반영합니다.",
-  "내 구단 → 스태프 또는 기본 설정에서 착장 변화를 켜면 자주 보는 스태프와 단골 기자가 같은 얼굴로 한 시즌에 두세 벌의 옷을 입습니다. 스태프 목록에서 내 감독의 개인 비서도 볼 수 있습니다.",
+  "감독 스튜디오 — 내 구단에서 감독의 복장과 표정을 정하고, 원하는 모습을 덧붙여 만들 수 있습니다. 고른 이미지는 FM27 페이스팩에 적용되고 자동으로 잠깁니다.",
+  "건조폼 배경 — 기존 초상화에 이름과 구단색 테두리를 넣어 건조폼 카드로 바꿀 수 있습니다.",
+  "시즌 중 착장 변화 — 옵션을 켜면 자주 보는 스탭과 단골 기자가 한 시즌에 두세 가지 복장을 입습니다.",
 ]
 improved = [
-  "어느 페이지에서든 사이드바에서 업데이트를 확인하고, 나중에 받기로 한 업데이트를 다시 열 수 있습니다.",
-  "언론사 정보와 최근 1군 기자회견 참석 기록으로 단골 기자를 찾습니다. 기자·홍보 담당자·개인 비서의 FM27 사진이나 페이스팩 사진은 기본적으로 유지합니다.",
-]
-fixed = [
-  "FM27 사전 게임 에디터로 추가한 구단과 소속 선수·스태프가 내 구단에 표시됩니다.",
-]
-notes = [
-  "처음 실행하면 Kitshot의 로컬 데이터베이스가 스키마 30으로 업데이트됩니다. 업데이트한 데이터베이스는 Kitshot 0.4.1 이하에서 열 수 없습니다.",
+  "업데이트 확인 — 사이드바에서 새 버전 여부를 확인할 수 있습니다.",
 ]
 
 [[release]]

@@ -96,6 +96,36 @@ jobs:
         shell: bash
         working-directory: build/dist
         run: sha256sum *.exe | tee SHA256SUMS.txt
+      - name: Prepare release notes
+        shell: bash
+        env:
+          KITSHOT_VERSION: ${{ steps.stage.outputs.version }}
+        run: |
+          uv run --no-sync python -X utf8 - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          version = os.environ["KITSHOT_VERSION"]
+          notes_path = Path("build/stage/src/kitshot/data/whats_new.toml")
+          data = tomllib.loads(notes_path.read_text(encoding="utf-8")) if notes_path.is_file() else {}
+          release = next((entry for entry in data.get("release", []) if entry["version"] == version), {})
+
+          lines = []
+          for lang, heading in (("en", "English"), ("ko", "한국어")):
+              bullets = [f"- {note}" for group in release.get(lang, {}).values() for note in group]
+              if bullets:
+                  lines.extend([f"## {heading}", "", *bullets, ""])
+
+          lines.extend([
+              "## Installation",
+              "",
+              f"Download Kitshot-setup-{version}.exe and run it. Windows SmartScreen warns "
+              "about it because it is not signed: choose More info, then Run anyway. "
+              "Already installed? Kitshot offers the update on its dashboard.",
+          ])
+          Path("build/dist/release-notes.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: installer
@@ -119,9 +149,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.installer.outputs.tag }}
         run: |
-          gh release create "$RELEASE_TAG" dist/*.exe dist/SHA256SUMS.txt \
+          gh release create "$RELEASE_TAG" "dist/Kitshot-setup-${RELEASE_TAG#v}.exe" dist/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --latest \
             --title "Kitshot ${RELEASE_TAG#v}" \
-            --notes "Download Kitshot-setup-${RELEASE_TAG#v}.exe and run it. Windows SmartScreen warns about it because it is not signed: choose More info, then Run anyway. Already installed? Kitshot offers the update on its dashboard."
+            --notes-file dist/release-notes.md
