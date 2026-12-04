@@ -54,6 +54,14 @@ def test_prompt_order_matches_the_recipe() -> None:
     assert p.negative == f"{CONTENT_NEGATIVE}, {COMPOSITION_NEGATIVE}, {QUALITY_NEGATIVE}"
 
 
+def test_extra_is_a_segment_after_clothes() -> None:
+    base = build_prompt(SHEET, "W03", KIT, "crossed", MY_CLUB)
+    assert base == build_prompt(SHEET, "W03", KIT, "crossed", MY_CLUB, extra="")
+    result = build_prompt(SHEET, "W03", KIT, "crossed", MY_CLUB, extra="은빛 단추")
+    assert result.positive == base.positive.replace(", crossed arms", ", 은빛 단추, crossed arms")
+    assert result.negative == base.negative
+
+
 @pytest.mark.parametrize("wording", sorted(WORDINGS))
 @pytest.mark.parametrize("pose", sorted(POSE))
 @pytest.mark.parametrize("framing", ["face", "varied"])

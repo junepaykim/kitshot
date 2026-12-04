@@ -47,6 +47,19 @@ def test_the_choices_are_the_models() -> None:
     assert [m for m in MODEL_CHOICES if not IMAGE_MODELS[m].negative] == ["zimage_turbo"]
 
 
+@pytest.mark.parametrize("model", MODEL_CHOICES)
+@pytest.mark.parametrize("gender", ["man", "woman"])
+def test_extra_reaches_every_selected_model_and_gender(model: str, gender: str) -> None:
+    base = prompt(model, gender)
+    assert base is not None and base == prompt(model, gender, extra="")
+    result = prompt(model, gender, extra="은빛 단추")
+    assert result is not None
+    segment = "은빛 단추. " if IMAGE_MODELS[model].photo else "은빛 단추, "
+    assert result.positive.count(segment) == 1
+    assert result.positive.replace(segment, "") == base.positive
+    assert result.negative == base.negative
+
+
 @pytest.mark.parametrize("my_club", [None, MY_CLUB])
 @pytest.mark.parametrize("framing", ["face", "varied"])
 def test_a_woman_is_drawn_from_her_sheet_on_every_model(

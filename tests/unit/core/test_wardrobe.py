@@ -153,6 +153,24 @@ def test_same_inputs_same_outfit_and_pictures_vary() -> None:
     assert len(looks) >= 4
 
 
+def test_forced_look_keeps_the_seeded_prop_and_picks_a_tone_for_the_look() -> None:
+    tones = set()
+    for version in range(1, 21):
+        args = (COLCHESTER, "manager", 42, 1234, version)
+        ordinary = outfit_for(*args)
+        assert outfit_for(*args, look=None) == outfit_for(*args, look="unknown") == ordinary
+        assert outfit_for(*args, look=ordinary.look) == ordinary
+        chosen = outfit_for(*args, look="three-piece suit")
+        assert chosen == outfit_for(*args, look="three-piece suit")
+        assert chosen.role == "manager" and chosen.look == "three-piece suit"
+        assert chosen.prop == ordinary.prop
+        tones.add(chosen.tone)
+    assert tones == set(LOOKS["three-piece suit"].tones)
+    previous = PreviousOutfit(20, chosen.look, chosen.tone)
+    repeat = outfit_for(COLCHESTER, "manager", 42, 1234, 21, previous=previous, look=chosen.look)
+    assert repeat.look == chosen.look and repeat.tone != chosen.tone
+
+
 @pytest.mark.parametrize(
     "job",
     [
