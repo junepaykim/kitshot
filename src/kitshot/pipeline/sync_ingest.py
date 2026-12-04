@@ -10,6 +10,7 @@ from datetime import date
 from typing import TYPE_CHECKING, NamedTuple
 
 from kitshot.core.identity import is_newgen
+from kitshot.core.journalists import regular_journalists
 from kitshot.core.leagues import (
     Ladder,
     clubs_in_competitions,
@@ -73,6 +74,7 @@ class _PlayerRow(NamedTuple):
     fm_hair_colour: int | None = None
     staff_team_slot: int | None = None
     outfit_cadence: int = 0
+    regular_journalist: int = 0
 
     def upsert_values(self, career_id: int, sync_id: int) -> tuple[int | str | None, ...]:
         return (career_id, *self[:_SYNC_STAMPS_AT], sync_id, sync_id, *self[_SYNC_STAMPS_AT:])
@@ -269,6 +271,7 @@ class IngestPlan:
     vanished: list[tuple[int, int]]
     clubs: dict[int, _ClubRow]
     stats: IngestStats
+    absent_regulars: list[int]
 
     @property
     def changed_player_ids(self) -> set[int]:
@@ -284,6 +287,12 @@ class IngestPlan:
             conn.executemany(
                 "UPDATE players SET present = 0 WHERE career_id = ? AND unique_id = ?",
                 self.vanished,
+            )
+        if self.absent_regulars:
+            conn.executemany(
+                "UPDATE players SET regular_journalist = 0, outfit_cadence = 0, at_my_club = 0"
+                " WHERE career_id = ? AND unique_id = ?",
+                ((self.career_id, uid) for uid in self.absent_regulars),
             )
         if self.clubs:
             conn.executemany(
@@ -469,8 +478,16 @@ def prepare_ingest(
         if not first_sync and row.at_my_club and not (old and old.present and old.at_my_club):
             staff_arrivals += 1
         compare(row)
-    for row in _media_rows(snapshot, prev, seen_uids):
+    league_ids = leagues.scopes.get("league", ())
+    for row in _media_rows(
+        snapshot, prev, seen_uids, league_ids[0] if len(league_ids) == 1 else None
+    ):
         compare(row)
+    absent_regulars = (
+        [uid for uid, old in prev.items() if old.regular_journalist and uid not in seen_uids]
+        if snapshot.outlets_read and snapshot.media_read
+        else []
+    )
 
     # Readers that failed cannot report departures. Without competitions, this also
     # applies to the other clubs' managers when keeping the previous leagues.
@@ -511,7 +528,7 @@ def prepare_ingest(
         players_marked_absent=len(vanished),
         clubs_upserted=len(changed_clubs),
     )
-    return IngestPlan(cid, changed_rows, vanished, changed_clubs, stats)
+    return IngestPlan(cid, changed_rows, vanished, changed_clubs, stats, absent_regulars)
 
 
 def _club_since(
@@ -589,7 +606,10 @@ def _staff_rows(
 
 
 def _media_rows(
-    snapshot: Snapshot, prev: dict[int, _PlayerRow], players_and_staff: set[int]
+    snapshot: Snapshot,
+    prev: dict[int, _PlayerRow],
+    players_and_staff: set[int],
+    league_key: int | None,
 ) -> list[_PlayerRow]:
     """Snapshot facts for journalists, press officers and the manager's personal assistant.
 
@@ -600,6 +620,11 @@ def _media_rows(
     my_club = snapshot.managed_club_id
     club = snapshot.clubs.get(my_club) if my_club is not None else None
     my_nation = club.nation_id if club is not None else None
+    regulars = (
+        regular_journalists(snapshot.outlets, my_club, league_key)
+        if snapshot.media_read and snapshot.outlets_read
+        else None
+    )
     media_seen: set[int] = set()
     rows = []
     for m in snapshot.media:
@@ -612,7 +637,12 @@ def _media_rows(
             continue
         # The reader lists journalists first. Keep their identity if a club contact maps to it.
         media_seen.add(m.unique_id)
-        at_my_club = my_club is not None and m.club_id == my_club
+        regular = m.role == "journalist" and (
+            m.unique_id in regulars
+            if regulars is not None
+            else bool(old and old.regular_journalist)
+        )
+        at_my_club = regular or (my_club is not None and m.club_id == my_club)
         local = (
             my_nation is not None and m.nation_id == my_nation
             if m.role == "journalist"
@@ -646,7 +676,8 @@ def _media_rows(
                 staff_job=None,
                 youth_team=0,
                 media_role=m.role,
-                outfit_cadence=outfits_per_season(m, my_club),
+                regular_journalist=int(regular),
+                outfit_cadence=outfits_per_season(m, my_club, regular_journalist=regular),
                 local_media=int(local),
                 female=None if m.female is None else int(m.female),
                 nation=_nation(m.nation, old),

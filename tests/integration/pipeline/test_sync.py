@@ -33,7 +33,7 @@ from factories import (
 
 from kitshot.core.domain import ACTIVE_JOB_STATUSES
 from kitshot.core.planner import TIER_B, TIER_C
-from kitshot.core.records import Appointment, Gender, PlayerRecord, Snapshot
+from kitshot.core.records import Appointment, Gender, OutletRecord, PlayerRecord, Snapshot
 from kitshot.core.traits import personality_from_json
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
 from kitshot.persistence import db
@@ -1649,6 +1649,49 @@ def sync_count_players(conn: sqlite3.Connection) -> int:
     return conn.execute(
         "SELECT COUNT(*) FROM players WHERE present = 1 AND in_scope = 1 AND media_role IS NULL"
     ).fetchone()[0]
+
+
+def test_regular_journalists_recomputed_only_with_readable_media_and_outlets(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    base = snapshot(world(), media=media_world())
+    club = OutletRecord(31, (), (MY_CLUB,), (AWAY_REPORTER,), True)
+    league = OutletRecord(32, (MY_LEAGUE_COMP,), (), (HOME_REPORTER,), True)
+    snap = replace(base, outlets=(club, league), outlets_read=True)
+
+    def regulars() -> list[tuple]:
+        return list(
+            map(
+                tuple,
+                conn.execute(
+                    "SELECT unique_id, outfit_cadence, group_name, tracked FROM players"
+                    " WHERE regular_journalist ORDER BY unique_id"
+                ),
+            )
+        )
+
+    both = [(HOME_REPORTER, 3, "a", 1), (AWAY_REPORTER, 3, "a", 1)]
+    sync(conn, snap, settings)
+    assert regulars() == both
+    assert player_row(conn, AWAY_REPORTER)["club_id"] is None
+    sync(conn, replace(snap, outlets_read=False, outlets=()), settings)
+    assert regulars() == both
+    sync(conn, replace(snap, media_read=False, media=(), outlets=()), settings)
+    assert regulars() == both
+    # The same league still applies after changing clubs.
+    sync(conn, replace(snap, managed_club_id=RIVAL), settings)
+    assert regulars() == both[:1]
+    # Unknown league leaves only the club reporter. A changed employer follows on the next read.
+    sync(conn, replace(snap, league_tables=(), fixture_counts={}), settings)
+    assert regulars() == both[1:]
+    sync(conn, replace(snap, outlets=(replace(club, reporters=(HOME_REPORTER,)),)), settings)
+    assert regulars() == both[:1]
+    assert player_row(conn, AWAY_REPORTER)["outfit_cadence"] == 0
+    # An unread outlet can leave a formerly regular reporter absent. A later read clears the flag.
+    sync(conn, replace(base, media=()), settings)
+    assert player_row(conn, HOME_REPORTER)["regular_journalist"] == 1
+    sync(conn, replace(base, media=(), outlets_read=True), settings)
+    assert regulars() == []
 
 
 def test_a_journalist_from_abroad_can_be_hand_picked(

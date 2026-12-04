@@ -66,8 +66,52 @@ def person(
     )
 
 
-def journalist(uid: int, first: int, surname: int, **kw: object) -> bytes:
-    return person(uid, JOURNALIST_TYPE, b"\x01\x10\x0b\xb5\x00\x00\x00\x03", first, surname, **kw)
+def journalist(uid: int, first: int, surname: int, *, outlet_ref: int = 0, **kw: object) -> bytes:
+    header = b"\x01\x10\x0b" + u32(outlet_ref) + b"\x03"
+    return person(uid, JOURNALIST_TYPE, header, first, surname, **kw)
+
+
+def outlet(
+    index: int,
+    reporters: tuple[int, ...] = (),
+    *,
+    clubs: tuple[int, ...] = (),
+    competitions: tuple[int, ...] = (),
+    mapc: int = 1,
+) -> bytes:
+    uid = u32(7500 + index)
+    name = f"Média {index}".encode()
+    return b"".join(
+        (
+            u32(index),
+            uid,
+            uid,
+            b"\0",
+            u32(len(name)),
+            name,
+            b"\x01",
+            u32(2),
+            bytes(2),
+            bytes([7, 9]),
+            u32(len(competitions)),
+            b"".join(map(u32, competitions)),
+            u32(91),
+            u32(1),
+            u32(81),
+            u32(2),
+            u32(42),
+            u32(45),
+            u32(31),
+            u32(len(clubs)),
+            b"".join(u32(c) * 2 for c in clubs),
+            bytes(6),
+            bytes([len(reporters)]),
+            b"".join(map(u32, reporters)),
+            u32(1),
+            u32(73),
+            bytes([mapc]),
+        )
+    )
 
 
 def club_person(uid: int, club_index: int, role: int, first: int, surname: int) -> bytes:
@@ -80,9 +124,12 @@ def db() -> bytes:
         b"\x00" * 64
         + name_table()
         + b"\x00" * 40
-        + journalist(2002097912, 0, 0)
+        + outlet(0, (280913,), clubs=(1010, 10, 11), competitions=(7, 8, 9))
+        + outlet(1, (280940,), mapc=0)
+        + u32(2)  # the table's row count ends it
+        + journalist(2002097912, 0, 0, outlet_ref=1)
         + b"\x05" * 7
-        + journalist(2002097939, 1, 1, nation=140)
+        + journalist(2002097939, 1, 1, nation=140, outlet_ref=2)
         + journalist(2002097949, 2, 2, copy=1)  # the ID's two copies differ: not a record
         + journalist(2002097950, 2, 2, born=date(2030, 1, 1))  # born after the game year
         + journalist(2002097951, 2, 2, personality=bytes([30] * 8))  # not a personality

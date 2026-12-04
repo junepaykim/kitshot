@@ -26,6 +26,7 @@ from kitshot.core.records import (
     Gender,
     LeagueTableRecord,
     MediaRecord,
+    OutletRecord,
     Personality,
     PlayerRecord,
     SaveMeta,
@@ -289,6 +290,35 @@ def convert_media(
     return out
 
 
+def convert_outlets(
+    db: bytes,
+    journalists: list[people.PersonRecord],
+    comp_keys: Mapping[int, int],
+    editor_clubs: frozenset[int],
+) -> tuple[OutletRecord, ...] | None:
+    outlets = people.media_sources(db, journalists)
+    if outlets is None:
+        return None
+    reporters = {j.local_id + 1: j.game_unique_id for j in journalists}
+    if len(reporters) != len(journalists):
+        return None
+    records = []
+    for outlet in outlets:
+        # Dropping an unknown reporter could turn an ambiguous outlet into a sole reporter.
+        if any(ref not in reporters for ref in outlet.reporter_refs):
+            return None
+        records.append(
+            OutletRecord(
+                unique_id=outlet.unique_id,
+                competitions=tuple(comp_keys[i] for i in outlet.competitions if i in comp_keys),
+                clubs=tuple(i for i in outlet.clubs if i in editor_clubs),
+                reporters=tuple(reporters[r] for r in outlet.reporter_refs),
+                attends_press_conferences=outlet.attends_press_conferences,
+            )
+        )
+    return tuple(records)
+
+
 def read_people(
     save: Any,
     managed_uid: int | None,
@@ -296,7 +326,11 @@ def read_people(
     staff_first_names: Mapping[int, str | None],
     game_date: date | None,
     player_first_names: Mapping[int, str],
-) -> tuple[tuple[MediaRecord, ...], dict[int, bool], dict[int, bool]]:
+    comp_keys: Mapping[int, int],
+    editor_clubs: frozenset[int],
+) -> tuple[
+    tuple[MediaRecord, ...], dict[int, bool], dict[int, bool], tuple[OutletRecord, ...] | None
+]:
     """Media records, staff genders, and unambiguous genders for players without a gendered club.
 
     fmsave exposes no media reader or staff gender field, so we read the game database's bytes
@@ -330,9 +364,9 @@ def read_people(
             "surnames": pools.surnames.entry_count,
             "latest_year": latest_year,
         }
-        media = convert_media(
-            people.journalists(db, **sizes), "journalist", names, flags, game_date
-        )
+        journalists = people.journalists(db, **sizes)
+        media = convert_media(journalists, "journalist", names, flags, game_date)
+        outlets = convert_outlets(db, journalists, comp_keys, editor_clubs)
         if managed_uid is not None:
             by_index = context.club_index().uid_by_club_index
             mine = [index for index, uid in by_index.items() if uid == managed_uid]
@@ -352,7 +386,7 @@ def read_people(
             for uid, name in player_first_names.items()
             if name in player_names
         }
-    return tuple(media), female, player_female
+    return tuple(media), female, player_female, outlets
 
 
 def convert_league_tables(
@@ -429,6 +463,9 @@ class Leagues:
     uid_map: dict[int, int]
     """Save-local club uid to stable ID; the same for every opening of one file."""
     managed_uid: int | None
+    comp_keys: dict[int, int]
+    editor_clubs: frozenset[int]
+    """Known club unique IDs, excluding save-local fallbacks for clubs missing an editor ID."""
     tables: tuple[LeagueTableRecord, ...] = ()
     fixture_counts: dict[int, dict[int, int]] = field(default_factory=dict)
     fixture_seasons: dict[int, int] = field(default_factory=dict)
@@ -462,7 +499,9 @@ def read_leagues(save: Any, fmsave: Any) -> Leagues:
     kept = "so my league and its managers stay as the last sync read them"
     comp_keys: dict[int, int] | None = None
     with game_db_borrowed(save):
-        clubs, uid_map = convert_clubs(save.clubs())
+        raw_clubs = save.clubs()
+        clubs, uid_map = convert_clubs(raw_clubs)
+        editor_clubs = frozenset(c.unique_id for c in raw_clubs if c.unique_id is not None)
         managed = list(save.managed_clubs())
         managed_uid = managed[0].club_uid if managed else None
         if len(managed) > 1:
@@ -471,7 +510,7 @@ def read_leagues(save: Any, fmsave: Any) -> Leagues:
             comp_keys = {c.id: competition_key(c.database_id, c.id) for c in save.competitions()}
         except fmsave.FmsaveError as exc:
             notes.append(f"competition data unavailable, {kept}: {exc}")
-    leagues = Leagues(clubs, uid_map, managed_uid)
+    leagues = Leagues(clubs, uid_map, managed_uid, comp_keys or {}, editor_clubs)
     if comp_keys is None:
         return replace(leagues, notes=tuple(notes))
     # Outside the borrow: the fixtures stream the span once the game database is let go of,
@@ -640,15 +679,20 @@ class FmsaveDataSource:
             # The byte reader fills gaps in fmsave; its failure must not stop a sync.
             media: tuple[MediaRecord, ...] = ()
             media_read = True
+            outlets = None
             try:
-                media, female, player_female = read_people(
+                media, female, player_female, outlets = read_people(
                     save,
                     managed_uid,
                     managed_id,
                     first_names,
                     info.game_date,
                     player_first_names,
+                    leagues.comp_keys,
+                    leagues.editor_clubs,
                 )
+                if outlets is None:
+                    notes.append("media outlets unreadable; regular journalists left as they were")
                 if player_female:
                     players = tuple(
                         replace(p, female=player_female[p.unique_id])
@@ -689,5 +733,8 @@ class FmsaveDataSource:
             staff_read=staff_read,
             media=media,
             media_read=media_read,
+            outlets=outlets or (),
+            # Without competitions the outlets' league coverage is unknown: keep the stored picks.
+            outlets_read=media_read and outlets is not None and leagues.competitions_read,
             competitions_read=leagues.competitions_read,
         )

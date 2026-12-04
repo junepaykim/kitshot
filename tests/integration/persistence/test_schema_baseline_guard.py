@@ -12,7 +12,7 @@ from fixtures.db.v18 import install_v18, populate_v18
 
 from kitshot.persistence import db
 
-EXPECTED_USER_VERSION = 24
+EXPECTED_USER_VERSION = 25
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -101,13 +101,14 @@ def test_v23_upgrade_adds_empty_facts_and_preserves_rows(tmp_path: Path, conn: s
         }
 
     with closing(db.connect(path)) as upgraded:
-        assert db.schema_version(upgraded) == 24
+        assert db.schema_version(upgraded) == EXPECTED_USER_VERSION
         assert _schema(upgraded) == _schema(conn)
         for table, row in saved.items():
             assert dict(upgraded.execute(f"SELECT {', '.join(row)} FROM {table}").fetchone()) == row
         assert tuple(
             upgraded.execute("SELECT outfit_cadence, staff_team_slot FROM players").fetchone()
         ) == (0, None)
+        assert upgraded.execute("SELECT regular_journalist FROM players").fetchone()[0] == 0
         assert tuple(
             upgraded.execute(
                 "SELECT season_year, season_first, season_last FROM careers"
@@ -118,7 +119,7 @@ def test_v23_upgrade_adds_empty_facts_and_preserves_rows(tmp_path: Path, conn: s
         assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-@pytest.mark.parametrize("version", [1, 17, 25, 26])
+@pytest.mark.parametrize("version", [1, 17, 26, 27])
 def test_connect_rejects_unsupported_version(tmp_path: Path, version: int) -> None:
     path = tmp_path / "unsupported.db"
     with closing(sqlite3.connect(path)) as existing:

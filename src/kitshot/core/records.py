@@ -156,6 +156,17 @@ class MediaRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class OutletRecord:
+    """Media outlet coverage in Kitshot competition keys, club IDs and journalist game IDs."""
+
+    unique_id: int
+    competitions: tuple[int, ...]
+    clubs: tuple[int, ...]
+    reporters: tuple[int, ...]
+    attends_press_conferences: bool
+
+
+@dataclass(frozen=True, slots=True)
 class LeagueTableRecord:
     competition_id: int | None
     club_ids: tuple[int, ...]
@@ -242,6 +253,9 @@ class Snapshot:
     """First and last dated fixture of the managed first team in each selected season."""
     domestic: DomesticMembership = field(init=False, compare=False, repr=False)
     """The managed club's resolved division and pyramid for these competition records."""
+    outlets: tuple[OutletRecord, ...] = ()
+    outlets_read: bool = False
+    """Whether outlet coverage can replace the career's stored regular journalists."""
 
     def __post_init__(self, read_domestic: DomesticMembership | None) -> None:
         from kitshot.core.leagues import domestic_membership

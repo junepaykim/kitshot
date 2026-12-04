@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
 from support.people import (
     FEMALE,
     FIRST,
@@ -15,7 +16,9 @@ from support.people import (
     common_at,
     db,
     first_at,
+    journalist,
     name_table,
+    outlet,
     surname_at,
     u32,
 )
@@ -30,6 +33,7 @@ from kitshot.datasource.people import (
     female_by_text,
     first_name_flags,
     journalists,
+    media_sources,
     name_is_female,
     press_officers,
 )
@@ -79,6 +83,54 @@ def test_press_officers_of_my_club_only() -> None:
     ]
     assert display_name(found[0], first_at, surname_at, common_at) == "Lauren Rouse"
     assert press_officers(db(), [], **SIZES) == []
+
+
+def test_media_table_walks_both_ways_from_largest_linked_index() -> None:
+    rows = (
+        outlet(0, (280102,), clubs=(9, 10), mapc=0)
+        + outlet(1)
+        + outlet(2, (280105,), competitions=(12,))
+        + outlet(3)
+        + u32(4)
+    )
+    records = journalist(101, 0, 0, outlet_ref=1) + journalist(104, 1, 1, outlet_ref=3)
+    # A copy of the anchor ref in the prefix is unrelated. The unlinked person is valid.
+    db = u32(280105) + rows + records + journalist(105, 1, 0) + bytes(300)
+    found = journalists(db, **SIZES)
+    assert [(r.local_id, r.outlet_ref) for r in found] == [(280101, 1), (280104, 3), (280105, 0)]
+    assert found[0].position == 4 + len(rows)
+
+    class AnchorCheck(bytes):
+        def find(self, sub: bytes, start: int, end: int) -> int:
+            assert sub == u32(280105)
+            assert end == found[0].position
+            return super().find(sub, start, end)
+
+    table = media_sources(AnchorCheck(db), found)
+    assert table is not None and [r.index for r in table] == [0, 1, 2, 3]
+    assert (table[0].clubs, table[0].attends_press_conferences) == ((9, 10), False)
+    assert (table[2].competitions, table[2].reporter_refs, table[2].attends_press_conferences) == (
+        (12,),
+        (280105,),
+        True,
+    )
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        outlet(0, (280102,)) + outlet(2, (280105,)) + u32(3),  # missing predecessor
+        outlet(0) + outlet(1) + outlet(2, (280105,)) + u32(3),  # non-reciprocal lower link
+        outlet(0, (280102,)) + outlet(1, mapc=2) + outlet(2, (280105,)) + u32(3),
+        outlet(0, (280102,)) + outlet(1) + outlet(2, (280105,)) + outlet(4) + u32(4),
+        outlet(0, (280102,)) + outlet(1) + outlet(2, (280105,)),  # no row count after
+        outlet(0, (280102,)) + outlet(1) + outlet(2, (280105,)) + u32(2),  # wrong count
+    ],
+)
+def test_unreadable_media_table(rows: bytes) -> None:
+    records = journalist(101, 0, 0, outlet_ref=1) + journalist(104, 1, 1, outlet_ref=3)
+    db = rows + records + bytes(300)
+    assert media_sources(db, journalists(db, **SIZES)) is None
 
 
 def test_a_common_name_wins() -> None:

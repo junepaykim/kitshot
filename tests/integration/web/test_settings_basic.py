@@ -331,7 +331,7 @@ def test_the_picture_style_says_z_image_turbo_needs_10_gb(client: TestClient) ->
         korean = unescape(client.get(path, headers=KOREAN_WINDOWS).text)
         assert korean.count("Z-Image-Turbo는 그래픽카드 메모리가 10 GB 이상 필요합니다.") == 1, path
     advanced = unescape(client.get("/settings/advanced").text)
-    assert "Journalists and press officers are drawn in the" in advanced
+    assert "Up to two regular journalists at my club get" in advanced
     assert "drawn as women" not in advanced
 
 

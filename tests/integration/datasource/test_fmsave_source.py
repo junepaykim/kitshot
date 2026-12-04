@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from support.fmsave import UID_MAP, coded, fm_staff
 
-from kitshot.core.records import Appointment, Gender, Personality
+from kitshot.core.records import Appointment, Gender, OutletRecord, Personality
 from kitshot.datasource.fmsave_source import (
     FmsaveDataSource,
     club_gender,
@@ -677,9 +677,18 @@ def test_team_slot_is_read() -> None:
 
 
 def test_journalists_press_officers_and_genders(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_open(monkeypatch, FakeSave(people=True))
+    save = FakeSave(people=True)
+    monkeypatch.setattr(save, "clubs", lambda: [fm_club(10, 1010), fm_club(11, None)])
+    monkeypatch.setattr(
+        save, "competitions", lambda: [NS(id=7, database_id=825), NS(id=8, database_id=None)]
+    )
+    _patch_open(monkeypatch, save)
     snap = FmsaveDataSource().load(Path("Career.fm"))
     assert snap.media_read
+    assert snap.outlets_read and snap.outlets == (
+        OutletRecord(7500, (825, -9), (1010,), (2002097913,), True),
+        OutletRecord(7501, (), (), (2002097940,), False),
+    )
     assert [(m.unique_id, m.role, m.nation_id, m.club_id, m.female) for m in snap.media] == [
         (2002097913, "journalist", 139, None, False),
         (2002097940, "journalist", 140, None, True),
@@ -696,6 +705,36 @@ def test_journalists_press_officers_and_genders(monkeypatch: pytest.MonkeyPatch)
     assert [m.nation for m in snap.media] == [765, 769, 765, 765]
     assert [s.nation for s in snap.staff] == [765, None]
     assert [p.nation for p in snap.players] == [1651]
+
+
+def test_outlets_wait_for_readable_competitions(monkeypatch: pytest.MonkeyPatch) -> None:
+    save = FakeSave(people=True)
+    monkeypatch.setattr(save, "competitions", _fail("competitions: checks failed"))
+    _patch_open(monkeypatch, save)
+    snap = FmsaveDataSource().load(Path("Career.fm"))
+    # League coverage is unknown, so the stored regular journalists stay.
+    assert snap.media_read and not snap.competitions_read and not snap.outlets_read
+
+
+def test_an_unknown_outlet_reporter_preserves_media_and_reports_the_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from support.people import db, outlet
+
+    save = FakeSave(people=True)
+    raw = db().replace(outlet(1, (280940,), mapc=0), outlet(1, (280940, 9999), mapc=0))
+
+    @contextmanager
+    def section(name: str) -> Iterator[bytes]:
+        assert name == "game_db"
+        yield raw
+
+    monkeypatch.setattr(save._context, "section", section)
+    _patch_open(monkeypatch, save)
+    snap = FmsaveDataSource().load(Path("Career.fm"))
+    assert snap.media_read and len(snap.media) == 4
+    assert not snap.outlets_read and not snap.outlets
+    assert any("media outlets unreadable" in w for w in snap.meta.warnings)
 
 
 def test_without_a_managed_club_the_assistant_is_omitted(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -743,6 +782,7 @@ def test_without_the_people_reader_the_sync_goes_on(monkeypatch: pytest.MonkeyPa
     _patch_open(monkeypatch, FakeSave())  # no fmsave internals to borrow
     snap = FmsaveDataSource().load(Path("Career.fm"))
     assert snap.players and snap.staff and snap.media == () and not snap.media_read
+    assert not snap.outlets_read
     assert all(s.female is None for s in snap.staff)
     assert any(
         "journalists, club contacts and staff genders unavailable" in w for w in snap.meta.warnings

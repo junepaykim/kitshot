@@ -315,5 +315,7 @@ ALTER TABLE players ADD COLUMN staff_team_slot INTEGER;
 ALTER TABLE careers ADD COLUMN season_year INTEGER;
 ALTER TABLE careers ADD COLUMN season_first TEXT;
 ALTER TABLE careers ADD COLUMN season_last TEXT;
+ALTER TABLE players ADD COLUMN regular_journalist INTEGER NOT NULL DEFAULT 0
+    CHECK (regular_journalist IN (0, 1));
 """
 )

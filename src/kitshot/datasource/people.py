@@ -28,6 +28,12 @@ them), the save-local nation ID as a u16 at 14 bytes past it, and eight personal
 1 to 20 at 22. The repeated unique ID, a known name, a valid birth date and the personality
 run together tell a record from chance bytes. FM27 shows journalists and press officers under
 the next ID (`PersonRecord.game_unique_id`).
+
+**Media outlets.** A journalist's local ID plus one is their reporter reference. At offset
+3 of their header is the outlet index plus one (zero for no outlet). The outlet rows are
+contiguous before the journalists and followed by a u32 equal to their count (all three
+checked saves). Their reporter lists provide both the search anchor and a cross-check of the
+table, without scanning the database for possible row headers.
 """
 
 from __future__ import annotations
@@ -132,6 +138,10 @@ class PersonRecord:
     """Club people: the club's index in the game database's club table."""
     role: int | None
     """Club people: their role, PRESS_OFFICER_ROLE for the press officer."""
+    local_id: int
+    outlet_ref: int | None
+    position: int
+    """Byte offset of the local ID, the start of this record."""
 
     @property
     def game_unique_id(self) -> int:
@@ -218,6 +228,9 @@ def scan_people(
             nation_id=U16.unpack_from(db, p + NATION_OFFSET)[0],
             club_index=club_index,
             role=role,
+            local_id=U32.unpack_from(db, pos - 12)[0],
+            outlet_ref=U32.unpack_from(db, pos + 4)[0] if person_type == JOURNALIST_TYPE else None,
+            position=pos - 12,
         )
 
 
@@ -240,6 +253,138 @@ def journalists(
             seen.add(r.unique_id)
             out.append(r)
     return out
+
+
+@dataclass(frozen=True, slots=True)
+class Outlet:
+    index: int
+    unique_id: int
+    competitions: tuple[int, ...]
+    clubs: tuple[int, ...]
+    reporter_refs: tuple[int, ...]
+    attends_press_conferences: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _OutletRow:
+    outlet: Outlet
+    start: int
+    reporters_at: int
+    end: int
+
+
+def _outlet_at(db: bytes, start: int, limit: int) -> _OutletRow | None:
+    """Parse a candidate up to the first journalist, checking every variable-size field."""
+    at = start
+
+    def count(maximum: int) -> int:
+        nonlocal at
+        value = U32.unpack_from(db, at)[0]
+        at += 4
+        if value > maximum:
+            raise ValueError
+        return value
+
+    def ids(n: int) -> tuple[int, ...]:
+        nonlocal at
+        values = struct.unpack_from(f"<{n}I", db, at)
+        at += 4 * n
+        return values
+
+    try:
+        index, uid, copy, marker = struct.unpack_from("<IIIB", db, at)
+        if not uid or uid != copy or marker:
+            return None
+        at += 13
+        length = count(250)
+        db[at : at + length].decode("utf-8")
+        at += length + 1
+        types = count(16)
+        at += 2 + types
+        competitions = ids(count(200))
+        at += 4
+        n1 = count(500)
+        at += 4 * n1
+        n2 = count(500)
+        at += 4 * n2 + 4
+        pairs = ids(2 * count(2000))
+        clubs = pairs[::2]
+        if clubs != pairs[1::2]:
+            return None
+        at += 6
+        reporters = db[at]
+        at += 1
+        reporters_at = at
+        refs = ids(reporters)
+        linked = count(100)
+        at += 4 * linked
+        if at >= limit or db[at] > 1:
+            return None
+        outlet = Outlet(index, uid, competitions, clubs, refs, bool(db[at]))
+        return _OutletRow(outlet, start, reporters_at, at + 1)
+    except (IndexError, ValueError, struct.error):
+        return None
+
+
+def _preceding_candidates(db: bytes, before: int, index: int, limit: int) -> Iterator[_OutletRow]:
+    """Only try this row's index in the preceding 64 KiB, nearest first."""
+    needle = U32.pack(index)
+    lower = max(0, before - 65536)
+    end = before
+    while (pos := db.rfind(needle, lower, end)) >= 0:
+        if row := _outlet_at(db, pos, limit):
+            yield row
+        end = pos + 3  # Include overlapping index bytes.
+
+
+def _outlet_chain(db: bytes, anchor: _OutletRow, limit: int) -> list[Outlet] | None:
+    rows = [anchor.outlet]
+    start = anchor.start
+    for index in range(anchor.outlet.index - 1, -1, -1):
+        previous = next(
+            (r for r in _preceding_candidates(db, start, index, start) if r.end == start), None
+        )
+        if previous is None:
+            return None
+        rows.append(previous.outlet)
+        start = previous.start
+    rows.reverse()
+    at = anchor.end
+    while (row := _outlet_at(db, at, limit)) is not None:
+        if row.outlet.index != len(rows):
+            return None
+        rows.append(row.outlet)
+        at = row.end
+    # The rows end with their count. Rows past the anchor have no linked reporter, so this
+    # end marker is their only check.
+    if at + 4 > limit or U32.unpack_from(db, at)[0] != len(rows):
+        return None
+    return rows
+
+
+def media_sources(
+    db: bytes, journalists_with_positions: Iterable[PersonRecord]
+) -> list[Outlet] | None:
+    """Walk the media table from the highest linked outlet. None means unreadable."""
+    journalists = list(journalists_with_positions)
+    linked = [(j.outlet_ref - 1, j.local_id + 1) for j in journalists if j.outlet_ref]
+    if not linked:
+        return None
+    index, ref = max(linked)
+    if ref > MISSING:
+        return None
+    limit = min(j.position for j in journalists)
+    needle = U32.pack(ref)
+    pos = -1
+    while (pos := db.find(needle, pos + 1, limit)) >= 0:
+        for anchor in _preceding_candidates(db, pos, index, limit):
+            offset = pos - anchor.reporters_at
+            if offset < 0 or offset % 4 or offset // 4 >= len(anchor.outlet.reporter_refs):
+                continue
+            rows = _outlet_chain(db, anchor, limit)
+            if rows is not None and all(ref in rows[i].reporter_refs for i, ref in linked):
+                return rows
+    return None
 
 
 def club_contacts(

@@ -531,6 +531,21 @@ def test_local_journalists_and_my_press_officers_are_b_and_not_tracked(cuts: Cut
 
 
 @pytest.mark.parametrize("scope", ["all", "my_club", "my_league"])
+def test_regular_journalist_scopes_switch_and_pins(cuts: Cutoffs, scope: str) -> None:
+    cuts = replace(cuts, scope=scope)
+    reporter = media("journalist", regular_journalist=True)
+    c = classify(reporter, cuts)
+    assert c.group is Group.A and c.tracked
+    assert [why.code for why in c.why] == ["regular_journalist", "tracked_regular"]
+    assert classify(reporter, cuts, Rules(journalists=False)).group is None
+    # Media keep their exemption from photo protection.
+    assert classify(replace(reporter, facepack=True), cuts).group is Group.A
+    assert classify(replace(reporter, photo=True), cuts).group is Group.A
+    assert classify(replace(reporter, pin="b"), cuts).group is Group.B
+    assert classify(replace(reporter, pin="never"), cuts).group is None
+
+
+@pytest.mark.parametrize("scope", ["all", "my_club", "my_league"])
 def test_manager_assistant_uses_staff_switch_and_tracks_age(cuts: Cutoffs, scope: str) -> None:
     cuts = replace(cuts, scope=scope)
     person = media("personal assistant", local_media=True, at_my_club=True, photo=True)

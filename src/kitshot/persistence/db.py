@@ -19,7 +19,7 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 24
+LATEST_VERSION = 25
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BASELINE_V18 = """
@@ -395,6 +395,10 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
         ALTER TABLE careers ADD COLUMN season_year INTEGER;
         ALTER TABLE careers ADD COLUMN season_first TEXT;
         ALTER TABLE careers ADD COLUMN season_last TEXT;
+    """,
+    25: """
+        ALTER TABLE players ADD COLUMN regular_journalist INTEGER NOT NULL DEFAULT 0
+            CHECK (regular_journalist IN (0, 1));
     """,
 }
 

@@ -21,7 +21,14 @@ def _staff_cadence(appointment: Appointment) -> int:
     return _STAFF_CADENCE.get(appointment.job, 0)
 
 
-def outfits_per_season(person: StaffRecord | MediaRecord, managed_club_id: int | None) -> int:
+def outfits_per_season(
+    person: StaffRecord | MediaRecord,
+    managed_club_id: int | None,
+    *,
+    regular_journalist: bool = False,
+) -> int:
+    if isinstance(person, MediaRecord) and person.role == "journalist":
+        return 3 if regular_journalist else 0
     if managed_club_id is None:
         return 0
     if isinstance(person, MediaRecord):

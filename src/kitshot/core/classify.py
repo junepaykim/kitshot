@@ -5,8 +5,9 @@ from the effective cutoffs (core/cutoffs.py): my club's tiers, shares of my leag
 above and below and the continental competitions my club plays in, and global numbers. The
 share rules pick only candidates: newgens and, when enabled, known photo-less players; academy
 rules stay newgens' own. My-club staff are group A; the player rules never apply to staff or
-media. Eligible media are group B and untracked unless pinned to A. Players and staff with
-existing FM or external portraits keep them unless a group pin or the club override applies.
+media. Regular journalists and the personal assistant are tracked in group A; other eligible
+media are group B and untracked unless pinned to A. Players and staff with existing FM or
+external portraits keep them unless a group pin or the club override applies; media never.
 """
 
 from __future__ import annotations
@@ -77,6 +78,7 @@ class PlayerFacts:
     """An external pack maps a portrait. None means its scan was incomplete."""
     age: int | None = None
     """Age in years at the last save date."""
+    regular_journalist: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +135,7 @@ _TEXT = {
     "staff": "on my club's staff",
     "manager_no_photo": "manager in my league without a photo",
     "journalist": "journalist from my club's country",
+    "regular_journalist": "a regular journalist at my club",
     "press_officer": "my club's press officer",
     "personal_assistant": "my manager's personal assistant",
     "academy": "came through my academy",
@@ -334,8 +337,9 @@ def _automatic_photo_protection(f: PlayerFacts, rules: Rules) -> str | None:
 def _automatic_exclusion(f: PlayerFacts, cuts: Cutoffs, rules: Rules) -> str | None:
     if cuts.scope != "all":
         if f.media:
-            # Journalists are local to a country. Club contacts belong to the managed club.
-            included = f.media in ("press officer", "personal assistant") and f.local_media
+            included = f.regular_journalist or (
+                f.media in ("press officer", "personal assistant") and f.local_media
+            )
         else:
             included = f.at_my_club or (cuts.scope == "my_league" and f.in_my_league)
         if not included:
@@ -381,7 +385,9 @@ def rule_matches(
             matches.append((Group.C, Why("manager_no_photo")))
         return matches
     if f.media == "journalist":
-        if f.local_media and rules.journalists:
+        if f.regular_journalist and rules.journalists:
+            matches.append((Group.A, Why("regular_journalist")))
+        elif f.local_media and rules.journalists:
             matches.append((Group.B, Why("journalist")))
         return matches
     if f.media == "personal assistant":
@@ -473,9 +479,8 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
       My manager also needs `rules.include_human_manager`.
     - FM photos and external facepack portraits are protected at any club. The club switch
       bypasses protection at my club, and a positive pin bypasses it for that person.
-    - Journalists and press officers are in group B (`rules.journalists`,
-      `rules.press_officers`) and not tracked: their picture is drawn once. One pinned to A
-      is tracked, as a regular at my club.
+    - Regular journalists are group A. Other local journalists and press officers get one
+      group B portrait. Group A media are tracked for age changes.
     """
     if not f.in_scope:
         return classified(None, False, [Why("not_mens")])

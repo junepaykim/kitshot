@@ -146,6 +146,7 @@ def _stored_people(
             youth=bool(r["youth_team"]),
             media=r["media_role"],
             local_media=bool(r["local_media"]),
+            regular_journalist=bool(r["regular_journalist"]),
             league_offset=r["league_offset"],
             loaned_out=(
                 my_club is not None
