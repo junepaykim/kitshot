@@ -3,7 +3,7 @@
 The stream (`GET /events`) sends one event per topic whenever the fingerprint of what that
 part shows changes: "status" (the dashboard's status block, with what the sidebar shows on
 every page: the worker's state, pictures left, the review count and a sync warning; Phase 17d),
-"log" (the Log page) and "pictures" (the Gallery, Phase 12h). The page then fetches its part as
+"log" (the Log page), "pictures" (the Gallery) and "manager" (My Club). The page fetches its part as
 before. Nothing is pushed between changes but a ping; the picture's progress bar moves in the
 page itself.
 """
@@ -16,6 +16,9 @@ import sqlite3
 from typing import Any
 
 from kitshot.core.job_records import Career
+from kitshot.core.records import HUMAN_MANAGER_JOB
+from kitshot.persistence import publication
+from kitshot.persistence.image_checks import PASSED_SQL
 from kitshot.persistence.image_store import picture_revision
 from kitshot.persistence.jobs import load_career
 from kitshot.runtime.contracts import SyncStatus, WorkerStatus
@@ -32,12 +35,42 @@ restart of the server for long."""
 RETRY_MS = 1500
 """How soon the page reconnects after a stream ends or the server restarts."""
 
-TOPICS = ("status", "log", "pictures")
+TOPICS = ("status", "log", "pictures", "manager")
 
 
 def _digest(value: Any) -> str:
     text = json.dumps(value, sort_keys=True, default=repr, ensure_ascii=True)
     return hashlib.sha1(text.encode()).hexdigest()[:16]
+
+
+def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
+    """Fingerprint the card's stored state. Only the fragment verifies files and mappings."""
+    if career_id is None:
+        return _digest(None)
+    sql = f"""
+        SELECT p.unique_id, p.name, c.name, p.pin, j.id, j.status, j.revision, j.kind, j.manual,
+               p.age, p.nation, p.female, c.gender, j.drafts, ml.updated_at,
+               (SELECT value FROM settings WHERE key='style.staff_gender'),
+               i.id, i.seed, i.is_current, CASE WHEN i.is_current THEN i.published_path ELSE i.held END,
+               pl.image_id, cp.digest, cp.published,
+               (SELECT last.status FROM jobs last WHERE last.career_id=p.career_id
+                AND last.unique_id=p.unique_id ORDER BY last.id DESC LIMIT 1) IS 'failed',
+               (SELECT value FROM settings WHERE key='staff.include_human_manager'),
+               (SELECT value FROM settings WHERE key='staff.enabled')
+        FROM players p
+        LEFT JOIN clubs c ON c.career_id=p.career_id AND c.club_id=p.club_id
+        LEFT JOIN jobs j ON j.career_id=p.career_id AND j.unique_id=p.unique_id
+                        AND j.status IN ('queued', 'running')
+        LEFT JOIN images i ON i.career_id=p.career_id AND i.unique_id=p.unique_id
+                          AND (i.is_current=1 OR (i.master_path IS NOT NULL AND {PASSED_SQL}))
+        LEFT JOIN manager_looks ml ON ml.career_id=p.career_id AND ml.unique_id=p.unique_id
+        LEFT JOIN portrait_locks pl ON pl.career_id=p.career_id AND pl.unique_id=p.unique_id
+        LEFT JOIN custom_portraits cp ON cp.career_id=p.career_id AND cp.unique_id=p.unique_id
+        WHERE p.career_id=? AND p.present=1 AND p.is_staff=1 AND p.staff_job=?
+        ORDER BY p.unique_id, i.version
+    """
+    rows = conn.execute(sql, (career_id, HUMAN_MANAGER_JOB))
+    return _digest([career_id, publication.pending(conn), *map(tuple, rows)])
 
 
 def selection_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
@@ -159,6 +192,7 @@ def snapshot(
         },
         "log": {"rev": _digest(log)},
         "pictures": {"rev": _digest([career.id if career else None, current, db[3]])},
+        "manager": {"rev": manager_revision(conn, career.id if career else None)},
     }
 
 

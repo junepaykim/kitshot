@@ -450,6 +450,7 @@ def outfit_for(
     image_version: int,
     *,
     previous: PreviousOutfit | None = None,
+    look: str | None = None,
 ) -> Outfit:
     """The clothes for one picture of a member of my club's staff. Same inputs, same outfit.
 
@@ -468,7 +469,7 @@ def outfit_for(
         previous_look = previous.look or pick(looks, "outfit", base_seed, previous.version, "look")
         if len(looks) > 1:
             looks.pop(previous_look, None)
-    look_name = pick(looks, "outfit", base_seed, image_version, "look")
+    look_name = look if look in LOOKS else pick(looks, "outfit", base_seed, image_version, "look")
     prop_name = pick(_weighted(role.props), "outfit", base_seed, image_version, "prop")
     tones = {t: Option(t) for t in LOOKS[look_name].tones}
     if previous and previous_look == look_name and len(tones) > 1:

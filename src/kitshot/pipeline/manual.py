@@ -43,6 +43,7 @@ import sqlite3
 import time
 from collections.abc import Iterable
 
+from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import Settings
 from kitshot.persistence import jobs
 from kitshot.pipeline import manual_common
@@ -78,6 +79,7 @@ from kitshot.pipeline.picture_history import (
     Restored,
     flag,
     keep_picture,
+    lock_portrait,
     pick_candidate,
     restore_picture,
 )
@@ -110,6 +112,7 @@ __all__ = [
     "flag",
     "generate",
     "keep_picture",
+    "lock_portrait",
     "new_face",
     "new_faces",
     "new_picture",
@@ -133,6 +136,7 @@ def generate(
     settings: Settings,
     group: str = DEFAULT_GROUP,
     *,
+    manager_request: bool = False,
     now: float | None = None,
     active_only: bool = False,
     read_settings: SettingsReader | None = None,
@@ -146,6 +150,7 @@ def generate(
         uids,
         settings,
         group,
+        manager_request=manager_request,
         now=now,
         active_only=active_only,
         read_settings=read_settings,
@@ -154,7 +159,7 @@ def generate(
 
 def _last_failed(conn: sqlite3.Connection, career_id: int, uid: int) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT kind, group_name FROM jobs WHERE career_id = ? AND unique_id = ?"
+        "SELECT kind, group_name, drafts FROM jobs WHERE career_id = ? AND unique_id = ?"
         " AND status = 'failed' ORDER BY id DESC LIMIT 1",
         (career_id, uid),
     ).fetchone()
@@ -162,24 +167,29 @@ def _last_failed(conn: sqlite3.Connection, career_id: int, uid: int) -> sqlite3.
 
 def _redraw_job(
     conn: sqlite3.Connection, career_id: int, p: sqlite3.Row, action: str
-) -> tuple[str, str, str]:
+) -> tuple[str, str, str, int | None]:
     """Resolve a redraw or retry to its job kind, group and queue reason."""
+    failed = _last_failed(conn, career_id, p["unique_id"])
+    drafts = failed["drafts"] if failed and action == "retry" else None
+    if p["locked_image_id"] is not None and drafts is None:
+        raise _refused(REFUSALS["portrait_locked"])
     if why := _refusal(p):
         raise _refused(why)
     if p["pin"] == "never":
         raise _refused(REFUSALS["never"])
     if action == "redraw" and p["image_group"] is None:
         raise _refused(REFUSALS["no_picture"])
-    failed = _last_failed(conn, career_id, p["unique_id"])
     if action == "retry":
+        if drafts and p["staff_job"] != HUMAN_MANAGER_JOB:
+            raise ManualError("This person is no longer a human manager.", "not_manager")
         if failed is None:
             raise _refused(REFUSALS["no_failed"])
-        return failed["kind"], failed["group_name"], "requested: retry"
+        return failed["kind"], failed["group_name"], "requested: retry", drafts
     group = p["group_name"] or p["image_group"] or (failed["group_name"] if failed else None)
     if group is None:
         raise _refused(REFUSALS["no_group"])
     reason = "requested: new face" if action == "reroll" else "requested: new picture"
-    return action, group, reason
+    return action, group, reason, None
 
 
 def _redraw_core(
@@ -205,14 +215,16 @@ def _redraw_core(
         for uid in selected:
             p = _player(conn, career_id, uid)
             try:
-                kind, group, reason = _redraw_job(conn, career_id, p, action)
+                kind, group, reason, drafts = _redraw_job(conn, career_id, p, action)
             except ManualError as exc:
                 if single:
+                    if exc.code == "not_manager":
+                        raise
                     raise _refused(str(exc), name=p["name"]) from None
                 result.skipped.append((uid, str(exc)))
                 continue
             rank = request_rank(now, len(result.queued))
-            jobs.queue_manual(conn, career_id, p, kind, group, rank, reason, current)
+            jobs.queue_manual(conn, career_id, p, kind, group, rank, reason, current, drafts=drafts)
             result.queued.append(uid)
         classify_and_plan(conn, career_id, current, only=selected)
     return result

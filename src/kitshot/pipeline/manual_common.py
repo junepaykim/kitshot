@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import Settings
 from kitshot.persistence import publication
 from kitshot.persistence.db import active_career_id, transaction
@@ -62,6 +63,7 @@ def _action_transaction(
 
 
 REFUSALS: dict[str, str] = {
+    "portrait_locked": "portrait is kept; unlock it first",
     "absent": "not in the latest save",
     "not_mens": "not in the chosen football",
     "drawing": "being drawn right now",
@@ -108,22 +110,40 @@ def request_rank(now: float | None = None, position: int = 0) -> float:
     return -float(micros) + position
 
 
-def _player(conn: sqlite3.Connection, career_id: int, uid: int) -> sqlite3.Row:
+def _player(
+    conn: sqlite3.Connection, career_id: int, uid: int, *, manager_only: bool = False
+) -> sqlite3.Row:
     row = conn.execute(
-        "SELECT p.*, i.group_name AS image_group, i.master_path,"
+        "SELECT p.*, i.id AS image_id, pl.image_id AS locked_image_id, custom.digest AS custom_digest,"
+        " i.group_name AS image_group, i.master_path,"
         " custom.unique_id IS NOT NULL AS custom_portrait,"
         " (SELECT status FROM jobs j WHERE j.career_id = p.career_id"
         "   AND j.unique_id = p.unique_id AND j.status IN ('queued', 'running')) AS job_status"
         " FROM players p LEFT JOIN images i ON i.career_id = p.career_id"
         "   AND i.unique_id = p.unique_id AND i.is_current = 1"
+        " LEFT JOIN portrait_locks pl ON pl.career_id=p.career_id AND pl.unique_id=p.unique_id"
         " LEFT JOIN custom_portraits custom ON custom.career_id = p.career_id"
         "   AND custom.unique_id = p.unique_id"
         " WHERE p.career_id = ? AND p.unique_id = ?",
         (career_id, uid),
     ).fetchone()
+    if manager_only and (
+        row is None
+        or not row["present"]
+        or not row["is_staff"]
+        or row["staff_job"] != HUMAN_MANAGER_JOB
+    ):
+        raise ManualError("This person is no longer a human manager in this career.", "not_manager")
     if row is None:
         raise ManualError(f"no player {uid} in this career", "no_player", uid=uid)
     return row
+
+
+def require_selection(p: sqlite3.Row, expected: int | str | None) -> None:
+    """The custom digest identifies the exact upload, including replacement uploads."""
+    selected = p["custom_digest"] if p["custom_portrait"] else p["image_id"]
+    if selected != expected:
+        raise ManualError("The selected portrait has changed. Reload the page.", "picture_changed")
 
 
 def _refusal(p: sqlite3.Row) -> str | None:

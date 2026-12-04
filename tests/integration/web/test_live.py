@@ -60,7 +60,7 @@ def test_each_part_is_sent_once_then_only_pings(setup: tuple[TestClient, WorkerS
     assert r.text.startswith(f"retry: {live.RETRY_MS}\n\n")
     sent = events(r.text)
     # Nothing changed meanwhile: each topic once.
-    assert [topic for topic, _ in sent] == ["status", "log", "pictures"]
+    assert [topic for topic, _ in sent] == ["status", "log", "pictures", "manager"]
     assert ": ping" in r.text
     status = sent[0][1]
     assert (status["state"], status["label"], status["review"]) == ("starting", "Starting", 0)
@@ -68,6 +68,7 @@ def test_each_part_is_sent_once_then_only_pings(setup: tuple[TestClient, WorkerS
     page = client.get("/").text
     assert f'data-topic="status" data-rev="{status["rev"]}"' in page
     assert f'data-topic="log" data-rev="{sent[1][1]["rev"]}"' in client.get("/log").text
+    assert f'data-topic="manager" data-rev="{sent[3][1]["rev"]}"' in client.get("/club").text
 
 
 def test_a_change_sends_the_part_again(setup: tuple[TestClient, WorkerService]) -> None:

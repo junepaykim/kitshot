@@ -12,15 +12,53 @@ from typing import Any
 
 from kitshot.core.domain import display_job_kind
 from kitshot.core.estimate import Drawn
+from kitshot.core.job_records import Career
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.records import CLUB_CHANGE_NUMBERS
 from kitshot.core.settings_values import Settings
 from kitshot.core.swatch import skin_shade
 from kitshot.core.traits import CharacterSheet, personality_from_json, personality_leans
 from kitshot.datasource import kits
-from kitshot.persistence import image_checks, photo_index, player_queries, review_seen
+from kitshot.persistence import club_queries, image_checks, photo_index, player_queries, review_seen
 from kitshot.persistence.jobs import QUEUE_ORDER
+from kitshot.pipeline import manager_portrait
 from kitshot.web.filters import GALLERY_SORTS, GalleryFilter
+
+
+def manager_cards(
+    conn: sqlite3.Connection,
+    career: Career,
+    settings: Settings,
+    *,
+    uid: int | None = None,
+    studio: bool = False,
+) -> list[dict[str, Any]]:
+    cards = []
+    for person in club_queries.human_managers(
+        conn, career.id, settings.paths.data_dir, uid=uid, studio=studio
+    ):
+        publication = manager_portrait.publication_state(
+            conn, settings, career, person["unique_id"]
+        )
+        if person["job_status"]:
+            state = person["job_status"]
+        elif person["pin"] == "never":
+            state = "never"
+        elif publication.selection is None:
+            state = "history" if person["history"] else "empty"
+        elif publication.state in {"stale", "file_missing", "mapping_missing"}:
+            state = "repair"
+        else:
+            state = publication.state
+        cards.append(
+            dict(
+                person,
+                publication=publication,
+                state=state,
+                custom_override=person["custom_portrait"],
+            )
+        )
+    return cards
 
 
 def player_detail(
@@ -43,13 +81,6 @@ def player_detail(
             (career_id, uid),
         )
     ]
-    for image in images:
-        image["restorable"] = (
-            data_dir is not None
-            and not image["is_current"]
-            and image["qc_passed"]
-            and (data_dir / image["master_path"]).is_file()
-        )
     # The sheet the current picture was drawn from (its version, and the men's sheet for a man);
     # without a picture, the one the next picture uses.
     current = next((i for i in images if i["is_current"]), None)
@@ -86,10 +117,13 @@ def player_detail(
         dict(j, display_kind=display_job_kind(j["kind"], j["manual"]))
         for j in conn.execute(
             "SELECT id, kind, group_name, manual, status, reason, attempts, error, created_at,"
-            " updated_at FROM jobs WHERE career_id = ? AND unique_id = ? ORDER BY id DESC LIMIT 20",
+            " drafts, updated_at FROM jobs WHERE career_id = ? AND unique_id = ? ORDER BY id DESC LIMIT 20",
             (career_id, uid),
         )
     ]
+    player["drafts"] = next(
+        (j["drafts"] for j in jobs if j["status"] in ("queued", "running")), None
+    )
     # Each expression the personality favours, with the attribute ends that favour it, in
     # LEANS order: [{"expression": "confident", "reasons": [{"attribute", "high"}, ...]}].
     leans: dict[str, list[dict[str, Any]]] = {}
@@ -113,6 +147,12 @@ def _image(row: sqlite3.Row, data_dir: Path | None = None) -> dict[str, Any]:
     render = image_checks.json_record(image["render"])
     image["qc_passed"] = image_checks.selected_master_passed(
         row, check, render, data_dir, restoring=not row["is_current"]
+    )
+    image["restorable"] = image_checks.history_restorable(
+        data_dir,
+        current=image["is_current"],
+        qc_passed=image["qc_passed"],
+        master_path=image["master_path"],
     )
     image["check"] = check or {}
     image["render"] = render or {}
@@ -147,7 +187,7 @@ def queue(conn: sqlite3.Connection, career_id: int, limit: int = 15) -> list[dic
             "SELECT j.id, j.unique_id, j.kind, j.group_name, j.manual, j.tier, j.status, j.reason,"
             " j.skipped,"
             " p.name, p.at_my_club, p.is_staff, p.media_role, p.female, c.gender AS club_gender,"
-            " c.name AS club, i.master_path, i.model, i.gender FROM jobs j"
+            " c.name AS club, i.master_path, i.model, i.gender, j.drafts FROM jobs j"
             " JOIN players p ON p.career_id = j.career_id AND p.unique_id = j.unique_id"
             " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
             " LEFT JOIN images i ON i.career_id = j.career_id AND i.unique_id = j.unique_id"

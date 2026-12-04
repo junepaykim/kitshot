@@ -91,6 +91,7 @@ def anime_prompt(
     backdrop: Backdrop = DEFAULT_BACKDROP,
     framing: str = "varied",
     image_version: int = 1,
+    extra: str = "",
 ) -> Prompt:
     """Animagine's prompt for a picture of a man at `age` (real age in years).
 
@@ -121,6 +122,7 @@ def anime_prompt(
         anime_age_words(age),
         look,
         wear.words(headshot=framing == "face"),
+        extra,
         pose_words(pose) if framing == "varied" else "",
         EXPRESSION[sheet.expression].anime,
         framing_words(framing, sheet.base_seed, image_version),
@@ -360,6 +362,10 @@ def _who(wear: Wear) -> str:
     return KEEPER_WORDS if kit.goalkeeper else PLAYER_WORDS
 
 
+def extra_sentence(text: str) -> str:
+    return text + "." if text and not text.endswith(".") else text
+
+
 def photo_prompt(
     sheet: ManSheet,
     age: int,
@@ -369,6 +375,7 @@ def photo_prompt(
     framing: str = "face",
     pose: str | Pose = "",
     image_version: int = 1,
+    extra: str = "",
 ) -> Prompt:
     """The photo prompt for a picture of a man at `age` (real age in years). The negative is
     RealVisXL's; Z-Image-Turbo uses the positive alone."""
@@ -416,6 +423,7 @@ def photo_prompt(
             "He wears glasses." if _glasses(sheet, wear) else "",
             f"He wears {clothes}, {FULLY_CLOTHED}.",
             held if framing == "varied" else "",
+            extra_sentence(extra),
             f"{backdrop_sentence(backdrop)}, {LIGHTING}.",
             ONLY_PERSON,
         )

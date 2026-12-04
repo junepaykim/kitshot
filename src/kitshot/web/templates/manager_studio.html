@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "_page.html" import page_head %}
+{% from "_custom_portraits.html" import editor with context %}
+{% block title %}{{ t("studio.title") }} · {{ m.name }}{% endblock %}
+{% block head %}{{ page_head(t("studio.title")) }}{% endblock %}
+{% block content %}
+<div data-studio-page>
+  <a href="{{ club_back }}">← {{ t("nav.club") }}</a>
+  <p class="flash" data-studio-message role="status" hidden></p>
+  <div data-refresh="{{ fragment_url }}" data-topic="manager" data-rev="{{ manager_rev }}">
+    {% include "_manager_studio.html" %}
+  </div>
+  {{ editor(career) }}
+</div>
+{% endblock %}

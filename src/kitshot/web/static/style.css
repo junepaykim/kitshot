@@ -1185,3 +1185,34 @@ dialog.whats-new::backdrop { background: rgb(0 0 0 / .55); }
 .wn-foot { flex-wrap: wrap; border-top: 1px solid var(--line); }
 .wn-hide { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; font-size: 13px; }
 .wn-foot .primary { margin-left: auto; }
+
+.club-manager { display: grid; grid-template-columns: clamp(85px, 16%, 145px) minmax(0, 1fr);
+                gap: 12px 18px; align-items: start; }
+.manager-preview img { display: block; width: 100%; aspect-ratio: 3 / 4;
+                       object-fit: contain; border-radius: 8px; background: var(--line); }
+.manager-details { display: grid; gap: 8px; }
+.manager-actions a.primary { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
+.manager-details h2, .manager-history figure, .manager-guide { margin: 0; }
+.manager-person, .manager-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.manager-person a { font-weight: 600; }
+.manager-history, .manager-guide { grid-column: 1 / -1; }
+.manager-history { display: flex; gap: 10px; overflow-x: auto; padding: 4px; }
+.manager-history figure { position: relative; display: grid; gap: 4px; }
+.manager-history img { display: block; width: 65px; height: 84px; object-fit: cover; border-radius: 6px; }
+.manager-history .tag { position: absolute; top: 2px; left: 2px; pointer-events: none; }
+.manager-history button { width: 100%; }
+
+[data-studio-page] .card { margin-block: 1rem; }
+.studio-controls, .studio-drafts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 1rem;
+}
+.studio-controls label, .studio-text { display: grid; gap: .35rem; }
+.studio-text { margin-block: 1rem; }
+.studio-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.studio-drafts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 17rem)); }
+.studio-drafts.compact { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 9rem)); }
+.studio-drafts figure { margin: 0; }
+.studio-drafts img { display: block; width: 100%; border-radius: .4rem; margin-block: .5rem; }
+#studio-drafts details { margin-top: 1rem; }

@@ -68,6 +68,15 @@ def test_she_is_drawn_at_her_age_in_years_in_sentences() -> None:
     assert photo_prompt(SHEET, 22, HOME) == photo_prompt(SHEET, 22, HOME)
 
 
+@pytest.mark.parametrize("extra", ["은빛 단추", "은빛 단추."])
+def test_extra_is_a_sentence_before_the_backdrop(extra: str) -> None:
+    base = photo_prompt(SHEET, 17, HOME, my_club=MY_CLUB)
+    assert base == photo_prompt(SHEET, 17, HOME, my_club=MY_CLUB, extra="")
+    result = photo_prompt(SHEET, 17, HOME, my_club=MY_CLUB, extra=extra)
+    assert result.positive == base.positive.replace("fully clothed. ", "fully clothed. 은빛 단추. ")
+    assert result.negative == base.negative
+
+
 def test_every_negative_keeps_the_content_terms() -> None:
     for wear in (HOME, KitLook(HOME, "open jacket"), dress(HOME, "manager", "suit and tie")):
         for age in (16, 22, 64):

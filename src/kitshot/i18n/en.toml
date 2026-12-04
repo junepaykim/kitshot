@@ -697,6 +697,7 @@ restore_confirm = "Make v{version} the current Kitshot picture? Your photo and p
 jobs_count = "Jobs ({count:,})"
 
 [job_reason]
+studio = "Manager Studio drafts"
 season_outfit = "season outfit {period}"
 first = "first picture"
 promoted = "moved up to {a} from {old}"
@@ -1541,6 +1542,7 @@ network = "Check the internet connection and download again. Completed files are
 unknown = "Try again. If it happens again, the details below and the Log page say more."
 
 [manual.refusal]
+portrait_locked = "portrait is kept; unlock it first"
 age_unknown = "age is unknown in the save"
 custom_portrait = "remove the custom portrait first"
 absent = "not in the latest save"
@@ -1552,6 +1554,11 @@ no_group = "in no group; use Draw and choose one"
 no_failed = "no failed picture to retry"
 
 [manual.error]
+enable_manager_first = "Enable manager portraits first."
+draft_count = "Choose 2, 3 or 4 drafts."
+portrait_locked = "{name}'s portrait is kept. Unlock it first."
+not_manager = "This person is not your manager in this career."
+selection_changed = "The selected portrait has changed. Reload the page and try again."
 career_changed = "This form no longer matches the active career. Reload the page and try again."
 named = "{name}: {why}"
 no_player = "No player {uid} in this career."
@@ -1804,3 +1811,125 @@ bulk_auto = "Reset {count:,} member(s) to automatic rules."
 redraw_old_kit = "Redrawing old-kit portraits: {summary}."
 no_old_kit = "No old-kit portraits need redrawing."
 policy_saved = "Club policy updated. {summary}"
+
+[manager]
+title = "My manager"
+none = "The latest sync found no manager of yours."
+generate = "Generate manager portrait"
+enable = "Enable manager portraits"
+from_history = "Choose from history"
+choose = "Choose"
+keep = "Keep this portrait"
+kept = "Kept"
+unlock = "Unlock"
+lock_tip = "Automatic redraws never replace a kept portrait."
+staff_off = "Draw my club's staff is off, so nothing is drawn automatically."
+apply = "Apply to FM27"
+again = "Apply again"
+open = "Open image"
+save = "Save PNG"
+new = "New"
+version = "Portrait version {version}"
+guidance = "In FM27, choose Settings → Reload Skin, then open Portal → Career → My Profile. The pre-match handshake still shows your 3D avatar."
+places = "Your portrait also appears on the club overview manager card, under Club → Staff, in news and inbox articles, and at press conferences."
+
+[manager.status]
+never = "Never draw is on"
+empty = "No portrait yet"
+history = "No portrait in use"
+pending = "Not in FM27 yet"
+repair = "Needs applying again"
+no_folder = "FM27 folder not set"
+published = "Applied to FM27"
+
+[manager.done]
+generate = "Manager portrait queued."
+enable = "Manager portraits enabled."
+keep = "Portrait kept."
+unlock = "Portrait unlocked."
+choose = "Portrait chosen and kept."
+publish = "FM27 graphics pack updated."
+
+[studio]
+"title" = "Manager Studio"
+"auto" = "Auto"
+"look" = "Appearance"
+"text" = "Other details"
+"placeholder" = "e.g. Round glasses and a navy jacket"
+"count" = "Number of drafts"
+"new_face" = "New face"
+"draw" = "Draw drafts"
+"save" = "Save look"
+"drafts" = "Drafts"
+"use" = "Use this"
+"no_drafts" = "No drafts yet."
+"drawing" = "Drawing {count:,} drafts…"
+"queued" = "{count:,} drafts queued"
+
+[studio.done]
+"look" = "Appearance saved."
+"draw" = "Drafts queued."
+"choose" = "Portrait chosen and kept."
+
+[studio.field]
+"outfit" = "Outfit"
+"glasses" = "Glasses"
+"facial_hair" = "Facial hair"
+"hair_style" = "Hairstyle"
+"expression" = "Expression"
+
+[studio.glasses]
+"on" = "Wear glasses"
+"off" = "No glasses"
+
+[studio.outfit]
+"suit and tie" = "Suit and tie"
+"turtleneck and blazer" = "Turtleneck and blazer"
+"overcoat and suit" = "Overcoat and suit"
+"bench coat" = "Bench coat"
+"track jacket" = "Track jacket"
+"half-zip" = "Half-zip"
+"open-collar blazer" = "Open-collar blazer"
+"three-piece suit" = "Three-piece suit"
+
+[studio.facial_hair]
+"none" = "None"
+"stubble" = "Stubble"
+"short beard" = "Short beard"
+"full beard" = "Full beard"
+"moustache" = "Moustache"
+"goatee" = "Goatee"
+"moustache and goatee" = "Moustache and goatee"
+
+[studio.hair]
+"side parting" = "Side parting"
+"crew cut" = "Crew cut"
+"swept back" = "Swept back"
+"textured crop" = "Textured crop"
+"undercut" = "Undercut"
+"messy" = "Messy"
+"medium" = "Medium"
+"medium wavy" = "Medium wavy"
+"buzz cut" = "Buzz cut"
+"shaved" = "Shaved"
+"curly crop" = "Curly crop"
+"curly top" = "Curly top"
+"medium curly" = "Medium curly"
+"high-top fade" = "High-top fade"
+"close fade" = "Close fade"
+"twists" = "Twists"
+"dreadlocks" = "Dreadlocks"
+"cornrows" = "Cornrows"
+"short afro" = "Short afro"
+"long" = "Long"
+"ponytail" = "Ponytail"
+"twintails" = "Twintails"
+"bob" = "Bob"
+"short" = "Short"
+"braid" = "Braid"
+
+[studio.expression]
+"cheerful" = "Cheerful"
+"serious" = "Serious"
+"shy" = "Shy"
+"confident" = "Confident"

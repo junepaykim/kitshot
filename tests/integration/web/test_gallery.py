@@ -184,7 +184,7 @@ def test_a_new_picture_reaches_an_open_wall(env: Env) -> None:
     live_js = env.client.get(re.search(r'src="(/static/app-live\.js[^"]*)"', page)[1]).text
     settings_js = env.client.get(re.search(r'src="(/static/app-settings\.js[^"]*)"', page)[1]).text
     assert 'old.hasAttribute("data-pictures")' in live_js
-    assert '["status", "log", "pictures"]' in live_js
+    assert '["status", "log", "pictures", "manager"]' in live_js
     assert "form[data-autosubmit]" in settings_js
 
 

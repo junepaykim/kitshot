@@ -1,6 +1,75 @@
 // Kitshot My Club workspace: bulk bar, ordered row actions, and inline policy autosave.
 "use strict";
 
+// Keep the shared editor's drop listeners attached when a live fragment updates its preview.
+function keepManagerPreviews(page) {
+  const previews = new Map(Array.from(page.querySelectorAll(".manager-preview"), (el) => [el.dataset.portraitTarget, el]));
+  return () => {
+    for (const fresh of page.querySelectorAll(".manager-preview")) {
+      const original = previews.get(fresh.dataset.portraitTarget);
+      if (!original) { location.reload(); return; }
+      if (original === fresh) continue;
+      original.dataset.name = fresh.dataset.name;
+      original.dataset.locked = fresh.dataset.locked;
+      original.replaceChildren(...fresh.childNodes);
+      fresh.replaceWith(original);
+    }
+  };
+}
+
+(function managerStudio() {
+  const page = document.querySelector("[data-studio-page]");
+  if (!page) return;
+  const restorePreview = keepManagerPreviews(page);
+  const edits = new Map();
+  page.addEventListener("input", ({target}) => {
+    if (target.closest("#studio-look") && target.name) {
+      edits.set(target.name, target.type === "checkbox" ? target.checked : target.value);
+    }
+  });
+  document.addEventListener("live:after", () => {
+    restorePreview();
+    const form = page.querySelector("#studio-look form");
+    for (const [name, value] of edits) {
+      const control = form?.elements.namedItem(name);
+      if (!control) continue;
+      if (control.type === "checkbox") control.checked = value;
+      else if (control.tagName !== "SELECT" || Array.from(control.options).some(o => o.value === value)) control.value = value;
+    }
+  });
+  let busy = false;
+  page.addEventListener("submit", async event => {
+    const form = event.target.closest("[data-studio-action]");
+    if (!form) return;
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    const saved = new Map(edits);
+    const message = page.querySelector("[data-studio-message]");
+    form.setAttribute("aria-busy", "true");
+    try {
+      const url = event.submitter?.getAttribute("formaction") || form.action;
+      const res = await postForm(url, form, new FormData(form));
+      if (!res.ok || !res.data?.ok) throw new Error(res.data?.error || failText(res.status));
+      if (form.closest("#studio-look")) {
+        for (const [name, value] of saved) {
+          if (edits.get(name) === value && name !== "drafts" && name !== "new_face") edits.delete(name);
+        }
+      }
+      message.className = "flash ok";
+      message.textContent = res.data.message;
+    } catch (error) {
+      message.className = "flash bad";
+      message.textContent = error.message || text("js.quick_no_answer");
+    } finally {
+      busy = false;
+      form.removeAttribute("aria-busy");
+      message.hidden = false;
+      document.dispatchEvent(new Event("live:refresh"));
+    }
+  });
+})();
+
 // My Club workspace (/club): bulk selection, in-place Apply/Unapply switch & group quick-picker,
 // and instant inline policy autosave. Non-JS form submission remains the fallback for all actions.
 (function clubWorkspace() {
@@ -15,7 +84,9 @@
     }
     const { data } = res;
     if (!res.ok || !data?.ok) {
-      throw new Error(data?.error || failText(res.status));
+      const error = new Error(data?.error || failText(res.status));
+      error.cardHtml = data?.card_html;
+      throw error;
     }
     return data;
   }
@@ -166,13 +237,62 @@
     });
   });
 
-  // Both policy forms share one save loop. Reload only after edits in both have settled.
-  const policies = Array.from(page.querySelectorAll("[data-club-policy]"));
-  const fields = policies.flatMap((form) => Array.from(form.querySelectorAll("[data-policy-input]")));
+  page.addEventListener("submit", (e) => {
+    const form = e.target.closest("form[data-manager-action]");
+    if (!form || e.defaultPrevented) return;
+    e.preventDefault();
+    const uid = form.closest(".club-manager").dataset.managerUid;
+    if (pending.has(uid)) return;
+    pending.add(uid);
+    const body = new FormData(form);
+    rowActions = rowActions.then(async () => {
+      try {
+        const data = await submitClub(form, body);
+        replaceManager(uid, data.card_html);
+        showToast(data.message, "ok");
+      } catch (err) {
+        replaceManager(uid, err.cardHtml);
+        showToast(err.message, "bad");
+      } finally {
+        pending.delete(uid);
+        document.dispatchEvent(new Event("live:refresh"));
+      }
+    });
+  });
+
+  function replaceManager(uid, html) {
+    const old = page.querySelector(`[data-manager-uid="${CSS.escape(uid)}"]`);
+    if (!old || !html) return;
+    const fragment = document.createRange().createContextualFragment(html);
+    // The live updater remembers its last response by section ID. Let its next
+    // refresh reconcile this independently rendered response with the server.
+    fragment.firstElementChild.removeAttribute("id");
+    old.replaceWith(fragment);
+    restoreManagerControls();
+  }
+
+  // Retain edited controls through live replacements. Copies on other cards and the
+  // Staff tab show the same pending value, and only the last edit to a key is submitted.
+  const edits = new Map();
   const read = (el) => el.type === "checkbox" ? (el.checked ? "on" : "off") : el.value;
-  const originals = new Map(fields.map((el) => [
-    el, el.form.elements["original." + el.name] || { value: read(el) },
-  ]));
+  const fallbackOriginals = new WeakMap();
+  const original = (el) => el.form.elements["original." + el.name] || fallbackOriginals.get(el);
+  function reflectEdits() {
+    for (const el of page.querySelectorAll("[data-policy-input]")) {
+      if (!original(el)) fallbackOriginals.set(el, { value: read(el) });
+      const source = edits.get(el.name);
+      if (!source || el === source) continue;
+      if (el.type === "checkbox") el.checked = source.checked;
+      else el.value = source.value;
+    }
+  }
+  reflectEdits();  // Capture initial values before the first edit, as on a live replacement.
+  const restorePreview = keepManagerPreviews(page);
+  function restoreManagerControls() {
+    restorePreview();
+    reflectEdits();
+  }
+  document.addEventListener("live:after", restoreManagerControls);
   function policyStatus(policy, message, tone = "") {
     const status = policy.querySelector("[data-club-policy-status]");
     if (!status) return;
@@ -193,9 +313,10 @@
         const previousRows = rowActions;
         await previousRows;
         if (previousRows !== rowActions) continue;
-        const dirty = fields.filter((el) => read(el) !== originals.get(el).value);
+        const dirty = Array.from(edits.values()).filter((el) => read(el) !== original(el).value);
         dirtyForms = new Set(dirty.map((el) => el.form));
         if (!dirtyForms.size) {
+          edits.clear();
           if (reload) location.reload();
           break;
         }
@@ -208,7 +329,7 @@
         body.set("career_id", policy.elements.career_id.value);
         body.set("next", policy.elements.next.value);
         for (const el of changes) {
-          body.set("original." + el.name, originals.get(el).value);
+          body.set("original." + el.name, original(el).value);
           body.set(el.name, read(el));
         }
         policyStatus(policy, text("js.saving"));
@@ -221,7 +342,12 @@
           continue;
         }
         reload ||= data.reload;
-        for (const el of changes) originals.get(el).value = body.get(el.name);
+        for (const el of changes) {
+          original(edits.get(el.name)).value = body.get(el.name);
+          for (const copy of page.querySelectorAll(`[data-policy-input][name="${CSS.escape(el.name)}"]`)) {
+            original(copy).value = body.get(el.name);
+          }
+        }
         updateCounts(data);
         policyStatus(policy, data.message, "ok");
       }
@@ -235,11 +361,19 @@
       saving = false;
     }
   }
-  for (const policy of policies) {
-    policy.addEventListener("change", (e) => {
-      if (e.target.matches("[data-policy-input]")) savePolicy(policy);
-    });
-    policy.addEventListener("submit", (e) => { e.preventDefault(); savePolicy(policy); });
-  }
+  page.addEventListener("change", (e) => {
+    if (!e.target.matches("[data-policy-input]")) return;
+    edits.set(e.target.name, e.target);
+    reflectEdits();
+    savePolicy(e.target.form);
+  });
+  page.addEventListener("submit", (e) => {
+    if (!e.target.matches("[data-club-policy]")) return;
+    e.preventDefault();
+    for (const el of e.target.querySelectorAll("[data-policy-input]")) {
+      if (read(el) !== original(el).value) edits.set(el.name, el);
+    }
+    savePolicy(e.target);
+  });
 
 })();

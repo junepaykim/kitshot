@@ -17,7 +17,7 @@ from kitshot.core.prompt import Prompt
 from kitshot.core.records import Personality
 from kitshot.core.settings_values import ASPECTS, MAN, Settings
 from kitshot.core.traits import BodyThresholds
-from kitshot.persistence import jobs, masks, publication
+from kitshot.persistence import jobs, masks, portrait_locks, publication
 from kitshot.persistence.db import transaction
 from kitshot.persistence.image_store import ImageStore, master_dir, save_webp
 from kitshot.persistence.sheet_store import select_sheet
@@ -45,6 +45,7 @@ class JobOutcome:
     seconds: float
     message: str
     mask_queued: bool = False
+    held: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,12 +202,19 @@ def finalize_master(
 ) -> JobOutcome:
     """After the encoder's future succeeds, commit evidence, selection and queue together."""
     job = record.job
-    current = record.status == "done"
-    create_mask = current and record.cutout and mask_ready()
+    mask_available = record.status == "done" and not job.drafts and record.cutout and mask_ready()
     store = ImageStore(conn, data_dir, Career(record.career_id, record.career_key, ""))
     image_id = 0
     with transaction(conn):
         jobs.require_running(conn, job.id, revision=job.revision)
+        held = None
+        if record.status == "done":
+            if job.drafts:
+                held = "studio"
+            elif portrait_locks.image_id(conn, record.career_id, job.unique_id) is not None:
+                held = "locked"
+        current = record.status == "done" and not held
+        create_mask = current and mask_available
         if current:
             conn.execute(
                 "UPDATE images SET is_current = 0"
@@ -231,6 +239,8 @@ def finalize_master(
                 gender=record.gender,
                 aspect=meta.aspect,
             )
+            if held:
+                conn.execute("UPDATE images SET held = ? WHERE id = ?", (held, image_id))
             if create_mask:
                 masks.enqueue_new(conn, image_id, record.master_path)
             if current:
@@ -245,16 +255,18 @@ def finalize_master(
             " AND tracked AND media_role IS NULL AND club_id IS NOT NULL AND club_id IS NOT ?",
             (record.career_id, job.unique_id, job.target_club_id),
         ).fetchone()
-        if transferred:
+        if transferred and not held:
             classify_and_plan(conn, record.career_id, read_settings(), only=[job.unique_id])
+    notes = {"locked": ", kept in history (portrait locked)", "studio": ", saved as studio drafts"}
     return JobOutcome(
         job,
         record.status,
         image_id,
         record.version,
         record.seconds,
-        record.message,
+        record.message + notes.get(held, ""),
         mask_queued=create_mask,
+        held=held,
     )
 
 

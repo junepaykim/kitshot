@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from kitshot.core.age import audience, table_name
 from kitshot.core.classify import Group
 from kitshot.core.planner import REFERENCE_KINDS
+from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.traits import eyes_drawn_round
 from kitshot.persistence import photo_index, player_queries
 from kitshot.persistence.jobs import load_career
@@ -33,7 +34,7 @@ from kitshot.web.messages import (
     review_problem,
 )
 from kitshot.web.presentation import Presentation, portrait_gender, uses_reference
-from kitshot.web.responses import _redirect, back_to, wants_json
+from kitshot.web.responses import _redirect, _safe_next, back_to, wants_json
 
 
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
@@ -196,6 +197,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             jobs[0]["status"] == "failed" or any(j["status"] in ("queued", "running") for j in jobs)
         )
         p = detail["player"]
+        back = request.query_params.get("back") or ""
+        club_back = _safe_next(back, "") if back == "/club" or back.startswith("/club?") else ""
         group_for_redraw = p["group_name"] or (
             detail["current"]["group_name"] if detail["current"] else None
         )
@@ -205,7 +208,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             conn,
             career=career,
             d=detail,
+            club_back=club_back,
             p=p,
+            human_manager=p["present"] and p["is_staff"] and p["staff_job"] == HUMAN_MANAGER_JOB,
             settings=settings,
             age_table=table_name(p["group_name"], bool(p["at_my_club"]), **audience(p)),
             next_portrait_gender=portrait_gender(p, settings),
@@ -401,7 +406,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     return failed(exc)
                 raise
             logger.error("publishing failed for player %s", uid, exc_info=exc)
-            return answer(back, err=t("msg.player.publish_failed", error=problem_line(str(exc), t)))
+            person_page = back_to(form, back)
+            return answer(
+                person_page if person_page.startswith(f"{back}?back=") else back,
+                err=t("msg.player.publish_failed", error=problem_line(str(exc), t)),
+            )
         except Exception as exc:
             if is_json:
                 return failed(exc)

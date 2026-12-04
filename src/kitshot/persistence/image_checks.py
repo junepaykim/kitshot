@@ -161,6 +161,22 @@ def selected_master_passed(
     return _matches_selection(row, _selection(row, check, render), data_dir, restoring)
 
 
+def history_restorable(
+    data_dir: Path | None,
+    *,
+    current: bool,
+    qc_passed: bool,
+    master_path: str | None,
+) -> bool:
+    return bool(
+        data_dir is not None
+        and not current
+        and qc_passed
+        and master_path
+        and (data_dir / master_path).is_file()
+    )
+
+
 @dataclass(slots=True)
 class _Evidence:
     selection: _Selection | None = None

@@ -16,7 +16,7 @@ from kitshot.core.domain import FinishedStatus, JobKind
 from kitshot.core.job_records import Career, Job, JobFilter
 from kitshot.core.man_traits import ManSheet, sample_man_sheet
 from kitshot.core.planner import TIER_MANUAL, Plan
-from kitshot.core.records import is_first_team_manager
+from kitshot.core.records import HUMAN_MANAGER_JOB, is_first_team_manager
 from kitshot.core.settings_values import Settings
 from kitshot.core.traits import BodyThresholds, CharacterSheet, personality_from_json, sample_sheet
 from kitshot.persistence.db import ACTIVE_CAREER_ORDER, active_career_id, transaction
@@ -119,7 +119,7 @@ def queued_jobs(
         params.append(limit)
     rows = conn.execute(
         "SELECT j.id, j.unique_id, j.kind, j.group_name, j.target_club_id, j.target_band,"
-        " j.target_outfit, j.manual, j.traits_version, j.revision, p.name, p.at_my_club, p.is_goalkeeper,"
+        " j.target_outfit, j.drafts, j.manual, j.traits_version, j.revision, p.name, p.at_my_club, p.is_goalkeeper,"
         " p.height_cm, p.strength, p.age, p.personality, p.is_staff,"
         " p.staff_job, p.media_role, p.nation, p.female, p.fm_skin_tone, p.fm_hair_colour,"
         " (SELECT c.gender FROM clubs c WHERE c.career_id = p.career_id AND c.club_id = p.club_id)"
@@ -135,6 +135,7 @@ def queued_jobs(
             target_club_id=r["target_club_id"],
             target_band=r["target_band"],
             target_outfit=r["target_outfit"],
+            drafts=r["drafts"],
             name=r["name"],
             at_my_club=bool(r["at_my_club"]),
             goalkeeper=bool(r["is_goalkeeper"]),
@@ -209,7 +210,12 @@ def claim(
             "SELECT present, in_scope, pin FROM players WHERE career_id = ? AND unique_id = ?",
             (career_id, selected.unique_id),
         ).fetchone()
-        if not player["present"] or not player["in_scope"] or player["pin"] == "never":
+        if (
+            not player["present"]
+            or not player["in_scope"]
+            or player["pin"] == "never"
+            or (current.drafts and (not current.staff or current.staff_job != HUMAN_MANAGER_JOB))
+        ):
             conn.execute(
                 "UPDATE jobs SET status = 'cancelled', error = 'player no longer eligible',"
                 " updated_at = ? WHERE id = ?",
@@ -253,14 +259,23 @@ def require_running(conn: sqlite3.Connection, job_id: int, *, revision: int | No
         raise JobGone(f"job {job_id} is no longer running")
 
 
-# A scope change may let a render finish while withdrawing its automatic selection.
-# If it is interrupted, its return to the queue must observe the current classification.
-_INTERRUPTED_STATUS = f"""
-    CASE WHEN {_WITHOUT_CUSTOM_PORTRAIT.format(job="jobs")} AND (manual OR EXISTS (
+_LOCKED_AUTOMATIC = """jobs.manual = 0 AND EXISTS (
+    SELECT 1 FROM portrait_locks l WHERE l.career_id = jobs.career_id
+    AND l.unique_id = jobs.unique_id
+)"""
+
+
+def _interrupted_state(fallback_error: str = "error") -> str:
+    """SQL assignments shared by all returns to the queue. A scope change or portrait
+    lock may have withdrawn an automatic selection while the job was running."""
+    return f"""
+    status = CASE WHEN {_LOCKED_AUTOMATIC} THEN 'cancelled'
+    WHEN {_WITHOUT_CUSTOM_PORTRAIT.format(job="jobs")} AND (manual OR EXISTS (
         SELECT 1 FROM players p WHERE p.career_id = jobs.career_id
         AND p.unique_id = jobs.unique_id AND p.group_name IS NOT NULL
-    )) THEN 'queued' ELSE 'cancelled' END
-"""
+    )) THEN 'queued' ELSE 'cancelled' END,
+    error = CASE WHEN {_LOCKED_AUTOMATIC} THEN 'portrait locked' ELSE {fallback_error} END
+    """
 
 
 def release(
@@ -268,7 +283,7 @@ def release(
 ) -> None:
     with nullcontext() if conn.in_transaction else transaction(conn):
         conn.execute(
-            f"UPDATE jobs SET status = {_INTERRUPTED_STATUS}, error = ?, updated_at = ?"
+            f"UPDATE jobs SET {_interrupted_state('?')}, updated_at = ?"
             " WHERE id = ? AND status = 'running' AND (? IS NULL OR revision = ?)",
             (error, now(), job_id, revision, revision),
         )
@@ -278,7 +293,7 @@ def requeue_stale(conn: sqlite3.Connection) -> int:
     """Caller holds the worker lock. Preserve the interrupted job's sheet allocation."""
     with transaction(conn):
         statuses = conn.execute(
-            f"UPDATE jobs SET status = {_INTERRUPTED_STATUS}, updated_at = ?"
+            f"UPDATE jobs SET {_interrupted_state()}, updated_at = ?"
             " WHERE status = 'running' RETURNING status",
             (now(),),
         )
@@ -291,7 +306,7 @@ def skip(conn: sqlite3.Connection, job_id: int, *, revision: int | None = None) 
     selection is cancelled instead of being returned to the queue."""
     with transaction(conn):
         row = conn.execute(
-            f"UPDATE jobs SET status = {_INTERRUPTED_STATUS}, updated_at = ?, skipped ="
+            f"UPDATE jobs SET {_interrupted_state()}, updated_at = ?, skipped ="
             " (SELECT COALESCE(MAX(s.skipped), 0) + 1 FROM jobs s"
             " WHERE s.career_id = jobs.career_id)"
             " WHERE id = ? AND status = 'running' AND (? IS NULL OR revision = ?) RETURNING status",
@@ -510,15 +525,17 @@ def queue_manual(
     rank: float,
     reason: str,
     settings: Settings,
+    *,
+    drafts: int | None = None,
 ) -> None:
     """Queue a manual job for the player, taking over their queued automatic job if any (and
     its place: a skipped job comes forward with the new request)."""
     band = age_wording(p["age"], group, bool(p["at_my_club"]), settings.age, **audience(p))
     timestamp = now()
-    values = (kind, group, TIER_MANUAL, rank, p["club_id"], band, reason)
+    values = (kind, group, TIER_MANUAL, rank, p["club_id"], band, reason, drafts)
     cur = conn.execute(
         "UPDATE jobs SET kind = ?, group_name = ?, manual = 1, tier = ?, rank = ?,"
-        " target_club_id = ?, target_band = ?, reason = ?, error = NULL, updated_at = ?,"
+        " target_club_id = ?, target_band = ?, reason = ?, drafts = ?, error = NULL, updated_at = ?,"
         " traits_version = NULL, revision = revision + 1, skipped = 0"
         " WHERE career_id = ? AND unique_id = ? AND status = 'queued'",
         (*values, timestamp, career_id, p["unique_id"]),
@@ -526,8 +543,8 @@ def queue_manual(
     if cur.rowcount == 0:
         conn.execute(
             "INSERT INTO jobs (career_id, unique_id, kind, group_name, manual, tier, rank,"
-            " status, target_club_id, target_band, reason, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, 1, ?, ?, 'queued', ?, ?, ?, ?, ?)",
+            " status, target_club_id, target_band, reason, drafts, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, 1, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
             (
                 career_id,
                 p["unique_id"],

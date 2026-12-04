@@ -1414,3 +1414,45 @@ def test_reapply_without_the_retained_master_queues_a_replacement(env: Env) -> N
     assert [job["kind"] for job in env.active(MINE)] == ["initial"]
     env.draw(ONLY_MANUAL)
     assert _image(env, MINE, 2)["published_path"]
+
+
+def test_locked_manual_actions_and_restore_removal(env: Env) -> None:
+    uid = B_NEWGEN
+    env.draw(JobFilter(groups=frozenset({"b"})))
+    manual.new_picture(env.conn, env.cid, uid, env.settings)
+    env.draw(ONLY_MANUAL)
+    v1, v2 = _image(env, uid, 1), _image(env, uid, 2)
+    manual.lock_portrait(env.conn, env.cid, uid, v2["id"], env.settings)
+    for action in (manual.new_face, manual.new_picture, manual.retry):
+        with pytest.raises(ManualError) as error:
+            action(env.conn, env.cid, uid, env.settings)
+        assert error.value.code == "portrait_locked"
+    why = manual.REFUSALS["portrait_locked"]
+    for action in (manual.new_faces, manual.new_pictures, manual.retry_many):
+        assert action(env.conn, env.cid, [uid], env.settings).skipped == [(uid, why)]
+    assert manual.apply_players(env.conn, env.cid, [uid], env.settings, "a").skipped == [(uid, why)]
+    with pytest.raises(ManualError) as error:
+        manual.apply(env.conn, env.cid, uid, env.settings, "a")
+    assert error.value.code == "portrait_locked"
+    assert env.player(uid)["pin"] is None
+    assert manual.apply_players(env.conn, env.cid, [uid], env.settings, "b").pinned == [uid]
+    assert manual.set_pin(env.conn, env.cid, [uid], None, env.settings).pinned == [uid]
+    assert not env.active(uid)
+    manual.restore_picture(env.conn, env.cid, env.key, uid, v1["id"], env.settings)
+    assert env.conn.execute("SELECT image_id FROM portrait_locks").fetchone()[0] == v1["id"]
+    manual.remove_picture(env.conn, env.cid, env.key, uid, env.settings)
+    assert env.conn.execute("SELECT image_id FROM portrait_locks").fetchone() is None
+
+
+def test_pick_candidate_preserves_a_portrait_lock(env: Env) -> None:
+    v2 = _picked_draw(env)
+    check = _check(v2)
+    other = next(
+        c for c in check["candidates"] if c["passed"] and c["index"] != check["chosen"]["index"]
+    )
+    manual.lock_portrait(env.conn, env.cid, MINE, v2["id"], env.settings)
+    manual.pick_candidate(
+        env.conn, env.cid, env.key, MINE, other["attempt"], other["index"], env.settings
+    )
+    assert env.conn.execute("SELECT image_id FROM portrait_locks").fetchone()[0] == v2["id"]
+    assert _image(env, MINE, 2)["seed"] == other["seed"]

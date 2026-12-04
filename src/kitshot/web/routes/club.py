@@ -24,7 +24,7 @@ from kitshot.pipeline import manual, settings_history
 from kitshot.pipeline.manual import CareerChanged, ManualError
 from kitshot.pipeline.publish import PublishError, publish_active
 from kitshot.runtime.logging import logger
-from kitshot.web import queries
+from kitshot.web import live, queries
 from kitshot.web.actions import run_bulk
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.filters import ClubPageFilter
@@ -195,7 +195,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         photo_status = photo_index.status(conn)
         club_name = kit = tabs = summary = None
         rows = []
+        managers = []
+        manager_rev = None
         if career is not None:
+            manager_rev = live.manager_revision(conn, career.id)
+            managers = queries.manager_cards(conn, career, settings)
             managed = club_queries.managed_club(conn, career.id)
             club_id = managed[0] if managed else None
             club_name = (managed[1] if managed and managed[1] else None) or career.display_name
@@ -220,6 +224,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             tabs=tabs,
             summary=summary,
             rows=rows,
+            managers=managers,
+            manager_rev=manager_rev,
             tab_order=club_queries.TABS,
             origin_filters=club_queries.ORIGIN_FILTERS,
             sorts=sorts,

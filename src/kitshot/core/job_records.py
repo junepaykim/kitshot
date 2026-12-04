@@ -50,6 +50,7 @@ class Job:
     fm_skin_tone: int | None = None
     fm_hair_colour: int | None = None
     target_outfit: str | None = None
+    drafts: int | None = None
 
     @property
     def season_outfit(self) -> bool:

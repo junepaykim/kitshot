@@ -358,7 +358,7 @@ class Companion:
                 self._outcomes.append(asdict(outcome))
                 if outcome.status == "done":
                     self._done += 1
-                    if record.publish:
+                    if record.publish and not outcome.held:
                         self._pack_due = True
                         if not defer_publish:
                             defer_publish = self._defer_draw_publish(conn, record.career_id)
@@ -374,8 +374,10 @@ class Companion:
                                 )
                 else:
                     self._failed += 1
-            if outcome.status == "done" and (
-                outcome.mask_queued or (record.publish and not defer_publish)
+            if (
+                outcome.status == "done"
+                and not outcome.held
+                and (outcome.mask_queued or (record.publish and not defer_publish))
             ):
                 source = None
                 if outcome.mask_queued:
@@ -575,8 +577,9 @@ class Companion:
         *,
         flush_masks: bool = False,
         cancelled: threading.Event | None = None,
+        only_due: bool = False,
     ) -> bool:
-        if career_id is not None:
+        if career_id is not None and not only_due:
             # At startup, also reconcile packs from builds without durable worker intent.
             # Pause/Quit can interrupt the lock wait. Once acquired, finish the handoff.
             try:

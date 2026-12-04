@@ -287,6 +287,41 @@ def test_an_interrupted_out_of_scope_automatic_job_stays_out_of_the_queue(
     assert ABROAD_A in queued(conn)
 
 
+@pytest.mark.parametrize("interruption", ["release", "skip", "restart"])
+@pytest.mark.parametrize("manual_job", [False, True], ids=["automatic", "manual"])
+def test_interrupted_job_observes_a_portrait_lock(
+    conn: sqlite3.Connection, settings: Settings, interruption: str, manual_job: bool
+) -> None:
+    from kitshot.core.job_records import JobFilter
+    from kitshot.persistence import jobs, portrait_locks
+
+    sync(conn, snapshot([player(MINE_OLD)]), settings)
+    add_image(conn, MINE_OLD, "c", MY_CLUB, "W08")
+    reclassify(conn, 1, settings)
+    if manual_job:
+        manual.new_face(conn, 1, MINE_OLD, settings)
+    (selected,) = jobs.queued_jobs(conn, 1, JobFilter())
+    job = jobs.claim(conn, 1, selected)
+    assert job.manual == manual_job
+    image_id = conn.execute("SELECT id FROM images WHERE unique_id = ?", (MINE_OLD,)).fetchone()[0]
+    with db.transaction(conn):
+        portrait_locks.set_lock(conn, 1, MINE_OLD, image_id)
+
+    expected_status = "queued" if manual_job else "cancelled"
+    if interruption == "release":
+        jobs.release(conn, job.id, "interrupted", revision=job.revision)
+    elif interruption == "skip":
+        assert jobs.skip(conn, job.id, revision=job.revision) == expected_status
+    else:
+        assert jobs.requeue_stale(conn) == int(manual_job)
+    row = conn.execute("SELECT status, error FROM jobs WHERE id = ?", (job.id,)).fetchone()
+    assert row["status"] == expected_status
+    if manual_job:
+        assert row["error"] == ("interrupted" if interruption == "release" else None)
+    else:
+        assert row["error"] == "portrait locked"
+
+
 def test_manual_job_is_cancelled_on_transfer_out_of_mens_football(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:
@@ -2721,3 +2756,35 @@ def test_concurrent_commit_must_have_evidence_of_worker_progress_to_keep_prepara
         assert player_row(conn, MINE_NEW)["ca"] == 60
         assert report.enqueued == ({("kit", "a"): 1} if change == "image_target" else {})
         assert report.counts == first.counts
+
+
+def test_human_manager_lock_survives_sync_and_unlock_replans(conn, settings, tmp_path):
+    from kitshot.pipeline import manager_portrait
+
+    current = replace(
+        settings,
+        paths=replace(settings.paths, data_dir=tmp_path),
+        staff=replace(settings.staff, include_human_manager=True),
+    )
+    staff = staff_world()
+    career = sync(conn, snapshot(world(), staff=staff), current).career
+    add_image(conn, ME, "a", MY_CLUB, "W07")
+    (tmp_path / "chosen.png").touch()
+    image = conn.execute(
+        """UPDATE images SET check_result='{"passed":true}', master_path='chosen.png'
+           WHERE unique_id=? RETURNING id""",
+        (ME,),
+    ).fetchone()[0]
+    manager_portrait.keep(conn, career.id, ME, image, current)
+    older = [replace(s, age=60) if s.unique_id == ME else s for s in staff]
+    sync(conn, snapshot(world(), staff=older), current)
+    assert ME not in jobs_of(conn)
+    assert conn.execute("SELECT image_id FROM portrait_locks").fetchone()[0] == image
+    manager_portrait.unlock(conn, career.id, ME, current)
+    assert jobs_of(conn)[ME][:2] == ("age", "a")
+    manager_portrait.keep(conn, career.id, ME, image, current)
+    assert tuple(
+        conn.execute(
+            "SELECT status, error FROM jobs WHERE unique_id=? ORDER BY id DESC LIMIT 1", (ME,)
+        ).fetchone()
+    ) == ("cancelled", "portrait locked")

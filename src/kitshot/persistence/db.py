@@ -19,7 +19,7 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 28
+LATEST_VERSION = 30
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BASELINE_V18 = """
@@ -414,6 +414,26 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
         ALTER TABLE players ADD COLUMN outfit_requires_youth_squad INTEGER NOT NULL DEFAULT 0
             CHECK (outfit_requires_youth_squad IN (0, 1));
     """,
+    29: """
+        ALTER TABLE images ADD COLUMN held TEXT;
+        CREATE TABLE portrait_locks (
+            career_id INTEGER NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+            unique_id INTEGER NOT NULL CHECK (unique_id BETWEEN 1 AND 4294967295),
+            image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+            locked_at TEXT NOT NULL,
+            PRIMARY KEY (career_id, unique_id)
+        );
+    """,
+    30: """
+        ALTER TABLE jobs ADD COLUMN drafts INTEGER CHECK (drafts IN (2, 3, 4));
+        CREATE TABLE manager_looks (
+            career_id INTEGER NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+            unique_id INTEGER NOT NULL CHECK (unique_id BETWEEN 1 AND 4294967295),
+            look TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (career_id, unique_id)
+        );
+    """,
 }
 
 # The active career: the one whose save was written last (spec section 8). A career synced
@@ -576,7 +596,7 @@ MEDIA_ID_REPAIRS = (
     MediaIdRepair("journalist_pack_repairs", "journalist"),  # 2026-12-01
 )
 
-_HISTORY_TABLES = ("players", "traits", "images", "jobs")
+_HISTORY_TABLES = ("players", "traits", "images", "jobs", "portrait_locks", "manager_looks")
 
 
 def _unapplied_media_repairs(conn: sqlite3.Connection) -> dict[str, str]:
@@ -627,6 +647,8 @@ def _repair_media_ids(conn: sqlite3.Connection) -> None:
             (None if occupied else new_uid, *key),
         ).rowcount
         if occupied:
+            conn.execute("DELETE FROM portrait_locks WHERE career_id = ? AND unique_id = ?", key)
+            conn.execute("DELETE FROM manager_looks WHERE career_id = ? AND unique_id = ?", key)
             # Preserve both histories. A different person already owns the game's portrait slot.
             conn.execute(
                 "UPDATE players SET present = 0, in_scope = 0, group_name = NULL, tracked = 0"

@@ -1,0 +1,80 @@
+{% from "_custom_portraits.html" import target, change_button with context %}
+{% macro fields() %}
+  {% include "_player_action_fields.html" %}
+  <input type="hidden" name="next" value="{{ here }}">
+{% endmacro %}
+{% macro choice(name, vocabulary, options, selected) %}
+<label>{{ t("studio.field." ~ name) }}
+  <select name="{{ name }}">
+    <option value="">{{ t("studio.auto") }}</option>
+    {% for value in options %}<option value="{{ value }}"{{ " selected" if value == selected }}>{{ t("studio." ~ vocabulary ~ "." ~ value) }}</option>{% endfor %}
+  </select>
+</label>
+{% endmacro %}
+<section class="card club-manager" id="studio-person" data-career="{{ career.id }}">
+  <div class="manager-preview portrait-target" {{ target(m) }}>
+    {% set full = "/custom-portraits/" ~ m.unique_id ~ "/image?career_id=" ~ career.id if m.custom_portrait else "/pictures/" ~ m.current.id if m.current else none %}
+    {% if full %}<a href="{{ full }}" data-lightbox="manager" data-caption="{{ m.name }}"><img src="{{ full if m.custom_portrait else full ~ '?size=384&seed=' ~ m.current.seed }}" alt="{{ tr('player.current_alt', name=m.name) }}"></a>
+    {% else %}<div class="portrait-none">{{ t("player.no_picture") }}</div>{% endif %}
+    {{ change_button() }}
+  </div>
+  <div class="manager-details">
+    <h2>{{ m.name }}</h2>
+    <p>{% if nation %}{{ nation.name }} · {% endif %}{{ t("player.age", age=m.age if m.age is not none else "–") }} ·
+       {{ t("player.gender_unknown") if m.female is none else t("player.woman_in_save" if m.female else "player.man_in_save") }}{{ t("player.drawn_man" if gender == "man" else "player.drawn_woman") }}</p>
+    {% set state = m.publication.state %}
+    <span class="badge {{ 'tone-ok' if state == 'published' }}">{{ t("manager.status." ~ ("empty" if state == "nothing" else "repair" if state in ("stale","file_missing","mapping_missing") else state)) }}</span>
+    {% if m.custom_portrait %}
+      <span {{ target(m) }}><button type="button" data-remove-portrait>{{ t("custom.unlock") }}</button></span>
+    {% elif m.locked_image_id %}<span class="badge tone-accent">{{ t("manager.kept") }}</span>{% endif %}
+    {% if m.pin == "never" %}
+      <form method="post" action="/club/manager/{{ m.unique_id }}/enable">{{ fields() }}<button>{{ t("manager.enable") }}</button></form>
+    {% endif %}
+    {% if m.drafts %}<p role="status">{{ t("studio.drawing" if m.job_status == "running" else "studio.queued", count=m.drafts) }}</p>
+    {% elif m.latest_failed %}<a href="/review">{{ t("status.in_review") }}</a>{% endif %}
+  </div>
+</section>
+<section class="card" id="studio-look">
+  <h2>{{ t("studio.look") }}</h2>
+  <form method="post" action="{{ base }}/draw" data-studio-action>
+    {{ fields() }}
+    <div class="studio-controls">
+      {{ choice("outfit", "outfit", outfits, look.outfit) }}
+      {{ choice("glasses", "glasses", ("on","off"), "on" if look.glasses is sameas true else "off" if look.glasses is sameas false else none) }}
+      {% if gender == "man" %}{{ choice("facial_hair", "facial_hair", facial_hair, look.facial_hair) }}{% endif %}
+      {{ choice("hair_style", "hair", hairstyles, look.hair_style) }}
+      {{ choice("expression", "expression", expressions, look.expression) }}
+    </div>
+    <label class="studio-text">{{ t("studio.text") }}<input type="text" name="text" maxlength="300" value="{{ look.text }}" placeholder="{{ tr('studio.placeholder') }}"></label>
+    <div class="studio-actions">
+      <label>{{ t("studio.count") }} <select name="drafts">{% for n in (2,3,4) %}<option value="{{ n }}"{{ " selected" if n == 4 }}>{{ n }}</option>{% endfor %}</select></label>
+      <label><input type="checkbox" name="new_face">{{ t("studio.new_face") }}</label>
+      <button class="primary"{{ " disabled" if m.pin == "never" or m.custom_portrait or m.job_status == "running" }}>{{ t("studio.draw") }}</button>
+      <button formaction="{{ base }}/look">{{ t("studio.save") }}</button>
+    </div>
+  </form>
+</section>
+<section class="card" id="studio-drafts">
+  <h2>{{ t("studio.drafts") }}</h2>
+  {% for im in m.studio_images %}
+    {% if not loop.first %}<details id="studio-image-{{ im.id }}"><summary>{{ t("manager.version", version=im.version) }}</summary>{% endif %}
+    <div class="studio-drafts{{ ' compact' if not loop.first }}">
+    {% for c in im.candidates %}
+      {% set selected = im.current and c.seed == im.chosen.seed %}
+      <figure>
+        <a href="/files?path={{ c.path|urlencode }}" data-lightbox="studio-{{ im.id }}" data-caption="{{ m.name }} · v{{ im.version }} · {{ tr('review.candidate', n=c.index+1) }}">
+          <img loading="lazy" src="/files?path={{ c.path|urlencode }}&amp;size=384" alt="{{ tr('review.candidate', n=c.index+1) }}"></a>
+        <form method="post" action="{{ base }}/choose" data-studio-action>
+          {{ fields() }}
+          <input type="hidden" name="image_id" value="{{ im.id }}">
+          <input type="hidden" name="attempt" value="{{ c.attempt }}">
+          <input type="hidden" name="index" value="{{ c.index }}">
+          <input type="hidden" name="expected_image_id" value="{{ m.current.id if m.current else '' }}">
+          <button{{ " disabled" if (selected and m.locked_image_id == im.id) or m.custom_portrait or m.pin == "never" or m.job_status == "running" }}>{{ t("manager.kept" if selected and m.locked_image_id == im.id else "studio.use") }}</button>
+        </form>
+      </figure>
+    {% endfor %}
+    </div>
+    {% if not loop.first %}</details>{% endif %}
+  {% else %}<p class="muted">{{ t("studio.no_drafts") }}</p>{% endfor %}
+</section>

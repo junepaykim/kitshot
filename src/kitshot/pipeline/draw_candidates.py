@@ -80,7 +80,8 @@ def draw_candidate_rounds(
     for attempt in range(max_attempts):
         batch: list[tuple[int, int, Image, Future[CandidateFiles]]] = []
         try:
-            for k in range(group.candidates):
+            count = job.drafts if attempt == 0 and job.drafts is not None else group.candidates
+            for k in range(count):
                 require_running(job)
                 seed = picture_seed(sheet.base_seed, version, attempt, k)
                 image = render_candidate(prompt, seed, reference, size)

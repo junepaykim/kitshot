@@ -326,6 +326,7 @@ JOB_REASONS = (
     (re.compile(r"changed club"), "club"),
     (re.compile(r"season outfit (?P<period>\d+/\d+)"), "season_outfit"),
     (re.compile(r"age band (?P<old>\S+) to (?P<new>\S+)"), "age"),
+    (re.compile(r"requested: studio drafts"), "studio"),
     (re.compile(r"requested: new face"), "new_face"),
     (re.compile(r"requested: new picture"), "new_picture"),
     (re.compile(r"requested: retry"), "retry"),
@@ -362,6 +363,10 @@ def manual_error_text(exc: ManualError, t: Translator) -> str:
     no code a catalog words."""
     code = getattr(exc, "code", "")
     values = dict(getattr(exc, "values", {}))
+    if code == "picture_changed" and "version" not in values:
+        return t("manual.error.selection_changed")
+    if code == "portrait_locked" and "name" in values:
+        return t("manual.error.portrait_locked", name=values["name"])
     if code in REFUSALS:
         why = t(f"manual.refusal.{code}")
         return t("manual.error.named", name=values["name"], why=why) if "name" in values else why

@@ -14,13 +14,15 @@ from fixtures.db.schema_v20 import (
     SCHEMA_V25,
     SCHEMA_V26,
     SCHEMA_V27,
+    SCHEMA_V28,
+    SCHEMA_V29,
     normalized_sql,
 )
 from fixtures.db.v18 import install_v18, populate_v18
 
 from kitshot.persistence import db
 
-EXPECTED_USER_VERSION = 28
+EXPECTED_USER_VERSION = 30
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -92,7 +94,15 @@ def test_v18_upgrade_matches_fresh_schema_and_preserves_rows(
 
 
 @pytest.mark.parametrize(
-    ("version", "schema"), [(23, SCHEMA_V23), (25, SCHEMA_V25), (26, SCHEMA_V26), (27, SCHEMA_V27)]
+    ("version", "schema"),
+    [
+        (23, SCHEMA_V23),
+        (25, SCHEMA_V25),
+        (26, SCHEMA_V26),
+        (27, SCHEMA_V27),
+        (28, SCHEMA_V28),
+        (29, SCHEMA_V29),
+    ],
 )
 def test_upgrade_adds_empty_facts_and_preserves_rows(
     tmp_path: Path, conn: sqlite3.Connection, version: int, schema: str
@@ -106,6 +116,14 @@ def test_upgrade_adds_empty_facts_and_preserves_rows(
             old.execute("UPDATE players SET regular_journalist = 1")
         if version >= 27:
             old.execute("UPDATE players SET conference_regular = 1")
+        if version >= 28:
+            old.execute("UPDATE players SET youth_coach_only = 1, outfit_requires_youth_squad = 1")
+        if version >= 29:
+            old.execute("UPDATE images SET held = 'locked'")
+            old.execute(
+                "INSERT INTO portrait_locks (career_id, unique_id, image_id, locked_at)"
+                " SELECT career_id, unique_id, id, created_at FROM images"
+            )
         old.execute(
             "INSERT INTO image_masks (image_id, master_path, model, status)"
             " SELECT id, master_path, 'test', 'queued' FROM images"
@@ -134,7 +152,18 @@ def test_upgrade_adds_empty_facts_and_preserves_rows(
             upgraded.execute(
                 "SELECT youth_coach_only, outfit_requires_youth_squad FROM players"
             ).fetchone()
-        ) == (0, 0)
+        ) == (int(version >= 28), int(version >= 28))
+        assert upgraded.execute("SELECT * FROM manager_looks").fetchall() == []
+        assert upgraded.execute("SELECT drafts FROM jobs").fetchone()[0] is None
+        locks = upgraded.execute(
+            "SELECT career_id, unique_id, image_id, locked_at FROM portrait_locks"
+        )
+        assert list(map(tuple, locks)) == (
+            [(1, 2000000101, 1, "2026-01-01")] if version >= 29 else []
+        )
+        assert upgraded.execute("SELECT held FROM images").fetchone()[0] == (
+            "locked" if version >= 29 else None
+        )
         assert upgraded.execute("SELECT outfit_period FROM images").fetchone()[0] is None
         assert upgraded.execute("SELECT target_outfit FROM jobs").fetchone()[0] is None
         assert tuple(
@@ -147,7 +176,7 @@ def test_upgrade_adds_empty_facts_and_preserves_rows(
         assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-@pytest.mark.parametrize("version", [1, 17, 29, 30])
+@pytest.mark.parametrize("version", [1, 17, EXPECTED_USER_VERSION + 1, EXPECTED_USER_VERSION + 2])
 def test_connect_rejects_unsupported_version(tmp_path: Path, version: int) -> None:
     path = tmp_path / "unsupported.db"
     with closing(sqlite3.connect(path)) as existing:
@@ -209,3 +238,35 @@ def test_concurrent_v18_connections_upgrade_to_current_version(tmp_path: Path) -
     with ThreadPoolExecutor(max_workers=2) as pool:
         connections = [pool.submit(connect_and_read_version) for _ in range(2)]
         assert [result.result() for result in connections] == [EXPECTED_USER_VERSION] * 2
+
+
+@pytest.mark.parametrize("occupied", [False, True])
+def test_media_id_repair_moves_lock_or_clears_retired_selection(tmp_path, occupied):
+    path = tmp_path / "repair.db"
+    with closing(db.connect(path)) as conn:
+        populate_v18(conn)
+        person = conn.execute("SELECT career_id, unique_id FROM players").fetchone()
+        cid, uid = person
+        image = conn.execute(
+            "SELECT id FROM images WHERE career_id=? AND unique_id=?", person
+        ).fetchone()[0]
+        conn.execute("UPDATE players SET is_staff=0, media_role='journalist'")
+        conn.execute("UPDATE images SET is_current=1")
+        conn.execute("INSERT INTO portrait_locks VALUES (?,?,?,'now')", (cid, uid, image))
+        conn.execute("INSERT INTO manager_looks VALUES (?,?,'{}','today')", (cid, uid))
+        if occupied:
+            conn.execute(
+                "INSERT INTO custom_portraits(career_id,unique_id,digest,png) VALUES(?,?,?,?)",
+                (cid, uid + 1, "d" * 64, b"synthetic"),
+            )
+        conn.execute("DROP TABLE journalist_pack_repairs")
+    with closing(db.connect(path)) as repaired:
+        locks = list(map(tuple, repaired.execute("SELECT unique_id,image_id FROM portrait_locks")))
+        looks = [r[0] for r in repaired.execute("SELECT unique_id FROM manager_looks")]
+        assert looks == ([] if occupied else [uid + 1])
+        assert locks == ([] if occupied else [(uid + 1, image)])
+        assert repaired.execute("SELECT is_current FROM images WHERE id=?", (image,)).fetchone()[
+            0
+        ] == int(not occupied)
+        repaired.execute("DELETE FROM images WHERE id=?", (image,))
+        assert repaired.execute("SELECT * FROM portrait_locks").fetchall() == []

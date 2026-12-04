@@ -123,7 +123,9 @@ def _stored_people(
     for r in conn.execute(
         "SELECT p.*, ph.unique_id IS NOT NULL AS has_photo, ph.facepack AS has_facepack,"
         " custom.unique_id IS NOT NULL AS custom_portrait,"
+        " pl.image_id IS NOT NULL AS portrait_locked,"
         " c.league_offset FROM players p"
+        " LEFT JOIN portrait_locks pl ON pl.career_id=p.career_id AND pl.unique_id=p.unique_id"
         " LEFT JOIN custom_portraits custom ON custom.career_id = p.career_id"
         " AND custom.unique_id = p.unique_id"
         " LEFT JOIN photos ph ON ph.unique_id = p.unique_id"
@@ -165,6 +167,16 @@ def _stored_people(
             age=r["age"],
         )
         yield r, facts
+
+
+def current_group(
+    conn: sqlite3.Connection, career_id: int, uid: int, settings: Settings
+) -> Group | None:
+    """Classify a present person's stored facts with the settings held by a manual action."""
+    row, facts = next(_stored_people(conn, career_id, " AND p.unique_id = ?", (uid,)))
+    if not row["present"]:
+        return None
+    return classify(facts, cutoffs_for(conn, career_id, settings), Rules.of(settings)).group
 
 
 def scope_tier_counts(
@@ -342,6 +354,7 @@ def _classify(
                 image=image,
                 outfit_period=period,
                 active_job=active.get(uid),
+                portrait_locked=bool(r["portrait_locked"]),
                 custom_portrait=bool(r["custom_portrait"]),
                 last_failed_job=failed.get(uid),
                 manual_allowed=bool(r["present"] and r["in_scope"] and r["pin"] != "never"),

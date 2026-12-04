@@ -10,7 +10,7 @@ from typing import Any
 
 from kitshot.core.age import age_wording, audience
 from kitshot.core.settings_values import Settings
-from kitshot.persistence import image_checks, jobs
+from kitshot.persistence import image_checks, jobs, portrait_locks
 from kitshot.persistence.image_store import (
     manual_encode_lock,
     mark_manual_encoding,
@@ -89,6 +89,58 @@ def keep_picture(
         return _clear_flag(conn, career_id, uid)
 
 
+def _require_checked_master(img: sqlite3.Row, data_dir: Path) -> None:
+    version = img["version"]
+    check = image_checks.json_record(img["check_result"])
+    render = image_checks.json_record(img["render"])
+    if (
+        img["master_path"]
+        and not (data_dir / img["master_path"]).is_file()
+        and image_checks.restorable(
+            img["master_path"], check, version=version, seed=img["seed"], render=render
+        )
+    ):
+        raise ManualError(
+            f"v{version}'s picture file is missing from data/", "file_missing", version=version
+        )
+    if not image_checks.selected_master_passed(img, check, render, data_dir, restoring=True):
+        raise ManualError(
+            f"v{version} failed the quality check; it is never published",
+            "failed_check",
+            version=version,
+        )
+
+
+def lock_portrait(
+    conn: sqlite3.Connection,
+    career_id: int,
+    uid: int,
+    image_id: int,
+    settings: Settings,
+    *,
+    active_only: bool = False,
+    read_settings: SettingsReader | None = None,
+    manager_only: bool = False,
+) -> int:
+    """Keep the displayed AI picture, even if a replacement is already rendering."""
+    with manual_common._action_transaction(
+        conn, career_id, active_only, settings, read_settings
+    ) as current:
+        p = _player(conn, career_id, uid, manager_only=manager_only)
+        manual_common.require_selection(p, image_id)
+        _require_ai_portrait(p)
+        img = conn.execute(
+            "SELECT * FROM images WHERE career_id=? AND unique_id=? AND id=? AND is_current=1",
+            (career_id, uid, image_id),
+        ).fetchone()
+        if img is None:
+            raise ManualError(f"{p['name']} has no picture", "no_current", name=p["name"])
+        _require_checked_master(img, current.paths.data_dir)
+        portrait_locks.set_lock(conn, career_id, uid, image_id)
+        classify_and_plan(conn, career_id, current, only=(uid,))
+        return img["version"]
+
+
 @dataclass(frozen=True, slots=True)
 class Restored:
     version: int
@@ -105,6 +157,7 @@ def restore_picture(
     image_id: int,
     settings: Settings,
     *,
+    lock: bool = False,
     active_only: bool = False,
     read_settings: SettingsReader | None = None,
 ) -> Restored:
@@ -116,70 +169,73 @@ def restore_picture(
     them changes; queued automatic jobs it makes unnecessary are cancelled. Pins and manual
     requests are left alone.
     """
-    data_dir: Path = settings.paths.data_dir
     with manual_common._action_transaction(
         conn, career_id, active_only, settings, read_settings
     ) as current:
         p = _player(conn, career_id, uid)
-        _require_ai_portrait(p)
-        _require_idle(p)
-        img = conn.execute(
-            "SELECT * FROM images WHERE id = ? AND career_id = ? AND unique_id = ?",
-            (image_id, career_id, uid),
-        ).fetchone()
-        if img is None:
-            raise ManualError(
-                f"{p['name']} has no picture {image_id}", "no_image", name=p["name"], image=image_id
-            )
-        version = img["version"]
-        if img["is_current"]:
-            raise ManualError(
-                f"v{version} is already the current picture", "already_current", version=version
-            )
-        check = image_checks.json_record(img["check_result"])
-        render = image_checks.json_record(img["render"])
-        if (
-            img["master_path"]
-            and not (data_dir / img["master_path"]).is_file()
-            and image_checks.restorable(
-                img["master_path"], check, version=version, seed=img["seed"], render=render
-            )
-        ):
-            raise ManualError(
-                f"v{version}'s picture file is missing from data/", "file_missing", version=version
-            )
-        if not image_checks.selected_master_passed(img, check, render, data_dir, restoring=True):
-            raise ManualError(
-                f"v{version} failed the quality check; it is never published",
-                "failed_check",
-                version=version,
-            )
-        group = p["group_name"] or img["group_name"]
-        band = age_wording(p["age"], group, bool(p["at_my_club"]), current.age, **audience(p))
-        conn.execute(
-            "UPDATE images SET is_current = 0, published_path = NULL"
-            " WHERE career_id = ? AND unique_id = ? AND is_current = 1",
-            (career_id, uid),
-        )
-        conn.execute(
-            "UPDATE images SET is_current = 1, published_path = NULL, restored_at = ?,"
-            " restored_group = ?, restored_club_id = ?, restored_band = ?, flagged_at = NULL"
-            " WHERE id = ?",
-            (jobs.now(), group, p["club_id"], band, image_id),
-        )
-        if img["traits_version"] is not None:
-            select_sheet(conn, career_id, uid, img["traits_version"])
-        # A queued keep-face redraw must follow the restored selection. A pending
-        # new-face request retains its separately allocated sheet.
-        conn.execute(
-            "UPDATE jobs SET traits_version = NULL, revision = revision + 1"
-            " WHERE career_id = ? AND unique_id = ? AND status = 'queued' AND kind != 'reroll'",
-            (career_id, uid),
-        )
-        # The restored master is this period's chosen look as well.
-        classify_and_plan(conn, career_id, current, only=(uid,), start_outfits=True)
+        version = _restore_selection(conn, career_id, uid, image_id, current, p, lock=lock)
     report = publish_pack(conn, current, career_id, career_key, read_settings=read_settings)
-    return Restored(img["version"], p["pin"] == "never", report)
+    return Restored(version, p["pin"] == "never", report)
+
+
+def _restore_selection(
+    conn: sqlite3.Connection,
+    career_id: int,
+    uid: int,
+    image_id: int,
+    current: Settings,
+    p: sqlite3.Row,
+    *,
+    lock: bool,
+    allow_current: bool = False,
+) -> int:
+    """Select a history master under the caller's write lock. Publish after commit."""
+    data_dir = current.paths.data_dir
+    _require_ai_portrait(p)
+    _require_idle(p)
+    img = conn.execute(
+        "SELECT * FROM images WHERE id = ? AND career_id = ? AND unique_id = ?",
+        (image_id, career_id, uid),
+    ).fetchone()
+    if img is None:
+        raise ManualError(
+            f"{p['name']} has no picture {image_id}", "no_image", name=p["name"], image=image_id
+        )
+    version = img["version"]
+    if img["is_current"] and not allow_current:
+        raise ManualError(
+            f"v{version} is already the current picture", "already_current", version=version
+        )
+    _require_checked_master(img, data_dir)
+    group = p["group_name"] or img["group_name"]
+    band = age_wording(p["age"], group, bool(p["at_my_club"]), current.age, **audience(p))
+    conn.execute(
+        "UPDATE images SET is_current = 0, published_path = NULL"
+        " WHERE career_id = ? AND unique_id = ? AND is_current = 1 AND id != ?",
+        (career_id, uid, image_id),
+    )
+    conn.execute(
+        "UPDATE images SET is_current = 1, published_path = NULL, restored_at = ?,"
+        " restored_group = ?, restored_club_id = ?, restored_band = ?, flagged_at = NULL"
+        " WHERE id = ?",
+        (jobs.now(), group, p["club_id"], band, image_id),
+    )
+    if lock:
+        portrait_locks.set_lock(conn, career_id, uid, image_id)
+    else:
+        portrait_locks.move(conn, career_id, uid, image_id)
+    if img["traits_version"] is not None:
+        select_sheet(conn, career_id, uid, img["traits_version"])
+    # A queued keep-face redraw must follow the restored selection. A pending
+    # new-face request retains its separately allocated sheet.
+    conn.execute(
+        "UPDATE jobs SET traits_version = NULL, revision = revision + 1"
+        " WHERE career_id = ? AND unique_id = ? AND status = 'queued' AND kind != 'reroll'",
+        (career_id, uid),
+    )
+    # The restored master is this period's chosen look as well.
+    classify_and_plan(conn, career_id, current, only=(uid,), start_outfits=True)
+    return version
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,41 +292,55 @@ def pick_candidate(
                 version=img["version"],
             )
         version = img["version"]
-        check = image_checks.json_record(img["check_result"]) or {}
-        cand = image_checks.candidate(check, attempt, index)
-        if cand is None:
-            raise ManualError(
-                f"v{version} has no candidate {attempt}/{index}", "no_candidate", version=version
-            )
-        master = img["master_path"]
-        source = image_checks.source_path(master, version, cand) if master else None
-        if (
-            not image_checks.passed(check)
-            or not image_checks.passed(cand)
-            or not source
-            or master.endswith("-rejected.png")
-        ):
-            raise ManualError(
-                "that candidate failed the quality check; it is never published",
-                "candidate_failed",
-            )
-        chosen = check.get("chosen")
-        if not isinstance(chosen, dict) or chosen.get("seed") != img["seed"]:
-            raise ManualError("invalid selected candidate", "candidate_failed")
-        if (chosen.get("attempt"), chosen.get("index")) != (attempt, index):
-            _choose(conn, data_dir, marker, img, check, cand, source)
-        elif not image_checks.selected_master_passed(
-            img, check, image_checks.json_record(img["render"]), data_dir
-        ):
-            raise ManualError("the selected master failed the quality check", "candidate_failed")
-        elif img["published_path"] is not None:
-            raise ManualError(
-                f"that candidate is already v{version}'s picture",
-                "already_picked",
-                version=version,
-            )
+        _pick_checked_candidate(conn, data_dir, marker, img, attempt, index, refuse_published=True)
     report = publish_pack(conn, current, career_id, career_key, read_settings=read_settings)
     return Picked(version, report)
+
+
+def _pick_checked_candidate(
+    conn: sqlite3.Connection,
+    data_dir: Path,
+    marker: Path,
+    img: sqlite3.Row,
+    attempt: int,
+    index: int,
+    *,
+    refuse_published: bool,
+) -> None:
+    version = img["version"]
+    check = image_checks.json_record(img["check_result"]) or {}
+    cand = image_checks.candidate(check, attempt, index)
+    if cand is None:
+        raise ManualError(
+            f"v{version} has no candidate {attempt}/{index}", "no_candidate", version=version
+        )
+    master = img["master_path"]
+    source = image_checks.source_path(master, version, cand) if master else None
+    if (
+        not image_checks.passed(check)
+        or not image_checks.passed(cand)
+        or not source
+        or master.endswith("-rejected.png")
+    ):
+        raise ManualError(
+            "that candidate failed the quality check; it is never published",
+            "candidate_failed",
+        )
+    chosen = check.get("chosen")
+    if not isinstance(chosen, dict) or chosen.get("seed") != img["seed"]:
+        raise ManualError("invalid selected candidate", "candidate_failed")
+    if (chosen.get("attempt"), chosen.get("index")) != (attempt, index):
+        _choose(conn, data_dir, marker, img, check, cand, source)
+    elif not image_checks.selected_master_passed(
+        img, check, image_checks.json_record(img["render"]), data_dir
+    ):
+        raise ManualError("the selected master failed the quality check", "candidate_failed")
+    elif refuse_published and img["published_path"] is not None:
+        raise ManualError(
+            f"that candidate is already v{version}'s picture",
+            "already_picked",
+            version=version,
+        )
 
 
 def _choose(

@@ -336,12 +336,40 @@ ALTER TABLE players ADD COLUMN conference_regular INTEGER NOT NULL DEFAULT 0
 """
 )
 
-GOLDEN_SCHEMA = (
+SCHEMA_V28 = (
     SCHEMA_V27
     + """
 ALTER TABLE players ADD COLUMN youth_coach_only INTEGER NOT NULL DEFAULT 0
     CHECK (youth_coach_only IN (0, 1));
 ALTER TABLE players ADD COLUMN outfit_requires_youth_squad INTEGER NOT NULL DEFAULT 0
     CHECK (outfit_requires_youth_squad IN (0, 1));
+"""
+)
+
+SCHEMA_V29 = (
+    SCHEMA_V28
+    + """
+ALTER TABLE images ADD COLUMN held TEXT;
+CREATE TABLE portrait_locks (
+    career_id INTEGER NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+    unique_id INTEGER NOT NULL CHECK (unique_id BETWEEN 1 AND 4294967295),
+    image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    locked_at TEXT NOT NULL,
+    PRIMARY KEY (career_id, unique_id)
+);
+"""
+)
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V29
+    + """
+ALTER TABLE jobs ADD COLUMN drafts INTEGER CHECK (drafts IN (2, 3, 4));
+CREATE TABLE manager_looks (
+    career_id INTEGER NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+    unique_id INTEGER NOT NULL CHECK (unique_id BETWEEN 1 AND 4294967295),
+    look TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (career_id, unique_id)
+);
 """
 )

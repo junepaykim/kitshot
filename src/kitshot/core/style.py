@@ -45,6 +45,7 @@ def portrait_prompt(
     my_club: MyClubSettings | None = None,
     framing: str = "face",
     image_version: int = 1,
+    extra: str = "",
 ) -> Prompt | None:
     """The prompt for one picture, or None for a man, or a woman on a photo model, whose age
     is unknown.
@@ -69,6 +70,7 @@ def portrait_prompt(
                 framing=framing,
                 pose=pose,
                 image_version=image_version,
+                extra=extra,
             )
         else:
             prompt = anime_prompt(
@@ -79,6 +81,7 @@ def portrait_prompt(
                 backdrop=backdrop,
                 framing=framing,
                 image_version=image_version,
+                extra=extra,
             )
     elif gender == WOMAN and spec.photo:
         if age is None:
@@ -92,6 +95,7 @@ def portrait_prompt(
             framing=framing,
             pose=pose,
             image_version=image_version,
+            extra=extra,
         )
     elif gender == WOMAN:
         prompt = build_prompt(
@@ -103,6 +107,7 @@ def portrait_prompt(
             backdrop=backdrop,
             framing=framing,
             image_version=image_version,
+            extra=extra,
         )
     else:
         raise ValueError(f"no gender called {gender!r}")
