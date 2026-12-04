@@ -51,6 +51,7 @@ class Job:
     fm_hair_colour: int | None = None
     target_outfit: str | None = None
     drafts: int | None = None
+    gender_override: str | None = None
 
     @property
     def season_outfit(self) -> bool:
@@ -65,6 +66,7 @@ class Job:
             staff_or_media=self.staff or self.media_role is not None,
             female=self.female,
             club_gender=self.club_gender,
+            override=self.gender_override,
         )
 
 

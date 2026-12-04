@@ -1,0 +1,2 @@
+{% if m.drafts %}<p role="status">{{ t("manager.drawing" if m.job_status == "running" else "manager.queued", count=m.drafts) }}</p>
+{% elif m.latest_failed %}<a href="/review">{{ t("status.in_review") }}</a>{% endif %}

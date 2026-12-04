@@ -3,7 +3,7 @@
 The stream (`GET /events`) sends one event per topic whenever the fingerprint of what that
 part shows changes: "status" (the dashboard's status block, with what the sidebar shows on
 every page: the worker's state, pictures left, the review count and a sync warning; Phase 17d),
-"log" (the Log page), "pictures" (the Gallery) and "manager" (My Club). The page fetches its part as
+"log" (the Log page), "pictures" (the Gallery) and "manager" (My manager). The page fetches its part as
 before. Nothing is pushed between changes but a ping; the picture's progress bar moves in the
 page itself.
 """
@@ -49,9 +49,9 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
         return _digest(None)
     sql = f"""
         SELECT p.unique_id, p.name, c.name, p.pin, j.id, j.status, j.revision, j.kind, j.manual,
-               p.age, p.nation, p.female, c.gender, j.drafts, ml.updated_at,
+               p.age, p.nation, p.female, c.gender, j.drafts, ms.updated_at,
                (SELECT value FROM settings WHERE key='style.staff_gender'),
-               i.id, i.seed, i.is_current, CASE WHEN i.is_current THEN i.published_path ELSE i.held END,
+               i.id, i.seed, i.applied_at, i.is_current, CASE WHEN i.is_current THEN i.published_path ELSE i.held END,
                pl.image_id, cp.digest, cp.published,
                (SELECT last.status FROM jobs last WHERE last.career_id=p.career_id
                 AND last.unique_id=p.unique_id ORDER BY last.id DESC LIMIT 1) IS 'failed',
@@ -63,7 +63,7 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
                         AND j.status IN ('queued', 'running')
         LEFT JOIN images i ON i.career_id=p.career_id AND i.unique_id=p.unique_id
                           AND (i.is_current=1 OR (i.master_path IS NOT NULL AND {PASSED_SQL}))
-        LEFT JOIN manager_looks ml ON ml.career_id=p.career_id AND ml.unique_id=p.unique_id
+        LEFT JOIN manager_studio ms ON ms.career_id=p.career_id AND ms.unique_id=p.unique_id
         LEFT JOIN portrait_locks pl ON pl.career_id=p.career_id AND pl.unique_id=p.unique_id
         LEFT JOIN custom_portraits cp ON cp.career_id=p.career_id AND cp.unique_id=p.unique_id
         WHERE p.career_id=? AND p.present=1 AND p.is_staff=1 AND p.staff_job=?

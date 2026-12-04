@@ -31,7 +31,6 @@ from kitshot.core.man_prompt import (
     ROLE_WORDS,
     age_phrase,
     backdrop_sentence,
-    extra_sentence,
     kit_sentence,
     outfit_sentence,
     prop_sentence,
@@ -115,7 +114,6 @@ def photo_prompt(
     framing: str = "face",
     pose: str | Pose = "",
     image_version: int = 1,
-    extra: str = "",
 ) -> Prompt:
     """The photo prompt for a picture of a woman at `age` (real age in years). Pass `my_club`
     only for someone at my club. The negative is RealVisXL's."""
@@ -156,7 +154,11 @@ def photo_prompt(
             subject += f" Pose: {posture}."
     if isinstance(wear, Outfit):
         clothes = outfit_sentence(wear, headshot=framing == "face", woman=True)
-        held = prop_sentence(wear.prop, woman=True) if wear.prop in HELD_PROPS else ""
+        held = (
+            prop_sentence(wear.prop, woman=True)
+            if not wear.custom and wear.prop in HELD_PROPS
+            else ""
+        )
     else:
         clothes, held = kit_sentence(wear), ""
     positive = " ".join(
@@ -167,7 +169,6 @@ def photo_prompt(
             "" if sheet.accessory in banned else ACCESSORY[sheet.accessory],
             f"She wears {clothes}, {FULLY_CLOTHED}.",
             held if framing == "varied" else "",
-            extra_sentence(extra),
             f"{backdrop_sentence(backdrop)}, {LIGHTING}.",
             ONLY_PERSON,
         )

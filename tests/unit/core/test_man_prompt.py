@@ -86,23 +86,6 @@ def test_photo_negative_is_the_approved_one_without_logos() -> None:
     assert "logo" not in PHOTO_NEGATIVE  # kit logos are accepted (decisions, 2026-11-10)
 
 
-@pytest.mark.parametrize("extra", ["금색 단추", "금색 단추."])
-def test_photo_extra_is_a_sentence_before_the_backdrop(extra: str) -> None:
-    base = photo_prompt(SHEET, 42, HOME)
-    assert base == photo_prompt(SHEET, 42, HOME, extra="")
-    result = photo_prompt(SHEET, 42, HOME, extra=extra)
-    assert result.positive == base.positive.replace("fully clothed. ", "fully clothed. 금색 단추. ")
-    assert result.negative == base.negative
-
-
-def test_anime_extra_is_a_segment_after_clothes() -> None:
-    base = anime_prompt(SHEET, 42, HOME, "crossed")
-    assert base == anime_prompt(SHEET, 42, HOME, "crossed", extra="")
-    result = anime_prompt(SHEET, 42, HOME, "crossed", extra="금색 단추")
-    assert result.positive == base.positive.replace(", crossed arms", ", 금색 단추, crossed arms")
-    assert result.negative == base.negative
-
-
 @pytest.mark.parametrize("age", [15, 16, 17, 18, 24, 35, 52, 70])
 def test_every_photo_states_the_clothing_and_one_person(age: int) -> None:
     for uid in range(40):

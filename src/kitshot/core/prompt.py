@@ -131,7 +131,6 @@ def build_prompt(
     backdrop: Backdrop = DEFAULT_BACKDROP,
     framing: str = "varied",
     image_version: int = 1,
-    extra: str = "",
 ) -> Prompt:
     """The prompt for one picture.
 
@@ -180,7 +179,6 @@ def build_prompt(
         frame_words,
         look,
         wear.words(headshot=headshot),
-        extra,
         "" if headshot else pose_words(pose),
         EXPRESSION[sheet.expression].words,
         backdrop.words(),

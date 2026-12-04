@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,7 @@ def portrait_gender(person: Mapping[str, Any], settings: Settings) -> str:
         staff_or_media=bool(person["is_staff"] or person["media_role"]),
         female=person["female"],
         club_gender=person["club_gender"],
+        override=person.get("gender_override"),
     )
 
 
@@ -144,6 +146,13 @@ def text_context(tr: Translator, settings: Settings) -> dict[str, Any]:
     }
 
 
+def _local_datetime(value: str) -> str:
+    try:
+        return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return value
+
+
 def create_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=HERE / "templates")
     env = templates.env
@@ -154,6 +163,7 @@ def create_templates() -> Jinja2Templates:
         uses_reference=uses_reference,
         static_version=static_version(HERE / "static"),
     )
+    env.filters["local_datetime"] = _local_datetime
     env.filters["upper_group"] = lambda g: (g or "-").upper()
     env.filters["picture_filename"] = lambda path: Path(path).name
     env.filters["num"] = lambda n: f"{n:,}" if isinstance(n, int) else n

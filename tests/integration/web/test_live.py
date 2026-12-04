@@ -10,15 +10,19 @@ import json
 import re
 import threading
 from collections.abc import Iterator
+from contextlib import closing
 from itertools import chain, repeat
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from factories import NEWGEN, RIVAL, player
+from factories import NEWGEN, RIVAL, player, snapshot, staff_member
 from fastapi.testclient import TestClient
 from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
 
+from kitshot.persistence import db
+from kitshot.persistence.settings import load_settings
+from kitshot.pipeline.sync import run_sync
 from kitshot.runtime.contracts import SyncControl, SyncStatus
 from kitshot.runtime.worker_service import WorkerService
 from kitshot.web import live
@@ -35,7 +39,15 @@ def short_streams(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def setup(config_file: Path) -> Iterator[tuple[TestClient, WorkerService]]:
     world = [player(1001, name="Mine"), player(NEWGEN + 2, ca=90, pa=152, club_id=RIVAL)]
-    db_path = synced(config_file, world)
+    settings = load_settings(defaults_path=config_file)
+    db_path = settings.paths.db_path
+    with closing(db.connect(db_path)) as conn:
+        run_sync(
+            conn,
+            snapshot(world, staff=[staff_member(3401, human=True)]),
+            settings,
+            save_file="career.fm",
+        )
     worker = fake_worker(config_file, db_path)
     client = client_for(config_file, db_path, worker)
     yield client, worker
@@ -68,7 +80,7 @@ def test_each_part_is_sent_once_then_only_pings(setup: tuple[TestClient, WorkerS
     page = client.get("/").text
     assert f'data-topic="status" data-rev="{status["rev"]}"' in page
     assert f'data-topic="log" data-rev="{sent[1][1]["rev"]}"' in client.get("/log").text
-    assert f'data-topic="manager" data-rev="{sent[3][1]["rev"]}"' in client.get("/club").text
+    assert f'data-topic="manager" data-rev="{sent[3][1]["rev"]}"' in client.get("/manager").text
 
 
 def test_a_change_sends_the_part_again(setup: tuple[TestClient, WorkerService]) -> None:

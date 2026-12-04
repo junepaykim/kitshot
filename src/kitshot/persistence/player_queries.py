@@ -339,11 +339,12 @@ def players_page(
 def player_row(conn: sqlite3.Connection, career_id: int, uid: int) -> dict[str, Any] | None:
     """The stored player and current club, image, photo and job for the detail page."""
     r = conn.execute(
-        "SELECT p.*, c.name AS club, c.gender AS club_gender, lp.name AS loan_parent_club,"
+        "SELECT p.*, c.name AS club, c.gender AS club_gender, lp.name AS loan_parent_club, ms.gender AS gender_override,"
         " i.id AS image_id, cp.unique_id IS NOT NULL AS custom_override,"
         " ph.game AS photo_game, ph.facepack AS photo_facepack,"
         f" j.status AS job_status, j.kind AS job_kind, j.manual AS job_manual,"
         f" {_LATEST_JOB} AS latest_job{_FROM}"
+        " LEFT JOIN manager_studio ms ON ms.career_id=p.career_id AND ms.unique_id=p.unique_id"
         " LEFT JOIN clubs lp ON lp.career_id = p.career_id AND lp.club_id = p.loan_parent_club_id"
         " WHERE p.career_id = ? AND p.unique_id = ?",
         (career_id, uid),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -227,11 +228,12 @@ def _restore_selection(
         " WHERE career_id = ? AND unique_id = ? AND is_current = 1 AND id != ?",
         (career_id, uid, image_id),
     )
+    applied = datetime.now(UTC).isoformat(timespec="microseconds")
     conn.execute(
-        "UPDATE images SET is_current = 1, published_path = NULL, restored_at = ?,"
+        "UPDATE images SET is_current = 1, published_path = NULL, restored_at = ?, applied_at = ?,"
         " restored_group = ?, restored_club_id = ?, restored_band = ?, flagged_at = NULL"
         " WHERE id = ?",
-        (jobs.now(), group, p["club_id"], band, image_id),
+        (applied, applied, group, p["club_id"], band, image_id),
     )
     _queue_held_mask(conn, img, img["master_path"], current)
     if lock:

@@ -31,12 +31,9 @@ def manager_cards(
     settings: Settings,
     *,
     uid: int | None = None,
-    studio: bool = False,
 ) -> list[dict[str, Any]]:
     cards = []
-    for person in club_queries.human_managers(
-        conn, career.id, settings.paths.data_dir, uid=uid, studio=studio
-    ):
+    for person in club_queries.human_managers(conn, career.id, settings.paths.data_dir, uid=uid):
         publication = manager_portrait.publication_state(
             conn, settings, career, person["unique_id"]
         )
@@ -45,7 +42,7 @@ def manager_cards(
         elif person["pin"] == "never":
             state = "never"
         elif publication.selection is None:
-            state = "history" if person["history"] else "empty"
+            state = "history" if person["applied"] or person["drafts_tab"] else "empty"
         elif publication.state in {"stale", "file_missing", "mapping_missing"}:
             state = "repair"
         else:
@@ -53,6 +50,10 @@ def manager_cards(
         cards.append(
             dict(
                 person,
+                draft_count=sum(
+                    len(im["candidates"]) if im["held"] == "studio" else 1
+                    for im in person["drafts_tab"]
+                ),
                 publication=publication,
                 state=state,
                 custom_override=person["custom_portrait"],
@@ -187,8 +188,9 @@ def queue(conn: sqlite3.Connection, career_id: int, limit: int = 15) -> list[dic
             "SELECT j.id, j.unique_id, j.kind, j.group_name, j.manual, j.tier, j.status, j.reason,"
             " j.skipped,"
             " p.name, p.at_my_club, p.is_staff, p.media_role, p.female, c.gender AS club_gender,"
-            " c.name AS club, i.master_path, i.model, i.gender, j.drafts FROM jobs j"
+            " ms.gender AS gender_override, c.name AS club, i.master_path, i.model, i.gender, j.drafts FROM jobs j"
             " JOIN players p ON p.career_id = j.career_id AND p.unique_id = j.unique_id"
+            " LEFT JOIN manager_studio ms ON ms.career_id=p.career_id AND ms.unique_id=p.unique_id"
             " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
             " LEFT JOIN images i ON i.career_id = j.career_id AND i.unique_id = j.unique_id"
             "  AND i.is_current = 1"

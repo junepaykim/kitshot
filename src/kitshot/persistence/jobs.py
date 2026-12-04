@@ -68,6 +68,7 @@ def _queue_query(career_id: int, f: JobFilter) -> tuple[str, list[str | int]]:
     """The queue and its selection predicates, shared by the job and count queries."""
     query = (
         " FROM jobs j JOIN players p ON p.career_id = j.career_id AND p.unique_id = j.unique_id"
+        " LEFT JOIN manager_studio ms ON ms.career_id=p.career_id AND ms.unique_id=p.unique_id"
         " WHERE j.career_id = ? AND j.status = 'queued'"
         " AND " + _WITHOUT_CUSTOM_PORTRAIT.format(job="j")
     )
@@ -123,7 +124,7 @@ def queued_jobs(
         " p.height_cm, p.strength, p.age, p.personality, p.is_staff,"
         " p.staff_job, p.media_role, p.nation, p.female, p.fm_skin_tone, p.fm_hair_colour,"
         " (SELECT c.gender FROM clubs c WHERE c.career_id = p.career_id AND c.club_id = p.club_id)"
-        " AS club_gender" + query,
+        " AS club_gender, ms.gender AS gender_override" + query,
         params,
     )
     return [
@@ -152,6 +153,7 @@ def queued_jobs(
             nation=r["nation"],
             female=bool(r["female"]) if r["female"] is not None else None,
             club_gender=r["club_gender"],
+            gender_override=r["gender_override"],
             fm_skin_tone=r["fm_skin_tone"],
             fm_hair_colour=r["fm_hair_colour"],
         )

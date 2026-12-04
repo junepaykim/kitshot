@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from functools import partial
 from typing import Literal
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -18,6 +18,7 @@ from kitshot.core import manager_studio
 from kitshot.core.job_records import Career
 from kitshot.core.nations import NATIONS
 from kitshot.core.settings_values import Settings
+from kitshot.i18n import Translator
 from kitshot.persistence import club_queries
 from kitshot.persistence.jobs import load_career
 from kitshot.pipeline import manager_portrait as manager
@@ -29,11 +30,11 @@ from kitshot.web.dependencies import AppDependencies, form_career, translator_fo
 from kitshot.web.forms import form_of
 from kitshot.web.messages import manual_error_text, problem_line
 from kitshot.web.presentation import Presentation, portrait_gender
-from kitshot.web.responses import _redirect, _safe_next, back_to, wants_json
+from kitshot.web.responses import _redirect, back_to, wants_json
 
-type Action = Literal["generate", "enable", "keep", "unlock", "choose", "publish"]
-
-type StudioAction = Literal["draw", "look", "choose"]
+type Action = Literal[
+    "generate", "enable", "keep", "unlock", "choose", "publish", "draw", "choose_draft", "revert"
+]
 
 
 def _image_id(form: FormData, name: str) -> int:
@@ -47,8 +48,8 @@ def _expected(form: FormData) -> int | None:
     return None if form.get("expected_image_id") == "" else _image_id(form, "expected_image_id")
 
 
-def _studio_action(
-    action: StudioAction,
+def _act(
+    action: Action,
     form: FormData,
     uid: int,
     career: Career,
@@ -57,7 +58,19 @@ def _studio_action(
     deps: AppDependencies,
 ) -> None:
     fresh = partial(deps.settings_now, conn)
-    if action == "choose":
+    args = (conn, career.id, uid)
+    if action == "draw":
+        count = str(form.get("drafts", "4"))
+        studio = manager_studio.StudioSettings(form.get("gender"), form.get("prompt", ""))
+        manager.draw_drafts(
+            *args,
+            studio,
+            int(count) if count in ("2", "3", "4") else 0,
+            settings,
+            new_face=form.get("face") == "new",
+            read_settings=fresh,
+        )
+    elif action == "choose_draft":
         manager.choose_draft(
             conn,
             career.id,
@@ -70,36 +83,9 @@ def _studio_action(
             expected_current=_expected(form),
             read_settings=fresh,
         )
-        return
-    look = manager_studio.StudioLook.parse(form)
-    if action == "look":
-        manager.save_look(conn, career.id, uid, look, settings, read_settings=fresh)
-    else:
-        count = str(form.get("drafts", "4"))
-        manager.draw_drafts(
-            conn,
-            career.id,
-            uid,
-            look,
-            int(count) if count in ("2", "3", "4") else 0,
-            settings,
-            new_face=form.get("new_face") == "on",
-            read_settings=fresh,
-        )
-
-
-def _act(
-    action: Action,
-    form: FormData,
-    uid: int,
-    career_id: int,
-    conn: sqlite3.Connection,
-    settings: Settings,
-    deps: AppDependencies,
-) -> None:
-    fresh = partial(deps.settings_now, conn)
-    args = (conn, career_id, uid)
-    if action == "choose":
+    elif action == "revert":
+        manager.revert(*args, settings, expected_current=_expected(form), read_settings=fresh)
+    elif action == "choose":
         manager.choose(
             *args,
             _image_id(form, "image_id"),
@@ -128,97 +114,117 @@ def _act(
         operation(*args, settings, active_only=True, read_settings=fresh)
 
 
+def _presets(conn: sqlite3.Connection, t: Translator) -> list[dict]:
+    return [
+        {"id": p.id, "name": t(f"manager.preset.{p.id}"), "prompt": p.prompt, "builtin": True}
+        for p in manager_studio.BUILTIN_PRESETS
+    ] + [dict(p, builtin=False) for p in manager.list_presets(conn)]
+
+
+def _card_context(career: Career, settings: Settings, m: dict) -> dict:
+    uid = m["unique_id"]
+    return {
+        "career": career,
+        "settings": settings,
+        "m": m,
+        "here": f"/manager?uid={uid}",
+        "values": settings.values,
+        "nation": NATIONS.get(m["nation"]),
+        "base": f"/manager/{uid}",
+    }
+
+
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/club/manager/part", response_class=HTMLResponse)
-    def manager_part(request: Request, conn: sqlite3.Connection = deps.connection) -> Response:
-        conn.execute("BEGIN")
-        career = load_career(conn)
-        settings = deps.settings_now(conn)
-        return presentation.fragment(
-            request,
-            "_club_manager.html",
-            conn,
-            career=career,
-            settings=settings,
-            managers=queries.manager_cards(conn, career, settings) if career else [],
-            values=settings.values,
-            here=_safe_next(request.query_params.get("next"), "/club"),
-        )
-
-    @router.get("/club/manager/{uid}/studio", response_class=HTMLResponse)
-    @router.get("/club/manager/{uid}/studio/part", response_class=HTMLResponse)
-    def studio(
-        request: Request,
-        uid: int,
-        career_id: str | None = None,
-        back: str = "/club",
-        conn: sqlite3.Connection = deps.connection,
+    @router.get("/manager", response_class=HTMLResponse)
+    def my_manager(
+        request: Request, uid: int | None = None, conn: sqlite3.Connection = deps.connection
     ) -> Response:
         conn.execute("BEGIN")
         career = load_career(conn)
-        fragment = request.url.path.endswith("/part")
-        # An empty live part drops the career marker and reloads a stale page.
-        missing = HTMLResponse("") if fragment else Response(status_code=404)
-        if (
-            career is None
-            or not 0 < uid < 2**63
-            or (career_id is not None and career_id != str(career.id))
-        ):
-            return missing
         settings = deps.settings_now(conn)
-        cards = queries.manager_cards(conn, career, settings, uid=uid, studio=True)
+        cards = queries.manager_cards(conn, career, settings) if career else []
         if not cards:
-            return missing
-        m = cards[0]
-        gender = portrait_gender(m, settings)
-        club_back = (
-            _safe_next(back, "/club") if back == "/club" or back.startswith("/club?") else "/club"
-        )
-        base = f"/club/manager/{uid}/studio"
-        params = urlencode({"career_id": career.id, "back": club_back})
-        context = {
-            "career": career,
-            "settings": settings,
-            "m": m,
-            "club_back": club_back,
-            "base": base,
-            "here": f"{base}?{params}",
-            "fragment_url": f"{base}/part?{params}",
-            "look": club_queries.manager_look(conn, career.id, uid),
-            "gender": gender,
-            "nation": NATIONS.get(m["nation"]),
-            "outfits": manager_studio.OUTFITS,
-            "facial_hair": manager_studio.FACIAL_HAIR,
-            "hairstyles": manager_studio.MAN_HAIR_STYLES
-            if gender == "man"
-            else manager_studio.WOMAN_HAIR_STYLES,
-            "expressions": manager_studio.EXPRESSIONS,
-        }
-        if fragment:
-            return presentation.fragment(request, "_manager_studio.html", conn, **context)
+            return presentation.page(
+                request, "my_manager.html", conn, career=career, settings=settings, m=None
+            )
+        m = next((card for card in cards if card["unique_id"] == uid), cards[0])
         return presentation.page(
             request,
-            "manager_studio.html",
+            "my_manager.html",
             conn,
+            **_card_context(career, settings, m),
+            managers=cards,
+            gender=portrait_gender(m, settings),
+            presets=_presets(conn, translator_for(request, settings)),
             manager_rev=live.manager_revision(conn, career.id),
-            **context,
         )
 
-    @router.post("/club/manager/{uid}/studio/{action}")
-    async def studio_action(request: Request, uid: int, action: StudioAction) -> Response:
-        return await handle_action(request, uid, action, studio=True)
-
-    @router.post("/club/manager/{uid}/{action}")
-    async def manager_action(request: Request, uid: int, action: Action) -> Response:
-        return await handle_action(request, uid, action, studio=False)
-
-    async def handle_action(
-        request: Request, uid: int, action: Action | StudioAction, *, studio: bool
+    @router.get("/manager/part", response_class=HTMLResponse)
+    def manager_part(
+        request: Request, uid: int, career_id: str, conn: sqlite3.Connection = deps.connection
     ) -> Response:
+        conn.execute("BEGIN")
+        career = load_career(conn)
+        if not career or str(career.id) != career_id or not 0 < uid < 2**32:
+            return HTMLResponse("")
+        settings = deps.settings_now(conn)
+        cards = queries.manager_cards(conn, career, settings, uid=uid)
+        if not cards:
+            return HTMLResponse("")
+        return presentation.fragment(
+            request, "_my_manager_cards.html", conn, **_card_context(career, settings, cards[0])
+        )
+
+    @router.get("/manager/presets")
+    def presets(request: Request, conn: sqlite3.Connection = deps.connection) -> dict:
+        return {"presets": _presets(conn, translator_for(request, deps.settings_now(conn)))}
+
+    @router.post("/manager/presets")
+    async def create_preset(request: Request) -> Response:
+        return await preset_action(request, None)
+
+    @router.delete("/manager/presets/{preset_id:int}")
+    @router.post("/manager/presets/{preset_id:int}/delete")
+    async def delete_preset(request: Request, preset_id: int) -> Response:
+        return await preset_action(request, preset_id)
+
+    async def preset_action(request: Request, preset_id: int | None) -> Response:
         form = await form_of(request)
-        back = back_to(form, f"/club/manager/{uid}/studio" if studio else "/club")
+        back = back_to(form, "/manager")
+
+        def run() -> Response:
+            with closing(deps.connect()) as conn:
+                t = translator_for(request, deps.settings_now(conn))
+                try:
+                    if preset_id is None:
+                        preset = manager.create_preset(
+                            conn, form.get("name", ""), form.get("prompt", "")
+                        )
+                        payload = {"ok": True, "preset": dict(preset, builtin=False)}
+                        message = t("manager.done.preset_saved")
+                    else:
+                        manager.delete_preset(conn, preset_id)
+                        payload = {"ok": True}
+                        message = t("manager.done.preset_deleted")
+                except ManualError as exc:
+                    message = manual_error_text(exc, t)
+                    if wants_json(request):
+                        return JSONResponse(
+                            {"ok": False, "message": message, "code": exc.code}, status_code=400
+                        )
+                    return _redirect(back, err=message)
+                return (
+                    JSONResponse(payload) if wants_json(request) else _redirect(back, msg=message)
+                )
+
+        return await run_in_threadpool(run)
+
+    @router.post("/manager/{uid:int}/{action}")
+    async def manager_action(request: Request, uid: int, action: Action) -> Response:
+        form = await form_of(request)
+        back = f"/manager?uid={uid}"
         is_json = wants_json(request)
 
         def run() -> Response:
@@ -229,18 +235,15 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     career = form_career(conn, form.get("career_id"), t)
                     if not 0 <= uid < 2**63:
                         raise ManualError("Invalid manager ID", "not_manager")
-                    if studio:
-                        _studio_action(action, form, uid, career, conn, settings, deps)
-                    else:
-                        _act(action, form, uid, career.id, conn, settings, deps)
-                    if action not in {"publish", "look"}:
+                    _act(action, form, uid, career, conn, settings, deps)
+                    if action != "publish":
                         deps.wake()
                     status, message, code = (
                         200,
-                        t(f"studio.done.{action}" if studio else f"manager.done.{action}"),
+                        t(f"manager.done.{action}"),
                         None,
                     )
-                    if action in {"choose", "publish"}:
+                    if action in {"choose", "choose_draft", "revert", "publish"}:
                         message += " " + t("msg.reload_hint")
                 except ManualError as exc:
                     status = 409 if isinstance(exc, CareerChanged) else 400
@@ -265,7 +268,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 # A stale selection or a failed publication can leave a different portrait
                 # on the card. Show the committed state, including a choice awaiting repair.
                 html = None
-                if not studio and code not in {"career_changed", "not_manager"}:
+                if code not in {"career_changed", "not_manager"}:
                     conn.execute("BEGIN")
                     active = load_career(conn)
                     if active is None or str(active.id) != form.get("career_id"):
@@ -280,14 +283,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                             cards = queries.manager_cards(conn, active, settings, uid=uid)
                             if cards:
                                 html = presentation.templates.get_template(
-                                    "_club_manager.html"
+                                    "_my_manager_cards.html"
                                 ).render(
                                     **presentation.texts(request, settings),
                                     request=request,
-                                    here=back,
-                                    career=active,
-                                    values=settings.values,
-                                    managers=cards,
+                                    **_card_context(active, settings, cards[0]),
                                 )
                             else:
                                 status, code, message = (
@@ -361,7 +361,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             },
         )
 
-    @router.get("/club/manager/{uid}/portrait.png")
+    @router.get("/manager/{uid}/portrait.png")
     def download(
         uid: int, career_id: str = "", conn: sqlite3.Connection = deps.connection
     ) -> Response:

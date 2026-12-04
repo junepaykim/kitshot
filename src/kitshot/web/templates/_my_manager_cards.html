@@ -1,0 +1,122 @@
+{% from "_icons.html" import icon, info %}
+{% from "_custom_portraits.html" import target, change_button with context %}
+{% macro thumbnail(im) %}
+<a href="/pictures/{{ im.id }}" data-lightbox="manager-{{ m.unique_id }}" data-caption="{{ m.name }} · v{{ im.version }}">
+  <img src="/pictures/{{ im.id }}?size=96" alt="{{ tr('manager.version', version=im.version) }}" loading="lazy"></a>
+{% endmacro %}
+{% macro action(m, name, label, primary=false, image_id=none, disabled=false) %}
+<form method="post" action="/manager/{{ m.unique_id }}/{{ name }}" data-manager-action>
+  {% include "_player_action_fields.html" %}
+  <input type="hidden" name="next" value="{{ here }}">
+  {% if image_id is not none %}<input type="hidden" name="image_id" value="{{ image_id }}">{% endif %}
+  {% if name in ("choose","revert") %}<input type="hidden" name="expected_image_id" value="{{ m.current.id if m.current else '' }}">{% endif %}
+  {% if name == "publish" %}
+    <input type="hidden" name="{{ 'custom_digest' if m.custom_portrait else 'expected_image_id' }}" value="{{ m.publication.selection }}">
+  {% endif %}
+  <button{% if name == "revert" and m.revert_target %} data-revert-thumb="/pictures/{{ m.revert_target.id }}?size=96"{% endif %}{% if primary %} class="primary"{% endif %}{{ " disabled" if disabled }}>{{ label }}</button>
+</form>
+{% endmacro %}
+
+{% set uid = m.unique_id %}
+{% set full = "/custom-portraits/" ~ uid ~ "/image?career_id=" ~ career.id if m.custom_portrait else "/pictures/" ~ m.current.id if m.current else none %}
+<section class="card manager-current" id="manager-current" data-saved-prompt="{{ m.studio_prompt }}" data-draw-disabled="{{ 'true' if m.pin == 'never' or m.custom_portrait or m.job_status == 'running' else 'false' }}" data-manager-uid="{{ uid }}" data-career="{{ career.id }}">
+  <div class="manager-preview portrait-target" {{ target(m) }}>
+    {% if full %}
+      <a href="{{ full }}" data-lightbox="manager-{{ uid }}" data-caption="{{ m.name }}"><img src="{{ full if m.custom_portrait else full ~ '?size=384&seed=' ~ m.current.seed }}" alt="{{ tr('player.current_alt', name=m.name) }}"></a>
+    {% else %}
+      <div class="portrait-none" role="img" aria-label="{{ tr('player.no_picture') }}">{{ icon("pictures") }}</div>
+    {% endif %}
+    {{ change_button(true) }}
+  </div>
+  <div class="manager-details">
+    <header class="manager-heading">
+      <h2><a href="/players/{{ uid }}">{{ m.name }}</a></h2>
+      <span class="badge {{ 'tone-ok' if m.state == 'published' else 'tone-warn' if m.state in ('repair', 'pending') }}">
+        {%- if m.state == "running" %}{{ t("status.drawing") }}
+        {%- elif m.state == "queued" %}{{ t("status.queued", kind=t("kind." ~ m.job_display_kind)) }}
+        {%- else %}{{ t("manager.status." ~ m.state) }}{% endif -%}
+      </span>
+      {{ info(t("manager.guidance") ~ " " ~ t("manager.places")) }}
+      <form class="club-policy" method="post" action="/club/policy" data-club-policy>
+        {% include "_player_action_fields.html" %}
+        <input type="hidden" name="next" value="{{ here }}">
+        <input type="hidden" name="original.staff.include_human_manager" value="{{ 'on' if values['staff.include_human_manager'] else 'off' }}">
+        <label class="club-policy-check"><input type="hidden" name="staff.include_human_manager" value="off">
+          <input type="checkbox" name="staff.include_human_manager" value="on" data-policy-input {{ "checked" if values['staff.include_human_manager'] }}>
+          {{ t("club.policy_human_manager") }}</label>
+        {% if not values['staff.enabled'] %}<span class="small muted">{{ t("manager.staff_off") }}</span>{% endif %}
+        <noscript><button>{{ t("club.policy_save") }}</button></noscript>
+        <span class="save-status small" data-club-policy-status role="status"></span>
+      </form>
+    </header>
+    <p>{% if nation %}{{ nation.name }} · {% endif %}{{ t("player.age", age=m.age if m.age is not none else "–") }} · {{ m.club or t("player.no_club") }}</p>
+    <div class="manager-actions">
+      {% if m.state == "queued" and m.job_manual %}
+        <form method="post" action="/players/{{ uid }}/cancel" data-manager-action>{% include "_player_action_fields.html" %}
+          <input type="hidden" name="next" value="{{ here }}"><button>{{ t("player.cancel_request") }}</button></form>
+      {% elif m.state == "never" %}{{ action(m, "enable", t("manager.enable"), true) }}
+      {% elif m.state in ("empty", "history") %}
+        {{ action(m, "generate", t("manager.generate"), true) }}
+      {% elif m.state in ("pending", "repair") %}
+        {{ action(m, "publish", t("manager.apply") if m.state == "pending" else t("manager.again"), true) }}
+      {% elif m.state == "no_folder" %}<a class="button primary" href="/settings/basic#folders">{{ t("setup.folder.aria") }}</a>
+      {% endif %}
+      {% if m.publication.state == "published" %}
+        <a class="button" href="/manager/{{ uid }}/portrait.png?career_id={{ career.id }}">{{ t("manager.save") }}</a>
+      {% endif %}
+    </div>
+    {% if m.custom_portrait %}
+    <div {{ target(m) }}><button type="button" class="link" data-remove-portrait>{{ t("custom.unlock") }}</button></div>
+    {% elif m.current %}
+    <div class="manager-actions">
+      {% if m.locked_image_id == m.current.id %}
+        <span class="badge tone-accent">{{ t("manager.kept") }}</span>{{ action(m, "unlock", t("manager.unlock")) }}
+      {% else %}{{ action(m, "keep", t("manager.keep"), image_id=m.current.id) }}{% endif %}
+      {{ info(t("manager.lock_tip")) }}
+    </div>
+    {% endif %}
+    {{ action(m, "revert", t("manager.revert"), disabled=not m.revert_target or m.custom_portrait or m.job_status == "running") }}
+    <template data-draw-state>{% include "_manager_draw_status.html" %}</template>
+  </div>
+</section>
+<section class="card" id="manager-pictures">
+  <nav class="pills">
+    <a href="#manager-drafts">{{ t("manager.tab_drafts", count=m.draft_count) }}</a>
+    <a href="#manager-history">{{ t("manager.tab_history", count=m.applied|length) }}</a>
+  </nav>
+  <section id="manager-drafts" aria-label="{{ tr('manager.tab_drafts', count=m.draft_count) }}">
+    {% for im in m.drafts_tab %}
+    <div class="studio-drafts" data-draft-set="{{ im.id }}">
+      {% if im.held == "locked" %}
+        <figure>{{ thumbnail(im) }}
+          {{ action(m, "choose", t("manager.apply_draft"), image_id=im.id, disabled=m.custom_portrait or m.job_status == "running") }}
+        </figure>
+      {% else %}
+        {% for c in im.candidates %}
+        {% set selected = im.current and (c.attempt, c.index) == (im.chosen.attempt, im.chosen.index) %}
+        <figure>
+          <a href="/files?path={{ c.path|urlencode }}" data-lightbox="draft-{{ im.id }}" data-caption="{{ m.name }} · v{{ im.version }}">
+            <img loading="lazy" src="/files?path={{ c.path|urlencode }}&amp;size=384" alt="{{ tr('review.candidate', n=c.index+1) }}"></a>
+          <form method="post" action="{{ base }}/choose_draft" data-manager-action>
+            {% include "_player_action_fields.html" %}
+            <input type="hidden" name="image_id" value="{{ im.id }}">
+            <input type="hidden" name="attempt" value="{{ c.attempt }}">
+            <input type="hidden" name="index" value="{{ c.index }}">
+            <input type="hidden" name="expected_image_id" value="{{ m.current.id if m.current else '' }}">
+            <button{{ " disabled" if selected or m.custom_portrait or m.pin == "never" or m.job_status == "running" }}>{{ t("manager.in_use" if selected else "manager.apply_draft") }}</button>
+          </form>
+        </figure>
+        {% endfor %}
+      {% endif %}
+    </div>
+    {% else %}<p class="muted">{{ t("manager.no_drafts") }}</p>{% endfor %}
+  </section>
+  <section id="manager-history" aria-label="{{ tr('manager.tab_history', count=m.applied|length) }}">
+    {% for im in m.applied %}
+    <figure>{{ thumbnail(im) }}
+      <figcaption><time datetime="{{ im.applied_at }}">{{ im.applied_at|local_datetime }}</time></figcaption>
+      {{ action(m, "choose", t("manager.apply_draft"), image_id=im.id, disabled=m.custom_portrait or m.job_status == "running") }}
+    </figure>
+    {% else %}<p class="muted">{{ t("manager.no_history") }}</p>{% endfor %}
+  </section>
+</section>

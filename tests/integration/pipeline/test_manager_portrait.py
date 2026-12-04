@@ -11,7 +11,7 @@ from PIL import Image
 
 from kitshot.core.job_records import JobFilter
 from kitshot.core.kit_values import ClubKits, Kit, KitTable
-from kitshot.core.manager_studio import StudioLook
+from kitshot.core.manager_studio import StudioSettings
 from kitshot.persistence import club_queries, jobs, masks, portrait_locks, publication
 from kitshot.pipeline import manager_portrait as manager
 from kitshot.pipeline import manual, publish
@@ -85,9 +85,8 @@ def test_manager_read_model_includes_every_present_manager(conn, world):
     assert row["club"] is None and not row["in_scope"] and row["pin"] == "never"
     assert row["group_name"] is None and row["current"]["id"] == row["locked_image_id"] == current
     assert row["current"]["version"] == 5 and row["current"]["qc_passed"]
-    assert [(i["id"], i["held"], i["display_kind"]) for i in row["history"]] == [
-        (kept, "locked", "redraw")
-    ]
+    assert [(i["id"], i["held"]) for i in row["drafts_tab"]] == [(kept, "locked")]
+    assert row["applied"] == [] and row["revert_target"] is None
     assert (
         waiting["job_status"] == "queued"
         and waiting["job_manual"]
@@ -159,8 +158,8 @@ def test_choose_locks_and_publishes_then_keep_unlock_and_reject_unsafe(conn, wor
         lambda db, c, uid, s: manager.enable(db, c, uid, s),
         lambda db, c, uid, s: manager.keep(db, c, uid, 42, s),
         lambda db, c, uid, s: manager.unlock(db, c, uid, s),
-        lambda db, c, uid, s: manager.save_look(db, c, uid, StudioLook(), s),
-        lambda db, c, uid, s: manager.draw_drafts(db, c, uid, StudioLook(), 2, s),
+        lambda db, c, uid, s: manager.revert(db, c, uid, s, expected_current=None),
+        lambda db, c, uid, s: manager.draw_drafts(db, c, uid, StudioSettings("man"), 2, s),
         lambda db, c, uid, s: manager.choose_draft(
             db, c, "one", uid, 42, 0, 0, s, expected_current=None
         ),
@@ -434,11 +433,14 @@ def studio_worker(conn, world):
 
 def test_studio_draw_refusals_and_atomic_queue(conn, world):
     c, s = world
-    original = StudioLook(text="원래 모습")
-    manager.save_look(conn, c.id, UID, original, s)
+    original = StudioSettings("man", prompt="원래 모습")
+    club_queries.store_studio(conn, c.id, UID, original)
+    with pytest.raises(manual.ManualError) as exc:
+        manager.draw_drafts(conn, c.id, UID, StudioSettings("bad"), 4, s)
+    assert exc.value.code == "studio_gender"
 
     def draw(n=3, uid=UID):
-        manager.draw_drafts(conn, c.id, uid, StudioLook(text="새 모습"), n, s)
+        manager.draw_drafts(conn, c.id, uid, StudioSettings("man", prompt="새 모습"), n, s)
 
     for count in (1, 5, None, 2.5):
         with pytest.raises(manual.ManualError, match="2 and 4"):
@@ -456,7 +458,7 @@ def test_studio_draw_refusals_and_atomic_queue(conn, world):
     with pytest.raises(manual.ManualError) as busy:
         draw()
     assert busy.value.code == "busy"
-    assert club_queries.manager_look(conn, c.id, UID) == original
+    assert club_queries.studio_settings(conn, c.id, UID) == original
     conn.execute("UPDATE jobs SET status='queued' WHERE id=?", (jid,))
     draw()
     draw(4)
@@ -464,9 +466,7 @@ def test_studio_draw_refusals_and_atomic_queue(conn, world):
         tuple(r)
         for r in conn.execute("SELECT id, manual, kind, drafts FROM jobs WHERE unique_id=?", (UID,))
     ] == [(jid, 1, "initial", 4)]
-    assert club_queries.manager_look(conn, c.id, UID).text == "새 모습"
-    manager.save_look(conn, c.id, UID, StudioLook(), s)
-    assert not conn.execute("SELECT 1 FROM manager_looks").fetchone()
+    assert club_queries.studio_settings(conn, c.id, UID) == StudioSettings("man", "새 모습")
 
 
 def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
@@ -477,18 +477,18 @@ def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
         manager.draw_drafts(conn, c.id, UID, look, 3, s, new_face=new_face)
         return w.preview(JobFilter(), 1)[0]
 
-    look = StudioLook(text="감색 재킷", glasses=True, hair_style="shaved", expression="serious")
+    look = StudioSettings("man", prompt="감색 재킷")
     first = draft(look)
     assert first.job.drafts == 3 and first.job.kind == "initial"
     assert job_from_wire(asdict(first.job)) == first.job
-    assert first.man.hair_style == "shaved" and first.man.glasses
+    assert first.job.gender_override == "man" and first.man
     check_sheet = Mock(wraps=qc.man_expectation)
     monkeypatch.setattr(qc, "man_expectation", check_sheet)
     tagger.verdicts[:] = ["boy", "sensitive", "boy"]
     outcome = w.run_job(first.job)
     assert outcome.held and not outcome.mask_queued
     assert len(renderer.render_sizes) == 3 and set(renderer.references) == {None}
-    assert renderer.prompts[0] == first.prompt and look.text in first.prompt.positive
+    assert renderer.prompts[0] == first.prompt and look.prompt in first.prompt.positive
     assert check_sheet.call_args.args[0] == first.man
 
     def image(i):
@@ -496,6 +496,7 @@ def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
 
     im = image(outcome.image_id)
     assert im["held"] == "studio" and not im["is_current"] and not im["published_path"]
+    assert im["applied_at"] is None
     assert not publication.worker_due(conn)
     assert (
         conn.execute(
@@ -504,7 +505,7 @@ def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
         is None
     )
     render, check = json.loads(im["render"]), json.loads(im["check_result"])
-    assert render["look"] == look.values() and render["man_sheet"] == first.man.describe()
+    assert render["studio_prompt"] == look.prompt and render["man_sheet"] == first.man.describe()
     assert render["reference"] is None
     assert [a["attempt"] for a in check["candidates"]] == [0, 0, 0]
     assert len({a["seed"] for a in check["candidates"]}) == 3
@@ -522,10 +523,11 @@ def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
     with pytest.raises(manual.ManualError) as wrong_person:
         choose(im["id"], 0, None, uid=UID + 2)
     assert wrong_person.value.code == "picture_changed"
-    cards = club_queries.human_managers(conn, c.id, s.paths.data_dir, uid=UID, studio=True)
-    assert [a["index"] for a in cards[0]["studio_images"][0]["candidates"]] == [0, 2]
+    cards = club_queries.human_managers(conn, c.id, s.paths.data_dir, uid=UID)
+    assert [a["index"] for a in cards[0]["drafts_tab"][0]["candidates"]] == [0, 2]
     choose(im["id"], check["chosen"]["index"], None)
     assert image(im["id"])["master_path"] == im["master_path"]
+    assert image(im["id"])["applied_at"] == image(im["id"])["restored_at"] is not None
     assert manager.publication_state(conn, s, c, UID).state == "published"
     assert portrait_locks.image_id(conn, c.id, UID) == im["id"]
     with pytest.raises(manual.ManualError) as stale:
@@ -561,7 +563,13 @@ def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
         == picked["traits_version"]
         != im["traits_version"]
     )
+    assert image(unchosen.image_id)["applied_at"] is None
     manual.restore_picture(conn, c.id, c.key, UID, unchosen.image_id, s)
+    assert (
+        image(unchosen.image_id)["applied_at"]
+        == image(unchosen.image_id)["restored_at"]
+        is not None
+    )
     assert (
         image(unchosen.image_id)["is_current"]
         and portrait_locks.image_id(conn, c.id, UID) == unchosen.image_id
@@ -580,7 +588,7 @@ def test_only_selected_draft_masters_get_masks(
     w.settings = s = replace(w.settings, picture=replace(w.settings.picture, background=background))
     monkeypatch.setattr("kitshot.setup.models.status", lambda _: Mock(ready=installed))
 
-    manager.draw_drafts(conn, c.id, UID, StudioLook(), 2, s)
+    manager.draw_drafts(conn, c.id, UID, StudioSettings("man"), 2, s)
     image_id = w.run_job(w.preview(JobFilter(), 1)[0].job).image_id
     assert conn.execute("SELECT count(*) FROM image_masks").fetchone()[0] == 0
     original, check = conn.execute(
@@ -613,34 +621,27 @@ def test_only_selected_draft_masters_get_masks(
         assert masks.is_running(conn, task) and not masks.has_work(conn, c.id)
 
 
-def test_saved_look_applies_to_ordinary_jobs_and_empty_restores_prompt(conn, studio_worker, caplog):
+def test_saved_prompt_applies_to_ordinary_jobs(conn, studio_worker):
     w, renderer, _ = studio_worker
     c, s = w.career, w.settings
     manager.generate(conn, c.id, UID, s)
     before = w.preview(JobFilter(), 1)[0]
-    assert before.job.drafts is None
-    conn.execute("INSERT INTO manager_looks VALUES (?,?,?,?)", (c.id, UID, "{broken", "now"))
-    assert w.preview(JobFilter(), 1)[0] == before
-    assert "Invalid stored manager look" in caplog.text
-    look = StudioLook(hair_style="crew cut", text="따뜻한 미소")
-    manager.save_look(conn, c.id, UID, look, s)
+    studio = StudioSettings("man", "따뜻한 색 재킷")
+    club_queries.store_studio(conn, c.id, UID, studio)
     preview = w.preview(JobFilter(), 1)[0]
-    assert preview.prompt != before.prompt and preview.man.hair_style == "crew cut"
-    manager.save_look(conn, c.id, UID, StudioLook(), s)
-    assert w.preview(JobFilter(), 1)[0] == before
-    manager.save_look(conn, c.id, UID, look, s)
+    assert preview.job.drafts is None and preview.job.gender_override == "man"
+    assert preview.prompt != before.prompt and studio.prompt in preview.prompt.positive
     outcome = w.run_job(preview.job)
     assert not outcome.held and renderer.prompts[0] == preview.prompt
-    row = conn.execute(
-        "SELECT render, is_current FROM images WHERE id=?", (outcome.image_id,)
-    ).fetchone()
-    assert json.loads(row["render"])["look"] == look.values() and row["is_current"]
+    row = conn.execute("SELECT * FROM images WHERE id=?", (outcome.image_id,)).fetchone()
+    assert json.loads(row["render"])["studio_prompt"] == studio.prompt
+    assert row["is_current"] and row["applied_at"]
 
 
 def test_failed_studio_draw_retries_group_count_and_stays_a_draft(conn, studio_worker):
     w, renderer, tagger = studio_worker
     c, s = w.career, w.settings
-    manager.draw_drafts(conn, c.id, UID, StudioLook(), 4, s)
+    manager.draw_drafts(conn, c.id, UID, StudioSettings("man"), 4, s)
     tagger.default = "sensitive"
     result = w.run_job(w.runnable(JobFilter())[0])
     assert result.status == "failed"
@@ -654,7 +655,7 @@ def test_failed_studio_draw_retries_group_count_and_stays_a_draft(conn, studio_w
     assert conn.execute("SELECT COUNT(*) FROM images WHERE is_current").fetchone()[0] == 0
 
 
-def test_other_staff_never_loads_manager_looks(conn, studio_worker):
+def test_other_staff_never_loads_manager_studio(conn, studio_worker):
     w, _, _ = studio_worker
     manual.generate(conn, w.career.id, [COACH], w.settings)
     queries = []
@@ -665,4 +666,81 @@ def test_other_staff_never_loads_manager_looks(conn, studio_worker):
         w.run_job(job, publish=False)
     finally:
         conn.set_trace_callback(None)
-    assert not any("manager_looks" in q for q in queries)
+    assert not any("SELECT gender, prompt FROM manager_studio" in q for q in queries)
+
+
+def test_applied_order_exclusions_limit_and_revert(conn, world):
+    c, s = world
+    current = add_image(conn, c, s, 20, current=True)
+    with pytest.raises(manual.ManualError) as exc:
+        manager.revert(conn, c.id, UID, s, expected_current=current)
+    assert exc.value.code == "no_previous"
+    candidates = [add_image(conn, c, s, i) for i in range(1, 13)]
+    add_image(conn, c, s, 13, passed=False)
+    conn.execute("UPDATE images SET applied_at=printf('2020-01-%02d', 21-version)")
+    add_image(conn, c, s, 15, held="locked")
+    missing = add_image(conn, c, s, 16)
+    conn.execute("UPDATE images SET applied_at='2025' WHERE id=?", (missing,))
+    path = conn.execute("SELECT master_path FROM images WHERE id=?", (missing,)).fetchone()[0]
+    (s.paths.data_dir / path).unlink()
+
+    def history():
+        return club_queries.human_managers(conn, c.id, s.paths.data_dir, uid=UID)[0]["applied"]
+
+    assert [im["id"] for im in history()] == candidates[:10]
+    with pytest.raises(manual.ManualError) as exc:
+        manager.revert(conn, c.id, UID, s, expected_current=candidates[1])
+    assert exc.value.code == "picture_changed"
+    # The currently selected master was applied more recently than every other picture.
+    conn.execute("UPDATE images SET applied_at='2026' WHERE id=?", (current,))
+    for expected, previous in [(current, candidates[0]), (candidates[0], current)]:
+        chosen = manager.revert(conn, c.id, UID, s, expected_current=expected)
+        assert chosen.image_id == previous == portrait_locks.image_id(conn, c.id, UID)
+        assert manager.publication_state(conn, s, c, UID).state == "published"
+        assert history()[0]["id"] == expected
+
+
+def test_locked_result_leaves_drafts_once_applied(conn, world):
+    c, s = world
+    current = add_image(conn, c, s, 1, current=True)
+    conn.execute("UPDATE images SET applied_at='2020' WHERE id=?", (current,))
+    held = add_image(conn, c, s, 2, held="locked")
+
+    def card():
+        return club_queries.human_managers(conn, c.id, s.paths.data_dir, uid=UID)[0]
+
+    assert [im["id"] for im in card()["drafts_tab"]] == [held]
+    assert card()["applied"] == []
+    manager.choose(conn, c.id, UID, held, s, expected_current=current)
+    assert card()["drafts_tab"] == []
+    assert [im["id"] for im in card()["applied"]] == [current]
+    manager.revert(conn, c.id, UID, s, expected_current=held)
+    assert card()["drafts_tab"] == []
+    assert [im["id"] for im in card()["applied"]] == [held]
+
+
+def test_global_presets(conn, world):
+    c, _ = world
+
+    def refused(code, fn, *args):
+        with pytest.raises(manual.ManualError) as exc:
+            fn(conn, *args)
+        assert exc.value.code == code
+
+    refused("preset_name", manager.create_preset, " ", "x")
+    refused("preset_prompt", manager.create_preset, "Auto", " ")
+    first = manager.create_preset(conn, " Auto ", " 코트  {club}")
+    assert first == {"id": first["id"], "name": "Auto", "prompt": "코트 {club}"}
+    refused("preset_exists", manager.create_preset, "AUTO", "x")
+    others = [manager.create_preset(conn, str(i), "x") for i in range(29)]
+    refused("preset_limit", manager.create_preset, "more", "x")
+    assert manager.list_presets(conn) == [first, *others]
+    manager.delete_preset(conn, first["id"])
+    refused("preset_missing", manager.delete_preset, first["id"])
+    conn.execute(
+        "INSERT INTO careers (key,display_name,fingerprint,created_at,updated_at) VALUES ('new','New','[]','now','now')"
+    )
+    assert manager.list_presets(conn) == others
+    # A career without players can be removed directly with foreign keys enabled.
+    conn.execute("DELETE FROM careers WHERE id != ?", (c.id,))
+    assert manager.list_presets(conn) == others

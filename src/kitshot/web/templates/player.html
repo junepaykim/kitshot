@@ -13,7 +13,7 @@
 {%- endmacro %}
 {% block content %}
 {% if club_back %}<a class="small" href="{{ club_back }}">← {{ t("nav.club") }}</a>{% endif %}
-{% if human_manager %}<a class="button" href="/club/manager/{{ p.unique_id }}/studio?{{ {'career_id': career.id, 'back': club_back or '/club'}|urlencode }}">{{ t("studio.title") }}</a>{% endif %}
+{% if human_manager %}<a class="button" href="/manager?uid={{ p.unique_id }}">{{ t("nav.manager") }}</a>{% endif %}
 {% set cur = d.current %}
 {% set portrait_gender = cur.gender if cur else next_portrait_gender %}
 {# The hero (FEAT-002): the portrait, then who they are, what is happening and what to do. #}

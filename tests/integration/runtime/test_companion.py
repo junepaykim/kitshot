@@ -16,7 +16,7 @@ from fakes import FakeRenderer, FakeTagger, figure
 from PIL import Image
 
 from kitshot.core.job_records import JobFilter
-from kitshot.core.manager_studio import StudioLook
+from kitshot.core.manager_studio import StudioSettings
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db, jobs, masks, publication
 from kitshot.persistence.settings import load_paths, set_overrides
@@ -2092,7 +2092,7 @@ def test_companion_finishes_studio_job_without_mask_or_publication(world, monkey
         worker.settings,
         save_file="career.fm",
     )
-    draw_drafts(conn, career.id, uid, StudioLook(glasses=True), 3, worker.settings)
+    draw_drafts(conn, career.id, uid, StudioSettings("woman", "청색 재킷"), 3, worker.settings)
     with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
         monkeypatch.setattr(cpu.masker, "ready", lambda: True)
         job = draw_and_wait(cpu, worker)

@@ -37,9 +37,6 @@
   data-tpl-unapplied="{{ tr.template('club.summary_unapplied') }}"
   data-tpl-review="{{ tr.template('club.summary_review') }}">
 
-  <div data-refresh="/club/manager/part?{{ {'next': here}|urlencode }}" data-topic="manager" data-rev="{{ manager_rev }}">
-    {% include "_club_manager.html" %}
-  </div>
   <section class="card club-header">
     <div class="club-header-facts">
       {% if game_date %}<time class="muted small" datetime="{{ game_date }}">{{ game_date }}</time>{% endif %}

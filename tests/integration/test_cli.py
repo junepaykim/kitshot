@@ -353,7 +353,7 @@ def test_run_publish_and_status(env: dict[str, Path]) -> None:
 def test_run_reports_held_results(
     env: dict[str, Path], flags: tuple[str, ...], holds: tuple[str, ...]
 ) -> None:
-    from kitshot.core.manager_studio import StudioLook
+    from kitshot.core.manager_studio import StudioSettings
     from kitshot.persistence.settings import load_settings
     from kitshot.pipeline import manager_portrait, manual
 
@@ -375,7 +375,9 @@ def test_run_reports_held_results(
             manual.new_picture(conn, career_id, 1001, settings)
             manual.lock_portrait(conn, career_id, 1001, image_id, settings)
         if "studio" in holds:
-            manager_portrait.draw_drafts(conn, career_id, 4321, StudioLook(), 2, settings)
+            manager_portrait.draw_drafts(
+                conn, career_id, 4321, StudioSettings("woman"), 2, settings
+            )
 
     code, text = run_gpu(env, "run", "--my-club", *flags)
     assert code == 0, text

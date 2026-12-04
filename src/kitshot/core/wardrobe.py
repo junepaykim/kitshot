@@ -13,9 +13,10 @@ the character sheet, so neither is added here.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from kitshot.core.kit_values import COLOURS, Kit
+from kitshot.core.manager_studio import fill_colours
 from kitshot.core.records import is_first_team_manager
 from kitshot.core.traits import POSE, Option, pick
 
@@ -387,12 +388,16 @@ class Outfit:
     home: Kit | None = None
     """The home kit whose colours dress it; the photo prompt words the same clothes."""
 
+    custom: str = ""
+
     @property
     def prop_in_headshot(self) -> bool:
         return self.prop not in HELD_PROPS and self.prop != "wristwatch"
 
     def words(self, *, headshot: bool = False) -> str:
         """Prompt words for the clothes and any visible prop."""
+        if self.custom:
+            return self.custom
         if not headshot:
             return self.text
         text = self.text
@@ -401,11 +406,13 @@ class Outfit:
         return text.replace(", knee-length dress", "")
 
     def describe(self) -> str:
+        if self.custom:
+            return f"{self.role}, custom: {self.custom}"
         return f"{self.role}, {self.look}: {self.text}"
 
     def rank_tags(self) -> dict[str, frozenset[str]]:
         """Ranking only: what was asked for, to the tags that show it was drawn."""
-        return dict(self.rank)
+        return {} if self.custom else dict(self.rank)
 
 
 def track_jacket_words(kit: Kit) -> str:
@@ -450,7 +457,7 @@ def outfit_for(
     image_version: int,
     *,
     previous: PreviousOutfit | None = None,
-    look: str | None = None,
+    custom: str = "",
 ) -> Outfit:
     """The clothes for one picture of a member of my club's staff. Same inputs, same outfit.
 
@@ -469,14 +476,20 @@ def outfit_for(
         previous_look = previous.look or pick(looks, "outfit", base_seed, previous.version, "look")
         if len(looks) > 1:
             looks.pop(previous_look, None)
-    look_name = look if look in LOOKS else pick(looks, "outfit", base_seed, image_version, "look")
+    look_name = pick(looks, "outfit", base_seed, image_version, "look")
     prop_name = pick(_weighted(role.props), "outfit", base_seed, image_version, "prop")
     tones = {t: Option(t) for t in LOOKS[look_name].tones}
     if previous and previous_look == look_name and len(tones) > 1:
         last_tone = previous.tone or pick(tones, "outfit", base_seed, previous.version, "tone")
         tones.pop(last_tone, None)
     tone = pick(tones, "outfit", base_seed, image_version, "tone") if tones else None
-    return dress(home, role_name, look_name, prop_name, tone)
+    outfit = dress(home, role_name, look_name, prop_name, tone)
+    if custom:
+        words = fill_colours(
+            custom, COLOURS[home.shirt[0]].words, COLOURS[accent_colour(home)].words
+        )
+        return replace(outfit, custom=words)
+    return outfit
 
 
 def media_pose(outfit: Outfit, base_seed: int, image_version: int) -> str:

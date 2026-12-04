@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "_page.html" import page_head %}
+{% from "_icons.html" import info %}
+{% from "_custom_portraits.html" import editor with context %}
+{% block title %}{{ t("manager.title") }}{% endblock %}
+{% block head %}{{ page_head(t("manager.title")) }}{% endblock %}
+{% block content %}
+{% if not m %}<p class="muted">{{ t("manager.none") }}</p>
+{% else %}
+{% if managers|length > 1 %}
+<nav class="pills" aria-label="{{ tr('nav.manager') }}">
+  {% for manager in managers %}
+  <a href="/manager?uid={{ manager.unique_id }}"{{ ' aria-current=page class=on' if manager.unique_id == m.unique_id }}>{{ manager.name }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
+<div data-manager-page>
+  <p data-club-toast role="status" hidden></p>
+  <div data-refresh="/manager/part?uid={{ m.unique_id }}&amp;career_id={{ career.id }}" data-topic="manager" data-rev="{{ manager_rev }}">
+    {% include "_my_manager_cards.html" %}
+  </div>
+  <section class="card" id="manager-studio">
+    <h2>{{ t("manager.studio") }}</h2>
+    <form action="{{ base }}/draw" method="post" data-studio-action>
+      {% include "_player_action_fields.html" %}
+      <input type="hidden" name="next" value="{{ here }}">
+      <fieldset class="segmented">
+        <legend>{{ t("manager.gender") }}</legend>
+        {% for value in ("man", "woman") %}
+        <label><input type="radio" name="gender" value="{{ value }}"{{ " checked" if value == gender }}>{{ t("manager." ~ value) }}</label>
+        {% endfor %}
+      </fieldset>
+      <small>{{ t("manager.save_default", gender=t("manager.save_unknown" if m.female is none else "manager.woman" if m.female else "manager.man")) }}</small>
+      <fieldset>
+        <legend>{{ t("manager.presets") }}</legend>
+        {% for preset in presets %}
+          <button type="button" data-preset-prompt="{{ preset.prompt }}"{{ " data-builtin" if preset.builtin }}
+            aria-pressed="{{ 'true' if preset.prompt == m.studio_prompt else 'false' }}">{{ preset.name }}</button>
+          {% if not preset.builtin %}<button form="delete-preset-{{ preset.id }}" aria-label="{{ tr('manager.preset_delete') }} · {{ preset.name }}">×</button>{% endif %}
+        {% endfor %}
+        <label><input name="name" maxlength="24" aria-label="{{ tr('manager.preset_name') }}" placeholder="{{ tr('manager.preset_name') }}"></label>
+        <button formaction="/manager/presets" data-save-preset>{{ t("manager.preset_save") }}</button>
+      </fieldset>
+      <label class="studio-text">{{ t("manager.prompt") }}
+        <textarea name="prompt" maxlength="300" rows="3" data-saved="{{ m.studio_prompt }}" placeholder="{{ tr('manager.prompt_placeholder') }}">{{ m.studio_prompt }}</textarea>
+      </label>
+      {{ info(t("manager.prompt_tip", club="{club}", accent="{accent}")) }}
+      <button type="button" data-prompt-reset>{{ t("manager.prompt_reset") }}</button>
+      <div class="studio-actions">
+        <label>{{ t("manager.count") }} <select name="drafts">{% for n in (2, 3, 4) %}<option value="{{ n }}"{{ " selected" if n == 4 }}>{{ n }}</option>{% endfor %}</select></label>
+        <fieldset class="segmented">
+          <legend>{{ t("manager.face") }}</legend>
+          <label><input type="radio" name="face" value="keep" checked>{{ t("manager.face_keep") }}</label>
+          <label><input type="radio" name="face" value="new">{{ t("manager.face_new") }}</label>
+        </fieldset>
+        <button class="primary" data-draw{{ " disabled" if m.pin == "never" or m.custom_portrait or m.job_status == "running" }}>{{ t("manager.draw") }}</button>
+      </div>
+    </form>
+    <div data-draw-status>{% include "_manager_draw_status.html" %}</div>
+    {% for preset in presets if not preset.builtin %}
+    <form id="delete-preset-{{ preset.id }}" method="post" action="/manager/presets/{{ preset.id }}/delete">
+      {% include "_player_action_fields.html" %}<input type="hidden" name="next" value="{{ here }}">
+    </form>
+    {% endfor %}
+  </section>
+</div>
+{{ editor(career) }}
+{% endif %}
+{% endblock %}

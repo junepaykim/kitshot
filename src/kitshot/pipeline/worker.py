@@ -744,8 +744,8 @@ class Worker:
             "prompt": prompt,
             "aspect": aspect,
         }
-        if portrait.look and not portrait.look.is_empty:
-            context["look"] = portrait.look.values()
+        if portrait.studio_prompt:
+            context["studio_prompt"] = portrait.studio_prompt
         if job.season_outfit and isinstance(wear, Outfit):
             context.update(season_outfit=True, outfit_tone=wear.tone)
         if winner is None:
@@ -810,13 +810,19 @@ class Worker:
     def _prepare_portrait(
         self, job: Job, sheet: CharacterSheet, man: ManSheet | None, gender: str
     ) -> _PreparedPortrait:
-        look = None
-        if job.staff_job == HUMAN_MANAGER_JOB:
-            saved = club_queries.manager_look(self.conn, self.career.id, job.unique_id)
-            if not saved.is_empty:
-                look = saved.for_gender(gender)
+        prompt = ""
+        if job.staff and job.staff_job == HUMAN_MANAGER_JOB:
+            prompt = club_queries.studio_settings(self.conn, self.career.id, job.unique_id).prompt
         return prepare_portrait(
-            self.settings, self.kits, self.career, self.images, job, sheet, man, gender, look=look
+            self.settings,
+            self.kits,
+            self.career,
+            self.images,
+            job,
+            sheet,
+            man,
+            gender,
+            studio_prompt=prompt,
         )
 
     def _setup(

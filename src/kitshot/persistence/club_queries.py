@@ -15,14 +15,14 @@ they play elsewhere, as reclassification derives it.
 from __future__ import annotations
 
 import json
-import logging
 import sqlite3
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from kitshot.core.domain import display_job_kind
-from kitshot.core.manager_studio import StudioLook
+from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.persistence import image_checks
 from kitshot.persistence.player_queries import (
@@ -379,18 +379,46 @@ def old_kit_uids(
     return [r[0] for r in rows]
 
 
-def manager_look(conn: sqlite3.Connection, career_id: int, uid: int) -> StudioLook:
+def studio_settings(conn: sqlite3.Connection, career_id: int, uid: int) -> StudioSettings:
     row = conn.execute(
-        "SELECT look FROM manager_looks WHERE career_id=? AND unique_id=?", (career_id, uid)
+        "SELECT gender, prompt FROM manager_studio WHERE career_id=? AND unique_id=?",
+        (career_id, uid),
     ).fetchone()
-    if row:
-        try:
-            return StudioLook.from_json(row[0])
-        except (ValueError, TypeError, RecursionError):
-            logging.getLogger(__name__).warning(
-                "Invalid stored manager look for %s/%s", career_id, uid
-            )
-    return StudioLook()
+    return StudioSettings(*row) if row else StudioSettings()
+
+
+def store_studio(
+    conn: sqlite3.Connection, career_id: int, uid: int, studio: StudioSettings
+) -> None:
+    conn.execute(
+        "INSERT INTO manager_studio (career_id,unique_id,gender,prompt,updated_at) VALUES (?,?,?,?,?)"
+        " ON CONFLICT(career_id,unique_id) DO UPDATE SET gender=excluded.gender,"
+        " prompt=excluded.prompt, updated_at=excluded.updated_at",
+        (career_id, uid, studio.gender, studio.prompt, datetime.now(UTC).isoformat()),
+    )
+
+
+def applied_history(
+    conn: sqlite3.Connection, career_id: int, uid: int, data_dir: Path, *, limit: int = 10
+) -> list[dict]:
+    rows = conn.execute(
+        "SELECT i.* FROM images i WHERE i.career_id=? AND i.unique_id=? AND i.is_current=0"
+        f" AND i.applied_at IS NOT NULL AND {image_checks.PASSED_SQL}"
+        " ORDER BY i.applied_at DESC, i.id DESC",
+        (career_id, uid),
+    )
+    history = []
+    for row in rows:
+        check = image_checks.json_record(row["check_result"])
+        render = image_checks.json_record(row["render"])
+        passed = image_checks.selected_master_passed(row, check, render, data_dir, restoring=True)
+        if image_checks.history_restorable(
+            data_dir, current=False, qc_passed=passed, master_path=row["master_path"]
+        ):
+            history.append({key: row[key] for key in ("id", "version", "seed", "applied_at")})
+            if len(history) == limit:
+                break
+    return history
 
 
 def human_managers(
@@ -399,12 +427,11 @@ def human_managers(
     data_dir: Path,
     *,
     uid: int | None = None,
-    studio: bool = False,
 ) -> list[dict]:
     """All present human managers, with the current selection and checked alternatives."""
     rows = conn.execute(
         "SELECT p.career_id, p.unique_id, p.name, p.club_id, c.name AS club, p.age,"
-        " p.nation, p.female, p.is_staff, p.media_role, c.gender AS club_gender, j.drafts,"
+        " ms.gender AS gender_override, COALESCE(ms.prompt, '') AS studio_prompt, p.nation, p.female, p.is_staff, p.media_role, c.gender AS club_gender, j.drafts,"
         " p.in_scope, p.pin, p.group_name, pl.image_id AS locked_image_id,"
         " cp.unique_id IS NOT NULL AS custom_portrait, cp.published IS 1 AS custom_published,"
         " cp.digest AS custom_digest, j.status AS job_status, j.kind AS job_kind,"
@@ -415,7 +442,8 @@ def human_managers(
         + _JOINS["c"]
         + _JOINS["cp"]
         + _JOINS["j"]
-        + " LEFT JOIN portrait_locks pl ON pl.career_id=p.career_id AND pl.unique_id=p.unique_id"
+        + " LEFT JOIN manager_studio ms ON ms.career_id=p.career_id AND ms.unique_id=p.unique_id"
+        " LEFT JOIN portrait_locks pl ON pl.career_id=p.career_id AND pl.unique_id=p.unique_id"
         " WHERE p.career_id=? AND p.present=1 AND p.is_staff=1 AND p.staff_job=?"
         + (" AND p.unique_id=?" if uid is not None else "")
         + " ORDER BY p.name COLLATE NOCASE, p.unique_id",
@@ -426,15 +454,14 @@ def human_managers(
             r,
             job_display_kind=display_job_kind(r["job_kind"], r["job_manual"]),
             current=None,
-            history=[],
-            studio_images=[],
+            drafts_tab=[],
         )
         for r in rows
     }
     if managers:
         images = conn.execute(
             "SELECT * FROM images WHERE career_id=? AND unique_id IN (SELECT value FROM json_each(?))"
-            " ORDER BY unique_id, version DESC",
+            " AND (is_current=1 OR held IN ('locked', 'studio')) ORDER BY unique_id, version DESC",
             (career_id, json.dumps(list(managers))),
         )
         for row in images:
@@ -444,7 +471,7 @@ def human_managers(
                 row, check, render, data_dir, restoring=True
             )
             manager = managers[row["unique_id"]]
-            if studio and row["held"] == "studio" and passed and check:
+            if row["held"] == "studio" and passed and check:
                 candidates = [
                     c
                     for c in check.get("candidates", [])
@@ -452,10 +479,11 @@ def human_managers(
                     and image_checks.source_path(row["master_path"], row["version"], c)
                 ]
                 if candidates:
-                    manager["studio_images"].append(
+                    manager["drafts_tab"].append(
                         {
                             "id": row["id"],
                             "version": row["version"],
+                            "held": "studio",
                             "candidates": candidates,
                             "chosen": check.get("chosen"),
                             "current": bool(row["is_current"]),
@@ -474,15 +502,18 @@ def human_managers(
                         "restored_at",
                     )
                 } | {"qc_passed": passed}
-            elif image_checks.history_restorable(
-                data_dir, current=False, qc_passed=passed, master_path=row["master_path"]
-            ):
-                manager["history"].append(
-                    {key: row[key] for key in ("id", "version", "created_at", "held", "reason")}
-                    | {
-                        "display_kind": "season_outfit"
-                        if (render or {}).get("season_outfit")
-                        else row["reason"]
-                    }
+            elif (
+                row["held"] == "locked"
+                and row["applied_at"] is None
+                and image_checks.history_restorable(
+                    data_dir, current=False, qc_passed=passed, master_path=row["master_path"]
                 )
+            ):
+                manager["drafts_tab"].append(
+                    {key: row[key] for key in ("id", "version", "seed", "held")}
+                )
+        for manager in managers.values():
+            applied = applied_history(conn, career_id, manager["unique_id"], data_dir)
+            manager["applied"] = applied
+            manager["revert_target"] = applied[0] if applied else None
     return list(managers.values())

@@ -10,14 +10,9 @@ from kitshot.core.age import age_wording
 from kitshot.core.job_records import Career, Job
 from kitshot.core.kit_values import Kit, KitSource, KitTable
 from kitshot.core.man_traits import ManSheet
-from kitshot.core.manager_studio import (
-    MAN_HAIR_STYLES,
-    StudioLook,
-    apply_to_man_sheet,
-    apply_to_sheet,
-)
+from kitshot.core.manager_studio import normalize_prompt
 from kitshot.core.prompt import Prompt, Wear
-from kitshot.core.records import is_first_team_manager
+from kitshot.core.records import HUMAN_MANAGER_JOB, is_first_team_manager
 from kitshot.core.settings_values import RENDER_SIZES, MyClubSettings, Settings
 from kitshot.core.shoot import (
     DEFAULT_BACKDROP,
@@ -71,7 +66,7 @@ class _PreparedPortrait:
     """The resolved gender recorded with the picture."""
     sheet: CharacterSheet
     man: ManSheet | None
-    look: StudioLook | None
+    studio_prompt: str
 
 
 def setup_portrait(
@@ -84,28 +79,9 @@ def setup_portrait(
     man: ManSheet | None = None,
     previous: PreviousOutfit | None = None,
     *,
-    look: StudioLook | None = None,
+    studio_prompt: str = "",
 ) -> Setup:
     """Select a player shoot or a staff/media outfit with its role's pose and backdrop."""
-    setup, _, _ = _prepare_setup(settings, kits, career, job, sheet, version, man, previous, look)
-    return setup
-
-
-def _prepare_setup(
-    settings: Settings,
-    kits: KitTable,
-    career: Career,
-    job: Job,
-    sheet: CharacterSheet,
-    version: int,
-    man: ManSheet | None,
-    previous: PreviousOutfit | None,
-    look: StudioLook | None,
-) -> tuple[Setup, CharacterSheet, ManSheet | None]:
-    if look is not None:
-        sheet = apply_to_sheet(sheet, look)
-        if man is not None:
-            man = apply_to_man_sheet(man, look)
     if job.staff or job.media_role:
         manager = job.staff and is_first_team_manager(job.staff_job)
         home, source = kits.kit_for(job.target_club_id, False)
@@ -116,7 +92,7 @@ def _prepare_setup(
             sheet.base_seed,
             version,
             previous=previous,
-            look=look.outfit if look and job.staff else None,
+            custom=studio_prompt if job.staff and job.staff_job == HUMAN_MANAGER_JOB else "",
         )
         pose = (
             media_pose(outfit, sheet.base_seed, version)
@@ -125,14 +101,9 @@ def _prepare_setup(
         )
         backdrop = DEFAULT_BACKDROP
         if settings.style.framing == "varied":
-            # Ordinary staff shoots use the character sheet's colour. A men's hairstyle
-            # preset needs the colour actually drawn, including greying or a shaved head.
-            hair = sheet.hair_colour
-            if man is not None and look and look.hair_style in MAN_HAIR_STYLES:
-                hair = shoot_hair(sheet, man, job.age)
-            avoid = clothes_families(home) | HAIR_FAMILIES.get(hair, frozenset())
+            avoid = clothes_families(home) | HAIR_FAMILIES.get(sheet.hair_colour, frozenset())
             backdrop = pick_backdrop(sheet.base_seed, version, avoid)
-        return Setup(outfit, pose, backdrop, source), sheet, man
+        return Setup(outfit, pose, backdrop, source)
     kit, source = kits.kit_for(job.target_club_id, job.goalkeeper)
     home: Kit = kit
     if job.goalkeeper:
@@ -146,7 +117,7 @@ def _prepare_setup(
         age=job.age,
         game_date=career.game_date,
     )
-    return Setup(shoot.wear, shoot.pose, shoot.backdrop, source, shoot), sheet, man
+    return Setup(shoot.wear, shoot.pose, shoot.backdrop, source, shoot)
 
 
 def prepare_portrait(
@@ -159,7 +130,7 @@ def prepare_portrait(
     man: ManSheet | None,
     gender: str,
     *,
-    look: StudioLook | None = None,
+    studio_prompt: str = "",
 ) -> _PreparedPortrait:
     """Choose the next picture's setup and prompt without assigning a sheet or rendering.
 
@@ -176,8 +147,11 @@ def prepare_portrait(
         media=job.media_role is not None,
     )
     previous = images.current_outfit(job.unique_id) if job.season_outfit else None
-    setup, sheet, man = _prepare_setup(
-        settings, kits, career, job, sheet, version, man, previous, look
+    studio_prompt = (
+        normalize_prompt(studio_prompt) if job.staff and job.staff_job == HUMAN_MANAGER_JOB else ""
+    )
+    setup = setup_portrait(
+        settings, kits, career, job, sheet, version, man, previous, studio_prompt=studio_prompt
     )
     if style.framing == "face":
         setup = replace(setup, pose="")
@@ -197,9 +171,10 @@ def prepare_portrait(
             my_club=my_club,
             framing=style.framing,
             image_version=version,
-            extra=look.text if look else "",
         )
-    return _PreparedPortrait(version, wording, setup, my_club, prompt, gender, sheet, man, look)
+    return _PreparedPortrait(
+        version, wording, setup, my_club, prompt, gender, sheet, man, studio_prompt
+    )
 
 
 def build_image_record(

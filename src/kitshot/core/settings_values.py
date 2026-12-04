@@ -411,9 +411,16 @@ class StyleSettings:
     framing: str = "face"
 
     def portrait_gender(
-        self, *, staff_or_media: bool, female: bool | None, club_gender: str | None = None
+        self,
+        *,
+        staff_or_media: bool,
+        female: bool | None,
+        club_gender: str | None = None,
+        override: str | None = None,
     ) -> str:
         """Players without a gender flag fall back to their team's gender."""
+        if override in (MAN, WOMAN):
+            return override
         choice = self.staff_gender if staff_or_media else self.player_gender
         if choice == "in_game":
             if female is None:

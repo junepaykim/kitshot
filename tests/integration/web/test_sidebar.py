@@ -20,7 +20,17 @@ from kitshot.persistence import db
 from kitshot.runtime.contracts import SyncControl, SyncStatus, WorkerControl, WorkerStatus
 from kitshot.runtime.worker_service import WorkerService
 
-PAGES = ("/", "/club", "/gallery", "/players", "/review", "/log", "/settings", "/settings/advanced")
+PAGES = (
+    "/",
+    "/club",
+    "/manager",
+    "/gallery",
+    "/players",
+    "/review",
+    "/log",
+    "/settings",
+    "/settings/advanced",
+)
 
 
 @pytest.fixture
@@ -148,6 +158,7 @@ def test_two_menu_groups(setup: tuple[TestClient, WorkerService]) -> None:
     assert order == [
         "/",
         "/club",
+        "/manager",
         "/gallery",
         "/players",
         "/review",

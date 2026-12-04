@@ -22,6 +22,7 @@
   <nav aria-label="{{ t('nav.label') }}">
     <a href="/" class="{{ 'on' if path == '/' }}" title="{{ t('nav.dashboard') }}">{{ icon("dashboard") }}<span class="label">{{ t("nav.dashboard") }}</span>{% if side.state %}<span class="dot-state state-{{ side.state }}" title="{{ t('worker.state.' ~ side.state) }}"></span>{% endif %}</a>
     <a href="/club" class="{{ 'on' if path.startswith('/club') }}" title="{{ t('nav.club') }}">{{ icon("club") }}<span class="label">{{ t("nav.club") }}</span></a>
+    <a href="/manager" class="{{ 'on' if path.startswith('/manager') }}" title="{{ t('nav.manager') }}">{{ icon("manager") }}<span class="label">{{ t("nav.manager") }}</span></a>
     <a href="/gallery" class="{{ 'on' if path == '/gallery' }}" title="{{ t('nav.gallery') }}">{{ icon("pictures") }}<span class="label">{{ t("nav.gallery") }}</span></a>
     <a href="/players" class="{{ 'on' if path.startswith('/players') }}" title="{{ t('nav.players') }}">{{ icon("players") }}<span class="label">{{ t("nav.players") }}</span></a>
     <a href="/review" class="{{ 'on' if path == '/review' }}" title="{{ t('nav.review') }}">{{ icon("review") }}<span class="label">{{ t("nav.review") }}</span>{% if side.review %}<span class="count badge badge-count">{{ side.review|num }}</span>{% endif %}</a>

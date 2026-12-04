@@ -153,7 +153,7 @@ def test_upgrade_adds_empty_facts_and_preserves_rows(
                 "SELECT youth_coach_only, outfit_requires_youth_squad FROM players"
             ).fetchone()
         ) == (int(version >= 28), int(version >= 28))
-        assert upgraded.execute("SELECT * FROM manager_looks").fetchall() == []
+        assert upgraded.execute("SELECT * FROM manager_studio").fetchall() == []
         assert upgraded.execute("SELECT drafts FROM jobs").fetchone()[0] is None
         locks = upgraded.execute(
             "SELECT career_id, unique_id, image_id, locked_at FROM portrait_locks"
@@ -253,7 +253,7 @@ def test_media_id_repair_moves_lock_or_clears_retired_selection(tmp_path, occupi
         conn.execute("UPDATE players SET is_staff=0, media_role='journalist'")
         conn.execute("UPDATE images SET is_current=1")
         conn.execute("INSERT INTO portrait_locks VALUES (?,?,?,'now')", (cid, uid, image))
-        conn.execute("INSERT INTO manager_looks VALUES (?,?,'{}','today')", (cid, uid))
+        conn.execute("INSERT INTO manager_studio VALUES (?,?,NULL,'','today')", (cid, uid))
         if occupied:
             conn.execute(
                 "INSERT INTO custom_portraits(career_id,unique_id,digest,png) VALUES(?,?,?,?)",
@@ -262,7 +262,7 @@ def test_media_id_repair_moves_lock_or_clears_retired_selection(tmp_path, occupi
         conn.execute("DROP TABLE journalist_pack_repairs")
     with closing(db.connect(path)) as repaired:
         locks = list(map(tuple, repaired.execute("SELECT unique_id,image_id FROM portrait_locks")))
-        looks = [r[0] for r in repaired.execute("SELECT unique_id FROM manager_looks")]
+        looks = [r[0] for r in repaired.execute("SELECT unique_id FROM manager_studio")]
         assert looks == ([] if occupied else [uid + 1])
         assert locks == ([] if occupied else [(uid + 1, image)])
         assert repaired.execute("SELECT is_current FROM images WHERE id=?", (image,)).fetchone()[
@@ -270,3 +270,39 @@ def test_media_id_repair_moves_lock_or_clears_retired_selection(tmp_path, occupi
         ] == int(not occupied)
         repaired.execute("DELETE FROM images WHERE id=?", (image,))
         assert repaired.execute("SELECT * FROM portrait_locks").fetchall() == []
+
+
+def test_v29_backfills_only_previously_applied_pictures(tmp_path):
+    path = tmp_path / "schema29.db"
+    with closing(sqlite3.connect(path)) as old:
+        old.executescript(SCHEMA_V29)
+        populate_v18(old)
+        old.execute("PRAGMA user_version=29")
+        for version, restored, held, evidence in [
+            (2, "restored", "locked", '{"passed":true}'),
+            (3, None, "locked", '{"passed":true}'),
+            (4, None, None, '{"passed":false}'),
+            (5, None, None, '{"passed":true}'),
+            (6, None, None, '{"passed":1}'),
+            (7, None, None, "invalid"),
+        ]:
+            old.execute(
+                "INSERT INTO images (career_id,unique_id,version,reason,group_name,model,prompt,"
+                "negative_prompt,seed,is_current,created_at,restored_at,held,check_result)"
+                " SELECT career_id,unique_id,?,reason,group_name,model,prompt,negative_prompt,seed,"
+                "0,'created',?,?,? FROM images WHERE id=1",
+                (version, restored, held, evidence),
+            )
+        old.commit()
+    with closing(db.connect(path)) as conn:
+        assert [r[0] for r in conn.execute("SELECT applied_at FROM images ORDER BY version")] == [
+            "2026-01-01",
+            "restored",
+            None,
+            None,
+            "created",
+            None,
+            None,
+        ]
+        assert conn.execute("SELECT * FROM studio_presets").fetchall() == []
+        assert conn.execute("SELECT * FROM manager_studio").fetchall() == []

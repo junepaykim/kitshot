@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from xml.parsers import expat
 
 from kitshot.core.classify import Group
 from kitshot.core.job_records import Career
-from kitshot.core.manager_studio import StudioLook
+from kitshot.core.manager_studio import (
+    GENDERS,
+    MAX_CUSTOM_PRESETS,
+    StudioSettings,
+    normalize_preset_name,
+    normalize_prompt,
+)
 from kitshot.core.settings_values import Settings
-from kitshot.persistence import jobs, portrait_locks, publication
-from kitshot.persistence.db import active_career_id
+from kitshot.persistence import club_queries, jobs, portrait_locks, publication, studio_presets
+from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.image_store import manual_encode_lock
 from kitshot.pipeline import manual
 from kitshot.pipeline import publish as publisher
@@ -156,35 +161,6 @@ class ManagerAction:
     publication: publisher.PublishReport | None = None
 
 
-def _store_look(conn: sqlite3.Connection, career_id: int, uid: int, look: StudioLook) -> None:
-    if look.is_empty:
-        conn.execute(
-            "DELETE FROM manager_looks WHERE career_id=? AND unique_id=?", (career_id, uid)
-        )
-        return
-    conn.execute(
-        "INSERT INTO manager_looks (career_id, unique_id, look, updated_at) VALUES (?,?,?,?)"
-        " ON CONFLICT(career_id, unique_id) DO UPDATE SET look=excluded.look,"
-        " updated_at=excluded.updated_at WHERE manager_looks.look != excluded.look",
-        (career_id, uid, look.to_json(), datetime.now(UTC).isoformat()),
-    )
-
-
-def save_look(
-    conn: sqlite3.Connection,
-    career_id: int,
-    uid: int,
-    look: StudioLook,
-    settings: Settings,
-    *,
-    active_only: bool = True,
-    read_settings: SettingsReader | None = None,
-) -> None:
-    with _action_transaction(conn, career_id, active_only, settings, read_settings):
-        _player(conn, career_id, uid, manager_only=True)
-        _store_look(conn, career_id, uid, look)
-
-
 def _require_enabled(p: sqlite3.Row) -> None:
     if p["pin"] == "never":
         raise manual.ManualError("Enable manager portraits first.", "enable_manager_first")
@@ -194,7 +170,7 @@ def draw_drafts(
     conn: sqlite3.Connection,
     career_id: int,
     uid: int,
-    look: StudioLook,
+    studio: StudioSettings,
     drafts: int,
     settings: Settings,
     *,
@@ -206,6 +182,8 @@ def draw_drafts(
         p = _player(conn, career_id, uid, manager_only=True)
         if type(drafts) is not int or not 2 <= drafts <= 4:
             raise manual.ManualError("Choose between 2 and 4 drafts.", "draft_count")
+        if studio.gender not in GENDERS:
+            raise manual.ManualError("Choose a gender.", "studio_gender")
         _require_enabled(p)
         _require_idle(p)
         if why := _refusal(p):
@@ -215,7 +193,7 @@ def draw_drafts(
         ).fetchone()
         kind = "initial" if not has_sheet else "reroll" if new_face else "redraw"
         group = current_group(conn, career_id, uid, current) or p["image_group"] or Group.A
-        _store_look(conn, career_id, uid, look)
+        club_queries.store_studio(conn, career_id, uid, studio)
         jobs.queue_manual(
             conn,
             career_id,
@@ -394,9 +372,46 @@ def choose(
             active_only=active_only,
             read_settings=read_settings,
         )
+    return _choose(
+        conn, career_id, uid, image_id, settings, expected_current, active_only, read_settings
+    )
+
+
+def revert(
+    conn: sqlite3.Connection,
+    career_id: int,
+    uid: int,
+    settings: Settings,
+    *,
+    expected_current: int | None,
+    active_only: bool = True,
+    read_settings: SettingsReader | None = None,
+) -> ManagerAction:
+    return _choose(
+        conn, career_id, uid, None, settings, expected_current, active_only, read_settings
+    )
+
+
+def _choose(
+    conn: sqlite3.Connection,
+    career_id: int,
+    uid: int,
+    image_id: int | None,
+    settings: Settings,
+    expected_current: int | None,
+    active_only: bool,
+    read_settings: SettingsReader | None,
+) -> ManagerAction:
     with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
         p = _player(conn, career_id, uid, manager_only=True)
         require_selection(p, expected_current)
+        if image_id is None:
+            previous = club_queries.applied_history(
+                conn, career_id, uid, current.paths.data_dir, limit=1
+            )
+            if not previous:
+                raise manual.ManualError("There is no previous picture.", "no_previous")
+            image_id = previous[0]["id"]
         version = _restore_selection(conn, career_id, uid, image_id, current, p, lock=True)
         _pin_explicit_choice(conn, career_id, uid, current)
         key = conn.execute("SELECT key FROM careers WHERE id=?", (career_id,)).fetchone()[0]
@@ -446,3 +461,28 @@ def publish(
     return ManagerAction(
         uid, expected_image_id if isinstance(expected_image_id, int) else None, publication=report
     )
+
+
+def list_presets(conn: sqlite3.Connection) -> list[dict]:
+    return studio_presets.list_custom(conn)
+
+
+def create_preset(conn: sqlite3.Connection, name: str, prompt: str) -> dict:
+    name, prompt = normalize_preset_name(name), normalize_prompt(prompt)
+    if not name:
+        raise manual.ManualError("Enter a preset name.", "preset_name")
+    if not prompt:
+        raise manual.ManualError("An empty prompt can't be saved as a preset.", "preset_prompt")
+    with transaction(conn):
+        saved = list_presets(conn)
+        if any(p["name"].casefold() == name.casefold() for p in saved):
+            raise manual.ManualError("A preset with this name exists.", "preset_exists")
+        if len(saved) >= MAX_CUSTOM_PRESETS:
+            raise manual.ManualError("Too many presets.", "preset_limit", count=MAX_CUSTOM_PRESETS)
+        return studio_presets.insert(conn, name, prompt)
+
+
+def delete_preset(conn: sqlite3.Connection, preset_id: int) -> None:
+    with transaction(conn):
+        if not studio_presets.delete(conn, preset_id):
+            raise manual.ManualError("Preset not found.", "preset_missing")

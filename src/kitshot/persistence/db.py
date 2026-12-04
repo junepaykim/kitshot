@@ -426,12 +426,24 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
     """,
     30: """
         ALTER TABLE jobs ADD COLUMN drafts INTEGER CHECK (drafts IN (2, 3, 4));
-        CREATE TABLE manager_looks (
+        ALTER TABLE images ADD COLUMN applied_at TEXT;
+        UPDATE images SET applied_at = COALESCE(restored_at, created_at)
+         WHERE is_current = 1 OR restored_at IS NOT NULL OR (held IS NULL AND
+               CASE WHEN json_valid(check_result)
+                    THEN json_type(check_result, '$.passed') END = 'true');
+        CREATE TABLE manager_studio (
             career_id INTEGER NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
             unique_id INTEGER NOT NULL CHECK (unique_id BETWEEN 1 AND 4294967295),
-            look TEXT NOT NULL,
+            gender TEXT CHECK (gender IN ('man', 'woman')),
+            prompt TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL,
             PRIMARY KEY (career_id, unique_id)
+        );
+        CREATE TABLE studio_presets (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            prompt TEXT NOT NULL,
+            created_at TEXT NOT NULL
         );
     """,
 }
@@ -596,7 +608,7 @@ MEDIA_ID_REPAIRS = (
     MediaIdRepair("journalist_pack_repairs", "journalist"),  # 2026-12-01
 )
 
-_HISTORY_TABLES = ("players", "traits", "images", "jobs", "portrait_locks", "manager_looks")
+_HISTORY_TABLES = ("players", "traits", "images", "jobs", "portrait_locks", "manager_studio")
 
 
 def _unapplied_media_repairs(conn: sqlite3.Connection) -> dict[str, str]:
@@ -648,7 +660,7 @@ def _repair_media_ids(conn: sqlite3.Connection) -> None:
         ).rowcount
         if occupied:
             conn.execute("DELETE FROM portrait_locks WHERE career_id = ? AND unique_id = ?", key)
-            conn.execute("DELETE FROM manager_looks WHERE career_id = ? AND unique_id = ?", key)
+            conn.execute("DELETE FROM manager_studio WHERE career_id = ? AND unique_id = ?", key)
             # Preserve both histories. A different person already owns the game's portrait slot.
             conn.execute(
                 "UPDATE players SET present = 0, in_scope = 0, group_name = NULL, tracked = 0"

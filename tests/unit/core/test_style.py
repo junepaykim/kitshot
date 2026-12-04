@@ -8,14 +8,21 @@ import pytest
 
 from kitshot.core import woman_photo
 from kitshot.core.kit_values import Kit
-from kitshot.core.man_prompt import PHOTO_NEGATIVE, anime_prompt, photo_prompt
+from kitshot.core.man_prompt import (
+    PHOTO_NEGATIVE,
+    anime_prompt,
+    outfit_sentence,
+    photo_prompt,
+    prop_sentence,
+)
 from kitshot.core.man_traits import HAIR_COLOUR as MAN_HAIR_COLOUR
 from kitshot.core.man_traits import ManSheet, drawn, sample_man_sheet
 from kitshot.core.prompt import build_prompt
-from kitshot.core.settings_values import IMAGE_MODELS, MODEL_CHOICES, MyClubSettings
+from kitshot.core.settings_values import IMAGE_MODELS, MODEL_CHOICES, MyClubSettings, StyleSettings
 from kitshot.core.shoot import DEFAULT_BACKDROP, HAIR_FAMILIES, Backdrop, Pose
 from kitshot.core.style import portrait_prompt, shoot_hair
 from kitshot.core.traits import CharacterSheet, sample_sheet
+from kitshot.core.wardrobe import HELD_PROPS, dress, outfit_for
 
 SHEET = sample_sheet("career", 7, 1, height_cm=180, strength=12)
 MAN = sample_man_sheet("career", 7, 1, nation=765)
@@ -45,19 +52,6 @@ def test_the_choices_are_the_models() -> None:
     assert [m for m in MODEL_CHOICES if IMAGE_MODELS[m].photo] == ["realvis", "zimage_turbo"]
     assert [m for m in MODEL_CHOICES if not IMAGE_MODELS[m].reference] == ["zimage_turbo"]
     assert [m for m in MODEL_CHOICES if not IMAGE_MODELS[m].negative] == ["zimage_turbo"]
-
-
-@pytest.mark.parametrize("model", MODEL_CHOICES)
-@pytest.mark.parametrize("gender", ["man", "woman"])
-def test_extra_reaches_every_selected_model_and_gender(model: str, gender: str) -> None:
-    base = prompt(model, gender)
-    assert base is not None and base == prompt(model, gender, extra="")
-    result = prompt(model, gender, extra="은빛 단추")
-    assert result is not None
-    segment = "은빛 단추. " if IMAGE_MODELS[model].photo else "은빛 단추, "
-    assert result.positive.count(segment) == 1
-    assert result.positive.replace(segment, "") == base.positive
-    assert result.negative == base.negative
 
 
 @pytest.mark.parametrize("my_club", [None, MY_CLUB])
@@ -180,3 +174,42 @@ def test_womens_fm_shades_use_the_selected_models_colour_words() -> None:
             assert result.positive.startswith("1girl, solo, safe, ")
             assert "brown hair, russet auburn hair" in result.positive
             assert "dark-skinned female" not in result.positive
+
+
+@pytest.mark.parametrize("model", MODEL_CHOICES)
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("prop", ["microphone", "lanyard"])
+def test_studio_prompt_replaces_only_clothes_and_props(model, gender, prop):
+    home = Kit(shirt=("white", "navy"))
+    args = (home, "manager", 42, 1234, 1)
+    ordinary = outfit_for(*args)
+    assert outfit_for(*args, custom="") == ordinary
+    custom = outfit_for(*args, custom="{club} 옷, {accent} 단추 {literal}.")
+    assert custom.rank_tags() == {} and ordinary.rank_tags()
+    assert "custom" in custom.describe()
+    wear = dress(home, ordinary.role, ordinary.look, prop, ordinary.tone)
+    auto = prompt(model, gender, wear=wear, framing="varied")
+    actual = prompt(model, gender, wear=replace(wear, custom=custom.custom), framing="varied")
+    assert actual.negative == auto.negative
+    expected = "white 옷, navy blue 단추 {literal}."
+    if IMAGE_MODELS[model].photo:
+        clothes = outfit_sentence(wear, woman=gender == "woman")
+        positive = auto.positive.replace(clothes, expected.removesuffix("."))
+        if prop in HELD_PROPS:
+            positive = positive.replace(" " + prop_sentence(prop, woman=gender == "woman"), "")
+        assert "fully clothed" in positive
+    else:
+        positive = auto.positive.replace(wear.words(), expected)
+    assert actual.positive == positive
+    assert actual.positive.count("옷") == 1
+
+
+@pytest.mark.parametrize("staff", [True, False])
+def test_gender_override_wins_over_global_setting_and_save(staff):
+    style = StyleSettings("realvis")
+    assert style.portrait_gender(staff_or_media=staff, female=False, override="woman") == "woman"
+    assert style.portrait_gender(staff_or_media=staff, female=True, override="man") == "man"
+    for override in (None, "unknown"):
+        assert (
+            style.portrait_gender(staff_or_media=staff, female=True, override=override) == "woman"
+        )

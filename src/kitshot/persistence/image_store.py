@@ -8,6 +8,7 @@ import re
 import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -145,8 +146,8 @@ class ImageStore:
         cur = self.conn.execute(
             "INSERT INTO images (career_id, unique_id, version, reason, group_name, club_id,"
             " age_band, traits_version, model, prompt, negative_prompt, seed, master_path,"
-            " published_path, check_result, is_current, created_at, render, gender, aspect, outfit_period)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
+            " published_path, check_result, is_current, created_at, render, gender, aspect, outfit_period, applied_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 self.career.id,
                 job.unique_id,
@@ -168,6 +169,7 @@ class ImageStore:
                 gender,
                 aspect,
                 job.target_outfit,
+                datetime.now(UTC).isoformat(timespec="microseconds") if current else None,
             ),
         )
         assert cur.lastrowid is not None

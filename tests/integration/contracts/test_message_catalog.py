@@ -177,16 +177,7 @@ def test_every_literal_key_is_in_the_catalog() -> None:
 
 def vocabulary_keys() -> list[str]:
     keys = [f"kind.{k}" for k in JOB_KINDS] + [f"tier.{n}" for n in range(5)]
-    for prefix, values in (
-        ("outfit", manager_studio.OUTFITS),
-        ("hair", manager_studio.MAN_HAIR_STYLES + manager_studio.WOMAN_HAIR_STYLES),
-        ("facial_hair", manager_studio.FACIAL_HAIR),
-        ("expression", manager_studio.EXPRESSIONS),
-        ("glasses", ("on", "off")),
-        ("field", ("outfit", "glasses", "facial_hair", "hair_style", "expression")),
-        ("done", ("draw", "look", "choose")),
-    ):
-        keys.extend(f"studio.{prefix}.{value}" for value in values)
+    keys += [f"manager.preset.{p.id}" for p in manager_studio.BUILTIN_PRESETS]
     keys += [f"worker.state.{s}" for s in WORKER_STATES]
     keys += [f"side.{s}" for s in ("available", "deferred", "latest", "failed")]
     keys += [f"job_status.{s}" for s in ("queued", "running", "done", "failed", "cancelled")]
@@ -292,7 +283,17 @@ def vocabulary_keys() -> list[str]:
     ]
     keys += [
         f"manager.done.{action}"
-        for action in ("generate", "enable", "keep", "unlock", "choose", "publish")
+        for action in (
+            "generate",
+            "enable",
+            "keep",
+            "unlock",
+            "choose",
+            "publish",
+            "draw",
+            "choose_draft",
+            "revert",
+        )
     ]
     keys += [f"club.status.{k}" for k in club_queries.STATUS_FILTERS]
     keys += [f"club.origin.{k}" for k in club_queries.ORIGIN_FILTERS]

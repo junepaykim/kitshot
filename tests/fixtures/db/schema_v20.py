@@ -364,12 +364,20 @@ GOLDEN_SCHEMA = (
     SCHEMA_V29
     + """
 ALTER TABLE jobs ADD COLUMN drafts INTEGER CHECK (drafts IN (2, 3, 4));
-CREATE TABLE manager_looks (
+ALTER TABLE images ADD COLUMN applied_at TEXT;
+CREATE TABLE manager_studio (
     career_id INTEGER NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
     unique_id INTEGER NOT NULL CHECK (unique_id BETWEEN 1 AND 4294967295),
-    look TEXT NOT NULL,
+    gender TEXT CHECK (gender IN ('man', 'woman')),
+    prompt TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL,
     PRIMARY KEY (career_id, unique_id)
+);
+CREATE TABLE studio_presets (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    prompt TEXT NOT NULL,
+    created_at TEXT NOT NULL
 );
 """
 )

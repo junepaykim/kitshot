@@ -17,63 +17,10 @@ function keepManagerPreviews(page) {
   };
 }
 
-(function managerStudio() {
-  const page = document.querySelector("[data-studio-page]");
-  if (!page) return;
-  const restorePreview = keepManagerPreviews(page);
-  const edits = new Map();
-  page.addEventListener("input", ({target}) => {
-    if (target.closest("#studio-look") && target.name) {
-      edits.set(target.name, target.type === "checkbox" ? target.checked : target.value);
-    }
-  });
-  document.addEventListener("live:after", () => {
-    restorePreview();
-    const form = page.querySelector("#studio-look form");
-    for (const [name, value] of edits) {
-      const control = form?.elements.namedItem(name);
-      if (!control) continue;
-      if (control.type === "checkbox") control.checked = value;
-      else if (control.tagName !== "SELECT" || Array.from(control.options).some(o => o.value === value)) control.value = value;
-    }
-  });
-  let busy = false;
-  page.addEventListener("submit", async event => {
-    const form = event.target.closest("[data-studio-action]");
-    if (!form) return;
-    event.preventDefault();
-    if (busy) return;
-    busy = true;
-    const saved = new Map(edits);
-    const message = page.querySelector("[data-studio-message]");
-    form.setAttribute("aria-busy", "true");
-    try {
-      const url = event.submitter?.getAttribute("formaction") || form.action;
-      const res = await postForm(url, form, new FormData(form));
-      if (!res.ok || !res.data?.ok) throw new Error(res.data?.error || failText(res.status));
-      if (form.closest("#studio-look")) {
-        for (const [name, value] of saved) {
-          if (edits.get(name) === value && name !== "drafts" && name !== "new_face") edits.delete(name);
-        }
-      }
-      message.className = "flash ok";
-      message.textContent = res.data.message;
-    } catch (error) {
-      message.className = "flash bad";
-      message.textContent = error.message || text("js.quick_no_answer");
-    } finally {
-      busy = false;
-      form.removeAttribute("aria-busy");
-      message.hidden = false;
-      document.dispatchEvent(new Event("live:refresh"));
-    }
-  });
-})();
-
 // My Club workspace (/club): bulk selection, in-place Apply/Unapply switch & group quick-picker,
 // and instant inline policy autosave. Non-JS form submission remains the fallback for all actions.
 (function clubWorkspace() {
-  const page = document.querySelector("[data-club-page]");
+  const page = document.querySelector("[data-club-page]") || document.querySelector("[data-manager-page]");
   if (!page) return;
   async function submitClub(form, body) {
     let res;
@@ -238,20 +185,20 @@ function keepManagerPreviews(page) {
   });
 
   page.addEventListener("submit", (e) => {
-    const form = e.target.closest("form[data-manager-action]");
-    if (!form || e.defaultPrevented) return;
+    const form = e.target.closest("form[data-manager-action], form[data-studio-action]");
+    if (!form || e.defaultPrevented || e.submitter?.hasAttribute("formaction")) return;
     e.preventDefault();
-    const uid = form.closest(".club-manager").dataset.managerUid;
+    const uid = page.querySelector("[data-manager-uid]").dataset.managerUid;
     if (pending.has(uid)) return;
     pending.add(uid);
     const body = new FormData(form);
     rowActions = rowActions.then(async () => {
       try {
         const data = await submitClub(form, body);
-        replaceManager(uid, data.card_html);
+        replaceManager(data.card_html);
         showToast(data.message, "ok");
       } catch (err) {
-        replaceManager(uid, err.cardHtml);
+        replaceManager(err.cardHtml);
         showToast(err.message, "bad");
       } finally {
         pending.delete(uid);
@@ -260,14 +207,9 @@ function keepManagerPreviews(page) {
     });
   });
 
-  function replaceManager(uid, html) {
-    const old = page.querySelector(`[data-manager-uid="${CSS.escape(uid)}"]`);
-    if (!old || !html) return;
-    const fragment = document.createRange().createContextualFragment(html);
-    // The live updater remembers its last response by section ID. Let its next
-    // refresh reconcile this independently rendered response with the server.
-    fragment.firstElementChild.removeAttribute("id");
-    old.replaceWith(fragment);
+  function replaceManager(html) {
+    if (!html) return;
+    page.querySelector("[data-refresh]").replaceChildren(document.createRange().createContextualFragment(html));
     restoreManagerControls();
   }
 
@@ -291,6 +233,15 @@ function keepManagerPreviews(page) {
   function restoreManagerControls() {
     restorePreview();
     reflectEdits();
+    const state = page.querySelector("#manager-current");
+    if (state) {
+      page.querySelector("[data-draw]").disabled = state.dataset.drawDisabled === "true";
+      page.querySelector("[data-draw-status]").replaceChildren(state.querySelector("[data-draw-state]").content.cloneNode(true));
+      page.querySelector("textarea[data-saved]").dataset.saved = state.dataset.savedPrompt;
+      for (const chip of page.querySelectorAll("[data-preset-prompt]")) {
+        chip.setAttribute("aria-pressed", String(chip.dataset.presetPrompt === state.dataset.savedPrompt));
+      }
+    }
   }
   document.addEventListener("live:after", restoreManagerControls);
   function policyStatus(policy, message, tone = "") {
