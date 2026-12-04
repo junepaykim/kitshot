@@ -1,0 +1,91 @@
+{% from "_icons.html" import icon, info %}
+{% from "_custom_portraits.html" import target, change_button with context %}
+{% macro action(m, name, label, primary=false, image_id=none, disabled=false) %}
+<form method="post" action="/club/manager/{{ m.unique_id }}/{{ name }}" data-manager-action>
+  {% include "_player_action_fields.html" %}
+  <input type="hidden" name="next" value="{{ here }}">
+  {% if image_id is not none %}<input type="hidden" name="image_id" value="{{ image_id }}">{% endif %}
+  {% if name == "choose" %}<input type="hidden" name="expected_image_id" value="{{ m.current.id if m.current else '' }}">{% endif %}
+  {% if name == "publish" %}
+    <input type="hidden" name="{{ 'custom_digest' if m.custom_portrait else 'expected_image_id' }}" value="{{ m.publication.selection }}">
+  {% endif %}
+  <button{% if primary %} class="primary"{% endif %}{{ " disabled" if disabled }}>{{ label }}</button>
+</form>
+{% endmacro %}
+{% for m in managers %}
+{% set uid = m.unique_id %}
+{% set full = "/custom-portraits/" ~ uid ~ "/image?career_id=" ~ career.id if m.custom_portrait else "/pictures/" ~ m.current.id if m.current else none %}
+<section class="card club-manager" id="club-manager-{{ uid }}" data-manager-uid="{{ uid }}" data-career="{{ career.id }}">
+  <div class="manager-preview portrait-target" {{ target(m) }}>
+    {% if full %}
+      <a href="{{ full }}" data-lightbox="manager-{{ uid }}" data-caption="{{ m.name }}"><img src="{{ full if m.custom_portrait else full ~ '?size=384' }}" alt="{{ tr('player.current_alt', name=m.name) }}"></a>
+    {% else %}
+      <div class="portrait-none" role="img" aria-label="{{ tr('player.no_picture') }}">{{ icon("pictures") }}</div>
+    {% endif %}
+    {{ change_button(true) }}
+  </div>
+  <div class="manager-details">
+    <h2>{{ t("manager.title") }}</h2>
+    <div class="manager-person"><a href="/players/{{ uid }}?{{ {'back': here}|urlencode }}">{{ m.name }}</a>
+      <span class="muted">{{ m.club or t("player.no_club") }}</span></div>
+    <div class="manager-actions">
+      <span class="badge {{ 'tone-ok' if m.state == 'published' else 'tone-warn' if m.state in ('repair', 'pending') }}">
+        {%- if m.state == "running" %}{{ t("status.drawing") }}
+        {%- elif m.state == "queued" %}{{ t("status.queued", kind=t("kind." ~ m.job_display_kind)) }}
+        {%- else %}{{ t("manager.status." ~ m.state) }}{% endif -%}
+      </span>
+      {% if m.state == "queued" and m.job_manual %}
+        <form method="post" action="/players/{{ uid }}/cancel" data-manager-action>{% include "_player_action_fields.html" %}
+          <input type="hidden" name="next" value="{{ here }}"><button>{{ t("player.cancel_request") }}</button></form>
+      {% elif m.state == "never" %}{{ action(m, "enable", t("manager.enable"), true) }}
+      {% elif m.state in ("empty", "history") %}
+        {% if m.history %}<a class="button primary" href="#manager-history-{{ uid }}">{{ t("manager.from_history") }}</a>{% endif %}
+        {{ action(m, "generate", t("manager.generate"), not m.history) }}
+      {% elif m.state in ("pending", "repair") %}
+        {{ action(m, "publish", t("manager.apply") if m.state == "pending" else t("manager.again"), true) }}
+      {% elif m.state == "no_folder" %}<a class="button primary" href="/settings/basic#folders">{{ t("setup.folder.aria") }}</a>
+      {% elif m.state == "published" %}
+        <a class="button primary" href="{{ full }}" data-lightbox="manager-{{ uid }}" data-caption="{{ m.name }}">{{ t("manager.open") }}</a>
+        <a class="button" href="/club/manager/{{ uid }}/portrait.png?career_id={{ career.id }}">{{ t("manager.save") }}</a>
+      {% endif %}
+    </div>
+    {% if m.custom_portrait %}
+    <div {{ target(m) }}><button type="button" class="link" data-remove-portrait>{{ t("custom.unlock") }}</button></div>
+    {% elif m.current %}
+    <div class="manager-actions">
+      {% if m.locked_image_id == m.current.id %}
+        <span class="badge tone-accent">{{ t("manager.kept") }}</span>{{ action(m, "unlock", t("manager.unlock")) }}
+      {% else %}{{ action(m, "keep", t("manager.keep"), image_id=m.current.id) }}{% endif %}
+      {{ info(t("manager.lock_tip")) }}
+    </div>
+    {% endif %}
+    <form class="club-policy" method="post" action="/club/policy" data-club-policy>
+      {% include "_player_action_fields.html" %}
+      <input type="hidden" name="next" value="{{ here }}">
+      <input type="hidden" name="original.staff.include_human_manager" value="{{ 'on' if values['staff.include_human_manager'] else 'off' }}">
+      <label class="club-policy-check"><input type="hidden" name="staff.include_human_manager" value="off">
+        <input type="checkbox" name="staff.include_human_manager" value="on" data-policy-input {{ "checked" if values['staff.include_human_manager'] }}>
+        {{ t("club.policy_human_manager") }}</label>
+      <noscript><button>{{ t("club.policy_save") }}</button></noscript>
+      <span class="save-status small" data-club-policy-status role="status"></span>
+    </form>
+  </div>
+  {% if m.history %}
+    <div class="manager-history" id="manager-history-{{ uid }}" role="region" tabindex="-1" aria-label="{{ tr('player.history') }}">
+      {% for im in m.history %}
+      <figure>
+        <a href="/pictures/{{ im.id }}" data-lightbox="manager-{{ uid }}" data-caption="{{ m.name }} · v{{ im.version }}">
+          <img src="/pictures/{{ im.id }}?size=96" loading="lazy" alt="{{ tr('manager.version', version=im.version) }}"></a>
+        {% if im.held %}<span class="tag">{{ t("manager.new") }}</span>{% endif %}
+        {{ action(m, "choose", t("manager.choose"), image_id=im.id, disabled=m.custom_portrait or m.job_status == "running") }}
+      </figure>
+      {% endfor %}
+    </div>
+  {% endif %}
+  {% if m.publication.state in ("published", "pending") %}
+    <p class="manager-guide small">{{ t("manager.guidance") }} {{ info(t("manager.places")) }}</p>
+  {% endif %}
+</section>
+{% else %}
+<p class="muted" id="club-no-manager" data-career="{{ career.id if career else '' }}">{{ t("manager.none") }}</p>
+{% endfor %}

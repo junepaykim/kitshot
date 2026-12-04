@@ -12,15 +12,48 @@ from typing import Any
 
 from kitshot.core.domain import display_job_kind
 from kitshot.core.estimate import Drawn
+from kitshot.core.job_records import Career
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.records import CLUB_CHANGE_NUMBERS
 from kitshot.core.settings_values import Settings
 from kitshot.core.swatch import skin_shade
 from kitshot.core.traits import CharacterSheet, personality_from_json, personality_leans
 from kitshot.datasource import kits
-from kitshot.persistence import image_checks, photo_index, player_queries, review_seen
+from kitshot.persistence import club_queries, image_checks, photo_index, player_queries, review_seen
 from kitshot.persistence.jobs import QUEUE_ORDER
+from kitshot.pipeline import manager_portrait
 from kitshot.web.filters import GALLERY_SORTS, GalleryFilter
+
+
+def manager_cards(
+    conn: sqlite3.Connection, career: Career, settings: Settings, *, uid: int | None = None
+) -> list[dict[str, Any]]:
+    cards = []
+    for person in club_queries.human_managers(conn, career.id, settings.paths.data_dir):
+        if uid is not None and person["unique_id"] != uid:
+            continue
+        publication = manager_portrait.publication_state(
+            conn, settings, career, person["unique_id"]
+        )
+        if person["job_status"]:
+            state = person["job_status"]
+        elif person["pin"] == "never":
+            state = "never"
+        elif publication.selection is None:
+            state = "history" if person["history"] else "empty"
+        elif publication.state in {"stale", "file_missing", "mapping_missing"}:
+            state = "repair"
+        else:
+            state = publication.state
+        cards.append(
+            dict(
+                person,
+                publication=publication,
+                state=state,
+                custom_override=person["custom_portrait"],
+            )
+        )
+    return cards
 
 
 def player_detail(

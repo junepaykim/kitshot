@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_icons.html" import info as tip %}
 {% from "_page.html" import page_head %}
+{% from "_custom_portraits.html" import editor with context %}
 {% macro policy_form(scope_id, label, classes) %}
   <form class="club-policy {{ classes }}" method="post" action="/club/policy" data-club-policy aria-labelledby="{{ scope_id }}">
     {% include "_player_action_fields.html" %}
@@ -36,6 +37,9 @@
   data-tpl-unapplied="{{ tr.template('club.summary_unapplied') }}"
   data-tpl-review="{{ tr.template('club.summary_review') }}">
 
+  <div data-refresh="/club/manager/part?{{ {'next': here}|urlencode }}" data-topic="manager" data-rev="{{ manager_rev }}">
+    {% include "_club_manager.html" %}
+  </div>
   <section class="card club-header">
     <div class="club-header-facts">
       {% if game_date %}<time class="muted small" datetime="{{ game_date }}">{{ game_date }}</time>{% endif %}
@@ -146,5 +150,6 @@
   </div>
   <p class="muted card" data-club-empty{{ " hidden" if rows }}>{{ t("club.empty_tab") }}</p>
 </div>
+{{ editor(career) }}
 {% endif %}
 {% endblock %}

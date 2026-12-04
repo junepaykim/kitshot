@@ -212,7 +212,7 @@
   const seen = {};
   if (box && topic) seen[topic] = box.dataset.rev;
   const source = new EventSource("/events");
-  ["status", "log", "pictures"].forEach((name) => {
+  ["status", "log", "pictures", "manager"].forEach((name) => {
     source.addEventListener(name, (e) => {
       let data;
       try { data = JSON.parse(e.data); } catch (err) { return; }

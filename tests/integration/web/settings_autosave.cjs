@@ -177,9 +177,15 @@ async function clubPolicySavesEditsInOrder() {
   const matches = (selector) => selector === "[data-policy-input]";
   const tier = { name: "cutoffs.my_club.first_team", value: "a", matches };
   const photos = { name: "facepacks.ignore_at_my_club", type: "checkbox", checked: false, matches };
+  const cardManager = { name: "staff.include_human_manager", type: "checkbox", checked: false, matches };
+  const staffManager = { ...cardManager };
   const credentials = { csrf_token: "token", career_id: "7", next: "/club?tab=all" };
+  const listeners = {};
+  function dispatch(type, target) {
+    const event = { target, preventDefault() { this.defaultPrevented = true; } };
+    for (const listener of listeners[type]) listener(event);
+  }
   function policy(field, initial) {
-    const listeners = {};
     const elements = Object.fromEntries(Object.entries(credentials).map(([k, value]) => [k, { value }]));
     if (initial !== undefined) elements["original." + field.name] = { value: initial };
     const form = {
@@ -187,9 +193,10 @@ async function clubPolicySavesEditsInOrder() {
       getAttribute: () => "/club/policy",
       querySelector: (selector) => selector === "[data-club-policy-status]" ? form.status : elements.csrf_token,
       querySelectorAll: () => [field],
-      addEventListener(type, fn) { listeners[type] = fn; },
-      change() { listeners.change({ target: field }); },
-      submit() { listeners.submit({ preventDefault() {} }); },
+      matches: (selector) => selector === "[data-club-policy]",
+      closest: () => null,
+      change() { dispatch("change", field); },
+      submit() { dispatch("submit", form); },
       status: {},
     };
     field.form = form;
@@ -197,6 +204,9 @@ async function clubPolicySavesEditsInOrder() {
   }
   const clubWide = policy(photos);  // A missing hidden original falls back to the initial checkbox value.
   const tab = policy(tier, "a");
+  const managerCard = policy(cardManager, "off");
+  const staffTab = policy(staffManager, "off");
+  const inputs = [photos, tier, cardManager, staffManager];
   const applied = {}, total = {}, queued = {};
   const club = {
     dataset: { tplQueued: "{count:,} queued" },
@@ -205,8 +215,11 @@ async function clubPolicySavesEditsInOrder() {
       '[data-tab-total="all"]': total,
       '[data-summary-chip="queued"]': queued,
     }[selector] || null),
-    querySelectorAll: (selector) => selector === "[data-club-policy]" ? [clubWide, tab] : [],
-    addEventListener() {},
+    querySelectorAll(selector) {
+      if (selector === "[data-policy-input]") return inputs;
+      return inputs.filter((field) => selector === `[data-policy-input][name="${field.name}"]`);
+    },
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
   };
   const p = page({ club });
 
@@ -269,6 +282,25 @@ async function clubPolicySavesEditsInOrder() {
   assert.equal(clubWide.status.textContent, "Photos saved");
   assert.equal(p.requests.length, 4);
   assert.equal(p.reloads(), 1);
+
+  // An edit in either copy is reflected immediately. Reverse it during the first save.
+  cardManager.checked = true;
+  managerCard.change();
+  assert.equal(staffManager.checked, true);
+  await tick();
+  const key = cardManager.name;
+  assert.deepEqual(p.requests[4].values, { ...credentials, ["original." + key]: "off", [key]: "on" });
+  staffManager.checked = false;
+  staffTab.change();
+  assert.equal(cardManager.checked, false);
+  p.requests[4].reply({});
+  await tick();
+  assert.deepEqual(p.requests[5].values, { ...credentials, ["original." + key]: "on", [key]: "off" });
+  p.requests[5].reply({});
+  await tick();
+  assert.equal(managerCard.elements["original." + key].value, "off");
+  assert.equal(staffTab.elements["original." + key].value, "off");
+  assert.equal(p.requests.length, 6);
 }
 
 async function main() {

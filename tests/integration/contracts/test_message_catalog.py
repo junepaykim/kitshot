@@ -276,6 +276,14 @@ def vocabulary_keys() -> list[str]:
     keys += [f"expression.{lean.expression}" for lean in LEANS]
     keys += [f"personality_attr.{f.name}" for f in dataclass_fields(Personality)]
     keys += [f"club.tab.{k}" for k in club_queries.TABS]
+    keys += [
+        f"manager.status.{state}"
+        for state in ("never", "empty", "history", "pending", "repair", "no_folder", "published")
+    ]
+    keys += [
+        f"manager.done.{action}"
+        for action in ("generate", "enable", "keep", "unlock", "choose", "publish")
+    ]
     keys += [f"club.status.{k}" for k in club_queries.STATUS_FILTERS]
     keys += [f"club.origin.{k}" for k in club_queries.ORIGIN_FILTERS]
     keys += [f"club.sort.{k}" for k in club_queries.SORTS]

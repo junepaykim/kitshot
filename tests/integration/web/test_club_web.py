@@ -160,7 +160,11 @@ def _row(page: str, uid: int) -> str:
 
 
 def _policy_forms(page: str) -> tuple[str, str]:
-    wide, scoped = re.findall(r"<form\b[^>]*\bdata-club-policy\b[^>]*>.*?</form>", page, re.DOTALL)
+    wide, scoped = re.findall(
+        r'<form\b[^>]*\bdata-club-policy aria-labelledby="club-(?:wide|section)-settings"[^>]*>.*?</form>',
+        page,
+        re.DOTALL,
+    )
     return wide, scoped
 
 

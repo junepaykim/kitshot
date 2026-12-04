@@ -7,7 +7,12 @@
 {% block head %}{% set title %}{{ p.name }}{% if p.is_goalkeeper %} <span class="tag">GK</span>{% endif %}{% if p.is_staff %} <span class="tag">{{ p.staff_job or t("tag.staff") }}</span>{% endif %}{% if p.media_role %} <span class="tag">{{ t("tag.media." ~ p.media_role) if tr.has("tag.media." ~ p.media_role) else p.media_role }}</span>{% endif %}{% if p.youth_team %} <span class="tag">{{ t("tag.youth_team") }}</span>{% endif %}{% endset %}{{ page_head(title) }}{% endblock %}
 {# The attribute ends that favour one expression: "high pressure, high controversy". #}
 {% macro lean_reasons(lean) %}{% for r in lean.reasons %}{{ t("player.lean_high" if r.high else "player.lean_low", attribute=tr("personality_attr." ~ r.attribute)|lower) }}{{ ", " if not loop.last }}{% endfor %}{% endmacro %}
+{% macro action_fields() -%}
+  {% include "_player_action_fields.html" %}
+  {% if club_back %}<input type="hidden" name="next" value="/players/{{ p.unique_id }}?{{ {'back': club_back}|urlencode }}">{% endif %}
+{%- endmacro %}
 {% block content %}
+{% if club_back %}<a class="small" href="{{ club_back }}">← {{ t("nav.club") }}</a>{% endif %}
 {% set cur = d.current %}
 {% set portrait_gender = cur.gender if cur else next_portrait_gender %}
 {# The hero (FEAT-002): the portrait, then who they are, what is happening and what to do. #}
@@ -58,38 +63,38 @@
     {% set main_actions %}
       {% if can_draw %}
         {% if not cur %}
-        <form method="post" action="/players/{{ p.unique_id }}/generate" class="inline">{% include "_player_action_fields.html" %}
+        <form method="post" action="/players/{{ p.unique_id }}/generate" class="inline">{{ action_fields() }}
           <label>{{ t("players.draw_in") }} <select name="group">{% for g in groups %}<option value="{{ g }}" {{ "selected" if g == (p.group_name or "b") }}>{{ tr("group." ~ g) }}</option>{% endfor %}</select></label>
           <button class="primary">{{ t("players.draw") }}</button>
         </form>
         {% endif %}
         {% if p.latest_job == "failed" %}
-        <form method="post" action="/players/{{ p.unique_id }}/retry">{% include "_player_action_fields.html" %}<button class="primary">{{ t("player.retry") }}</button></form>
+        <form method="post" action="/players/{{ p.unique_id }}/retry">{{ action_fields() }}<button class="primary">{{ t("player.retry") }}</button></form>
         {% endif %}
         {% if cur and p.pin != "never" %}
-        <form method="post" action="/players/{{ p.unique_id }}/new-picture">{% include "_player_action_fields.html" %}<button{% if p.latest_job != "failed" %} class="primary"{% endif %} title="{{ t('player.new_picture_title_ref' if redraw_reference else 'player.new_picture_title') }}">{{ t("players.redraw") }}</button></form>
+        <form method="post" action="/players/{{ p.unique_id }}/new-picture">{{ action_fields() }}<button{% if p.latest_job != "failed" %} class="primary"{% endif %} title="{{ t('player.new_picture_title_ref' if redraw_reference else 'player.new_picture_title') }}">{{ t("players.redraw") }}</button></form>
         {% endif %}
         {% if p.pin != "never" and (group_for_redraw or p.latest_job == "failed") %}
-        <form method="post" action="/players/{{ p.unique_id }}/new-face">{% include "_player_action_fields.html" %}<button title="{{ t('player.new_face_title') }}">{{ t("player.new_face") }}</button></form>
+        <form method="post" action="/players/{{ p.unique_id }}/new-face">{{ action_fields() }}<button title="{{ t('player.new_face_title') }}">{{ t("player.new_face") }}</button></form>
         {% endif %}
       {% endif %}
       {% if p.job_status == "queued" and p.job_manual %}
-        <form method="post" action="/players/{{ p.unique_id }}/cancel">{% include "_player_action_fields.html" %}<button>{{ t("player.cancel_request") }}</button></form>
+        <form method="post" action="/players/{{ p.unique_id }}/cancel">{{ action_fields() }}<button>{{ t("player.cancel_request") }}</button></form>
       {% endif %}
     {% endset %}
     <div class="player-actions">
       {% if main_actions|trim %}<div class="act-group">{{ main_actions }}</div>{% endif %}
       {% if cur and not p.custom_override %}{# Send to Review, or keep a picture sent there (Phase 17m) #}
       <div class="act-group act-side">
-        {% if cur.flagged_at %}<form method="post" action="/players/{{ p.unique_id }}/keep">{% include "_player_action_fields.html" %}<button title="{{ t('review.keep_title') }}">{{ t("review.keep") }}</button></form>
-        {% else %}<form method="post" action="/players/{{ p.unique_id }}/flag">{% include "_player_action_fields.html" %}<button title="{{ t('player.flag_title') }}">{{ t("player.flag") }}</button></form>{% endif %}
-        <form method="post" action="/players/{{ p.unique_id }}/remove" data-confirm="{{ tr('player.remove_confirm', name=p.name) }}">{% include "_player_action_fields.html" %}<button class="danger">{{ t("player.remove") }}</button></form>
+        {% if cur.flagged_at %}<form method="post" action="/players/{{ p.unique_id }}/keep">{{ action_fields() }}<button title="{{ t('review.keep_title') }}">{{ t("review.keep") }}</button></form>
+        {% else %}<form method="post" action="/players/{{ p.unique_id }}/flag">{{ action_fields() }}<button title="{{ t('player.flag_title') }}">{{ t("player.flag") }}</button></form>{% endif %}
+        <form method="post" action="/players/{{ p.unique_id }}/remove" data-confirm="{{ tr('player.remove_confirm', name=p.name) }}">{{ action_fields() }}<button class="danger">{{ t("player.remove") }}</button></form>
       </div>
       {% endif %}
     </div>
 
     {# The pin applies as soon as it is chosen; without the script, Set sends it. #}
-    <form method="post" action="/players/{{ p.unique_id }}/pin" class="inline pin" data-submit-on-change>{% include "_player_action_fields.html" %}
+    <form method="post" action="/players/{{ p.unique_id }}/pin" class="inline pin" data-submit-on-change>{{ action_fields() }}
       <label>{{ t("players.pin") }}
         <select name="pin">
           <option value="" {{ "selected" if not p.pin }}>{{ tr("player.pin_none") }}</option>
@@ -153,7 +158,7 @@
       {% set retry = cur.qc_passed and chosen and c.passed is sameas true and not cur.published_path and p.job_status != "running" %}
       <figure class="cand {{ 'chosen' if chosen }}">
         {% if pickable or retry %}
-        <form method="post" action="/players/{{ p.unique_id }}/pick">{% include "_player_action_fields.html" %}<input type="hidden" name="version" value="{{ cur.version }}"><input type="hidden" name="attempt" value="{{ c.attempt }}"><input type="hidden" name="index" value="{{ c.index }}">
+        <form method="post" action="/players/{{ p.unique_id }}/pick">{{ action_fields() }}<input type="hidden" name="version" value="{{ cur.version }}"><input type="hidden" name="attempt" value="{{ c.attempt }}"><input type="hidden" name="index" value="{{ c.index }}">
           <button class="pick" title="{{ tr('player.retry_publish' if retry else 'player.pick_title') }}"><img src="/files?path={{ c.path|urlencode }}&amp;size=192" loading="lazy" alt="{{ '' if retry else tr('player.pick_title') }}">{% if retry %}{{ t("player.retry_publish") }}{% else %}<span class="pick-label">{{ t("player.pick_title") }}</span>{% endif %}</button>
         </form>
         <a class="full" href="/files?path={{ c.path|urlencode }}" data-lightbox="candidates" data-caption="{{ p.name }} · v{{ cur.version }} · {{ tr('review.candidate', n=loop.index) }}" title="{{ tr('player.full_size') }}" aria-label="{{ tr('player.full_size') }}">⤢</a>
@@ -220,7 +225,7 @@ negative: {{ cur.negative_prompt }}</pre>
         <td>{% if im.is_current and p.custom_override %}<span class="muted">{{ t("custom.previous_ai") }}</span>{% elif im.is_current %}<span class="st ok">{{ t("player.state_current_restored" if im.restored_at else "player.state_current") }}</span>{% elif im.rejected %}<span class="st bad">{{ t("player.state_failed") }}</span>{% else %}<span class="muted">{{ t("player.state_replaced") }}</span>{% endif %}</td>
         <td>{{ im.created_at[:16]|replace("T", " ") }}</td>
         <td>{% if not p.custom_override and im.restorable and p.job_status != "running" %}
-          <form method="post" action="/players/{{ p.unique_id }}/restore" data-confirm="{{ tr('player.restore_confirm', version=im.version) }}">{% include "_player_action_fields.html" %}<input type="hidden" name="image_id" value="{{ im.id }}"><button>{{ t("player.restore") }}</button></form>
+          <form method="post" action="/players/{{ p.unique_id }}/restore" data-confirm="{{ tr('player.restore_confirm', version=im.version) }}">{{ action_fields() }}<input type="hidden" name="image_id" value="{{ im.id }}"><button>{{ t("player.restore") }}</button></form>
         {% endif %}</td>
       </tr>
     {% endfor %}

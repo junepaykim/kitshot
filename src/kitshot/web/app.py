@@ -19,6 +19,7 @@ from kitshot.web.routes import (
     gallery,
     live,
     log,
+    manager,
     players,
     review,
     settings,
@@ -52,6 +53,7 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     app.include_router(dashboard.create_router(deps, presentation))
     app.include_router(club.create_router(deps, presentation))
+    app.include_router(manager.create_router(deps, presentation))
     app.include_router(log.create_router(deps, presentation))
     app.include_router(setup.create_router(deps))
     app.include_router(gallery.create_router(deps, presentation))

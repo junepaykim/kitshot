@@ -33,7 +33,7 @@ from kitshot.web.messages import (
     review_problem,
 )
 from kitshot.web.presentation import Presentation, portrait_gender, uses_reference
-from kitshot.web.responses import _redirect, back_to, wants_json
+from kitshot.web.responses import _redirect, _safe_next, back_to, wants_json
 
 
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
@@ -196,6 +196,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             jobs[0]["status"] == "failed" or any(j["status"] in ("queued", "running") for j in jobs)
         )
         p = detail["player"]
+        back = request.query_params.get("back") or ""
+        club_back = _safe_next(back, "") if back == "/club" or back.startswith("/club?") else ""
         group_for_redraw = p["group_name"] or (
             detail["current"]["group_name"] if detail["current"] else None
         )
@@ -205,6 +207,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             conn,
             career=career,
             d=detail,
+            club_back=club_back,
             p=p,
             settings=settings,
             age_table=table_name(p["group_name"], bool(p["at_my_club"]), **audience(p)),
@@ -401,7 +404,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     return failed(exc)
                 raise
             logger.error("publishing failed for player %s", uid, exc_info=exc)
-            return answer(back, err=t("msg.player.publish_failed", error=problem_line(str(exc), t)))
+            person_page = back_to(form, back)
+            return answer(
+                person_page if person_page.startswith(f"{back}?back=") else back,
+                err=t("msg.player.publish_failed", error=problem_line(str(exc), t)),
+            )
         except Exception as exc:
             if is_json:
                 return failed(exc)
