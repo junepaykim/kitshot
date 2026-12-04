@@ -8,7 +8,7 @@ version = "0.4.2"
 
 [release.en]
 new = [
-  "Manager Studio — Create your manager’s portrait in My Club by choosing an outfit and expression and adding any details you’d like. The portrait you choose is applied to the FM27 facepack and automatically locked.",
+  "My Manager — A new sidebar page for your manager’s portrait. Pick a preset or describe the outfit in your own words, choose male or female, and draw drafts. The one you apply goes to the FM27 facepack and is locked, and an earlier portrait is one click away.",
   "Gunzo Background — Turn existing portraits into Gunzo-style cards with the person’s name and a border in their club’s colors.",
   "Seasonal Outfits — Turn on this option to give familiar staff and regular journalists two or three different outfits over the course of a season.",
 ]
@@ -18,7 +18,7 @@ improved = [
 
 [release.ko]
 new = [
-  "감독 스튜디오 — 내 구단에서 감독의 복장과 표정을 정하고, 원하는 모습을 덧붙여 만들 수 있습니다. 고른 이미지는 FM27 페이스팩에 적용되고 자동으로 잠깁니다.",
+  "내 감독 — 사이드바에 감독 초상화 페이지가 생겼습니다. 프리셋을 고르거나 원하는 복장을 직접 적고, 성별을 정해 시안을 그릴 수 있습니다. 적용한 그림은 FM27 페이스팩에 들어가고 잠기며, 이전 그림으로 한 번에 되돌릴 수 있습니다.",
   "건조폼 배경 — 기존 초상화에 이름과 구단색 테두리를 넣어 건조폼 카드로 바꿀 수 있습니다.",
   "시즌 중 착장 변화 — 옵션을 켜면 자주 보는 스탭과 단골 기자가 한 시즌에 두세 가지 복장을 입습니다.",
 ]

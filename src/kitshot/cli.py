@@ -480,7 +480,7 @@ def cmd_run(
     if "locked" in holds:
         print("Results were kept in History because the portrait is locked.", file=out)
     if "studio" in holds:
-        print("Studio drafts were saved. Choose one in Manager Studio.", file=out)
+        print("Studio drafts were saved. Choose one on the My manager page.", file=out)
     if None in holds and args.no_publish:
         print("Not published (--no-publish). Run `kitshot publish` when ready.", file=out)
     if summary.publish_pending:

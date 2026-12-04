@@ -698,7 +698,7 @@ restore_confirm = "Make v{version} the current Kitshot picture? Your photo and p
 jobs_count = "Jobs ({count:,})"
 
 [job_reason]
-studio = "Manager Studio drafts"
+studio = "Studio drafts"
 season_outfit = "season outfit {period}"
 first = "first picture"
 promoted = "moved up to {a} from {old}"

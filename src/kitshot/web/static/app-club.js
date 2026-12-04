@@ -1,43 +1,11 @@
 // Kitshot My Club workspace: bulk bar, ordered row actions, and inline policy autosave.
 "use strict";
 
-// Keep the shared editor's drop listeners attached when a live fragment updates its preview.
-function keepManagerPreviews(page) {
-  const previews = new Map(Array.from(page.querySelectorAll(".manager-preview"), (el) => [el.dataset.portraitTarget, el]));
-  return () => {
-    for (const fresh of page.querySelectorAll(".manager-preview")) {
-      const original = previews.get(fresh.dataset.portraitTarget);
-      if (!original) { location.reload(); return; }
-      if (original === fresh) continue;
-      original.dataset.name = fresh.dataset.name;
-      original.dataset.locked = fresh.dataset.locked;
-      original.replaceChildren(...fresh.childNodes);
-      fresh.replaceWith(original);
-    }
-  };
-}
-
 // My Club workspace (/club): bulk selection, in-place Apply/Unapply switch & group quick-picker,
 // and instant inline policy autosave. Non-JS form submission remains the fallback for all actions.
 (function clubWorkspace() {
-  const page = document.querySelector("[data-club-page]") || document.querySelector("[data-manager-page]");
+  const page = document.querySelector("[data-club-page]");
   if (!page) return;
-  async function submitClub(form, body) {
-    let res;
-    try {
-      res = await postForm(form.getAttribute("action"), form, body);
-    } catch {
-      throw new Error(text("js.quick_no_answer"));
-    }
-    const { data } = res;
-    if (!res.ok || !data?.ok) {
-      const error = new Error(data?.error || failText(res.status));
-      error.cardHtml = data?.card_html;
-      throw error;
-    }
-    return data;
-  }
-
   // Toast banner for toggle feedback.
   const toast = page.querySelector("[data-club-toast]");
   const showToast = (msg, tone) => {
@@ -172,7 +140,7 @@ function keepManagerPreviews(page) {
       try {
         if (!form || !form.querySelector("button:enabled")) return;
         row.setAttribute("aria-busy", "true");
-        const data = await submitClub(form, new FormData(form));
+        const data = await submitJsonForm(form, new FormData(form));
         replaceRow(row, data);
         showToast(data.message, "ok");
       } catch (err) {
@@ -184,35 +152,10 @@ function keepManagerPreviews(page) {
     });
   });
 
-  page.addEventListener("submit", (e) => {
-    const form = e.target.closest("form[data-manager-action], form[data-studio-action]");
-    if (!form || e.defaultPrevented || e.submitter?.hasAttribute("formaction")) return;
-    e.preventDefault();
-    const uid = page.querySelector("[data-manager-uid]").dataset.managerUid;
-    if (pending.has(uid)) return;
-    pending.add(uid);
-    const body = new FormData(form);
-    rowActions = rowActions.then(async () => {
-      try {
-        const data = await submitClub(form, body);
-        replaceManager(data.card_html);
-        showToast(data.message, "ok");
-      } catch (err) {
-        replaceManager(err.cardHtml);
-        showToast(err.message, "bad");
-      } finally {
-        pending.delete(uid);
-        document.dispatchEvent(new Event("live:refresh"));
-      }
-    });
-  });
+  initClubPolicy(page, { rowActions: () => rowActions, onSaved: updateCounts });
+})();
 
-  function replaceManager(html) {
-    if (!html) return;
-    page.querySelector("[data-refresh]").replaceChildren(document.createRange().createContextualFragment(html));
-    restoreManagerControls();
-  }
-
+function initClubPolicy(page, { rowActions, onSaved, onError, reload = () => location.reload() }) {
   // Retain edited controls through live replacements. Copies on other cards and the
   // Staff tab show the same pending value, and only the last edit to a key is submitted.
   const edits = new Map();
@@ -229,21 +172,7 @@ function keepManagerPreviews(page) {
     }
   }
   reflectEdits();  // Capture initial values before the first edit, as on a live replacement.
-  const restorePreview = keepManagerPreviews(page);
-  function restoreManagerControls() {
-    restorePreview();
-    reflectEdits();
-    const state = page.querySelector("#manager-current");
-    if (state) {
-      page.querySelector("[data-draw]").disabled = state.dataset.drawDisabled === "true";
-      page.querySelector("[data-draw-status]").replaceChildren(state.querySelector("[data-draw-state]").content.cloneNode(true));
-      page.querySelector("textarea[data-saved]").dataset.saved = state.dataset.savedPrompt;
-      for (const chip of page.querySelectorAll("[data-preset-prompt]")) {
-        chip.setAttribute("aria-pressed", String(chip.dataset.presetPrompt === state.dataset.savedPrompt));
-      }
-    }
-  }
-  document.addEventListener("live:after", restoreManagerControls);
+  document.addEventListener("live:after", reflectEdits);
   function policyStatus(policy, message, tone = "") {
     const status = policy.querySelector("[data-club-policy-status]");
     if (!status) return;
@@ -253,7 +182,7 @@ function keepManagerPreviews(page) {
   const failed = new Set();
   let dirtyForms = new Set();
   let saving = false;
-  let reload = false;
+  let needsReload = false;
   async function savePolicy(policy) {
     dirtyForms.add(policy);
     failed.clear();  // A new edit or submit retries pending changes.
@@ -261,14 +190,14 @@ function keepManagerPreviews(page) {
     saving = true;
     try {
       for (;;) {
-        const previousRows = rowActions;
+        const previousRows = rowActions?.();
         await previousRows;
-        if (previousRows !== rowActions) continue;
+        if (previousRows !== rowActions?.()) continue;
         const dirty = Array.from(edits.values()).filter((el) => read(el) !== original(el).value);
         dirtyForms = new Set(dirty.map((el) => el.form));
         if (!dirtyForms.size) {
           edits.clear();
-          if (reload) location.reload();
+          if (needsReload) reload?.();
           break;
         }
         const next = Array.from(dirtyForms).find((form) => !failed.has(form));
@@ -286,20 +215,21 @@ function keepManagerPreviews(page) {
         policyStatus(policy, text("js.saving"));
         let data;
         try {
-          data = await submitClub(policy, body);
+          data = await submitJsonForm(policy, body);
         } catch (err) {
           policyStatus(policy, err.message, "bad");
+          onError?.(err.message);
           failed.add(policy);
           continue;
         }
-        reload ||= data.reload;
+        needsReload ||= data.reload;
         for (const el of changes) {
           original(edits.get(el.name)).value = body.get(el.name);
           for (const copy of page.querySelectorAll(`[data-policy-input][name="${CSS.escape(el.name)}"]`)) {
             original(copy).value = body.get(el.name);
           }
         }
-        updateCounts(data);
+        onSaved(data);
         policyStatus(policy, data.message, "ok");
       }
     } catch (err) {
@@ -326,5 +256,4 @@ function keepManagerPreviews(page) {
     }
     savePolicy(e.target);
   });
-
-})();
+}

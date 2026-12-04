@@ -1,4 +1,4 @@
-"""Manager Studio preparation returns the sheets used for setup and prompting."""
+"""Studio prompt preparation returns the setup and prompt used for drawing."""
 
 from dataclasses import replace
 

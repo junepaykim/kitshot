@@ -106,9 +106,9 @@ document.addEventListener("submit", (e) => {
   if (msg && !window.confirm(msg)) e.preventDefault();
 });
 
-async function postForm(url, form, body) {
+async function postForm(url, form, body, method = "POST") {
   const res = await fetch(url, {
-    method: "POST", body,
+    method, body,
     headers: {
       "X-CSRF-Token": form.querySelector('input[name="csrf_token"]').value,
       "Accept": "application/json",
@@ -116,6 +116,20 @@ async function postForm(url, form, body) {
   });
   const data = await res.json().catch(() => null);
   return { ok: res.ok, status: res.status, data };
+}
+
+// Club and manager forms share the JSON success/error contract.
+async function submitJsonForm(form, body, url = form.getAttribute("action"), method = "POST") {
+  let reply;
+  try {
+    reply = await postForm(url, form, body, method);
+  } catch {
+    throw new Error(failText(0));
+  }
+  if (!reply.ok || !reply.data?.ok) {
+    throw new Error(reply.data?.error || reply.data?.message || failText(reply.status));
+  }
+  return reply.data;
 }
 
 function failText(status) {

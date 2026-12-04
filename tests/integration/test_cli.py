@@ -385,7 +385,7 @@ def test_run_reports_held_results(
     assert ("Results were kept in History because the portrait is locked." in text) == (
         "locked" in holds
     )
-    assert ("Studio drafts were saved. Choose one in Manager Studio." in text) == (
+    assert ("Studio drafts were saved. Choose one on the My manager page." in text) == (
         "studio" in holds
     )
     assert "--no-publish" not in text

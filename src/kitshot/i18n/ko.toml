@@ -698,7 +698,7 @@ restore_confirm = "v{version}을 현재 Kitshot 그림으로 되돌릴까요? FM
 jobs_count = "작업 ({count:,}건)"
 
 [job_reason]
-studio = "감독 스튜디오 시안"
+studio = "스튜디오 시안"
 season_outfit = "시즌 착장 {period}"
 first = "첫 그림"
 promoted = "{old}에서 {a}로 승격"
