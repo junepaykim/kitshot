@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from kitshot.core.settings_values import Paths
+from kitshot.core.settings_values import MASKED_BACKGROUNDS, Paths
 from kitshot.locations import PROJECT_ROOT
 from kitshot.platform import fm_paths, procs
 from kitshot.setup import models
@@ -163,7 +163,7 @@ def model_folders(cache: HubCache) -> list[Path]:
 def used_repos(model: str, background: str = "studio") -> set[str]:
     """The repositories needed for the selected picture style and background."""
     used = {f.repo for f in models.files_for(model)}
-    if background == "cutout":
+    if background in MASKED_BACKGROUNDS:
         used.add(models.CUTOUT_FILE.repo)
     return used
 

@@ -329,6 +329,19 @@ def _source_ranks(inputs: KitInputs, _game_cache_stamp: tuple[int, int] | None) 
     return ranks
 
 
+@lru_cache(maxsize=2)
+def _kits_for_inputs(inputs: KitInputs, _game_cache_stamp: tuple[int, int] | None) -> KitTable:
+    return load_kits(data_dir=inputs.data_dir, install_dir=inputs.install_dir)
+
+
+def current_kits(data_dir: Path, install_dir: Path | None) -> KitTable:
+    """`load_kits` for many lookups in a row (each 건조폼 card in a publication or the
+    gallery): read again only when a kit source's file changes. Raises as `load_kits`."""
+    inputs = kit_inputs(data_dir, install_dir)
+    stamp = _file_stamp(data_dir / CACHE_NAME) if inputs.database is not None else None
+    return _kits_for_inputs(inputs, stamp)
+
+
 def club_kit_ranks(clubs: set[int], *, data_dir: Path, install_dir: Path | None) -> dict[int, int]:
     """Available non-fallback ranks for just the clubs in the query."""
     if not clubs:

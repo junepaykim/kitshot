@@ -228,6 +228,8 @@ class _PackSettings:
     data_dir: Path
     ignore_at_my_club: bool
     background: str
+    install_dir: Path | None = None
+    """FM27's install folder: its kits colour 건조폼 cards."""
 
     @classmethod
     def from_settings(cls, settings: Settings) -> _PackSettings:
@@ -240,6 +242,7 @@ class _PackSettings:
             settings.paths.data_dir,
             settings.facepacks.ignore_at_my_club,
             settings.picture.background,
+            settings.paths.fm_install_dir,
         )
 
 
@@ -362,6 +365,7 @@ def _stage_plan(
         options.data_dir,
         options.ignore_at_my_club,
         options.background,
+        options.install_dir,
     )
     if plan.outstanding:
         _guard(folder, options.fm_user_dir)
@@ -422,6 +426,7 @@ def stage_pictures(
     data_dir: Path,
     ignore_at_my_club: bool = False,
     background: str = "studio",
+    install_dir: Path | None = None,
     capture: Callable[[_Staged], None] | None = None,
     check_pending: bool = False,
 ) -> frozenset[int]:
@@ -430,7 +435,9 @@ def stage_pictures(
     Record each chunk in a short transaction, conditional on its selected master and shape.
     The publisher can reuse the plan while its database snapshot is still current.
     """
-    options = _PackSettings(fm_user_dir, sizes, data_dir, ignore_at_my_club, background)
+    options = _PackSettings(
+        fm_user_dir, sizes, data_dir, ignore_at_my_club, background, install_dir
+    )
     staged = _stage_plan(conn, career_id, career_key, options, check_pending=check_pending)
     if capture is not None:
         capture(staged)
@@ -511,6 +518,7 @@ def _stage(
         options.sizes,
         data_dir=options.data_dir,
         background=options.background,
+        install_dir=options.install_dir,
         ignore_at_my_club=options.ignore_at_my_club,
         capture=captured.append,
         check_pending=check_pending,
@@ -746,6 +754,7 @@ def publish_career(
     data_dir: Path,
     ignore_at_my_club: bool = False,
     background: str = "studio",
+    install_dir: Path | None = None,
     active: bool = True,
     staged: Collection[int] = (),
     staged_custom: Collection[str] = (),
@@ -755,7 +764,9 @@ def publish_career(
     Concurrent callers hold `publish_lock`. Staging and acknowledgement take their own
     short transactions so SQLite writers can proceed during pack I/O.
     """
-    options = _PackSettings(fm_user_dir, sizes, data_dir, ignore_at_my_club, background)
+    options = _PackSettings(
+        fm_user_dir, sizes, data_dir, ignore_at_my_club, background, install_dir
+    )
     report = _publish_locked(
         conn,
         (career_id, career_key),

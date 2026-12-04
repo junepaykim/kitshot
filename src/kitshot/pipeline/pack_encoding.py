@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kitshot.core.settings_values import ASPECTS
 from kitshot.platform import native
 from kitshot.render.picture import ASPECT, Box, aspect_box, crop_to_aspect, published_size
+
+if TYPE_CHECKING:
+    from kitshot.core.card import CardSpec
 
 _CHUNK = 8
 """Pictures the Rust encoder takes at once: enough to keep the cores busy, few enough that
@@ -40,6 +44,22 @@ def published_bytes(
             master, _crop_box(master, ratio), published_size(long_edge, ratio)
         )
     return _pillow_bytes(master, long_edge, ratio)
+
+
+def card_bytes(
+    master: Path,
+    long_edge: int,
+    aspect: str,
+    spec: CardSpec,
+    *,
+    mask: Path | None = None,
+) -> bytes:
+    """The master's 건조폼 card in its shape, `long_edge` pixels high, as PNG bytes marked with
+    its published background (render/card.py; Pillow, one picture at a time)."""
+    from kitshot.render.card import card_image, card_png
+
+    card = card_image(master, published_size(long_edge, ASPECTS[aspect]), spec, mask=mask)
+    return card_png(card, spec.published_background(mask is not None))
 
 
 def published_pictures(

@@ -424,6 +424,9 @@ def test_cutout_requires_separate_download_and_batch_actions(tmp_path: Path) -> 
     for action in ("undo", "redo"):
         assert env.client.post("/settings", data={"action": action}).status_code == 303
     assert env.poller.woken == 4
+    # The 건조폼 card uses the same masks.
+    env.client.post("/settings/save", data={"picture.background": "gunzo"})
+    assert 'formaction="/settings/cutout/batch"' in env.client.get("/settings/basic").text
 
 
 def test_only_the_selected_models_files_are_offered(tmp_path: Path) -> None:

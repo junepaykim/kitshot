@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from kitshot.core.settings_values import Settings
+from kitshot.core.settings_values import MASKED_BACKGROUNDS, Settings
 from kitshot.persistence import masks, publication
 from kitshot.pipeline.masking import MaskProcessor
 from kitshot.pipeline.publish import FolderNotSetError, PublishConflictError, publish_pack
@@ -166,7 +166,7 @@ class PostProcessor:
                         career_id,
                         self.data_dir,
                         task,
-                        lambda: self._read_settings(conn).picture.background == "cutout",
+                        lambda: self._read_settings(conn).picture.background in MASKED_BACKGROUNDS,
                         partial(self._on_mask_log, operation),
                         publish=publish,
                         publisher="worker",

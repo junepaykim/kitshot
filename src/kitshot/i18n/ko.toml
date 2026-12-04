@@ -1061,6 +1061,7 @@ varied = "다양한 구도"
 [settings.choice.background]
 studio = "스튜디오 배경 (기본)"
 cutout = "컷아웃 (투명)"
+gunzo = "건조폼"
 
 [settings.short_model]
 realvis = "실사·표준"
@@ -1070,6 +1071,7 @@ animagine = "애니"
 [settings.portrait]
 gender = "생성 성별"
 background_help = "FM 기본 컷아웃 페이스팩과 어울리게 배경을 제거합니다."
+gunzo_help = "배경을 지운 그림을 구단색 테두리와 이름이 들어간 카드로 만듭니다."
 face_help = "얼굴과 어깨를 중심으로 담아 인게임에서 얼굴이 잘 보입니다."
 varied_help = "상반신까지 담을 수 있어 배경과 포즈가 다채롭게 생성됩니다."
 combination_help = "💡 기존 FM 컷아웃 페이스팩과 통일하려면 얼굴 중심 (명함샷) 구도를 추천합니다."
@@ -1083,7 +1085,7 @@ failed = "{count:,}장 변환 실패. 다음 일괄 변환에서 다시 시도�
 no_career = "커리어를 불러오면 기존 초상화를 변환할 수 있습니다."
 unavailable = "이 실행 환경에서는 배경 제거 모델을 사용할 수 없습니다."
 model_required = "먼저 배경 제거 모델을 다운로드하세요."
-select_first = "컷아웃을 선택한 뒤 실행하세요."
+select_first = "컷아웃이나 건조폼을 선택한 뒤 실행하세요."
 career_changed = "활성 커리어가 바뀌었습니다. 설정을 새로 열어 대상 수를 확인하세요."
 added = "초상화 {count:,}장을 배경 제거 대기열에 추가했습니다."
 downloading = "배경 제거 모델 다운로드 중 ({percent}%)."

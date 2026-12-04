@@ -396,7 +396,8 @@ sdxl_late_cfg_skip = true
 # default (user, 2026-11-22); a database that already held pictures keeps "3:4" as its own
 # setting (persistence/db.py, migration 15).
 aspect = "1:1"
-# Publish the original studio picture or its transparent cutout when available.
+# Publish the original studio picture, its transparent cutout when available, or "gunzo": a
+# 건조폼 card with a club-colour frame and the name around the cutout (FEAT-006).
 background = "studio"
 
 [style]

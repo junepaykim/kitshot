@@ -490,7 +490,8 @@ form.settings legend { font-weight: 600; padding: 0 6px; }
 .portrait-group { font-size: 1em; margin: 12px 0 4px; }
 .portrait-help, .cutout-only { margin: 3px 0 8px; }
 .cutout-hint { display: none; }
-.portrait-style:not(:has([name="picture.background"][value="cutout"]:checked)) .cutout-only,
+.portrait-style:not(:has([name="picture.background"]:is([value="cutout"], [value="gunzo"]):checked)) .cutout-only,
+.portrait-style:not(:has([name="picture.background"][value="gunzo"]:checked)) .gunzo-help,
 .portrait-style:has([name="style.framing"][value="face"]:checked) .varied-hint,
 .portrait-style:has([name="style.framing"][value="varied"]:checked) .face-hint { display: none; }
 .portrait-style:has([name="picture.background"][value="cutout"]:checked):is(

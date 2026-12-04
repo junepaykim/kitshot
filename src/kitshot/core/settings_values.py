@@ -81,7 +81,11 @@ GENDER_CHOICES = (WOMAN, MAN)
 """The gender recorded with an image and its prompt."""
 GENERATION_GENDERS = ("in_game", "male", "female")
 PORTRAIT_FRAMINGS = ("face", "varied")
-PICTURE_BACKGROUNDS = ("studio", "cutout")
+PICTURE_BACKGROUNDS = ("studio", "cutout", "gunzo")
+"""`picture.background`: what the pack and the app show, drawn from the same studio original:
+the original, its transparent cutout, or the 건조폼 card (Gunzo style, FEAT-006)."""
+MASKED_BACKGROUNDS = frozenset({"cutout", "gunzo"})
+"""Backgrounds that use a picture's cutout mask, so new pictures get one."""
 
 ASPECTS: dict[str, tuple[int, int]] = {"3:4": (3, 4), "1:1": (1, 1)}
 """`picture.aspect`: the shape of pictures drawn from now on, width to height (Phase 16g). Each

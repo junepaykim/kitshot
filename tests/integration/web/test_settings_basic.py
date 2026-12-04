@@ -305,6 +305,8 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
         "애니",
         "스튜디오 배경 (기본)",
         "컷아웃 (투명)",
+        "건조폼",
+        "배경을 지운 그림을 구단색 테두리와 이름이 들어간 카드로 만듭니다.",
         "초상화 구도",
         "얼굴 중심 (명함샷)",
         "다양한 구도",

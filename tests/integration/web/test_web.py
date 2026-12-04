@@ -581,6 +581,49 @@ def test_gallery_and_detail_publish_cached_transparency_only_for_the_matching_ma
         assert masks.digest(master) == master_sha
 
 
+def test_gallery_shows_the_card_with_the_name_and_club(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
+    from PIL import Image
+
+    from kitshot.core.kit_values import ClubKits, Kit, KitTable
+    from kitshot.core.settings_values import ASPECTS
+    from kitshot.render.picture import published_size
+    from kitshot.web.routes import assets
+
+    red = ClubKits(Kit(("red", "white")), Kit(("green",), goalkeeper=True))
+    grey = ClubKits(Kit(("grey",)), Kit(("grey",), goalkeeper=True))
+    env.drain()
+    with closing(env.conn()) as conn:
+        image_id, club, aspect = conn.execute(
+            "SELECT i.id, p.club_id, i.aspect FROM images i"
+            " JOIN players p USING (career_id, unique_id)"
+            " WHERE i.unique_id=? AND i.is_current=1",
+            (MINE,),
+        ).fetchone()
+        kits = KitTable(clubs={club: red}, fallback=grey)
+        monkeypatch.setattr(assets, "card_kits", lambda data_dir, install_dir: kits)
+        urls = [f"/pictures/{image_id}", f"/pictures/{image_id}?size=96"]
+        studio = [env.client.get(u) for u in urls]
+        set_overrides(conn, {"picture.background": "gunzo"}, env.config)
+        cards = []
+        for url, edge in zip(urls, (1024, 96), strict=True):
+            size = published_size(edge, ASPECTS[aspect])
+            response = env.client.get(url, headers={"If-None-Match": "x"})
+            with Image.open(io.BytesIO(response.content)) as im:
+                assert (im.mode, im.size) == ("RGBA", size) and im.getpixel((0, 0))[3] < 16
+                if edge == 1024:  # the frame in the club's colour
+                    assert im.getpixel((10, size[1] // 2))[:3] == (200, 16, 46)
+            cards.append(response.headers["etag"])
+        conn.execute("UPDATE players SET name = 'Someone Else' WHERE unique_id = ?", (MINE,))
+        renamed = [env.client.get(u, headers={"If-None-Match": "x"}) for u in urls]
+        assert all(r.headers["etag"] != e for r, e in zip(renamed, cards, strict=True))
+        set_overrides(conn, {"picture.background": "studio"}, env.config)
+        assert [env.client.get(u).content for u in urls] == [r.content for r in studio]
+
+
 def test_pick_another_candidate_on_the_player_page(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from kitshot.core import presets
 from kitshot.core.age import PLAYER_TABLES, TABLES
-from kitshot.core.settings_values import FOUND
+from kitshot.core.settings_values import FOUND, MASKED_BACKGROUNDS
 from kitshot.i18n import Translator
 from kitshot.persistence import db, masks, photo_index
 from kitshot.persistence.jobs import load_career
@@ -186,7 +186,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             conn = deps.connect()
             try:
                 t = deps.translator(request, conn)
-                if settings_now(conn).picture.background != "cutout":
+                if settings_now(conn).picture.background not in MASKED_BACKGROUNDS:
                     return _redirect(back, err=t("settings.cutout.select_first"))
                 if ctx.models is None:
                     return _redirect(back, err=t("msg.models.absent"))
@@ -260,7 +260,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     "style.staff_gender",
                 )
             },
-            **(cutout_context(conn) if values["picture.background"] == "cutout" else {}),
+            **(cutout_context(conn) if values["picture.background"] in MASKED_BACKGROUNDS else {}),
             values=values,
             can_undo=settings_history.can_undo(conn),
             can_redo=settings_history.can_redo(conn),
@@ -295,7 +295,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             # The bar's legend for the dot shows only while a setting differs (Phase 17j).
             changed_any=any(f.changed for f in fields.values()),
             values=shown,
-            **(cutout_context(conn) if shown["picture.background"] == "cutout" else {}),
+            **(cutout_context(conn) if shown["picture.background"] in MASKED_BACKGROUNDS else {}),
             card=deps.card.known(),
             **live_parts(conn, current, career.id if career else None, t),
             info={

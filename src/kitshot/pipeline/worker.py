@@ -33,6 +33,7 @@ from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import (
     IMAGE_MODELS,
     MAN,
+    MASKED_BACKGROUNDS,
     GroupSpec,
     ImageModel,
     Settings,
@@ -618,7 +619,7 @@ class Worker:
     def process_mask(self, task: masks.Task, *, publish: bool = True) -> None:
         def publishing_cutouts() -> bool:
             current = self._read_settings() if self._read_settings else self.settings
-            return current.picture.background == "cutout"
+            return current.picture.background in MASKED_BACKGROUNDS
 
         self.cutouts.process(
             self.conn,
@@ -794,7 +795,7 @@ class Worker:
                 master_path=self._output_name(master),
                 image=meta,
                 gender=portrait.gender,
-                cutout=self.settings.picture.background == "cutout",
+                cutout=self.settings.picture.background in MASKED_BACKGROUNDS,
                 publish=publish,
             ),
             final,

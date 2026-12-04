@@ -309,7 +309,7 @@
   const box = document.querySelector("[data-cutout-status]");
   if (!box) return;
   const control = box.closest(".portrait-style");
-  const selected = () => control.querySelector('[name="picture.background"]:checked')?.value === "cutout";
+  const selected = () => ["cutout", "gunzo"].includes(control.querySelector('[name="picture.background"]:checked')?.value);
   let timer;
   let busy = false;
   let displayed = box.innerHTML.trim();

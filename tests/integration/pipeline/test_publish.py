@@ -1693,3 +1693,86 @@ def test_redirecting_the_pack_while_encoding_cannot_write_into_another_pack(
     with pytest.raises(PublishError):
         publish_pack(conn, pack_settings, 1, "k")
     assert not list(elsewhere.iterdir()) and _published(conn) == 0
+
+
+# --- 건조폼 cards (FEAT-006) -------------------------------------------------------------
+
+
+def _card_kits(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kitshot.core.kit_values import ClubKits, Kit, KitTable
+    from kitshot.pipeline import pack_plan
+
+    red = ClubKits(Kit(("red", "white")), Kit(("green",), goalkeeper=True))
+    grey = ClubKits(Kit(("grey",)), Kit(("grey",), goalkeeper=True))
+    kits = KitTable(clubs={5: red}, fallback=grey)
+    monkeypatch.setattr(pack_plan, "card_kits", lambda data_dir, install_dir: kits)
+
+
+def test_cards_follow_the_name_club_and_mask_and_switch_back_without_redrawing(
+    conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.core.card import CARD_TEXT_KEY
+
+    _card_kits(monkeypatch)
+    fm, data = tmp_path / "fm", tmp_path / "data"
+    _career(conn)
+    _masters(data, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    conn.execute(
+        "INSERT INTO players (career_id, unique_id, name, ca, club_id, is_newgen, in_scope,"
+        " at_my_club, in_my_league, in_continental, academy)"
+        " VALUES (1, 7, 'Card Person', 100, 5, 0, 1, 1, 1, 0, 0)"
+    )
+    dest = fm / "graphics" / "kitshot" / "k" / "7.png"
+    seen: list[str] = []
+
+    def publish(background: str = "gunzo") -> int:
+        report = publish_career(conn, 1, "k", fm, SIZES, data_dir=data, background=background)
+        recorded = conn.execute(
+            "SELECT published_background FROM images WHERE unique_id = 7"
+        ).fetchone()[0]
+        with Image.open(dest) as im:
+            assert im.size == (384, 512)
+            if background == "gunzo":
+                assert im.mode == "RGBA" and im.getpixel((0, 0))[3] == 0
+                assert im.text[CARD_TEXT_KEY] == recorded and recorded.startswith("gunzo:")
+            else:
+                assert CARD_TEXT_KEY not in im.text and recorded == background
+                assert im.mode == ("RGBA" if background == "cutout" else "RGB")
+        seen.append(recorded)
+        return report.written
+
+    assert publish() == 1
+    assert publish() == 0  # unchanged
+    conn.execute("UPDATE players SET name = 'Renamed Person' WHERE unique_id = 7")
+    assert publish() == 1
+    conn.execute("UPDATE players SET club_id = NULL WHERE unique_id = 7")
+    assert publish() == 1  # the neutral frame
+    _attach_mask(conn, data, 7)
+    assert publish() == 1  # the cutout on the diagonal backdrop
+    masked = seen[-1]
+    assert len(set(seen)) == 4
+    assert publish("cutout") == 1
+    assert publish("studio") == 1
+    assert publish() == 1 and seen[-1] == masked
+    assert conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 1
+
+
+def test_a_card_left_by_an_interrupted_publish_is_replaced(
+    conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.core.card import CARD_TEXT_KEY
+
+    _card_kits(monkeypatch)
+    fm, data = tmp_path / "fm", tmp_path / "data"
+    _career(conn)
+    _masters(data, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    publish_career(conn, 1, "k", fm, SIZES, data_dir=data, background="gunzo")
+    # The card's file replaced, its row not yet recorded: a cutout is due instead.
+    conn.execute("UPDATE images SET published_background = 'cutout'")
+    _attach_mask(conn, data, 7)
+    report = publish_career(conn, 1, "k", fm, SIZES, data_dir=data, background="cutout")
+    assert report.written == 1
+    with Image.open(fm / "graphics" / "kitshot" / "k" / "7.png") as im:
+        assert im.mode == "RGBA" and CARD_TEXT_KEY not in im.text
