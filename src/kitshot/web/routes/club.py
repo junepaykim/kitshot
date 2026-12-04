@@ -110,7 +110,7 @@ def _member_state(member: dict[str, Any], t: Translator) -> tuple[str, str]:
     if member["job_status"] == "running":
         return "drawing", t("status.drawing")
     if member["job_status"] == "queued":
-        kind = t(f"kind.{member['job_kind']}") if member.get("job_kind") else ""
+        kind = t(f"kind.{member['job_display_kind']}") if member.get("job_kind") else ""
         return "queued", t("status.queued", kind=kind)
     if member["in_review"]:
         if member.get("flagged"):

@@ -435,8 +435,21 @@ def _weighted(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class PreviousOutfit:
+    version: int
+    look: str | None = None
+    tone: str | None = None
+
+
 def outfit_for(
-    home: Kit, job: str | None, age: int | None, base_seed: int, image_version: int
+    home: Kit,
+    job: str | None,
+    age: int | None,
+    base_seed: int,
+    image_version: int,
+    *,
+    previous: PreviousOutfit | None = None,
 ) -> Outfit:
     """The clothes for one picture of a member of my club's staff. Same inputs, same outfit.
 
@@ -447,9 +460,20 @@ def outfit_for(
     role = ROLES[role_name]
     lean = seniority(job, age)
     favoured = frozenset(n for n in role.looks if lean and LOOKS[n].lean == lean)
-    look_name = pick(_weighted(role.looks, favoured), "outfit", base_seed, image_version, "look")
+    looks = _weighted(role.looks, favoured)
+    previous_look = None
+    if previous is not None:
+        # A previous seasonal selection may itself have excluded a look. Older pictures
+        # without wardrobe metadata use the original deterministic selection.
+        previous_look = previous.look or pick(looks, "outfit", base_seed, previous.version, "look")
+        if len(looks) > 1:
+            looks.pop(previous_look, None)
+    look_name = pick(looks, "outfit", base_seed, image_version, "look")
     prop_name = pick(_weighted(role.props), "outfit", base_seed, image_version, "prop")
     tones = {t: Option(t) for t in LOOKS[look_name].tones}
+    if previous and previous_look == look_name and len(tones) > 1:
+        last_tone = previous.tone or pick(tones, "outfit", base_seed, previous.version, "tone")
+        tones.pop(last_tone, None)
     tone = pick(tones, "outfit", base_seed, image_version, "tone") if tones else None
     return dress(home, role_name, look_name, prop_name, tone)
 

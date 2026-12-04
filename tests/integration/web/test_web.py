@@ -438,6 +438,8 @@ def test_job_reasons_are_worded_from_their_codes() -> None:
     assert job_reason_text("promoted to A from B", en) == "moved up to Detailed from Standard"
     assert job_reason_text("promoted to A from B", ko) == "표준에서 정밀로 승격"
     assert job_reason_text("requested: generate as C", en) == "requested: draw in Light"
+    assert job_reason_text("season outfit 2/3", en) == "season outfit 2/3"
+    assert job_reason_text("season outfit 2/3", ko) == "시즌 착장 2/3"
     assert job_reason_text("age band W01 to W02", en).startswith("age look ")
     assert "W01" not in job_reason_text("age band W01 to W02", ko)
     assert job_reason_text("something new", ko) == "something new"  # as stored

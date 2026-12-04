@@ -22,6 +22,8 @@ from kitshot.core.wardrobe import (
     LOOKS,
     PROPS,
     ROLES,
+    PreviousOutfit,
+    Role,
     accent_colour,
     dress,
     outfit_for,
@@ -149,6 +151,44 @@ def test_same_inputs_same_outfit_and_pictures_vary() -> None:
     assert a == outfit_for(COLCHESTER, "coach", 30, 1234, 1)
     looks = {outfit_for(COLCHESTER, "coach", 30, 1234, v).look for v in range(1, 30)}
     assert len(looks) >= 4
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        "manager",
+        "coach",
+        "analyst",
+        "director",
+        "scout",
+        "doctor",
+        "physio",
+        "journalist",
+        "press officer",
+        "personal assistant",
+        None,
+    ],
+)
+def test_seasonal_look_excludes_the_current_picture(job: str | None) -> None:
+    for seed in range(20):
+        original = outfit_for(RED, job, 45, seed, 3)
+        previous = PreviousOutfit(3)
+        for version in (5, 6, 8):
+            chosen = outfit_for(RED, job, 45, seed, version, previous=previous)
+            assert chosen.look != original.look
+            assert chosen == outfit_for(RED, job, 45, seed, version, previous=previous)
+            previous = PreviousOutfit(version, chosen.look, chosen.tone)
+            original = chosen
+
+
+def test_single_look_varies_its_tone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(ROLES, "coach", Role({"field jacket": 1}, {"none": 1}))
+    original = outfit_for(RED, "coach", 45, 18, 1)
+    for version in range(2, 10):
+        previous = PreviousOutfit(version - 1, original.look, original.tone)
+        chosen = outfit_for(RED, "coach", 45, 18, version, previous=previous)
+        assert chosen.tone != original.tone and chosen.look == original.look
+        original = chosen
 
 
 def test_roles_keep_to_their_looks() -> None:

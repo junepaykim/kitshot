@@ -26,7 +26,7 @@
     {% if p.custom_override %}
       <div class="portrait-custom-status" {{ target(p) }}><span class="badge tone-accent" title="{{ tr('custom.locked') }}">{{ t("custom.badge") }}</span><button type="button" class="link" data-remove-portrait>{{ t("custom.unlock") }}</button></div>
     {% elif cur %}
-      <p class="muted small">v{{ cur.version }} · {{ t("kind." ~ cur.reason) }} · {{ grp(cur.group_name) }} · {{ band(cur.age_band) }}{% if cur.restored_at %} · {{ t("player.restored_on", date=cur.restored_at[:10]) }}{% endif %} · {{ t("status.published" if cur.published_path else "player.not_published") }}</p>
+      <p class="muted small">v{{ cur.version }} · {{ t("kind." ~ cur.display_kind) }} · {{ grp(cur.group_name) }} · {{ band(cur.age_band) }}{% if cur.restored_at %} · {{ t("player.restored_on", date=cur.restored_at[:10]) }}{% endif %} · {{ t("status.published" if cur.published_path else "player.not_published") }}</p>
     {% endif %}
   </div>
 
@@ -44,8 +44,8 @@
 
     <p class="now-line">
       {% if p.custom_override %}<span>{{ t("custom.locked") }}</span>
-      {% elif p.job_status == "running" %}<span class="st run">{{ t("player.drawing", kind=t("kind." ~ p.job_kind)) }}</span>
-      {% elif p.job_status == "queued" %}<span class="st q">{{ t("status.queued", kind=t("kind." ~ p.job_kind)) }}{{ t("player.requested") if p.job_manual }}</span>
+      {% elif p.job_status == "running" %}<span class="st run">{{ t("player.drawing", kind=t("kind." ~ p.job_display_kind)) }}</span>
+      {% elif p.job_status == "queued" %}<span class="st q">{{ t("status.queued", kind=t("kind." ~ p.job_display_kind)) }}{{ t("player.requested") if p.job_manual }}</span>
         {% if redraw_reference and p.job_kind in reference_kinds %}<span class="tag">{{ t("player.with_reference") }}</span>{% endif %}
       {% elif p.latest_job == "failed" and p.pin != "never" %}<a class="st bad" href="/review">{{ t("status.in_review") }}</a>
       {% elif cur and cur.flagged_at %}<a class="st bad" href="/review">{{ t("status.sent_to_review") }}</a>
@@ -215,7 +215,7 @@ negative: {{ cur.negative_prompt }}</pre>
     {% for im in d.images %}
       <tr>
         <td>{% if im.master_path %}<a href="/pictures/{{ im.id }}" data-lightbox="versions" data-caption="{{ p.name }} · v{{ im.version }}"><img class="thumb" src="/pictures/{{ im.id }}?size=96" loading="lazy" alt="v{{ im.version }}"></a>{% endif %}</td>
-        <td>v{{ im.version }}</td><td>{{ t("kind." ~ im.reason) }}{% if im.render.reference and im.render.reference.used %} <span class="muted small">{{ t("player.reference_version", version=im.render.reference.version) }}</span>{% endif %}</td><td>{{ grp(im.group_name) }}</td>
+        <td>v{{ im.version }}</td><td>{{ t("kind." ~ im.display_kind) }}{% if im.render.reference and im.render.reference.used %} <span class="muted small">{{ t("player.reference_version", version=im.render.reference.version) }}</span>{% endif %}</td><td>{{ grp(im.group_name) }}</td>
         <td>{{ im.club or "-" }}</td><td>{{ band(im.age_band) }}</td>
         <td>{% if im.is_current and p.custom_override %}<span class="muted">{{ t("custom.previous_ai") }}</span>{% elif im.is_current %}<span class="st ok">{{ t("player.state_current_restored" if im.restored_at else "player.state_current") }}</span>{% elif im.rejected %}<span class="st bad">{{ t("player.state_failed") }}</span>{% else %}<span class="muted">{{ t("player.state_replaced") }}</span>{% endif %}</td>
         <td>{{ im.created_at[:16]|replace("T", " ") }}</td>
@@ -241,7 +241,7 @@ negative: {{ cur.negative_prompt }}</pre>
     <thead><tr><th>{{ t("col.job") }}</th><th>{{ t("col.group") }}</th><th>{{ t("col.status") }}</th><th>{{ t("col.why") }}</th><th>{{ t("col.updated") }}</th></tr></thead>
     <tbody>
     {% for j in d.jobs %}
-      <tr><td>{{ t("kind." ~ j.kind) }}{{ t("player.requested") if j.manual }}</td><td>{{ grp(j.group_name) }}</td><td>{{ t("job_status." ~ j.status) }}</td>
+      <tr><td>{{ t("kind." ~ j.display_kind) }}{{ t("player.requested") if j.manual }}</td><td>{{ grp(j.group_name) }}</td><td>{{ t("job_status." ~ j.status) }}</td>
         <td class="why">{{ job_reason(j.reason) }}{% if j.problem %}{{ problem(j.problem) }}{% endif %}</td><td>{{ j.updated_at[:16]|replace("T", " ") }}</td></tr>
     {% endfor %}
     </tbody>

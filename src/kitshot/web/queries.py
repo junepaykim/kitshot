@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from kitshot.core.domain import display_job_kind
 from kitshot.core.estimate import Drawn
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.records import CLUB_CHANGE_NUMBERS
@@ -82,7 +83,7 @@ def player_detail(
             "fields": shown_fields,
         }
     jobs = [
-        dict(j)
+        dict(j, display_kind=display_job_kind(j["kind"], j["manual"]))
         for j in conn.execute(
             "SELECT id, kind, group_name, manual, status, reason, attempts, error, created_at,"
             " updated_at FROM jobs WHERE career_id = ? AND unique_id = ? ORDER BY id DESC LIMIT 20",
@@ -115,6 +116,9 @@ def _image(row: sqlite3.Row, data_dir: Path | None = None) -> dict[str, Any]:
     )
     image["check"] = check or {}
     image["render"] = render or {}
+    image["display_kind"] = (
+        "season_outfit" if image["render"].get("season_outfit") else image["reason"]
+    )
     image["rejected"] = bool(
         image["master_path"] and image["master_path"].endswith("-rejected.png")
     )
@@ -138,7 +142,7 @@ def counts(conn: sqlite3.Connection, career_id: int) -> dict[str, int]:
 
 def queue(conn: sqlite3.Connection, career_id: int, limit: int = 15) -> list[dict[str, Any]]:
     return [
-        dict(r)
+        dict(r, display_kind=display_job_kind(r["kind"], r["manual"]))
         for r in conn.execute(
             "SELECT j.id, j.unique_id, j.kind, j.group_name, j.manual, j.tier, j.status, j.reason,"
             " j.skipped,"
@@ -388,7 +392,7 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
         ).fetchall()
     )
     rows = conn.execute(
-        "SELECT j.id AS job_id, j.unique_id, j.kind, j.group_name, j.error, j.updated_at,"
+        "SELECT j.id AS job_id, j.unique_id, j.kind, j.manual, j.group_name, j.error, j.updated_at,"
         " p.name, p.age, p.in_scope, p.present, p.pin, c.name AS club FROM jobs j"
         " JOIN players p ON p.career_id = j.career_id AND p.unique_id = j.unique_id"
         " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
@@ -396,7 +400,7 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
         (career_id,),
     ).fetchall()
     sent = conn.execute(
-        "SELECT NULL AS job_id, i.unique_id, NULL AS kind, i.group_name, NULL AS error,"
+        "SELECT NULL AS job_id, i.unique_id, NULL AS kind, NULL AS manual, i.group_name, NULL AS error,"
         " i.flagged_at AS updated_at, p.name, p.age, p.in_scope, p.present, p.pin,"
         " c.name AS club FROM images i"
         " JOIN players p ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
@@ -408,6 +412,7 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
     items = []
     for r in [*rows, *(r for r in sent if r["unique_id"] not in failed)]:
         item = dict(r)
+        item["display_kind"] = display_job_kind(r["kind"], r["manual"])
         item["flagged"] = flagged.get(r["unique_id"])
         image = None
         if r["job_id"] is not None:

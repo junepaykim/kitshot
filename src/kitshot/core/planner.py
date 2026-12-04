@@ -25,12 +25,13 @@ Rules:
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Literal
 
 from kitshot.core.classify import Classification, Group
 from kitshot.core.domain import JobKind, JobStatus
+from kitshot.core.outfits import period_label, period_order
 from kitshot.core.settings_values import ReferenceSettings
 
 # Queue order (spec section 2): manual requests; group A at my club, newest arrivals first;
@@ -50,6 +51,7 @@ class ImageState:
     group: Group
     club_id: int | None
     age_band: str | None
+    outfit_period: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +66,7 @@ class JobState:
     target_club_id: int | None
     target_band: str | None
     reason: str = ""
+    target_outfit: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +90,7 @@ class PlayerPlanState:
     """Photo coverage prevents an automatic draw, including one already in progress."""
     custom_portrait: bool = False
     """The user's portrait takes precedence over every AI job, including manual requests."""
+    outfit_period: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,13 +102,21 @@ class DesiredJob:
     target_club_id: int | None
     target_band: str | None
     reason: str
+    target_outfit: str | None = None
 
     def same_target(self, job: JobState) -> bool:
-        return (self.kind, self.group, self.target_club_id, self.target_band) == (
+        return (
+            self.kind,
+            self.group,
+            self.target_club_id,
+            self.target_band,
+            self.target_outfit,
+        ) == (
             job.kind,
             job.group,
             job.target_club_id,
             job.target_band,
+            job.target_outfit,
         )
 
     def same_as(self, job: JobState) -> bool:
@@ -148,7 +160,7 @@ class Plan:
 
 # Jobs that keep the character sheet and replace an existing picture. Only these can use
 # that picture as a reference; "initial" has none and "reroll" ("new face") changes the
-# sheet. "redraw" is the UI's "new picture".
+# sheet. "redraw" covers a requested new picture and an automatic season outfit.
 REFERENCE_KINDS = frozenset({"kit", "age", "upgrade", "redraw"})
 
 
@@ -176,12 +188,12 @@ def queue_position(
 def desired_job(s: PlayerPlanState) -> DesiredJob | None:
     """The one automatic job this player needs now, or None."""
     group = s.classification.group
-    if s.custom_portrait or group is None or s.age_band is None:
+    if s.custom_portrait or s.automatic_photo_protection or group is None or s.age_band is None:
         return None
     tier, rank = queue_position(group, s.at_my_club, s.club_since, s.pa)
 
     def job(kind: JobKind, reason: str) -> DesiredJob:
-        return DesiredJob(kind, group, tier, rank, s.club_id, s.age_band, reason)
+        return DesiredJob(kind, group, tier, rank, s.club_id, s.age_band, reason, s.outfit_period)
 
     img = s.image
     if img is None:
@@ -190,12 +202,17 @@ def desired_job(s: PlayerPlanState) -> DesiredJob | None:
         return None  # a re-draw needs a kit; wait for the next club
     if group is Group.A and img.group is not Group.A:
         return job("upgrade", f"promoted to A from {img.group.label}")
-    if not s.classification.tracked:
-        return None
-    if s.club_id != img.club_id and not s.media:
-        return job("kit", "changed club")
-    if img.age_band is not None and s.age_band != img.age_band:
-        return job("age", f"age band {img.age_band} to {s.age_band}")
+    if s.classification.tracked:
+        if s.club_id != img.club_id and not s.media:
+            return job("kit", "changed club")
+        if img.age_band is not None and s.age_band != img.age_band:
+            return job("age", f"age band {img.age_band} to {s.age_band}")
+    if (
+        s.outfit_period
+        and img.outfit_period
+        and period_order(s.outfit_period) > period_order(img.outfit_period)
+    ):
+        return job("redraw", f"season outfit {period_label(s.outfit_period)}")
     return None
 
 
@@ -210,6 +227,14 @@ def plan_player(s: PlayerPlanState) -> Action | None:
                 return Cancel(active.job_id, s.unique_id, "my club part is manual only", "running")
             if s.automatic_photo_protection:
                 return Cancel(active.job_id, s.unique_id, "automatic portrait protected", "running")
+            if (
+                active.kind == "redraw"
+                and active.target_outfit
+                and (want is None or not want.same_target(active))
+            ):
+                return Cancel(
+                    active.job_id, s.unique_id, "season outfit no longer needed", "running"
+                )
         if active.status != "queued":
             return None
         if active.manual:
@@ -226,6 +251,7 @@ def plan_player(s: PlayerPlanState) -> Action | None:
                 s.club_id,
                 s.manual_band,
                 active.reason,
+                s.outfit_period,
             )
             return (
                 Update(active.job_id, s.unique_id, refreshed)
@@ -264,6 +290,13 @@ def plan(states: Iterable[PlayerPlanState]) -> Plan:
                 update.append(a)
             case Cancel() as a:
                 cancel.append(a)
+                if a.status == "running":
+                    # A sync may replace a running seasonal look with a later period or
+                    # a higher priority redraw. Retire its claim and plan the free slot
+                    # together; the old worker cannot commit or requeue it on interruption.
+                    followup = plan_player(replace(s, active_job=None))
+                    if isinstance(followup, Enqueue):
+                        enqueue.append(followup)
             case None:
                 pass
     return Plan(tuple(enqueue), tuple(update), tuple(cancel))

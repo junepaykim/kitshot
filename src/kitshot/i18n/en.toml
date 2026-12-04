@@ -89,6 +89,7 @@ status = "Status"
 updated = "Updated"
 
 [kind]
+season_outfit = "season outfit"
 initial = "first picture"
 kit = "new kit"
 age = "older look"
@@ -694,6 +695,7 @@ restore_confirm = "Make v{version} the current Kitshot picture? Your photo and p
 jobs_count = "Jobs ({count:,})"
 
 [job_reason]
+season_outfit = "season outfit {period}"
 first = "first picture"
 promoted = "moved up to {a} from {old}"
 club = "changed club"
@@ -1421,6 +1423,7 @@ stopped = "Stopped."
 
 # The picture being drawn, by job kind (Phase 17e): an upgrade names its group once.
 [worker.drawing]
+season_outfit = "Generating {name} · season outfit · {group}"
 initial = "Generating {name} · first picture · {group}"
 kit = "Generating {name} · new kit · {group}"
 age = "Generating {name} · older look · {group}"

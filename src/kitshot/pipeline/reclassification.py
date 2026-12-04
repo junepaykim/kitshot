@@ -23,6 +23,7 @@ from kitshot.core.classify import (
     whys_to_json,
 )
 from kitshot.core.cutoffs import TIERS, Cutoffs, effective_cutoffs
+from kitshot.core.outfits import outfit_period, period_order
 from kitshot.core.planner import ImageState, JobState, Plan, PlayerPlanState, plan
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import CUTOFF_SCOPES, Settings
@@ -65,6 +66,7 @@ def _job_state(r: sqlite3.Row) -> JobState:
         rank=r["rank"],
         target_club_id=r["target_club_id"],
         target_band=r["target_band"],
+        target_outfit=r["target_outfit"],
         reason=r["reason"],
     )
 
@@ -78,9 +80,12 @@ def image_state(r: sqlite3.Row) -> ImageState:
     """
     if r["restored_group"] is not None or r["restored_at"]:
         return ImageState(
-            Group(r["restored_group"] or r["group_name"]), r["restored_club_id"], r["restored_band"]
+            Group(r["restored_group"] or r["group_name"]),
+            r["restored_club_id"],
+            r["restored_band"],
+            r["outfit_period"],
         )
-    return ImageState(Group(r["group_name"]), r["club_id"], r["age_band"])
+    return ImageState(Group(r["group_name"]), r["club_id"], r["age_band"], r["outfit_period"])
 
 
 def cutoffs_for(conn: sqlite3.Connection, career_id: int | None, settings: Settings) -> Cutoffs:
@@ -218,14 +223,14 @@ def job_and_image_states(
         r["unique_id"]: image_state(r)
         for r in conn.execute(
             "SELECT unique_id, group_name, club_id, age_band, restored_at, restored_group,"
-            " restored_club_id, restored_band FROM images WHERE career_id = ? AND is_current = 1"
-            + where,
+            " restored_club_id, restored_band, outfit_period FROM images"
+            " WHERE career_id = ? AND is_current = 1" + where,
             (career_id, *args),
         )
     }
     job_columns = (
         "unique_id, id, kind, group_name, status, manual, tier, rank, target_club_id,"
-        " target_band, reason"
+        " target_band, target_outfit, reason"
     )
     active = {
         r["unique_id"]: _job_state(r)
@@ -258,11 +263,12 @@ def _classify(
     cuts: Cutoffs | None = None,
     states_before: _JobAndImageStates | None = None,
     full_roster_order: bool = False,
-) -> tuple[PlanResult, list[tuple[Any, ...]]]:
+    start_outfits: bool = False,
+) -> tuple[PlanResult, list[tuple[Any, ...]], list[tuple[str, int, int]]]:
     """Classify the stored players (`only` these, if given) and plan their jobs, reading only.
 
     Returns the plan and the player rows whose group, tracking or reasons (as text or as
-    records, `players.why`) would change.
+    records, `players.why`) would change, and period stamps for current images.
     """
     images, active, failed = (
         job_and_image_states(conn, career_id, only) if states_before is None else states_before
@@ -274,6 +280,14 @@ def _classify(
     changed: list[tuple[Any, ...]] = []
     moved: list[Move] = []
     states: list[PlayerPlanState] = []
+    stamps: list[tuple[str, int, int]] = []
+    periods: dict[int, str | None] = {}
+    if settings.outfits.seasonal:
+        day, year, first, last = conn.execute(
+            "SELECT last_game_date, season_year, season_first, season_last FROM careers WHERE id = ?",
+            (career_id,),
+        ).fetchone()
+        periods = {n: outfit_period(_date(day), year, _date(first), _date(last), n) for n in (2, 3)}
     player_where, player_args = _selection(only, "p.unique_id")
     # A full sync visits the players_by_group index (rowid breaks ties). Preserve
     # that order for job IDs even when the sync now visits just a handful of people.
@@ -298,6 +312,18 @@ def _classify(
             changed.append((group, int(c.tracked), reasons, why, career_id, uid))
             if (group, c.tracked) != (r["group_name"], bool(r["tracked"])):
                 moved.append(Move(uid, r["group_name"], bool(r["tracked"]), group, c.tracked))
+        period = periods.get(r["outfit_cadence"])
+        image = images.get(uid)
+        if (
+            period
+            and image
+            and (
+                image.outfit_period is None
+                or (start_outfits and period_order(image.outfit_period) < period_order(period))
+            )
+        ):
+            stamps.append((period, career_id, uid))
+            image = replace(image, outfit_period=period)
         if c.group is None and uid not in active:
             continue
         who = {"staff": staff, "media": r["media_role"] is not None}
@@ -310,7 +336,8 @@ def _classify(
                 at_my_club=bool(r["at_my_club"]),
                 club_since=_date(r["club_since"]),
                 pa=r["pa"],
-                image=images.get(uid),
+                image=image,
+                outfit_period=period,
                 active_job=active.get(uid),
                 custom_portrait=bool(r["custom_portrait"]),
                 last_failed_job=failed.get(uid),
@@ -334,7 +361,7 @@ def _classify(
                 is not None,
             )
         )
-    return PlanResult(plan(states), classifications, tuple(moved)), changed
+    return PlanResult(plan(states), classifications, tuple(moved)), changed, stamps
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,8 +392,17 @@ def sync_candidates(conn: sqlite3.Connection, career_id: int, settings: Settings
     """
     cutoffs = cutoffs_for(conn, career_id, settings)
     states = job_and_image_states(conn, career_id)
-    result, changed = _classify(conn, career_id, settings, cuts=cutoffs, states_before=states)
+    result, changed, _ = _classify(conn, career_id, settings, cuts=cutoffs, states_before=states)
     people = {row[-1] for row in changed}
+    if settings.outfits.seasonal:
+        # The incoming game date and season bounds can change independently of roster facts.
+        people.update(
+            uid
+            for (uid,) in conn.execute(
+                "SELECT unique_id FROM players WHERE career_id = ? AND outfit_cadence > 0",
+                (career_id,),
+            )
+        )
     for actions in (result.plan.enqueue, result.plan.update, result.plan.cancel):
         people.update(action.unique_id for action in actions)
     return SyncCandidates(cutoffs, people, photo_coverage(conn), *states)
@@ -379,6 +415,7 @@ def classify_and_plan(
     *,
     only: Collection[int] | None = None,
     full_roster_order: bool = False,
+    start_outfits: bool = False,
 ) -> PlanResult:
     """Classify every stored player of a career, or `only` these, and bring the queue in line.
 
@@ -388,8 +425,17 @@ def classify_and_plan(
     """
     if only is not None and not only:
         return PlanResult(Plan(), {})
-    result, changed = _classify(
-        conn, career_id, settings, only, full_roster_order=full_roster_order
+    result, changed, stamps = _classify(
+        conn,
+        career_id,
+        settings,
+        only,
+        full_roster_order=full_roster_order,
+        start_outfits=start_outfits,
+    )
+    conn.executemany(
+        "UPDATE images SET outfit_period = ? WHERE career_id = ? AND unique_id = ? AND is_current = 1",
+        stamps,
     )
     conn.executemany(
         "UPDATE players SET group_name = ?, tracked = ?, reasons = ?, why = ?"
@@ -557,14 +603,19 @@ def _group_counts(classifications: dict[int, Classification]) -> dict[str, int]:
 
 
 def reclassify_with_report(
-    conn: sqlite3.Connection, career_id: int, settings: Settings, *, limit: int = 50
+    conn: sqlite3.Connection,
+    career_id: int,
+    settings: Settings,
+    *,
+    limit: int = 50,
+    start_outfits: bool = False,
 ) -> ChangeReport:
     """Re-classify and re-plan inside the caller's transaction, and report what moved.
 
     "Before" is the groups as stored, so one classification is enough: the counts before are
     the counts after with each move taken back.
     """
-    result = classify_and_plan(conn, career_id, settings)
+    result = classify_and_plan(conn, career_id, settings, start_outfits=start_outfits)
     after = _group_counts(result.classifications)
     before = dict(after)
     for m in result.moved:

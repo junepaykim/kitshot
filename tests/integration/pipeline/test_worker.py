@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass, replace
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -15,13 +17,16 @@ from factories import (
     GAME_DATE,
     MANUAL,
     MY_CLUB,
+    MY_LEAGUE_COMP,
     NEWGEN,
     PLAIN_PERSONALITY,
     RIVAL,
     RIVAL_2,
     manual_cutoffs,
+    media_person,
     player,
     snapshot,
+    staff_member,
 )
 from fakes import FakeRenderer, FakeTagger
 from PIL import Image
@@ -29,10 +34,12 @@ from support.tagger import TaggerBackend
 
 from kitshot.core.job_records import JobFilter
 from kitshot.core.prompt import CONTENT_NEGATIVE, YOUNG_NEGATIVE, Prompt
+from kitshot.core.records import Appointment
 from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
 from kitshot.core.traits import personality_to_json, sample_sheet
 from kitshot.datasource.kits import load_kits
-from kitshot.persistence.jobs import load_career
+from kitshot.persistence import db
+from kitshot.persistence.jobs import JobGone, load_career
 from kitshot.persistence.settings import (
     Paths,
     PersonalitySettings,
@@ -41,6 +48,7 @@ from kitshot.persistence.settings import (
     set_overrides,
 )
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
+from kitshot.pipeline import manual, settings_history
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import MAX_ATTEMPTS, Worker
 from kitshot.runtime.locks import WorkerBusy, worker_lock
@@ -1106,6 +1114,148 @@ def test_the_renderers_cache_holds_a_whole_window_of_prompts() -> None:
 
     # A positive and a negative text per job, and the empty text that pads them.
     assert 2 * PRE_ENCODE_JOBS + 1 <= TEXT_CACHE_SIZE
+
+
+def test_season_outfits_survive_restart_and_settings_history(
+    tmp_path: Path, config_file: Path
+) -> None:
+    press, staff = 7001, 7002
+    first = date(2026, 8, 1)
+    duty = Appointment("chief scout", 0)
+    scout = replace(staff_member(staff, job="chief scout"), appointments=(duty, duty))
+    snap = replace(
+        snapshot(
+            game_date=first,
+            staff=[scout],
+            media=[media_person(press, role="press officer", club_id=MY_CLUB)],
+            fixture_seasons={MY_LEAGUE_COMP: 2026},
+        ),
+        fixture_bounds={MY_LEAGUE_COMP: (first, first + timedelta(days=300))},
+    )
+    path = tmp_path / "career.db"
+    with closing(db.connect(path)) as conn:
+        settings = load_settings(conn, config_file)
+        run_sync(conn, snap, settings, save_file="career.fm")
+        env = Env(conn, settings, tmp_path / "fm", tmp_path / "data")
+        worker, _, _ = env.worker()
+        job = next(j for j in worker.runnable(JobFilter()) if j.unique_id == press)
+        assert job.target_outfit is None
+        assert worker.run_job(job, publish=False).status == "done"
+        first_image = env.current(press)
+        assert first_image["outfit_period"] is None
+        settings = settings_history.save(
+            conn, {"outfits.seasonal": True}, defaults_path=config_file
+        ).settings
+        assert env.current(press)["id"] == first_image["id"]
+        assert env.current(press)["outfit_period"] == "2026:0/3"
+        worker, _, _ = env.worker(settings=settings)
+        (initial,) = worker.runnable(JobFilter())
+        assert (initial.unique_id, initial.kind, initial.target_outfit) == (
+            staff,
+            "initial",
+            "2026:0/2",
+        )
+        worker.run_job(initial, publish=False)
+        assert env.current(staff)["outfit_period"] == "2026:0/2"
+
+    with closing(db.connect(path)) as conn:
+        settings = load_settings(conn, config_file)
+        env = Env(conn, settings, tmp_path / "fm", tmp_path / "data")
+        worker, renderer, _ = env.worker()
+        worker.requeue_stale()
+
+        def sync_day(day: int) -> None:
+            run_sync(
+                conn,
+                replace(snap, meta=replace(snap.meta, game_date=first + timedelta(days=day))),
+                settings,
+                save_file="career.fm",
+            )
+
+        sync_day(0)
+        assert not worker.runnable(JobFilter())
+        sync_day(105)
+        (pending,) = worker.runnable(JobFilter())
+        assert (pending.unique_id, pending.target_outfit, pending.group) == (press, "2026:1/3", "b")
+        sync_day(105)
+        assert worker.runnable(JobFilter()) == [pending]
+        settings_history.save(conn, {"outfits.seasonal": False}, defaults_path=config_file)
+        with pytest.raises(JobGone):
+            worker.run_job(pending, publish=False)
+        assert not renderer.calls and not worker.runnable(JobFilter())
+        assert env.current(press)["id"] == first_image["id"]
+        settings_history.undo(conn, defaults_path=config_file)
+        (restored,) = worker.runnable(JobFilter())
+        assert restored.target_outfit == pending.target_outfit
+        settings_history.redo(conn, defaults_path=config_file)
+        assert not worker.runnable(JobFilter())
+        settings_history.undo(conn, defaults_path=config_file)
+        (restored,) = worker.runnable(JobFilter())
+        worker.run_job(restored, publish=False)
+        second = env.current(press)
+        assert second["outfit_period"] == "2026:1/3"
+        assert json.loads(second["render"])["outfit"] != json.loads(first_image["render"])["outfit"]
+        assert json.loads(second["render"])["reference"]["version"] == 1
+        assert second["traits_version"] == first_image["traits_version"]
+        assert (
+            queries.player_detail(conn, worker.career.id, press)["current"]["display_kind"]
+            == "season_outfit"
+        )
+        sync_day(15)
+        assert not worker.runnable(JobFilter())
+        sync_day(205)
+        final = {j.unique_id: j for j in worker.runnable(JobFilter())}
+        assert {uid: j.target_outfit for uid, j in final.items()} == {
+            press: "2026:2/3",
+            staff: "2026:1/2",
+        }
+        # A changed appointment before the claim removes the scout's entitlement.
+        ordinary = replace(scout, job="scout", appointments=(Appointment("scout", 0),))
+        run_sync(
+            conn,
+            replace(
+                snap,
+                staff=(ordinary,),
+                meta=replace(snap.meta, game_date=first + timedelta(days=205)),
+            ),
+            settings,
+            save_file="career.fm",
+        )
+        with pytest.raises(JobGone):
+            worker.run_job(final[staff], publish=False)
+        sync_day(205)
+        for job in worker.runnable(JobFilter()):
+            worker.run_job(job, publish=False)
+        assert env.current(press)["version"] == 3 and env.current(staff)["version"] == 2
+        assert (
+            json.loads(env.current(press)["render"])["outfit"]
+            != json.loads(second["render"])["outfit"]
+        )
+        sync_day(270)
+        assert not worker.runnable(JobFilter())
+        # A user-requested redraw in this period also counts and keeps its own history label.
+        manual.new_picture(conn, worker.career.id, press, settings)
+        (manual_job,) = worker.runnable(JobFilter())
+        assert manual_job.manual and manual_job.target_outfit == "2026:2/3"
+        worker.run_job(manual_job, publish=False)
+        assert env.current(press)["outfit_period"] == "2026:2/3"
+        assert (
+            queries.player_detail(conn, worker.career.id, press)["current"]["display_kind"]
+            == "redraw"
+        )
+        manual.restore_picture(
+            conn, worker.career.id, worker.career.key, press, first_image["id"], settings
+        )
+        sync_day(270)
+        assert not worker.runnable(JobFilter())
+        assert env.current(press)["id"] == first_image["id"]
+
+        settings_history.save(conn, {"outfits.seasonal": False}, defaults_path=config_file)
+        next_season = replace(snap, fixture_seasons={MY_LEAGUE_COMP: 2027})
+        run_sync(conn, next_season, load_settings(conn, config_file), save_file="career.fm")
+        settings_history.save(conn, {"outfits.seasonal": True}, defaults_path=config_file)
+        assert not worker.runnable(JobFilter())
+        assert env.current(press)["outfit_period"] == "2027:0/3"
 
 
 def test_my_clubs_staff_are_drawn_at_a_quality_in_club_wear_for_their_job(

@@ -86,6 +86,8 @@ def worker_sentence(status: WorkerStatus, t: Translator) -> str:
         return status.detail
     values = dict(status.values)
     if status.reason == "drawing":
+        if status.current and status.current.season_outfit:
+            values["kind"] = status.current.display_kind
         key = drawing_key(str(values.get("kind") or ""), t, key)
     if status.reason == "card_blocked":
         problem = values["problem"]
@@ -322,6 +324,7 @@ JOB_REASONS = (
     (re.compile(r"first picture"), "first"),
     (re.compile(r"promoted to A from (?P<old>[A-Ca-c])"), "promoted"),
     (re.compile(r"changed club"), "club"),
+    (re.compile(r"season outfit (?P<period>\d+/\d+)"), "season_outfit"),
     (re.compile(r"age band (?P<old>\S+) to (?P<new>\S+)"), "age"),
     (re.compile(r"requested: new face"), "new_face"),
     (re.compile(r"requested: new picture"), "new_picture"),
@@ -338,6 +341,8 @@ def job_reason_text(raw: str | None, t: Translator) -> str:
         return ""
     for pattern, key in JOB_REASONS:
         if m := pattern.fullmatch(raw):
+            if key == "season_outfit":
+                return t("job_reason.season_outfit", **m.groupdict())
             # The age look's codes as names (W02 → young face); otherwise group letters.
             name = (
                 (lambda v: band_name(v, t)) if key == "age" else (lambda v: t(f"group.{v.lower()}"))

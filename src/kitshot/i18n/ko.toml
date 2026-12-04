@@ -89,6 +89,7 @@ status = "상태"
 updated = "갱신"
 
 [kind]
+season_outfit = "시즌 착장"
 initial = "첫 그림"
 kit = "새 유니폼"
 age = "나이 변화"
@@ -694,6 +695,7 @@ restore_confirm = "v{version}을 현재 Kitshot 그림으로 되돌릴까요? FM
 jobs_count = "작업 ({count:,}건)"
 
 [job_reason]
+season_outfit = "시즌 착장 {period}"
 first = "첫 그림"
 promoted = "{old}에서 {a}로 승격"
 club = "구단 이적"
@@ -1420,6 +1422,7 @@ gave_up = "생성을 멈췄습니다. {minutes}분 동안 그래픽카드나 드
 stopped = "멈췄습니다."
 
 [worker.drawing]
+season_outfit = "{name} 생성 중 · 시즌 착장 · {group}"
 initial = "{name} 생성 중 · 첫 그림 · {group}"
 kit = "{name} 생성 중 · 새 유니폼 · {group}"
 age = "{name} 생성 중 · 나이 변화 · {group}"

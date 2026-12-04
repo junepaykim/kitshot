@@ -25,7 +25,7 @@ from kitshot.core.shoot import (
 )
 from kitshot.core.style import portrait_prompt, shoot_hair
 from kitshot.core.traits import CharacterSheet, pick_pose
-from kitshot.core.wardrobe import media_pose, outfit_for
+from kitshot.core.wardrobe import PreviousOutfit, media_pose, outfit_for
 from kitshot.persistence.image_store import ImageStore
 from kitshot.pipeline.draw_files import ImageRecord
 from kitshot.render.renderer import Renderer
@@ -73,13 +73,19 @@ def setup_portrait(
     sheet: CharacterSheet,
     version: int,
     man: ManSheet | None = None,
+    previous: PreviousOutfit | None = None,
 ) -> Setup:
     """Select a player shoot or a staff/media outfit with its role's pose and backdrop."""
     if job.staff or job.media_role:
         manager = job.staff and is_first_team_manager(job.staff_job)
         home, source = kits.kit_for(job.target_club_id, False)
         outfit = outfit_for(
-            home, job.media_role or job.staff_job, job.age, sheet.base_seed, version
+            home,
+            job.media_role or job.staff_job,
+            job.age,
+            sheet.base_seed,
+            version,
+            previous=previous,
         )
         pose = (
             media_pose(outfit, sheet.base_seed, version)
@@ -131,7 +137,8 @@ def prepare_portrait(
         staff=job.staff,
         media=job.media_role is not None,
     )
-    setup = setup_portrait(settings, kits, career, job, sheet, version, man)
+    previous = images.current_outfit(job.unique_id) if job.season_outfit else None
+    setup = setup_portrait(settings, kits, career, job, sheet, version, man, previous)
     if style.framing == "face":
         setup = replace(setup, pose="")
     my_club = settings.my_club if job.at_my_club else None

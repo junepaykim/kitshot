@@ -218,6 +218,7 @@ def vocabulary_keys() -> list[str]:
     keys += [f"dash.worker.generate_now_why.{k}" for k in ("fm", "held", "both")]
     keys += [f"dash.worker.cpu.{k}" for k in ("finalize", "cutout", "publish")]
     keys += [f"worker.drawing.{k}" for k in JOB_KINDS]
+    keys += ["kind.season_outfit", "worker.drawing.season_outfit"]
     keys += list(presentation.JS_TEXTS)
     keys += [f"worker.reason.{code}" for code in WORKER_REASONS]
     keys += [f"hardware.{problem}" for problem in ("unsupported_card", "small_card")]

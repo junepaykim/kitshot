@@ -15,6 +15,7 @@ from uuid import uuid4
 from kitshot.core.job_records import Career, Job
 from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
+from kitshot.core.wardrobe import PreviousOutfit
 from kitshot.persistence.jobs import now
 from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
@@ -113,6 +114,15 @@ class ImageStore:
             (self.career.id, unique_id),
         ).fetchone()
 
+    def current_outfit(self, unique_id: int) -> PreviousOutfit | None:
+        row = self.conn.execute(
+            "SELECT version, CASE WHEN json_valid(render) THEN json_extract(render, '$.outfit') END,"
+            " CASE WHEN json_valid(render) THEN json_extract(render, '$.outfit_tone') END"
+            " FROM images WHERE career_id = ? AND unique_id = ? AND is_current = 1",
+            (self.career.id, unique_id),
+        ).fetchone()
+        return PreviousOutfit(*row) if row else None
+
     def insert_image(
         self,
         job: Job,
@@ -135,8 +145,8 @@ class ImageStore:
         cur = self.conn.execute(
             "INSERT INTO images (career_id, unique_id, version, reason, group_name, club_id,"
             " age_band, traits_version, model, prompt, negative_prompt, seed, master_path,"
-            " published_path, check_result, is_current, created_at, render, gender, aspect)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)",
+            " published_path, check_result, is_current, created_at, render, gender, aspect, outfit_period)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
             (
                 self.career.id,
                 job.unique_id,
@@ -157,6 +167,7 @@ class ImageStore:
                 json.dumps(render),
                 gender,
                 aspect,
+                job.target_outfit,
             ),
         )
         assert cur.lastrowid is not None

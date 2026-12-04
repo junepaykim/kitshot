@@ -51,7 +51,15 @@ _SELECT_ENTRIES = (
     "LEFT JOIN settings_history_values v USING (id)"
 )
 
-_RECLASSIFY_PREFIXES = ("cutoffs.", "age.", "staff.", "no_photo.", "facepacks.", "media.")
+_RECLASSIFY_PREFIXES = (
+    "cutoffs.",
+    "age.",
+    "staff.",
+    "no_photo.",
+    "facepacks.",
+    "media.",
+    "outfits.",
+)
 _CLUB_PART_KEYS = {f"cutoffs.my_club.{part}" for part in ("first_team", "youth", "loans")}
 """Club part tiers whose Manual only option changes publication as well as classification."""
 
@@ -162,7 +170,7 @@ def changes_publication(keys: Collection[str]) -> bool:
 
 
 def _reclassify(
-    conn: sqlite3.Connection, settings: Settings, keys: list[str]
+    conn: sqlite3.Connection, settings: Settings, keys: list[str], undo: bool = False
 ) -> ChangeReport | None:
     reclassify = any(k.startswith(_RECLASSIFY_PREFIXES) for k in keys)
     publish = changes_publication(keys)
@@ -179,11 +187,13 @@ def _reclassify(
         league_stats.refresh_photo_candidates(
             conn, career.id, ignore_at_my_club=settings.facepacks.ignore_at_my_club
         )
-    if "cutoffs.scope" in keys:
+    # Enabling starts with the existing picture. Undoing a disable restores the pending look.
+    start_outfits = "outfits.seasonal" in keys and settings.outfits.seasonal and not undo
+    if "cutoffs.scope" in keys or "outfits.seasonal" in keys:
         # A named career can be drawn from the CLI before its next save sync.
         for (other_id,) in conn.execute("SELECT id FROM careers WHERE id != ?", (career.id,)):
-            classify_and_plan(conn, other_id, settings)
-    return reclassify_with_report(conn, career.id, settings)
+            classify_and_plan(conn, other_id, settings, start_outfits=start_outfits)
+    return reclassify_with_report(conn, career.id, settings, start_outfits=start_outfits)
 
 
 AGE_MODE_KEYS = tuple(f"age.{name}.mode" for name in TABLES)
@@ -390,7 +400,7 @@ def _step(
         conn.execute("UPDATE settings_history SET undone = ? WHERE id = ?", (int(undo), r["id"]))
     settings = load_settings(conn, defaults_path)
     keys = sorted({k for r in targets for k in json.loads(r["after"])})
-    report = _reclassify(conn, settings, keys)
+    report = _reclassify(conn, settings, keys, undo)
     ids = [r["id"] for r in targets]
     rows = conn.execute(
         f"{_SELECT_ENTRIES} WHERE id IN ({', '.join('?' * len(ids))})", ids

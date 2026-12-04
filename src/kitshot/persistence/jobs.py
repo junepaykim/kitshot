@@ -119,7 +119,7 @@ def queued_jobs(
         params.append(limit)
     rows = conn.execute(
         "SELECT j.id, j.unique_id, j.kind, j.group_name, j.target_club_id, j.target_band,"
-        " j.manual, j.traits_version, j.revision, p.name, p.at_my_club, p.is_goalkeeper,"
+        " j.target_outfit, j.manual, j.traits_version, j.revision, p.name, p.at_my_club, p.is_goalkeeper,"
         " p.height_cm, p.strength, p.age, p.personality, p.is_staff,"
         " p.staff_job, p.media_role, p.nation, p.female, p.fm_skin_tone, p.fm_hair_colour,"
         " (SELECT c.gender FROM clubs c WHERE c.career_id = p.career_id AND c.club_id = p.club_id)"
@@ -134,6 +134,7 @@ def queued_jobs(
             group=r["group_name"],
             target_club_id=r["target_club_id"],
             target_band=r["target_band"],
+            target_outfit=r["target_outfit"],
             name=r["name"],
             at_my_club=bool(r["at_my_club"]),
             goalkeeper=bool(r["is_goalkeeper"]),
@@ -452,9 +453,14 @@ def allocate_man_sheet(
 def apply_plan(conn: sqlite3.Connection, career_id: int, p: Plan) -> None:
     timestamp = now()
     conn.executemany(
+        "UPDATE jobs SET status = 'cancelled', error = ?, updated_at = ?"
+        " WHERE id = ? AND status = ?",
+        [(a.reason, timestamp, a.job_id, a.status) for a in p.cancel],
+    )
+    conn.executemany(
         "INSERT INTO jobs (career_id, unique_id, kind, group_name, manual, tier, rank, status,"
-        " target_club_id, target_band, reason, created_at, updated_at)"
-        " VALUES (?, ?, ?, ?, 0, ?, ?, 'queued', ?, ?, ?, ?, ?)",
+        " target_club_id, target_band, target_outfit, reason, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, 0, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
         [
             (
                 career_id,
@@ -465,6 +471,7 @@ def apply_plan(conn: sqlite3.Connection, career_id: int, p: Plan) -> None:
                 a.job.rank,
                 a.job.target_club_id,
                 a.job.target_band,
+                a.job.target_outfit,
                 a.job.reason,
                 timestamp,
                 timestamp,
@@ -474,7 +481,7 @@ def apply_plan(conn: sqlite3.Connection, career_id: int, p: Plan) -> None:
     )
     conn.executemany(
         "UPDATE jobs SET kind = ?, group_name = ?, tier = ?, rank = ?, target_club_id = ?,"
-        " target_band = ?, reason = ?, updated_at = ?, revision = revision + 1"
+        " target_band = ?, target_outfit = ?, reason = ?, updated_at = ?, revision = revision + 1"
         " WHERE id = ? AND status = 'queued'",
         [
             (
@@ -484,17 +491,13 @@ def apply_plan(conn: sqlite3.Connection, career_id: int, p: Plan) -> None:
                 a.job.rank,
                 a.job.target_club_id,
                 a.job.target_band,
+                a.job.target_outfit,
                 a.job.reason,
                 timestamp,
                 a.job_id,
             )
             for a in p.update
         ],
-    )
-    conn.executemany(
-        "UPDATE jobs SET status = 'cancelled', error = ?, updated_at = ?"
-        " WHERE id = ? AND status = ?",
-        [(a.reason, timestamp, a.job_id, a.status) for a in p.cancel],
     )
 
 

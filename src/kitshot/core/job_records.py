@@ -49,6 +49,15 @@ class Job:
     club_gender: str | None = None
     fm_skin_tone: int | None = None
     fm_hair_colour: int | None = None
+    target_outfit: str | None = None
+
+    @property
+    def season_outfit(self) -> bool:
+        return self.kind == "redraw" and not self.manual and self.target_outfit is not None
+
+    @property
+    def display_kind(self) -> str:
+        return "season_outfit" if self.season_outfit else self.kind
 
     def portrait_gender(self, style: StyleSettings) -> str:
         return style.portrait_gender(

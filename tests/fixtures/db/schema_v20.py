@@ -306,7 +306,7 @@ SCHEMA_V23 = SCHEMA_V22.replace(
     "CHECK (media_role IN ('journalist', 'press officer', 'personal assistant'))",
 ).replace("media_role = 'press officer'", "media_role IN ('press officer', 'personal assistant')")
 
-GOLDEN_SCHEMA = (
+SCHEMA_V25 = (
     SCHEMA_V23
     + """
 ALTER TABLE players ADD COLUMN outfit_cadence INTEGER NOT NULL DEFAULT 0
@@ -317,5 +317,13 @@ ALTER TABLE careers ADD COLUMN season_first TEXT;
 ALTER TABLE careers ADD COLUMN season_last TEXT;
 ALTER TABLE players ADD COLUMN regular_journalist INTEGER NOT NULL DEFAULT 0
     CHECK (regular_journalist IN (0, 1));
+"""
+)
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V25
+    + """
+ALTER TABLE images ADD COLUMN outfit_period TEXT;
+ALTER TABLE jobs ADD COLUMN target_outfit TEXT;
 """
 )

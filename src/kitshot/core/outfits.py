@@ -1,6 +1,7 @@
 """Seasonal outfit cadence and period keys for familiar people at the managed club."""
 
 from datetime import date
+from fractions import Fraction
 
 from kitshot.core.records import Appointment, MediaRecord, StaffRecord
 
@@ -57,3 +58,15 @@ def outfit_period(
     else:
         index = n * (game_date - first).days // (last - first).days
     return f"{season_year}:{index}/{n}"
+
+
+def period_order(period: str) -> tuple[int, Fraction]:
+    """Order period keys across seasons and changes of cadence."""
+    year, fraction = period.split(":")
+    return int(year), Fraction(fraction)
+
+
+def period_label(period: str) -> str:
+    """The one-based period number shown to the user."""
+    index, count = period.split(":")[1].split("/")
+    return f"{int(index) + 1}/{count}"

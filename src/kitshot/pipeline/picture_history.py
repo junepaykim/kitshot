@@ -176,7 +176,8 @@ def restore_picture(
             " WHERE career_id = ? AND unique_id = ? AND status = 'queued' AND kind != 'reroll'",
             (career_id, uid),
         )
-        classify_and_plan(conn, career_id, current, only=(uid,))
+        # The restored master is this period's chosen look as well.
+        classify_and_plan(conn, career_id, current, only=(uid,), start_outfits=True)
     report = publish_pack(conn, current, career_id, career_key, read_settings=read_settings)
     return Restored(img["version"], p["pin"] == "never", report)
 

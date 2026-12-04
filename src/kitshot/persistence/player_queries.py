@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kitshot.core.classify import whys_from_json
+from kitshot.core.domain import display_job_kind
 from kitshot.persistence import photo_index
 
 PER_PAGE = 100
@@ -286,6 +287,7 @@ def _decode_player(r: sqlite3.Row) -> dict[str, Any]:
     """The row with its reasons read: `reasons` in English, `why` as records (None for a row
     not classified since `why` was added: the pages show `reasons` then)."""
     row = dict(r)
+    row["job_display_kind"] = display_job_kind(row["job_kind"], row["job_manual"])
     row["reasons"] = json.loads(row["reasons"] or "[]")
     row["why"] = whys_from_json(row.get("why"))
     return row

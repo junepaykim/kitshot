@@ -452,7 +452,8 @@ class Worker:
                         admitted += 1
                         total = max(total, admitted)
                         self.log(
-                            f"[{admitted}/{total}] {job.name} ({job.unique_id}), {job.kind} {job.group}"
+                            f"[{admitted}/{total}] {job.name} ({job.unique_id}), "
+                            f"{'season outfit' if job.season_outfit else job.kind} {job.group}"
                         )
                         if cpu is None:
                             results.record(
@@ -738,6 +739,8 @@ class Worker:
             "prompt": prompt,
             "aspect": aspect,
         }
+        if job.season_outfit and isinstance(wear, Outfit):
+            context.update(season_outfit=True, outfit_tone=wear.tone)
         if winner is None:
             self._require_running(job)
             self._finish_failed(

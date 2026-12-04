@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
 from kitshot.core.classify import Classification, Group, Why, classified
+from kitshot.core.outfits import outfit_period
 from kitshot.core.planner import (
     TIER_A,
     TIER_A_MY_CLUB,
@@ -80,6 +81,77 @@ def test_eligible_player_without_a_picture_gets_an_initial_one() -> None:
         10,
         "W04",
     )
+
+
+@pytest.mark.parametrize("n", [2, 3])
+def test_one_look_in_each_season_period(n: int) -> None:
+    first, last = date(2026, 8, 1), date(2027, 5, 28)
+    person = state(B, media=True)  # untracked press officer
+    for i in range(n):
+        day = first + timedelta(days=(last - first).days * i // n + 1)
+        period = outfit_period(day, 2026, first, last, n)
+        person = replace(person, outfit_period=period)
+        action = plan_player(person)
+        assert isinstance(action, Enqueue)
+        assert action.job.kind == ("initial" if i == 0 else "redraw")
+        assert action.job.target_outfit == f"2026:{i}/{n}"
+        if i:
+            assert action.job.reason == f"season outfit {i + 1}/{n}"
+        queued = job(action.job.kind, target_outfit=period)
+        assert plan_player(replace(person, active_job=queued)) is None
+        assert (
+            plan_player(replace(person, last_failed_job=replace(queued, status="failed"))) is None
+        )
+        person = replace(person, image=ImageState(Group.B, 10, "W04", period))
+        assert plan_player(person) is None
+
+
+def test_outfits_skip_missed_periods_compare_cadences_and_respect_exclusions() -> None:
+    img = ImageState(Group.B, 10, "W04", "2026:0/3")
+    person = state(B, image=img, outfit_period="2026:2/3")
+    want = desired_job(person)
+    assert want and want.target_outfit == "2026:2/3" and want.reason == "season outfit 3/3"
+    for earlier in ("2025:2/3", "2026:1/3", "2026:0/2"):
+        assert (
+            desired_job(
+                replace(person, image=replace(img, outfit_period="2026:1/2"), outfit_period=earlier)
+            )
+            is None
+        )
+    assert desired_job(replace(person, custom_portrait=True)) is None
+    assert desired_job(replace(person, automatic_photo_protection=True)) is None
+    for why in ("my_club_manual", "pin_never", "outside_scope"):
+        assert (
+            desired_job(
+                replace(
+                    person, classification=classified(None, False, [Why(why, part="first_team")])
+                )
+            )
+            is None
+        )
+    assert desired_job(replace(person, image=replace(img, outfit_period=None))) is None
+    unknown = outfit_period(date(2026, 11, 1), 2026, None, None, 3)
+    assert unknown is None and desired_job(replace(person, outfit_period=unknown)) is None
+    assert isinstance(
+        plan_player(
+            replace(
+                person,
+                outfit_period=None,
+                active_job=job("redraw", target_outfit=want.target_outfit),
+            )
+        ),
+        Cancel,
+    )
+
+
+@pytest.mark.parametrize(("club", "band", "kind"), [(5, "W02", "kit"), (10, "W02", "age")])
+def test_tracked_change_also_fulfils_new_outfit_period(club: int, band: str, kind: str) -> None:
+    img = ImageState(Group.A, club, band, "2026:0/3")
+    person = state(A, image=img, outfit_period="2026:1/3")
+    want = desired_job(person)
+    assert want and want.kind == kind and want.target_outfit == person.outfit_period
+    drawn = ImageState(want.group, want.target_club_id, want.target_band, want.target_outfit)
+    assert desired_job(replace(person, image=drawn)) is None
 
 
 @pytest.mark.parametrize(
@@ -222,6 +294,15 @@ def test_enqueue_when_nothing_is_queued() -> None:
 
 def test_matching_queued_job_means_no_change() -> None:
     assert plan_player(state(active_job=job())) is None
+
+
+def test_later_period_replaces_a_running_seasonal_claim() -> None:
+    image = ImageState(Group.B, 10, "W04", "2026:0/3")
+    running = job("redraw", status="running", target_outfit="2026:1/3")
+    person = state(B, image=image, active_job=running, outfit_period="2026:2/3")
+    actions = plan([person])
+    assert [(c.job_id, c.status) for c in actions.cancel] == [(running.job_id, "running")]
+    assert [e.job.target_outfit for e in actions.enqueue] == ["2026:2/3"]
 
 
 def test_running_job_is_left_alone() -> None:

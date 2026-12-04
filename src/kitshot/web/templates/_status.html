@@ -23,7 +23,7 @@
     <h2>{{ t("dash.worker.title") }} <span class="state state-{{ worker.state }}">{{ t("worker.state." ~ worker.state) }}</span></h2>
     {% if drawing %}
       {% set who %}<a href="/players/{{ drawing.job.unique_id }}">{{ drawing.job.name }}</a>{% endset %}
-      <p class="now-text">{{ t(drawing_key(drawing.job.kind), name=who, kind=tr("kind." ~ drawing.job.kind), group=grp(drawing.job.group)) }}</p>
+      <p class="now-text">{{ t(drawing_key(drawing.job.display_kind), name=who, kind=tr("kind." ~ drawing.job.display_kind), group=grp(drawing.job.group)) }}</p>
       {# No end is known, so no percentage: a shimmer, and the time so far against the usual. #}
       <div class="now-progress">
         <span class="shimmer shimmer-bar" aria-hidden="true"></span>
@@ -80,7 +80,7 @@
           <tr class="{{ 'running' if j.status == 'running' }}">
             <td><a href="/players/{{ j.unique_id }}">{{ j.name }}</a></td>
             <td>{{ j.club or t("common.free_agent") }}</td>
-            <td>{{ t("kind." ~ j.kind) }}{% if j.status == "running" %} <span class="st run">{{ t("status.drawing") }}</span>{% elif j.skipped %} <span class="tag">{{ t("dash.queue.skipped") }}</span>{% endif %}{% if uses_reference(j.kind, j, settings, j) %} <span class="tag">{{ t("dash.queue.reference") }}</span>{% endif %}</td>
+            <td>{{ t("kind." ~ j.display_kind) }}{% if j.status == "running" %} <span class="st run">{{ t("status.drawing") }}</span>{% elif j.skipped %} <span class="tag">{{ t("dash.queue.skipped") }}</span>{% endif %}{% if uses_reference(j.kind, j, settings, j) %} <span class="tag">{{ t("dash.queue.reference") }}</span>{% endif %}</td>
             <td>{{ grp(j.group_name) }}</td>
             <td>{% if j.manual and j.status == "queued" %}<form method="post" action="/players/{{ j.unique_id }}/cancel">{% include "_player_action_fields.html" %}<input type="hidden" name="next" value="/"><button class="link">{{ t("dash.queue.cancel") }}</button></form>{% endif %}</td>
           </tr>
