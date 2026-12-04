@@ -27,12 +27,16 @@ def normalize_preset_name(text: object) -> str:
 @dataclass(frozen=True, slots=True)
 class StudioSettings:
     gender: str | None = None
-    prompt: str = ""
+    outfit_prompt: str = ""
+    appearance_prompt: str | None = None
+    """None uses the save default. An empty string is an explicit edit."""
 
     def __post_init__(self) -> None:
         if self.gender not in GENDERS:
             object.__setattr__(self, "gender", None)
-        object.__setattr__(self, "prompt", normalize_prompt(self.prompt))
+        object.__setattr__(self, "outfit_prompt", normalize_prompt(self.outfit_prompt))
+        if self.appearance_prompt is not None:
+            object.__setattr__(self, "appearance_prompt", normalize_prompt(self.appearance_prompt))
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,4 +55,4 @@ BUILTIN_PRESETS = (
 
 
 def fill_colours(text: str, club: str, accent: str) -> str:
-    return text.replace("{club}", club).replace("{accent}", accent)
+    return text.replace("{club}", club).replace("{primary}", club).replace("{accent}", accent)

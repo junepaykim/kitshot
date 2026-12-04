@@ -9,11 +9,13 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime
 from threading import Lock
 from typing import TYPE_CHECKING
 
 from PIL import Image, ImageChops, ImageOps
 
+from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.persistence import masks, publication
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.image_store import mark_pictures_changed
@@ -21,11 +23,13 @@ from kitshot.persistence.jobs import now
 from kitshot.pipeline.publish import FolderNotSetError, PublishError, publish_active
 from kitshot.pipeline.reclassification import classify_and_plan
 from kitshot.platform.procs import run_quiet
+from kitshot.render.picture import crop_to_aspect, published_size
 
 if TYPE_CHECKING:
     from kitshot.core.settings_values import Settings
 
 MAX_UPLOAD_BYTES = 16 * 1024 * 1024
+MAX_MULTIPART_BYTES = MAX_UPLOAD_BYTES + 64 * 1024
 MAX_PIXELS = 32_000_000
 PORTRAIT_SIZE = 512
 _matting_lock = Lock()
@@ -82,7 +86,12 @@ def _remove_background(image: Image.Image) -> None:
         _matting_lock.release()
 
 
-def normalize_picture(data: bytes, *, remove_background: bool = False) -> bytes:
+def normalize_picture(
+    data: bytes,
+    *,
+    remove_background: bool = False,
+    manager_shape: tuple[int, tuple[int, int]] | None = None,
+) -> bytes:
     """Decode the selected crop (or center a direct upload), orient it and strip metadata."""
     if len(data) > MAX_UPLOAD_BYTES:
         raise CustomPortraitError("too_large")
@@ -92,7 +101,14 @@ def normalize_picture(data: bytes, *, remove_background: bool = False) -> bytes:
                 raise CustomPortraitError("too_large")
             mode = "RGBA" if "A" in source.getbands() or "transparency" in source.info else "RGB"
             oriented = ImageOps.exif_transpose(source).convert(mode)
-            image = ImageOps.fit(oriented, (PORTRAIT_SIZE, PORTRAIT_SIZE), Image.Resampling.LANCZOS)
+            if manager_shape is None:
+                image = ImageOps.fit(
+                    oriented, (PORTRAIT_SIZE, PORTRAIT_SIZE), Image.Resampling.LANCZOS
+                )
+            else:
+                long_edge, aspect = manager_shape
+                cropped = crop_to_aspect(oriented, aspect)
+                image = cropped.resize(published_size(long_edge, aspect), Image.Resampling.LANCZOS)
     except Image.DecompressionBombError as exc:
         raise CustomPortraitError("too_large") from exc
     except CustomPortraitError:
@@ -146,30 +162,76 @@ def _change_portrait(
             settings = read_settings()
         if settings.paths.fm_user_dir is None:
             raise FolderNotSetError()
-        if png is None:
-            conn.execute(
-                "DELETE FROM custom_portraits WHERE career_id=? AND unique_id=?", (career_id, uid)
-            )
-        else:
-            conn.execute(
-                "INSERT INTO custom_portraits (career_id, unique_id, digest, png, updated_at)"
-                " VALUES (?,?,?,?,?)"
-                " ON CONFLICT(career_id, unique_id) DO UPDATE SET digest=excluded.digest,"
-                " png=excluded.png, updated_at=excluded.updated_at, published=0"
-                " WHERE digest != excluded.digest",
-                (career_id, uid, hashlib.sha256(png).hexdigest(), png, now()),
-            )
-            conn.execute(
-                "UPDATE jobs SET status='cancelled', error='custom portrait', updated_at=?"
-                " WHERE career_id=? AND unique_id=? AND status IN ('queued','running')",
-                (now(), career_id, uid),
-            )
-            masks.defer_for_custom(conn, career_id, uid)
-        classify_and_plan(conn, career_id, settings, only=(uid,))
-        mark_pictures_changed(conn, career_id)
-        publication.mark_pending(conn)
+        select_custom(conn, settings, career_id, uid, png)
     # An interrupted write or a concurrent career switch is recovered from the database.
     try:
         publish_active(conn, settings, read_settings=read_settings)
     except (OSError, PublishError, sqlite3.Error) as exc:
         raise PublicationPendingError(str(exc)) from exc
+
+
+def select_custom(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    career_id: int,
+    uid: int,
+    png: bytes | None,
+    *,
+    restore_underlying: bool = True,
+) -> str | None:
+    """Change the selected upload inside the caller's transaction; publish after commit."""
+    digest = hashlib.sha256(png).hexdigest() if png is not None else None
+    key = (career_id, uid)
+    at = datetime.now(UTC).isoformat(timespec="microseconds")
+    manager = conn.execute(
+        "SELECT 1 FROM players WHERE career_id=? AND unique_id=? AND is_staff=1 AND staff_job=?",
+        (*key, HUMAN_MANAGER_JOB),
+    ).fetchone()
+    if manager:
+        # Keep the exact previously active upload, including one set outside the studio.
+        conn.execute(
+            "INSERT INTO manager_import_history (career_id,unique_id,digest,png,applied_at)"
+            " SELECT career_id,unique_id,digest,png,updated_at FROM custom_portraits"
+            " WHERE career_id=? AND unique_id=? AND digest IS NOT ?"
+            " ON CONFLICT(career_id,unique_id,digest) DO UPDATE SET applied_at=excluded.applied_at",
+            (*key, digest),
+        )
+        if digest is not None:
+            conn.execute(
+                "DELETE FROM manager_import_history WHERE career_id=? AND unique_id=? AND digest=?",
+                (*key, digest),
+            )
+            conn.execute(
+                "UPDATE images SET applied_at=COALESCE(restored_at, created_at, ?)"
+                " WHERE career_id=? AND unique_id=? AND is_current=1 AND applied_at IS NULL"
+                " AND NOT EXISTS (SELECT 1 FROM custom_portraits WHERE career_id=? AND unique_id=?)",
+                (at, *key, *key),
+            )
+        elif restore_underlying:
+            # Unlocking a custom portrait makes the retained AI portrait active again.
+            conn.execute(
+                "UPDATE images SET applied_at=? WHERE career_id=? AND unique_id=? AND is_current=1"
+                " AND EXISTS (SELECT 1 FROM custom_portraits WHERE career_id=? AND unique_id=?)",
+                (at, *key, *key),
+            )
+    if png is None:
+        conn.execute("DELETE FROM custom_portraits WHERE career_id=? AND unique_id=?", key)
+    else:
+        conn.execute(
+            "INSERT INTO custom_portraits (career_id, unique_id, digest, png, updated_at)"
+            " VALUES (?,?,?,?,?)"
+            " ON CONFLICT(career_id, unique_id) DO UPDATE SET digest=excluded.digest,"
+            " png=excluded.png, updated_at=excluded.updated_at, published=0"
+            " WHERE digest != excluded.digest",
+            (*key, digest, png, at),
+        )
+        conn.execute(
+            "UPDATE jobs SET status='cancelled', error='custom portrait', updated_at=?"
+            " WHERE career_id=? AND unique_id=? AND status IN ('queued','running')",
+            (now(), *key),
+        )
+        masks.defer_for_custom(conn, career_id, uid)
+    classify_and_plan(conn, career_id, settings, only=(uid,))
+    mark_pictures_changed(conn, career_id)
+    publication.mark_pending(conn)
+    return digest

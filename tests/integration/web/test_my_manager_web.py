@@ -102,6 +102,222 @@ def client(world):
         client.close()
 
 
+def upload_bytes(fmt, colour):
+    out = BytesIO()
+    Image.new("RGB", (32, 16), colour).save(out, fmt)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(("fmt", "extension"), [("PNG", "png"), ("JPEG", "jpg"), ("WEBP", "webp")])
+def test_import_publishes_shaped_png_and_reverts_to_exact_previous(world, client, fmt, extension):
+    world.settings = settings = set_overrides(
+        world.conn, {"picture.aspect": "3:4", "groups.a.published_long_edge": 256}, world.config
+    )
+    previous = world.image(1, current=True)
+    previous_bytes = world.publish(previous).read_bytes()
+    headers = {**JSON, "X-CSRF-Token": form_token(client, PAGE)}
+    base = f"/manager/{UID}"
+    key = {"career_id": world.career.id}
+    reply = client.post(
+        base + "/import-portrait",
+        data={**key, "expected_image_id": previous},
+        headers=headers,
+        files={"image": (f"photo.{extension}", upload_bytes(fmt, "red"))},
+    )
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["ok"] and f"/pictures/{previous}?size=96" in reply.json()["card_html"]
+    state = manager.publication_state(world.conn, settings, world.career, UID)
+    assert state.state == "published" and isinstance(state.selection, str)
+    png = (settings.paths.fm_user_dir / state.relative_path).read_bytes()
+    with Image.open(BytesIO(png)) as exported:
+        assert exported.format == "PNG" and exported.size == (192, 256)
+        assert exported.getpixel((96, 128))[0] > 240
+    assert client.get(base + "/portrait.png", params=key).content == png
+    restored = client.post(
+        base + "/revert", data={**key, "custom_digest": state.selection}, headers=headers
+    )
+    assert restored.status_code == 200, restored.text
+    assert client.get(base + "/portrait.png", params=key).content == previous_bytes
+    old_upload = f"{base}/imports/{state.selection}.png"
+    assert old_upload in restored.json()["card_html"]
+    assert client.get(old_upload, params=key).content == png
+    assert client.get(old_upload, params={"career_id": 999}).status_code == 404
+    assert client.get(old_upload.replace(str(UID), str(OTHER), 1), params=key).status_code == 404
+    restored_upload = client.post(
+        base + "/choose",
+        data={**key, "expected_image_id": previous, "image_digest": state.selection},
+        headers=headers,
+    )
+    assert restored_upload.status_code == 200, restored_upload.text
+    assert client.get(base + "/portrait.png", params=key).content == png
+
+
+def test_import_replaces_existing_upload_and_rejects_stale_or_invalid_files(world, client):
+    key = {"career_id": world.career.id}
+    base = f"/manager/{UID}"
+    headers = {**JSON, "X-CSRF-Token": form_token(client, PAGE)}
+
+    def upload(data, *, fields=key, uid=UID, expected="", auth=headers):
+        select = {"custom_digest": expected} if expected else {"expected_image_id": ""}
+        return client.post(
+            f"/manager/{uid}/import-portrait",
+            data=fields | select,
+            headers=auth,
+            files={"image": ("photo.png", data, "image/png")},
+        )
+
+    png = upload_bytes("PNG", "green")
+    assert upload(png, auth=JSON).status_code == 403
+    assert upload(png, uid=1001).json()["code"] == "not_manager"
+    assert upload(png, fields={"career_id": 999}).json()["code"] == "career_changed"
+    assert upload(upload_bytes("GIF", "blue")).json()["code"] == "invalid_image"
+    assert upload(b"not a PNG").json()["code"] == "invalid_image"
+    first = upload(png)
+    assert first.status_code == 200, first.text
+    first_png = client.get(base + "/portrait.png", params=key).content
+    first_digest = manager.publication_state(
+        world.conn, world.settings, world.career, UID
+    ).selection
+    assert upload(png).json()["code"] == "picture_changed"
+    assert upload(png, expected=first_digest).status_code == 200
+    assert not club_queries.applied_history(
+        world.conn, world.career.id, UID, world.settings.paths.data_dir
+    )
+    second = upload(upload_bytes("PNG", "blue"), expected=first_digest)
+    assert second.status_code == 200, second.text
+    second_digest = manager.publication_state(
+        world.conn, world.settings, world.career, UID
+    ).selection
+    assert second_digest != first_digest
+    stale = client.post(
+        base + "/revert", data=key | {"custom_digest": first_digest}, headers=headers
+    )
+    assert stale.json()["code"] == "picture_changed"
+    restored = client.post(
+        base + "/revert", data=key | {"custom_digest": second_digest}, headers=headers
+    )
+    assert restored.status_code == 200, restored.text
+    assert client.get(base + "/portrait.png", params=key).content == first_png
+
+
+def test_manager_import_retries_publication_without_losing_previous(world, client, monkeypatch):
+    from kitshot.pipeline import custom_portraits
+
+    previous = world.image(1, current=True)
+    world.publish(previous)
+    base = f"/manager/{UID}"
+    fields = {"career_id": world.career.id, "expected_image_id": previous}
+    token = form_token(client, PAGE)
+    upload = {"image": ("manager.png", upload_bytes("PNG", "teal"))}
+    with monkeypatch.context() as patch:
+        patch.setattr(custom_portraits, "MAX_MULTIPART_BYTES", 32)
+        too_large = client.post(
+            base + "/import-portrait",
+            data=fields,
+            files=upload,
+            headers={**JSON, "X-CSRF-Token": token},
+        )
+        assert too_large.status_code == 413 and too_large.json()["code"] == "too_large"
+        assert (
+            manager.publication_state(world.conn, world.settings, world.career, UID).selection
+            == previous
+        )
+
+    def disk_full(*args, **kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publish, "publish_pack", disk_full)
+        response = client.post(
+            base + "/import-portrait",
+            data=fields | {"csrf_token": token},
+            files=upload,
+            headers=JSON,
+        )
+    assert response.status_code == 500 and response.json()["code"] == "publish_failed"
+    assert publication.pending(world.conn)
+    pending = manager.publication_state(world.conn, world.settings, world.career, UID)
+    assert pending.state == "pending"
+    publish.publish_active(world.conn, world.settings)
+    assert (
+        manager.publication_state(world.conn, world.settings, world.career, UID).state
+        == "published"
+    )
+    reverted = client.post(
+        base + "/revert",
+        data={
+            "career_id": world.career.id,
+            "custom_digest": pending.selection,
+            "csrf_token": token,
+        },
+        headers=JSON,
+    )
+    assert reverted.status_code == 200
+    assert (
+        manager.publication_state(world.conn, world.settings, world.career, UID).selection
+        == previous
+    )
+
+
+def test_import_reencodes_if_portrait_dimensions_change_during_decode(world, client, monkeypatch):
+    from kitshot.pipeline import custom_portraits
+
+    normalize = custom_portraits.normalize_picture
+    sizes = []
+
+    def resize(data, *, manager_shape):
+        sizes.append(manager_shape)
+        if len(sizes) == 1:
+            set_overrides(
+                world.conn,
+                {"picture.aspect": "3:4", "groups.a.published_long_edge": 256},
+                world.config,
+            )
+        return normalize(data, manager_shape=manager_shape)
+
+    monkeypatch.setattr(custom_portraits, "normalize_picture", resize)
+    fields = {"career_id": world.career.id, "expected_image_id": ""}
+    base = f"/manager/{UID}"
+    reply = client.post(
+        base + "/import-portrait",
+        data=fields,
+        headers={**JSON, "X-CSRF-Token": form_token(client, PAGE)},
+        files={"image": ("manager.png", upload_bytes("PNG", "white"))},
+    )
+    assert reply.status_code == 200
+    assert len(sizes) == 2 and sizes[0] != sizes[1]
+    with Image.open(BytesIO(client.get(base + "/portrait.png", params=fields).content)) as picture:
+        assert picture.size == (192, 256)
+
+
+def test_import_rechecks_career_after_waiting_for_publish_lock(world, client, monkeypatch):
+    from contextlib import contextmanager
+
+    lock = publish.publish_lock
+
+    @contextmanager
+    def switch_save(data_dir):
+        world.conn.execute(
+            "INSERT INTO careers (key,display_name,fingerprint,created_at,updated_at,last_save_mtime)"
+            " VALUES ('new','New','[]','now','now',9999999999)"
+        )
+        with lock(data_dir):
+            yield
+
+    monkeypatch.setattr(publish, "publish_lock", switch_save)
+    reply = client.post(
+        f"/manager/{UID}/import-portrait",
+        data={"career_id": world.career.id, "expected_image_id": ""},
+        headers={**JSON, "X-CSRF-Token": form_token(client, PAGE)},
+        files={"image": ("manager.png", upload_bytes("PNG", "red"))},
+    )
+    assert reply.status_code == 409 and reply.json()["code"] == "career_changed"
+    assert publication.pending(world.conn)
+    row = world.conn.execute("SELECT career_id, published FROM custom_portraits").fetchone()
+    assert tuple(row) == (world.career.id, 0)
+    assert not list(world.settings.paths.fm_user_dir.rglob("*.png"))
+
+
 def card(page: str, uid: int = UID) -> str:
     match = re.search(
         rf'<section [^>]*id="manager-current"[^>]*data-manager-uid="{uid}"[^>]*>.*?</section>',
@@ -393,6 +609,28 @@ def test_live_revision_tracks_queue_drawing_completion_and_publication(world):
     assert 'href="/settings/basic#folders"' in render(no_folder)
 
 
+def test_live_manager_card_sends_updated_appearance_defaults(world, client):
+    import json
+
+    def defaults(html):
+        return json.loads(re.search(r"data-appearance-defaults='([^']+)'", card(html))[1])
+
+    def part():
+        return client.get("/manager/part", params={"uid": UID, "career_id": world.career.id}).text
+
+    conn = world.conn
+    before = live.manager_revision(conn, world.career.id)
+    assert defaults(part()) == defaults(client.get(PAGE).text)
+    conn.execute("UPDATE players SET fm_hair_colour=4 WHERE unique_id=?", (UID,))
+    hair = live.manager_revision(conn, world.career.id)
+    updated = defaults(part())
+    assert hair != before
+    assert all("natural ginger" in prompt for prompt in updated.values())
+    conn.execute("UPDATE players SET fm_skin_tone=19 WHERE unique_id=?", (UID,))
+    assert live.manager_revision(conn, world.career.id) != hair
+    assert defaults(part()) == defaults(client.get(PAGE).text) != updated
+
+
 def test_manager_revision_tracks_selection_history_and_pending_pack(world):
     conn, career_id = world.conn, world.career.id
 
@@ -425,10 +663,19 @@ def test_draw_and_preset_forms(world, client, script):
         'id="manager-studio"' in page and 'maxlength="300"' in page and 'value="4" selected' in page
     )
     assert 'name="face" value="keep" checked' in page
+    assert 'name="appearance_prompt"' in page and 'name="outfit_prompt"' in page
+    assert "{accent}" not in page and "{primary}" not in page and "{club}" not in page
+    assert re.search(r'<details [^>]*data-prompt-preview="[^"]+"\s*>', page)
+    assert "45 years old" in unescape(
+        re.search(r"<pre data-preview-output[^>]*>(.*?)</pre>", page)[1]
+    )
     fields = {"career_id": world.career.id, "csrf_token": form_token(client, PAGE), "next": PAGE}
     headers = JSON if script else {}
     text = "짙은 눈썹, 남색 재킷 <안경> & 미소"
-    args = fields | {"gender": "woman", "prompt": text}
+    # Old forms supplied just the outfit. The split form must also preserve an explicit
+    # empty appearance on reload without saving any inferred traits in the outfit preset.
+    inputs = {"appearance_prompt": "", "outfit_prompt": text} if script else {"prompt": text}
+    args = fields | {"gender": "woman", **inputs}
     draw = f"/manager/{UID}/draw"
     bad = client.post(draw, data=args | {"gender": "bad"}, headers=JSON)
     assert bad.status_code == 400 and bad.json()["code"] == "studio_gender"
@@ -440,9 +687,14 @@ def test_draw_and_preset_forms(world, client, script):
     else:
         assert result.status_code == 303 and result.headers["location"].startswith(PAGE + "&msg=")
     assert club_queries.studio_settings(world.conn, world.career.id, UID) == StudioSettings(
-        "woman", text
+        "woman", text, "" if script else None
     )
-    assert text in unescape(client.get(PAGE).text)
+    restored = unescape(client.get(PAGE).text)
+    assert text in restored
+    if script:
+        assert re.search(r'<textarea [^>]*name="appearance_prompt"[^>]*></textarea>', restored)
+        second = client.get(f"/manager?uid={OTHER}").text
+        assert "45 years old" in second and text not in unescape(second)
     person = client.get(f"/players/{UID}").text
     assert Translator("en")("player.drawn_woman") in person
     presets = "/manager/presets"
@@ -474,6 +726,33 @@ def test_draw_and_preset_forms(world, client, script):
     assert missing.status_code == 400 and missing.json()["code"] == "preset_missing"
     assert client.delete(presets + "/suit", headers=token_headers).status_code == 404
     assert client.post(presets + "/suit/delete", data=fields).status_code == 404
+
+
+def test_face_mode_compares_saved_inputs_to_the_active_picture(world, client):
+    image = world.image(1, current=True)
+    world.conn.execute(
+        """UPDATE images SET gender='man', render='{"appearance_prompt":"green eyes"}' WHERE id=?""",
+        (image,),
+    )
+    for gender, appearance, mode in (
+        ("man", "green eyes", "keep"),
+        ("man", "", "new"),
+        ("woman", "green eyes", "new"),
+    ):
+        club_queries.store_studio(
+            world.conn, world.career.id, UID, StudioSettings(gender, "white jacket", appearance)
+        )
+        page = client.get(PAGE).text
+        assert 'data-active-appearance="green eyes"' in card(page)
+        assert f'name="face" value="{mode}" checked' in page
+
+    # A pre-migration portrait has only its character sheet. Saving a new prompt
+    # without applying the drafts must still suggest a new face after reloading.
+    world.conn.execute("UPDATE images SET render='{}' WHERE id=?", (image,))
+    club_queries.store_studio(
+        world.conn, world.career.id, UID, StudioSettings("man", "white jacket", "")
+    )
+    assert 'name="face" value="new" checked' in client.get(PAGE).text
 
 
 def test_studio_revision_and_page_render_without_http(world):
@@ -586,3 +865,65 @@ def test_card_says_when_staff_pictures_are_off(world, client):
     set_overrides(world.conn, {"staff.enabled": True}, world.config)
     assert live.manager_revision(world.conn, world.career.id) != before
     assert note not in client.get(PAGE).text
+
+
+@pytest.mark.parametrize(
+    ("model", "gender", "appearance"),
+    [
+        ("animagine", "man", ""),
+        ("realvis", "woman", "East Asian, 27 years old, green eyes"),
+        ("zimage_turbo", "man", "East Asian, purple hair"),
+    ],
+)
+def test_manager_preview_is_the_exact_renderer_input(world, client, model, gender, appearance):
+    import json
+
+    from fakes import FakeRenderer, FakeTagger
+
+    from kitshot.core.job_records import JobFilter
+    from kitshot.datasource.kits import load_kits
+    from kitshot.pipeline.worker import Worker
+
+    c, conn = world.career, world.conn
+    settings = set_overrides(conn, {"style.model": model}, world.config)
+    conn.execute(
+        "UPDATE players SET age=51, fm_skin_tone=15, fm_hair_colour=4 "
+        "WHERE career_id=? AND unique_id=?",
+        (c.id, UID),
+    )
+    form = {
+        "csrf_token": form_token(client, PAGE),
+        "career_id": c.id,
+        "gender": gender,
+        "appearance_prompt": appearance,
+        "outfit_prompt": "a silver coat",
+        "drafts": 2,
+    }
+    reply = client.post(f"/manager/{UID}/preview", data=form)
+    assert reply.status_code == 200, reply.text
+    preview = reply.json()["assembled_prompt_preview"]
+    assert "51 years old" in reply.json()["default_appearance_prompt"]
+    assert (
+        "51 years old" not in preview and "mustache" not in preview and "moustache" not in preview
+    )
+    assert "a silver coat" in preview
+    if appearance:
+        assert appearance in preview
+    else:
+        assert "eyes" not in preview and "hair" not in preview and " skin" not in preview
+    assert client.post(f"/manager/{UID}/draw", data=form, headers=JSON).status_code == 200
+    renderer = FakeRenderer(model)
+    worker = Worker(
+        conn,
+        settings,
+        load_kits(bundled=False),
+        c,
+        renderer_factory=lambda _: renderer,
+        tagger_factory=lambda: FakeTagger(default="boy" if gender == "man" else "pass"),
+    )
+    job = next(j for j in worker.runnable(JobFilter()) if j.unique_id == UID)
+    image_id = worker.run_job(job).image_id
+    assert renderer.prompts and all(p.positive == preview for p in renderer.prompts)
+    saved = conn.execute("SELECT prompt, render FROM images WHERE id=?", (image_id,)).fetchone()
+    assert saved["prompt"] == preview
+    assert json.loads(saved["render"])["appearance_prompt"] == appearance

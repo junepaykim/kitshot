@@ -6,11 +6,12 @@ import json
 from dataclasses import dataclass, replace
 from typing import Any
 
+from kitshot.core import manager_prompt
 from kitshot.core.age import age_wording
 from kitshot.core.job_records import Career, Job
 from kitshot.core.kit_values import Kit, KitSource, KitTable
 from kitshot.core.man_traits import ManSheet
-from kitshot.core.manager_studio import normalize_prompt
+from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.prompt import Prompt, Wear
 from kitshot.core.records import HUMAN_MANAGER_JOB, is_first_team_manager
 from kitshot.core.settings_values import RENDER_SIZES, MyClubSettings, Settings
@@ -26,8 +27,9 @@ from kitshot.core.shoot import (
 )
 from kitshot.core.style import portrait_prompt, shoot_hair
 from kitshot.core.traits import CharacterSheet, pick_pose
-from kitshot.core.wardrobe import PreviousOutfit, media_pose, outfit_for
+from kitshot.core.wardrobe import Outfit, PreviousOutfit, media_pose, outfit_for
 from kitshot.persistence.image_store import ImageStore
+from kitshot.persistence.sheet_store import manager_appearance_defaults
 from kitshot.pipeline.draw_files import ImageRecord
 from kitshot.render.renderer import Renderer
 
@@ -66,7 +68,8 @@ class _PreparedPortrait:
     """The resolved gender recorded with the picture."""
     sheet: CharacterSheet
     man: ManSheet | None
-    studio_prompt: str
+    appearance_prompt: str | None
+    outfit_prompt: str
 
 
 def setup_portrait(
@@ -130,7 +133,7 @@ def prepare_portrait(
     man: ManSheet | None,
     gender: str,
     *,
-    studio_prompt: str = "",
+    studio: StudioSettings | None = None,
 ) -> _PreparedPortrait:
     """Choose the next picture's setup and prompt without assigning a sheet or rendering.
 
@@ -146,16 +149,43 @@ def prepare_portrait(
         staff=job.staff,
         media=job.media_role is not None,
     )
+    my_club = settings.my_club if job.at_my_club else None
+    if job.staff and job.staff_job == HUMAN_MANAGER_JOB:
+        studio = studio or StudioSettings()
+        home, source = kits.kit_for(job.target_club_id, False)
+        if source == "fallback":
+            home = manager_prompt.NEUTRAL_KIT
+        outfit = manager_prompt.effective_outfit(studio, home, career.key, job.unique_id, job.age)
+        appearance = studio.appearance_prompt
+        if appearance is None:
+            appearance = manager_appearance_defaults(
+                images.conn,
+                career,
+                job.unique_id,
+                age=job.age,
+                nation=job.nation,
+                fm_skin_tone=job.fm_skin_tone,
+                fm_hair_colour=job.fm_hair_colour,
+            )[gender]
+        wear = Outfit(
+            role="manager",
+            look="custom" if outfit else "unspecified",
+            prop="none",
+            text=outfit,
+            sporty=False,
+            home=home,
+            custom=outfit,
+        )
+        setup = Setup(wear, "", DEFAULT_BACKDROP, source)
+        prompt = manager_prompt.assemble(style, gender, appearance, outfit)
+        return _PreparedPortrait(
+            version, wording, setup, my_club, prompt, gender, sheet, man, appearance, outfit
+        )
+
     previous = images.current_outfit(job.unique_id) if job.season_outfit else None
-    studio_prompt = (
-        normalize_prompt(studio_prompt) if job.staff and job.staff_job == HUMAN_MANAGER_JOB else ""
-    )
-    setup = setup_portrait(
-        settings, kits, career, job, sheet, version, man, previous, studio_prompt=studio_prompt
-    )
+    setup = setup_portrait(settings, kits, career, job, sheet, version, man, previous)
     if style.framing == "face":
         setup = replace(setup, pose="")
-    my_club = settings.my_club if job.at_my_club else None
     prompt = None
     if wording is not None:
         prompt = portrait_prompt(
@@ -172,9 +202,7 @@ def prepare_portrait(
             framing=style.framing,
             image_version=version,
         )
-    return _PreparedPortrait(
-        version, wording, setup, my_club, prompt, gender, sheet, man, studio_prompt
-    )
+    return _PreparedPortrait(version, wording, setup, my_club, prompt, gender, sheet, man, None, "")
 
 
 def build_image_record(

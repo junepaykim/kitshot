@@ -381,20 +381,30 @@ def old_kit_uids(
 
 def studio_settings(conn: sqlite3.Connection, career_id: int, uid: int) -> StudioSettings:
     row = conn.execute(
-        "SELECT gender, prompt FROM manager_studio WHERE career_id=? AND unique_id=?",
+        "SELECT gender, outfit_prompt, appearance_prompt FROM manager_studio"
+        " WHERE career_id=? AND unique_id=?",
         (career_id, uid),
     ).fetchone()
-    return StudioSettings(*row) if row else StudioSettings()
+    return StudioSettings(**dict(row)) if row else StudioSettings()
 
 
 def store_studio(
     conn: sqlite3.Connection, career_id: int, uid: int, studio: StudioSettings
 ) -> None:
     conn.execute(
-        "INSERT INTO manager_studio (career_id,unique_id,gender,prompt,updated_at) VALUES (?,?,?,?,?)"
+        "INSERT INTO manager_studio (career_id,unique_id,gender,outfit_prompt,appearance_prompt,updated_at)"
+        " VALUES (?,?,?,?,?,?)"
         " ON CONFLICT(career_id,unique_id) DO UPDATE SET gender=excluded.gender,"
-        " prompt=excluded.prompt, updated_at=excluded.updated_at",
-        (career_id, uid, studio.gender, studio.prompt, datetime.now(UTC).isoformat()),
+        " outfit_prompt=excluded.outfit_prompt, appearance_prompt=excluded.appearance_prompt,"
+        " updated_at=excluded.updated_at",
+        (
+            career_id,
+            uid,
+            studio.gender,
+            studio.outfit_prompt,
+            studio.appearance_prompt,
+            datetime.now(UTC).isoformat(),
+        ),
     )
 
 
@@ -402,7 +412,9 @@ def applied_history(
     conn: sqlite3.Connection, career_id: int, uid: int, data_dir: Path, *, limit: int = 10
 ) -> list[dict]:
     rows = conn.execute(
-        "SELECT i.* FROM images i WHERE i.career_id=? AND i.unique_id=? AND i.is_current=0"
+        "SELECT i.* FROM images i WHERE i.career_id=? AND i.unique_id=?"
+        " AND (i.is_current=0 OR EXISTS (SELECT 1 FROM custom_portraits cp"
+        " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id))"
         f" AND i.applied_at IS NOT NULL AND {image_checks.PASSED_SQL}"
         " ORDER BY i.applied_at DESC, i.id DESC",
         (career_id, uid),
@@ -418,7 +430,13 @@ def applied_history(
             history.append({key: row[key] for key in ("id", "version", "seed", "applied_at")})
             if len(history) == limit:
                 break
-    return history
+    uploads = conn.execute(
+        "SELECT digest, applied_at FROM manager_import_history WHERE career_id=? AND unique_id=?"
+        " ORDER BY applied_at DESC LIMIT ?",
+        (career_id, uid, limit),
+    )
+    history.extend(dict(upload) for upload in uploads)
+    return sorted(history, key=lambda item: item["applied_at"], reverse=True)[:limit]
 
 
 def human_managers(
@@ -431,7 +449,9 @@ def human_managers(
     """All present human managers, with the current selection and checked alternatives."""
     rows = conn.execute(
         "SELECT p.career_id, p.unique_id, p.name, p.club_id, c.name AS club, p.age,"
-        " ms.gender AS gender_override, COALESCE(ms.prompt, '') AS studio_prompt, p.nation, p.female, p.is_staff, p.media_role, c.gender AS club_gender, j.drafts,"
+        " ms.gender AS gender_override, COALESCE(ms.outfit_prompt, '') AS outfit_prompt,"
+        " ms.appearance_prompt, p.fm_skin_tone, p.fm_hair_colour, p.nation, p.female,"
+        " p.is_staff, p.media_role, c.gender AS club_gender, j.drafts,"
         " p.in_scope, p.pin, p.group_name, pl.image_id AS locked_image_id,"
         " cp.unique_id IS NOT NULL AS custom_portrait, cp.published IS 1 AS custom_published,"
         " cp.digest AS custom_digest, j.status AS job_status, j.kind AS job_kind,"
@@ -496,12 +516,16 @@ def human_managers(
                         "id",
                         "version",
                         "seed",
+                        "gender",
                         "published_path",
                         "master_path",
                         "created_at",
                         "restored_at",
                     )
-                } | {"qc_passed": passed}
+                } | {
+                    "qc_passed": passed,
+                    "appearance_prompt": (render or {}).get("appearance_prompt"),
+                }
             elif (
                 row["held"] == "locked"
                 and row["applied_at"] is None

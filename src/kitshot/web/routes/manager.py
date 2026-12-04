@@ -12,17 +12,21 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import FormData
+from starlette.datastructures import FormData, UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 
-from kitshot.core import manager_studio
+from kitshot.core import manager_prompt, manager_studio
 from kitshot.core.job_records import Career
+from kitshot.core.kit_values import Kit
 from kitshot.core.nations import NATIONS
+from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import Settings
 from kitshot.i18n import Translator
 from kitshot.persistence import club_queries
 from kitshot.persistence.jobs import load_career
+from kitshot.persistence.sheet_store import manager_appearance_defaults
+from kitshot.pipeline import custom_portraits, publish
 from kitshot.pipeline import manager_portrait as manager
-from kitshot.pipeline import publish
 from kitshot.pipeline.manual import CareerChanged, ManualError
 from kitshot.runtime.logging import logger
 from kitshot.web import live, queries
@@ -33,7 +37,16 @@ from kitshot.web.presentation import Presentation, portrait_gender
 from kitshot.web.responses import _redirect, back_to, wants_json
 
 type Action = Literal[
-    "generate", "enable", "keep", "unlock", "choose", "publish", "draw", "choose_draft", "revert"
+    "generate",
+    "enable",
+    "keep",
+    "unlock",
+    "choose",
+    "publish",
+    "draw",
+    "choose_draft",
+    "revert",
+    "import-portrait",
 ]
 
 
@@ -44,8 +57,39 @@ def _image_id(form: FormData, name: str) -> int:
     return int(raw)
 
 
-def _expected(form: FormData) -> int | None:
+def _expected(form: FormData) -> int | str | None:
+    if digest := form.get("custom_digest"):
+        return str(digest)
     return None if form.get("expected_image_id") == "" else _image_id(form, "expected_image_id")
+
+
+async def _import_form(request: Request) -> FormData:
+    """Bound multipart spooling for both fixed-length and streamed requests."""
+
+    async def bounded_body():
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > custom_portraits.MAX_MULTIPART_BYTES:
+                raise custom_portraits.CustomPortraitError("too_large")
+            yield chunk
+
+    if not request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+        raise custom_portraits.CustomPortraitError("invalid_image")
+    try:
+        return await MultiPartParser(
+            request.headers, bounded_body(), max_files=1, max_fields=8, max_part_size=8192
+        ).parse()
+    except MultiPartException as exc:
+        raise custom_portraits.CustomPortraitError("invalid_image") from exc
+
+
+def _studio_form(form: FormData) -> manager_studio.StudioSettings:
+    return manager_studio.StudioSettings(
+        gender=form.get("gender"),
+        outfit_prompt=form.get("outfit_prompt", form.get("prompt", "")),
+        appearance_prompt=form.get("appearance_prompt"),
+    )
 
 
 def _act(
@@ -61,7 +105,7 @@ def _act(
     args = (conn, career.id, uid)
     if action == "draw":
         count = str(form.get("drafts", "4"))
-        studio = manager_studio.StudioSettings(form.get("gender"), form.get("prompt", ""))
+        studio = _studio_form(form)
         manager.draw_drafts(
             *args,
             studio,
@@ -83,12 +127,23 @@ def _act(
             expected_current=_expected(form),
             read_settings=fresh,
         )
+    elif action == "import-portrait":
+        upload = form.get("image")
+        if not isinstance(upload, UploadFile):
+            raise custom_portraits.CustomPortraitError("invalid_image")
+        manager.import_portrait(
+            *args,
+            upload.file.read(custom_portraits.MAX_UPLOAD_BYTES + 1),
+            settings,
+            expected_current=_expected(form),
+            read_settings=fresh,
+        )
     elif action == "revert":
         manager.revert(*args, settings, expected_current=_expected(form), read_settings=fresh)
     elif action == "choose":
         manager.choose(
             *args,
-            _image_id(form, "image_id"),
+            str(form["image_digest"]) if form.get("image_digest") else _image_id(form, "image_id"),
             settings,
             expected_current=_expected(form),
             active_only=True,
@@ -114,15 +169,97 @@ def _act(
         operation(*args, settings, active_only=True, read_settings=fresh)
 
 
-def _presets(conn: sqlite3.Connection, t: Translator) -> list[dict]:
+def _home(club_id: int | None, settings: Settings) -> Kit:
+    colours = queries.managed_club_kit(club_id, settings)
+    if colours["source"] == "fallback":
+        return manager_prompt.NEUTRAL_KIT
+    return Kit(tuple(colours["home_colours"]), colours["home_pattern"], trim=colours["home_trim"])
+
+
+def _presets(
+    conn: sqlite3.Connection, t: Translator, home: Kit = manager_prompt.NEUTRAL_KIT, auto: str = ""
+) -> list[dict]:
     return [
-        {"id": p.id, "name": t(f"manager.preset.{p.id}"), "prompt": p.prompt, "builtin": True}
+        {
+            "id": p.id,
+            "name": t(f"manager.preset.{p.id}"),
+            "prompt": manager_prompt.resolve_outfit(p.prompt, home) if p.prompt else auto,
+            "builtin": True,
+        }
         for p in manager_studio.BUILTIN_PRESETS
-    ] + [dict(p, builtin=False) for p in manager.list_presets(conn)]
+    ] + [
+        dict(p, prompt=manager_prompt.resolve_outfit(p["prompt"], home), builtin=False)
+        for p in manager.list_presets(conn)
+    ]
 
 
-def _card_context(career: Career, settings: Settings, m: dict) -> dict:
+def _studio_fields(
+    conn: sqlite3.Connection,
+    career: Career,
+    person: dict | sqlite3.Row,
+    settings: Settings,
+    studio: manager_studio.StudioSettings,
+    *,
+    home: Kit | None = None,
+) -> dict:
+    gender = studio.gender
+    if gender is None:
+        raise ManualError("Choose a gender.", "studio_gender")
+    uid, age = person["unique_id"], person["age"]
+    defaults = manager_appearance_defaults(
+        conn,
+        career,
+        uid,
+        age=age,
+        nation=person["nation"],
+        fm_skin_tone=person["fm_skin_tone"],
+        fm_hair_colour=person["fm_hair_colour"],
+    )
+    # A live preview of literal inputs needs no kit lookup.
+    if home is None and (
+        "{" in studio.outfit_prompt
+        or (not studio.outfit_prompt and studio.appearance_prompt is None)
+    ):
+        home = _home(person["club_id"], settings)
+    outfit = manager_prompt.effective_outfit(
+        studio, home or manager_prompt.NEUTRAL_KIT, career.key, uid, age
+    )
+    appearance = (
+        studio.appearance_prompt if studio.appearance_prompt is not None else defaults[gender]
+    )
+    return {
+        "gender": gender,
+        "appearance_defaults": defaults,
+        "default_appearance_prompt": defaults[gender],
+        "outfit_prompt": outfit,
+        "appearance_prompt": appearance,
+        "assembled_prompt_preview": manager_prompt.assemble(
+            settings.style,
+            gender,
+            appearance,
+            outfit,
+        ).positive,
+    }
+
+
+def _card_context(
+    conn: sqlite3.Connection, career: Career, settings: Settings, m: dict, t: Translator
+) -> dict:
     uid = m["unique_id"]
+    home = _home(m["club_id"], settings)
+    studio = manager_studio.StudioSettings(
+        portrait_gender(m, settings), m["outfit_prompt"], m["appearance_prompt"]
+    )
+    fields = _studio_fields(conn, career, m, settings, studio, home=home)
+    active_appearance = None
+    if m["current"] and not m["custom_portrait"]:
+        active_appearance = m["current"]["appearance_prompt"]
+        if active_appearance is None:
+            # Portraits drawn before separate fields used their selected character sheet.
+            active_appearance = fields["appearance_defaults"].get(
+                m["current"]["gender"], fields["default_appearance_prompt"]
+            )
+    presets = _presets(conn, t, home, manager_prompt.auto_outfit(home, career.key, uid, m["age"]))
     return {
         "career": career,
         "settings": settings,
@@ -131,6 +268,10 @@ def _card_context(career: Career, settings: Settings, m: dict) -> dict:
         "values": settings.values,
         "nation": NATIONS.get(m["nation"]),
         "base": f"/manager/{uid}",
+        **fields,
+        "active_appearance": active_appearance,
+        "presets": presets,
+        "preset_prompts": {str(p["id"]): p["prompt"] for p in presets},
     }
 
 
@@ -154,10 +295,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             request,
             "my_manager.html",
             conn,
-            **_card_context(career, settings, m),
+            **_card_context(conn, career, settings, m, translator_for(request, settings)),
             managers=cards,
-            gender=portrait_gender(m, settings),
-            presets=_presets(conn, translator_for(request, settings)),
             manager_rev=live.manager_revision(conn, career.id),
         )
 
@@ -174,7 +313,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         if not cards:
             return HTMLResponse("")
         return presentation.fragment(
-            request, "_my_manager_cards.html", conn, **_card_context(career, settings, cards[0])
+            request,
+            "_my_manager_cards.html",
+            conn,
+            **_card_context(conn, career, settings, cards[0], translator_for(request, settings)),
         )
 
     @router.get("/manager/presets")
@@ -196,12 +338,20 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
         def run() -> Response:
             with closing(deps.connect()) as conn:
-                t = translator_for(request, deps.settings_now(conn))
+                settings = deps.settings_now(conn)
+                t = translator_for(request, settings)
                 try:
                     if preset_id is None:
+                        home = manager_prompt.NEUTRAL_KIT
+                        if form.get("manager_uid"):
+                            career = form_career(conn, form.get("career_id"), t)
+                            uid = _image_id(form, "manager_uid")
+                            person = manager.studio_person(conn, career.id, uid)
+                            home = _home(person["club_id"], settings)
                         preset = manager.create_preset(
-                            conn, form.get("name", ""), form.get("prompt", "")
+                            conn, form.get("name", ""), _studio_form(form).outfit_prompt
                         )
+                        preset["prompt"] = manager_prompt.resolve_outfit(preset["prompt"], home)
                         payload = {"ok": True, "preset": dict(preset, builtin=False)}
                         message = t("manager.done.preset_saved")
                     else:
@@ -221,9 +371,50 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
         return await run_in_threadpool(run)
 
+    @router.post("/manager/{uid:int}/preview")
+    async def prompt_preview(request: Request, uid: int) -> Response:
+        form = await form_of(request)
+
+        def run() -> Response:
+            with closing(deps.connect()) as conn:
+                conn.execute("BEGIN")
+                settings = deps.settings_now(conn)
+                t = translator_for(request, settings)
+                try:
+                    career = form_career(conn, form.get("career_id"), t)
+                    if not 0 < uid < 2**32:
+                        raise ManualError("Invalid manager ID", "not_manager")
+                    person = manager.studio_person(conn, career.id, uid)
+                    fields = _studio_fields(conn, career, person, settings, _studio_form(form))
+                    return JSONResponse(
+                        {
+                            "ok": True,
+                            "assembled_prompt_preview": fields["assembled_prompt_preview"],
+                            "default_appearance_prompt": fields["default_appearance_prompt"],
+                        }
+                    )
+                except ManualError as exc:
+                    return JSONResponse(
+                        {"ok": False, "code": exc.code, "message": manual_error_text(exc, t)},
+                        status_code=409 if isinstance(exc, CareerChanged) else 400,
+                    )
+
+        return await run_in_threadpool(run)
+
     @router.post("/manager/{uid:int}/{action}")
     async def manager_action(request: Request, uid: int, action: Action) -> Response:
-        form = await form_of(request)
+        try:
+            form = (
+                await _import_form(request)
+                if action == "import-portrait"
+                else await form_of(request)
+            )
+        except custom_portraits.CustomPortraitError as exc:
+            t = await run_in_threadpool(deps.translator, request)
+            return JSONResponse(
+                {"ok": False, "code": exc.code, "message": t(f"custom_api.{exc.code}")},
+                status_code=413 if exc.code == "too_large" else 400,
+            )
         back = f"/manager?uid={uid}"
         is_json = wants_json(request)
 
@@ -243,8 +434,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         t(f"manager.done.{action}"),
                         None,
                     )
-                    if action in {"choose", "choose_draft", "revert", "publish"}:
+                    if action in {"choose", "choose_draft", "revert", "publish", "import-portrait"}:
                         message += " " + t("msg.reload_hint")
+                except custom_portraits.CustomPortraitError as exc:
+                    status = 413 if exc.code == "too_large" else 400
+                    message, code = t(f"custom_api.{exc.code}"), exc.code
+                except publish.FolderNotSetError:
+                    status, code, message = 409, "no_folder", t("custom_api.no_folder")
                 except ManualError as exc:
                     status = 409 if isinstance(exc, CareerChanged) else 400
                     message, code = manual_error_text(exc, t), exc.code
@@ -287,7 +483,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                                 ).render(
                                     **presentation.texts(request, settings),
                                     request=request,
-                                    **_card_context(active, settings, cards[0]),
+                                    **_card_context(conn, active, settings, cards[0], t),
                                 )
                             else:
                                 status, code, message = (
@@ -306,7 +502,32 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     payload.update(error=message, code=code)
                 return JSONResponse(payload, status_code=status)
 
-        return await run_in_threadpool(run)
+        try:
+            return await run_in_threadpool(run)
+        finally:
+            await form.close()
+
+    @router.get("/manager/{uid:int}/imports/{digest}.png")
+    def archived_upload(
+        uid: int, digest: str, career_id: str = "", conn: sqlite3.Connection = deps.connection
+    ) -> Response:
+        conn.execute("BEGIN")
+        career = load_career(conn)
+        if not career or str(career.id) != career_id or not 0 < uid < 2**32:
+            return Response(status_code=404)
+        row = conn.execute(
+            "SELECT h.png FROM manager_import_history h JOIN players p USING(career_id,unique_id)"
+            " WHERE h.career_id=? AND h.unique_id=? AND h.digest=?"
+            " AND p.present=1 AND p.is_staff=1 AND p.staff_job=?",
+            (career.id, uid, digest, HUMAN_MANAGER_JOB),
+        ).fetchone()
+        return (
+            Response(
+                row["png"], media_type="image/png", headers={"Cache-Control": "private, no-cache"}
+            )
+            if row
+            else Response(status_code=404)
+        )
 
     def published_png(conn: sqlite3.Connection, uid: int, career_id: str) -> Response:
         conn.execute("BEGIN")

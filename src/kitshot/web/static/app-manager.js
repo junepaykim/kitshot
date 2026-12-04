@@ -5,7 +5,13 @@
   const page = document.querySelector("[data-manager-page]");
   if (!page) return;
   const studio = page.querySelector("[data-studio-action]");
-  const prompt = studio.elements.prompt;
+  page.classList.add("manager-enhanced");
+  const appearance = studio.elements.appearance_prompt;
+  const outfit = studio.elements.outfit_prompt;
+  let defaults = JSON.parse(page.querySelector("#manager-current").dataset.appearanceDefaults);
+  let followedPreset = studio.hasAttribute("data-auto-outfit") ? "auto" : null;
+  const gender = studio.elements.gender;
+  const face = studio.elements.face;
   const draw = studio.querySelector("[data-draw]");
   const flashLine = page.querySelector("[data-manager-flash]");
   function announce(message, ok) {
@@ -20,25 +26,75 @@
     reload: null,
   });
 
+  const disclosure = studio.querySelector("[data-prompt-preview]");
+  const output = disclosure.querySelector("[data-preview-output]");
+  let previewRevision = 0;
+  let previewTimer;
+  function updatePreview(delay = 0) {
+    const revision = ++previewRevision;
+    clearTimeout(previewTimer);
+    if (!disclosure.open) return;
+    output.textContent = "…";
+    output.setAttribute("aria-busy", "true");
+    previewTimer = setTimeout(async () => {
+      try {
+        const data = await submitJsonForm(studio, new FormData(studio), disclosure.dataset.promptPreview);
+        if (revision === previewRevision) output.textContent = data.assembled_prompt_preview;
+      } catch (err) {
+        if (revision === previewRevision) output.textContent = err.message;
+      } finally {
+        if (revision === previewRevision) output.removeAttribute("aria-busy");
+      }
+    }, delay);
+  }
+  disclosure.addEventListener("toggle", () => updatePreview());
+  let lastGender = gender.value;
+  studio.addEventListener("change", (event) => {
+    if (event.target.name === "gender") {
+      if (appearance.value === defaults[lastGender]) appearance.value = defaults[gender.value];
+      lastGender = gender.value;
+      face.value = "new";
+      updatePreview();
+    } else if (event.target.name === "face") updatePreview();
+  });
+  function appearanceChanged() {
+    const active = page.querySelector("#manager-current").dataset.activeAppearance;
+    if (appearance.value !== (active ?? defaults[gender.value])) face.value = "new";
+    updatePreview(150);
+  }
+  appearance.addEventListener("input", appearanceChanged);
+  studio.querySelector("[data-appearance-reset]").addEventListener("click", () => {
+    if (appearance.value !== defaults[gender.value]) {
+      appearance.value = defaults[gender.value];
+      appearanceChanged();
+    }
+  });
   const chips = () => Array.from(studio.querySelectorAll("[data-preset-prompt]"));
   function markPreset(selected) {
     const buttons = chips();
-    const match = selected || buttons.find((button) => button.dataset.presetPrompt === prompt.value);
+    const match = selected || buttons.find((button) => button.dataset.presetPrompt === outfit.value);
     for (const button of buttons) button.setAttribute("aria-pressed", String(button === match));
   }
   function usePreset(button) {
-    prompt.value = button.dataset.presetPrompt;
+    followedPreset = button.dataset.presetId;
+    outfit.value = button.dataset.presetPrompt;
     markPreset(button);
+    updatePreview();
   }
   studio.addEventListener("click", (event) => {
     const button = event.target.closest("[data-preset-prompt]");
     if (button) usePreset(button);
   });
-  prompt.addEventListener("input", () => markPreset());
-  studio.querySelector("[data-prompt-reset]").addEventListener("click", () => {
-    const active = studio.querySelector('[data-preset-prompt][aria-pressed="true"]');
-    prompt.value = active ? active.dataset.presetPrompt : prompt.dataset.saved;
-    markPreset(active);
+  outfit.addEventListener("input", () => {
+    followedPreset = null;
+    markPreset();
+    updatePreview(150);
+  });
+  studio.querySelector("[data-outfit-clear]").addEventListener("click", () => {
+    followedPreset = null;
+    outfit.value = "";
+    markPreset();
+    updatePreview();
   });
   markPreset();
 
@@ -75,12 +131,13 @@
     const button = chip.querySelector("[data-preset-prompt]");
     button.textContent = preset.name;
     button.dataset.presetPrompt = preset.prompt;
+    button.dataset.presetId = String(preset.id);
     const remove = chip.querySelector("[data-delete-preset]");
     remove.formAction = "/manager/presets/" + preset.id + "/delete";
     remove.setAttribute("aria-label", deleteForm.dataset.deleteLabel + " · " + preset.name);
     opener.before(chip);
     // The server normalizes whitespace. Preserve any newer edit made during the request.
-    if (prompt.value === submittedPrompt) usePreset(button);
+    if (outfit.value === submittedPrompt) usePreset(button);
     else markPreset();
     const refocus = editor.contains(document.activeElement) || document.activeElement === document.body;
     editPreset(false);
@@ -107,11 +164,23 @@
     }
   }
   page.addEventListener("click", (event) => {
+    const picker = event.target.closest("[data-import-pick]");
+    if (picker) {
+      event.preventDefault();
+      picker.form.elements.image.click();
+      return;
+    }
     const tab = event.target.closest('[role="tab"]');
     if (!tab) return;
     event.preventDefault();
     chosenTab = tab.getAttribute("aria-controls");
     showTab(true);
+  });
+  page.addEventListener("change", (event) => {
+    const input = event.target;
+    if (input.matches("[data-import-file]") && input.files.length) {
+      input.form.requestSubmit(input.form.querySelector("[data-import-pick]"));
+    }
   });
   page.addEventListener("keydown", (event) => {
     const tab = event.target.closest('[role="tab"]');
@@ -133,11 +202,40 @@
     draw.disabled = pending.has(studio.action) || current?.dataset.drawDisabled !== "false";
   }
   let tabFocused = false;
+  let activeImage;
+  function syncDefaults(current) {
+    const fresh = JSON.parse(current.dataset.appearanceDefaults);
+    const wasDefault = appearance.value === defaults[gender.value];
+    defaults = fresh;
+    if (wasDefault && appearance.value !== fresh[gender.value]) {
+      appearance.value = fresh[gender.value];
+      appearanceChanged();
+    }
+    const prompts = JSON.parse(current.dataset.presetPrompts);
+    let changed = false;
+    for (const chip of chips()) {
+      const updated = prompts[chip.dataset.presetId];
+      if (updated === undefined || updated === chip.dataset.presetPrompt) continue;
+      chip.dataset.presetPrompt = updated;
+      changed = true;
+      if (followedPreset === chip.dataset.presetId) {
+        outfit.value = updated;
+        updatePreview();
+      }
+    }
+    if (changed) markPreset(chips().find((chip) => chip.dataset.presetId === followedPreset));
+  }
   function syncCards() {
     const current = page.querySelector("#manager-current");
     syncDrawButton();
     if (!current) return;
-    prompt.dataset.saved = current.dataset.savedPrompt;
+    syncDefaults(current);
+    const active = current.dataset;
+    if (activeImage !== active.activeImage) {
+      activeImage = active.activeImage;
+      if ((active.activeAppearance !== undefined && appearance.value !== active.activeAppearance)
+          || (active.activeGender && gender.value !== active.activeGender)) face.value = "new";
+    }
     drawStatus.replaceChildren(current.querySelector("[data-draw-state]").content.cloneNode(true));
     const fresh = current.querySelector(".manager-preview");
     if (fresh !== preview) {
@@ -169,6 +267,7 @@
     const saving = button === save;
     const removing = form === deleteForm;
     const body = new FormData(form);
+    if (form.matches("[data-portrait-import]")) form.elements.image.value = "";
     button.disabled = true;
     if (saving) {
       cancel.disabled = true;
@@ -179,11 +278,12 @@
       let message;
       if (saving) {
         const data = await submitJsonForm(form, body, url);
-        addPreset(data.preset, body.get("prompt"));
+        addPreset(data.preset, body.get("outfit_prompt"));
         message = save.dataset.message;
       } else if (removing) {
         await submitJsonForm(form, undefined, url.replace(/\/delete$/, ""), "DELETE");
         button.closest(".manager-chip").remove();
+        markPreset();
         if (document.activeElement === document.body) opener.focus();
         message = deleteForm.dataset.message;
       } else {

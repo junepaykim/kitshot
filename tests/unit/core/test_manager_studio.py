@@ -36,3 +36,32 @@ def test_presets_and_colour_tokens():
         fill_colours("{club} + {accent} {a.b} {} {bad", "navy blue", "red")
         == "navy blue + red {a.b} {} {bad"
     )
+
+
+def test_manager_defaults_use_save_colours_and_gender_sheet():
+    from kitshot.core.fm_palette import fm_hair_shade
+    from kitshot.core.manager_prompt import default_appearance
+    from kitshot.core.swatch import skin_shade
+
+    facts = {"age": 51, "nation": None, "fm_skin_tone": 10, "fm_hair_colour": 4}
+    man = default_appearance("man", "career", 100, **facts)
+    woman = default_appearance("woman", "career", 100, **facts)
+    for appearance in (man, woman):
+        assert "51 years old" in appearance and skin_shade(10) + " skin" in appearance
+        assert fm_hair_shade(4) in appearance and "eyes" in appearance
+        assert len(appearance) <= 300
+    assert man != woman
+
+
+def test_manager_outfit_uses_club_trim_or_secondary_and_a_neutral_fallback():
+    from kitshot.core.kit_values import Kit
+    from kitshot.core.manager_prompt import NEUTRAL_KIT, resolve_outfit
+
+    template = "{club} jacket, {primary} shirt, {accent} tie"
+    assert resolve_outfit(template, Kit(("blue", "red"), trim="white")) == (
+        "blue jacket, blue shirt, white tie"
+    )
+    assert resolve_outfit(template, Kit(("red", "white"))) == "red jacket, red shirt, white tie"
+    assert (
+        resolve_outfit(template, NEUTRAL_KIT) == "navy blue jacket, navy blue shirt, navy blue tie"
+    )

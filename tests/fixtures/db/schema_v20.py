@@ -360,7 +360,7 @@ CREATE TABLE portrait_locks (
 """
 )
 
-GOLDEN_SCHEMA = (
+SCHEMA_V30 = (
     SCHEMA_V29
     + """
 ALTER TABLE jobs ADD COLUMN drafts INTEGER CHECK (drafts IN (2, 3, 4));
@@ -378,6 +378,22 @@ CREATE TABLE studio_presets (
     name TEXT NOT NULL COLLATE NOCASE UNIQUE,
     prompt TEXT NOT NULL,
     created_at TEXT NOT NULL
+);
+"""
+)
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V30
+    + """
+ALTER TABLE manager_studio RENAME COLUMN prompt TO outfit_prompt;
+ALTER TABLE manager_studio ADD COLUMN appearance_prompt TEXT;
+CREATE TABLE manager_import_history (
+    career_id INTEGER NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+    unique_id INTEGER NOT NULL CHECK (unique_id BETWEEN 1 AND 4294967295),
+    digest TEXT NOT NULL,
+    png BLOB NOT NULL,
+    applied_at TEXT NOT NULL,
+    PRIMARY KEY (career_id, unique_id, digest)
 );
 """
 )

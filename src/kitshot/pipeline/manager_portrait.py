@@ -16,11 +16,11 @@ from kitshot.core.manager_studio import (
     normalize_preset_name,
     normalize_prompt,
 )
-from kitshot.core.settings_values import Settings
+from kitshot.core.settings_values import ASPECTS, Settings
 from kitshot.persistence import club_queries, jobs, portrait_locks, publication, studio_presets
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.image_store import manual_encode_lock
-from kitshot.pipeline import manual
+from kitshot.pipeline import custom_portraits, manual
 from kitshot.pipeline import publish as publisher
 from kitshot.pipeline.manual_common import (
     SettingsReader,
@@ -164,6 +164,10 @@ class ManagerAction:
 def _require_enabled(p: sqlite3.Row) -> None:
     if p["pin"] == "never":
         raise manual.ManualError("Enable manager portraits first.", "enable_manager_first")
+
+
+def studio_person(conn: sqlite3.Connection, career_id: int, uid: int) -> sqlite3.Row:
+    return _player(conn, career_id, uid, manager_only=True)
 
 
 def draw_drafts(
@@ -351,18 +355,59 @@ def unlock(
         return ManagerAction(uid, p["image_id"])
 
 
+def import_portrait(
+    conn: sqlite3.Connection,
+    career_id: int,
+    uid: int,
+    data: bytes,
+    settings: Settings,
+    *,
+    expected_current: int | str | None,
+    read_settings: SettingsReader | None = None,
+) -> ManagerAction:
+    def checked_shape(current: Settings) -> tuple[int, tuple[int, int]]:
+        p = _player(conn, career_id, uid, manager_only=True)
+        require_selection(p, expected_current)
+        if current.paths.fm_user_dir is None:
+            raise publisher.FolderNotSetError()
+        group = p["group_name"] or p["image_group"] or Group.A
+        return current.groups.published_sizes()[group], ASPECTS[current.picture.aspect]
+
+    if active_career_id(conn) != career_id:
+        raise manual.CareerChanged()
+    shape = checked_shape(settings)
+    for _ in range(3):
+        # Decode, orient and resize outside the write lock, including after a settings change.
+        png = custom_portraits.normalize_picture(data, manager_shape=shape)
+        with _action_transaction(conn, career_id, True, settings, read_settings) as current:
+            latest_shape = checked_shape(current)
+            if latest_shape == shape:
+                digest = custom_portraits.select_custom(conn, current, career_id, uid, png)
+                break
+            shape = latest_shape
+    else:
+        raise manual.ManualError(
+            "The portrait dimensions changed during import.", "picture_changed"
+        )
+    assert digest is not None
+    try:
+        return publish(conn, career_id, uid, digest, current, read_settings=read_settings)
+    except sqlite3.Error as exc:
+        raise custom_portraits.PublicationPendingError(str(exc)) from exc
+
+
 def choose(
     conn: sqlite3.Connection,
     career_id: int,
     uid: int,
-    image_id: int,
+    image_id: int | str,
     settings: Settings,
     *,
-    expected_current: int | None,
+    expected_current: int | str | None,
     active_only: bool = True,
     read_settings: SettingsReader | None = None,
 ) -> ManagerAction:
-    if image_id == expected_current:
+    if isinstance(image_id, int) and image_id == expected_current:
         return keep(
             conn,
             career_id,
@@ -383,7 +428,7 @@ def revert(
     uid: int,
     settings: Settings,
     *,
-    expected_current: int | None,
+    expected_current: int | str | None,
     active_only: bool = True,
     read_settings: SettingsReader | None = None,
 ) -> ManagerAction:
@@ -396,9 +441,9 @@ def _choose(
     conn: sqlite3.Connection,
     career_id: int,
     uid: int,
-    image_id: int | None,
+    image_id: int | str | None,
     settings: Settings,
-    expected_current: int | None,
+    expected_current: int | str | None,
     active_only: bool,
     read_settings: SettingsReader | None,
 ) -> ManagerAction:
@@ -411,12 +456,32 @@ def _choose(
             )
             if not previous:
                 raise manual.ManualError("There is no previous picture.", "no_previous")
-            image_id = previous[0]["id"]
-        version = _restore_selection(conn, career_id, uid, image_id, current, p, lock=True)
-        _pin_explicit_choice(conn, career_id, uid, current)
+            image_id = previous[0].get("digest") or previous[0]["id"]
+        if isinstance(image_id, str):
+            saved = conn.execute(
+                "SELECT png FROM manager_import_history WHERE career_id=? AND unique_id=? AND digest=?",
+                (career_id, uid, image_id),
+            ).fetchone()
+            if saved is None:
+                raise manual.ManualError("This upload is unavailable.", "picture_changed")
+            if current.paths.fm_user_dir is None:
+                raise publisher.FolderNotSetError()
+            custom_portraits.select_custom(conn, current, career_id, uid, saved["png"])
+            version = None
+        else:
+            had_custom = bool(p["custom_portrait"])
+            if had_custom:
+                custom_portraits.select_custom(
+                    conn, current, career_id, uid, None, restore_underlying=False
+                )
+                p = _player(conn, career_id, uid, manager_only=True)
+            version = _restore_selection(
+                conn, career_id, uid, image_id, current, p, lock=True, allow_current=had_custom
+            )
+            _pin_explicit_choice(conn, career_id, uid, current)
         key = conn.execute("SELECT key FROM careers WHERE id=?", (career_id,)).fetchone()[0]
     report = publisher.publish_pack(conn, current, career_id, key, read_settings=read_settings)
-    return ManagerAction(uid, image_id, version, report)
+    return ManagerAction(uid, image_id if isinstance(image_id, int) else None, version, report)
 
 
 def publish(

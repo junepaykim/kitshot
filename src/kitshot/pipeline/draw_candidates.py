@@ -60,6 +60,7 @@ def draw_candidate_rounds(
     prompt: Prompt,
     expect: qc.Expectation,
     reference: Reference | None,
+    first_seed: int | None,
     cand_dir: Path,
     aspect: str,
     files: DrawFiles,
@@ -84,6 +85,8 @@ def draw_candidate_rounds(
             for k in range(count):
                 require_running(job)
                 seed = picture_seed(sheet.base_seed, version, attempt, k)
+                if attempt == 0 and k == 0 and first_seed is not None:
+                    seed = first_seed
                 image = render_candidate(prompt, seed, reference, size)
                 path = output_name(cand_dir / f"a{attempt}c{k}-{seed}.webp")
                 future = files.candidate(path, image, aspect)

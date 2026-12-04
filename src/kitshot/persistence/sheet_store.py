@@ -5,7 +5,10 @@ from __future__ import annotations
 import sqlite3
 from datetime import UTC, datetime
 
+from kitshot.core.job_records import Career
 from kitshot.core.man_traits import ManSheet, sample_man_sheet
+from kitshot.core.manager_prompt import default_appearance
+from kitshot.core.manager_studio import GENDERS
 from kitshot.core.records import Personality
 from kitshot.core.traits import (
     DEFAULT_BODY,
@@ -48,6 +51,46 @@ def load_sheet(
     if row is None:
         return None
     return row["version"], CharacterSheet.from_json(row["sheet"], row["base_seed"])
+
+
+def manager_appearance_defaults(
+    conn: sqlite3.Connection,
+    career: Career,
+    uid: int,
+    *,
+    age: int | None,
+    nation: int | None,
+    fm_skin_tone: int | None,
+    fm_hair_colour: int | None,
+) -> dict[str, str]:
+    """Anchor the suggested traits to the selected face, never a newer unapplied draft."""
+    row = conn.execute(
+        "SELECT t.version, t.base_seed, t.sheet, t.man_sheet FROM players p"
+        " LEFT JOIN images i ON i.career_id=p.career_id AND i.unique_id=p.unique_id AND i.is_current=1"
+        " JOIN traits t ON t.career_id=p.career_id AND t.unique_id=p.unique_id"
+        " AND t.version=COALESCE(i.traits_version, p.active_traits_version)"
+        " WHERE p.career_id=? AND p.unique_id=?",
+        (career.id, uid),
+    ).fetchone()
+    sheet = CharacterSheet.from_json(row["sheet"], row["base_seed"]) if row else None
+    man = (
+        ManSheet.from_json(row["man_sheet"], row["base_seed"]) if row and row["man_sheet"] else None
+    )
+    return {
+        gender: default_appearance(
+            gender,
+            career.key,
+            uid,
+            age=age,
+            nation=nation,
+            fm_skin_tone=fm_skin_tone,
+            fm_hair_colour=fm_hair_colour,
+            version=row["version"] if row else 1,
+            sheet=sheet,
+            man=man,
+        )
+        for gender in GENDERS
+    }
 
 
 def store_sheet(

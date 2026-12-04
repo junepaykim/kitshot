@@ -149,6 +149,11 @@ class RunSummary:
     publish_pending: str | None = None
 
 
+def _default_content_check(_settings: Settings, _job: Job) -> bool:
+    """Enforce content checks for every portrait by default."""
+    return True
+
+
 class Worker:
     def __init__(
         self,
@@ -164,12 +169,14 @@ class Worker:
         clock: Callable[[], float] = time.perf_counter,
         read_settings: Callable[[], Settings] | None = None,
         mask_processor: MaskProcessor | None = None,
+        content_check_for: Callable[[Settings, Job], bool] = _default_content_check,
     ) -> None:
         self.conn = conn
         self._custom_mask_processor = mask_processor is not None
         self.cutouts = mask_processor if mask_processor is not None else MaskProcessor()
         self.settings = settings
         self._read_settings = read_settings
+        self._content_check_for = content_check_for
         self.kits = kits
         self.career = career
         self._renderer_factory = renderer_factory
@@ -673,8 +680,18 @@ class Worker:
         setup = portrait.setup
         sheet, man = portrait.sheet, portrait.man
         wear = setup.wear
-        if man is not None and job.age is not None:  # a man has a prompt only with his age
-            expect = qc.man_expectation(man, job.age, wear)
+        enforce_content = self._content_check_for(self.settings, job)
+        if portrait.appearance_prompt is not None:
+            # The studio owns the face. Scoring against the old sheet would still
+            # favour the old hair or beard when the user replaces or clears it.
+            expect = qc.Expectation(
+                rank=wear.rank_tags(),
+                man=gender == MAN,
+                one_boy_counts=gender != MAN and self.image_model.photo,
+                enforce_content=enforce_content,
+            )
+        elif man is not None and job.age is not None:  # a man has a prompt only with his age
+            expect = qc.man_expectation(man, job.age, wear, enforce_content=enforce_content)
         else:
             expect = qc.expectation(
                 sheet,
@@ -682,6 +699,7 @@ class Worker:
                 portrait.my_club,
                 framing=self.settings.style.framing,
                 photo=self.image_model.photo,
+                enforce_content=enforce_content,
             )
         self._configure_renderer()
         self._require_running(job)
@@ -696,6 +714,13 @@ class Worker:
                 "Reference preparation", self._reference, job, scale, folder, version, gender
             )
         cand_dir = folder / f"v{version:03d}-candidates"
+        first_seed = None
+        if job.drafts and job.kind == "redraw":
+            # Keep Current Face anchors one draft to the chosen candidate, including a
+            # restored alternate. Other drafts and retries still use fresh seeds.
+            active_image = self.images.current_reference(job.unique_id)
+            if active_image is not None:
+                first_seed = active_image["seed"]
         # The shape of pictures drawn from now on (Phase 16g); the picture keeps it.
         aspect = self.settings.picture.aspect
         candidates, winner, tagger_name = draw_candidate_rounds(
@@ -706,6 +731,7 @@ class Worker:
             prompt=prompt,
             expect=expect,
             reference=reference,
+            first_seed=first_seed,
             cand_dir=cand_dir,
             aspect=aspect,
             files=files,
@@ -737,6 +763,7 @@ class Worker:
             "staff": job.staff,
             "media": job.media_role,
             "outfit": wear.look if isinstance(wear, Outfit) else None,
+            "qc_content_enforced": enforce_content,
             "my_club": job.at_my_club,
             "sheet_version": sheet_version,
             "man_sheet": man.describe() if man is not None else None,
@@ -744,8 +771,14 @@ class Worker:
             "prompt": prompt,
             "aspect": aspect,
         }
-        if portrait.studio_prompt:
-            context["studio_prompt"] = portrait.studio_prompt
+        if portrait.appearance_prompt is not None:
+            context.update(
+                appearance_prompt=portrait.appearance_prompt,
+                outfit_prompt=portrait.outfit_prompt,
+                gender=gender,
+            )
+            if portrait.outfit_prompt:
+                context["studio_prompt"] = portrait.outfit_prompt
         if job.season_outfit and isinstance(wear, Outfit):
             context.update(season_outfit=True, outfit_tone=wear.tone)
         if winner is None:
@@ -810,9 +843,9 @@ class Worker:
     def _prepare_portrait(
         self, job: Job, sheet: CharacterSheet, man: ManSheet | None, gender: str
     ) -> _PreparedPortrait:
-        prompt = ""
+        studio = None
         if job.staff and job.staff_job == HUMAN_MANAGER_JOB:
-            prompt = club_queries.studio_settings(self.conn, self.career.id, job.unique_id).prompt
+            studio = club_queries.studio_settings(self.conn, self.career.id, job.unique_id)
         return prepare_portrait(
             self.settings,
             self.kits,
@@ -822,7 +855,7 @@ class Worker:
             sheet,
             man,
             gender,
-            studio_prompt=prompt,
+            studio=studio,
         )
 
     def _setup(

@@ -19,7 +19,6 @@ from kitshot.pipeline.custom_portraits import clear_portrait, set_portrait
 from kitshot.pipeline.draw_files import job_from_wire
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import Worker
-from kitshot.render import quality_checks as qc
 
 UID = 4321
 COACH = 4322
@@ -433,14 +432,14 @@ def studio_worker(conn, world):
 
 def test_studio_draw_refusals_and_atomic_queue(conn, world):
     c, s = world
-    original = StudioSettings("man", prompt="원래 모습")
+    original = StudioSettings("man", outfit_prompt="원래 모습")
     club_queries.store_studio(conn, c.id, UID, original)
     with pytest.raises(manual.ManualError) as exc:
         manager.draw_drafts(conn, c.id, UID, StudioSettings("bad"), 4, s)
     assert exc.value.code == "studio_gender"
 
     def draw(n=3, uid=UID):
-        manager.draw_drafts(conn, c.id, uid, StudioSettings("man", prompt="새 모습"), n, s)
+        manager.draw_drafts(conn, c.id, uid, StudioSettings("man", outfit_prompt="새 모습"), n, s)
 
     for count in (1, 5, None, 2.5):
         with pytest.raises(manual.ManualError, match="2 and 4"):
@@ -469,7 +468,7 @@ def test_studio_draw_refusals_and_atomic_queue(conn, world):
     assert club_queries.studio_settings(conn, c.id, UID) == StudioSettings("man", "새 모습")
 
 
-def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
+def test_studio_worker_choice_and_history(conn, studio_worker):
     w, renderer, tagger = studio_worker
     c, s = w.career, w.settings
 
@@ -477,19 +476,16 @@ def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
         manager.draw_drafts(conn, c.id, UID, look, 3, s, new_face=new_face)
         return w.preview(JobFilter(), 1)[0]
 
-    look = StudioSettings("man", prompt="감색 재킷")
+    look = StudioSettings("man", outfit_prompt="감색 재킷")
     first = draft(look)
     assert first.job.drafts == 3 and first.job.kind == "initial"
     assert job_from_wire(asdict(first.job)) == first.job
     assert first.job.gender_override == "man" and first.man
-    check_sheet = Mock(wraps=qc.man_expectation)
-    monkeypatch.setattr(qc, "man_expectation", check_sheet)
     tagger.verdicts[:] = ["boy", "sensitive", "boy"]
     outcome = w.run_job(first.job)
     assert outcome.held and not outcome.mask_queued
     assert len(renderer.render_sizes) == 3 and set(renderer.references) == {None}
-    assert renderer.prompts[0] == first.prompt and look.prompt in first.prompt.positive
-    assert check_sheet.call_args.args[0] == first.man
+    assert renderer.prompts[0] == first.prompt and look.outfit_prompt in first.prompt.positive
 
     def image(i):
         return conn.execute("SELECT * FROM images WHERE id=?", (i,)).fetchone()
@@ -505,7 +501,12 @@ def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
         is None
     )
     render, check = json.loads(im["render"]), json.loads(im["check_result"])
-    assert render["studio_prompt"] == look.prompt and render["man_sheet"] == first.man.describe()
+    assert "hair_colour" not in check["result"]["traits"]
+    assert "facial_hair" not in check["result"]["traits"]
+    assert (
+        render["studio_prompt"] == look.outfit_prompt
+        and render["man_sheet"] == first.man.describe()
+    )
     assert render["reference"] is None
     assert [a["attempt"] for a in check["candidates"]] == [0, 0, 0]
     assert len({a["seed"] for a in check["candidates"]}) == 3
@@ -538,6 +539,10 @@ def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
     assert second.job.kind == "redraw" and second.reference_scale is None
     unchosen = w.run_job(second.job)
     assert unchosen.held and image(unchosen.image_id)["traits_version"] == im["traits_version"]
+    keep_seeds = [
+        c["seed"] for c in json.loads(image(unchosen.image_id)["check_result"])["candidates"]
+    ]
+    assert keep_seeds[0] == im["seed"] and len(set(keep_seeds)) == len(keep_seeds)
     assert json.loads(image(unchosen.image_id)["render"])["reference"] is None
     second = draft(look, new_face=True)
     assert second.job.kind == "reroll"
@@ -545,6 +550,7 @@ def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
     assert all(ref is None for ref in renderer.references)
     assert image(im["id"])["is_current"] and not image(next_id)["is_current"]
     second_check = json.loads(image(next_id)["check_result"])
+    assert all(c["seed"] != im["seed"] for c in second_check["candidates"])
     alt = next(a for a in second_check["candidates"] if a["seed"] != second_check["chosen"]["seed"])
     # An explicit choice is publishable even if an external photo arrived after the draw.
     assert conn.execute("SELECT pin FROM players WHERE unique_id=?", (UID,)).fetchone()[0] is None
@@ -630,11 +636,11 @@ def test_saved_prompt_applies_to_ordinary_jobs(conn, studio_worker):
     club_queries.store_studio(conn, c.id, UID, studio)
     preview = w.preview(JobFilter(), 1)[0]
     assert preview.job.drafts is None and preview.job.gender_override == "man"
-    assert preview.prompt != before.prompt and studio.prompt in preview.prompt.positive
+    assert preview.prompt != before.prompt and studio.outfit_prompt in preview.prompt.positive
     outcome = w.run_job(preview.job)
     assert not outcome.held and renderer.prompts[0] == preview.prompt
     row = conn.execute("SELECT * FROM images WHERE id=?", (outcome.image_id,)).fetchone()
-    assert json.loads(row["render"])["studio_prompt"] == studio.prompt
+    assert json.loads(row["render"])["studio_prompt"] == studio.outfit_prompt
     assert row["is_current"] and row["applied_at"]
 
 
@@ -666,7 +672,7 @@ def test_other_staff_never_loads_manager_studio(conn, studio_worker):
         w.run_job(job, publish=False)
     finally:
         conn.set_trace_callback(None)
-    assert not any("SELECT gender, prompt FROM manager_studio" in q for q in queries)
+    assert not any(" FROM manager_studio " in q for q in queries)
 
 
 def test_applied_order_exclusions_limit_and_revert(conn, world):
@@ -744,3 +750,32 @@ def test_global_presets(conn, world):
     # A career without players can be removed directly with foreign keys enabled.
     conn.execute("DELETE FROM careers WHERE id != ?", (c.id,))
     assert manager.list_presets(conn) == others
+
+
+def test_legacy_manager_appearance_defaults_follow_the_applied_sheet(conn, world):
+    from kitshot.core.man_traits import sample_man_sheet
+    from kitshot.core.traits import sample_sheet
+    from kitshot.persistence.sheet_store import manager_appearance_defaults, store_sheet
+
+    career, settings = world
+    fields = {"age": 35, "nation": None, "fm_hair_colour": None, "fm_skin_tone": None}
+    first = manager_appearance_defaults(conn, career, UID, **fields)
+    for version, colour in [(2, "blue"), (3, "green")]:
+        sheet = replace(
+            sample_sheet(career.key, UID, version), eye_colour=colour, hair_style="braid"
+        )
+        store_sheet(conn, career.id, UID, version, sheet)
+        man = replace(
+            sample_man_sheet(career.key, UID, version), eye_colour=colour, facial_hair="goatee"
+        )
+        conn.execute(
+            "UPDATE traits SET man_sheet=? WHERE career_id=? AND unique_id=? AND version=?",
+            (man.to_json(), career.id, UID, version),
+        )
+    # A draft with a new sheet has never been applied.
+    assert manager_appearance_defaults(conn, career, UID, **fields) == first
+    image = add_image(conn, career, settings, 2, current=True)
+    conn.execute("UPDATE images SET traits_version=2 WHERE id=?", (image,))
+    applied = manager_appearance_defaults(conn, career, UID, **fields)
+    assert "blue eyes" in applied["man"] and "a goatee" in applied["man"]
+    assert "blue eyes" in applied["woman"] and "braid" in applied["woman"]

@@ -10,6 +10,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from fastapi.templating import Jinja2Templates
 
+from kitshot.pipeline.custom_portraits import MAX_MULTIPART_BYTES
+
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -70,9 +72,21 @@ def install_security(app: FastAPI, templates: Jinja2Templates) -> None:
                 and not request.url.path.startswith("/custom-portraits/")
             ):
                 # Cache the body before parsing so the downstream route can parse it too.
+                if request.url.path.endswith("/import-portrait"):
+                    # A native HTML form has a known length. Streaming uploads supply
+                    # the token in their header and are bounded by the upload parser.
+                    length = request.headers.get("content-length", "")
+                    if (
+                        request.headers.get("transfer-encoding")
+                        or not length.isascii()
+                        or not length.isdecimal()
+                        or len(length) > 12
+                        or int(length) > MAX_MULTIPART_BYTES
+                    ):
+                        return Response(status_code=413)
                 await request.body()
-                form = await request.form()
-                supplied = form.get("csrf_token")
+                async with request.form() as form:
+                    supplied = form.get("csrf_token")
             if not isinstance(supplied, str) or not secrets.compare_digest(
                 supplied.encode("utf-8"), token.encode("ascii")
             ):

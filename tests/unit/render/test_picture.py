@@ -32,6 +32,10 @@ def test_crop_to_aspect_leaves_a_3_4_picture_alone() -> None:
     assert crop_to_aspect(Image.new("RGB", (896, 1152))).size == (864, 1152)
 
 
+def test_crop_keeps_a_pixel_from_a_one_row_upload() -> None:
+    assert aspect_box(7, 1) == (3, 0, 4, 1)
+
+
 @pytest.mark.parametrize(
     ("edge", "size"), [(1024, (768, 1024)), (768, (576, 768)), (512, (384, 512))]
 )

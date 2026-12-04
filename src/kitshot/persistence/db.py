@@ -19,7 +19,7 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 30
+LATEST_VERSION = 31
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BASELINE_V18 = """
@@ -444,6 +444,18 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
             name TEXT NOT NULL COLLATE NOCASE UNIQUE,
             prompt TEXT NOT NULL,
             created_at TEXT NOT NULL
+        );
+    """,
+    31: """
+        ALTER TABLE manager_studio RENAME COLUMN prompt TO outfit_prompt;
+        ALTER TABLE manager_studio ADD COLUMN appearance_prompt TEXT;
+        CREATE TABLE manager_import_history (
+            career_id INTEGER NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+            unique_id INTEGER NOT NULL CHECK (unique_id BETWEEN 1 AND 4294967295),
+            digest TEXT NOT NULL,
+            png BLOB NOT NULL,
+            applied_at TEXT NOT NULL,
+            PRIMARY KEY (career_id, unique_id, digest)
         );
     """,
 }

@@ -1208,13 +1208,14 @@ dialog.whats-new::backdrop { background: rgb(0 0 0 / .55); }
 .manager-details .toggle-switch input[type=checkbox] { position: absolute; opacity: 0; }
 .manager-details .toggle-switch:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .manager-actions form { position: relative; }
+.manager-enhanced [data-import-file] { display: none; }
 .manager-revert-preview { display: none; position: absolute; z-index: 2; inset-inline-start: 0; bottom: 100%;
   object-fit: contain; padding: 3px; border: 1px solid var(--line); border-radius: 6px;
   background: var(--card); box-shadow: 0 3px 10px var(--drawer-shadow); pointer-events: none; }
 [data-revert-thumb]:enabled:is(:hover, :focus) + .manager-revert-preview { display: block; }
 
 #manager-studio [data-studio-action] { display: grid; gap: 14px; }
-.manager-row { display: grid; grid-template-columns: 5rem minmax(0, 1fr); align-items: baseline; gap: 6px 12px; }
+.manager-row { display: grid; grid-template-columns: 9rem minmax(0, 1fr); align-items: baseline; gap: 6px 12px; }
 .manager-row > :first-child { font-weight: 600; }
 .manager-controls { min-width: 0; }
 .manager-controls .segmented { padding: 0; margin: 0; min-width: 0; }
@@ -1223,18 +1224,24 @@ dialog.whats-new::backdrop { background: rgb(0 0 0 / .55); }
 .manager-chip [aria-pressed=true] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .manager-chip:has([data-delete-preset]) > :first-child { border-radius: 999px 0 0 999px; }
 .manager-chip [data-delete-preset] { padding-inline: 7px; border-radius: 0 999px 999px 0; border-left: 0; }
-#manager-prompt { display: block; width: 100%; font: inherit; line-height: 1.5; field-sizing: content;
-  min-height: calc(3lh + 14px); max-height: calc(6lh + 14px); resize: vertical; padding: 6px 8px;
+#manager-studio textarea { display: block; width: 100%; font: inherit; line-height: 1.5; field-sizing: content;
+  min-height: calc(2lh + 14px); max-height: calc(6lh + 14px); resize: vertical; padding: 6px 8px;
   border: 1px solid var(--line); border-radius: 6px; color: var(--fg); background: var(--card); }
 .manager-prompt-tools { justify-content: flex-end; margin-top: 5px; }
+.manager-final-prompt pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px;
+  border-radius: 6px; border: 1px solid var(--line); background: var(--row); user-select: text; }
 #manager-studio [data-draw] { margin-inline-start: auto; }
 .manager-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .manager-grid figure { display: grid; align-content: start; gap: 6px; }
 .manager-grid figcaption { font-size: 12px; color: var(--muted); }
 .manager-grid > p { grid-column: 1 / -1; }
 @media (max-width: 899px) {
-  #manager-current, .manager-details, .manager-row, .manager-grid { grid-template-columns: minmax(0, 1fr); }
+  #manager-current, .manager-details, .manager-row { grid-template-columns: minmax(0, 1fr); }
+  .manager-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .manager-preview { width: min(145px, 100%); }
   .manager-details .club-policy { grid-area: auto; justify-items: start; text-align: start; }
   #manager-studio [data-draw] { margin-inline-start: 0; }
+}
+@media (max-width: 479px) {
+  .manager-grid { grid-template-columns: minmax(0, 1fr); }
 }

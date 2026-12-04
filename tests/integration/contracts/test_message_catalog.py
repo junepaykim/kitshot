@@ -292,6 +292,7 @@ def vocabulary_keys() -> list[str]:
             "publish",
             "draw",
             "choose_draft",
+            "import-portrait",
             "revert",
         )
     ]

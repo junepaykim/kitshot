@@ -16,13 +16,15 @@ from fixtures.db.schema_v20 import (
     SCHEMA_V27,
     SCHEMA_V28,
     SCHEMA_V29,
+    SCHEMA_V30,
     normalized_sql,
 )
 from fixtures.db.v18 import install_v18, populate_v18
 
-from kitshot.persistence import db
+from kitshot.core.manager_studio import StudioSettings
+from kitshot.persistence import club_queries, db
 
-EXPECTED_USER_VERSION = 30
+EXPECTED_USER_VERSION = 31
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -253,7 +255,10 @@ def test_media_id_repair_moves_lock_or_clears_retired_selection(tmp_path, occupi
         conn.execute("UPDATE players SET is_staff=0, media_role='journalist'")
         conn.execute("UPDATE images SET is_current=1")
         conn.execute("INSERT INTO portrait_locks VALUES (?,?,?,'now')", (cid, uid, image))
-        conn.execute("INSERT INTO manager_studio VALUES (?,?,NULL,'','today')", (cid, uid))
+        conn.execute(
+            "INSERT INTO manager_studio(career_id,unique_id,updated_at) VALUES (?,?,'today')",
+            (cid, uid),
+        )
         if occupied:
             conn.execute(
                 "INSERT INTO custom_portraits(career_id,unique_id,digest,png) VALUES(?,?,?,?)",
@@ -306,3 +311,22 @@ def test_v29_backfills_only_previously_applied_pictures(tmp_path):
         ]
         assert conn.execute("SELECT * FROM studio_presets").fetchall() == []
         assert conn.execute("SELECT * FROM manager_studio").fetchall() == []
+
+
+def test_v30_studio_keeps_old_outfit_and_distinguishes_cleared_appearance(tmp_path):
+    path = tmp_path / "studio.db"
+    with closing(sqlite3.connect(path)) as legacy:
+        legacy.executescript(SCHEMA_V30)
+        populate_v18(legacy)
+        legacy.execute("PRAGMA user_version=30")
+        legacy.execute("INSERT INTO manager_studio VALUES (1,42,'woman','a wool coat','today')")
+        legacy.commit()
+    with closing(db.connect(path)) as conn:
+        assert club_queries.studio_settings(conn, 1, 42) == StudioSettings(
+            gender="woman", outfit_prompt="a wool coat", appearance_prompt=None
+        )
+        cleared = StudioSettings(gender="man", outfit_prompt="silver jacket", appearance_prompt="")
+        club_queries.store_studio(conn, 1, 42, cleared)
+    with closing(db.connect(path)) as conn:
+        assert club_queries.studio_settings(conn, 1, 42) == cleared
+        assert club_queries.studio_settings(conn, 1, 43) == StudioSettings()

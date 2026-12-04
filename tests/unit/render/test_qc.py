@@ -343,3 +343,30 @@ def test_a_photo_woman_read_as_a_boy_keeps_the_content_check(tag: str) -> None:
     r = check(tags(**{"1girl": 0.1, "1boy": 0.9, tag: 0.5}), PHOTO_EXPECT, 0.03)
     assert not r.passed and r.failures == (f"content: {tag}",)
     assert not check(tags("sensitive", **{"1girl": 0.1, "1boy": 0.9}), PHOTO_EXPECT, 0.03).passed
+
+
+@pytest.mark.parametrize(
+    ("expect", "subject", "content_tag"),
+    [
+        (expectation(SHEET, KIT, enforce_content=False), "1girl", "cleavage"),
+        (expectation(SHEET, KIT, photo=True, enforce_content=False), "1boy", "cleavage"),
+        (man_expectation(MAN, 30, KIT, enforce_content=False), "1boy", "shirtless"),
+    ],
+    ids=["woman", "photo-woman", "man"],
+)
+def test_optional_content_check_preserves_portrait_quality_and_tagger_data(
+    expect: qc.Expectation, subject: str, content_tag: str
+) -> None:
+    detected = {"solo": 0.98, subject: 0.99, content_tag: 0.85}
+    sensitive = TagResult({"general": 0.25, "sensitive": 0.82}, detected)
+    general = TagResult({"general": 0.99, "sensitive": 0.01}, detected)
+    result = check(sensitive, expect, 0.03)
+    assert result.passed and result.failures == ()
+    assert result.score == check(general, expect, 0.03).score
+    stored = result.to_json(sensitive)
+    assert stored["rating"] == "sensitive" and stored["p_general"] == 0.25
+    assert stored["ratings"] == sensitive.ratings and stored["tags"][content_tag] == 0.85
+
+    two = TagResult(sensitive.ratings, {**detected, "multiple views": 0.95})
+    assert "multiple views" in check(two, expect, 0.03).failures[0]
+    assert check(sensitive, expect, 0.3).failures == ("head starts 30% down the picture",)

@@ -97,7 +97,7 @@ RENDER_KEYS = {
     # The picture's setup (worker context) and timing
     "wording", "framing", "pose", "kit", "kit_known", "kit_source", "backdrop", "shoot",
     "goalkeeper", "staff", "media", "outfit", "my_club", "sheet_version", "man_sheet",
-    "reference", "aspect", "seconds",
+    "reference", "aspect", "seconds", "qc_content_enforced",
 }  # fmt: skip
 
 
@@ -124,6 +124,7 @@ def test_a_passing_master_keeps_its_prompt_seed_and_model(
     meta = _provenance(row, s.paths.data_dir)
     render = json.loads(row["render"])
     assert set(render) - {"detail"} == RENDER_KEYS
+    assert render["qc_content_enforced"] is True
     assert set(meta) == {
         "model", "prompt", "negative", "seed", "tagger_keep_on_gpu", *FakeRenderer().settings(),
     }  # fmt: skip

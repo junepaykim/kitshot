@@ -108,7 +108,7 @@ class ImageStore:
 
     def current_reference(self, unique_id: int) -> sqlite3.Row | None:
         return self.conn.execute(
-            "SELECT id, version, master_path, model, gender,"
+            "SELECT id, version, master_path, model, gender, seed,"
             " CASE WHEN json_valid(render) THEN json_extract(render, '$.framing')"
             " END AS framing"
             " FROM images WHERE career_id = ? AND unique_id = ? AND is_current = 1",

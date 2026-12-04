@@ -35,7 +35,7 @@ def aspect_box(width: int, height: int, aspect: tuple[int, int] = ASPECT) -> Box
     """
     aw, ah = aspect
     if width * ah > height * aw:
-        w = height * aw // ah
+        w = max(1, height * aw // ah)
         left = (width - w) // 2
         return (left, 0, left + w, height)
     return (0, 0, width, width * ah // aw)

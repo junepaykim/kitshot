@@ -596,6 +596,32 @@ def test_the_best_passing_candidate_is_chosen(env: Env) -> None:
     assert check["candidates"][0]["failures"][0].startswith("rated sensitive")
 
 
+def test_worker_can_use_an_injected_content_policy_for_candidates_and_detail(env: Env) -> None:
+    career = load_career(env.conn)
+    assert career is not None
+    policy = Mock(return_value=False)
+    worker = Worker(
+        env.conn,
+        env.settings,
+        load_kits(),
+        career,
+        renderer_factory=lambda _model: FakeRenderer(),
+        tagger_factory=lambda: FakeTagger(default="sensitive"),
+        content_check_for=policy,
+    )
+    job = worker.runnable(MINE)[0]
+    outcome = worker.run_job(job, publish=False)
+    assert outcome.status == "done"
+    policy.assert_called_once_with(env.settings, outcome.job)
+    image = env.current(job.unique_id)
+    check = json.loads(image["check_result"])
+    assert check["attempts"] == 1
+    assert all(c["rating"] == "sensitive" and c["passed"] for c in check["candidates"])
+    render = json.loads(image["render"])
+    assert render["qc_content_enforced"] is False
+    assert render["detail"]["used"] and render["detail"]["check"]["rating"] == "sensitive"
+
+
 def test_a_round_with_no_pass_retries_with_new_seeds(env: Env) -> None:
     w, r, _t = env.worker(tagger=FakeTagger(["sensitive", "two", "sensitive", "pass"]))
     outcome = w.run(MINE, limit=1).done[0]

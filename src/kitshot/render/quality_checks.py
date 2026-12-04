@@ -1,16 +1,12 @@
 """Quality and content checks (docs/spec.md section 3; docs/research.md section 5 recipe).
 
-On every model, a passing portrait must be rated "general", depict a single subject, and
-have the figure's head in the top fifth of the picture. A woman's portrait requires `solo`
-and `1girl` and excludes CONTENT_TAGS and FORBIDDEN_TAGS. On a photo model `1boy` stands in
-for `1girl`, and PHOTO_WOMAN_FORBIDDEN_TAGS are excluded too: the anime tagger reads a photo
-of a woman with short hair as one boy (user, 2026-12-01). A man's portrait requires `solo`
-and `1boy` and excludes CONTENT_TAGS, MAN_CONTENT_TAGS and MAN_FORBIDDEN_TAGS.
+Every model checks for a single subject and the position of the head. A woman's portrait
+requires `solo` and `1girl`. On a photo model the tagger can read a woman with short hair
+as one boy, so `1boy` also counts. A man's portrait requires `solo` and `1boy`.
 
-Kit pattern and logos are not checked. Group A's candidates that pass
-are ranked by `score`: p(general), plus the tagger's mean confidence in the traits, the kit's
-colours and a player's look and extra (for staff, the outfit's look, colour and prop) the
-prompt asked for, plus 1 - p(cowboy shot), which prefers the tighter framing.
+By default the highest rating must be "general", and content tags can also reject a
+candidate. When content checks are enabled, p(general) contributes to the ranking score.
+The remaining score measures trait and clothing matches, framing and headroom.
 
 The checks are pure functions of tagger output and the picture. The GPU tagger lives in
 `tagger.py`.
@@ -98,9 +94,13 @@ class Expectation:
     """Selects the men's content and single-subject tags."""
     one_boy_counts: bool = False
     """A woman on a photo model: `1boy` stands in for `1girl` (user, 2026-12-01)."""
+    enforce_content: bool = True
+    """Enforce content and rating checks and include the general rating in candidate scores."""
 
 
-def man_expectation(sheet: ManSheet, age: int, wear: Wear) -> Expectation:
+def man_expectation(
+    sheet: ManSheet, age: int, wear: Wear, *, enforce_content: bool = True
+) -> Expectation:
     """What the tagger should see in a picture of a man at `age` (real age in years): one man;
     for ranking only, the hair colour and facial hair drawn at that age and the kit's colours
     and look, or the outfit's look, colour and prop."""
@@ -114,7 +114,7 @@ def man_expectation(sheet: ManSheet, age: int, wear: Wear) -> Expectation:
     if facial:
         rank["facial_hair"] = facial
     rank.update(wear.rank_tags())
-    return Expectation(rank=rank, man=True)
+    return Expectation(rank=rank, man=True, enforce_content=enforce_content)
 
 
 def expectation(
@@ -124,6 +124,7 @@ def expectation(
     *,
     framing: str = "varied",
     photo: bool = False,
+    enforce_content: bool = True,
 ) -> Expectation:
     """Rank women's candidates by the drawn traits, including hair and eye colour, and clothing.
     `photo`: drawn on a photo model, where `1boy` counts as one person too."""
@@ -141,7 +142,7 @@ def expectation(
         if isinstance(wear, Outfit) and not wear.prop_in_headshot:
             rank.pop("prop", None)
         rank["framing"] = frozenset({"portrait", "upper body"})
-    return Expectation(rank=rank, one_boy_counts=photo)
+    return Expectation(rank=rank, one_boy_counts=photo, enforce_content=enforce_content)
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,18 +184,20 @@ def score(
         if head_top is not None and head_top < HEAD_TOP_MIN
         else 0.0
     )
-    return tags.ratings.get("general", 0.0) + trait_mean + framing - headroom_penalty, traits
+    rating_score = tags.ratings.get("general", 0.0) if expect.enforce_content else 0.0
+    return rating_score + trait_mean + framing - headroom_penalty, traits
 
 
 def check(tags: TagResult, expect: Expectation, head_top: float | None) -> CheckResult:
     failures: list[str] = []
     p_general = float(tags.ratings.get("general", 0.0))
-    if tags.rating != "general":
-        failures.append(f"rated {tags.rating} (general {p_general:.2f})")
-    content = CONTENT_TAGS + MAN_CONTENT_TAGS if expect.man else CONTENT_TAGS
-    flagged = [t for t in content if tags.present(t)]
-    if flagged:
-        failures.append("content: " + ", ".join(flagged))
+    if expect.enforce_content:
+        if tags.rating != "general":
+            failures.append(f"rated {tags.rating} (general {p_general:.2f})")
+        content = CONTENT_TAGS + MAN_CONTENT_TAGS if expect.man else CONTENT_TAGS
+        flagged = [t for t in content if tags.present(t)]
+        if flagged:
+            failures.append("content: " + ", ".join(flagged))
     required, forbidden, who = (
         (MAN_REQUIRED_TAGS, MAN_FORBIDDEN_TAGS, "man")
         if expect.man
