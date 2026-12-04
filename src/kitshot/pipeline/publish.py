@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kitshot.persistence import publication
+from kitshot.persistence import portrait_locks, publication
 from kitshot.persistence.db import MEDIA_ID_REPAIRS, active_career_id, transaction
 from kitshot.persistence.image_store import mark_pictures_changed
 from kitshot.pipeline.pack_encoding import _CHUNK, published_bytes, published_pictures
@@ -447,6 +447,18 @@ def stage_pictures(
 _CUSTOM_NAME = re.compile(r"[0-9]+-[a-f0-9]{64}")
 
 
+def portrait_png(folder: Path, name: int | str) -> Path:
+    return folder / f"{name}.png"
+
+
+def custom_pack_dir(fm_user_dir: Path) -> Path:
+    return packs_root(fm_user_dir) / CUSTOM_PACK
+
+
+def custom_name(uid: int, digest: str) -> str:
+    return f"{uid}-{digest}"
+
+
 def _publish_custom(
     conn: sqlite3.Connection,
     career_id: int,
@@ -455,8 +467,8 @@ def _publish_custom(
     staged: set[str],
 ) -> tuple[int, int, bool, int] | None:
     """Publish the snapshotted digests. Retry if a missing PNG's source was replaced."""
-    folder = packs_root(fm_user_dir) / CUSTOM_PACK
-    names = {uid: f"{uid}-{digest}" for uid, digest in custom}
+    folder = custom_pack_dir(fm_user_dir)
+    names = {uid: custom_name(uid, digest) for uid, digest in custom}
     if not names and not folder.exists():
         return 0, 0, False, 0
     _guard(folder, fm_user_dir)
@@ -466,7 +478,7 @@ def _publish_custom(
     for uid, name in names.items():
         if not _CUSTOM_NAME.fullmatch(name):
             raise PublishError(f"invalid digest for custom portrait {uid}")
-        dest = folder / f"{name}.png"
+        dest = portrait_png(folder, name)
         if _is_link(dest):
             raise PublishError(f"refusing a linked custom picture: {dest}")
         if not dest.is_file():
@@ -785,9 +797,12 @@ def publish_pack(
     career_key: str,
     *,
     read_settings: Callable[[], Settings] | None = None,
+    before_publish: Callable[[], None] | None = None,
 ) -> PublishReport:
     """Publish one career's pictures. If it is active, unmap every other career's pack."""
     with publish_lock(settings.paths.data_dir):
+        if before_publish is not None:
+            before_publish()
         report = _publish_locked(
             conn,
             (career_id, career_key),
@@ -818,7 +833,7 @@ def _removal_folder(
     if fm_user_dir is None:
         raise FolderNotSetError()
     folder = pack_dir(fm_user_dir, career_key)
-    name = f"{uid}.png"
+    name = portrait_png(folder, uid).name
     _guard(folder / name, fm_user_dir)
     if deferred:
         # The next publish scans and guards the actual filename after the caller commits.
@@ -831,6 +846,7 @@ def _removal_folder(
 
 def _retire_picture(conn: sqlite3.Connection, career_id: int, uid: int) -> int:
     """Retain the masters and commit a retryable removal in the caller's transaction."""
+    portrait_locks.clear(conn, career_id, uid)
     conn.execute(
         "UPDATE images SET published_path = NULL, is_current = 0"
         " WHERE career_id = ? AND unique_id = ?",

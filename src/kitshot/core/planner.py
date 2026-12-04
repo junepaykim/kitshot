@@ -12,8 +12,9 @@ Rules:
   age wording (age.py). A free agent has no kit to draw, so their re-draw waits until
   they join a club. Media roles wear no kit: anyone in group A is tracked
   (classify.py) and re-drawn on a new age band alone.
-- Queued automatic jobs for players who no longer need them are cancelled. A newly protected
-  portrait stops an automatic render already in progress. Manual requests retain their intent.
+- Queued automatic jobs for players who no longer need them are cancelled. Custom portraits
+  and photo protection can stop an automatic draw in progress. An explicit portrait lock
+  lets that draw finish in History. Manual requests retain their intent.
   Pictures are never deleted here.
 - A job that failed its checks and went to review is not re-queued for the same target.
 - A re-draw that keeps the character sheet may use the existing picture as a reference
@@ -91,6 +92,7 @@ class PlayerPlanState:
     custom_portrait: bool = False
     """The user's portrait takes precedence over every AI job, including manual requests."""
     outfit_period: str | None = None
+    portrait_locked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,7 +190,13 @@ def queue_position(
 def desired_job(s: PlayerPlanState) -> DesiredJob | None:
     """The one automatic job this player needs now, or None."""
     group = s.classification.group
-    if s.custom_portrait or s.automatic_photo_protection or group is None or s.age_band is None:
+    if (
+        s.portrait_locked
+        or s.custom_portrait
+        or s.automatic_photo_protection
+        or group is None
+        or s.age_band is None
+    ):
         return None
     tier, rank = queue_position(group, s.at_my_club, s.club_since, s.pa)
 
@@ -222,6 +230,10 @@ def plan_player(s: PlayerPlanState) -> Action | None:
     if active is not None:
         if s.custom_portrait and active.status in ("queued", "running"):
             return Cancel(active.job_id, s.unique_id, "custom portrait", active.status)
+        if s.portrait_locked and not active.manual:
+            if active.status == "queued":
+                return Cancel(active.job_id, s.unique_id, "portrait locked")
+            return None
         if active.status == "running" and not active.manual:
             if any(why.code == "my_club_manual" for why in s.classification.why):
                 return Cancel(active.job_id, s.unique_id, "my club part is manual only", "running")

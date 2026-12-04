@@ -348,6 +348,30 @@ def test_run_publish_and_status(env: dict[str, Path]) -> None:
     assert code == 0 and "nothing changed" in text
 
 
+@pytest.mark.parametrize("flags", [(), ("--no-publish",)])
+def test_run_reports_locked_results_kept_in_history(
+    env: dict[str, Path], flags: tuple[str, ...]
+) -> None:
+    from kitshot.persistence.settings import load_settings
+    from kitshot.pipeline import manual
+
+    assert run(env, "sync")[0] == 0
+    assert run_gpu(env, "run", "--my-club")[0] == 0
+    with closing(db.connect(env["data"] / "facegen.db")) as conn:
+        settings = load_settings(conn, env["config"])
+        career_id, uid, image_id = conn.execute(
+            "SELECT career_id, unique_id, id FROM images WHERE is_current"
+        ).fetchone()
+        manual.new_picture(conn, career_id, uid, settings)
+        manual.lock_portrait(conn, career_id, uid, image_id, settings)
+
+    code, text = run_gpu(env, "run", "--my-club", *flags)
+    assert code == 0, text
+    assert "Done        1 pictures, 0 sent to review" in text
+    assert "Results were kept in History because the portrait is locked." in text
+    assert "--no-publish" not in text
+
+
 def test_run_stops_while_fm27_runs(env: dict[str, Path]) -> None:
     run(env, "sync")
     code, text = run_gpu(env, "run", fm=True)

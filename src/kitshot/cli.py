@@ -476,14 +476,16 @@ def cmd_run(
     )
     if summary.stopped:
         print(f"Stopped     {summary.stopped}", file=out)
+    if summary.done and all(item.held for item in summary.done):
+        print("Results were kept in History because the portrait is locked.", file=out)
+    elif summary.done and args.no_publish:
+        print("Not published (--no-publish). Run `kitshot publish` when ready.", file=out)
     if summary.publish_pending:
         print(f"Publication pending: {summary.publish_pending}", file=out)
         return 3
     if summary.publish is not None:
         for line in format_publish(summary.publish):
             print(line, file=out)
-    elif summary.done:
-        print("Not published (--no-publish). Run `kitshot publish` when ready.", file=out)
     return 5 if summary.stopped else 0
 
 

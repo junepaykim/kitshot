@@ -489,3 +489,16 @@ def test_a_regular_journalist_is_redrawn_without_a_club() -> None:
         kind_of(state(A, club_id=None, age_band="W05", image=ImageState(Group.A, 10, "W04")))
         is None
     )
+
+
+def test_portrait_lock_preserves_jobs_already_requested_or_running() -> None:
+    person = state(A, portrait_locked=True, manual_band="W04")
+    assert desired_job(person) is None
+    automatic = job("redraw", target_outfit="2026:0/2")
+    assert plan_player(replace(person, active_job=automatic)) == Cancel(99, 1, "portrait locked")
+    assert plan_player(replace(person, active_job=replace(automatic, status="running"))) is None
+    for status in ("queued", "running"):
+        assert (
+            plan_player(replace(person, active_job=job(manual=True, kind="reroll", status=status)))
+            is None
+        )

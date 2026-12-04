@@ -55,15 +55,29 @@ class BatchResults:
 
     def finish(self, error: BaseException | None = None) -> None:
         conn, career_id = self.worker.conn, self.worker.career.id
+        held_only = bool(self.summary.done) and all(item.held for item in self.summary.done)
+        publish = self.publish and (
+            not held_only
+            or publication.worker_generation(conn, career_id) is not None
+            or bool(self.awaiting_outcome)
+        )
         if self.cpu is None:
-            if self.publish:
+            if publish:
                 self.summary.publish = self.worker.publish()
             return
         # The FIFO dispatcher finishes every admitted master and cutout before the
         # pack scan. Queue publication before any wait that Ctrl+C can interrupt.
         replies = [self.cpu.requests.request("drain")]
-        if self.publish:
-            replies.append(self.cpu.requests.request("retry_publish", career_id=career_id))
+        if publish:
+            # A finalizer still owns the decision on an outstanding draw. After draining,
+            # retry its durable intent without creating one for a held result.
+            replies.append(
+                self.cpu.requests.request(
+                    "retry_publish",
+                    career_id=career_id,
+                    only_due=bool(self.awaiting_outcome) or error is not None,
+                )
+            )
             replies.append(self.cpu.requests.request("drain"))
         if isinstance(error, KeyboardInterrupt) or (error is not None and is_fatal(error)):
             # companion_client owns the bounded wait for the queued work on this path.

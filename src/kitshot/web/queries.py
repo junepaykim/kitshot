@@ -43,13 +43,6 @@ def player_detail(
             (career_id, uid),
         )
     ]
-    for image in images:
-        image["restorable"] = (
-            data_dir is not None
-            and not image["is_current"]
-            and image["qc_passed"]
-            and (data_dir / image["master_path"]).is_file()
-        )
     # The sheet the current picture was drawn from (its version, and the men's sheet for a man);
     # without a picture, the one the next picture uses.
     current = next((i for i in images if i["is_current"]), None)
@@ -113,6 +106,12 @@ def _image(row: sqlite3.Row, data_dir: Path | None = None) -> dict[str, Any]:
     render = image_checks.json_record(image["render"])
     image["qc_passed"] = image_checks.selected_master_passed(
         row, check, render, data_dir, restoring=not row["is_current"]
+    )
+    image["restorable"] = image_checks.history_restorable(
+        data_dir,
+        current=image["is_current"],
+        qc_passed=image["qc_passed"],
+        master_path=image["master_path"],
     )
     image["check"] = check or {}
     image["render"] = render or {}

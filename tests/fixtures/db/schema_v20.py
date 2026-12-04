@@ -320,10 +320,24 @@ ALTER TABLE players ADD COLUMN regular_journalist INTEGER NOT NULL DEFAULT 0
 """
 )
 
-GOLDEN_SCHEMA = (
+SCHEMA_V26 = (
     SCHEMA_V25
     + """
 ALTER TABLE images ADD COLUMN outfit_period TEXT;
 ALTER TABLE jobs ADD COLUMN target_outfit TEXT;
+"""
+)
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V26
+    + """
+ALTER TABLE images ADD COLUMN held TEXT;
+CREATE TABLE portrait_locks (
+    career_id INTEGER NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+    unique_id INTEGER NOT NULL CHECK (unique_id BETWEEN 1 AND 4294967295),
+    image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    locked_at TEXT NOT NULL,
+    PRIMARY KEY (career_id, unique_id)
+);
 """
 )

@@ -1539,6 +1539,7 @@ network = "Check the internet connection and download again. Completed files are
 unknown = "Try again. If it happens again, the details below and the Log page say more."
 
 [manual.refusal]
+portrait_locked = "portrait is kept; unlock it first"
 age_unknown = "age is unknown in the save"
 custom_portrait = "remove the custom portrait first"
 absent = "not in the latest save"
@@ -1550,6 +1551,9 @@ no_group = "in no group; use Draw and choose one"
 no_failed = "no failed picture to retry"
 
 [manual.error]
+portrait_locked = "{name}'s portrait is kept. Unlock it first."
+not_manager = "This person is not your manager in this career."
+selection_changed = "The selected portrait has changed. Reload the page and try again."
 career_changed = "This form no longer matches the active career. Reload the page and try again."
 named = "{name}: {why}"
 no_player = "No player {uid} in this career."

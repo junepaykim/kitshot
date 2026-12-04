@@ -25,7 +25,7 @@ from kitshot.pipeline.manual_common import (
     request_rank,
 )
 from kitshot.pipeline.picture_history import _clear_flag
-from kitshot.pipeline.reclassification import classify_and_plan
+from kitshot.pipeline.reclassification import classify_and_plan, current_group
 
 MY_CLUB_PART_FALLBACK = {"first_team": "a", "youth": "b", "loans": "b"}
 """Apply's group for a part of my club set to Manual only ("-")."""
@@ -41,6 +41,7 @@ def set_pin(
     now: float | None = None,
     active_only: bool = False,
     read_settings: SettingsReader | None = None,
+    enable_manager: bool = False,
 ) -> ActionResult:
     """Pin players to a group (a hand-pick: Generate), to "never", or clear the pin (None)."""
     if pin in ("a", "b", "c"):
@@ -62,7 +63,9 @@ def set_pin(
         conn, career_id, active_only, settings, read_settings, selected
     ) as current:
         for uid in selected:
-            _player(conn, career_id, uid)
+            p = _player(conn, career_id, uid, manager_only=enable_manager)
+            if enable_manager and p["pin"] != "never":
+                continue
             if pin == "never":
                 _pin_never(conn, career_id, uid)
             else:
@@ -119,6 +122,19 @@ def apply_group(p: sqlite3.Row, settings: Settings, managed_club_id: int | None)
     return DEFAULT_GROUP
 
 
+def _apply_kind(p: sqlite3.Row, target: str, settings: Settings, redraw: bool) -> str | None:
+    image = p["image_group"]
+    if (
+        image is None
+        or not p["master_path"]
+        or not (settings.paths.data_dir / p["master_path"]).is_file()
+    ):
+        return "initial"
+    if GROUP_RANK[Group(target)] < GROUP_RANK[Group(image)]:
+        return "upgrade"
+    return "redraw" if redraw else None
+
+
 def apply_players(
     conn: sqlite3.Connection,
     career_id: int,
@@ -129,6 +145,8 @@ def apply_players(
     now: float | None = None,
     active_only: bool = False,
     read_settings: SettingsReader | None = None,
+    manager_request: bool = False,
+    single: bool = False,
 ) -> ActionResult:
     """Apply (My Club workspace): pin each person to `group`, or to the group `apply_group`
     gives them, and queue a picture only for those who need one.
@@ -147,22 +165,27 @@ def apply_players(
     ) as current:
         managed = club_queries.managed_club_id(conn, career_id) if group is None else None
         for uid in selected:
-            p = _player(conn, career_id, uid)
+            p = _player(conn, career_id, uid, manager_only=manager_request)
+            if manager_request and p["locked_image_id"] is not None:
+                raise manual_common._refused(REFUSALS["portrait_locked"], name=p["name"])
             if why := _refusal(p):
+                if manager_request:
+                    raise manual_common._refused(why, name=p["name"])
                 result.skipped.append((uid, why))
                 continue
-            target = group or apply_group(p, current, managed)
-            _set_pin(conn, career_id, uid, target)
-            image = p["image_group"]
-            if (
-                image is None
-                or not p["master_path"]
-                or not (current.paths.data_dir / p["master_path"]).is_file()
-            ):
-                kind = "initial"
-            elif GROUP_RANK[Group(target)] < GROUP_RANK[Group(image)]:
-                kind = "upgrade"
+            if manager_request:
+                # The fallback is the tier used for my club's staff in core.classify.rule_matches.
+                target = (current_group(conn, career_id, uid, current) or Group.A).value
             else:
+                target = group or apply_group(p, current, managed)
+            kind = _apply_kind(p, target, current, redraw=manager_request)
+            if kind and p["locked_image_id"] is not None:
+                if single:
+                    raise manual_common._refused(REFUSALS["portrait_locked"], name=p["name"])
+                result.skipped.append((uid, REFUSALS["portrait_locked"]))
+                continue
+            _set_pin(conn, career_id, uid, target)
+            if kind is None:
                 _cancel_generate(conn, career_id, uid, "current master meets requested quality")
                 # Accept this master for the player's club and age today. Future changes still
                 # trigger the usual redraw without altering the original drawing or its history.
@@ -203,6 +226,7 @@ def apply(
         [uid],
         settings,
         group,
+        single=True,
         now=now,
         active_only=active_only,
         read_settings=read_settings,

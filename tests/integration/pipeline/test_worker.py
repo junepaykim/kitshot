@@ -2272,3 +2272,40 @@ def test_idle_tagger_offloads_on_drawing_thread_before_master_encoding_finishes(
 
     monkeypatch.setattr(draw_files, "save_master", delayed_master)
     assert worker.run_job(worker.runnable(MINE)[0]).status == "done"
+
+
+def test_lock_during_draw_keeps_finished_result_in_history(env, monkeypatch):
+    worker, renderer, _ = env.worker()
+    worker.run(MINE)
+    uid = OLD_HAND
+    old = env.current(uid)
+    exported = Path(old["published_path"])
+    before = exported.read_bytes()
+    manual.new_face(env.conn, worker.career.id, uid, env.settings)
+    render = renderer.render
+
+    def keep_during_render(*args, **kwargs):
+        assert env.jobs()[uid] == "running"
+        manual.lock_portrait(env.conn, worker.career.id, uid, old["id"], env.settings)
+        return render(*args, **kwargs)
+
+    monkeypatch.setattr(renderer, "render", keep_during_render)
+    result = worker.run(JobFilter(groups=frozenset(), manual_always=True), limit=1)
+    (outcome,) = result.done
+    assert outcome.held and not outcome.mask_queued and result.publish is None
+    assert env.jobs()[uid] == "done" and dict(env.current(uid)) == dict(old)
+    history = env.conn.execute("SELECT * FROM images WHERE id=?", (outcome.image_id,)).fetchone()
+    assert (history["held"], history["is_current"], history["published_path"]) == (
+        "locked",
+        0,
+        None,
+    )
+    assert history["traits_version"] != old["traits_version"]
+    assert (
+        env.conn.execute(
+            "SELECT active_traits_version FROM players WHERE unique_id=?", (uid,)
+        ).fetchone()[0]
+        == old["traits_version"]
+    )
+    assert exported.read_bytes() == before
+    assert env.conn.execute("SELECT 1 FROM worker_pack_due").fetchone() is None

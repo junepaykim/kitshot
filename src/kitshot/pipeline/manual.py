@@ -78,6 +78,7 @@ from kitshot.pipeline.picture_history import (
     Restored,
     flag,
     keep_picture,
+    lock_portrait,
     pick_candidate,
     restore_picture,
 )
@@ -110,6 +111,7 @@ __all__ = [
     "flag",
     "generate",
     "keep_picture",
+    "lock_portrait",
     "new_face",
     "new_faces",
     "new_picture",
@@ -133,6 +135,7 @@ def generate(
     settings: Settings,
     group: str = DEFAULT_GROUP,
     *,
+    manager_request: bool = False,
     now: float | None = None,
     active_only: bool = False,
     read_settings: SettingsReader | None = None,
@@ -146,6 +149,7 @@ def generate(
         uids,
         settings,
         group,
+        manager_request=manager_request,
         now=now,
         active_only=active_only,
         read_settings=read_settings,
@@ -164,6 +168,8 @@ def _redraw_job(
     conn: sqlite3.Connection, career_id: int, p: sqlite3.Row, action: str
 ) -> tuple[str, str, str]:
     """Resolve a redraw or retry to its job kind, group and queue reason."""
+    if p["locked_image_id"] is not None:
+        raise _refused(REFUSALS["portrait_locked"])
     if why := _refusal(p):
         raise _refused(why)
     if p["pin"] == "never":

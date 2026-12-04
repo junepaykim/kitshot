@@ -76,6 +76,7 @@ def _dispatch(
             return cpu.retry_publish(
                 args.get("career_id"),
                 flush_masks=args.get("flush_masks", False),
+                only_due=args.get("only_due", False),
                 cancelled=claim_cancelled,
             )
         case "cancel_publish":

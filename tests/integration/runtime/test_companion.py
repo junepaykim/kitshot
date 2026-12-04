@@ -2045,3 +2045,31 @@ def test_batch_offloads_while_waiting_then_rechecks_fm_before_claiming(world, mo
     ]
     assert summary.stopped and "FM27 is running" in summary.stopped
     assert renderer.renders == 0 and worker.runnable(JobFilter()) == queue
+
+
+def test_companion_releases_held_draw_without_postprocessing(world, monkeypatch):
+    from kitshot.pipeline.manual import lock_portrait
+    from kitshot.runtime.worker_results import decode_outcome
+
+    worker, config, _ = world
+    cid = worker.career.id
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        uid = draw_and_wait(cpu, worker).unique_id
+        first = decode_outcome(cpu.poll()["outcomes"][0])
+        new_picture(worker.conn, cid, uid, worker.settings)
+        claimed = claim(cpu, worker)
+        assert claimed.unique_id == uid
+        lock_portrait(worker.conn, cid, uid, first.image_id, worker.settings)
+        worker.settings = set_overrides(worker.conn, {"picture.background": "cutout"}, config)
+        monkeypatch.setattr(cpu.masker, "ready", lambda: True)
+        submit = Mock(wraps=cpu._post.submit)
+        monkeypatch.setattr(cpu._post, "submit", submit)
+        worker.draw_claimed(claimed, [], Files(cpu, claimed))
+        cpu.drain()
+        event = cpu.poll()
+        (held,) = map(decode_outcome, event["outcomes"])
+        assert held.held and held.status == "done" and not held.mask_queued
+        assert event["completed"] == 2 and not event["ticket_ids"]
+        assert not event["pack_due"] and not event["published"]
+        submit.assert_not_called()
+        assert publication.worker_generation(worker.conn, cid) is None

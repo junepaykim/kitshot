@@ -253,14 +253,23 @@ def require_running(conn: sqlite3.Connection, job_id: int, *, revision: int | No
         raise JobGone(f"job {job_id} is no longer running")
 
 
-# A scope change may let a render finish while withdrawing its automatic selection.
-# If it is interrupted, its return to the queue must observe the current classification.
-_INTERRUPTED_STATUS = f"""
-    CASE WHEN {_WITHOUT_CUSTOM_PORTRAIT.format(job="jobs")} AND (manual OR EXISTS (
+_LOCKED_AUTOMATIC = """jobs.manual = 0 AND EXISTS (
+    SELECT 1 FROM portrait_locks l WHERE l.career_id = jobs.career_id
+    AND l.unique_id = jobs.unique_id
+)"""
+
+
+def _interrupted_state(fallback_error: str = "error") -> str:
+    """SQL assignments shared by all returns to the queue. A scope change or portrait
+    lock may have withdrawn an automatic selection while the job was running."""
+    return f"""
+    status = CASE WHEN {_LOCKED_AUTOMATIC} THEN 'cancelled'
+    WHEN {_WITHOUT_CUSTOM_PORTRAIT.format(job="jobs")} AND (manual OR EXISTS (
         SELECT 1 FROM players p WHERE p.career_id = jobs.career_id
         AND p.unique_id = jobs.unique_id AND p.group_name IS NOT NULL
-    )) THEN 'queued' ELSE 'cancelled' END
-"""
+    )) THEN 'queued' ELSE 'cancelled' END,
+    error = CASE WHEN {_LOCKED_AUTOMATIC} THEN 'portrait locked' ELSE {fallback_error} END
+    """
 
 
 def release(
@@ -268,7 +277,7 @@ def release(
 ) -> None:
     with nullcontext() if conn.in_transaction else transaction(conn):
         conn.execute(
-            f"UPDATE jobs SET status = {_INTERRUPTED_STATUS}, error = ?, updated_at = ?"
+            f"UPDATE jobs SET {_interrupted_state('?')}, updated_at = ?"
             " WHERE id = ? AND status = 'running' AND (? IS NULL OR revision = ?)",
             (error, now(), job_id, revision, revision),
         )
@@ -278,7 +287,7 @@ def requeue_stale(conn: sqlite3.Connection) -> int:
     """Caller holds the worker lock. Preserve the interrupted job's sheet allocation."""
     with transaction(conn):
         statuses = conn.execute(
-            f"UPDATE jobs SET status = {_INTERRUPTED_STATUS}, updated_at = ?"
+            f"UPDATE jobs SET {_interrupted_state()}, updated_at = ?"
             " WHERE status = 'running' RETURNING status",
             (now(),),
         )
@@ -291,7 +300,7 @@ def skip(conn: sqlite3.Connection, job_id: int, *, revision: int | None = None) 
     selection is cancelled instead of being returned to the queue."""
     with transaction(conn):
         row = conn.execute(
-            f"UPDATE jobs SET status = {_INTERRUPTED_STATUS}, updated_at = ?, skipped ="
+            f"UPDATE jobs SET {_interrupted_state()}, updated_at = ?, skipped ="
             " (SELECT COALESCE(MAX(s.skipped), 0) + 1 FROM jobs s"
             " WHERE s.career_id = jobs.career_id)"
             " WHERE id = ? AND status = 'running' AND (? IS NULL OR revision = ?) RETURNING status",
