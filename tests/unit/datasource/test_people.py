@@ -11,6 +11,7 @@ from support.people import (
     FEMALE,
     FIRST,
     SIZES,
+    club_person,
     common_at,
     db,
     first_at,
@@ -21,7 +22,10 @@ from support.people import (
 
 from kitshot.datasource.people import (
     MISSING,
+    PERSONAL_ASSISTANT_ROLE,
     PRESS_OFFICER_ROLE,
+    PersonRecord,
+    club_contacts,
     display_name,
     female_by_text,
     first_name_flags,
@@ -87,3 +91,19 @@ def test_a_common_name_wins() -> None:
     from dataclasses import replace
 
     assert display_name(replace(jake, common_name_id=7), first_at, surname_at, common) == "Jakey"
+
+
+def test_personal_assistant_requires_an_unset_club_and_one_distinct_id() -> None:
+    assistant = club_person(801, MISSING, 82, 1, 1)
+    assigned = club_person(802, 12666, 82, 2, 1)
+    other = club_person(803, MISSING, 82, 3, 1)
+
+    def assistants(records: bytes) -> list[PersonRecord]:
+        return club_contacts(records + bytes(300), [12666], **SIZES)[1]
+
+    assert assistants(assigned) == []
+    found = assistants(assigned + assistant + assistant)
+    assert [(r.unique_id, r.game_unique_id, r.role) for r in found] == [
+        (801, 802, PERSONAL_ASSISTANT_ROLE)
+    ]
+    assert assistants(assistant + other) == []

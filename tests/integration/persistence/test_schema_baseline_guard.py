@@ -1,6 +1,5 @@
 """W0 freezes the schema shared by fresh databases and upgrades from v18."""
 
-import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -8,31 +7,19 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
-from fixtures.db.schema_v20 import GOLDEN_SCHEMA, SCHEMA_V20
+from fixtures.db.schema_v20 import GOLDEN_SCHEMA, SCHEMA_V20, normalized_sql
 from fixtures.db.v18 import install_v18, populate_v18
 
 from kitshot.persistence import db
 
-EXPECTED_USER_VERSION = 22
-
-_SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|"(?:""|[^"])*"|\w+|\S""", re.DOTALL)
-
-
-def _normalized_sql(sql: str) -> str:
-    # ALTER TABLE ... RENAME TO quotes the table name in sqlite_schema.
-    sql = re.sub(r'^CREATE TABLE "(\w+)"', r"CREATE TABLE \1", sql)
-    return " ".join(
-        token if token.startswith(("'", '"')) else token.lower()
-        for token in _SQL_TOKEN.findall(sql)
-        if not token.startswith(("--", "/*"))
-    )
+EXPECTED_USER_VERSION = 23
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
     objects = {}
     for kind, name, sql in conn.execute("SELECT type, name, sql FROM sqlite_schema"):
         # Includes CHECK clauses, partial index predicates and entire trigger bodies.
-        details: dict[str, object] = {"sql": _normalized_sql(sql) if sql is not None else None}
+        details: dict[str, object] = {"sql": normalized_sql(sql) if sql is not None else None}
         if kind == "table":
             columns = conn.execute(
                 'SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info(?) ORDER BY cid',
@@ -96,7 +83,7 @@ def test_v18_upgrade_matches_fresh_schema_and_preserves_rows(
             assert dict(row) == expected, table
 
 
-@pytest.mark.parametrize("version", [1, 17, 23, 24])
+@pytest.mark.parametrize("version", [1, 17, 24, 25])
 def test_connect_rejects_unsupported_version(tmp_path: Path, version: int) -> None:
     path = tmp_path / "unsupported.db"
     with closing(sqlite3.connect(path)) as existing:

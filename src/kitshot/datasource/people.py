@@ -1,4 +1,4 @@
-"""What the save holds about people that fmsave does not read: gender, journalists, press officers.
+"""Save readers for gender, journalists, press officers and the manager's personal assistant.
 
 Experimental readers over the decompressed game database (`game_db`) of an FM27 save, found by
 reading copies of three careers' saves (docs/research.md section 9). They take the section's
@@ -15,19 +15,19 @@ indexed by first-name ID, right after the count and two 0xFF bytes:
 Bit 0x04 of `flags` is set on every first name of the women's players in a save with women's
 football loaded and on none of the men's (28,660 names, docs/research.md).
 
-**Journalists** are person records of type 6, **people attached to a club** (three per club:
-the press officer and two others) of type 8:
+**Journalists** are person records of type 6, **club people** are records of type 8:
 
     [local ID u32][unique ID u32][unique ID u32][type u8][header][name block]
 
 The header is 8 bytes for a journalist; for a club person it is the club's index u32 (its
-place in the game database's club table) and a role u16, 52 for the press officer. The name
-block is the players' (first, surname and common name IDs, each followed by a zero byte; the
+place in the game database's club table) and a role u16. Press officers have role 52. The
+manager's personal assistant has role 82 and an unset club index (0xFFFFFFFF). The name block
+is the players' (first, surname and common name IDs, each followed by a zero byte; the
 legal name's length and text), then the birth date (day of year and year, as fmsave reads
 them), the save-local nation ID as a u16 at 14 bytes past it, and eight personality bytes from
 1 to 20 at 22. The repeated unique ID, a known name, a valid birth date and the personality
 run together tell a record from chance bytes. FM27 shows journalists and press officers under
-the next ID (`PersonRecord.game_unique_id`); other club people's IDs are not used.
+the next ID (`PersonRecord.game_unique_id`).
 """
 
 from __future__ import annotations
@@ -51,6 +51,7 @@ JOURNALIST_HEADER_BYTES = 8
 CLUB_PERSON_TYPE = 8
 CLUB_PERSON_HEADER_BYTES = 6
 PRESS_OFFICER_ROLE = 52
+PERSONAL_ASSISTANT_ROLE = 82
 
 # From the birth date: the save-local nation ID, then the personality run.
 NATION_OFFSET = 14
@@ -138,7 +139,11 @@ class PersonRecord:
 
         Checked in game for a press officer (2026-11-29) and a journalist (2026-12-01).
         """
-        if self.person_type == JOURNALIST_TYPE or self.role == PRESS_OFFICER_ROLE:
+        # The same offset for role 82 is inferred from type 8, not yet checked in game.
+        if self.person_type == JOURNALIST_TYPE or self.role in (
+            PRESS_OFFICER_ROLE,
+            PERSONAL_ASSISTANT_ROLE,
+        ):
             return self.unique_id + 1
         return self.unique_id
 
@@ -237,6 +242,36 @@ def journalists(
     return out
 
 
+def club_contacts(
+    db: bytes,
+    club_indexes: Iterable[int],
+    *,
+    start: int,
+    first_names: int,
+    surnames: int,
+    latest_year: int,
+) -> tuple[list[PersonRecord], list[PersonRecord]]:
+    """Press officers of the given clubs and the sole unassigned personal assistant, if any."""
+    clubs = set(club_indexes)
+    officers: dict[int, PersonRecord] = {}
+    assistants: dict[int, PersonRecord] = {}
+    for r in scan_people(
+        db,
+        CLUB_PERSON_TYPE,
+        CLUB_PERSON_HEADER_BYTES,
+        start=start,
+        first_names=first_names,
+        surnames=surnames,
+        latest_year=latest_year,
+    ):
+        if r.role == PRESS_OFFICER_ROLE and r.club_index in clubs:
+            officers.setdefault(r.unique_id, r)
+        elif r.role == PERSONAL_ASSISTANT_ROLE and r.club_index == MISSING:
+            assistants.setdefault(r.unique_id, r)
+    # Multiple managers can have assistants. The record does not identify their manager.
+    return list(officers.values()), list(assistants.values()) if len(assistants) == 1 else []
+
+
 def press_officers(
     db: bytes,
     club_indexes: Iterable[int],
@@ -247,22 +282,15 @@ def press_officers(
     latest_year: int,
 ) -> list[PersonRecord]:
     """The press officers attached to the clubs at these indexes, each unique ID once."""
-    clubs = set(club_indexes)
-    seen: set[int] = set()
-    out = []
-    for r in scan_people(
+    officers, _ = club_contacts(
         db,
-        CLUB_PERSON_TYPE,
-        CLUB_PERSON_HEADER_BYTES,
+        club_indexes,
         start=start,
         first_names=first_names,
         surnames=surnames,
         latest_year=latest_year,
-    ):
-        if r.role == PRESS_OFFICER_ROLE and r.club_index in clubs and r.unique_id not in seen:
-            seen.add(r.unique_id)
-            out.append(r)
-    return out
+    )
+    return officers
 
 
 def display_name(

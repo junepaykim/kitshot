@@ -169,6 +169,7 @@ ROLE_WORDS: dict[str, str] = {
     "medical": "male sports physiotherapist",
     "journalist": "male sports journalist",
     "press officer": "male football club press officer",
+    "personal assistant": "male personal assistant to a football club manager",
     "staff": "male football club staff member",
 }
 """What a man on the staff or in the media is, by wardrobe role."""

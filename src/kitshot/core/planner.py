@@ -10,7 +10,7 @@ Rules:
 - A player in group A whose picture was drawn at B or C quality is re-drawn (upgrade).
 - A tracked player is re-drawn on a club change (new kit) or a new age band, i.e. a new
   age wording (age.py). A free agent has no kit to draw, so their re-draw waits until
-  they join a club. A journalist or press officer wears no kit: one pinned to A is tracked
+  they join a club. Media roles wear no kit: anyone in group A is tracked
   (classify.py) and re-drawn on a new age band alone.
 - Queued automatic jobs for players who no longer need them are cancelled. A newly protected
   portrait stops an automatic render already in progress. Manual requests retain their intent.
@@ -82,7 +82,7 @@ class PlayerPlanState:
     manual_allowed: bool = True
     manual_band: str | None = None
     media: bool = False
-    """A journalist or press officer: no kit, so no club is needed to re-draw them."""
+    """A media role wears no kit, so no club is needed for a re-draw."""
     automatic_photo_protection: bool = False
     """Photo coverage prevents an automatic draw, including one already in progress."""
     custom_portrait: bool = False

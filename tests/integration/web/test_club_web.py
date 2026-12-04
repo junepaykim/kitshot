@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Iterator
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import unescape
 from pathlib import Path
 from unittest.mock import Mock
@@ -200,6 +200,38 @@ def test_empty_state_before_first_sync(config_file: Path) -> None:
         ko = client.get("/club", headers=KOREAN_WINDOWS)
         assert ko.status_code == 200
         assert "아직 동기화된 커리어가 없습니다" in ko.text
+
+
+def test_assistant_is_listed_once_in_staff_and_all_after_resync(env: Env) -> None:
+    uid = 1033
+    initial = env.client.get("/club?tab=staff")
+    assert initial.status_code == 200 and "ersonal assistant" not in initial.text
+    base = club_snapshot()
+    assistant = replace(
+        media_person(uid, role="personal assistant", club_id=MY_CLUB), name="Sam Youngs"
+    )
+    # A club contact belongs to the managed club even when its country is unknown.
+    clubs = {**base.clubs, MY_CLUB: replace(base.clubs[MY_CLUB], nation_id=None)}
+    snap = replace(base, clubs=clubs, media=(*base.media, assistant))
+    with closing(db.connect(env.db_path)) as conn:
+        for _ in range(2):
+            run_sync(conn, snap, env.settings, save_file="career.fm")
+        assert [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT unique_id, local_media, group_name, tracked FROM players"
+                " WHERE career_id = ? AND media_role = 'personal assistant'",
+                (env.career_id,),
+            )
+        ] == [(uid, 1, "a", 1)]
+
+    for tab in ("staff", "all"):
+        for headers, label in (({}, "personal assistant"), (KOREAN_WINDOWS, "개인 비서")):
+            response = env.client.get(f"/club?tab={tab}", headers=headers)
+            assert response.status_code == 200
+            assert _row_uids(response.text).count(uid) == 1
+            row = _row(response.text, uid)
+            assert "Sam Youngs" in row and f'<span class="tag">{label}</span>' in row
 
 
 def test_sub_tabs_counts_summary_and_visibility_of_protected_and_unapplied(env: Env) -> None:

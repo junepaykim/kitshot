@@ -126,7 +126,7 @@ class StaffRecord:
 
 @dataclass(frozen=True, slots=True)
 class MediaRecord:
-    """A journalist, or a press officer attached to my club (datasource/people.py)."""
+    """A journalist, my club's press officer or my manager's personal assistant."""
 
     unique_id: int
     """The game's unique ID for the person; what FM27's config.xml maps, as for players."""
@@ -134,11 +134,11 @@ class MediaRecord:
     birth_date: date | None
     age: int | None
     role: str
-    """"journalist" or "press officer"."""
+    """"journalist", "press officer" or "personal assistant"."""
     nation_id: int | None
     """Save-local ID of the person's nation, as ClubRecord.nation_id."""
     club_id: int | None
-    """A press officer's club; None for a journalist."""
+    """The managed club for a press officer or personal assistant; None for a journalist."""
     female: bool | None = None
     nation: int | None = None
     """The game's editor database ID of the person's nation (core/nations.py names it); None
@@ -218,7 +218,7 @@ class Snapshot:
     """False when the staff reader failed: the staff stored before are then left as they were,
     rather than counted as gone from my club."""
     media: tuple[MediaRecord, ...] = ()
-    """Every journalist in the save, and my club's press officers."""
+    """Every journalist, my club's press officers and my manager's personal assistant."""
     media_read: bool = True
     """False when the media reader failed: the media people stored before are left as they
     were."""

@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from fixtures.db.schema_v20 import SCHEMA_V20
+from fixtures.db.schema_v20 import SCHEMA_V20, SCHEMA_V22, normalized_sql
 from fixtures.db.v18 import install_v18
 
 from kitshot.persistence import db, jobs
@@ -69,12 +69,66 @@ def test_v21_to_v22_indexes_existing_club_members_and_preserves_rows(tmp_path: P
         members = upgraded.execute(
             "SELECT unique_id FROM players INDEXED BY players_my_club"
             " WHERE career_id = 1 AND present = 1 AND in_scope = 1"
-            " AND (at_my_club = 1 OR academy = 1 OR media_role = 'press officer')"
+            " AND (at_my_club = 1 OR academy = 1 OR media_role IN ('press officer', 'personal assistant'))"
         )
         assert [r[0] for r in members] == [7]
         assert [
             tuple(r) for r in upgraded.execute("SELECT * FROM players ORDER BY unique_id")
         ] == before
+        assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_v22_to_v23_preserves_people_and_accepts_assistant(
+    tmp_path: Path, conn: sqlite3.Connection
+) -> None:
+    path = tmp_path / "v22.db"
+    insert = (
+        "INSERT INTO players (career_id, unique_id, name, ca, is_newgen, in_scope, at_my_club,"
+        " in_my_league, in_continental, academy, is_staff, staff_job, media_role,"
+        " local_media, fm_skin_tone, fm_hair_colour, pin, why)"
+        " VALUES (1, ?, ?, 101, 0, 1, 1, 0, 0, 0, ?, ?, ?, ?, 4, 12, 'b', '[]')"
+    )
+    with closing(sqlite3.connect(path)) as old:
+        old.executescript(SCHEMA_V22)
+        old.executescript("""
+            PRAGMA user_version = 22;
+            INSERT INTO careers (id, key, display_name, fingerprint, created_at, updated_at)
+                VALUES (1, 'c1', 'Club', '[]', '', '');
+            CREATE TRIGGER player_name_required BEFORE UPDATE OF name ON players
+                WHEN NEW.name = '' BEGIN SELECT RAISE(ABORT, 'empty name'); END;
+        """)
+        old.executemany(
+            insert,
+            [
+                (1, "Player", 0, None, None, 0),
+                (2, "Coach", 1, "coach", None, 0),
+                (3, "Reporter", 0, None, "journalist", 0),
+                (4, "Officer", 0, None, "press officer", 1),
+            ],
+        )
+        before = old.execute("SELECT * FROM players ORDER BY unique_id").fetchall()
+        old.commit()
+
+    with closing(db.connect(path)) as upgraded:
+        assert db.schema_version(upgraded) == 23
+        assert [
+            tuple(r) for r in upgraded.execute("SELECT * FROM players ORDER BY unique_id")
+        ] == before
+        with pytest.raises(sqlite3.IntegrityError, match="empty name"):
+            upgraded.execute("UPDATE players SET name = '' WHERE unique_id = 1")
+        upgraded.execute("DROP TRIGGER player_name_required")
+
+        def schema(database: sqlite3.Connection) -> dict:
+            return {
+                (kind, name): normalized_sql(sql) if sql else None
+                for kind, name, sql in database.execute("SELECT type, name, sql FROM sqlite_schema")
+            }
+
+        assert schema(upgraded) == schema(conn)
+        upgraded.execute(insert, (5, "Assistant", 0, None, "personal assistant", 1))
+        with pytest.raises(sqlite3.IntegrityError):
+            upgraded.execute(insert, (6, "Unknown", 0, None, "unknown role", 1))
+        assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
         assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 

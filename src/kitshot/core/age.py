@@ -87,7 +87,7 @@ def age_wording(
 ) -> str | None:
     """The wording key, which is also the age band, or None if age or group is unknown.
 
-    `staff` and `media` say who the person is: my club's staff, a journalist or press officer.
+    `staff` and `media` say who the person is: my club's staff, or someone using the media age table.
     """
     name = table_name(group, at_my_club, staff, media=media)
     if real_age is None or name is None:

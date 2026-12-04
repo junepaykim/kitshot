@@ -19,7 +19,7 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 22
+LATEST_VERSION = 23
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BASELINE_V18 = """
@@ -309,11 +309,85 @@ CREATE INDEX players_my_club ON players (career_id, unique_id)
         AND (at_my_club = 1 OR academy = 1 OR media_role = 'press officer');
 """
 
+_PLAYERS_V23 = """
+CREATE TABLE players_v23 (
+    career_id INTEGER NOT NULL REFERENCES careers(id),
+    unique_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    birth_date TEXT,
+    age INTEGER,
+    height_cm INTEGER,
+    ca INTEGER NOT NULL,
+    pa INTEGER,
+    is_goalkeeper INTEGER NOT NULL DEFAULT 0,
+    strength INTEGER,
+    club_id INTEGER,
+    loan_parent_club_id INTEGER,
+    home_grown_club_ids TEXT NOT NULL DEFAULT '[]',
+    club_since TEXT,
+    is_newgen INTEGER NOT NULL,
+    in_scope INTEGER NOT NULL,
+    at_my_club INTEGER NOT NULL,
+    in_my_league INTEGER NOT NULL,
+    in_continental INTEGER NOT NULL,
+    first_club_id INTEGER,
+    academy INTEGER NOT NULL,
+    present INTEGER NOT NULL DEFAULT 1,
+    first_seen_sync INTEGER,
+    last_seen_sync INTEGER,
+    group_name TEXT CHECK (group_name IN ('a', 'b', 'c')),
+    tracked INTEGER NOT NULL DEFAULT 0,
+    reasons TEXT NOT NULL DEFAULT '[]',
+    pin TEXT CHECK (pin IN ('a', 'b', 'c', 'never')),
+    active_traits_version INTEGER,
+    personality TEXT,
+    is_staff INTEGER NOT NULL DEFAULT 0,
+    staff_job TEXT,
+    youth_team INTEGER NOT NULL DEFAULT 0,
+    media_role TEXT CHECK (media_role IN ('journalist', 'press officer', 'personal assistant')),
+    local_media INTEGER NOT NULL DEFAULT 0,
+    female INTEGER,
+    nation INTEGER,
+    why TEXT,
+    fm_skin_tone INTEGER CHECK (fm_skin_tone BETWEEN 0 AND 19),
+    fm_hair_colour INTEGER CHECK (fm_hair_colour BETWEEN 1 AND 18),
+    PRIMARY KEY (career_id, unique_id)
+);
+"""
+
+
+def _upgrade_23(conn: sqlite3.Connection) -> str:
+    # No foreign key, external trigger or view in v22 references players. Leave foreign
+    # keys enabled throughout the rebuild. Copy by name for older FM-colour column orders.
+    columns = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(players)"))
+    objects = [
+        row[0] + ";"
+        for row in conn.execute(
+            "SELECT sql FROM sqlite_schema WHERE tbl_name = 'players'"
+            " AND type IN ('index', 'trigger') AND sql IS NOT NULL AND name != 'players_my_club'"
+            " ORDER BY rowid"
+        )
+    ]
+    return "\n".join(
+        (
+            _PLAYERS_V23,
+            f"INSERT INTO players_v23 ({columns}) SELECT {columns} FROM players;",
+            "DROP TABLE players;",
+            "ALTER TABLE players_v23 RENAME TO players;",
+            *objects,
+            """CREATE INDEX players_my_club ON players (career_id, unique_id)
+               WHERE present = 1 AND in_scope = 1
+                 AND (at_my_club = 1 OR academy = 1 OR media_role IN ('press officer', 'personal assistant'));""",
+        )
+    )
+
+
 UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
     19: _V19,
     20: _upgrade_20,
     21: _V21,
     22: _V22,
+    23: _upgrade_23,
 }
 
 # The active career: the one whose save was written last (spec section 8). A career synced

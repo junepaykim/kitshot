@@ -1651,6 +1651,29 @@ def test_unread_staff_keep_precedence_over_media_until_a_complete_read(
     assert report.counts["journalists"] == 2
 
 
+def test_assistant_tracks_media_age_bands_and_keeps_player_and_staff_identity(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    from factories import media_person
+
+    uid = 7001
+    assistant = media_person(uid, role="personal assistant", club_id=MY_CLUB, age=55)
+    save = snapshot(world(), staff=staff_world(), media=[assistant])
+    sync(conn, save, settings)
+    assert jobs_of(conn)[uid] == ("initial", "a", "W10")
+    conn.execute("DELETE FROM jobs WHERE unique_id = ?", (uid,))
+    add_image(conn, uid, "a", RIVAL, "W10")
+    sync(conn, save, settings)
+    assert uid not in jobs_of(conn)  # Existing office portrait, even from another club.
+    sync(conn, replace(save, media=(replace(assistant, age=61),)), settings)
+    assert jobs_of(conn)[uid] == ("age", "a", "W12")
+
+    for other in (MINE_OLD, COACH):
+        sync(conn, replace(save, media=(replace(assistant, unique_id=other),)), settings)
+        row = player_row(conn, other)
+        assert row["media_role"] is None and row["is_staff"] == (other == COACH)
+
+
 def test_a_regular_journalist_pinned_to_a_is_tracked(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:
@@ -1864,14 +1887,18 @@ def _legacy_ingest(
             if at_my_club and old_people and not (old and old.present and old.at_my_club):
                 staff_arrivals += 1
         else:
-            local = at_my_club if person.role == "press officer" else person.nation_id == my_nation
+            local = (
+                my_nation is not None and person.nation_id == my_nation
+                if person.role == "journalist"
+                else at_my_club
+            )
             row.update(
                 is_newgen=0,
                 in_scope=1,
                 in_my_league=0,
                 in_continental=0,
                 media_role=person.role,
-                local_media=my_nation is not None and local,
+                local_media=local,
             )
         rows.append(row)
 

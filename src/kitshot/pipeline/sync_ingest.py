@@ -313,8 +313,8 @@ def prepare_ingest(
     """Find changes to the club and person facts classification needs.
 
     Staff are stored as rows beside the players (`is_staff`), keyed on the same unique ID, and
-    so are journalists and press officers (`media_role`). A person who is also a player (a
-    player-coach) is stored once, as the player.
+    so are people with a `media_role`. A person who is also a player (a player-coach) is stored
+    once, as the player.
 
     When the save's competitions could not be read (`Snapshot.competitions_read`), my league,
     the leagues around it and the continental clubs stay as the last sync stored them, and so
@@ -586,11 +586,11 @@ def _staff_rows(
 def _media_rows(
     snapshot: Snapshot, prev: dict[int, _PlayerRow], players_and_staff: set[int]
 ) -> list[_PlayerRow]:
-    """Snapshot facts for journalists and my club's press officers.
+    """Snapshot facts for journalists, press officers and the manager's personal assistant.
 
     They are never newgens or players: CA 0, no club for a journalist. A journalist from my
-    club's country, or a press officer of my club, is `local_media`. Someone who is also a
-    player or on my club's staff is stored once, as that.
+    club's country is local, as are press officers and personal assistants attached to my club.
+    Someone who is also a player or on my club's staff is stored once, as that.
     """
     my_club = snapshot.managed_club_id
     club = snapshot.clubs.get(my_club) if my_club is not None else None
@@ -605,10 +605,14 @@ def _media_rows(
             or (not snapshot.staff_read and old is not None and old.is_staff)
         ):
             continue
-        # The reader lists journalists first. Keep their identity if an officer maps to it.
+        # The reader lists journalists first. Keep their identity if a club contact maps to it.
         media_seen.add(m.unique_id)
         at_my_club = my_club is not None and m.club_id == my_club
-        local = at_my_club if m.role == "press officer" else m.nation_id == my_nation
+        local = (
+            my_nation is not None and m.nation_id == my_nation
+            if m.role == "journalist"
+            else at_my_club
+        )
         rows.append(
             _PlayerRow(
                 unique_id=m.unique_id,
@@ -637,7 +641,7 @@ def _media_rows(
                 staff_job=None,
                 youth_team=0,
                 media_role=m.role,
-                local_media=int(local and my_nation is not None),
+                local_media=int(local),
                 female=None if m.female is None else int(m.female),
                 nation=_nation(m.nation, old),
             )

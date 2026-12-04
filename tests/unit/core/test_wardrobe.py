@@ -285,6 +285,14 @@ def test_press_officers_wear_club_smart_wear() -> None:
     assert any(re.search(r"\bred\b", words) for words in colours)
 
 
+def test_assistant_wears_office_clothes_with_a_calm_pose() -> None:
+    for seed in range(50):
+        outfit = outfit_for(RED, "personal assistant", 38, seed, 1)
+        assert outfit.role == "personal assistant"
+        assert not outfit.sporty and outfit.prop not in HELD_PROPS
+        assert media_pose(outfit, seed, 1) in MEDIA_POSES
+
+
 def test_a_prop_in_hand_means_no_arm_pose() -> None:
     for seed in range(300):
         outfit = outfit_for(RED, "journalist", 50, seed, 1)

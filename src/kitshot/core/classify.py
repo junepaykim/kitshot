@@ -64,9 +64,9 @@ class PlayerFacts:
     youth: bool = False
     """A player at my club in one of its teams other than the first team."""
     media: str | None = None
-    """"journalist" or "press officer" for those people; None for players and staff."""
+    """"journalist", "press officer" or "personal assistant"; None for players and staff."""
     local_media: bool = False
-    """A journalist from my club's country, or a press officer of my club."""
+    """A journalist from my club's country, or a press officer or assistant attached to my club."""
     staff_job: str | None = None
     league_offset: int | None = None
     """How many levels their club's league is above mine (1: the league above, -1: below);
@@ -134,6 +134,7 @@ _TEXT = {
     "manager_no_photo": "manager in my league without a photo",
     "journalist": "journalist from my club's country",
     "press_officer": "my club's press officer",
+    "personal_assistant": "my manager's personal assistant",
     "academy": "came through my academy",
     "not_mens": "not in the chosen football",
     "outside_scope": "outside the automatic portrait scope",
@@ -333,8 +334,8 @@ def _automatic_photo_protection(f: PlayerFacts, rules: Rules) -> str | None:
 def _automatic_exclusion(f: PlayerFacts, cuts: Cutoffs, rules: Rules) -> str | None:
     if cuts.scope != "all":
         if f.media:
-            # The save links press officers to clubs and journalists only to countries.
-            included = f.media == "press officer" and f.local_media
+            # Journalists are local to a country. Club contacts belong to the managed club.
+            included = f.media in ("press officer", "personal assistant") and f.local_media
         else:
             included = f.at_my_club or (cuts.scope == "my_league" and f.in_my_league)
         if not included:
@@ -382,6 +383,10 @@ def rule_matches(
     if f.media == "journalist":
         if f.local_media and rules.journalists:
             matches.append((Group.B, Why("journalist")))
+        return matches
+    if f.media == "personal assistant":
+        if f.local_media and rules.staff:
+            matches.append((Group.A, Why("personal_assistant")))
         return matches
     if f.media == "press officer":
         if f.local_media and rules.press_officers:
@@ -464,8 +469,8 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
     - Otherwise the person takes the highest group any rule gives.
     - Group A players are tracked; so is a player at my club while there (a loanee while I
       hold the contract), and an academy newgen, for good.
-    - My club's staff are in group A while `rules.staff` is on. My manager also needs
-      `rules.include_human_manager`.
+    - My club's staff and my manager's personal assistant are in group A while `rules.staff` is on.
+      My manager also needs `rules.include_human_manager`.
     - FM photos and external facepack portraits are protected at any club. The club switch
       bypasses protection at my club, and a positive pin bypasses it for that person.
     - Journalists and press officers are in group B (`rules.journalists`,

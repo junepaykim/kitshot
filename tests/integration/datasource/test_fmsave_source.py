@@ -630,16 +630,27 @@ def test_journalists_press_officers_and_genders(monkeypatch: pytest.MonkeyPatch)
         (2002097913, "journalist", 139, None, False),
         (2002097940, "journalist", 140, None, True),
         (2002071000, "press officer", 139, 1010, True),
+        (2002078001, "personal assistant", 139, 1010, False),
     ]
     assert snap.media[2].name == "Lauren Rouse"
+    assert snap.media[3].name == "Sam Youngs"
     jake = snap.media[0]
     assert (jake.name, jake.age, jake.birth_date) == ("Jake Diaz", 55, date(1970, 10, 24))
     # My club's staff: Emma is a woman's name, Jake a man's.
     assert [(s.unique_id, s.female) for s in snap.staff] == [(3001, True), (3003, False)]
     # Nations as the game's database IDs (Phase 15f): 139 is England's here, 140 France's.
-    assert [m.nation for m in snap.media] == [765, 769, 765]
+    assert [m.nation for m in snap.media] == [765, 769, 765, 765]
     assert [s.nation for s in snap.staff] == [765, None]
     assert [p.nation for p in snap.players] == [1651]
+
+
+def test_without_a_managed_club_the_assistant_is_omitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    save = FakeSave(people=True)
+    monkeypatch.setattr(save, "managed_clubs", list)
+    _patch_open(monkeypatch, save)
+    snap = FmsaveDataSource().load(Path("Career.fm"))
+    assert snap.media_read and snap.managed_club_id is None
+    assert [m.role for m in snap.media] == ["journalist", "journalist"]
 
 
 def test_without_the_nation_table_nobody_has_a_nation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -680,7 +691,7 @@ def test_without_the_people_reader_the_sync_goes_on(monkeypatch: pytest.MonkeyPa
     assert snap.players and snap.staff and snap.media == () and not snap.media_read
     assert all(s.female is None for s in snap.staff)
     assert any(
-        "journalists, press officers and staff genders unavailable" in w for w in snap.meta.warnings
+        "journalists, club contacts and staff genders unavailable" in w for w in snap.meta.warnings
     )
 
 

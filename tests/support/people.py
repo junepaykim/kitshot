@@ -91,6 +91,7 @@ def db() -> bytes:
         + club_person(2002070999, 12666, PRESS_OFFICER_ROLE, 2, 3)
         + club_person(2002071000, 12666, 54, 0, 0)  # adjacent record has a different name
         + club_person(2002076999, 99, PRESS_OFFICER_ROLE, 1, 3)  # another club's
+        + club_person(2002078000, MISSING, 82, 6, 2)
         + b"\x00" * 300
     )
 

@@ -260,7 +260,7 @@ def convert_media(
     game_date: date | None,
     club_id: int | None = None,
 ) -> list[MediaRecord]:
-    """Journalists' or press officers' records as MediaRecords."""
+    """Convert journalists and club contacts into MediaRecords."""
     out = []
     for r in found:
         age = _age_on(r.birth_date, game_date) if game_date is not None else None
@@ -327,14 +327,12 @@ def read_people(
         if managed_uid is not None:
             by_index = context.club_index().uid_by_club_index
             mine = [index for index, uid in by_index.items() if uid == managed_uid]
-            media += convert_media(
-                people.press_officers(db, mine, **sizes),
-                "press officer",
-                names,
-                flags,
-                game_date,
-                managed_id,
-            )
+            officers, assistants = people.club_contacts(db, mine, **sizes)
+            media += convert_media(officers, "press officer", names, flags, game_date, managed_id)
+            if managed_id is not None:
+                media += convert_media(
+                    assistants, "personal assistant", names, flags, game_date, managed_id
+                )
         by_text = people.female_by_text((n for n in staff_first_names.values() if n), first, flags)
         female = {uid: by_text[n] for uid, n in staff_first_names.items() if n and n in by_text}
         player_names = people.female_by_text(
@@ -635,7 +633,7 @@ class FmsaveDataSource:
             except Exception as exc:  # noqa: BLE001 - experimental reader; the sync goes on
                 media_read = False
                 notes.append(
-                    "journalists, press officers and staff genders unavailable "
+                    "journalists, club contacts and staff genders unavailable "
                     f"({type(exc).__name__}: {exc}); their pictures are left as they were"
                 )
 

@@ -207,8 +207,10 @@ def vocabulary_keys() -> list[str]:
     keys += [f"settings.choice.framing.{k}" for k in PORTRAIT_FRAMINGS]
     keys += [f"settings.choice.background.{k}" for k in PICTURE_BACKGROUNDS]
     keys += [f"settings.short_model.{k}" for k in MODEL_CHOICES]
-    keys += [f"tag.media.{role}" for role in ("journalist", "press officer")]
-    keys += [f"gallery.role.{role}" for role in ("journalist", "press officer")]
+    keys += [f"tag.media.{role}" for role in ("journalist", "press officer", "personal assistant")]
+    keys += [
+        f"gallery.role.{role}" for role in ("journalist", "press officer", "personal assistant")
+    ]
     keys += [f"dash.sync.trigger.{k}" for k in ("poller", "sync now", "command")]
     keys += [f"dash.sync.chip.{k}" for k in SYNC_NUMBERS if k not in CLUB_CHANGE_NUMBERS]
     keys += [f"dash.sync.club.{k}" for k in CLUB_CHANGE_NUMBERS]

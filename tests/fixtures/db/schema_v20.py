@@ -1,5 +1,20 @@
 """Golden schemas built on the v20 snapshot at 787e4fe, including unversioned tables."""
 
+import re
+
+_SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|"(?:""|[^"])*"|\w+|\S""", re.DOTALL)
+
+
+def normalized_sql(sql: str) -> str:
+    # ALTER TABLE ... RENAME TO quotes the table name in sqlite_schema.
+    sql = re.sub(r'^CREATE TABLE "(\w+)"', r"CREATE TABLE \1", sql)
+    return " ".join(
+        token if token.startswith(("'", '"')) else token.lower()
+        for token in _SQL_TOKEN.findall(sql)
+        if not token.startswith(("--", "/*"))
+    )
+
+
 SCHEMA_V20 = """
 CREATE TABLE careers (
     id INTEGER PRIMARY KEY,
@@ -269,7 +284,7 @@ BEGIN
 END;
 """
 
-GOLDEN_SCHEMA = (
+SCHEMA_V22 = (
     SCHEMA_V20
     + """
 CREATE TABLE journalist_pack_repairs (
@@ -285,3 +300,8 @@ CREATE INDEX players_my_club ON players (career_id, unique_id)
         AND (at_my_club = 1 OR academy = 1 OR media_role = 'press officer');
 """
 )
+
+GOLDEN_SCHEMA = SCHEMA_V22.replace(
+    "CHECK (media_role IN ('journalist', 'press officer'))",
+    "CHECK (media_role IN ('journalist', 'press officer', 'personal assistant'))",
+).replace("media_role = 'press officer'", "media_role IN ('press officer', 'personal assistant')")

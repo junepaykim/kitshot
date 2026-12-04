@@ -2,7 +2,7 @@
 
 Each outfit uses the sheet's base seed and image version. Role and seniority weight the
 fixed looks and props; unknown jobs use the general staff mix. Home-kit colours accent
-staff and press-officer outfits; journalists wear neutral smart casual clothes. Media
+staff and club-contact outfits; journalists wear neutral smart casual clothes. Media
 holding a prop take no arm pose, otherwise a calm one.
 
 This fixed content-rule library contains long-sleeved, layered clothing, never cropped,
@@ -205,7 +205,7 @@ PROPS: dict[str, Option] = {
 HELD_PROPS = frozenset({"notebook", "microphone", "clipboard"})
 """Props held in both hands: the picture takes no arm pose."""
 MEDIA_POSES = {"crossed": 2, "behind": 2, "hips": 1}
-"""Arm poses for journalists and press officers without a prop in hand (keys of traits.POSE)."""
+"""Arm poses for media roles without a prop in hand (keys of traits.POSE)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +307,10 @@ ROLES: dict[str, Role] = {
         },
         {"lanyard": 3, "none": 2, "clipboard": 1},
     ),
+    "personal assistant": Role(
+        {"blazer and shirt": 3, "shirt and knit": 2, "cardigan": 1},
+        {"none": 3, "lanyard": 1},
+    ),
     "staff": Role(  # a job the save does not name
         {
             "track jacket": 3,
@@ -324,6 +328,7 @@ ROLES: dict[str, Role] = {
 _JOB_WORDS = (
     ("journalist", "journalist"),
     ("press", "press officer"),
+    ("personal assistant", "personal assistant"),
     ("doctor", "doctor"),
     ("physio", "medical"),
     ("scien", "medical"),
@@ -450,7 +455,7 @@ def outfit_for(
 
 
 def media_pose(outfit: Outfit, base_seed: int, image_version: int) -> str:
-    """A journalist's or press officer's pose: none with a prop in hand, else a calm one.
+    """The pose for media roles: none with a prop in hand, else a calm one.
 
     The key of traits.POSE, or "" for no arm pose.
     """
