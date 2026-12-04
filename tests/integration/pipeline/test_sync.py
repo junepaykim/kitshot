@@ -1294,7 +1294,7 @@ def test_sync_stores_outfit_facts_without_scheduling_a_picture(
     assert facts(COACH) == (0, 1, "a")
 
 
-def test_sync_stores_only_resolved_league_dates_and_keeps_them_on_read_failure(
+def test_sync_keeps_league_dates_until_it_finds_another_season(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:
     first, last = date(2026, 8, 1), date(2027, 5, 12)
@@ -1313,11 +1313,18 @@ def test_sync_stores_only_resolved_league_dates_and_keeps_them_on_read_failure(
         )
 
     expected = (2026, first.isoformat(), last.isoformat())
+    assert stored(replace(snap, fixture_bounds={})) == (None, None, None)
     assert stored(snap) == expected
     assert stored(snapshot(competitions_read=False)) == expected
-    assert stored(replace(snap, league_tables=(), fixture_counts={})) == (None, None, None)
-    assert stored(snap) == expected
-    assert stored(replace(snap, fixture_bounds={})) == (None, None, None)
+    assert stored(replace(snap, league_tables=(), fixture_counts={})) == expected
+    assert stored(replace(snap, fixture_bounds={})) == expected
+    assert stored(replace(snap, fixture_seasons={})) == expected
+    new_season = replace(
+        snap,
+        fixture_seasons={MY_LEAGUE_COMP: 2027},
+        fixture_bounds={MY_LEAGUE_COMP: (date(2027, 7, 29), date(2028, 5, 8))},
+    )
+    assert stored(new_season) == (2027, "2027-07-29", "2028-05-08")
 
 
 RIVAL_MANAGER = NEWGEN + 102  # the first-team manager of a club in my league

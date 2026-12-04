@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date
 
 import pytest
 from factories import MY_CLUB, RIVAL, media_person, staff_member
@@ -61,35 +61,30 @@ def test_media_cadence(role, expected):
     assert outfits_per_season(replace(person, club_id=None), None) == 0
 
 
-FIRST = date(2026, 8, 1)
-LAST = FIRST + timedelta(days=60)
+@pytest.mark.parametrize(
+    ("start_month", "n", "indices"),
+    [
+        # Expected period indices from January through December.
+        (8, 3, [1, 1, 1, 2, 2, 2, 2, 0, 0, 0, 0, 1]),
+        (8, 2, [0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]),
+        (3, 3, [2, 2, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2]),
+        (3, 2, [1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1]),
+    ],
+)
+def test_period_boundaries(start_month, n, indices):
+    for month, index in enumerate(indices, start=1):
+        year = 2027 if month < start_month else 2026
+        assert outfit_period(date(year, month, 1), start_month, n) == f"2026:{index}/{n}"
+    assert outfit_period(date(2027, start_month, 1), start_month, n) == f"2027:0/{n}"
 
 
 @pytest.mark.parametrize(
-    ("n", "offsets"),
+    ("today", "start_month", "n"),
     [
-        (2, [(-1, 0), (0, 0), (29, 0), (30, 1), (59, 1), (60, 1), (61, 1)]),
-        (3, [(-1, 0), (0, 0), (19, 0), (20, 1), (39, 1), (40, 2), (60, 2), (61, 2)]),
+        (date(2026, 8, 1), 8, 0),
+        (None, 8, 2),
+        (date(2026, 8, 1), None, 3),
     ],
 )
-def test_period_boundaries(n, offsets):
-    for offset, index in offsets:
-        assert (
-            outfit_period(FIRST + timedelta(days=offset), 2026, FIRST, LAST, n)
-            == f"2026:{index}/{n}"
-        )
-    assert outfit_period(FIRST, 2026, FIRST, FIRST, n) == f"2026:{n - 1}/{n}"
-
-
-@pytest.mark.parametrize(
-    ("today", "year", "first", "last", "n"),
-    [
-        (FIRST, 2026, FIRST, LAST, 0),
-        (None, 2026, FIRST, LAST, 2),
-        (FIRST, None, FIRST, LAST, 2),
-        (FIRST, 2026, None, LAST, 3),
-        (FIRST, 2026, FIRST, None, 3),
-    ],
-)
-def test_period_requires_cadence_date_and_season(today, year, first, last, n):
-    assert outfit_period(today, year, first, last, n) is None
+def test_period_requires_cadence_date_and_start_month(today, start_month, n):
+    assert outfit_period(today, start_month, n) is None

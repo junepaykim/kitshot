@@ -105,7 +105,7 @@ def _current_pictures(
         " i.published_background, m.status AS mask_status, m.source_sha256,"
         " CASE WHEN m.status='done' THEN m.mask_path END AS mask_path,"
         " m.source_size, m.source_mtime_ns,"
-        " p.pin, p.present, p.at_my_club, p.media_role, p.group_name AS player_group, p.why,"
+        " p.pin, p.present, p.at_my_club, p.group_name AS player_group, p.why,"
         " ph.facepack, ph.game FROM images i"
         " LEFT JOIN image_masks m ON m.image_id = i.id AND m.master_path = i.master_path"
         " AND m.model = ?"
@@ -139,7 +139,6 @@ def _withheld_reason(
         pin=row["pin"],
         at_my_club=at_my_club,
         ignore_at_my_club=ignore_at_my_club,
-        media=row["media_role"],
         facepack=bool(row["facepack"]),
         photo=bool(row["game"]),
     )

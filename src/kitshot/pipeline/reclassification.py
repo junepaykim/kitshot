@@ -283,11 +283,13 @@ def _classify(
     stamps: list[tuple[str, int, int]] = []
     periods: dict[int, str | None] = {}
     if settings.outfits.seasonal:
-        day, year, first, last = conn.execute(
-            "SELECT last_game_date, season_year, season_first, season_last FROM careers WHERE id = ?",
+        day, first = conn.execute(
+            "SELECT last_game_date, season_first FROM careers WHERE id = ?",
             (career_id,),
         ).fetchone()
-        periods = {n: outfit_period(_date(day), year, _date(first), _date(last), n) for n in (2, 3)}
+        game_date, season_first = _date(day), _date(first)
+        start_month = season_first.month if season_first else None
+        periods = {n: outfit_period(game_date, start_month, n) for n in (2, 3)}
     player_where, player_args = _selection(only, "p.unique_id")
     # A full sync visits the players_by_group index (rowid breaks ties). Preserve
     # that order for job IDs even when the sync now visits just a handful of people.
@@ -354,7 +356,6 @@ def _classify(
                     pin=r["pin"],
                     at_my_club=bool(r["present"] and r["at_my_club"]),
                     ignore_at_my_club=rules.ignore_facepacks,
-                    media=r["media_role"],
                     facepack=facts.facepack,
                     photo=bool(r["has_photo"]),
                 )
@@ -395,7 +396,7 @@ def sync_candidates(conn: sqlite3.Connection, career_id: int, settings: Settings
     result, changed, _ = _classify(conn, career_id, settings, cuts=cutoffs, states_before=states)
     people = {row[-1] for row in changed}
     if settings.outfits.seasonal:
-        # The incoming game date and season bounds can change independently of roster facts.
+        # The incoming game date and season start month can change independently of roster facts.
         people.update(
             uid
             for (uid,) in conn.execute(

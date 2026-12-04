@@ -533,22 +533,45 @@ def test_local_journalists_and_my_press_officers_are_b_and_not_tracked(cuts: Cut
 @pytest.mark.parametrize("scope", ["all", "my_club", "my_league"])
 def test_regular_journalist_scopes_switch_and_pins(cuts: Cutoffs, scope: str) -> None:
     cuts = replace(cuts, scope=scope)
-    reporter = media("journalist", regular_journalist=True)
+    reporter = media("journalist", regular_journalist=True, at_my_club=True)
     c = classify(reporter, cuts)
     assert c.group is Group.A and c.tracked
     assert [why.code for why in c.why] == ["regular_journalist", "tracked_regular"]
     assert classify(reporter, cuts, Rules(journalists=False)).group is None
-    # Media keep their exemption from photo protection.
-    assert classify(replace(reporter, facepack=True), cuts).group is Group.A
-    assert classify(replace(reporter, photo=True), cuts).group is Group.A
-    assert classify(replace(reporter, pin="b"), cuts).group is Group.B
-    assert classify(replace(reporter, pin="never"), cuts).group is None
+    override = Rules(ignore_facepacks=True)
+    for protected in (replace(reporter, facepack=True), replace(reporter, photo=True)):
+        assert classify(protected, cuts).group is None
+        assert classify(protected, cuts, override).group is Group.A
+        assert classify(replace(protected, pin="b"), cuts).group is Group.B
+        assert classify(replace(protected, pin="never"), cuts, override).why == (Why("pin_never"),)
+
+
+@pytest.mark.parametrize(
+    ("role", "at_club", "expected"),
+    [
+        ("journalist", False, None),
+        ("press officer", True, Group.B),
+        ("personal assistant", True, Group.A),
+    ],
+)
+def test_photo_protection_and_club_override_for_media(
+    cuts: Cutoffs, role: str, at_club: bool, expected: Group | None
+) -> None:
+    person = media(role, local_media=True, at_my_club=at_club)
+    for protected, reason in (
+        (replace(person, facepack=None), "facepack_unknown"),
+        (replace(person, facepack=True), "facepack"),
+        (replace(person, photo=True), "game_photo"),
+    ):
+        result = classify(protected, cuts)
+        assert (result.group, result.tracked, result.why) == (None, False, (Why(reason),))
+        assert classify(protected, cuts, Rules(ignore_facepacks=True)).group is expected
 
 
 @pytest.mark.parametrize("scope", ["all", "my_club", "my_league"])
 def test_manager_assistant_uses_staff_switch_and_tracks_age(cuts: Cutoffs, scope: str) -> None:
     cuts = replace(cuts, scope=scope)
-    person = media("personal assistant", local_media=True, at_my_club=True, photo=True)
+    person = media("personal assistant", local_media=True, at_my_club=True)
     c = classify(person, cuts, Rules(journalists=False, press_officers=False))
     assert c.group is Group.A and c.tracked
     assert [why.code for why in c.why] == ["personal_assistant", "tracked_regular"]

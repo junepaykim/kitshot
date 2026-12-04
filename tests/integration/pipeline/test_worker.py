@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -1130,7 +1130,7 @@ def test_season_outfits_survive_restart_and_settings_history(
             media=[media_person(press, role="press officer", club_id=MY_CLUB)],
             fixture_seasons={MY_LEAGUE_COMP: 2026},
         ),
-        fixture_bounds={MY_LEAGUE_COMP: (first, first + timedelta(days=300))},
+        fixture_bounds={MY_LEAGUE_COMP: (first, date(2027, 5, 28))},
     )
     path = tmp_path / "career.db"
     with closing(db.connect(path)) as conn:
@@ -1164,20 +1164,20 @@ def test_season_outfits_survive_restart_and_settings_history(
         worker, renderer, _ = env.worker()
         worker.requeue_stale()
 
-        def sync_day(day: int) -> None:
+        def sync_day(day: date) -> None:
             run_sync(
                 conn,
-                replace(snap, meta=replace(snap.meta, game_date=first + timedelta(days=day))),
+                replace(snap, meta=replace(snap.meta, game_date=day)),
                 settings,
                 save_file="career.fm",
             )
 
-        sync_day(0)
+        sync_day(first)
         assert not worker.runnable(JobFilter())
-        sync_day(105)
+        sync_day(date(2026, 12, 1))
         (pending,) = worker.runnable(JobFilter())
         assert (pending.unique_id, pending.target_outfit, pending.group) == (press, "2026:1/3", "b")
-        sync_day(105)
+        sync_day(date(2026, 12, 1))
         assert worker.runnable(JobFilter()) == [pending]
         settings_history.save(conn, {"outfits.seasonal": False}, defaults_path=config_file)
         with pytest.raises(JobGone):
@@ -1201,9 +1201,9 @@ def test_season_outfits_survive_restart_and_settings_history(
             queries.player_detail(conn, worker.career.id, press)["current"]["display_kind"]
             == "season_outfit"
         )
-        sync_day(15)
+        sync_day(date(2026, 8, 16))
         assert not worker.runnable(JobFilter())
-        sync_day(205)
+        sync_day(date(2027, 4, 1))
         final = {j.unique_id: j for j in worker.runnable(JobFilter())}
         assert {uid: j.target_outfit for uid, j in final.items()} == {
             press: "2026:2/3",
@@ -1216,14 +1216,14 @@ def test_season_outfits_survive_restart_and_settings_history(
             replace(
                 snap,
                 staff=(ordinary,),
-                meta=replace(snap.meta, game_date=first + timedelta(days=205)),
+                meta=replace(snap.meta, game_date=date(2027, 4, 1)),
             ),
             settings,
             save_file="career.fm",
         )
         with pytest.raises(JobGone):
             worker.run_job(final[staff], publish=False)
-        sync_day(205)
+        sync_day(date(2027, 4, 1))
         for job in worker.runnable(JobFilter()):
             worker.run_job(job, publish=False)
         assert env.current(press)["version"] == 3 and env.current(staff)["version"] == 2
@@ -1231,7 +1231,7 @@ def test_season_outfits_survive_restart_and_settings_history(
             json.loads(env.current(press)["render"])["outfit"]
             != json.loads(second["render"])["outfit"]
         )
-        sync_day(270)
+        sync_day(date(2027, 7, 31))
         assert not worker.runnable(JobFilter())
         # A user-requested redraw in this period also counts and keeps its own history label.
         manual.new_picture(conn, worker.career.id, press, settings)
@@ -1246,12 +1246,17 @@ def test_season_outfits_survive_restart_and_settings_history(
         manual.restore_picture(
             conn, worker.career.id, worker.career.key, press, first_image["id"], settings
         )
-        sync_day(270)
+        sync_day(date(2027, 7, 31))
         assert not worker.runnable(JobFilter())
         assert env.current(press)["id"] == first_image["id"]
 
         settings_history.save(conn, {"outfits.seasonal": False}, defaults_path=config_file)
-        next_season = replace(snap, fixture_seasons={MY_LEAGUE_COMP: 2027})
+        next_season = replace(
+            snap,
+            meta=replace(snap.meta, game_date=date(2027, 8, 1)),
+            fixture_seasons={},
+            fixture_bounds={},
+        )
         run_sync(conn, next_season, load_settings(conn, config_file), save_file="career.fm")
         settings_history.save(conn, {"outfits.seasonal": True}, defaults_path=config_file)
         assert not worker.runnable(JobFilter())

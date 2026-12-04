@@ -6,8 +6,8 @@ above and below and the continental competitions my club plays in, and global nu
 share rules pick only candidates: newgens and, when enabled, known photo-less players; academy
 rules stay newgens' own. My-club staff are group A; the player rules never apply to staff or
 media. Regular journalists and the personal assistant are tracked in group A; other eligible
-media are group B and untracked unless pinned to A. Players and staff with existing FM or
-external portraits keep them unless a group pin or the club override applies; media never.
+media are group B and untracked unless pinned to A. Players, staff and media keep existing
+FM or external portraits unless a group pin or the club override applies.
 """
 
 from __future__ import annotations
@@ -301,7 +301,6 @@ def portrait_protection(
     pin: Pin | None,
     at_my_club: bool,
     ignore_at_my_club: bool,
-    media: str | None,
     facepack: bool | None,
     photo: bool | None,
 ) -> str | None:
@@ -312,7 +311,7 @@ def portrait_protection(
     """
     if pin == "never":
         return "pin_never"
-    if pin is not None or media or (at_my_club and ignore_at_my_club):
+    if pin is not None or (at_my_club and ignore_at_my_club):
         return None
     if facepack:
         return "facepack"
@@ -328,7 +327,6 @@ def _automatic_photo_protection(f: PlayerFacts, rules: Rules) -> str | None:
         pin=None,
         at_my_club=f.at_my_club,
         ignore_at_my_club=rules.ignore_facepacks,
-        media=f.media,
         facepack=f.facepack,
         photo=f.photo,
     )
@@ -477,7 +475,7 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
       hold the contract), and an academy newgen, for good.
     - My club's staff and my manager's personal assistant are in group A while `rules.staff` is on.
       My manager also needs `rules.include_human_manager`.
-    - FM photos and external facepack portraits are protected at any club. The club switch
+    - Players, staff and media keep FM photos and external facepack portraits. The club switch
       bypasses protection at my club, and a positive pin bypasses it for that person.
     - Regular journalists are group A. Other local journalists and press officers get one
       group B portrait. Group A media are tracked for age changes.

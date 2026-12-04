@@ -572,15 +572,13 @@ def run_sync(
                 key=lambda c: (-snapshot.fixture_counts.get(c, {}).get(my_club, 0), c),
                 default=None,
             )
-            year = snapshot.fixture_seasons.get(league) if league is not None else None
-            bounds = snapshot.fixture_bounds.get(league) if league is not None else None
-            season = (
-                (year, *map(_iso, bounds)) if year is not None and bounds else (None, None, None)
-            )
-            conn.execute(
-                "UPDATE careers SET season_year = ?, season_first = ?, season_last = ? WHERE id = ?",
-                (*season, career.id),
-            )
+            if league is not None and (year := snapshot.fixture_seasons.get(league)) is not None:
+                first, last = snapshot.fixture_bounds[league]
+                conn.execute(
+                    "UPDATE careers SET season_year = ?, season_first = ?, season_last = ?"
+                    " WHERE id = ?",
+                    (year, _iso(first), _iso(last), career.id),
+                )
         league_stats.store(
             conn,
             career.id,

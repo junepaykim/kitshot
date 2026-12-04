@@ -234,6 +234,22 @@ def test_assistant_is_listed_once_in_staff_and_all_after_resync(env: Env) -> Non
             assert "Sam Youngs" in row and f'<span class="tag">{label}</span>' in row
 
 
+def test_players_and_my_club_show_a_press_officers_photo_protection(env: Env) -> None:
+    scan = PhotoScan(
+        state={"catalog": "v2", "configs": [], "folders": {}},
+        index=PhotoIndex(frozenset({FT_PHOTO}), frozenset({PRESS_OFFICER})),
+    )
+    with closing(db.connect(env.db_path)) as conn:
+        run_sync(conn, club_snapshot(), env.settings, save_file="career.fm", photos=scan)
+
+    club = env.client.get("/club?tab=staff&status=photo_protected")
+    assert _row_uids(club.text) == [PRESS_OFFICER]
+    assert "Photo protected" in _row(club.text, PRESS_OFFICER)
+    players = env.client.get("/players?shown=everyone&role=media&group=none&photo=facepack")
+    assert f'href="/players/{PRESS_OFFICER}"' in players.text
+    assert "Kitshot leaves their facepack picture in FM27" in players.text
+
+
 def test_sub_tabs_counts_summary_and_visibility_of_protected_and_unapplied(env: Env) -> None:
     first = env.client.get("/club")
     assert first.status_code == 200

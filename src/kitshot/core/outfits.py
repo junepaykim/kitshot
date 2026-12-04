@@ -45,19 +45,13 @@ def outfits_per_season(
     return 0
 
 
-def outfit_period(
-    game_date: date | None, season_year: int | None, first: date | None, last: date | None, n: int
-) -> str | None:
-    """Zero-based period within the league season, including dates outside its fixtures."""
-    if n <= 0 or game_date is None or season_year is None or first is None or last is None:
+def outfit_period(game_date: date | None, start_month: int | None, n: int) -> str | None:
+    """Zero-based period in the twelve months starting with the league's first fixture month."""
+    if n <= 0 or game_date is None or start_month is None:
         return None
-    if game_date < first:
-        index = 0
-    elif game_date >= last:
-        index = n - 1
-    else:
-        index = n * (game_date - first).days // (last - first).days
-    return f"{season_year}:{index}/{n}"
+    year = game_date.year if game_date.month >= start_month else game_date.year - 1
+    index = ((game_date.month - start_month) % 12) * n // 12
+    return f"{year}:{index}/{n}"
 
 
 def period_order(period: str) -> tuple[int, Fraction]:

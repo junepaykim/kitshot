@@ -382,9 +382,12 @@ def test_uppercase_numeric_png_is_reused_replaced_and_removed(conn, pack_setting
     assert not png.exists() and (folder / "config.xml").read_text() == config_xml([])
 
 
-@pytest.mark.parametrize("source", ["facepack", "game", "never"])
+@pytest.mark.parametrize(
+    ("source", "media_role"),
+    [("facepack", None), ("game", None), ("never", None), ("facepack", "journalist")],
+)
 def test_protection_withdraws_both_aliases_and_preserves_the_master(
-    conn: sqlite3.Connection, tmp_path: Path, source: str
+    conn: sqlite3.Connection, tmp_path: Path, source: str, media_role: str | None
 ) -> None:
     fm, data = tmp_path / "fm", tmp_path / "data"
     (data / "masters").mkdir(parents=True)
@@ -394,9 +397,9 @@ def test_protection_withdraws_both_aliases_and_preserves_the_master(
         _image(conn, uid, "a", "masters/a.png")
         conn.execute(
             "INSERT INTO players (career_id, unique_id, name, ca, is_newgen, in_scope, at_my_club,"
-            " in_my_league, in_continental, academy, group_name, why)"
-            " VALUES (1, ?, 'P', 100, 0, 1, 1, 1, 0, 0, 'a', '[]')",
-            (uid,),
+            " in_my_league, in_continental, academy, group_name, why, media_role)"
+            " VALUES (1, ?, 'P', 100, 0, 1, 1, 1, 0, 0, 'a', '[]', ?)",
+            (uid, media_role if uid == 10 else None),
         )
     publish_career(conn, 1, "k", fm, SIZES, data_dir=data)
     folder = pack_dir(fm, "k")
@@ -440,7 +443,10 @@ def test_protection_withdraws_both_aliases_and_preserves_the_master(
     assert unpublish(conn, 1, "k", 20, fm)
     assert 'from="10"' not in (folder / "config.xml").read_text()
 
-    conn.execute("UPDATE players SET pin = 'b' WHERE unique_id = 10")
+    if media_role == "journalist":
+        conn.execute("DELETE FROM photos WHERE unique_id = 10")
+    else:
+        conn.execute("UPDATE players SET pin = 'b' WHERE unique_id = 10")
     back = publish_career(conn, 1, "k", fm, SIZES, data_dir=data)
     assert back.written == 1 and (folder / "10.png").is_file()
     assert 'from="10"' in (folder / "config.xml").read_text()

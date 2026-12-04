@@ -66,7 +66,6 @@ def collect(
             pin=None,
             at_my_club=bool(r["at_my_club"]),
             ignore_at_my_club=ignore_at_my_club,
-            media=None,
             facepack=facepack,
             photo=bool(r["game"]),
         ):

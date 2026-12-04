@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date
 
 import pytest
 
@@ -83,13 +83,18 @@ def test_eligible_player_without_a_picture_gets_an_initial_one() -> None:
     )
 
 
-@pytest.mark.parametrize("n", [2, 3])
-def test_one_look_in_each_season_period(n: int) -> None:
-    first, last = date(2026, 8, 1), date(2027, 5, 28)
+@pytest.mark.parametrize(
+    "days",
+    [
+        [date(2026, 8, 1), date(2027, 2, 1)],
+        [date(2026, 8, 1), date(2026, 12, 1), date(2027, 4, 1)],
+    ],
+)
+def test_one_look_in_each_season_period(days: list[date]) -> None:
+    n = len(days)
     person = state(B, media=True)  # untracked press officer
-    for i in range(n):
-        day = first + timedelta(days=(last - first).days * i // n + 1)
-        period = outfit_period(day, 2026, first, last, n)
+    for i, day in enumerate(days):
+        period = outfit_period(day, 8, n)
         person = replace(person, outfit_period=period)
         action = plan_player(person)
         assert isinstance(action, Enqueue)
@@ -130,7 +135,7 @@ def test_outfits_skip_missed_periods_compare_cadences_and_respect_exclusions() -
             is None
         )
     assert desired_job(replace(person, image=replace(img, outfit_period=None))) is None
-    unknown = outfit_period(date(2026, 11, 1), 2026, None, None, 3)
+    unknown = outfit_period(date(2026, 11, 1), None, 3)
     assert unknown is None and desired_job(replace(person, outfit_period=unknown)) is None
     assert isinstance(
         plan_player(
