@@ -8,22 +8,36 @@ version = "0.4.2"
 
 [release.en]
 new = [
-  "My Manager — A new sidebar page for your manager’s portrait. Pick a preset or describe the outfit in your own words, choose male or female, and draw drafts. The one you apply goes to the FM27 facepack and is locked, and an earlier portrait is one click away.",
+  "My Manager — Set appearance and outfit separately, preview the prompt, and draw two to four drafts with the current face or a new one. Apply a draft or upload your own portrait, and restore a previous portrait from history.",
   "Gunzo Background — Turn existing portraits into Gunzo-style cards with the person’s name and a border in their club’s colors.",
   "Seasonal Outfits — Turn on this option to give familiar staff and regular journalists two or three different outfits over the course of a season.",
 ]
 improved = [
   "Check for Updates — Use the sidebar to see whether a new version is available.",
+  "My Club now lists your personal assistant under Staff and uses press conference attendance to help identify regular journalists.",
+]
+fixed = [
+  "Fixed My Club appearing empty in saves with clubs added through the FM27 Pre-Game Editor.",
+]
+notes = [
+  "Kitshot upgrades its local database on first launch. To return to 0.4.1 or earlier, you’ll need a database backup from before the update.",
 ]
 
 [release.ko]
 new = [
-  "내 감독 — 사이드바에 감독 초상화 페이지가 생겼습니다. 프리셋을 고르거나 원하는 복장을 직접 적고, 성별을 정해 시안을 그릴 수 있습니다. 적용한 그림은 FM27 페이스팩에 들어가고 잠기며, 이전 그림으로 한 번에 되돌릴 수 있습니다.",
+  "내 감독 — 외모와 복장을 따로 지정하고 프롬프트를 미리 볼 수 있습니다. 현재 얼굴을 유지하거나 새 얼굴로 시안을 2~4장 그리고, 시안이나 직접 올린 사진을 FM27에 적용하거나 기록에서 이전 초상화로 되돌릴 수 있습니다.",
   "건조폼 배경 — 기존 초상화에 이름과 구단색 테두리를 넣어 건조폼 카드로 바꿀 수 있습니다.",
   "시즌 중 착장 변화 — 옵션을 켜면 자주 보는 스탭과 단골 기자가 한 시즌에 두세 가지 복장을 입습니다.",
 ]
 improved = [
   "업데이트 확인 — 사이드바에서 새 버전 여부를 확인할 수 있습니다.",
+  "내 구단의 스탭 목록에 감독 개인 비서가 표시되고, 기자회견 참석 기록을 단골 기자 선정에 반영합니다.",
+]
+fixed = [
+  "FM27 프리게임 에디터로 추가한 구단의 세이브에서 내 구단이 비어 보이던 문제를 수정했습니다.",
+]
+notes = [
+  "처음 실행할 때 Kitshot의 로컬 데이터베이스가 업그레이드됩니다. 0.4.1 이하로 돌아가려면 업데이트 전 데이터베이스 백업이 필요합니다.",
 ]
 
 [[release]]

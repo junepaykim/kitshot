@@ -122,7 +122,7 @@ jobs:
               "",
               f"Download Kitshot-setup-{version}.exe and run it. Windows SmartScreen warns "
               "about it because it is not signed: choose More info, then Run anyway. "
-              "Already installed? Kitshot offers the update on its dashboard.",
+              "Already installed? Choose Check for updates in the Kitshot sidebar.",
           ])
           Path("build/dist/release-notes.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
