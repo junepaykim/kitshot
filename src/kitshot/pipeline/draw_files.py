@@ -45,7 +45,7 @@ class JobOutcome:
     seconds: float
     message: str
     mask_queued: bool = False
-    held: bool = False
+    held: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,15 +202,17 @@ def finalize_master(
 ) -> JobOutcome:
     """After the encoder's future succeeds, commit evidence, selection and queue together."""
     job = record.job
-    mask_available = record.status == "done" and record.cutout and mask_ready()
+    mask_available = record.status == "done" and not job.drafts and record.cutout and mask_ready()
     store = ImageStore(conn, data_dir, Career(record.career_id, record.career_key, ""))
     image_id = 0
     with transaction(conn):
         jobs.require_running(conn, job.id, revision=job.revision)
-        held = (
-            record.status == "done"
-            and portrait_locks.image_id(conn, record.career_id, job.unique_id) is not None
-        )
+        held = None
+        if record.status == "done":
+            if job.drafts:
+                held = "studio"
+            elif portrait_locks.image_id(conn, record.career_id, job.unique_id) is not None:
+                held = "locked"
         current = record.status == "done" and not held
         create_mask = current and mask_available
         if current:
@@ -238,7 +240,7 @@ def finalize_master(
                 aspect=meta.aspect,
             )
             if held:
-                conn.execute("UPDATE images SET held = 'locked' WHERE id = ?", (image_id,))
+                conn.execute("UPDATE images SET held = ? WHERE id = ?", (held, image_id))
             if create_mask:
                 masks.enqueue_new(conn, image_id, record.master_path)
             if current:
@@ -255,13 +257,14 @@ def finalize_master(
         ).fetchone()
         if transferred and not held:
             classify_and_plan(conn, record.career_id, read_settings(), only=[job.unique_id])
+    notes = {"locked": ", kept in history (portrait locked)", "studio": ", saved as studio drafts"}
     return JobOutcome(
         job,
         record.status,
         image_id,
         record.version,
         record.seconds,
-        record.message + (", kept in history (portrait locked)" if held else ""),
+        record.message + notes.get(held, ""),
         mask_queued=create_mask,
         held=held,
     )

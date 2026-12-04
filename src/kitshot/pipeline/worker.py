@@ -30,6 +30,7 @@ from kitshot.core.kit_values import KitSource, KitTable
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.planner import reference_scale
 from kitshot.core.prompt import Prompt
+from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import (
     IMAGE_MODELS,
     MAN,
@@ -40,7 +41,7 @@ from kitshot.core.settings_values import (
 )
 from kitshot.core.traits import CharacterSheet
 from kitshot.core.wardrobe import Outfit
-from kitshot.persistence import jobs, masks
+from kitshot.persistence import club_queries, jobs, masks
 from kitshot.persistence.db import transaction, uses_database
 from kitshot.persistence.image_store import ImageStore, master_dir, reference_problem, save_webp
 from kitshot.persistence.jobs import JobGone, queued_jobs
@@ -289,6 +290,8 @@ class Worker:
 
     def reference_scale(self, job: Job) -> float | None:
         """The reference strength for a job, judged where the player is now (spec section 5)."""
+        if job.drafts is not None:
+            return None
         return reference_scale(job.kind, job.at_my_club, self.settings.reference)
 
     @property
@@ -331,14 +334,14 @@ class Worker:
             scale = None
         return Preview(
             job,
-            sheet,
+            portrait.sheet,
             portrait.wording,
             setup.wear.describe(),
             setup.kit_source,
             f"{setup.pose_text()}, {setup.backdrop.describe()} backdrop",
             portrait.prompt,
             scale,
-            man,
+            portrait.man,
         )
 
     def requeue_stale(self) -> int:
@@ -668,6 +671,7 @@ class Worker:
             )
             return
         setup = portrait.setup
+        sheet, man = portrait.sheet, portrait.man
         wear = setup.wear
         if man is not None and job.age is not None:  # a man has a prompt only with his age
             expect = qc.man_expectation(man, job.age, wear)
@@ -740,6 +744,8 @@ class Worker:
             "prompt": prompt,
             "aspect": aspect,
         }
+        if portrait.look and not portrait.look.is_empty:
+            context["look"] = portrait.look.values()
         if job.season_outfit and isinstance(wear, Outfit):
             context.update(season_outfit=True, outfit_tone=wear.tone)
         if winner is None:
@@ -804,8 +810,13 @@ class Worker:
     def _prepare_portrait(
         self, job: Job, sheet: CharacterSheet, man: ManSheet | None, gender: str
     ) -> _PreparedPortrait:
+        look = None
+        if job.staff_job == HUMAN_MANAGER_JOB:
+            saved = club_queries.manager_look(self.conn, self.career.id, job.unique_id)
+            if not saved.is_empty:
+                look = saved.for_gender(gender)
         return prepare_portrait(
-            self.settings, self.kits, self.career, self.images, job, sheet, man, gender
+            self.settings, self.kits, self.career, self.images, job, sheet, man, gender, look=look
         )
 
     def _setup(

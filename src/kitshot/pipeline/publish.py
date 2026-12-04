@@ -60,6 +60,7 @@ from kitshot.pipeline.pack_plan import (
     _withdraw,
     _withheld_reason,
     publication_needs_reconciliation,
+    withheld_reason,
 )
 from kitshot.platform.locking import file_lock
 
@@ -88,6 +89,7 @@ __all__ = [
     "remove_packs",
     "stage_pictures",
     "unpublish",
+    "withheld_reason",
     "write_config",
 ]
 

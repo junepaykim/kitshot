@@ -4,23 +4,37 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from xml.parsers import expat
 
+from kitshot.core.classify import Group
 from kitshot.core.job_records import Career
+from kitshot.core.manager_studio import StudioLook
 from kitshot.core.settings_values import Settings
-from kitshot.persistence import portrait_locks, publication
+from kitshot.persistence import jobs, portrait_locks, publication
 from kitshot.persistence.db import active_career_id
+from kitshot.persistence.image_store import manual_encode_lock
 from kitshot.pipeline import manual
 from kitshot.pipeline import publish as publisher
 from kitshot.pipeline.manual_common import (
     SettingsReader,
     _action_transaction,
     _player,
+    _refusal,
+    _refused,
+    _require_ai_portrait,
+    _require_idle,
+    _set_pin,
+    request_rank,
     require_selection,
 )
-from kitshot.pipeline.picture_history import _restore_selection
-from kitshot.pipeline.reclassification import classify_and_plan
+from kitshot.pipeline.picture_history import (
+    _pick_checked_candidate,
+    _require_checked_master,
+    _restore_selection,
+)
+from kitshot.pipeline.reclassification import classify_and_plan, current_group
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +156,141 @@ class ManagerAction:
     publication: publisher.PublishReport | None = None
 
 
+def _store_look(conn: sqlite3.Connection, career_id: int, uid: int, look: StudioLook) -> None:
+    if look.is_empty:
+        conn.execute(
+            "DELETE FROM manager_looks WHERE career_id=? AND unique_id=?", (career_id, uid)
+        )
+        return
+    conn.execute(
+        "INSERT INTO manager_looks (career_id, unique_id, look, updated_at) VALUES (?,?,?,?)"
+        " ON CONFLICT(career_id, unique_id) DO UPDATE SET look=excluded.look,"
+        " updated_at=excluded.updated_at WHERE manager_looks.look != excluded.look",
+        (career_id, uid, look.to_json(), datetime.now(UTC).isoformat()),
+    )
+
+
+def save_look(
+    conn: sqlite3.Connection,
+    career_id: int,
+    uid: int,
+    look: StudioLook,
+    settings: Settings,
+    *,
+    active_only: bool = True,
+    read_settings: SettingsReader | None = None,
+) -> None:
+    with _action_transaction(conn, career_id, active_only, settings, read_settings):
+        _player(conn, career_id, uid, manager_only=True)
+        _store_look(conn, career_id, uid, look)
+
+
+def _require_enabled(p: sqlite3.Row) -> None:
+    if p["pin"] == "never":
+        raise manual.ManualError("Enable manager portraits first.", "enable_manager_first")
+
+
+def draw_drafts(
+    conn: sqlite3.Connection,
+    career_id: int,
+    uid: int,
+    look: StudioLook,
+    drafts: int,
+    settings: Settings,
+    *,
+    new_face: bool = False,
+    active_only: bool = True,
+    read_settings: SettingsReader | None = None,
+) -> ManagerAction:
+    with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
+        p = _player(conn, career_id, uid, manager_only=True)
+        if type(drafts) is not int or not 2 <= drafts <= 4:
+            raise manual.ManualError("Choose between 2 and 4 drafts.", "draft_count")
+        _require_enabled(p)
+        _require_idle(p)
+        if why := _refusal(p):
+            raise _refused(why, name=p["name"])
+        has_sheet = conn.execute(
+            "SELECT 1 FROM traits WHERE career_id=? AND unique_id=? LIMIT 1", (career_id, uid)
+        ).fetchone()
+        kind = "initial" if not has_sheet else "reroll" if new_face else "redraw"
+        group = current_group(conn, career_id, uid, current) or p["image_group"] or Group.A
+        _store_look(conn, career_id, uid, look)
+        jobs.queue_manual(
+            conn,
+            career_id,
+            p,
+            kind,
+            group,
+            request_rank(),
+            "requested: studio drafts",
+            current,
+            drafts=drafts,
+        )
+        classify_and_plan(conn, career_id, current, only=(uid,))
+    return ManagerAction(uid)
+
+
+def _pin_explicit_choice(
+    conn: sqlite3.Connection, career_id: int, uid: int, settings: Settings
+) -> None:
+    reason = publisher.withheld_reason(
+        conn, career_id, uid, settings.facepacks.ignore_at_my_club, settings.paths.data_dir
+    )
+    if reason in {"game_photo", "facepack", "my_club_manual"}:
+        group = _player(conn, career_id, uid)["image_group"]
+        _set_pin(conn, career_id, uid, group)
+        classify_and_plan(conn, career_id, settings, only=(uid,))
+
+
+def choose_draft(
+    conn: sqlite3.Connection,
+    career_id: int,
+    career_key: str,
+    uid: int,
+    image_id: int,
+    attempt: int,
+    index: int,
+    settings: Settings,
+    *,
+    expected_current: int | None,
+    active_only: bool = True,
+    read_settings: SettingsReader | None = None,
+) -> ManagerAction:
+    with (
+        manual_encode_lock(settings.paths.data_dir, settings.paths.fm_user_dir) as marker,
+        _action_transaction(conn, career_id, active_only, settings, read_settings) as current,
+    ):
+        p = _player(conn, career_id, uid, manager_only=True)
+        require_selection(p, expected_current)
+        _require_enabled(p)
+        _require_ai_portrait(p)
+        _require_idle(p)
+        if not conn.execute(
+            "SELECT 1 FROM careers WHERE id=? AND key=?", (career_id, career_key)
+        ).fetchone():
+            raise manual.CareerChanged()
+        img = conn.execute(
+            "SELECT * FROM images WHERE career_id=? AND unique_id=? AND id=? AND held='studio'",
+            (career_id, uid, image_id),
+        ).fetchone()
+        if img is None:
+            raise manual.ManualError("This studio picture is unavailable.", "picture_changed")
+        _require_checked_master(img, current.paths.data_dir)
+        _pick_checked_candidate(
+            conn, current.paths.data_dir, marker, img, attempt, index, refuse_published=False
+        )
+        version = _restore_selection(
+            conn, career_id, uid, image_id, current, p, lock=True, allow_current=True
+        )
+        _pin_explicit_choice(conn, career_id, uid, current)
+        publication.mark_worker_due(conn, career_id)
+    report = publisher.publish_pack(
+        conn, current, career_id, career_key, read_settings=read_settings
+    )
+    return ManagerAction(uid, image_id, version, report)
+
+
 def generate(
     conn: sqlite3.Connection,
     career_id: int,
@@ -249,6 +398,7 @@ def choose(
         p = _player(conn, career_id, uid, manager_only=True)
         require_selection(p, expected_current)
         version = _restore_selection(conn, career_id, uid, image_id, current, p, lock=True)
+        _pin_explicit_choice(conn, career_id, uid, current)
         key = conn.execute("SELECT key FROM careers WHERE id=?", (career_id,)).fetchone()[0]
     report = publisher.publish_pack(conn, current, career_id, key, read_settings=read_settings)
     return ManagerAction(uid, image_id, version, report)
@@ -266,7 +416,7 @@ def publish(
 ) -> ManagerAction:
     """Retry the selected export. Always require the active career, including after lock waits."""
 
-    def checked_target() -> tuple[Settings, str]:
+    def checked_target(expected_key: str | None = None) -> tuple[Settings, str]:
         with _action_transaction(conn, career_id, True, settings, read_settings) as current:
             p = _player(conn, career_id, uid, manager_only=True)
             require_selection(p, expected_image_id)
@@ -277,15 +427,18 @@ def publish(
             if current.paths.fm_user_dir is None:
                 raise publisher.FolderNotSetError()
             key = conn.execute("SELECT key FROM careers WHERE id=?", (career_id,)).fetchone()[0]
+            if expected_key is not None:
+                if key != expected_key:
+                    raise manual.CareerChanged()
+                if not p["custom_portrait"]:
+                    _pin_explicit_choice(conn, career_id, uid, current)
             return current, key
 
     current, key = checked_target()
 
     def recheck() -> None:
         # A sync or another portrait action may have won while we waited for the publisher.
-        _, latest_key = checked_target()
-        if latest_key != key:
-            raise manual.CareerChanged()
+        checked_target(expected_key=key)
 
     report = publisher.publish_pack(
         conn, current, career_id, key, read_settings=read_settings, before_publish=recheck

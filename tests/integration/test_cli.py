@@ -7,7 +7,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 
 import pytest
-from factories import ABROAD, MY_CLUB, NEWGEN, player, snapshot
+from factories import ABROAD, MY_CLUB, NEWGEN, player, snapshot, staff_member
 from support.config import old_style
 
 from kitshot.cli import Gpu, main
@@ -349,26 +349,43 @@ def test_run_publish_and_status(env: dict[str, Path]) -> None:
 
 
 @pytest.mark.parametrize("flags", [(), ("--no-publish",)])
-def test_run_reports_locked_results_kept_in_history(
-    env: dict[str, Path], flags: tuple[str, ...]
+@pytest.mark.parametrize("holds", [("locked",), ("studio",), ("locked", "studio")])
+def test_run_reports_held_results(
+    env: dict[str, Path], flags: tuple[str, ...], holds: tuple[str, ...]
 ) -> None:
+    from kitshot.core.manager_studio import StudioLook
     from kitshot.persistence.settings import load_settings
-    from kitshot.pipeline import manual
+    from kitshot.pipeline import manager_portrait, manual
 
-    assert run(env, "sync")[0] == 0
-    assert run_gpu(env, "run", "--my-club")[0] == 0
+    snap = snapshot(
+        [player(1001)] if "locked" in holds else [],
+        staff=[staff_member(4321, human=True)],
+        file_name="Career.fm",
+    )
+    assert run(env, "sync", source=FakeSource(snap))[0] == 0
+    if "locked" in holds:
+        assert run_gpu(env, "run", "--my-club")[0] == 0
     with closing(db.connect(env["data"] / "facegen.db")) as conn:
         settings = load_settings(conn, env["config"])
-        career_id, uid, image_id = conn.execute(
-            "SELECT career_id, unique_id, id FROM images WHERE is_current"
-        ).fetchone()
-        manual.new_picture(conn, career_id, uid, settings)
-        manual.lock_portrait(conn, career_id, uid, image_id, settings)
+        career_id = db.active_career_id(conn)
+        if "locked" in holds:
+            image_id = conn.execute(
+                "SELECT id FROM images WHERE unique_id=1001 AND is_current"
+            ).fetchone()[0]
+            manual.new_picture(conn, career_id, 1001, settings)
+            manual.lock_portrait(conn, career_id, 1001, image_id, settings)
+        if "studio" in holds:
+            manager_portrait.draw_drafts(conn, career_id, 4321, StudioLook(), 2, settings)
 
     code, text = run_gpu(env, "run", "--my-club", *flags)
     assert code == 0, text
-    assert "Done        1 pictures, 0 sent to review" in text
-    assert "Results were kept in History because the portrait is locked." in text
+    assert f"Done        {len(holds)} pictures, 0 sent to review" in text
+    assert ("Results were kept in History because the portrait is locked." in text) == (
+        "locked" in holds
+    )
+    assert ("Studio drafts were saved. Choose one in Manager Studio." in text) == (
+        "studio" in holds
+    )
     assert "--no-publish" not in text
 
 

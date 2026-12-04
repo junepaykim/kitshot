@@ -1201,3 +1201,18 @@ dialog.whats-new::backdrop { background: rgb(0 0 0 / .55); }
 .manager-history img { display: block; width: 65px; height: 84px; object-fit: cover; border-radius: 6px; }
 .manager-history .tag { position: absolute; top: 2px; left: 2px; pointer-events: none; }
 .manager-history button { width: 100%; }
+
+[data-studio-page] .card { margin-block: 1rem; }
+.studio-controls, .studio-drafts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 1rem;
+}
+.studio-controls label, .studio-text { display: grid; gap: .35rem; }
+.studio-text { margin-block: 1rem; }
+.studio-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.studio-drafts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 17rem)); }
+.studio-drafts.compact { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 9rem)); }
+.studio-drafts figure { margin: 0; }
+.studio-drafts img { display: block; width: 100%; border-radius: .4rem; margin-block: .5rem; }
+#studio-drafts details { margin-top: 1rem; }

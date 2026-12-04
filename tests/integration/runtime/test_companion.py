@@ -11,17 +11,19 @@ from threading import Event, get_ident
 from unittest.mock import Mock
 
 import pytest
-from factories import MANUAL, NEWGEN, RIVAL, player, snapshot
+from factories import MANUAL, NEWGEN, RIVAL, player, snapshot, staff_member
 from fakes import FakeRenderer, FakeTagger, figure
 from PIL import Image
 
 from kitshot.core.job_records import JobFilter
+from kitshot.core.manager_studio import StudioLook
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db, jobs, masks, publication
 from kitshot.persistence.settings import load_paths, set_overrides
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline import draw_files, pack_files, publish
 from kitshot.pipeline.custom_portraits import clear_portrait, normalize_picture, set_portrait
+from kitshot.pipeline.manager_portrait import draw_drafts
 from kitshot.pipeline.manual import new_picture, pick_candidate, restore_picture
 from kitshot.pipeline.masking import MaskProcessor
 from kitshot.pipeline.sync import run_sync
@@ -2068,8 +2070,40 @@ def test_companion_releases_held_draw_without_postprocessing(world, monkeypatch)
         cpu.drain()
         event = cpu.poll()
         (held,) = map(decode_outcome, event["outcomes"])
-        assert held.held and held.status == "done" and not held.mask_queued
+        assert held.held == "locked" and held.status == "done" and not held.mask_queued
         assert event["completed"] == 2 and not event["ticket_ids"]
         assert not event["pack_due"] and not event["published"]
         submit.assert_not_called()
         assert publication.worker_generation(worker.conn, cid) is None
+
+
+def test_companion_finishes_studio_job_without_mask_or_publication(world, monkeypatch):
+    from kitshot.runtime.worker_results import decode_outcome
+
+    worker, config, renderer = world
+    uid = 3410
+    conn, career = worker.conn, worker.career
+    worker.settings = set_overrides(
+        conn, {"picture.background": "cutout", "style.staff_gender": "female"}, config
+    )
+    run_sync(
+        conn,
+        snapshot(staff=[staff_member(uid, human=True)]),
+        worker.settings,
+        save_file="career.fm",
+    )
+    draw_drafts(conn, career.id, uid, StudioLook(glasses=True), 3, worker.settings)
+    with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        monkeypatch.setattr(cpu.masker, "ready", lambda: True)
+        job = draw_and_wait(cpu, worker)
+        assert job.drafts == 3
+        cpu.drain()
+        event = cpu.poll()
+        (result,) = map(decode_outcome, event["outcomes"])
+        assert result.job.drafts == 3 and result.held == "studio" and not result.mask_queued
+        assert not event["pack_due"] and not event["published"]
+    assert len(renderer.render_sizes) == 3
+    assert tuple(
+        conn.execute("SELECT is_current,held FROM images WHERE id=?", (result.image_id,)).fetchone()
+    ) == (0, "studio")
+    assert publication.worker_generation(conn, career.id) is None

@@ -7,13 +7,16 @@ from collections.abc import Iterator
 from contextlib import closing
 from functools import partial
 from typing import Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData
 
+from kitshot.core import manager_studio
+from kitshot.core.job_records import Career
+from kitshot.core.nations import NATIONS
 from kitshot.core.settings_values import Settings
 from kitshot.persistence import club_queries
 from kitshot.persistence.jobs import load_career
@@ -21,14 +24,16 @@ from kitshot.pipeline import manager_portrait as manager
 from kitshot.pipeline import publish
 from kitshot.pipeline.manual import CareerChanged, ManualError
 from kitshot.runtime.logging import logger
-from kitshot.web import queries
+from kitshot.web import live, queries
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.forms import form_of
 from kitshot.web.messages import manual_error_text, problem_line
-from kitshot.web.presentation import Presentation
+from kitshot.web.presentation import Presentation, portrait_gender
 from kitshot.web.responses import _redirect, _safe_next, back_to, wants_json
 
 type Action = Literal["generate", "enable", "keep", "unlock", "choose", "publish"]
+
+type StudioAction = Literal["draw", "look", "choose"]
 
 
 def _image_id(form: FormData, name: str) -> int:
@@ -36,6 +41,51 @@ def _image_id(form: FormData, name: str) -> int:
     if not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or int(raw) >= 2**63:
         raise ManualError("Missing or invalid image selection", "picture_changed")
     return int(raw)
+
+
+def _expected(form: FormData) -> int | None:
+    return None if form.get("expected_image_id") == "" else _image_id(form, "expected_image_id")
+
+
+def _studio_action(
+    action: StudioAction,
+    form: FormData,
+    uid: int,
+    career: Career,
+    conn: sqlite3.Connection,
+    settings: Settings,
+    deps: AppDependencies,
+) -> None:
+    fresh = partial(deps.settings_now, conn)
+    if action == "choose":
+        manager.choose_draft(
+            conn,
+            career.id,
+            career.key,
+            uid,
+            _image_id(form, "image_id"),
+            _image_id(form, "attempt"),
+            _image_id(form, "index"),
+            settings,
+            expected_current=_expected(form),
+            read_settings=fresh,
+        )
+        return
+    look = manager_studio.StudioLook.parse(form)
+    if action == "look":
+        manager.save_look(conn, career.id, uid, look, settings, read_settings=fresh)
+    else:
+        count = str(form.get("drafts", "4"))
+        manager.draw_drafts(
+            conn,
+            career.id,
+            uid,
+            look,
+            int(count) if count in ("2", "3", "4") else 0,
+            settings,
+            new_face=form.get("new_face") == "on",
+            read_settings=fresh,
+        )
 
 
 def _act(
@@ -50,14 +100,11 @@ def _act(
     fresh = partial(deps.settings_now, conn)
     args = (conn, career_id, uid)
     if action == "choose":
-        expected = (
-            None if form.get("expected_image_id") == "" else _image_id(form, "expected_image_id")
-        )
         manager.choose(
             *args,
             _image_id(form, "image_id"),
             settings,
-            expected_current=expected,
+            expected_current=_expected(form),
             active_only=True,
             read_settings=fresh,
         )
@@ -100,10 +147,78 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             here=_safe_next(request.query_params.get("next"), "/club"),
         )
 
+    @router.get("/club/manager/{uid}/studio", response_class=HTMLResponse)
+    @router.get("/club/manager/{uid}/studio/part", response_class=HTMLResponse)
+    def studio(
+        request: Request,
+        uid: int,
+        career_id: str | None = None,
+        back: str = "/club",
+        conn: sqlite3.Connection = deps.connection,
+    ) -> Response:
+        conn.execute("BEGIN")
+        career = load_career(conn)
+        fragment = request.url.path.endswith("/part")
+        # An empty live part drops the career marker and reloads a stale page.
+        missing = HTMLResponse("") if fragment else Response(status_code=404)
+        if (
+            career is None
+            or not 0 < uid < 2**63
+            or (career_id is not None and career_id != str(career.id))
+        ):
+            return missing
+        settings = deps.settings_now(conn)
+        cards = queries.manager_cards(conn, career, settings, uid=uid, studio=True)
+        if not cards:
+            return missing
+        m = cards[0]
+        gender = portrait_gender(m, settings)
+        club_back = (
+            _safe_next(back, "/club") if back == "/club" or back.startswith("/club?") else "/club"
+        )
+        base = f"/club/manager/{uid}/studio"
+        params = urlencode({"career_id": career.id, "back": club_back})
+        context = {
+            "career": career,
+            "settings": settings,
+            "m": m,
+            "club_back": club_back,
+            "base": base,
+            "here": f"{base}?{params}",
+            "fragment_url": f"{base}/part?{params}",
+            "look": club_queries.manager_look(conn, career.id, uid),
+            "gender": gender,
+            "nation": NATIONS.get(m["nation"]),
+            "outfits": manager_studio.OUTFITS,
+            "facial_hair": manager_studio.FACIAL_HAIR,
+            "hairstyles": manager_studio.MAN_HAIR_STYLES
+            if gender == "man"
+            else manager_studio.WOMAN_HAIR_STYLES,
+            "expressions": manager_studio.EXPRESSIONS,
+        }
+        if fragment:
+            return presentation.fragment(request, "_manager_studio.html", conn, **context)
+        return presentation.page(
+            request,
+            "manager_studio.html",
+            conn,
+            manager_rev=live.manager_revision(conn, career.id),
+            **context,
+        )
+
+    @router.post("/club/manager/{uid}/studio/{action}")
+    async def studio_action(request: Request, uid: int, action: StudioAction) -> Response:
+        return await handle_action(request, uid, action, studio=True)
+
     @router.post("/club/manager/{uid}/{action}")
     async def manager_action(request: Request, uid: int, action: Action) -> Response:
+        return await handle_action(request, uid, action, studio=False)
+
+    async def handle_action(
+        request: Request, uid: int, action: Action | StudioAction, *, studio: bool
+    ) -> Response:
         form = await form_of(request)
-        back = back_to(form, "/club")
+        back = back_to(form, f"/club/manager/{uid}/studio" if studio else "/club")
         is_json = wants_json(request)
 
         def run() -> Response:
@@ -114,10 +229,17 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     career = form_career(conn, form.get("career_id"), t)
                     if not 0 <= uid < 2**63:
                         raise ManualError("Invalid manager ID", "not_manager")
-                    _act(action, form, uid, career.id, conn, settings, deps)
-                    if action != "publish":
+                    if studio:
+                        _studio_action(action, form, uid, career, conn, settings, deps)
+                    else:
+                        _act(action, form, uid, career.id, conn, settings, deps)
+                    if action not in {"publish", "look"}:
                         deps.wake()
-                    status, message, code = 200, t(f"manager.done.{action}"), None
+                    status, message, code = (
+                        200,
+                        t(f"studio.done.{action}" if studio else f"manager.done.{action}"),
+                        None,
+                    )
                     if action in {"choose", "publish"}:
                         message += " " + t("msg.reload_hint")
                 except ManualError as exc:
@@ -143,7 +265,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 # A stale selection or a failed publication can leave a different portrait
                 # on the card. Show the committed state, including a choice awaiting repair.
                 html = None
-                if code not in {"career_changed", "not_manager"}:
+                if not studio and code not in {"career_changed", "not_manager"}:
                     conn.execute("BEGIN")
                     active = load_career(conn)
                     if active is None or str(active.id) != form.get("career_id"):

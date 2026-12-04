@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from support.paths import ROOT
 
-from kitshot.core import kit_values, presets
+from kitshot.core import kit_values, manager_studio, presets
 from kitshot.core.classify import MY_CLUB_PARTS, WHERE_TEXT, WHO_TEXT, WHY_CODES, Why
 from kitshot.core.cutoffs import SCOPES as LEAGUE_SCOPES
 from kitshot.core.domain import JOB_KINDS
@@ -177,6 +177,16 @@ def test_every_literal_key_is_in_the_catalog() -> None:
 
 def vocabulary_keys() -> list[str]:
     keys = [f"kind.{k}" for k in JOB_KINDS] + [f"tier.{n}" for n in range(5)]
+    for prefix, values in (
+        ("outfit", manager_studio.OUTFITS),
+        ("hair", manager_studio.MAN_HAIR_STYLES + manager_studio.WOMAN_HAIR_STYLES),
+        ("facial_hair", manager_studio.FACIAL_HAIR),
+        ("expression", manager_studio.EXPRESSIONS),
+        ("glasses", ("on", "off")),
+        ("field", ("outfit", "glasses", "facial_hair", "hair_style", "expression")),
+        ("done", ("draw", "look", "choose")),
+    ):
+        keys.extend(f"studio.{prefix}.{value}" for value in values)
     keys += [f"worker.state.{s}" for s in WORKER_STATES]
     keys += [f"side.{s}" for s in ("available", "deferred", "latest", "failed")]
     keys += [f"job_status.{s}" for s in ("queued", "running", "done", "failed", "cancelled")]
@@ -256,7 +266,7 @@ def vocabulary_keys() -> list[str]:
         f"manual.error.{code}"
         for code in (
             "no_player", "busy", "nothing_to_retry", "no_image", "already_current",
-            "failed_check", "file_missing", "career_changed", "no_current", "no_candidate",
+            "enable_manager_first", "draft_count", "failed_check", "file_missing", "career_changed", "no_current", "no_candidate",
             "candidate_failed", "already_picked", "candidate_missing", "picture_changed",
         )
     ]  # fmt: skip

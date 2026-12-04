@@ -1,6 +1,75 @@
 // Kitshot My Club workspace: bulk bar, ordered row actions, and inline policy autosave.
 "use strict";
 
+// Keep the shared editor's drop listeners attached when a live fragment updates its preview.
+function keepManagerPreviews(page) {
+  const previews = new Map(Array.from(page.querySelectorAll(".manager-preview"), (el) => [el.dataset.portraitTarget, el]));
+  return () => {
+    for (const fresh of page.querySelectorAll(".manager-preview")) {
+      const original = previews.get(fresh.dataset.portraitTarget);
+      if (!original) { location.reload(); return; }
+      if (original === fresh) continue;
+      original.dataset.name = fresh.dataset.name;
+      original.dataset.locked = fresh.dataset.locked;
+      original.replaceChildren(...fresh.childNodes);
+      fresh.replaceWith(original);
+    }
+  };
+}
+
+(function managerStudio() {
+  const page = document.querySelector("[data-studio-page]");
+  if (!page) return;
+  const restorePreview = keepManagerPreviews(page);
+  const edits = new Map();
+  page.addEventListener("input", ({target}) => {
+    if (target.closest("#studio-look") && target.name) {
+      edits.set(target.name, target.type === "checkbox" ? target.checked : target.value);
+    }
+  });
+  document.addEventListener("live:after", () => {
+    restorePreview();
+    const form = page.querySelector("#studio-look form");
+    for (const [name, value] of edits) {
+      const control = form?.elements.namedItem(name);
+      if (!control) continue;
+      if (control.type === "checkbox") control.checked = value;
+      else if (control.tagName !== "SELECT" || Array.from(control.options).some(o => o.value === value)) control.value = value;
+    }
+  });
+  let busy = false;
+  page.addEventListener("submit", async event => {
+    const form = event.target.closest("[data-studio-action]");
+    if (!form) return;
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    const saved = new Map(edits);
+    const message = page.querySelector("[data-studio-message]");
+    form.setAttribute("aria-busy", "true");
+    try {
+      const url = event.submitter?.getAttribute("formaction") || form.action;
+      const res = await postForm(url, form, new FormData(form));
+      if (!res.ok || !res.data?.ok) throw new Error(res.data?.error || failText(res.status));
+      if (form.closest("#studio-look")) {
+        for (const [name, value] of saved) {
+          if (edits.get(name) === value && name !== "drafts" && name !== "new_face") edits.delete(name);
+        }
+      }
+      message.className = "flash ok";
+      message.textContent = res.data.message;
+    } catch (error) {
+      message.className = "flash bad";
+      message.textContent = error.message || text("js.quick_no_answer");
+    } finally {
+      busy = false;
+      form.removeAttribute("aria-busy");
+      message.hidden = false;
+      document.dispatchEvent(new Event("live:refresh"));
+    }
+  });
+})();
+
 // My Club workspace (/club): bulk selection, in-place Apply/Unapply switch & group quick-picker,
 // and instant inline policy autosave. Non-JS form submission remains the fallback for all actions.
 (function clubWorkspace() {
@@ -218,18 +287,9 @@
     }
   }
   reflectEdits();  // Capture initial values before the first edit, as on a live replacement.
-  // The shared custom editor attaches file-drop handlers to the original preview.
-  const previews = new Map(Array.from(page.querySelectorAll(".manager-preview"), (el) => [el.dataset.portraitTarget, el]));
+  const restorePreview = keepManagerPreviews(page);
   function restoreManagerControls() {
-    for (const fresh of page.querySelectorAll(".manager-preview")) {
-      const original = previews.get(fresh.dataset.portraitTarget);
-      if (!original) { location.reload(); return; } // A sync added a manager to the roster.
-      if (original === fresh) continue;
-      original.dataset.name = fresh.dataset.name;
-      original.dataset.locked = fresh.dataset.locked;
-      original.replaceChildren(...fresh.childNodes);
-      fresh.replaceWith(original);
-    }
+    restorePreview();
     reflectEdits();
   }
   document.addEventListener("live:after", restoreManagerControls);

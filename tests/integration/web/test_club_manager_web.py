@@ -17,8 +17,9 @@ from PIL import Image
 from support.web import KOREAN_WINDOWS, client_for, form_token
 
 from kitshot.core.job_records import Career
+from kitshot.core.manager_studio import StudioLook
 from kitshot.i18n import Translator
-from kitshot.persistence import db, portrait_locks, publication
+from kitshot.persistence import club_queries, db, portrait_locks, publication
 from kitshot.persistence.settings import Settings, load_settings, set_overrides
 from kitshot.pipeline import manager_portrait as manager
 from kitshot.pipeline import publish
@@ -400,3 +401,155 @@ def test_manager_revision_tracks_selection_history_and_pending_pack(world):
     conn.execute("UPDATE players SET pin='never' WHERE unique_id=?", (OTHER,))
     revisions.append(revision())
     assert len(set(revisions)) == len(revisions)
+
+
+def test_studio_forms_links_and_access(world, client):
+    path = f"/club/manager/{UID}/studio"
+    page = client.get(
+        path, params={"career_id": world.career.id, "back": CLUB}, headers=KOREAN_WINDOWS
+    )
+    assert page.status_code == 200
+    assert "감독 스튜디오" in page.text and NAME in page.text
+    assert page.text.count("data-refresh=") == 1 and 'data-topic="manager"' in page.text
+    assert 'id="portrait-editor"' in page.text and 'maxlength="300"' in page.text
+    assert 'value="4" selected' in page.text and 'name="new_face"' in page.text
+    assert f'action="{path}/draw"' in page.text and f'formaction="{path}/look"' in page.text
+    assert f'href="{CLUB.replace("&", "&amp;")}"' in page.text
+    assert path in card(client.get(CLUB).text)
+    assert path in client.get(f"/players/{UID}").text
+    assert "/studio?" not in client.get("/players/1001").text
+    assert client.get(path, params={"career_id": "12345"}).status_code == 404
+    assert client.get("/club/manager/1001/studio").status_code == 404
+    world.conn.execute("UPDATE players SET present=0 WHERE unique_id=?", (UID,))
+    assert client.get(path).status_code == 404
+
+
+@pytest.mark.parametrize("action", ["look", "draw", "choose"])
+def test_studio_post_guards(world, client, action):
+    path = f"/club/manager/{UID}/studio"
+    fields = {
+        "career_id": world.career.id,
+        "expected_image_id": "",
+        "image_id": "1",
+        "attempt": "0",
+        "index": "0",
+    }
+    assert client.post(f"{path}/{action}", data=fields, headers=JSON).status_code == 403
+    fields["csrf_token"] = form_token(client, path)
+    stale = client.post(f"{path}/{action}", data=fields | {"career_id": "12345"}, headers=JSON)
+    assert stale.status_code == 409 and stale.json()["code"] == "career_changed"
+    other = client.post(f"/club/manager/1001/studio/{action}", data=fields, headers=JSON)
+    assert other.status_code == 400 and other.json()["code"] == "not_manager"
+
+
+def test_studio_saves_unfiltered_text_and_draws_via_form(world, client):
+    path = f"/club/manager/{UID}/studio"
+    text = "짙은 눈썹, 남색 재킷 <안경> & 미소"
+    fields = {
+        "career_id": world.career.id,
+        "csrf_token": form_token(client, path),
+        "text": text,
+        "next": path,
+    }
+    saved = client.post(path + "/look", data=fields, headers=JSON)
+    assert saved.status_code == 200 and saved.json()["ok"]
+    assert club_queries.manager_look(world.conn, world.career.id, UID).text == text
+    assert text in unescape(client.get(path).text)
+    queued = client.post(path + "/draw", data=fields | {"drafts": "3"})
+    assert queued.status_code == 303 and queued.headers["location"].startswith(path + "?msg=")
+    assert "3 drafts queued" in client.get(path + "/part").text
+    bad = client.post(path + "/draw", data=fields | {"drafts": "9"}, headers=JSON)
+    assert bad.status_code == 400 and bad.json()["code"] == "draft_count"
+
+
+def test_studio_revision_and_page_render_without_http(world):
+    from starlette.requests import Request
+
+    from kitshot.web.dependencies import AppDependencies
+    from kitshot.web.presentation import Presentation
+    from kitshot.web.routes import manager as routes
+
+    career, conn, settings = world.career, world.conn, world.settings
+    deps = AppDependencies(AppContext(settings.paths.db_path, world.config))
+    templates = create_templates()
+    templates.env.globals["csrf_token"] = "synthetic-token"
+    router = routes.create_router(deps, Presentation(deps, templates))
+    route = next(r for r in router.routes if r.path == "/club/manager/{uid}/studio")
+
+    def show():
+        request = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": f"/club/manager/{UID}/studio",
+                "scheme": "http",
+                "server": ("127.0.0.1", 80),
+                "query_string": b"",
+                "headers": [],
+            }
+        )
+        with closing(deps.connect()) as read:
+            return route.endpoint(request, UID, str(career.id), CLUB, read).body.decode()
+
+    def revision():
+        return live.manager_revision(conn, career.id)
+
+    revisions = [revision()]
+    look = StudioLook(text="파란 안경")
+    manager.save_look(conn, career.id, UID, look, settings)
+    revisions.append(revision())
+    set_overrides(conn, {"style.staff_gender": "male"}, world.config)
+    conn.execute("UPDATE players SET female=1,nation=5 WHERE unique_id=?", (UID,))
+    html = show()
+    assert "Algeria" in html and 'name="facial_hair"' in html and 'value="파란 안경"' in html
+    assert html.count("data-refresh=") == 1 and 'value="synthetic-token"' in html
+    set_overrides(conn, {"style.staff_gender": "female"}, world.config)
+    conn.execute("UPDATE players SET nation=NULL WHERE unique_id=?", (UID,))
+    assert 'name="facial_hair"' not in show() and "Algeria" not in show()
+    manager.draw_drafts(conn, career.id, UID, look, 2, settings)
+    revisions.append(revision())
+    assert "2 drafts queued" in show()
+    conn.execute("UPDATE jobs SET drafts=4 WHERE unique_id=?", (UID,))
+    revisions.append(revision())
+    conn.execute("UPDATE jobs SET status='running' WHERE unique_id=?", (UID,))
+    revisions.append(revision())
+    assert "Drawing 4 drafts" in show()
+    world.image(1, held="studio")
+    revisions.append(revision())
+    assert len(set(revisions)) == len(revisions)
+
+
+def test_studio_http_selects_only_passing_drafts(world, client):
+    from fakes import FakeRenderer, FakeTagger
+
+    from kitshot.core.job_records import JobFilter
+    from kitshot.datasource.kits import load_kits
+    from kitshot.persistence.jobs import load_career
+    from kitshot.pipeline.worker import Worker
+
+    c, conn = world.career, world.conn
+    settings = set_overrides(conn, {"style.staff_gender": "female"}, world.config)
+    path = f"/club/manager/{UID}/studio"
+    form = {"career_id": c.id, "csrf_token": form_token(client, path), "drafts": "3"}
+    reply = client.post(path + "/draw", data=form, headers=JSON)
+    assert reply.status_code == 200 and reply.json()["ok"]
+    tagger = FakeTagger(["pass", "sensitive", "pass"])
+    w = Worker(
+        conn,
+        settings,
+        load_kits(bundled=False),
+        load_career(conn),
+        renderer_factory=FakeRenderer,
+        tagger_factory=lambda: tagger,
+    )
+    image = w.run_job(w.runnable(JobFilter())[0]).image_id
+    page = client.get(path + "/part").text
+    assert page.count(f'action="{path}/choose"') == 2
+    assert 'name="index" value="1"' not in page
+    form.update(image_id=image, expected_image_id="", attempt="0", index="2")
+    ok = client.post(path + "/choose", data=form, headers=JSON)
+    assert ok.status_code == 200 and ok.json()["ok"]
+    assert portrait_locks.image_id(conn, c.id, UID) == image
+    assert "Applied to FM27" in client.get(path).text
+    stale = client.post(path + "/choose", data=form, headers=JSON)
+    assert stale.status_code == 400 and stale.json()["code"] == "picture_changed"

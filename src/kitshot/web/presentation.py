@@ -81,7 +81,8 @@ def uses_reference(
 ) -> bool:
     """Whether the job can use the current master as a reference."""
     return (
-        reference_scale(kind, bool(person["at_my_club"]), settings.reference) is not None
+        not person.get("drafts")
+        and reference_scale(kind, bool(person["at_my_club"]), settings.reference) is not None
         and reference_problem(settings, current, gender=portrait_gender(person, settings)) is None
     )
 

@@ -15,12 +15,14 @@ they play elsewhere, as reclassification derives it.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from kitshot.core.domain import display_job_kind
+from kitshot.core.manager_studio import StudioLook
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.persistence import image_checks
 from kitshot.persistence.player_queries import (
@@ -377,10 +379,32 @@ def old_kit_uids(
     return [r[0] for r in rows]
 
 
-def human_managers(conn: sqlite3.Connection, career_id: int, data_dir: Path) -> list[dict]:
+def manager_look(conn: sqlite3.Connection, career_id: int, uid: int) -> StudioLook:
+    row = conn.execute(
+        "SELECT look FROM manager_looks WHERE career_id=? AND unique_id=?", (career_id, uid)
+    ).fetchone()
+    if row:
+        try:
+            return StudioLook.from_json(row[0])
+        except (ValueError, TypeError, RecursionError):
+            logging.getLogger(__name__).warning(
+                "Invalid stored manager look for %s/%s", career_id, uid
+            )
+    return StudioLook()
+
+
+def human_managers(
+    conn: sqlite3.Connection,
+    career_id: int,
+    data_dir: Path,
+    *,
+    uid: int | None = None,
+    studio: bool = False,
+) -> list[dict]:
     """All present human managers, with the current selection and checked alternatives."""
     rows = conn.execute(
         "SELECT p.career_id, p.unique_id, p.name, p.club_id, c.name AS club, p.age,"
+        " p.nation, p.female, p.is_staff, p.media_role, c.gender AS club_gender, j.drafts,"
         " p.in_scope, p.pin, p.group_name, pl.image_id AS locked_image_id,"
         " cp.unique_id IS NOT NULL AS custom_portrait, cp.published IS 1 AS custom_published,"
         " cp.digest AS custom_digest, j.status AS job_status, j.kind AS job_kind,"
@@ -393,8 +417,9 @@ def human_managers(conn: sqlite3.Connection, career_id: int, data_dir: Path) -> 
         + _JOINS["j"]
         + " LEFT JOIN portrait_locks pl ON pl.career_id=p.career_id AND pl.unique_id=p.unique_id"
         " WHERE p.career_id=? AND p.present=1 AND p.is_staff=1 AND p.staff_job=?"
-        " ORDER BY p.name COLLATE NOCASE, p.unique_id",
-        (career_id, HUMAN_MANAGER_JOB),
+        + (" AND p.unique_id=?" if uid is not None else "")
+        + " ORDER BY p.name COLLATE NOCASE, p.unique_id",
+        (career_id, HUMAN_MANAGER_JOB, uid) if uid is not None else (career_id, HUMAN_MANAGER_JOB),
     )
     managers = {
         r["unique_id"]: dict(
@@ -402,6 +427,7 @@ def human_managers(conn: sqlite3.Connection, career_id: int, data_dir: Path) -> 
             job_display_kind=display_job_kind(r["job_kind"], r["job_manual"]),
             current=None,
             history=[],
+            studio_images=[],
         )
         for r in rows
     }
@@ -413,16 +439,35 @@ def human_managers(conn: sqlite3.Connection, career_id: int, data_dir: Path) -> 
         )
         for row in images:
             render = image_checks.json_record(row["render"])
+            check = image_checks.json_record(row["check_result"])
             passed = image_checks.selected_master_passed(
-                row, image_checks.json_record(row["check_result"]), render, data_dir, restoring=True
+                row, check, render, data_dir, restoring=True
             )
             manager = managers[row["unique_id"]]
+            if studio and row["held"] == "studio" and passed and check:
+                candidates = [
+                    c
+                    for c in check.get("candidates", [])
+                    if image_checks.passed(c)
+                    and image_checks.source_path(row["master_path"], row["version"], c)
+                ]
+                if candidates:
+                    manager["studio_images"].append(
+                        {
+                            "id": row["id"],
+                            "version": row["version"],
+                            "candidates": candidates,
+                            "chosen": check.get("chosen"),
+                            "current": bool(row["is_current"]),
+                        }
+                    )
             if row["is_current"]:
                 manager["current"] = {
                     key: row[key]
                     for key in (
                         "id",
                         "version",
+                        "seed",
                         "published_path",
                         "master_path",
                         "created_at",

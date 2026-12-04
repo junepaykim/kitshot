@@ -695,6 +695,7 @@ restore_confirm = "Make v{version} the current Kitshot picture? Your photo and p
 jobs_count = "Jobs ({count:,})"
 
 [job_reason]
+studio = "Manager Studio drafts"
 season_outfit = "season outfit {period}"
 first = "first picture"
 promoted = "moved up to {a} from {old}"
@@ -1551,6 +1552,8 @@ no_group = "in no group; use Draw and choose one"
 no_failed = "no failed picture to retry"
 
 [manual.error]
+enable_manager_first = "Enable manager portraits first."
+draft_count = "Choose 2, 3 or 4 drafts."
 portrait_locked = "{name}'s portrait is kept. Unlock it first."
 not_manager = "This person is not your manager in this career."
 selection_changed = "The selected portrait has changed. Reload the page and try again."
@@ -1843,3 +1846,87 @@ keep = "Portrait kept."
 unlock = "Portrait unlocked."
 choose = "Portrait chosen and kept."
 publish = "FM27 graphics pack updated."
+
+[studio]
+"title" = "Manager Studio"
+"auto" = "Auto"
+"look" = "Appearance"
+"text" = "Other details"
+"placeholder" = "e.g. Round glasses and a navy jacket"
+"count" = "Number of drafts"
+"new_face" = "New face"
+"draw" = "Draw drafts"
+"save" = "Save look"
+"drafts" = "Drafts"
+"use" = "Use this"
+"no_drafts" = "No drafts yet."
+"drawing" = "Drawing {count:,} drafts…"
+"queued" = "{count:,} drafts queued"
+
+[studio.done]
+"look" = "Appearance saved."
+"draw" = "Drafts queued."
+"choose" = "Portrait chosen and kept."
+
+[studio.field]
+"outfit" = "Outfit"
+"glasses" = "Glasses"
+"facial_hair" = "Facial hair"
+"hair_style" = "Hairstyle"
+"expression" = "Expression"
+
+[studio.glasses]
+"on" = "Wear glasses"
+"off" = "No glasses"
+
+[studio.outfit]
+"suit and tie" = "Suit and tie"
+"turtleneck and blazer" = "Turtleneck and blazer"
+"overcoat and suit" = "Overcoat and suit"
+"bench coat" = "Bench coat"
+"track jacket" = "Track jacket"
+"half-zip" = "Half-zip"
+"open-collar blazer" = "Open-collar blazer"
+"three-piece suit" = "Three-piece suit"
+
+[studio.facial_hair]
+"none" = "None"
+"stubble" = "Stubble"
+"short beard" = "Short beard"
+"full beard" = "Full beard"
+"moustache" = "Moustache"
+"goatee" = "Goatee"
+"moustache and goatee" = "Moustache and goatee"
+
+[studio.hair]
+"side parting" = "Side parting"
+"crew cut" = "Crew cut"
+"swept back" = "Swept back"
+"textured crop" = "Textured crop"
+"undercut" = "Undercut"
+"messy" = "Messy"
+"medium" = "Medium"
+"medium wavy" = "Medium wavy"
+"buzz cut" = "Buzz cut"
+"shaved" = "Shaved"
+"curly crop" = "Curly crop"
+"curly top" = "Curly top"
+"medium curly" = "Medium curly"
+"high-top fade" = "High-top fade"
+"close fade" = "Close fade"
+"twists" = "Twists"
+"dreadlocks" = "Dreadlocks"
+"cornrows" = "Cornrows"
+"short afro" = "Short afro"
+"long" = "Long"
+"ponytail" = "Ponytail"
+"twintails" = "Twintails"
+"bob" = "Bob"
+"short" = "Short"
+"braid" = "Braid"
+
+[studio.expression]
+"cheerful" = "Cheerful"
+"serious" = "Serious"
+"shy" = "Shy"
+"confident" = "Confident"

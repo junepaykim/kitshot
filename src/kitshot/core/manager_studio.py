@@ -65,18 +65,27 @@ class StudioLook:
             return cls()
         return cls(**{f.name: values[f.name] for f in fields(cls) if f.name in values})
 
-    def _values(self) -> dict[str, str | bool]:
+    def for_gender(self, gender: str) -> StudioLook:
+        """The saved options that apply under the current portrait gender setting."""
+        styles = MAN_HAIR_STYLES if gender == "man" else WOMAN_HAIR_STYLES
+        return replace(
+            self,
+            facial_hair=self.facial_hair if gender == "man" else None,
+            hair_style=self.hair_style if self.hair_style in styles else None,
+        )
+
+    def values(self) -> dict[str, str | bool]:
         return {k: v for k, v in asdict(self).items() if v is not None and v != ""}
 
     def to_json(self) -> str:
-        return json.dumps(self._values(), ensure_ascii=False, sort_keys=True)
+        return json.dumps(self.values(), ensure_ascii=False, sort_keys=True)
 
     @property
     def is_empty(self) -> bool:
-        return not self._values()
+        return not self.values()
 
     def describe(self) -> str:
-        return ", ".join(f"{key}={value}" for key, value in self._values().items()) or "auto"
+        return ", ".join(f"{key}={value}" for key, value in self.values().items()) or "auto"
 
 
 def apply_to_man_sheet(sheet: man_traits.ManSheet, look: StudioLook) -> man_traits.ManSheet:

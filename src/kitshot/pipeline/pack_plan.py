@@ -154,6 +154,14 @@ def _withheld_reason(
     )
 
 
+def withheld_reason(
+    conn: sqlite3.Connection, career_id: int, uid: int, ignore_at_my_club: bool, data_dir: Path
+) -> str | None:
+    """Return the publication restriction on this person's current AI picture, if any."""
+    row = _current_pictures(conn, career_id, selected=(uid,)).fetchone()
+    return _withheld_reason(row, ignore_at_my_club, data_dir) if row is not None else None
+
+
 def publication_needs_reconciliation(
     conn: sqlite3.Connection,
     career_id: int,

@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from kitshot.core.age import audience, table_name
 from kitshot.core.classify import Group
 from kitshot.core.planner import REFERENCE_KINDS
+from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.traits import eyes_drawn_round
 from kitshot.persistence import photo_index, player_queries
 from kitshot.persistence.jobs import load_career
@@ -209,6 +210,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             d=detail,
             club_back=club_back,
             p=p,
+            human_manager=p["present"] and p["is_staff"] and p["staff_job"] == HUMAN_MANAGER_JOB,
             settings=settings,
             age_table=table_name(p["group_name"], bool(p["at_my_club"]), **audience(p)),
             next_portrait_gender=portrait_gender(p, settings),

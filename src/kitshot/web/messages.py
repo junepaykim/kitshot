@@ -326,6 +326,7 @@ JOB_REASONS = (
     (re.compile(r"changed club"), "club"),
     (re.compile(r"season outfit (?P<period>\d+/\d+)"), "season_outfit"),
     (re.compile(r"age band (?P<old>\S+) to (?P<new>\S+)"), "age"),
+    (re.compile(r"requested: studio drafts"), "studio"),
     (re.compile(r"requested: new face"), "new_face"),
     (re.compile(r"requested: new picture"), "new_picture"),
     (re.compile(r"requested: retry"), "retry"),

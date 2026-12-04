@@ -187,6 +187,7 @@ def _restore_selection(
     p: sqlite3.Row,
     *,
     lock: bool,
+    allow_current: bool = False,
 ) -> int:
     """Select a history master under the caller's write lock. Publish after commit."""
     data_dir = current.paths.data_dir
@@ -201,7 +202,7 @@ def _restore_selection(
             f"{p['name']} has no picture {image_id}", "no_image", name=p["name"], image=image_id
         )
     version = img["version"]
-    if img["is_current"]:
+    if img["is_current"] and not allow_current:
         raise ManualError(
             f"v{version} is already the current picture", "already_current", version=version
         )
@@ -210,8 +211,8 @@ def _restore_selection(
     band = age_wording(p["age"], group, bool(p["at_my_club"]), current.age, **audience(p))
     conn.execute(
         "UPDATE images SET is_current = 0, published_path = NULL"
-        " WHERE career_id = ? AND unique_id = ? AND is_current = 1",
-        (career_id, uid),
+        " WHERE career_id = ? AND unique_id = ? AND is_current = 1 AND id != ?",
+        (career_id, uid, image_id),
     )
     conn.execute(
         "UPDATE images SET is_current = 1, published_path = NULL, restored_at = ?,"
@@ -291,41 +292,55 @@ def pick_candidate(
                 version=img["version"],
             )
         version = img["version"]
-        check = image_checks.json_record(img["check_result"]) or {}
-        cand = image_checks.candidate(check, attempt, index)
-        if cand is None:
-            raise ManualError(
-                f"v{version} has no candidate {attempt}/{index}", "no_candidate", version=version
-            )
-        master = img["master_path"]
-        source = image_checks.source_path(master, version, cand) if master else None
-        if (
-            not image_checks.passed(check)
-            or not image_checks.passed(cand)
-            or not source
-            or master.endswith("-rejected.png")
-        ):
-            raise ManualError(
-                "that candidate failed the quality check; it is never published",
-                "candidate_failed",
-            )
-        chosen = check.get("chosen")
-        if not isinstance(chosen, dict) or chosen.get("seed") != img["seed"]:
-            raise ManualError("invalid selected candidate", "candidate_failed")
-        if (chosen.get("attempt"), chosen.get("index")) != (attempt, index):
-            _choose(conn, data_dir, marker, img, check, cand, source)
-        elif not image_checks.selected_master_passed(
-            img, check, image_checks.json_record(img["render"]), data_dir
-        ):
-            raise ManualError("the selected master failed the quality check", "candidate_failed")
-        elif img["published_path"] is not None:
-            raise ManualError(
-                f"that candidate is already v{version}'s picture",
-                "already_picked",
-                version=version,
-            )
+        _pick_checked_candidate(conn, data_dir, marker, img, attempt, index, refuse_published=True)
     report = publish_pack(conn, current, career_id, career_key, read_settings=read_settings)
     return Picked(version, report)
+
+
+def _pick_checked_candidate(
+    conn: sqlite3.Connection,
+    data_dir: Path,
+    marker: Path,
+    img: sqlite3.Row,
+    attempt: int,
+    index: int,
+    *,
+    refuse_published: bool,
+) -> None:
+    version = img["version"]
+    check = image_checks.json_record(img["check_result"]) or {}
+    cand = image_checks.candidate(check, attempt, index)
+    if cand is None:
+        raise ManualError(
+            f"v{version} has no candidate {attempt}/{index}", "no_candidate", version=version
+        )
+    master = img["master_path"]
+    source = image_checks.source_path(master, version, cand) if master else None
+    if (
+        not image_checks.passed(check)
+        or not image_checks.passed(cand)
+        or not source
+        or master.endswith("-rejected.png")
+    ):
+        raise ManualError(
+            "that candidate failed the quality check; it is never published",
+            "candidate_failed",
+        )
+    chosen = check.get("chosen")
+    if not isinstance(chosen, dict) or chosen.get("seed") != img["seed"]:
+        raise ManualError("invalid selected candidate", "candidate_failed")
+    if (chosen.get("attempt"), chosen.get("index")) != (attempt, index):
+        _choose(conn, data_dir, marker, img, check, cand, source)
+    elif not image_checks.selected_master_passed(
+        img, check, image_checks.json_record(img["render"]), data_dir
+    ):
+        raise ManualError("the selected master failed the quality check", "candidate_failed")
+    elif refuse_published and img["published_path"] is not None:
+        raise ManualError(
+            f"that candidate is already v{version}'s picture",
+            "already_picked",
+            version=version,
+        )
 
 
 def _choose(

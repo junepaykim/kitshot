@@ -26,12 +26,17 @@ from kitshot.web.filters import GALLERY_SORTS, GalleryFilter
 
 
 def manager_cards(
-    conn: sqlite3.Connection, career: Career, settings: Settings, *, uid: int | None = None
+    conn: sqlite3.Connection,
+    career: Career,
+    settings: Settings,
+    *,
+    uid: int | None = None,
+    studio: bool = False,
 ) -> list[dict[str, Any]]:
     cards = []
-    for person in club_queries.human_managers(conn, career.id, settings.paths.data_dir):
-        if uid is not None and person["unique_id"] != uid:
-            continue
+    for person in club_queries.human_managers(
+        conn, career.id, settings.paths.data_dir, uid=uid, studio=studio
+    ):
         publication = manager_portrait.publication_state(
             conn, settings, career, person["unique_id"]
         )
@@ -112,10 +117,13 @@ def player_detail(
         dict(j, display_kind=display_job_kind(j["kind"], j["manual"]))
         for j in conn.execute(
             "SELECT id, kind, group_name, manual, status, reason, attempts, error, created_at,"
-            " updated_at FROM jobs WHERE career_id = ? AND unique_id = ? ORDER BY id DESC LIMIT 20",
+            " drafts, updated_at FROM jobs WHERE career_id = ? AND unique_id = ? ORDER BY id DESC LIMIT 20",
             (career_id, uid),
         )
     ]
+    player["drafts"] = next(
+        (j["drafts"] for j in jobs if j["status"] in ("queued", "running")), None
+    )
     # Each expression the personality favours, with the attribute ends that favour it, in
     # LEANS order: [{"expression": "confident", "reasons": [{"attribute", "high"}, ...]}].
     leans: dict[str, list[dict[str, Any]]] = {}
@@ -179,7 +187,7 @@ def queue(conn: sqlite3.Connection, career_id: int, limit: int = 15) -> list[dic
             "SELECT j.id, j.unique_id, j.kind, j.group_name, j.manual, j.tier, j.status, j.reason,"
             " j.skipped,"
             " p.name, p.at_my_club, p.is_staff, p.media_role, p.female, c.gender AS club_gender,"
-            " c.name AS club, i.master_path, i.model, i.gender FROM jobs j"
+            " c.name AS club, i.master_path, i.model, i.gender, j.drafts FROM jobs j"
             " JOIN players p ON p.career_id = j.career_id AND p.unique_id = j.unique_id"
             " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
             " LEFT JOIN images i ON i.career_id = j.career_id AND i.unique_id = j.unique_id"
