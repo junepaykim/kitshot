@@ -301,7 +301,19 @@ CREATE INDEX players_my_club ON players (career_id, unique_id)
 """
 )
 
-GOLDEN_SCHEMA = SCHEMA_V22.replace(
+SCHEMA_V23 = SCHEMA_V22.replace(
     "CHECK (media_role IN ('journalist', 'press officer'))",
     "CHECK (media_role IN ('journalist', 'press officer', 'personal assistant'))",
 ).replace("media_role = 'press officer'", "media_role IN ('press officer', 'personal assistant')")
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V23
+    + """
+ALTER TABLE players ADD COLUMN outfit_cadence INTEGER NOT NULL DEFAULT 0
+    CHECK (outfit_cadence IN (0, 2, 3));
+ALTER TABLE players ADD COLUMN staff_team_slot INTEGER;
+ALTER TABLE careers ADD COLUMN season_year INTEGER;
+ALTER TABLE careers ADD COLUMN season_first TEXT;
+ALTER TABLE careers ADD COLUMN season_last TEXT;
+"""
+)

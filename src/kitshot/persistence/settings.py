@@ -55,6 +55,7 @@ from kitshot.core.settings_values import (
     Newgen,
     NoPhotoSettings,
     NotificationSettings,
+    OutfitSettings,
     Paths,
     PersonalitySettings,
     PictureSettings,
@@ -210,6 +211,7 @@ def _load_defaults(path: Path | None) -> tuple[dict[str, Any], dict[str, str], b
     legacy_mens_only = values.pop("eligibility.mens_football_only", True)
     values.setdefault("eligibility.football", "men" if legacy_mens_only is not False else "all")
     values.setdefault("staff.include_human_manager", False)
+    values.setdefault("outfits.seasonal", False)
     values.setdefault("facepacks.ignore_at_my_club", False)
     values.setdefault("render.unet_cpu_offload", False)
     explicit_tagger = _TAGGER in values
@@ -506,6 +508,7 @@ def build_settings(
         staff=StaffSettings(
             enabled=v["staff.enabled"], include_human_manager=v["staff.include_human_manager"]
         ),
+        outfits=OutfitSettings(seasonal=v["outfits.seasonal"]),
         no_photo=NoPhotoSettings(enabled=v["no_photo.enabled"]),
         facepacks=FacepackSettings(ignore_at_my_club=v["facepacks.ignore_at_my_club"]),
         media=MediaSettings(

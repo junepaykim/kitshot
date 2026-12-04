@@ -63,6 +63,7 @@ TABS: dict[str, tuple[str, ...]] = {
 who is picked; how pictures are drawn; who else gets one; how people look (Appearance, D10,
 Phase 17l); how Kitshot runs. Who counts ("eligibility") opens Cutoffs (Phase 17k)."""
 KEY_SECTIONS: dict[str, str] = {
+    "outfits.seasonal": "staff",
     "eligibility.football": "cutoffs",
     "eligibility.loaned_out_at_my_club": "cutoffs.my_club",
     "notifications.new_pictures": "schedule",
@@ -93,6 +94,7 @@ LABELLED_IN_FULL = frozenset(
         "cutoffs.light_below",
         "staff.enabled",
         "staff.include_human_manager",
+        "outfits.seasonal",
         "no_photo.enabled",
         "facepacks.ignore_at_my_club",
         "media.journalists",

@@ -182,6 +182,32 @@ def test_a_preset_is_one_named_change_that_one_undo_reverts(
     assert r.headers["location"].startswith("/settings/advanced?msg=")
 
 
+def test_seasonal_outfits_share_labels_and_history(client: TestClient, config_file: Path) -> None:
+    key = "outfits.seasonal"
+    for path in ("/settings/basic", "/club?tab=staff"):
+        for headers, label, help_text in [
+            (
+                {},
+                "Seasonal outfits for familiar staff and journalists",
+                "Staff and journalists you meet often at your club appear in two or three outfits a season.",
+            ),
+            (
+                KOREAN_WINDOWS,
+                "자주 보는 스탭/기자 착장 변화 적용",
+                "게임에서 자주 만나는 내 구단 스탭과 기자가 한 시즌에 두세 가지 착장으로 등장합니다.",
+            ),
+        ]:
+            page = client.get(path, headers=headers).text
+            assert label in page and f'aria-label="{help_text}"' in page
+            assert re.search(rf'<input type="checkbox" name="{key}"[^>]*>', page)
+    assert values(config_file)[key] is False
+    assert client.post("/settings/save", data={key: "on"}).json()["ok"]
+    assert values(config_file)[key] is True
+    for action, expected in [("undo", False), ("redo", True)]:
+        assert client.post("/settings", data={"action": action}).status_code == 303
+        assert values(config_file)[key] is expected
+
+
 def test_a_threshold_set_by_hand_shows_no_preset(client: TestClient) -> None:
     assert client.post("/settings/save", data={"cutoffs.everywhere.b_pa": "149"}).json()["ok"]
     page = client.get("/settings").text

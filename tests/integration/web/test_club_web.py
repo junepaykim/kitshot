@@ -846,7 +846,7 @@ def test_all_policy_forms_separate_scopes_and_save_each_section(env: Env) -> Non
 @pytest.mark.parametrize(
     ("tab", "section_keys"),
     [
-        ("staff", {"staff.enabled", "staff.include_human_manager"}),
+        ("staff", {"staff.enabled", "staff.include_human_manager", "outfits.seasonal"}),
         ("alumni", {"cutoffs.my_club.academy_alumni"}),
     ],
 )
@@ -953,6 +953,7 @@ def test_policy_persists_with_history_undo_and_no_clobber(env: Env) -> None:
             "career_id": cid,
             "staff.enabled": "on",
             "staff.include_human_manager": "on",
+            "outfits.seasonal": "on",
             "next": "/club?tab=staff",
         },
     )
@@ -963,6 +964,7 @@ def test_policy_persists_with_history_undo_and_no_clobber(env: Env) -> None:
         s = load_settings(conn, env.config)
         assert s.staff.enabled is True
         assert s.staff.include_human_manager is True
+        assert s.outfits.seasonal is True
         assert env.one("SELECT group_name FROM players WHERE unique_id = ?", HUMAN_MGR) == "a"
     finally:
         conn.close()

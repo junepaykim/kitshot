@@ -20,6 +20,7 @@ from typing import Any
 
 from kitshot.core.leagues import UEFA_CLUB_COMPETITIONS, domestic_membership, uefa_season
 from kitshot.core.records import (
+    Appointment,
     ClubRecord,
     CompetitionRules,
     Gender,
@@ -219,14 +220,21 @@ def convert_staff(
     """My club's staff and first-team managers of the supplied stable club IDs."""
     seen: set[int] = set()
     out: list[StaffRecord] = []
+    appointments: dict[int, list[Appointment]] = defaultdict(list)
     for s in staff:
         mine = s.club_uid == club_uid
+        slot = getattr(s, "team_slot", None)
         league_manager = (
             uid_map.get(s.club_uid) in manager_club_ids
-            and getattr(s, "team_slot", None) == 0
+            and slot == 0
             and is_first_team_manager(staff_job(s.job))
         )
-        if not (mine or league_manager) or s.unique_id is None or s.unique_id in seen:
+        if not (mine or league_manager) or s.unique_id is None:
+            continue
+        job = staff_job(s.job)
+        if mine:
+            appointments[s.unique_id].append(Appointment(job, slot))
+        if s.unique_id in seen:
             continue
         seen.add(s.unique_id)
         age = s.age
@@ -240,7 +248,8 @@ def convert_staff(
                 birth_date=s.birth_date,
                 age=age,
                 club_id=uid_map.get(s.club_uid, s.club_uid),
-                job=staff_job(s.job),
+                job=job,
+                team_slot=slot,
                 ca=ability.current if ability is not None else None,
                 pa=ability.potential if ability is not None else None,
                 club_join_date=s.contract_start,
@@ -249,7 +258,7 @@ def convert_staff(
                 nation=nation_of(getattr(s, "nation_id", None), nations),
             )
         )
-    return tuple(out)
+    return tuple(replace(s, appointments=tuple(appointments.get(s.unique_id, ()))) for s in out)
 
 
 def convert_media(
@@ -366,10 +375,12 @@ def convert_fixtures(
     uid_map: Mapping[int, int],
     comp_keys: Mapping[int, int],
     game_date: date | None = None,
-) -> tuple[dict[int, dict[int, int]], dict[int, int]]:
+    managed_uid: int | None = None,
+) -> tuple[dict[int, dict[int, int]], dict[int, int], dict[int, tuple[date, date]]]:
     """First-team fixtures in the current UEFA edition or each other competition's latest
-    season, and the start year of the selected fixtures where known."""
+    season, its start year, and the managed first team's dates in that same season."""
     by_season: dict[int, dict[int, Counter[int]]] = defaultdict(lambda: defaultdict(Counter))
+    dates: dict[tuple[int, int], tuple[date, date]] = {}
     edition = uefa_season(game_date)
     for f in fixtures:
         if f.competition_id is None or f.competition_id not in comp_keys:
@@ -382,9 +393,13 @@ def convert_fixtures(
         for uid, slot in ((f.home_club_uid, f.home_team_slot), (f.away_club_uid, f.away_team_slot)):
             if uid is not None and uid in uid_map and slot in _FIRST_TEAM_SLOTS:
                 counts[uid_map[uid]] += 1
+                if uid == managed_uid and slot == 0 and f.date is not None:
+                    first, last = dates.get((cid, season), (f.date, f.date))
+                    dates[cid, season] = min(first, f.date), max(last, f.date)
     counts = {cid: dict(seasons[max(seasons)]) for cid, seasons in by_season.items()}
     latest = {cid: max(seasons) for cid, seasons in by_season.items() if max(seasons) >= 0}
-    return counts, latest
+    bounds = {cid: dates[cid, year] for cid, year in latest.items() if (cid, year) in dates}
+    return counts, latest, bounds
 
 
 def read_league_rules(save: Any) -> CompetitionRules:
@@ -413,11 +428,13 @@ class Leagues:
     clubs: dict[int, ClubRecord]
     uid_map: dict[int, int]
     """Save-local club uid to stable ID; the same for every opening of one file."""
+    managed_uid: int | None
     tables: tuple[LeagueTableRecord, ...] = ()
     fixture_counts: dict[int, dict[int, int]] = field(default_factory=dict)
     fixture_seasons: dict[int, int] = field(default_factory=dict)
     competitions_read: bool = False
     notes: tuple[str, ...] = ()
+    fixture_bounds: dict[int, tuple[date, date]] = field(default_factory=dict)
 
 
 def game_db_borrowed(save: Any) -> ExitStack:
@@ -446,17 +463,23 @@ def read_leagues(save: Any, fmsave: Any) -> Leagues:
     comp_keys: dict[int, int] | None = None
     with game_db_borrowed(save):
         clubs, uid_map = convert_clubs(save.clubs())
+        managed = list(save.managed_clubs())
+        managed_uid = managed[0].club_uid if managed else None
+        if len(managed) > 1:
+            notes.append(f"{len(managed)} managed clubs; using the first")
         try:
             comp_keys = {c.id: competition_key(c.database_id, c.id) for c in save.competitions()}
         except fmsave.FmsaveError as exc:
             notes.append(f"competition data unavailable, {kept}: {exc}")
-    leagues = Leagues(clubs, uid_map)
+    leagues = Leagues(clubs, uid_map, managed_uid)
     if comp_keys is None:
         return replace(leagues, notes=tuple(notes))
     # Outside the borrow: the fixtures stream the span once the game database is let go of,
     # so the two are never held at once.
     try:
-        counts, seasons = convert_fixtures(save.fixtures(), uid_map, comp_keys, save.info.game_date)
+        counts, seasons, bounds = convert_fixtures(
+            save.fixtures(), uid_map, comp_keys, save.info.game_date, managed_uid
+        )
     except fmsave.FmsaveError as exc:
         notes.append(f"fixtures unavailable, {kept}: {exc}")
         return replace(leagues, notes=tuple(notes))
@@ -465,7 +488,15 @@ def read_leagues(save: Any, fmsave: Any) -> Leagues:
         tables = convert_league_tables(save.league_tables(), uid_map, comp_keys)
     except fmsave.FmsaveError as exc:
         notes.append(f"league tables unavailable, so leagues come from fixtures: {exc}")
-    return Leagues(clubs, uid_map, tables, counts, seasons, True, tuple(notes))
+    return replace(
+        leagues,
+        tables=tables,
+        fixture_counts=counts,
+        fixture_seasons=seasons,
+        competitions_read=True,
+        notes=tuple(notes),
+        fixture_bounds=bounds,
+    )
 
 
 class FmsaveDataSource:
@@ -563,11 +594,8 @@ class FmsaveDataSource:
                 ):
                     player_first_names.setdefault(p.unique_id, name)
             del raw_players
-            managed = list(save.managed_clubs())
-            managed_id = uid_map.get(managed[0].club_uid) if managed else None
-
-            if len(managed) > 1:
-                notes.append(f"{len(managed)} managed clubs; using the first")
+            managed_uid = leagues.managed_uid
+            managed_id = uid_map.get(managed_uid) if managed_uid is not None else None
             notes += leagues.notes
             rules: CompetitionRules | None = None
             try:
@@ -589,13 +617,13 @@ class FmsaveDataSource:
             staff: tuple[StaffRecord, ...] = ()
             staff_read = True
             first_names: dict[int, str | None] = {}
-            if managed:
+            if managed_uid is not None:
                 try:
                     all_staff = list(save.staff())
                     staff = convert_staff(
                         all_staff,
                         uid_map,
-                        managed[0].club_uid,
+                        managed_uid,
                         info.game_date,
                         manager_club_ids=domestic.club_ids,
                         nations=nations,
@@ -615,7 +643,7 @@ class FmsaveDataSource:
             try:
                 media, female, player_female = read_people(
                     save,
-                    managed[0].club_uid if managed else None,
+                    managed_uid,
                     managed_id,
                     first_names,
                     info.game_date,
@@ -654,6 +682,7 @@ class FmsaveDataSource:
             league_tables=leagues.tables,
             fixture_counts=leagues.fixture_counts,
             fixture_seasons=leagues.fixture_seasons,
+            fixture_bounds=leagues.fixture_bounds,
             competition_rules=rules,
             read_domestic=domestic,
             staff=staff,

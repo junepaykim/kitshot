@@ -7,12 +7,12 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
-from fixtures.db.schema_v20 import GOLDEN_SCHEMA, SCHEMA_V20, normalized_sql
+from fixtures.db.schema_v20 import GOLDEN_SCHEMA, SCHEMA_V20, SCHEMA_V23, normalized_sql
 from fixtures.db.v18 import install_v18, populate_v18
 
 from kitshot.persistence import db
 
-EXPECTED_USER_VERSION = 23
+EXPECTED_USER_VERSION = 24
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -83,7 +83,42 @@ def test_v18_upgrade_matches_fresh_schema_and_preserves_rows(
             assert dict(row) == expected, table
 
 
-@pytest.mark.parametrize("version", [1, 17, 24, 25])
+def test_v23_upgrade_adds_empty_facts_and_preserves_rows(tmp_path: Path, conn: sqlite3.Connection):
+    path = tmp_path / "synthetic-v23.db"
+    with closing(sqlite3.connect(path)) as old:
+        old.executescript(SCHEMA_V23)
+        old.executescript("PRAGMA user_version = 23; PRAGMA foreign_keys = ON;")
+        populate_v18(old)
+        old.execute(
+            "INSERT INTO image_masks (image_id, master_path, model, status)"
+            " SELECT id, master_path, 'test', 'queued' FROM images"
+        )
+        old.commit()
+        old.row_factory = sqlite3.Row
+        saved = {
+            table: dict(old.execute(f"SELECT * FROM {table}").fetchone())
+            for table in ("players", "careers", "jobs", "images", "image_masks")
+        }
+
+    with closing(db.connect(path)) as upgraded:
+        assert db.schema_version(upgraded) == 24
+        assert _schema(upgraded) == _schema(conn)
+        for table, row in saved.items():
+            assert dict(upgraded.execute(f"SELECT {', '.join(row)} FROM {table}").fetchone()) == row
+        assert tuple(
+            upgraded.execute("SELECT outfit_cadence, staff_team_slot FROM players").fetchone()
+        ) == (0, None)
+        assert tuple(
+            upgraded.execute(
+                "SELECT season_year, season_first, season_last FROM careers"
+            ).fetchone()
+        ) == (None, None, None)
+        with pytest.raises(sqlite3.IntegrityError):
+            upgraded.execute("UPDATE players SET outfit_cadence = 1")
+        assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+@pytest.mark.parametrize("version", [1, 17, 25, 26])
 def test_connect_rejects_unsupported_version(tmp_path: Path, version: int) -> None:
     path = tmp_path / "unsupported.db"
     with closing(sqlite3.connect(path)) as existing:

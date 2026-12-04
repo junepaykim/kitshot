@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from support.fmsave import UID_MAP, coded, fm_staff
 
-from kitshot.core.records import Gender, Personality
+from kitshot.core.records import Appointment, Gender, Personality
 from kitshot.datasource.fmsave_source import (
     FmsaveDataSource,
     club_gender,
@@ -197,9 +197,17 @@ def test_league_tables_keep_first_team_rows() -> None:
     assert out[1].competition_id is None
 
 
-def fixture(comp: int | None, season: int | None, home: int, away: int, slots=(0, 0)) -> NS:
+def fixture(
+    comp: int | None,
+    season: int | None,
+    home: int,
+    away: int,
+    slots=(0, 0),
+    day: date | None = None,
+) -> NS:
     return NS(
         competition_id=comp,
+        date=day,
         season_start_year=season,
         home_club_uid=home,
         away_club_uid=away,
@@ -218,7 +226,7 @@ def test_fixtures_count_first_team_games_in_the_latest_season() -> None:
         fixture(None, 2026, 10, 11),  # no competition
         fixture(9999, 2026, 10, 11),  # competition not in the table
     ]
-    out, seasons = convert_fixtures(fixtures, UID_MAP, {6601: 2000132563, 7233: 2000315308})
+    out, seasons, _ = convert_fixtures(fixtures, UID_MAP, {6601: 2000132563, 7233: 2000315308})
     assert out == {2000132563: {1010: 3, 1011: 2}, 2000315308: {1010: 1, 1012: 1}}
     # The season the counts are from; none where the fixtures store none.
     assert seasons == {2000132563: 2026}
@@ -243,7 +251,7 @@ def test_uefa_fixtures_use_the_save_edition_before_discarding_other_seasons(
         fixture(8, 2026, 10, 11),
         fixture(8, 2027, 11, 12),
     ]
-    counts, years = convert_fixtures(fixtures, UID_MAP, {7: ucl, 8: league}, game_date)
+    counts, years, _ = convert_fixtures(fixtures, UID_MAP, {7: ucl, 8: league}, game_date)
     assert counts.get(ucl, {}) == uefa_counts
     assert years.get(ucl) == edition
     assert counts[league] == {1011: 1, 1012: 1} and years[league] == 2027
@@ -258,9 +266,10 @@ def test_staff_job_in_words() -> None:
 def test_convert_staff_keeps_one_club_and_each_person_once() -> None:
     staff = convert_staff(
         [
-            fm_staff(3001),
+            fm_staff(3001, team_slot=1),
             fm_staff(3002, club_uid=11),  # another club: not read
-            fm_staff(3001, name="Repeat"),  # a second row for the same person
+            fm_staff(3001, name="Repeat", job=coded("CHIEF_SCOUT"), team_slot=0),
+            fm_staff(3001, club_uid=11, job=coded("CHAIRPERSON"), team_slot=0),
             fm_staff(None),  # no unique ID
             fm_staff(
                 3003,
@@ -279,6 +288,12 @@ def test_convert_staff_keeps_one_club_and_each_person_once() -> None:
     coach, me = staff
     assert (coach.club_id, coach.job, coach.ca, coach.pa) == (1010, "assistant manager", 55, 70)
     assert coach.club_join_date == date(2025, 6, 1) and coach.name == "Rhys Morris"
+    assert coach.team_slot == 1
+    assert coach.appointments == (
+        Appointment("assistant manager", 1),
+        Appointment("chief scout", 0),
+    )
+    assert me.team_slot is None and me.appointments == (Appointment("manager", None),)
     assert me.is_human_manager and me.ca is None and me.pa is None
     assert me.age == 48  # from the birth date when the save has no age
 
@@ -493,12 +508,51 @@ def test_the_leagues_are_let_go_of_before_the_people_are_read(
 
     monkeypatch.setattr(fmsave, "open", fake_open)
     snap = FmsaveDataSource().load(Path("Career.fm"))
-    first = ["open 1", "clubs 1", "competitions 1", "fixtures 1", "league_tables 1", "close 1"]
-    second = ["open 2", "nations 2", "players 2", "managed_clubs 2", "staff 2", "close 2"]
+    first = [
+        "open 1",
+        "clubs 1",
+        "managed_clubs 1",
+        "competitions 1",
+        "fixtures 1",
+        "league_tables 1",
+        "close 1",
+    ]
+    second = ["open 2", "nations 2", "players 2", "staff 2", "close 2"]
     assert events == first + second
     assert snap.fixture_counts == {11: {1010: 1, 1011: 1}} and snap.league_tables
     assert snap.domestic.club_ids == {1010, 1011} == {s.club_id for s in snap.staff}
     assert [p.unique_id for p in snap.players] == [2_002_100_000]
+
+
+def test_snapshot_bounds_select_my_first_team_in_each_competitions_latest_season(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save = _league_save(monkeypatch)
+    monkeypatch.setattr(
+        save, "competitions", lambda: [NS(id=i, database_id=i + 100) for i in (7, 8, 9)]
+    )
+    first, last = date(2026, 8, 12), date(2027, 5, 10)
+    other = date(2027, 6, 30)
+    monkeypatch.setattr(
+        save,
+        "fixtures",
+        lambda: [
+            fixture(7, 2026, 11, 10, day=last),
+            fixture(7, 2025, 10, 11, day=date(2025, 6, 1)),
+            fixture(7, 2026, 10, 11, day=first),
+            fixture(7, 2026, 10, 11),  # undated
+            fixture(7, 2026, 11, 10, slots=(0, 1), day=other),
+            fixture(7, 2026, 11, 12, day=other),
+            fixture(8, 2026, 10, 12, day=other),
+            fixture(9, 2025, 10, 12, day=first),
+            fixture(9, 2026, 11, 12, day=last),  # no managed fixtures in the selected season
+        ],
+    )
+    _patch_open(monkeypatch, save)
+    assert FmsaveDataSource().load(Path("Career.fm")).fixture_bounds == {
+        107: (first, last),
+        108: (other, other),
+    }
 
 
 def _fail(message: str):  # type: ignore[no-untyped-def]

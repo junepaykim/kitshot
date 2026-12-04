@@ -316,6 +316,11 @@ class StaffSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class OutfitSettings:
+    seasonal: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class MediaSettings:
     """Journalists and press officers, drawn once at group B."""
 
@@ -476,3 +481,4 @@ class Settings:
     """Keys whose value comes from the database rather than the defaults file."""
     defaults_path: Path | None = field(default=None, compare=False, repr=False)
     """The configuration to reopen on another connection or process."""
+    outfits: OutfitSettings = OutfitSettings()

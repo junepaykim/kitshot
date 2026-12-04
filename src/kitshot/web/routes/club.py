@@ -48,6 +48,7 @@ CLUB_POLICY_KEYS = frozenset(
         "cutoffs.my_club.academy_alumni",
         "staff.enabled",
         "staff.include_human_manager",
+        "outfits.seasonal",
         "facepacks.ignore_at_my_club",
     }
 )

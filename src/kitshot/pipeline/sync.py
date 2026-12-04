@@ -562,6 +562,25 @@ def run_sync(
                 (save_mtime, save_mtime, career.id),
             )
         stats = prepared.apply(conn, sync_id)
+        if snapshot.competitions_read:
+            # My league can span several competitions: take the one with the managed first
+            # team's dated fixtures and the most of them, then the lowest ID.
+            my_club = snapshot.managed_club_id
+            dated = [c for c in snapshot.domestic.competition_ids if c in snapshot.fixture_bounds]
+            league = min(
+                dated,
+                key=lambda c: (-snapshot.fixture_counts.get(c, {}).get(my_club, 0), c),
+                default=None,
+            )
+            year = snapshot.fixture_seasons.get(league) if league is not None else None
+            bounds = snapshot.fixture_bounds.get(league) if league is not None else None
+            season = (
+                (year, *map(_iso, bounds)) if year is not None and bounds else (None, None, None)
+            )
+            conn.execute(
+                "UPDATE careers SET season_year = ?, season_first = ?, season_last = ? WHERE id = ?",
+                (*season, career.id),
+            )
         league_stats.store(
             conn,
             career.id,

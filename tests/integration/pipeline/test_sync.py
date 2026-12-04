@@ -33,7 +33,7 @@ from factories import (
 
 from kitshot.core.domain import ACTIVE_JOB_STATUSES
 from kitshot.core.planner import TIER_B, TIER_C
-from kitshot.core.records import Gender, PlayerRecord, Snapshot
+from kitshot.core.records import Appointment, Gender, PlayerRecord, Snapshot
 from kitshot.core.traits import personality_from_json
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
 from kitshot.persistence import db
@@ -1262,6 +1262,62 @@ def test_staff_stay_as_they_were_when_the_staff_reader_failed(
     sync(conn, snapshot(world(), staff=(), staff_read=False), settings)
     assert player_row(conn, COACH)["present"] and player_row(conn, COACH)["group_name"] == "a"
     assert COACH in jobs_of(conn)
+
+
+def test_sync_stores_outfit_facts_without_scheduling_a_picture(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    from factories import media_person
+
+    staff = replace(staff_member(COACH, job="coach"), team_slot=1)
+    snap = snapshot(
+        staff=[staff], media=[media_person(7001, role="press officer", club_id=MY_CLUB)]
+    )
+    sync(conn, snap, settings)
+    add_image(conn, COACH, "a", MY_CLUB, jobs_of(conn)[COACH][2])
+    settings = set_override(conn, "outfits.seasonal", True)
+    promoted = replace(staff, appointments=(Appointment("coach", 1), Appointment("head physio", 0)))
+    sync(conn, replace(snap, staff=(promoted,)), settings)
+
+    def facts(uid):
+        row = player_row(conn, uid)
+        return row["outfit_cadence"], row["staff_team_slot"], row["group_name"]
+
+    assert facts(COACH) == (3, 1, "a")
+    assert facts(7001) == (3, None, "b")
+    assert player_row(conn, COACH)["staff_job"] == "coach"
+    assert COACH not in jobs_of(conn)
+    sync(conn, replace(snap, staff_read=False, staff=(), media_read=False, media=()), settings)
+    assert facts(COACH) == (3, 1, "a")
+    assert facts(7001) == (3, None, "b")
+    sync(conn, snap, settings)
+    assert facts(COACH) == (0, 1, "a")
+
+
+def test_sync_stores_only_resolved_league_dates_and_keeps_them_on_read_failure(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    first, last = date(2026, 8, 1), date(2027, 5, 12)
+    snap = replace(
+        snapshot(fixture_seasons={MY_LEAGUE_COMP: 2026, CONTINENTAL_COMP: 2025}),
+        fixture_bounds={MY_LEAGUE_COMP: (first, last), CONTINENTAL_COMP: (first, first)},
+    )
+
+    def stored(s: Snapshot) -> tuple:
+        career = sync(conn, s, settings).career
+        return tuple(
+            conn.execute(
+                "SELECT season_year, season_first, season_last FROM careers WHERE id = ?",
+                (career.id,),
+            ).fetchone()
+        )
+
+    expected = (2026, first.isoformat(), last.isoformat())
+    assert stored(snap) == expected
+    assert stored(snapshot(competitions_read=False)) == expected
+    assert stored(replace(snap, league_tables=(), fixture_counts={})) == (None, None, None)
+    assert stored(snap) == expected
+    assert stored(replace(snap, fixture_bounds={})) == (None, None, None)
 
 
 RIVAL_MANAGER = NEWGEN + 102  # the first-team manager of a club in my league

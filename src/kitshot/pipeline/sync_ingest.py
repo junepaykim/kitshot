@@ -15,6 +15,7 @@ from kitshot.core.leagues import (
     clubs_in_competitions,
     continental_competitions,
 )
+from kitshot.core.outfits import outfits_per_season
 from kitshot.core.records import (
     CLUB_CHANGE_NUMBERS,
     HUMAN_MANAGER_JOB,
@@ -70,6 +71,8 @@ class _PlayerRow(NamedTuple):
     """The nation's database ID (core/nations.py); kept from an earlier sync when not read."""
     fm_skin_tone: int | None = None
     fm_hair_colour: int | None = None
+    staff_team_slot: int | None = None
+    outfit_cadence: int = 0
 
     def upsert_values(self, career_id: int, sync_id: int) -> tuple[int | str | None, ...]:
         return (career_id, *self[:_SYNC_STAMPS_AT], sync_id, sync_id, *self[_SYNC_STAMPS_AT:])
@@ -573,6 +576,8 @@ def _staff_rows(
                 present=1,
                 is_staff=1,
                 staff_job=HUMAN_MANAGER_JOB if s.is_human_manager else s.job,
+                staff_team_slot=s.team_slot,
+                outfit_cadence=outfits_per_season(s, my_club),
                 youth_team=0,
                 media_role=None,
                 local_media=0,
@@ -641,6 +646,7 @@ def _media_rows(
                 staff_job=None,
                 youth_team=0,
                 media_role=m.role,
+                outfit_cadence=outfits_per_season(m, my_club),
                 local_media=int(local),
                 female=None if m.female is None else int(m.female),
                 nation=_nation(m.nation, old),

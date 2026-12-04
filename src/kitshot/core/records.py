@@ -98,6 +98,12 @@ class PlayerRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class Appointment:
+    job: str | None
+    team_slot: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class StaffRecord:
     """A non-player on my club's staff or a first-team manager at another club in my league."""
 
@@ -122,6 +128,10 @@ class StaffRecord:
     nation: int | None = None
     """The game's editor database ID of the person's nation (core/nations.py names it); None
     where the save does not give it."""
+    team_slot: int | None = None
+    """Team slot of the first selected appointment, the row that supplies `job`."""
+    appointments: tuple[Appointment, ...] = ()
+    """All appointments at the managed club, in save order."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,6 +238,8 @@ class Snapshot:
     continental clubs and the other clubs' managers as the last sync stored them, rather than
     counting them as gone."""
     read_domestic: InitVar[DomesticMembership | None] = None
+    fixture_bounds: Mapping[int, tuple[date, date]] = field(default_factory=dict)
+    """First and last dated fixture of the managed first team in each selected season."""
     domestic: DomesticMembership = field(init=False, compare=False, repr=False)
     """The managed club's resolved division and pyramid for these competition records."""
 

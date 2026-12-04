@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_icons.html" import info as tip %}
 {% from "_page.html" import page_head %}
 {% macro policy_form(scope_id, label, classes) %}
   <form class="club-policy {{ classes }}" method="post" action="/club/policy" data-club-policy aria-labelledby="{{ scope_id }}">
@@ -10,12 +11,12 @@
     <span class="save-status small" data-club-policy-status role="status"></span>
   </form>
 {% endmacro %}
-{% macro policy_check(key, label) %}
+{% macro policy_check(key, label, field_tip="") %}
   <input type="hidden" name="original.{{ key }}" value="{{ 'on' if values[key] else 'off' }}">
   <label class="club-policy-check">
     <input type="hidden" name="{{ key }}" value="off">
     <input type="checkbox" name="{{ key }}" value="on" data-policy-input {{ "checked" if values[key] }}>
-    <span>{{ label }}</span>
+    <span>{{ label }}{% if field_tip %} {{ tip(field_tip) }}{% endif %}</span>
   </label>
 {% endmacro %}
 {% block title %}{{ t("club.title") }}{% endblock %}
@@ -95,7 +96,10 @@
       </label>
     {% endfor %}
     {% if f.tab in ("all", "staff") %}{{ policy_check("staff.enabled", t("club.policy_staff_enabled")) }}{% endif %}
-    {% if f.tab == "staff" %}{{ policy_check("staff.include_human_manager", t("club.policy_human_manager")) }}{% endif %}
+    {% if f.tab == "staff" %}
+      {{ policy_check("staff.include_human_manager", t("club.policy_human_manager")) }}
+      {{ policy_check("outfits.seasonal", t("settings.label_in.outfits.seasonal"), t("settings.field_tip.seasonal")) }}
+    {% endif %}
     {% if f.tab == "alumni" %}{{ policy_check("cutoffs.my_club.academy_alumni", t("club.policy_alumni")) }}{% endif %}
   {% endcall %}
 

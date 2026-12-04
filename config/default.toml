@@ -155,6 +155,9 @@ enabled = true
 # Include the human manager when staff portraits are enabled.
 include_human_manager = false
 
+[outfits]
+seasonal = false
+
 [media]
 # Journalists and press officers (user, 2026-11-13), read from the save by
 # src/kitshot/datasource/people.py. They are drawn once at group B quality, using [style]
