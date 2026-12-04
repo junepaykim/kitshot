@@ -55,7 +55,8 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
                pl.image_id, cp.digest, cp.published,
                (SELECT last.status FROM jobs last WHERE last.career_id=p.career_id
                 AND last.unique_id=p.unique_id ORDER BY last.id DESC LIMIT 1) IS 'failed',
-               (SELECT value FROM settings WHERE key='staff.include_human_manager')
+               (SELECT value FROM settings WHERE key='staff.include_human_manager'),
+               (SELECT value FROM settings WHERE key='staff.enabled')
         FROM players p
         LEFT JOIN clubs c ON c.career_id=p.career_id AND c.club_id=p.club_id
         LEFT JOIN jobs j ON j.career_id=p.career_id AND j.unique_id=p.unique_id

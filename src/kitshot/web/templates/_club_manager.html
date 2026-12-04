@@ -67,6 +67,7 @@
       <label class="club-policy-check"><input type="hidden" name="staff.include_human_manager" value="off">
         <input type="checkbox" name="staff.include_human_manager" value="on" data-policy-input {{ "checked" if values['staff.include_human_manager'] }}>
         {{ t("club.policy_human_manager") }}</label>
+      {% if not values['staff.enabled'] %}<span class="small muted">{{ t("manager.staff_off") }}</span>{% endif %}
       <noscript><button>{{ t("club.policy_save") }}</button></noscript>
       <span class="save-status small" data-club-policy-status role="status"></span>
     </form>

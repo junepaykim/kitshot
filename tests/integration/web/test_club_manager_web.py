@@ -553,3 +553,12 @@ def test_studio_http_selects_only_passing_drafts(world, client):
     assert "Applied to FM27" in client.get(path).text
     stale = client.post(path + "/choose", data=form, headers=JSON)
     assert stale.status_code == 400 and stale.json()["code"] == "picture_changed"
+
+
+def test_card_says_when_staff_pictures_are_off(world, client):
+    note = "is off, so nothing is drawn automatically."
+    before = live.manager_revision(world.conn, world.career.id)
+    assert note in client.get("/club").text
+    set_overrides(world.conn, {"staff.enabled": True}, world.config)
+    assert live.manager_revision(world.conn, world.career.id) != before
+    assert note not in client.get("/club").text
