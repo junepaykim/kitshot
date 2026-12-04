@@ -24,7 +24,8 @@ def _load(model: str) -> Masker:
     return create_masker(model, cpu_only=True)
 
 
-def _ready(model: str) -> bool:
+def model_ready(model: str) -> bool:
+    """Check the local model cache without loading the masker."""
     from kitshot.setup.models import status
 
     try:
@@ -41,7 +42,7 @@ class MaskProcessor:
     def __init__(
         self,
         factory: Callable[[str], Masker] = _load,
-        available: Callable[[str], bool] = _ready,
+        available: Callable[[str], bool] = model_ready,
     ) -> None:
         self._factory = factory
         self._available = available

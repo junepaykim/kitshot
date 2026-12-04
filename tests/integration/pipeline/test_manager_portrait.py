@@ -12,7 +12,7 @@ from PIL import Image
 from kitshot.core.job_records import JobFilter
 from kitshot.core.kit_values import ClubKits, Kit, KitTable
 from kitshot.core.manager_studio import StudioLook
-from kitshot.persistence import club_queries, jobs, portrait_locks, publication
+from kitshot.persistence import club_queries, jobs, masks, portrait_locks, publication
 from kitshot.pipeline import manager_portrait as manager
 from kitshot.pipeline import manual, publish
 from kitshot.pipeline.custom_portraits import clear_portrait, set_portrait
@@ -566,6 +566,51 @@ def test_studio_worker_choice_and_history(conn, studio_worker, monkeypatch):
         image(unchosen.image_id)["is_current"]
         and portrait_locks.image_id(conn, c.id, UID) == unchosen.image_id
     )
+
+
+@pytest.mark.parametrize(
+    ("background", "installed"),
+    [("cutout", True), ("gunzo", True), ("gunzo", False), ("studio", True)],
+)
+def test_only_selected_draft_masters_get_masks(
+    conn, studio_worker, monkeypatch, background, installed
+):
+    w, _, _ = studio_worker
+    c = w.career
+    w.settings = s = replace(w.settings, picture=replace(w.settings.picture, background=background))
+    monkeypatch.setattr("kitshot.setup.models.status", lambda _: Mock(ready=installed))
+
+    manager.draw_drafts(conn, c.id, UID, StudioLook(), 2, s)
+    image_id = w.run_job(w.preview(JobFilter(), 1)[0].job).image_id
+    assert conn.execute("SELECT count(*) FROM image_masks").fetchone()[0] == 0
+    original, check = conn.execute(
+        "SELECT master_path, check_result FROM images WHERE id=?", (image_id,)
+    ).fetchone()
+    chosen = json.loads(check)["chosen"]["index"]
+    alternate = 1 - chosen
+
+    def mask_paths():
+        return {row[0] for row in conn.execute("SELECT master_path FROM image_masks")}
+
+    # Select the alternate first. Its exported PNG is distinct from the automatic winner.
+    manager.choose_draft(conn, c.id, c.key, UID, image_id, 0, alternate, s, expected_current=None)
+    picked = conn.execute("SELECT master_path FROM images WHERE id=?", (image_id,)).fetchone()[0]
+    assert original != picked
+    eligible = background != "studio" and installed
+    assert mask_paths() == ({picked} if eligible else set())
+    manual.pick_candidate(conn, c.id, c.key, UID, 0, chosen, s)
+    assert mask_paths() == ({original} if eligible else set())
+    manager.choose_draft(
+        conn, c.id, c.key, UID, image_id, 0, alternate, s, expected_current=image_id
+    )
+    assert mask_paths() == ({picked} if eligible else set())
+    if eligible:
+        task = masks.claim(conn, c.id)
+        assert task and task.master == picked
+        manager.choose_draft(
+            conn, c.id, c.key, UID, image_id, 0, alternate, s, expected_current=image_id
+        )
+        assert masks.is_running(conn, task) and not masks.has_work(conn, c.id)
 
 
 def test_saved_look_applies_to_ordinary_jobs_and_empty_restores_prompt(conn, studio_worker, caplog):

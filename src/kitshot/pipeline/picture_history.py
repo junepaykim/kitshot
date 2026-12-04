@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from kitshot.core.age import age_wording, audience
-from kitshot.core.settings_values import Settings
-from kitshot.persistence import image_checks, jobs, portrait_locks
+from kitshot.core.settings_values import MASKED_BACKGROUNDS, Settings
+from kitshot.persistence import image_checks, jobs, masks, portrait_locks
 from kitshot.persistence.image_store import (
     manual_encode_lock,
     mark_manual_encoding,
@@ -28,6 +28,7 @@ from kitshot.pipeline.manual_common import (
     _require_ai_portrait,
     _require_idle,
 )
+from kitshot.pipeline.masking import model_ready
 from kitshot.pipeline.publish import PublishReport, publish_pack
 from kitshot.pipeline.reclassification import classify_and_plan
 
@@ -178,6 +179,18 @@ def restore_picture(
     return Restored(version, p["pin"] == "never", report)
 
 
+def _queue_held_mask(
+    conn: sqlite3.Connection, img: sqlite3.Row, master: str, settings: Settings
+) -> None:
+    # A held draft or locked alternative only becomes eligible for a mask when selected.
+    if (
+        img["held"]
+        and settings.picture.background in MASKED_BACKGROUNDS
+        and model_ready(masks.MODEL)
+    ):
+        masks.enqueue_new(conn, img["id"], master)
+
+
 def _restore_selection(
     conn: sqlite3.Connection,
     career_id: int,
@@ -220,6 +233,7 @@ def _restore_selection(
         " WHERE id = ?",
         (jobs.now(), group, p["club_id"], band, image_id),
     )
+    _queue_held_mask(conn, img, img["master_path"], current)
     if lock:
         portrait_locks.set_lock(conn, career_id, uid, image_id)
     else:
@@ -292,7 +306,10 @@ def pick_candidate(
                 version=img["version"],
             )
         version = img["version"]
-        _pick_checked_candidate(conn, data_dir, marker, img, attempt, index, refuse_published=True)
+        master = _pick_checked_candidate(
+            conn, data_dir, marker, img, attempt, index, refuse_published=True
+        )
+        _queue_held_mask(conn, img, master, current)
     report = publish_pack(conn, current, career_id, career_key, read_settings=read_settings)
     return Picked(version, report)
 
@@ -306,7 +323,7 @@ def _pick_checked_candidate(
     index: int,
     *,
     refuse_published: bool,
-) -> None:
+) -> str:
     version = img["version"]
     check = image_checks.json_record(img["check_result"]) or {}
     cand = image_checks.candidate(check, attempt, index)
@@ -330,7 +347,7 @@ def _pick_checked_candidate(
     if not isinstance(chosen, dict) or chosen.get("seed") != img["seed"]:
         raise ManualError("invalid selected candidate", "candidate_failed")
     if (chosen.get("attempt"), chosen.get("index")) != (attempt, index):
-        _choose(conn, data_dir, marker, img, check, cand, source)
+        return _choose(conn, data_dir, marker, img, check, cand, source)
     elif not image_checks.selected_master_passed(
         img, check, image_checks.json_record(img["render"]), data_dir
     ):
@@ -341,6 +358,7 @@ def _pick_checked_candidate(
             "already_picked",
             version=version,
         )
+    return master
 
 
 def _choose(
@@ -351,7 +369,7 @@ def _choose(
     check: dict[str, Any],
     cand: dict[str, Any],
     source: str,
-) -> None:
+) -> str:
     """Select the checked base candidate or the original (possibly detailed) automatic master."""
     version = img["version"]
     attempt, index, seed = cand["attempt"], cand["index"], cand["seed"]
@@ -407,6 +425,7 @@ def _choose(
         (master, seed, json.dumps(check), img["id"]),
     )
     mark_pictures_changed(conn, img["career_id"])
+    return master
 
 
 def _write_pick(
