@@ -3,6 +3,6 @@
 {% block title %}{{ t("nav.dashboard") }}{% endblock %}
 {% block head %}{{ page_head(t("nav.dashboard")) }}{% endblock %}
 {% block content %}
-{% include "_update.html" %}
+<div data-part="update-card">{% include "_update.html" %}</div>
 <div id="status" data-refresh="/status" data-topic="status" data-rev="{{ rev }}">{% include "_status.html" %}</div>
 {% endblock %}

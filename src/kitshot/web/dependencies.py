@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import closing
+from dataclasses import replace
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
@@ -20,6 +21,7 @@ from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import load_settings, load_settings_values, picture_background
 from kitshot.pipeline.manual import CareerChanged
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
+from kitshot.runtime.update_service import offer_state
 from kitshot.setup.hardware import Hardware
 from kitshot.web.context import AppContext
 
@@ -134,16 +136,23 @@ class AppDependencies:
         if self.ctx.updates is None:
             return None
         status = self.ctx.updates.status(enabled=enabled)
-        if self.ctx.install_update is not None:
-            how = "app"
+        if status.checkout:
+            how = "git"
         else:
-            how = "git" if status.checkout else "manual"
+            how = "app" if self.ctx.install_update is not None else "manual"
         checked = (
             time.strftime("%Y-%m-%d %H:%M", time.localtime(status.checked_at))
-            if status.checked_at
+            if status.checked_at is not None
             else None
         )
-        return {"status": status, "how": how, "checked": checked}
+        return {
+            "status": status,
+            "how": how,
+            "checked": checked,
+            "state": offer_state(status),
+            "settled": offer_state(replace(status, checking=False)),
+            "failed": status.error is not None,
+        }
 
     def settings_now(self, conn: sqlite3.Connection) -> Settings:
         return load_settings(conn, self.ctx.defaults_path)

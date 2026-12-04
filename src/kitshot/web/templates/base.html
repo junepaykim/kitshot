@@ -44,9 +44,7 @@
       </div>
       {% endif %}
     </div>
-    {% if update %}{% set u = update.status %}
-    <p class="side-version">{% if whats_new %}<button type="button" class="side-version-open muted" data-whats-new-open title="{{ tr('whats_new.open') }}">{{ t("side.version", version=u.current) }}</button>{% else %}<span class="muted">{{ t("side.version", version=u.current) }}</span>{% endif %}{% if u.offered and not u.checkout %} <a class="badge tone-accent" href="/#update" title="{{ tr('update.title', version=u.latest) }}">{{ t("side.update") }}</a>{% endif %}</p>
-    {% endif %}
+    <div data-part="side-update">{% include "_side_update.html" %}</div>
   </div>
 </aside>
 <main{% block main_class %}{% endblock %}>

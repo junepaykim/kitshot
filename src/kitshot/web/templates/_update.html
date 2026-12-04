@@ -1,5 +1,5 @@
 {# A newer Kitshot, offered on the dashboard (Phase 13) until it is installed or put off. #}
-{% if update and update.status.offered %}{% set u = update.status %}
+{% if update and update.settled == "available" %}{% set u = update.status %}
 <section class="card update" id="update">
   <h2>{{ t("update.title", version=u.latest) }}</h2>
   <p>{{ t("update.current", version=u.current) }} <a href="{{ u.page }}" target="_blank" rel="noopener noreferrer">{{ t("update.whats_new") }}</a></p>

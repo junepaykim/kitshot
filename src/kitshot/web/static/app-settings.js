@@ -184,9 +184,7 @@
       Object.entries(data.effective || {}).forEach(([key, value]) => {
         document.querySelectorAll(`[data-effective="${CSS.escape(key)}"]`).forEach((el) => { el.textContent = value; });
       });
-      Object.entries(data.parts || {}).forEach(([name, html]) => {
-        document.querySelectorAll(`[data-part="${CSS.escape(name)}"]`).forEach((el) => { el.innerHTML = html; });
-      });
+      applyParts(data.parts);
       if (data.parts && "tier-summary" in data.parts) {
         committedCounts = numbers()?.innerHTML;
         estimatesValid = true;

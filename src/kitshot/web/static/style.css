@@ -113,9 +113,15 @@ nav .count { margin-left: auto; }
             border-color: transparent; background: none; color: var(--fg); }
 .side-act:hover:not(:disabled) { border-color: var(--line); background: var(--row); }
 .side-act .icon { width: 16px; height: 16px; }
-.side-version { margin: 0; padding: 0 10px; display: flex; align-items: center; gap: 6px;
-                font-size: 12px; }
-.side-version .badge:hover { text-decoration: none; }
+.side-update-row, .side-update-note { padding-left: 11px; white-space: nowrap; font-size: 12px; }
+.side-update-row { height: 28px; display: flex; align-items: center; gap: 5px; }
+.side-update-note { height: 18px; }
+.side-update-row form { margin: 0; }
+.side-update-action { display: inline-flex; align-items: center; gap: 3px; padding: 3px 4px;
+                      border: 0; background: none; font: inherit; color: var(--fg); }
+.side-update-action:hover:not(:disabled) { background: var(--bg); text-decoration: none; }
+.side-update-action .icon { width: 14px; height: 14px; }
+.side-update-action.badge .icon { display: none; }
 .side-version-open { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
 .side-version-open:hover { color: var(--accent); text-decoration: underline; }
 main { padding: 16px 20px 48px; min-width: 0; max-width: 1500px; }
@@ -123,7 +129,17 @@ main { padding: 16px 20px 48px; min-width: 0; max-width: 1500px; }
 @media (max-width: 960px) {
   .shell { grid-template-columns: 60px minmax(0, 1fr); }
   .side { padding: 12px 8px; align-items: center; }
-  .side .label, .side-foot { display: none; }
+  .side .label, .side-card, .side-version, .side-update-note { display: none; }
+  .side-update-row { height: 36px; padding-left: 0; justify-content: center; }
+  .side-update-row .side-update-action { position: relative; justify-content: center;
+                                        width: 36px; height: 36px; background: none; }
+  .side-update-row .side-update-action:hover:not(:disabled) { background: var(--row); }
+  .side-update-row .side-update-action .icon { display: block; width: 20px; height: 20px; }
+  .side-update-row:is([data-state="available"], [data-state="deferred"]) .side-update-action::after {
+    content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px;
+    background: var(--muted); border-radius: 50%;
+  }
+  .side-update-row[data-state="available"] .side-update-action::after { background: var(--accent); }
   .brand { padding: 2px; }
   .side nav a { padding: 8px; justify-content: center; }
   nav .count { position: absolute; top: 0; right: -2px; margin: 0; }
@@ -136,6 +152,9 @@ main { padding: 16px 20px 48px; min-width: 0; max-width: 1500px; }
   .side { position: sticky; z-index: 5; height: auto; flex-direction: row; align-items: center;
           padding: 6px 10px; border-right: 0; border-bottom: 1px solid var(--line); overflow: visible; }
   .side nav { flex-direction: row; align-items: center; }
+  .side { gap: 4px; }
+  .side nav a { padding-inline: clamp(3px, 1vw, 8px); }
+  .side-foot { margin: 0 0 0 auto; }
   .nav-sep { width: 1px; height: 20px; margin: 0 4px; }
   main { padding: 12px 12px 40px; }
   main.fill { height: auto; }
@@ -533,6 +552,13 @@ button.reset-one:hover:not(:disabled) { color: var(--accent); border-color: var(
 .card.alert h2 { color: var(--bad); }
 .card.update { border-color: var(--accent); background: var(--accent-soft); }
 .card.update h2 { color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  #update:target, #update.update-revealed { animation: update-highlight 1.2s ease-out; }
+  @keyframes update-highlight {
+    from { box-shadow: 0 0 0 3px var(--accent); }
+    to { box-shadow: 0 0 0 0 transparent; }
+  }
+}
 
 /* Settings: saved as you go, with undo. On Advanced (Phase 17j) the tabs and the actions share
    one row; under it a quiet line says what the last save did and, while a setting differs from

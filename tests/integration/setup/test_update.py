@@ -836,9 +836,10 @@ def test_start_bat_updates_from_a_block_it_has_read_in_full() -> None:
 
 
 def test_the_check_record_is_plain_json(tmp_path: Path) -> None:
-    update.save_record(tmp_path, update.CheckRecord(1.5, None, "offline"))
+    update.save_record(tmp_path, update.CheckRecord(1.5, None, "offline", failed_at=2.5))
     assert json.loads(update.check_path(tmp_path).read_text(encoding="utf-8")) == {
         "checked_at": 1.5,
+        "failed_at": 2.5,
         "latest": None,
         "error": "offline",
         "dismissed": None,

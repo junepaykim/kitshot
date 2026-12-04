@@ -1,0 +1,13 @@
+{% if update %}{% set u = update.status %}
+<tr><th>{{ t("settings.info.version") }}</th><td>{{ u.current }}</td></tr>
+<tr id="update-state"><th>{{ t("settings.info.updates") }}</th><td>
+  {% if update.state == "checking" %}{{ t("settings.info.update_checking") }}
+  {% elif update.state in ("available", "deferred") %}{{ t("settings.info.update_available", version=u.latest, url=u.page) }}{% if update.state == "deferred" %} · {{ t("side.deferred") }}{% endif %}{% if update.failed %} · <span class="bad">{{ t("settings.info.update_failed") }}</span>{% endif %}
+  {% elif update.state == "failed" %}<span class="bad">{{ t("settings.info.update_failed") }}</span>
+  {% elif update.state == "latest" %}{{ t("settings.info.update_latest") }}
+  {% elif not u.enabled %}{{ t("settings.info.update_off") }}
+  {% else %}{{ t("settings.info.update_never") }}{% endif %}
+  {% if update.checked %}<span class="muted small">{{ t("settings.info.update_checked", when=update.checked) }}</span>{% endif %}
+  {% if update.failed %}<details class="problem-detail" id="update-detail"><summary>{{ t("problem.details") }}</summary><pre>{{ u.error }}</pre></details>{% endif %}
+</td></tr>
+{% endif %}

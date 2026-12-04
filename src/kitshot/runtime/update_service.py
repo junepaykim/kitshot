@@ -12,7 +12,8 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from concurrent.futures import Future
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,28 @@ class UpdateStatus:
     checking: bool = False
     checkout: bool = False
     """A git checkout: updated with git pull, not in place."""
+    failed_at: float | None = None
+    """Time of the last failed check, cleared after a successful check."""
+    deferred: bool = False
+    """The user put off the available release with Later."""
+
+
+def offer_state(status: UpdateStatus) -> str:
+    """Choose the displayed state, keeping a known newer release visible after a failure."""
+    if status.checking:
+        return "checking"
+    if status.available:
+        return "deferred" if status.deferred else "available"
+    if status.error is not None:
+        return "failed"
+    return "latest" if status.checked_at is not None else "never"
+
+
+@dataclass
+class _Flight:
+    manual: bool
+    later_count: int
+    result: Future[UpdateStatus] = field(default_factory=Future)
 
 
 class UpdateService:
@@ -70,8 +93,8 @@ class UpdateService:
         self._first_delay = first_delay
         self._look_every = look_every
         self._lock = threading.Lock()
-        self._check_lock = threading.Lock()
-        self._checking = False
+        self._flight: _Flight | None = None
+        self._later_count = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         try:
@@ -89,19 +112,28 @@ class UpdateService:
 
     def status(self, *, enabled: bool | None = None) -> UpdateStatus:
         """Use the caller's current updates.check value when it has already read settings."""
+        enabled = self.enabled() if enabled is None else enabled
         with self._lock:
-            record = update.load_record(self.data_dir)
-            checking = self._checking
+            return self._status(
+                update.load_record(self.data_dir), enabled, self._flight is not None
+            )
+
+    def _status(
+        self, record: update.CheckRecord | None, enabled: bool, checking: bool
+    ) -> UpdateStatus:
         latest = record.latest if record else None
         available = update.is_newer(latest, self.current)
+        deferred = bool(available and record and latest and record.dismissed == latest.version)
         return UpdateStatus(
-            enabled=self.enabled() if enabled is None else enabled,
+            enabled=enabled,
             current=self.current,
             latest=latest.version if latest else None,
             page=latest.page if latest else None,
             available=available,
-            offered=available and (record is None or record.dismissed != latest.version),
+            offered=available and not deferred,
+            deferred=deferred,
             checked_at=record.checked_at if record else None,
+            failed_at=record.failed_at if record else None,
             error=record.error if record else None,
             checking=checking,
             checkout=self.checkout,
@@ -112,49 +144,71 @@ class UpdateService:
             record = update.load_record(self.data_dir)
         if record is None:
             return True
-        wait = RETRY_EVERY if record.error else CHECK_EVERY
-        return self._clock() - record.checked_at >= wait
+        success, failure = record.checked_at, record.failed_at
+        if failure is not None and (success is None or failure >= success):
+            return self._clock() - failure >= RETRY_EVERY
+        return success is None or self._clock() - success >= CHECK_EVERY
 
-    def check_now(self) -> UpdateStatus:
-        """Ask GitHub now (one request), whatever the switch says: the user asked."""
-        with self._check_lock:
-            with self._lock:
-                self._checking = True
+    def check_now(self, *, manual: bool = False) -> UpdateStatus:
+        """Start a fresh check or share the answer to the one already in flight."""
+        with self._lock:
+            flight = self._flight
+            if flight is None:
+                self._flight = current = _Flight(manual, self._later_count)
+            elif manual:
+                flight.manual = True
+        if flight is not None:
+            return flight.result.result()
+
+        try:
             try:
-                try:
-                    latest = update.latest_release(self._fetch)
-                    error = None
-                except update.UpdateError as exc:
-                    latest, error = None, str(exc)
-                    logger.info("update check failed: %s", exc)
-                with self._lock:
-                    # Later may have dismissed the previous offer while the request was in flight.
-                    old = update.load_record(self.data_dir)
-                    if error is not None and old is not None:
-                        latest = old.latest
-                    record = update.CheckRecord(
-                        self._clock(), latest, error, old.dismissed if old else None
-                    )
-                    update.save_record(self.data_dir, record)
+                latest = update.latest_release(self._fetch)
+                error = None
+                logger.info(
+                    "update check: newest release %s (this is %s)",
+                    latest.version if latest else "none",
+                    self.current,
+                )
+            except (update.UpdateError, OSError) as exc:
+                latest, error = None, str(exc)
+                logger.info("update check failed: %s", exc)
+            enabled = self.enabled()
+            with self._lock:
+                old = update.load_record(self.data_dir) or update.CheckRecord(None, None)
+                dismissed = old.dismissed
+                if current.manual and current.later_count == self._later_count:
+                    dismissed = None
+                now = self._clock()
                 if error is None:
-                    logger.info(
-                        "update check: newest release %s (this is %s)",
-                        latest.version if latest else "none",
-                        self.current,
-                    )
-            finally:
-                with self._lock:
-                    self._checking = False
-        return self.status()
+                    record = update.CheckRecord(now, latest, dismissed=dismissed)
+                else:
+                    record = replace(old, error=error, failed_at=now, dismissed=dismissed)
+                update.save_record(self.data_dir, record)
+                status = self._status(record, enabled, checking=False)
+                current.result.set_result(status)
+                self._flight = None
+            return status
+        except BaseException as exc:
+            with self._lock:
+                current.result.set_exception(exc)
+                self._flight = None
+            raise
 
     def later(self, version: str | None = None) -> None:
         """Put off the displayed offer, provided it is still current."""
         with self._lock:
+            self._later_count += 1
             record = update.load_record(self.data_dir)
             if record is None or record.latest is None:
                 return
             if version is None or version == record.latest.version:
                 update.save_record(self.data_dir, replace(record, dismissed=record.latest.version))
+
+    def reveal(self) -> None:
+        with self._lock:
+            record = update.load_record(self.data_dir)
+            if record and record.dismissed is not None:
+                update.save_record(self.data_dir, replace(record, dismissed=None))
 
     def _main(self) -> None:
         if self._stop.wait(self._first_delay):

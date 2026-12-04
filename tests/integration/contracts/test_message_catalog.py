@@ -178,6 +178,7 @@ def test_every_literal_key_is_in_the_catalog() -> None:
 def vocabulary_keys() -> list[str]:
     keys = [f"kind.{k}" for k in JOB_KINDS] + [f"tier.{n}" for n in range(5)]
     keys += [f"worker.state.{s}" for s in WORKER_STATES]
+    keys += [f"side.{s}" for s in ("available", "deferred", "latest", "failed")]
     keys += [f"job_status.{s}" for s in ("queued", "running", "done", "failed", "cancelled")]
     keys += [f"players.league.{k}" for k in LEAGUES] + [f"players.origin.{k}" for k in ORIGINS]
     keys += [f"players.role.{k}" for k in ROLES] + [f"players.group.{k}" for k in GROUP_FILTERS]

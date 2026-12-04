@@ -1,0 +1,38 @@
+{% from "_icons.html" import icon %}
+{% if update %}
+{% set u = update.status %}
+{% set state, settled = update.state, update.settled %}
+{% set release = settled in ("available", "deferred") %}
+{% set pill = state in ("available", "deferred") and update.how != "git" %}
+{% set label = tr("side.checking") if state == "checking" else tr("side.retry") if state == "failed" else tr("side.check") %}
+{% if settled == "deferred" and pill %}{% set title = tr("side.reveal") %}
+{% elif release %}{% set title = tr("update.title", version=u.latest) %}
+{% elif settled == "latest" %}{% set title = tr("side.checked", when=update.checked) %}
+{% elif settled == "failed" %}{% set title = u.error %}
+{% else %}{% set title = label %}{% endif %}
+{% if release and update.failed %}{% set title = title ~ " · " ~ u.error %}{% endif %}
+<div class="side-update-row" data-state="{{ state }}">
+  {% if whats_new %}<button type="button" class="side-version side-version-open muted" data-whats-new-open title="{{ tr('whats_new.open') }}">{{ t("side.version", version=u.current) }}</button>
+  {% else %}<span class="side-version muted">{{ t("side.version", version=u.current) }}</span>{% endif %}
+  {% if pill %}
+    {% set version = tr("side.version", version=u.latest) %}
+    {% if state == "available" %}
+    <a class="side-update-action badge tone-accent" href="/#update" title="{{ title }}" aria-label="{{ title }}">{{ icon("refresh") }}<span class="label">● {{ version }}</span></a>
+    {% else %}
+    <form method="post" action="/update/reveal">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="/#update">
+      <button class="side-update-action badge" title="{{ title }}" aria-label="{{ title }} · {{ version }}">{{ icon("refresh") }}<span class="label">● {{ version }}</span></button>
+    </form>
+    {% endif %}
+  {% else %}
+    <form method="post" action="/update/check">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ here }}">
+      <button class="side-update-action" title="{{ title }}" aria-label="{{ label }}" data-busy="{{ tr('side.checking') }}"{{ " disabled" if state == "checking" }}>{{ icon("refresh") }}<span class="label">{{ label }}</span></button>
+    </form>
+  {% endif %}
+</div>
+<div class="side-update-note {{ 'bad' if settled == 'failed' else 'muted' }}"{% if settled != "never" %} title="{{ title }}"{% endif %}>
+  {%- if settled != "never" %}{{ t("side." ~ settled) }}{% endif -%}
+  {%- if release and update.failed %} · <span class="bad">{{ t("side.failed") }}</span>{% endif -%}
+</div>
+{% endif %}

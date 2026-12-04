@@ -122,6 +122,63 @@ function failText(status) {
   return text(status === 403 ? "js.quick_reload" : "js.quick_no_answer");
 }
 
+function applyParts(parts) {
+  for (const [name, html] of Object.entries(parts || {})) {
+    document.querySelectorAll(`[data-part="${CSS.escape(name)}"]`).forEach((el) => { el.innerHTML = html; });
+  }
+}
+
+document.addEventListener("submit", async (e) => {
+  const form = e.target;
+  if (e.defaultPrevented || !form.matches('form[method="post"][action^="/update/"]:not([action="/update/install"])')) return;
+  e.preventDefault();
+  if (form.hasAttribute("aria-busy")) return;
+  const action = form.getAttribute("action");
+  form.setAttribute("aria-busy", "true");
+  const restore = [];
+  if (action === "/update/check") {
+    document.querySelectorAll('form[action="/update/check"] button[data-busy]:enabled').forEach((button) => {
+      const label = button.querySelector(".label") || button;
+      const original = label.textContent;
+      const aria = button.getAttribute("aria-label");
+      button.disabled = true;
+      label.textContent = button.dataset.busy;
+      button.setAttribute("aria-label", button.dataset.busy);
+      restore.push(() => {
+        if (!button.isConnected) return;
+        button.disabled = false;
+        label.textContent = original;
+        if (aria === null) button.removeAttribute("aria-label");
+        else button.setAttribute("aria-label", aria);
+      });
+    });
+  }
+  try {
+    const body = new URLSearchParams(new FormData(form));
+    const { data, status } = await postForm(action, form, body);
+    if (!data || (!data.ok && !data.error)) {
+      flash(failText(status), false);
+      return;
+    }
+    applyParts(data.parts);
+    flash(data.ok ? data.message : data.error, !!data.ok);
+    if (data.ok && action === "/update/reveal") {
+      const card = document.getElementById("update");
+      if (card) {
+        card.scrollIntoView();
+        card.classList.add("update-revealed");
+      } else {
+        location.assign("/#update");
+      }
+    }
+  } catch {
+    flash(failText(0), false);
+  } finally {
+    form.removeAttribute("aria-busy");
+    restore.forEach((reset) => reset());
+  }
+});
+
 // Quick actions on picture cards (Phase 17f): Redraw, New face and Send to Review (Phase 17m)
 // from the Gallery and the dashboard's latest pictures, sent without leaving the page; the card
 // says what happened (the answer's own short note, else Queued), and keeps saying it through

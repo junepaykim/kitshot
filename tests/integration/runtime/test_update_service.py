@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import pytest
 from support.clock import Clock
 
-from kitshot.runtime.update_service import CHECK_EVERY, RETRY_EVERY, UpdateService
+from kitshot.runtime.update_service import CHECK_EVERY, RETRY_EVERY, UpdateService, UpdateStatus
 from kitshot.setup import update
 
 
@@ -84,7 +86,8 @@ def test_the_same_or_an_older_release_is_not_offered(tmp_path: Path) -> None:
         assert not s.check_now().available
 
 
-def test_later_during_a_check_keeps_that_version_dismissed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("manual", [False, True])
+def test_later_during_a_check_keeps_that_version_dismissed(tmp_path: Path, manual: bool) -> None:
     releases = Releases("v1.0.0")
     fetching, resume = threading.Event(), threading.Event()
 
@@ -97,7 +100,7 @@ def test_later_during_a_check_keeps_that_version_dismissed(tmp_path: Path) -> No
     s = UpdateService(tmp_path / "data", lambda: True, root=app_folder(tmp_path), fetch=fetch)
     assert s.check_now().offered
     with ThreadPoolExecutor(max_workers=1) as pool:
-        check = pool.submit(s.check_now)
+        check = pool.submit(s.check_now, manual=manual)
         try:
             assert fetching.wait(5)
             s.later("1.0.0")
@@ -109,12 +112,50 @@ def test_later_during_a_check_keeps_that_version_dismissed(tmp_path: Path) -> No
 
 def test_a_failed_check_keeps_what_was_known(tmp_path: Path) -> None:
     releases = Releases("v1.0.0")
-    s = service(tmp_path, releases)
+    clock = Clock(now=10)
+    s = service(tmp_path, releases, clock=clock)
     s.check_now()
+    clock.advance(5)
     releases.error = "could not reach GitHub: timed out"
     status = s.check_now()
     assert status.error == "could not reach GitHub: timed out"
     assert status.available and status.latest == "1.0.0"
+    assert status.checked_at == 10 and status.failed_at == 15
+    releases.error = None
+    clock.advance(3)
+    recovered = s.check_now()
+    assert recovered.checked_at == 18 and recovered.error is None and recovered.failed_at is None
+    assert s.status() == recovered
+
+
+def test_an_old_failure_record_has_no_time_of_success(tmp_path: Path) -> None:
+    path = update.check_path(tmp_path)
+    path.parent.mkdir()
+    latest = {"version": "1.0.0", "tag": "v1.0.0", "page": "p"}
+    raw = {"checked_at": 10, "error": "offline", "latest": latest, "dismissed": "1.0.0"}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert update.load_record(tmp_path) == update.CheckRecord(
+        None, update.Release(**latest), "offline", "1.0.0", failed_at=10
+    )
+    raw["error"] = None
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert update.load_record(tmp_path) == update.CheckRecord(
+        10, update.Release(**latest), None, "1.0.0"
+    )
+
+
+def test_only_manual_checks_and_reveal_clear_later(tmp_path: Path) -> None:
+    releases = Releases("v1.0.0")
+    s = service(tmp_path, releases)
+    s.reveal()
+    assert update.load_record(s.data_dir) is None
+    s.check_now()
+    s.later()
+    assert s.check_now().deferred
+    assert s.check_now(manual=True).offered
+    s.later()
+    s.reveal()
+    assert s.status().offered and releases.asked == 3
 
 
 def test_a_check_is_due_once_a_day_and_sooner_after_a_failure(tmp_path: Path) -> None:
@@ -130,7 +171,16 @@ def test_a_check_is_due_once_a_day_and_sooner_after_a_failure(tmp_path: Path) ->
     assert s.due()
     releases.error = "offline"
     s.check_now()
-    clock.advance(RETRY_EVERY)
+    clock.advance(RETRY_EVERY - 1)
+    assert not s.due()
+    clock.advance(1)
+    assert s.due()
+
+    # Even if the timestamps are out of order, schedule from the later attempt.
+    update.save_record(s.data_dir, update.CheckRecord(clock(), None, failed_at=clock() - 1))
+    clock.advance(CHECK_EVERY - 1)
+    assert not s.due()
+    clock.advance(1)
     assert s.due()
 
 
@@ -173,22 +223,33 @@ def test_a_git_checkout_says_so(tmp_path: Path) -> None:
     assert service(tmp_path, Releases(), root=root).status().checkout
 
 
-def test_the_check_runs_once_at_a_time(tmp_path: Path) -> None:
-    gate = threading.Event()
-    calls: list[int] = []
+@pytest.mark.parametrize("first_manual", [False, True])
+def test_overlapping_checks_share_the_manual_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_manual: bool
+) -> None:
+    fetching, joined = threading.Event(), threading.Event()
+    releases = Releases("v1.0.0")
 
     def slow(url: str) -> Any:
-        calls.append(1)
-        gate.wait(5)
-        return []
+        fetching.set()
+        assert joined.wait(5)
+        return releases(url)
 
     s = UpdateService(tmp_path / "data", lambda: True, root=app_folder(tmp_path), fetch=slow)
-    worker = threading.Thread(target=s.check_now)
-    worker.start()
-    deadline = time.monotonic() + 5
-    while not s.status().checking and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert s.status().checking
-    gate.set()
-    worker.join(5)
-    assert not s.status().checking and calls == [1]
+    release = update.Release("1.0.0", "v1.0.0", "p")
+    update.save_record(s.data_dir, update.CheckRecord(10, release, dismissed=release.version))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(s.check_now, manual=first_manual)
+        assert fetching.wait(5)
+        assert s.status().checking and s._flight is not None
+        result = s._flight.result.result
+
+        def wait_for_result() -> UpdateStatus:
+            joined.set()
+            return result(timeout=5)
+
+        monkeypatch.setattr(s._flight.result, "result", wait_for_result)
+        second = s.check_now(manual=True)
+        assert first.result(timeout=5) == second
+    assert releases.asked == 1 and not s.status().checking
+    assert second.offered and not second.deferred

@@ -178,6 +178,32 @@ class Presentation:
             request, name, {**self.texts(request, settings), **context}
         )
 
+    def update_parts(
+        self, request: Request, conn: sqlite3.Connection, *, here: str
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        """Render all three fragments from one offer, including the sidebar's version opener."""
+        settings = self.dependencies.settings_now(conn)
+        offer = self.dependencies.update_offer(enabled=settings.updates.check)
+        assert offer is not None
+        texts = self.texts(request, settings)
+        setup = self.dependencies.ctx.setup(settings)
+        context = {
+            **texts,
+            "here": here,
+            "settings": settings,
+            "update": offer,
+            "whats_new": self._whats_new("", settings, setup, offer, texts["lang"]),
+        }
+        templates = {
+            "side-update": "_side_update.html",
+            "update-card": "_update.html",
+            "update-state": "_update_state.html",
+        }
+        return offer, {
+            part: self.templates.env.get_template(name).render(context)
+            for part, name in templates.items()
+        }
+
     def page(
         self, request: Request, name: str, conn: sqlite3.Connection, **context: Any
     ) -> Response:

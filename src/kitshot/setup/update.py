@@ -143,11 +143,14 @@ CHECK_FILE = "update-check.json"
 
 @dataclass(frozen=True, slots=True)
 class CheckRecord:
-    checked_at: float
+    checked_at: float | None
+    """Time of the last successful check."""
     latest: Release | None
     error: str | None = None
     dismissed: str | None = None
     """The version whose offer was put off with Later."""
+    failed_at: float | None = None
+    """Time of the last failed check, cleared after a successful check."""
 
 
 def check_path(data_dir: Path) -> Path:
@@ -157,12 +160,20 @@ def check_path(data_dir: Path) -> Path:
 def load_record(data_dir: Path) -> CheckRecord | None:
     try:
         raw = json.loads(check_path(data_dir).read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
         latest = raw.get("latest")
+        checked_at = raw["checked_at"]
+        failed_at = raw.get("failed_at")
+        if "failed_at" not in raw and raw.get("error"):
+            # 0.4.x stored the time of the failed attempt in checked_at.
+            failed_at, checked_at = checked_at, None
         return CheckRecord(
-            checked_at=float(raw["checked_at"]),
+            checked_at=float(checked_at) if checked_at is not None else None,
             latest=Release(**latest) if isinstance(latest, dict) else None,
             error=raw.get("error"),
             dismissed=raw.get("dismissed"),
+            failed_at=float(failed_at) if failed_at is not None else None,
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
