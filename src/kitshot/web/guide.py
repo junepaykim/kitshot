@@ -20,6 +20,7 @@ from typing import Any
 
 from kitshot.runtime.contracts import ERROR_REASONS, WorkerStatus
 from kitshot.setup import hardware
+from kitshot.setup.gpu_backend import COMPATIBILITY_URL
 from kitshot.setup.hardware import Hardware
 from kitshot.setup.models import DownloadStatus, ModelsStatus
 
@@ -89,12 +90,18 @@ def _card_step(f: Facts) -> Step | None:
             {
                 "why": f.card.reason,
                 "problem": f.card.problem,
-                "url": hardware.VC_RUNTIME_URL,
+                "url": COMPATIBILITY_URL if f.card.experimental else hardware.VC_RUNTIME_URL,
+                "experimental": f.card.experimental,
                 **f.card.problem_values,
             },
         )
     preset = hardware.recommend(f.card.vram_gib)
-    data = {"card": f.card.name, "gib": round(f.card.vram_gib or 0), "preset": preset.name}
+    data = {
+        "card": f.card.name,
+        "gib": round(f.card.vram_gib or 0),
+        "preset": preset.name,
+        "experimental": f.card.experimental,
+    }
     changes = hardware.changes(preset, f.current_values)
     if not changes:
         return Step("gpu", DONE, data)

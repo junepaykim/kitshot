@@ -90,7 +90,7 @@ def worker_sentence(status: WorkerStatus, t: Translator) -> str:
             values["kind"] = status.current.display_kind
         key = drawing_key(str(values.get("kind") or ""), t, key)
     if status.reason == "card_blocked":
-        problem = values["problem"]
+        problem = values.get("problem_key") or values["problem"]
         values["why"] = t(f"hardware.{problem}", **values)
     if "kind" in values:
         values["kind"] = t(f"kind.{values['kind']}")

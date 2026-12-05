@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -19,6 +20,7 @@ from kitshot.persistence.settings import SettingsError, folder_not_set_message, 
 from kitshot.pipeline import settings_history
 from kitshot.pipeline.settings_history import Outcome
 from kitshot.setup import hardware
+from kitshot.setup.gpu_backend import COMPATIBILITY_URL
 from kitshot.setup.models import gigabytes
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import (
@@ -61,6 +63,13 @@ OTHER_TABLES = tuple(name for name in TABLES if name not in PLAYER_TABLES)
 """Staff and media: the second age table, below the players' (Phase 17l)."""
 BASIC = "/settings/basic"
 ADVANCED = "/settings/advanced"
+
+
+def _settings_card(card: hardware.Hardware | None, t: Translator) -> hardware.Hardware | None:
+    """Include the experimental label where settings show the detected card's name."""
+    if card and card.experimental and card.name:
+        return replace(card, name=f"{card.name} ({t('hardware.experimental')})")
+    return card
 
 
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
@@ -249,7 +258,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             quality=presets.current("quality", values, defaults),
             quality_options=list(presets.QUALITY),
             recommended=recommended,
-            card=card,
+            card=_settings_card(card, t),
             fields={
                 key: setting_field(key, values[key], defaults[key], t)
                 for key in (
@@ -296,7 +305,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             changed_any=any(f.changed for f in fields.values()),
             values=shown,
             **(cutout_context(conn) if shown["picture.background"] in MASKED_BACKGROUNDS else {}),
-            card=deps.card.known(),
+            card=_settings_card(deps.card.known(), t),
             **live_parts(conn, current, career.id if career else None, t),
             info={
                 # Moved here from the dashboard (Phase 12): about this run, not the pictures.
@@ -341,7 +350,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 current = settings_now(conn)
                 t = deps.translator(request, conn)
                 defaults = load_defaults(ctx.defaults_path)
-                preset = hardware.recommend(found.vram_gib if found and found.has_gpu else None)
+                preset = hardware.recommend(
+                    found.vram_gib if found and found.has_gpu else None,
+                    experimental=bool(found and found.experimental),
+                )
                 lines = [
                     {
                         "label": describe_key(c.key, t),
@@ -360,6 +372,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     preset=preset,
                     lines=lines,
                     vc_runtime_url=hardware.VC_RUNTIME_URL,
+                    amd_url=COMPATIBILITY_URL,
                 )
             finally:
                 conn.close()
@@ -381,11 +394,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 return _redirect(
                     "/hardware", err=t("msg.hardware.vc_runtime", url=hardware.VC_RUNTIME_URL)
                 )
-            if found is not None and found.problem in (
-                hardware.UNSUPPORTED_CARD,
-                hardware.SMALL_CARD,
-            ):
-                why = t(f"hardware.{found.problem}", **found.problem_values)
+            if found is not None and found.blocked:
+                why = t(f"hardware.{found.problem_key}", **found.problem_values)
                 return _redirect("/hardware", err=t("msg.hardware.card_blocked", why=why))
             if found is None or not found.has_gpu:
                 why = found.reason if found else t("hardware.cannot_ask")

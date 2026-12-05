@@ -181,6 +181,7 @@ def test_the_repositorys_payload_has_what_a_start_needs(tmp_path: Path) -> None:
         "native/wheels.sha256",
         "src/kitshot/__init__.py",
         "src/kitshot/cli.py",
+        "src/kitshot/setup/gpu_backend.py",
         "src/kitshot/data/icon/kitshot-16.png",
         "src/kitshot/i18n/ko.toml",
         "src/kitshot/data/kit_catalog.json",

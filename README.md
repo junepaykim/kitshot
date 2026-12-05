@@ -449,8 +449,8 @@ publishes the executable with a SHA-256 checksum. [Release workflow](.github/wor
 ## Known Limits
 
 - **Platform coverage.** Tested on one RTX 4080 PC with the Steam edition of FM27, under
-  native Windows and WSL2. Other GPUs, fresh installs on other PCs, and the Epic and Game
-  Pass editions are unverified.
+  native Windows and WSL2. Other GPUs, the experimental Radeon setup, fresh installs on other
+  PCs, and the Epic and Game Pass editions are unverified.
 - **Save compatibility.** Game patches can change the save format. The dashboard identifies
   unreadable builds and keeps existing portraits. The reader is pinned to
   [fmsave 0.14.9](https://pypi.org/project/fmsave/0.14.9/).
@@ -474,6 +474,27 @@ Z-Image-Turbo) and about 20 GB of free disk space (40 GB for Z-Image-Turbo). Fir
 sets up Python and PyTorch (~3 GB), then asks before downloading the chosen model's files:
 11.6 GB for RealVisXL (the default) or Animagine, 34.1 GB for Z-Image-Turbo. After the first portraits are published, choose **Reload
 Skin** in FM27 to see them.
+
+### Experimental: AMD Radeon on Windows
+
+**Experimental — unverified on Radeon hardware.** Install a current AMD Adrenalin driver
+and check your card and Windows version against [AMD’s compatibility list](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/compatibility/compatibilityrad/windows/windows_compatibility.html).
+
+| Radeon RX series | Target |
+| --- | --- |
+| 9070 | `gfx1201` |
+| 9060 | `gfx1200` |
+| 7900 | `gfx1100` |
+| 7800 / 7700 | `gfx1101` |
+| 7600 | `gfx1102` |
+
+Quit Kitshot from the tray. Open Command Prompt in the Kitshot folder, run `Start.bat --amd`,
+and choose your series. This downloads about 1.7 GB and replaces NVIDIA PyTorch with AMD’s
+ROCm build. Later starts, repairs and updates reuse your choice. Run `Start.bat --nvidia`
+to switch back. Extra files from the other setup stay in `.venv` after a switch.
+
+Try the default RealVisXL photo model first. When reporting success or failure, include your
+GPU, Adrenalin driver version, the ROCm and torch versions on the hardware page, and the model.
 
 ### Updates
 

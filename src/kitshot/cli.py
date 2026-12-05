@@ -338,7 +338,8 @@ def cmd_hardware(
         return 0
     print(f"Graphics card  {found.describe()}", file=out)
     if found.torch:
-        print(f"torch          {found.torch}, CUDA {found.cuda or 'none'}", file=out)
+        runtime = f"ROCm {found.hip}" if found.experimental else f"CUDA {found.cuda or 'none'}"
+        print(f"torch          {found.torch}, {runtime}", file=out)
     if not found.has_gpu:
         return 1
     preset = hardware.recommend(found.vram_gib)

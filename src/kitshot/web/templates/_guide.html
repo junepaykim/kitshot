@@ -18,9 +18,10 @@
           {% if s.state == "working" %}{{ t("guide.gpu.asking") }}
           {% elif s.state == "done" %}{{ t("guide.gpu.fine", card=s.data.card, gib=s.data.gib) }}
           {% elif s.state == "ask" %}{{ t("guide.gpu.suggest", card=s.data.card, gib=s.data.gib, count=s.data.lines|length) }}
-          {% elif s.data.problem == "vc_runtime" %}{{ t("hardware.vc_runtime") }} <a href="{{ s.data.url }}" target="_blank" rel="noopener noreferrer">{{ t("hardware.vc_runtime_link") }}</a>
-          {% elif s.data.problem in ("unsupported_card", "small_card") %}{{ t("hardware." ~ s.data.problem, card=s.data.card, sm=s.data.sm, gb=s.data.gb) }}
+          {% elif s.data.problem in ("vc_runtime", "amd_runtime") %}{{ t("hardware." ~ s.data.problem) }} <a href="{{ s.data.url }}" target="_blank" rel="noopener noreferrer">{{ t("hardware.amd_link" if s.data.problem == "amd_runtime" else "hardware.vc_runtime_link") }}</a>
+          {% elif s.data.problem in ("unsupported_card", "small_card", "amd_wrong_target") %}{{ t("hardware." ~ (s.data.problem_key or s.data.problem), **s.data) }}
           {% else %}{{ t("guide.gpu.none") }}{% endif %}
+          {% if s.data.experimental %}<span class="small">{{ t("hardware.experimental") }}</span>{% endif %}
         {%- elif s.key == "models" %}
           {% if s.state == "done" %}{{ t("guide.models.done") }}
           {% elif s.state == "working" %}{% set d = s.data.download %}{% if d.current %}{{ t("setup.models.file", index=d.index, files=d.files, name=d.current) }}{% else %}{{ t("setup.models.starting") }}{% endif %}

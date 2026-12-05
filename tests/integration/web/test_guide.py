@@ -366,3 +366,41 @@ def test_the_live_fingerprint_follows_the_card_and_the_close(tmp_path: Path, clo
         if again != first:
             break
     assert again != first  # the card answered: the guide's part changed
+
+
+@pytest.mark.parametrize("problem", [None, "amd_wrong_target", "amd_runtime", "unsupported_card"])
+def test_radeon_hardware_page_and_dashboard_guide(tmp_path, problem):
+    from kitshot.setup.gpu_backend import COMPATIBILITY_URL
+
+    card = Hardware(
+        "Radeon",
+        16 * GIB,
+        torch="2.15",
+        hip="10.2",
+        arch="gfx1100",
+        device=1,
+        problem=problem,
+        reason="probe detail" if problem else None,
+    )
+    client, _, _ = make_client(tmp_path, lambda: card)
+    for lang, headers in (("en", {}), ("ko", KOREAN_WINDOWS)):
+        tr = Translator(lang)
+        page = client.get("/hardware", headers=headers).text
+        dash = client.get("/status", headers=headers).text
+        assert "Radeon (gfx1100)" in page and "2.15, ROCm 10.2" in page
+        assert tr("hardware.experimental") in page and tr("hardware.experimental") in dash
+        if problem is None:
+            assert (
+                tr("hardware.experimental")
+                in client.get("/settings/advanced", headers=headers).text
+            )
+        if problem:
+            message = tr("hardware." + card.problem_key, **card.problem_values)
+            assert message in dash and message in page
+            assert 'action="/settings/auto-configure"' not in page + dash
+            assert (
+                worker_sentence(status("card_blocked", problem=problem, **card.problem_values), tr)
+                == message
+            )
+        if problem == "amd_runtime":
+            assert COMPATIBILITY_URL in page and COMPATIBILITY_URL in dash

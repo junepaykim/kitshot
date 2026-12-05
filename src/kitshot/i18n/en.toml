@@ -1203,6 +1203,12 @@ undo_later = "Undo this and every later change"
 none = "No changes yet."
 
 [hardware]
+experimental = "Experimental — unverified on Radeon hardware"
+no_amd = "No usable Radeon found"
+amd_link = "AMD compatibility list"
+amd_runtime = "The AMD setup cannot use this card. Check AMD's compatibility list and update the Adrenalin driver. Start.bat --nvidia returns to the NVIDIA setup."
+amd_wrong_target = "The installed files are not for {card} ({arch}). Run Start.bat --amd and choose {series}."
+amd_unsupported_card = "{card} ({arch}) is not supported. The AMD setup needs a Radeon RX 9000 or RX 7000 series card."
 page_title = "Graphics card"
 heading = "Auto-configure for my GPU"
 back = "← Settings"
@@ -1247,6 +1253,10 @@ note = "For Animagine XL and RealVisXL on smaller cards. {a} uses 2 candidates a
 [hardware.preset.none]
 title = "no CUDA graphics card"
 note = "Nothing changes: Kitshot needs an NVIDIA card with CUDA, and none was found."
+
+[hardware.preset.none_amd]
+title = "no usable Radeon"
+note = "A supported Radeon is needed to draw."
 
 [manual]
 queued = "{count:,} queued"
@@ -1509,10 +1519,10 @@ gpu = "The graphics driver failed while this picture was being made."
 failed = "This picture could not be made."
 
 [problem.cause]
-unsupported_card = "This graphics card is too old for Kitshot."
+unsupported_card = "Kitshot does not support this graphics card."
 age_unknown = "This person's age could not be read from the save."
 gpu_memory = "The graphics card ran out of memory."
-no_gpu = "No usable NVIDIA graphics card was found."
+no_gpu = "No usable graphics card was found."
 gpu_fault = "The graphics driver reported an error."
 disk_full = "The disk is full."
 no_permission = "Kitshot was not allowed to write a file."
@@ -1526,10 +1536,10 @@ network = "The internet connection failed."
 unknown = "Something unexpected went wrong."
 
 [problem.do]
-unsupported_card = "Use an NVIDIA GTX 16 / RTX 20 series or newer card. Updating the driver cannot add support for this card."
+unsupported_card = "Use an NVIDIA GTX 16 / RTX 20 series or newer card. A Radeon RX 9000 or RX 7000 card can try the experimental AMD setup: Start.bat --amd."
 age_unknown = "Kitshot needs an age to draw a portrait. It will pick them up automatically if a later save or update reads their age."
 gpu_memory = "Close other programs that use the graphics card, or let Auto-configure use less memory, then press Resume."
-no_gpu = "Install or update the NVIDIA driver, then start Kitshot again."
+no_gpu = "Install or update the graphics driver (NVIDIA, or AMD Adrenalin for the experimental Radeon setup), then start Kitshot again."
 gpu_fault = "If it keeps happening, update the graphics driver or restart the PC."
 disk_full = "Free some space, then try again."
 no_permission = "Check that FM27's folder and Kitshot's folder are not read-only and that security software is not blocking Kitshot, then try again."

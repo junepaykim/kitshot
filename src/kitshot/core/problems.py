@@ -22,12 +22,21 @@ _KINDS: tuple[tuple[str, tuple[str | re.Pattern[str], ...]], ...] = (
             "cudaerrormemoryallocation",
         ),
     ),
-    ("unsupported_card", ("no kernel image is available",)),
+    (
+        "unsupported_card",
+        (
+            "no kernel image is available",
+            "invalid device function",
+            "hiperrornobinaryforgpu",
+            "no binary for gpu",
+        ),
+    ),
     (
         "no_gpu",
         (
             "torch not compiled with cuda",
             "no cuda gpus are available",
+            "no hip gpus are available",
             "cuda driver version is insufficient",
             "found no nvidia driver",
             "no cuda graphics card",
@@ -38,6 +47,10 @@ _KINDS: tuple[tuple[str, tuple[str | re.Pattern[str], ...]], ...] = (
         (
             "illegal memory access",
             "cuda error",
+            re.compile(r"\bhip ?error"),
+            "miopen_status_",
+            "rocblas_status_",
+            "hipblas_status_",
             "device-side assert",
             "cudnn_status",
             "cublas_status",

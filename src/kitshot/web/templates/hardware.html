@@ -11,15 +11,18 @@
     <p class="muted">{{ t("hardware.cannot_ask_here") }}</p>
   {% else %}
     <table class="kv">
-      <tr><th>{{ t("hardware.card") }}</th><td>{% if card.name and card.vram_gib is not none %}<strong>{{ card.name }}</strong>, {{ "%.1f"|format(card.vram_gib) }} GiB{% else %}<span class="bad">{{ t("hardware.no_cuda") }}</span>{% endif %}</td></tr>
+      <tr><th>{{ t("hardware.card") }}</th><td>{% if card.name and card.vram_gib is not none %}<strong>{{ card.name }}{% if card.arch %} ({{ card.arch }}){% endif %}</strong>, {{ "%.1f"|format(card.vram_gib) }} GiB{% else %}<span class="bad">{{ t("hardware.no_amd" if card.experimental else "hardware.no_cuda") }}</span>{% endif %}
+        {% if card.experimental %}<br>{{ t("hardware.experimental") }}{% endif %}</td></tr>
       {% if not card.has_gpu %}
       <tr><th>{{ t("hardware.why") }}</th><td>
         {% if card.problem == "vc_runtime" %}{{ t("hardware.vc_runtime") }} <a href="{{ vc_runtime_url }}" target="_blank" rel="noopener noreferrer">{{ t("hardware.vc_runtime_link") }}</a>
-        {% elif card.problem in ("unsupported_card", "small_card") %}<span class="bad">{{ t("hardware." ~ card.problem, **card.problem_values) }}</span>{% endif %}
+        {% elif card.blocked %}<span class="bad">{{ t("hardware." ~ card.problem_key, **card.problem_values) }}</span>
+          {% if card.problem == "amd_runtime" %}<a href="{{ amd_url }}" target="_blank" rel="noopener noreferrer">{{ t("hardware.amd_link") }}</a>{% endif %}
+        {% endif %}
         {% if card.problem %}<br><span class="muted small">{{ card.reason }}</span>{% else %}{{ card.reason }}{% endif %}
       </td></tr>
       {% endif %}
-      {% if card.torch %}<tr><th>torch</th><td>{{ card.torch }}, CUDA {{ card.cuda or t("common.none") }}</td></tr>{% endif %}
+      {% if card.torch %}<tr><th>torch</th><td>{{ card.torch }}, {% if card.experimental %}ROCm {{ card.hip }}{% else %}CUDA {{ card.cuda or t("common.none") }}{% endif %}</td></tr>{% endif %}
     </table>
     <p class="small"><a href="/hardware?again=1">{{ t("hardware.ask_again") }}</a></p>
   {% endif %}

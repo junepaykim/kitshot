@@ -222,7 +222,16 @@ def vocabulary_keys() -> list[str]:
     keys += ["kind.season_outfit", "worker.drawing.season_outfit"]
     keys += list(presentation.JS_TEXTS)
     keys += [f"worker.reason.{code}" for code in WORKER_REASONS]
-    keys += [f"hardware.{problem}" for problem in ("unsupported_card", "small_card")]
+    keys += [
+        f"hardware.{problem}"
+        for problem in (
+            "unsupported_card",
+            "small_card",
+            "amd_unsupported_card",
+            "amd_runtime",
+            "amd_wrong_target",
+        )
+    ]
     keys += [f"worker.short.{code}" for code in WORKER_REASONS]
     keys += [f"worker.cause.{c}" for c in ("gpu", "crash", "spawn")]
     keys += [f"worker.then.{c}" for c in ("review", "queue")]
@@ -267,7 +276,7 @@ def vocabulary_keys() -> list[str]:
     keys += [f"settings.basic.{kind}" for kind in presets.KINDS]
     keys += [f"settings.basic.reach_option.{name}" for name in presets.REACH_STEPS]
     keys += [f"settings.basic.quality_option.{name}" for name in presets.QUALITY]
-    for name in (*presets.QUALITY, "none"):
+    for name in (*presets.QUALITY, "none", "none_amd"):
         keys += [f"hardware.preset.{name}.title", f"hardware.preset.{name}.note"]
     keys += [f"gallery.where_option.{k}" for k in WHERE_FILTERS]
     keys += [f"gallery.sort.{k}" for k in GALLERY_SORTS]

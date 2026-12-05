@@ -55,9 +55,11 @@ assert Gpu(renderer=lambda: None).models_check() is None
 def test_default_renderer_builds_the_selected_model(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each `style.model` key names a renderer; the classes are stand-ins, so nothing loads."""
     from kitshot.core.settings_values import MODEL_CHOICES
-    from kitshot.render import renderer, zimage
+    from kitshot.render import gpu, renderer, zimage
     from kitshot.runtime.dependencies import default_renderer
 
+    devices: list[str] = []
+    monkeypatch.setattr(gpu, "use_amd_device", lambda: devices.append("chosen"))
     monkeypatch.setattr(renderer, "AnimagineRenderer", lambda: "animagine")
     monkeypatch.setattr(renderer, "SdxlRenderer", lambda spec: spec.repo)
     monkeypatch.setattr(zimage, "ZImageRenderer", lambda: "zimage")
@@ -67,3 +69,14 @@ def test_default_renderer_builds_the_selected_model(monkeypatch: pytest.MonkeyPa
     assert all(default_renderer(key) for key in MODEL_CHOICES)
     with pytest.raises(ValueError, match="no image model called 'flux'"):
         default_renderer("flux")
+    assert len(devices) == 4 + len(MODEL_CHOICES)  # every build picks the device first
+
+
+def test_the_default_tagger_picks_the_device_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kitshot.render import gpu, tagger
+    from kitshot.runtime.dependencies import default_tagger
+
+    order: list[str] = []
+    monkeypatch.setattr(gpu, "use_amd_device", lambda: order.append("device"))
+    monkeypatch.setattr(tagger, "Eva02Tagger", lambda: order.append("tagger") or "tagger")
+    assert default_tagger() == "tagger" and order == ["device", "tagger"]

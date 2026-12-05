@@ -1,4 +1,4 @@
-"""CUDA detection and pure recommendations for picture settings.
+"""GPU detection and pure recommendations for picture settings.
 
 `detect` loads torch lazily and returns failures as reasons. The web process uses `probe`
 (`kitshot hardware --json` in a child), keeping torch out of the server.
@@ -20,12 +20,13 @@ import re
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from kitshot.core.presets import QUALITY
 from kitshot.platform import procs
+from kitshot.setup import gpu_backend
 
 PROBE_SECONDS = 180.0
 """How long `probe` waits for the child: importing torch takes several seconds, longer on a
@@ -35,6 +36,8 @@ PRESET_KEYS = tuple(QUALITY["high"])
 MIN_MEMORY_GB = 6
 UNSUPPORTED_CARD = "unsupported_card"
 SMALL_CARD = "small_card"
+AMD_RUNTIME = "amd_runtime"
+AMD_WRONG_TARGET = "amd_wrong_target"
 
 VC_RUNTIME = "vc_runtime"
 """`Hardware.problem` when torch's DLLs could not load and Windows lacks the Visual C++ runtime."""
@@ -58,20 +61,27 @@ same names (installer/kitshot.iss, RuntimeMissing)."""
 @dataclass(frozen=True, slots=True)
 class Hardware:
     name: str | None = None
-    """The CUDA card's name; None when there is none."""
+    """The graphics card's name, if detected."""
     total_bytes: int | None = None
     reason: str | None = None
     """Detection failure or the explanation for an unsupported_card or small_card."""
     torch: str | None = None
     cuda: str | None = None
     problem: str | None = None
-    """A localizable cause: vc_runtime, unsupported_card or small_card."""
+    """A localizable cause of a failed check."""
     capability: str | None = None
     """The detected CUDA compute capability, e.g. "8.9"."""
+    hip: str | None = None
+    arch: str | None = None
+    device: int | None = None
+
+    @property
+    def experimental(self) -> bool:
+        return bool(self.hip)
 
     @property
     def blocked(self) -> bool:
-        return self.problem in (UNSUPPORTED_CARD, SMALL_CARD)
+        return self.problem in (UNSUPPORTED_CARD, SMALL_CARD, AMD_RUNTIME, AMD_WRONG_TARGET)
 
     @property
     def has_gpu(self) -> bool:
@@ -84,7 +94,19 @@ class Hardware:
 
     @property
     def problem_values(self) -> dict[str, str | int | None]:
-        return {"card": self.name, "sm": self.sm, "gb": self.memory_gb}
+        values = {"card": self.name, "sm": self.sm, "gb": self.memory_gb}
+        if self.experimental:
+            values["arch"] = self.arch
+            values["problem_key"] = self.problem_key
+            if self.arch in gpu_backend.TARGETS:
+                values["series"] = gpu_backend.TARGETS[self.arch][1]
+        return values
+
+    @property
+    def problem_key(self) -> str | None:
+        if self.experimental and self.problem == UNSUPPORTED_CARD:
+            return "amd_unsupported_card"
+        return self.problem
 
     @property
     def vram_gib(self) -> float | None:
@@ -98,10 +120,12 @@ class Hardware:
     def describe(self) -> str:
         if self.has_gpu:
             assert self.vram_gib is not None
-            return f"{self.name}, {self.vram_gib:.1f} GiB"
+            name = f"{self.name} ({self.arch})" if self.experimental else self.name
+            return f"{name}, {self.vram_gib:.1f} GiB"
         if self.name and self.reason:
             return self.reason
-        return f"no CUDA graphics card ({self.reason or 'unknown reason'})"
+        backend = "AMD" if self.experimental else "CUDA"
+        return f"no {backend} graphics card ({self.reason or 'unknown reason'})"
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -117,6 +141,9 @@ class Hardware:
             cuda=str(data["cuda"]) if data.get("cuda") else None,
             problem=str(data["problem"]) if data.get("problem") else None,
             capability=str(data["capability"]) if data.get("capability") else None,
+            hip=str(data["hip"]) if data.get("hip") else None,
+            arch=str(data["arch"]) if data.get("arch") else None,
+            device=int(data["device"]) if data.get("device") is not None else None,
         )
 
 
@@ -153,6 +180,10 @@ def card_problem(
             f"{name} (sm_{major}{minor}) is not supported. "
             "Kitshot needs an NVIDIA GTX 16 / RTX 20 series or newer card."
         )
+    return memory_problem(name, vram_gib)
+
+
+def memory_problem(name: str, vram_gib: float) -> tuple[str | None, str | None]:
     gb = round(vram_gib)
     if gb < MIN_MEMORY_GB:
         return SMALL_CARD, (
@@ -161,8 +192,84 @@ def card_problem(
     return None, None
 
 
+def best_amd_device(cards: Sequence[Hardware]) -> Hardware | None:
+    return max(
+        (card for card in cards if card.arch in gpu_backend.TARGETS),
+        key=lambda card: card.total_bytes or 0,
+        default=None,
+    )
+
+
+def hip_devices(torch: Any, card: Hardware | None = None) -> list[Hardware]:
+    """Every device a ROCm torch lists, as `card` with its name, memory, gfx target and index;
+    empty when torch finds none. An all-AMD PC also lists its Ryzen iGPU (gfx1036)."""
+    base = card or Hardware()
+    if not torch.cuda.is_available():
+        return []
+    cards = []
+    for index in range(torch.cuda.device_count()):
+        props = torch.cuda.get_device_properties(index)
+        cards.append(
+            replace(
+                base,
+                name=str(props.name),
+                total_bytes=int(props.total_memory),
+                arch=(getattr(props, "gcnArchName", "") or "unknown").partition(":")[0],
+                device=index,
+            )
+        )
+    return cards
+
+
+def _detect_hip(torch: Any, card: Hardware) -> Hardware:
+    from kitshot.render.gpu import select_amd_device
+
+    try:
+        cards = hip_devices(torch, card)
+        if not cards:
+            return replace(
+                card,
+                problem=AMD_RUNTIME,
+                reason=(
+                    "torch finds no usable AMD card. Check for a supported Radeon and a current "
+                    "AMD Adrenalin driver."
+                ),
+            )
+        chosen = select_amd_device(torch, cards)
+        if chosen is None:
+            card = max(cards, key=lambda c: c.total_bytes or 0)
+            return replace(
+                card,
+                problem=UNSUPPORTED_CARD,
+                reason=(
+                    f"{card.name} ({card.arch}) is not supported. The experimental AMD setup "
+                    "requires a supported RX 9000 / RX 7000 series card."
+                ),
+            )
+        card = chosen
+        targets = gpu_backend.installed_targets()
+        if targets and card.arch not in targets:
+            installed = ", ".join(gpu_backend.TARGETS[arch][1] for arch in sorted(targets))
+            series = gpu_backend.TARGETS[card.arch][1]
+            return replace(
+                card,
+                problem=AMD_WRONG_TARGET,
+                reason=(
+                    f"The setup has files for {installed}. This card is {card.name} ({card.arch}). "
+                    f"Run Start.bat --amd and choose {series}."
+                ),
+            )
+        problem, reason = memory_problem(card.name, card.vram_gib)
+        if problem:
+            return replace(card, problem=problem, reason=reason)
+        torch.ones(1, device=f"cuda:{card.device}").add(1).item()
+        return card
+    except Exception as exc:  # noqa: BLE001 - a HIP runtime or kernel error must also block the worker.
+        return replace(card, problem=AMD_RUNTIME, reason=f"ROCm: {type(exc).__name__}: {exc}")
+
+
 def detect() -> Hardware:
-    """This PC's CUDA card, through torch. Never raises: a failure is the reason."""
+    """This PC's drawing card, through torch. Never raises: a failure is the reason."""
     try:
         from kitshot.render.gpu import prepare_environment
 
@@ -183,6 +290,9 @@ def detect() -> Hardware:
         return Hardware(reason=f"torch could not be loaded: {failed}")
     version = getattr(torch, "__version__", None)
     cuda = getattr(getattr(torch, "version", None), "cuda", None)
+    hip = getattr(getattr(torch, "version", None), "hip", None)
+    if hip:
+        return _detect_hip(torch, Hardware(torch=version, hip=hip))
     try:
         if cuda is None:
             return Hardware(
@@ -211,6 +321,7 @@ def detect() -> Hardware:
             torch=version,
             cuda=cuda,
             capability=f"{capability[0]}.{capability[1]}",
+            device=0,
             problem=problem,
         )
     except Exception as exc:  # noqa: BLE001 - a driver error is an answer too
@@ -309,11 +420,14 @@ NONE = Preset(
 )
 
 
-def recommend(vram_gib: float | None) -> Preset:
+NONE_AMD = Preset("none_amd", "no usable Radeon", {}, "A supported Radeon is needed to draw.")
+
+
+def recommend(vram_gib: float | None, *, experimental: bool = False) -> Preset:
     """The preset for a card with this much memory (GiB, as torch reports it); None: no card.
     Pure."""
     if vram_gib is None:
-        return NONE
+        return NONE_AMD if experimental else NONE
     whole = round(vram_gib)  # as Hardware.memory_gb
     if whole >= 12:
         return HIGH
@@ -321,7 +435,9 @@ def recommend(vram_gib: float | None) -> Preset:
         return MEDIUM
     if whole >= 8:
         return LOW
-    return LOW_6GB if whole >= MIN_MEMORY_GB else NONE
+    if whole >= MIN_MEMORY_GB:
+        return LOW_6GB
+    return NONE_AMD if experimental else NONE
 
 
 @dataclass(frozen=True, slots=True)

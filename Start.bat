@@ -11,6 +11,8 @@ rem   5. Start Kitshot's window with no console, and close this one: kitshot-app
 rem      venv's pythonw.exe under Kitshot's name and icon, made by step 4), else pythonw.exe.
 rem
 rem   Start.bat --shortcut   also puts a Kitshot shortcut on the desktop and in the Start Menu.
+rem   Start.bat --amd        choose an experimental Windows Radeon setup.
+rem   Start.bat --nvidia     return to the default NVIDIA setup.
 rem   Start.bat --update     first waits for Kitshot to quit and puts the newest release over
 rem                          this folder (src/kitshot/setup/update.py; data\ is kept), then
 rem                          goes on as above with the new files. Kitshot's Update now runs it.
@@ -28,6 +30,10 @@ set "PYW=%ROOT%.venv\Scripts\pythonw.exe"
 set "APP=%ROOT%.venv\Scripts\kitshot-app.exe"
 set "SHORTCUT="
 set "UPDATE="
+set "GPU_SWITCH="
+set "GPU_ARGS="
+if /i "%~1"=="--amd" set "GPU_SWITCH=amd"
+if /i "%~1"=="--nvidia" set "GPU_SWITCH=nvidia"
 if /i "%~1"=="--shortcut" set "SHORTCUT=1"
 if /i "%~1"=="--update" set "UPDATE=1"
 title Kitshot
@@ -64,6 +70,8 @@ if exist "%ROOT%data\update-recovery\pending.json" (
 if not exist "%PY%" goto find_uv
 "%PY%" -m kitshot.cli launch --open-running --log "%LOG%"
 set "CODE=%ERRORLEVEL%"
+if defined GPU_SWITCH if "%CODE%"=="0" goto quit_to_switch
+if defined GPU_SWITCH if "%CODE%"=="4" goto quit_to_switch
 if "%CODE%"=="0" goto done
 if "%CODE%"=="4" goto fail_running
 goto find_uv
@@ -104,10 +112,22 @@ if not defined UV goto fail_uv
 :have_uv
 call :log "uv: %UV%"
 
+if defined GPU_SWITCH (
+  "%UV%" run --no-project --python 3.12 -- python -I -B "%ROOT%src\kitshot\setup\gpu_backend.py" --data "%ROOT%data" choose %GPU_SWITCH%
+  if errorlevel 1 goto pause_and_fail
+)
+if not exist "%ROOT%data\gpu-backend.txt" goto sync
+set "GPU_GROUP="
+for /f "delims=" %%g in ('""%UV%" run --no-project --python 3.12 -- python -I -B "%ROOT%src\kitshot\setup\gpu_backend.py" --data "%ROOT%data" group"') do set "GPU_GROUP=%%g"
+if not defined GPU_GROUP goto fail_gpu
+if not "%GPU_GROUP%"=="nvidia" set "GPU_ARGS=--no-group gpu --group %GPU_GROUP%"
+
+:sync
 rem --- 3. Python and the libraries ----------------------------------------------------------
-echo Getting Python and Kitshot's libraries ready. The first time this downloads about 3 GB
-echo (PyTorch with CUDA is most of it) and takes a while; later starts take seconds.
-"%UV%" sync --locked --inexact --no-group native --no-group dev
+if defined GPU_ARGS echo Getting Python and Kitshot's Radeon libraries ready.
+if not defined GPU_ARGS echo Getting Python and Kitshot's libraries ready. The first time this downloads about 3 GB
+if not defined GPU_ARGS echo (PyTorch with CUDA is most of it) and takes a while; later starts take seconds.
+"%UV%" sync --locked --inexact --no-group native --no-group dev %GPU_ARGS%
 set "CODE=%ERRORLEVEL%"
 call :log "uv sync: exit %CODE%"
 if not "%CODE%"=="0" goto fail_sync
@@ -120,7 +140,7 @@ for /f "delims=" %%a in ('call "%PY%" -m kitshot.venv_check') do set "REPAIR=%%a
 if not defined REPAIR goto setup_done
 echo An earlier setup was cut short; installing again: %REPAIR%
 call :log "repair: %REPAIR%"
-"%UV%" sync --locked --inexact --no-group native --no-group dev %REPAIR%
+"%UV%" sync --locked --inexact --no-group native --no-group dev %REPAIR% %GPU_ARGS%
 set "CODE=%ERRORLEVEL%"
 call :log "uv sync (repair): exit %CODE%"
 if not "%CODE%"=="0" goto fail_sync
@@ -144,6 +164,14 @@ call :log "starting Kitshot app"
 if not exist "%APP%" set "APP=%PYW%"
 start "" "%APP%" -m kitshot.desktop app
 goto done
+
+:quit_to_switch
+echo Quit Kitshot first using the tray icon's Quit command, then switch GPU setups.
+goto pause_and_fail
+
+:fail_gpu
+echo Cannot read the GPU setup. Run Start.bat --amd or --nvidia again.
+goto pause_and_fail
 
 :fail_running
 call :log "Kitshot is running but did not answer"

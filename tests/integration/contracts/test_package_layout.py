@@ -233,3 +233,52 @@ from kitshot.locations import PROJECT_ROOT
 from kitshot.persistence import db
 """
     assert web_import_violations(WEB / "routes" / "example.py", source) == []
+
+
+def test_windows_gpu_setups_resolve_their_own_torch_and_device_packages():
+    import tomllib
+
+    from kitshot.setup.gpu_backend import TARGETS
+
+    with (ROOT / "pyproject.toml").open("rb") as file:
+        project = tomllib.load(file)
+    with (ROOT / "uv.lock").open("rb") as file:
+        packages = tomllib.load(file)["package"]
+    uv = project["tool"]["uv"]
+    groups = project["dependency-groups"]
+    amd_groups = {group for group, _ in TARGETS.values()}
+    assert len(amd_groups) == 5
+    assert amd_groups == {group for group in groups if group.startswith("amd-gfx")}
+    assert uv["default-groups"] == ["dev", "gpu", "native", "desktop"]
+    assert groups["gpu"] == ["torch>=2.6", {"include-group": "gpu-libraries"}]
+    assert any(
+        {item["group"] for item in conflict} == {"gpu", *amd_groups} for conflict in uv["conflicts"]
+    )
+    win32 = "sys_platform == 'win32'"
+    assert {"index": "pytorch-cu132", "marker": win32, "group": "gpu"} in uv["sources"]["torch"]
+    locked = next(pkg["dev-dependencies"] for pkg in packages if pkg["name"] == "kitshot")
+    gpu_torch = [dep for dep in locked["gpu"] if dep["name"] == "torch"]
+    assert {dep["version"] for dep in gpu_torch} == {"2.15.0", "2.15.0+cu132"}
+    cuda = next(dep for dep in gpu_torch if dep["version"].endswith("+cu132"))
+    assert (
+        win32 in cuda["marker"]
+        and cuda["source"]["registry"] == "https://download.pytorch.org/whl/cu132"
+    )
+    for arch, (group, _) in TARGETS.items():
+        assert {"include-group": "gpu-libraries"} in groups[group]
+        assert {"include-group": "amd-rocm"} in groups[group]
+        family = "gfx12-0" if arch.startswith("gfx12") else "gfx110x"
+        required = {
+            f"torch[device-{arch}]": "2.15.0+rocm10.2.0",
+            f"torchvision[device-{arch}]": "0.29.2+rocm10.2.0",
+            f"amd-torch-device-{arch}": "2.15.0+rocm10.2.0",
+            f"amd-torch-device-{family}": "2.15.0+rocm10.2.0",
+            f"amd-torchvision-device-{arch}": "0.29.2+rocm10.2.0",
+            f"rocm-sdk-device-{arch}": "10.2.0",
+        }
+        for name, version in required.items():
+            assert f"{name}=={version}; {win32}" in groups[group]
+            assert any(dep["name"] == name.partition("[")[0] for dep in locked[group])
+    for package in packages:
+        if package["name"].startswith(("rocm", "amd-")) or "+rocm" in package["version"]:
+            assert package["source"]["registry"].startswith("https://stable.repo.amd.com/")

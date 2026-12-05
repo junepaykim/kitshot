@@ -20,6 +20,11 @@ def default_source() -> DataSource:
 
 def default_renderer(model: str = "realvis") -> Renderer:
     """The renderer for a `style.model` key, loaded now (seconds, and the GPU)."""
+    if model not in ("animagine", "realvis", "zimage_turbo"):
+        raise ValueError(f"no image model called {model!r}")
+    from kitshot.render.gpu import use_amd_device
+
+    use_amd_device()  # the Radeon, not a Ryzen iGPU listed first (experimental AMD setup)
     if model == "animagine":
         from kitshot.render.renderer import AnimagineRenderer
 
@@ -28,16 +33,16 @@ def default_renderer(model: str = "realvis") -> Renderer:
         from kitshot.render.renderer import REALVIS, SdxlRenderer
 
         return SdxlRenderer(REALVIS)
-    if model == "zimage_turbo":
-        from kitshot.render.zimage import ZImageRenderer
+    from kitshot.render.zimage import ZImageRenderer
 
-        return ZImageRenderer()
-    raise ValueError(f"no image model called {model!r}")
+    return ZImageRenderer()
 
 
 def default_tagger() -> Tagger:
+    from kitshot.render.gpu import use_amd_device
     from kitshot.render.tagger import Eva02Tagger
 
+    use_amd_device()
     return Eva02Tagger()
 
 

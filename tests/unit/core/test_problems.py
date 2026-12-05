@@ -15,6 +15,16 @@ from kitshot.core.problems import KINDS, UNKNOWN, diagnose
         ("AttributeError: 'NoneType' object has no attribute 'unet'", UNKNOWN),
         ("OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB", "gpu_memory"),
         ("RuntimeError: CUDA error: out of memory", "gpu_memory"),  # memory, not a fault
+        ("HIP error: out of memory", "gpu_memory"),
+        ("HIP error: invalid device function", "unsupported_card"),
+        ("hipErrorNoBinaryForGpu", "unsupported_card"),
+        ("No HIP GPUs are available", "no_gpu"),
+        ("HIP error: illegal address", "gpu_fault"),
+        ("MIOPEN_STATUS_INTERNAL_ERROR", "gpu_fault"),
+        ("rocblas_status_internal_error", "gpu_fault"),
+        ("hipblas_status_not_initialized", "gpu_fault"),
+        ("hipErrorLaunchFailure", "gpu_fault"),
+        ("membership error in the queue", UNKNOWN),  # "hip error" only as a word
         ("AssertionError: Torch not compiled with CUDA enabled", "no_gpu"),
         ("CUDA error: no kernel image is available for execution on the device", "unsupported_card"),
         ("OSError: [Errno 28] No space left on device: 'data/masters/x.png'", "disk_full"),

@@ -92,3 +92,55 @@ def test_a_cycle_of_causes_ends() -> None:
 
 def test_describe_never_raises() -> None:
     assert isinstance(describe(), str)
+
+
+@pytest.mark.parametrize(
+    "message,oom,fatal",
+    [
+        ("HIP out of memory", True, False),
+        ("HIP error: out of memory", True, False),
+        ("hipErrorNoBinaryForGpu", False, True),
+        ("ownership table out of memory", False, False),
+        ("HIP error: invalid device function", False, True),
+        ("membership error: the table was busy", False, False),
+    ],
+)
+def test_hip_runtime_errors(message, oom, fatal):
+    from kitshot.render.gpu import is_cuda_oom
+
+    error = RuntimeError(message)
+    assert is_cuda_oom(error) is oom
+    assert is_fatal(error) is fatal
+
+
+@pytest.mark.parametrize("hip", [None, "10.2"])
+def test_only_multi_device_hip_changes_the_current_device(hip):
+    from kitshot.render.gpu import select_amd_device
+    from kitshot.setup.hardware import Hardware
+
+    fake = SimpleNamespace(version=SimpleNamespace(hip=hip), cuda=Mock())
+    card = Hardware(name="Radeon", arch="gfx1100", device=1, total_bytes=16 * 2**30)
+    igpu = Hardware(name="Ryzen", arch="gfx1036", device=0, total_bytes=32 * 2**30)
+    select_amd_device(fake, [card])
+    fake.cuda.set_device.assert_not_called()
+    select_amd_device(fake, [igpu, card])
+    if hip:
+        fake.cuda.set_device.assert_called_once_with(1)
+    else:
+        fake.cuda.set_device.assert_not_called()
+
+
+@pytest.mark.parametrize("hip", [None, "10.2"])
+def test_fp16_accumulation_is_geforce_only(hip):
+    from kitshot.render.renderer import SdxlRenderer
+
+    renderer = object.__new__(SdxlRenderer)
+    renderer.fp16_accumulation = True
+    matmul = SimpleNamespace(allow_fp16_accumulation=False)
+    renderer._torch = SimpleNamespace(
+        version=SimpleNamespace(hip=hip),
+        backends=SimpleNamespace(cuda=SimpleNamespace(matmul=matmul)),
+    )
+    with renderer._fp16_accumulation():
+        assert matmul.allow_fp16_accumulation is (hip is None)
+    assert matmul.allow_fp16_accumulation is False

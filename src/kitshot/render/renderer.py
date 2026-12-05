@@ -516,9 +516,9 @@ class SdxlRenderer:
         moves less than bf16 would move it (docs/research.md, run `inference`). The flag is
         process-wide, so it is set only around the pipeline: the text encoders, the
         IP-Adapter image encoder and the tagger keep fp32 accumulation. With
-        `fp16_accumulation` off the flag is left as it is.
+        `fp16_accumulation` off or on a HIP build, keep the backend's default.
         """
-        if not self.fp16_accumulation:
+        if not self.fp16_accumulation or getattr(self._torch.version, "hip", None):
             yield
             return
         matmul = self._torch.backends.cuda.matmul

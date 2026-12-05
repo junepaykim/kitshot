@@ -8,12 +8,16 @@ limit reserved memory and spilling into system RAM when Windows holds part of th
 from __future__ import annotations
 
 import os
+import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kitshot.platform.memory import release_free_memory
+
+if TYPE_CHECKING:
+    from kitshot.setup.hardware import Hardware
 
 _OFFLINE_FLAGS = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_DISABLE_TELEMETRY")
 
@@ -28,12 +32,43 @@ def prepare_environment() -> None:
         print("warning: torch was imported before the GPU environment was set", file=sys.stderr)
 
 
+def select_amd_device(torch: Any, cards: Sequence[Hardware]) -> Hardware | None:
+    """On a ROCm build, the supported Radeon with the most memory, made this thread's current
+    device when there are several (`"cuda"` then means that card). None on a CUDA build."""
+    if not getattr(torch.version, "hip", None):
+        return None
+    from kitshot.setup.hardware import best_amd_device
+
+    card = best_amd_device(cards)
+    if card is not None and len(cards) > 1:
+        torch.cuda.set_device(card.device)
+    return card
+
+
+def use_amd_device() -> None:
+    """Draw on the chosen Radeon, not on a Ryzen iGPU listed first (experimental AMD setup).
+
+    The current device belongs to a thread, so the worker calls this where it builds the
+    renderer and the tagger: in its drawing thread, before a model reaches the GPU. Nothing
+    changes on a CUDA build or with one device.
+    """
+    prepare_environment()
+    import torch
+
+    if not getattr(torch.version, "hip", None):
+        return
+    from kitshot.setup.hardware import hip_devices
+
+    select_amd_device(torch, hip_devices(torch))
+
+
 def is_cuda_oom(exc: RuntimeError) -> bool:
-    """PyTorch's allocator exception or a CUDA driver out-of-memory message."""
+    """PyTorch's allocator exception or a CUDA or HIP out-of-memory message."""
     cuda = getattr(sys.modules.get("torch"), "cuda", None)
     message = str(exc).lower()
     return isinstance(exc, getattr(cuda, "OutOfMemoryError", ())) or (
-        "cuda" in message and "out of memory" in message
+        "out of memory" in message
+        and ("cuda" in message or re.search(r"\bhip\b", message) is not None)
     )
 
 
@@ -45,6 +80,8 @@ _FATAL_TEXT = (
     "unspecified launch failure",
     "illegal memory access",
 )
+_FATAL_HIP = re.compile(r"\bhip ?error")
+"""ROCm's "HIP error: ..." and hipError... names, but not "ownership error"."""
 
 
 def is_fatal(exc: BaseException) -> bool:
@@ -61,7 +98,9 @@ def is_fatal(exc: BaseException) -> bool:
         seen.add(id(current))
         text = str(current).lower()
         if "out of memory" not in text and (
-            type(current).__name__ in _FATAL_TYPES or any(mark in text for mark in _FATAL_TEXT)
+            type(current).__name__ in _FATAL_TYPES
+            or any(mark in text for mark in _FATAL_TEXT)
+            or _FATAL_HIP.search(text) is not None
         ):
             return True
         current = current.__cause__ or current.__context__
@@ -74,9 +113,9 @@ def describe() -> str:
     if torch is None:
         return "torch not loaded"
     try:
-        return (
-            f"torch {torch.__version__}, CUDA {torch.version.cuda}, {torch.cuda.get_device_name(0)}"
-        )
+        hip = getattr(torch.version, "hip", None)
+        runtime = f"ROCm {hip}" if hip else f"CUDA {torch.version.cuda}"
+        return f"torch {torch.__version__}, {runtime}, {torch.cuda.get_device_name()}"
     except Exception as exc:  # noqa: BLE001 - a dead context fails here too
         return (
             f"torch {getattr(torch, '__version__', '?')} (card not readable: {type(exc).__name__})"

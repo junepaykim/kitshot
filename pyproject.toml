@@ -33,11 +33,81 @@ dev = [
 # `uv sync --no-group gpu` gives a light environment without them.
 gpu = [
     "torch>=2.6",
+    { include-group = "gpu-libraries" },
+]
+# The model libraries every GPU setup shares: gpu above and the amd-* groups below.
+gpu-libraries = [
     "diffusers>=0.35",
     "transformers>=4.50",
     "accelerate>=1.0",
     "safetensors>=0.4",
     "timm>=1.0",
+]
+# Experimental AMD Radeon setup on Windows (FEAT-004), unverified on Radeon hardware: ROCm
+# builds of torch and torchvision from AMD's index, plus one card family's kernels. Start.bat
+# --amd stores the choice (setup/gpu_backend.py) and syncs `--no-group gpu --group amd-<gfx>`.
+# uv pins an index only for direct requirements, so every AMD package is listed here: PyPI
+# has unrelated placeholder projects under several of these names. AMD's index has no hashes.
+amd-rocm = [
+    "rocm[libraries]==10.2.0; sys_platform == 'win32'",
+    "rocm-sdk-core==10.2.0; sys_platform == 'win32'",
+    "rocm-sdk-libraries==10.2.0; sys_platform == 'win32'",
+    "rocm-bootstrap==0.3.0; sys_platform == 'win32'",
+]
+# Radeon RX 9070 series
+amd-gfx1201 = [
+    { include-group = "gpu-libraries" },
+    { include-group = "amd-rocm" },
+    "torch[device-gfx1201]==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "torchvision[device-gfx1201]==0.29.2+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torch-device-gfx1201==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torch-device-gfx12-0==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torchvision-device-gfx1201==0.29.2+rocm10.2.0; sys_platform == 'win32'",
+    "rocm-sdk-device-gfx1201==10.2.0; sys_platform == 'win32'",
+]
+# Radeon RX 9060 series
+amd-gfx1200 = [
+    { include-group = "gpu-libraries" },
+    { include-group = "amd-rocm" },
+    "torch[device-gfx1200]==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "torchvision[device-gfx1200]==0.29.2+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torch-device-gfx1200==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torch-device-gfx12-0==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torchvision-device-gfx1200==0.29.2+rocm10.2.0; sys_platform == 'win32'",
+    "rocm-sdk-device-gfx1200==10.2.0; sys_platform == 'win32'",
+]
+# Radeon RX 7900 series
+amd-gfx1100 = [
+    { include-group = "gpu-libraries" },
+    { include-group = "amd-rocm" },
+    "torch[device-gfx1100]==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "torchvision[device-gfx1100]==0.29.2+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torch-device-gfx1100==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torch-device-gfx110x==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torchvision-device-gfx1100==0.29.2+rocm10.2.0; sys_platform == 'win32'",
+    "rocm-sdk-device-gfx1100==10.2.0; sys_platform == 'win32'",
+]
+# Radeon RX 7800 / 7700 series
+amd-gfx1101 = [
+    { include-group = "gpu-libraries" },
+    { include-group = "amd-rocm" },
+    "torch[device-gfx1101]==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "torchvision[device-gfx1101]==0.29.2+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torch-device-gfx1101==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torch-device-gfx110x==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torchvision-device-gfx1101==0.29.2+rocm10.2.0; sys_platform == 'win32'",
+    "rocm-sdk-device-gfx1101==10.2.0; sys_platform == 'win32'",
+]
+# Radeon RX 7600 series
+amd-gfx1102 = [
+    { include-group = "gpu-libraries" },
+    { include-group = "amd-rocm" },
+    "torch[device-gfx1102]==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "torchvision[device-gfx1102]==0.29.2+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torch-device-gfx1102==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torch-device-gfx110x==2.15.0+rocm10.2.0; sys_platform == 'win32'",
+    "amd-torchvision-device-gfx1102==0.29.2+rocm10.2.0; sys_platform == 'win32'",
+    "rocm-sdk-device-gfx1102==10.2.0; sys_platform == 'win32'",
 ]
 # The optional Rust extension (native/, built with maturin; needs a Rust toolchain). It
 # speeds up the figure scan and the published-picture encoder; every part of it has a
@@ -55,6 +125,53 @@ desktop = [
 
 [tool.uv]
 default-groups = ["dev", "gpu", "native", "desktop"]
+# One torch per environment: NVIDIA's CUDA build (the default) or one AMD card family's.
+conflicts = [[
+    { group = "gpu" },
+    { group = "amd-gfx1201" },
+    { group = "amd-gfx1200" },
+    { group = "amd-gfx1100" },
+    { group = "amd-gfx1101" },
+    { group = "amd-gfx1102" },
+]]
+
+# AMD's Linux and Windows torch wheels declare different requirements (Linux adds triton),
+# and its index has no metadata files, so uv would read a Linux wheel's. These are the
+# Windows wheel's (cp312, read 2026-12-05), for the extras the amd-* groups use.
+[[tool.uv.dependency-metadata]]
+name = "torch"
+version = "2.15.0+rocm10.2.0"
+requires-python = ">=3.11"
+requires-dist = [
+    "filelock",
+    "typing-extensions>=4.13.0",
+    "setuptools>=77.0.3",
+    "sympy>=1.13.3",
+    "networkx>=2.5.1",
+    "jinja2",
+    "fsspec>=0.8.5",
+    "rocm[libraries]~=10.2.0",
+    "rocm-bootstrap>=0.3.0",
+    "amd-torch-device-gfx1201==2.15.0+rocm10.2.0; extra == 'device-gfx1201'",
+    "amd-torch-device-gfx12-0==2.15.0+rocm10.2.0; extra == 'device-gfx1201'",
+    "amd-torch-device-gfx1200==2.15.0+rocm10.2.0; extra == 'device-gfx1200'",
+    "amd-torch-device-gfx12-0==2.15.0+rocm10.2.0; extra == 'device-gfx1200'",
+    "amd-torch-device-gfx1100==2.15.0+rocm10.2.0; extra == 'device-gfx1100'",
+    "amd-torch-device-gfx110x==2.15.0+rocm10.2.0; extra == 'device-gfx1100'",
+    "amd-torch-device-gfx1101==2.15.0+rocm10.2.0; extra == 'device-gfx1101'",
+    "amd-torch-device-gfx110x==2.15.0+rocm10.2.0; extra == 'device-gfx1101'",
+    "amd-torch-device-gfx1102==2.15.0+rocm10.2.0; extra == 'device-gfx1102'",
+    "amd-torch-device-gfx110x==2.15.0+rocm10.2.0; extra == 'device-gfx1102'",
+]
+provides-extras = ["device-gfx1201", "device-gfx1200", "device-gfx1100", "device-gfx1101", "device-gfx1102"]
+
+# rocm is an sdist whose setup.py works out its requirements on the installing PC; these
+# are its fixed ones, so locking never runs it.
+[[tool.uv.dependency-metadata]]
+name = "rocm"
+version = "10.2.0"
+requires-dist = ["rocm-sdk-core==10.2.0", "rocm-sdk-libraries==10.2.0; extra == 'libraries'"]
+provides-extras = ["libraries"]
 
 [tool.uv.workspace]
 members = ["native"]
@@ -63,8 +180,55 @@ members = ["native"]
 kitshot-native = { workspace = true, editable = false }
 # PyPI's torch for Windows has no CUDA, so on Windows torch comes from PyTorch's own index,
 # built for CUDA 13.2 like Linux's torch from PyPI. Elsewhere: PyPI. (torchvision, which timm
-# needs, stays PyPI's: the tagger uses none of its CUDA parts.)
-torch = [{ index = "pytorch-cu132", marker = "sys_platform == 'win32'" }]
+# needs, stays PyPI's: the tagger uses none of its CUDA parts.) The amd-* groups take torch,
+# torchvision and the ROCm packages from AMD's index only.
+torch = [
+    { index = "pytorch-cu132", marker = "sys_platform == 'win32'", group = "gpu" },
+    { index = "amd-pytorch", marker = "sys_platform == 'win32'", group = "amd-gfx1201" },
+    { index = "amd-pytorch", marker = "sys_platform == 'win32'", group = "amd-gfx1200" },
+    { index = "amd-pytorch", marker = "sys_platform == 'win32'", group = "amd-gfx1100" },
+    { index = "amd-pytorch", marker = "sys_platform == 'win32'", group = "amd-gfx1101" },
+    { index = "amd-pytorch", marker = "sys_platform == 'win32'", group = "amd-gfx1102" },
+]
+torchvision = [
+    { index = "amd-pytorch", marker = "sys_platform == 'win32'", group = "amd-gfx1201" },
+    { index = "amd-pytorch", marker = "sys_platform == 'win32'", group = "amd-gfx1200" },
+    { index = "amd-pytorch", marker = "sys_platform == 'win32'", group = "amd-gfx1100" },
+    { index = "amd-pytorch", marker = "sys_platform == 'win32'", group = "amd-gfx1101" },
+    { index = "amd-pytorch", marker = "sys_platform == 'win32'", group = "amd-gfx1102" },
+]
+
+rocm = { index = "amd-core" }
+rocm-bootstrap = { index = "amd-core" }
+rocm-sdk-core = { index = "amd-core" }
+rocm-sdk-libraries = { index = "amd-core" }
+rocm-sdk-device-gfx1201 = { index = "amd-core" }
+rocm-sdk-device-gfx1200 = { index = "amd-core" }
+rocm-sdk-device-gfx1100 = { index = "amd-core" }
+rocm-sdk-device-gfx1101 = { index = "amd-core" }
+rocm-sdk-device-gfx1102 = { index = "amd-core" }
+amd-torch-device-gfx1201 = { index = "amd-pytorch" }
+amd-torch-device-gfx1200 = { index = "amd-pytorch" }
+amd-torch-device-gfx1100 = { index = "amd-pytorch" }
+amd-torch-device-gfx1101 = { index = "amd-pytorch" }
+amd-torch-device-gfx1102 = { index = "amd-pytorch" }
+amd-torch-device-gfx12-0 = { index = "amd-pytorch" }
+amd-torch-device-gfx110x = { index = "amd-pytorch" }
+amd-torchvision-device-gfx1201 = { index = "amd-pytorch" }
+amd-torchvision-device-gfx1200 = { index = "amd-pytorch" }
+amd-torchvision-device-gfx1100 = { index = "amd-pytorch" }
+amd-torchvision-device-gfx1101 = { index = "amd-pytorch" }
+amd-torchvision-device-gfx1102 = { index = "amd-pytorch" }
+
+[[tool.uv.index]]
+name = "amd-pytorch"
+url = "https://stable.repo.amd.com/rocm/pytorch/whl-next/"
+explicit = true
+
+[[tool.uv.index]]
+name = "amd-core"
+url = "https://stable.repo.amd.com/rocm/core/whl-next/"
+explicit = true
 
 [[tool.uv.index]]
 name = "pytorch-cu132"

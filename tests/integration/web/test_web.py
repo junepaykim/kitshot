@@ -198,16 +198,20 @@ def test_every_picture_opens_in_the_lightbox(env: Env) -> None:
 
 def test_only_outside_pages_open_in_the_web_browser() -> None:
     """Phase 17b: in the app's window a target="_blank" link opens the web browser; only the
-    update's "What's new" and the What's new window's release notes (both on GitHub) may, and
-    Microsoft's Visual C++ runtime download where the card check misses it (BUG-012)."""
+    update's "What's new" and the What's new window's release notes (both on GitHub) may,
+    Microsoft's Visual C++ runtime download where the card check misses it (BUG-012), and
+    AMD's compatibility list for the experimental AMD setup (FEAT-004)."""
     templates = ROOT / "src" / "kitshot" / "web" / "templates"
     blank = {p.name for p in templates.glob("*.html") if "_blank" in p.read_text(encoding="utf-8")}
     assert blank == {"_update.html", "base.html", "_guide.html", "hardware.html"}
-    for name, url in (("_guide.html", "s.data.url"), ("hardware.html", "vc_runtime_url")):
+    for name, urls in (
+        ("_guide.html", ["s.data.url"]),
+        ("hardware.html", ["vc_runtime_url", "amd_url"]),
+    ):
         links = re.findall(
             r'<a href="([^"]+)" target="_blank"', (templates / name).read_text("utf-8")
         )
-        assert links == ["{{ " + url + " }}"]
+        assert links == ["{{ " + url + " }}" for url in urls]
 
 
 def test_find_tick_and_generate_a_pre_existing_player(env: Env) -> None:
