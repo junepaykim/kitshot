@@ -2,7 +2,8 @@
 rem Kitshot's one-click start on Windows (Phase 11). Double-click it.
 rem
 rem   1. If Kitshot is running already, show its window and stop here.
-rem   2. Find uv (on PATH or in .bin\); else install it into .bin\ with Astral's installer.
+rem   2. On first setup, check for a supported Radeon and ask before enabling it.
+rem      Find uv (on PATH or in .bin\); else install it into .bin\ with Astral's installer.
 rem   3. uv sync: Python 3.12 and the libraries (about 3 GB the first time, PyTorch most of it);
 rem      packages a setup cut short left half-installed are installed again (venv_check.py).
 rem   4. kitshot launch: the prebuilt Rust extension (a failure is only a warning), then the
@@ -17,9 +18,9 @@ rem   Start.bat --update     first waits for Kitshot to quit and puts the newest
 rem                          this folder (src/kitshot/setup/update.py; data\ is kept), then
 rem                          goes on as above with the new files. Kitshot's Update now runs it.
 rem
-rem The decisions live in Python (src/kitshot/setup/launch.py and update.py), where they are
-rem tested; this file only runs the steps. A log is kept in data\logs\start.log. Errors stay
-rem on screen.
+rem First-run Radeon detection lives in src/kitshot/setup/detect-radeon.ps1.
+rem The rest of setup and update logic lives in src/kitshot/setup/launch.py and update.py.
+rem A log is kept in data\logs\start.log. Errors stay on screen.
 
 setlocal EnableExtensions
 cd /d "%~dp0"
@@ -67,7 +68,7 @@ if exist "%ROOT%data\update-recovery\pending.json" (
   echo An update was interrupted. Start Kitshot again to complete the repair.
   goto pause_and_fail
 )
-if not exist "%PY%" goto find_uv
+if not exist "%PY%" goto first_setup
 "%PY%" -m kitshot.cli launch --open-running --log "%LOG%"
 set "CODE=%ERRORLEVEL%"
 if defined GPU_SWITCH if "%CODE%"=="0" goto quit_to_switch
@@ -93,6 +94,13 @@ rem Start.bat (from its first line), which sets up the new version's libraries a
   call "%~f0"
   exit /b
 )
+
+:first_setup
+rem Explicit overrides and saved choices keep using the normal setup path.
+if defined GPU_SWITCH goto find_uv
+if exist "%ROOT%data\gpu-backend.txt" goto find_uv
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%ROOT%src\kitshot\setup\detect-radeon.ps1" -DataDir "%ROOT%data" 2>nul
+if "%ERRORLEVEL%"=="3" goto pause_and_fail
 
 rem --- 2. uv --------------------------------------------------------------------------------
 :find_uv

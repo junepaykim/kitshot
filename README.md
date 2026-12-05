@@ -469,11 +469,12 @@ publishes the executable with a SHA-256 checksum. [Release workflow](.github/wor
 
 Download and run `Kitshot-setup-<version>.exe` from the [latest Windows release](https://github.com/junepaykim/kitshot/releases/latest).
 
-You’ll need 64-bit Windows 10 or 11, FM27, an NVIDIA GPU with about 8 GB of VRAM (10 GB for
-Z-Image-Turbo) and about 20 GB of free disk space (40 GB for Z-Image-Turbo). First launch
-sets up Python and PyTorch (~3 GB), then asks before downloading the chosen model's files:
-11.6 GB for RealVisXL (the default) or Animagine, 34.1 GB for Z-Image-Turbo. After the first portraits are published, choose **Reload
-Skin** in FM27 to see them.
+You’ll need 64-bit Windows 10 or 11, FM27, a GPU with about 8 GB of VRAM (10 GB for Z-Image-Turbo)
+and about 20 GB of free disk space (40 GB for Z-Image-Turbo). Kitshot uses NVIDIA by default
+and offers experimental support for the Radeon cards below. On NVIDIA, first launch sets up
+Python and PyTorch (~3 GB). Kitshot then asks before downloading the chosen model's files:
+11.6 GB for RealVisXL (the default) or Animagine, 34.1 GB for Z-Image-Turbo. After Kitshot
+publishes the first portraits, choose **Reload Skin** in FM27 to see them.
 
 ### Experimental: AMD Radeon on Windows
 
@@ -488,10 +489,16 @@ and check your card and Windows version against [AMD’s compatibility list](htt
 | 7800 / 7700 | `gfx1101` |
 | 7600 | `gfx1102` |
 
-Quit Kitshot from the tray. Open Command Prompt in the Kitshot folder, run `Start.bat --amd`,
-and choose your series. This downloads about 1.7 GB and replaces NVIDIA PyTorch with AMD’s
-ROCm build. Later starts, repairs and updates reuse your choice. Run `Start.bat --nvidia`
-to switch back. Extra files from the other setup stay in `.venv` after a switch.
+On first setup, `Start.bat` offers to set up experimental AMD support if Windows reports a
+Radeon from the list above and detects no NVIDIA GPU. The prompt names the detected card
+and shows the approximate download size (1.7 GB). Choose **Yes** to use the detected series
+or **No** to continue with the default NVIDIA setup. If Windows lists your Radeon as
+Microsoft Basic Display Adapter, install the AMD graphics driver first.
+
+To choose a setup manually, quit Kitshot from the tray and open Command Prompt in the
+Kitshot folder. Run `Start.bat --amd` and select your series, or run `Start.bat --nvidia`
+to use NVIDIA. Later starts, repairs and updates reuse a saved choice. Extra files from
+the other setup stay in `.venv` after a switch.
 
 Try the default RealVisXL photo model first. When reporting success or failure, include your
 GPU, Adrenalin driver version, the ROCm and torch versions on the hardware page, and the model.
