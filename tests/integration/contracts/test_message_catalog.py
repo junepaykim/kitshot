@@ -29,11 +29,12 @@ from kitshot.core.settings_values import (
     GENERATION_GENDERS,
     LANGUAGE_CHOICES,
     MODEL_CHOICES,
+    PALETTE_MODES,
     PICTURE_BACKGROUNDS,
     PORTRAIT_FRAMINGS,
     THEME_CHOICES,
 )
-from kitshot.core.traits import LEANS
+from kitshot.core.traits import EXPRESSION_V2, LEANS, LEANS_V2, TRAIT_TABLES, EyeAppearance
 from kitshot.core.whats_new import CATEGORIES as WHATS_NEW_CATEGORIES
 from kitshot.i18n import LANGUAGES, Translator, catalog
 from kitshot.persistence import club_queries
@@ -62,7 +63,7 @@ from kitshot.web.filters import (
 )
 from kitshot.web.forms import TABS, editable_keys, settings_sections
 from kitshot.web.messages import CHECK_FAILURES, JOB_REASONS
-from kitshot.web.queries import KIT_SOURCES
+from kitshot.web.queries import KIT_SOURCES, SHOT_FIELDS
 from kitshot.web.routes.storage import ACTIONS as STORAGE_ACTIONS
 
 WEB = ROOT / "src" / "kitshot" / "web"
@@ -207,6 +208,8 @@ def vocabulary_keys() -> list[str]:
     keys += [f"settings.choice.gender.{k}" for k in GENDER_CHOICES]
     keys += [f"settings.choice.generation_gender.{k}" for k in GENERATION_GENDERS]
     keys += [f"settings.choice.framing.{k}" for k in PORTRAIT_FRAMINGS]
+    keys += [f"settings.choice.palette_mode.{k}" for k in PALETTE_MODES]
+    keys += [f"settings.palette_tip.{k}" for k in PALETTE_MODES]
     keys += [f"settings.choice.background.{k}" for k in PICTURE_BACKGROUNDS]
     keys += [f"settings.short_model.{k}" for k in MODEL_CHOICES]
     keys += [f"tag.media.{role}" for role in ("journalist", "press officer", "personal assistant")]
@@ -253,6 +256,7 @@ def vocabulary_keys() -> list[str]:
             "sdxl_late_cfg_skip",
             "league_max_age",
             "max_age",
+            "palette_mode",
         )
     ]
     # Phase 17k: a quiet line under a setting, a box's example and FM27's folders by name.
@@ -283,7 +287,27 @@ def vocabulary_keys() -> list[str]:
     keys += [f"review.failure.{key}" for _, key in CHECK_FAILURES]
     # The player page (FEAT-002): job reasons, personality leans and attributes.
     keys += [f"job_reason.{key}" for _, key in JOB_REASONS]
-    keys += [f"expression.{lean.expression}" for lean in LEANS]
+    keys += [f"expression.{lean.expression}" for lean in (*LEANS, *LEANS_V2)]
+    keys += [f"expression.{lean.secondary}" for lean in LEANS_V2]
+    keys += [f"expression.{name}" for name in EXPRESSION_V2]
+    keys += [f"trait.{name}" for name in TRAIT_TABLES]
+    keys += [f"trait.{field.name}" for field in dataclass_fields(EyeAppearance)]
+    keys += [
+        f"trait.{name}"
+        for name in (
+            "hair_family",
+            "base_cut",
+            "texture",
+            "hair_detail",
+            "look",
+            "glasses",
+            "facial_hair",
+            "greying_from",
+        )
+    ]
+    for axis, choices in SHOT_FIELDS.items():
+        keys.append(f"shot.label.{axis}")
+        keys += [f"shot.{axis}.{choice}" for choice in choices]
     keys += [f"personality_attr.{f.name}" for f in dataclass_fields(Personality)]
     keys += [f"club.tab.{k}" for k in club_queries.TABS]
     keys += [

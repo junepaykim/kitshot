@@ -3,33 +3,68 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, replace
+import sqlite3
+from collections.abc import Collection
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
-from kitshot.core import manager_prompt
+from kitshot.core import man_traits, manager_prompt, woman_photo
 from kitshot.core.age import age_wording
 from kitshot.core.job_records import Career, Job
-from kitshot.core.kit_values import Kit, KitSource, KitTable
-from kitshot.core.man_traits import ManSheet
+from kitshot.core.kit_values import HELD_PROPS, Kit, KitSource, KitTable, prop_visible
+from kitshot.core.man_prompt import grey_hair_override
+from kitshot.core.man_traits import ManSheet, hair_reaches_ear
 from kitshot.core.manager_studio import StudioSettings
-from kitshot.core.prompt import Prompt, Wear
+from kitshot.core.prompt import (
+    Prompt,
+    Wear,
+    effective_eye_shape,
+    effective_hair_detail,
+    eye_feature_words,
+    eye_sentences,
+    eye_tags,
+    fallback_skin_tags,
+    grounded_features,
+    hair_colour_words,
+    hair_structure_words,
+    skin_tags,
+)
 from kitshot.core.records import HUMAN_MANAGER_JOB, is_first_team_manager
-from kitshot.core.settings_values import RENDER_SIZES, MyClubSettings, Settings
+from kitshot.core.settings_values import (
+    IMAGE_MODELS,
+    RENDER_SIZES,
+    ImageModel,
+    MyClubSettings,
+    Settings,
+)
 from kitshot.core.shoot import (
     DEFAULT_BACKDROP,
-    HAIR_FAMILIES,
     Backdrop,
     Pose,
+    ResolvedShot,
     Shoot,
     clothes_families,
+    hair_avoid_families,
     pick_backdrop,
     shoot_for,
+    shot_crop,
+    studio_shot,
 )
 from kitshot.core.style import portrait_prompt, shoot_hair
-from kitshot.core.traits import CharacterSheet, pick_pose
-from kitshot.core.wardrobe import Outfit, PreviousOutfit, media_pose, outfit_for
+from kitshot.core.swatch import skin_presentation, skin_shade
+from kitshot.core.traits import (
+    EXPRESSION_V2,
+    Appearance,
+    CharacterSheet,
+    derive_seed,
+    effective_palette_mode,
+    personality_from_json,
+    pick_pose,
+    visible_glasses,
+)
+from kitshot.core.wardrobe import Outfit, PreviousOutfit, media_pose, outfit_for, staff_shot_for
+from kitshot.persistence import jobs, sheet_store
 from kitshot.persistence.image_store import ImageStore
-from kitshot.persistence.sheet_store import manager_appearance_defaults
 from kitshot.pipeline.draw_files import ImageRecord
 from kitshot.render.renderer import Renderer
 
@@ -44,8 +79,12 @@ class Setup:
     kit_source: KitSource
     """Where the kit's colours came from: config/kits.toml, the kit catalog, the bundled
     catalog or the fallback."""
+    shot: ResolvedShot
+    """The composition used for every candidate and in both prompt dialects."""
     shoot: Shoot | None = None
     """A player's shoot; None for staff."""
+    requested_prop: str = "none"
+    """The wardrobe prop before applying the crop."""
 
     def pose_text(self) -> str:
         if isinstance(self.pose, Pose):
@@ -55,6 +94,19 @@ class Setup:
     def describe(self) -> str:
         """Clothes, pose and backdrop in a few words, for logs and previews."""
         return f"{self.wear.describe()}, {self.pose_text()}, {self.backdrop.describe()} backdrop"
+
+
+@dataclass(frozen=True, slots=True)
+class StudioPreview:
+    """Editable fields, composition and exact model input for the next Studio picture."""
+
+    version: int
+    setup: Setup
+    gender: str
+    appearance_defaults: dict[str, str]
+    appearance_prompt: str
+    outfit_prompt: str
+    prompt: Prompt
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +123,269 @@ class _PreparedPortrait:
     appearance_prompt: str | None
     outfit_prompt: str
 
+    def render_context(self, settings: Settings, job: Job) -> dict[str, Any]:
+        """Record the assigned identity separately from this picture's actual directions."""
+        style = settings.style
+        model = IMAGE_MODELS[style.model]
+        shot = self.setup.shot
+        appearance, effective, substitutions = self._appearance_context(model, job)
+        held_prop = shot.prop if shot.prop in HELD_PROPS else None
+        if shot.gesture == "ball":
+            held_prop = "ball"
+        if self.setup.requested_prop != shot.prop:
+            substitutions["prop"] = shot.prop
+        return {
+            "requested": {
+                "framing": style.framing,
+                "palette_mode": style.palette_mode,
+                "prop": self.setup.requested_prop,
+                "gender": job.gender_override
+                or (style.staff_gender if job.staff or job.media_role else style.player_gender),
+            },
+            "role": self.setup.wear.role if isinstance(self.setup.wear, Outfit) else shot.role,
+            "gender": self.gender,
+            "capabilities": {
+                "model": style.model,
+                "dialect": model.dialect,
+                "photo": model.photo,
+                "reference": model.reference,
+                "negative": model.negative,
+            },
+            "shot": {
+                **shot.context(),
+                "look_back": shot.orientation == "look_back",
+                "held_prop": held_prop,
+            },
+            "appearance": appearance,
+            "effective": effective,
+            "substitutions": substitutions,
+        }
+
+    def _appearance_context(
+        self, model: ImageModel, job: Job
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        subject = self.man if self.gender == "man" and self.man is not None else self.sheet
+        mode = effective_palette_mode(subject)
+        appearance = (
+            asdict(subject.appearance)
+            if subject.appearance
+            else {
+                "appearance_schema": 1,
+                "palette_mode": mode,
+                "palette_revision": None,
+                "swatch_id": None,
+                "skin_step": subject.skin_step,
+                "source_hair_code": None,
+                "source_skin_code": None,
+                "hair_origin": None,
+                "skin_origin": None,
+            }
+        )
+        if self.appearance_prompt is not None:
+            # Studio's editable fields are the complete appearance and wardrobe instructions.
+            return (
+                appearance,
+                {
+                    "appearance_prompt": self.appearance_prompt,
+                    "outfit_prompt": self.outfit_prompt,
+                },
+                {},
+            )
+        effective: dict[str, Any] = {"skin": _rendered_skin(subject, model)}
+        identity = subject.appearance
+        if identity is None:
+            return appearance, effective, {}
+
+        male = isinstance(subject, ManSheet)
+        banned = self.my_club.banned_traits if self.my_club else ()
+        grounded = grounded_features(photo=model.photo, male=male, mode=mode)
+        shape = effective_eye_shape(identity.eye_shape, subject.base_seed, self.my_club)
+        grey = grey_hair_override(subject, job.age) if male else None
+        hair, hair_changes = _rendered_hair(identity, model, grounded, banned, grey)
+        eyes, eye_changes = _rendered_eyes(identity, model, grounded, shape)
+        expression = EXPRESSION_V2[identity.expression]
+        effective.update(
+            hair,
+            **eyes,
+            grounded_features=grounded,
+            expression=(
+                expression.tag
+                if model.dialect == "tags"
+                else expression.photo
+                if model.photo
+                else expression.illustration
+            ),
+        )
+        substitutions = {**hair_changes, **eye_changes}
+
+        glasses = visible_glasses(
+            subject,
+            staff=job.staff,
+            media=bool(job.media_role),
+            banned_traits=banned,
+        )
+        effective["glasses"] = glasses
+        appearance["glasses"] = subject.glasses if male else subject.accessory == "glasses"
+        if appearance["glasses"] != glasses:
+            substitutions["glasses"] = glasses
+        if male and job.age is not None:
+            drawn = man_traits.drawn(subject, job.age)
+            appearance["facial_hair"] = subject.facial_hair
+            effective.update(facial_hair=drawn.facial_hair, greying=drawn.greying)
+            if drawn.facial_hair != subject.facial_hair:
+                substitutions["facial_hair"] = drawn.facial_hair
+        return appearance, effective, substitutions
+
+
+def _rendered_skin(subject: CharacterSheet | ManSheet, model: ImageModel) -> str:
+    """Exact complexion wording for a saved FM step or the subject's own fallback."""
+    tone = subject.skin_step
+    mode = effective_palette_mode(subject)
+    if model.dialect == "tags":
+        if tone is not None:
+            return skin_tags(tone, mode, photo=model.photo)[0]
+        if isinstance(subject, ManSheet):
+            return man_traits.SKIN[subject.skin].anime
+        return fallback_skin_tags(subject)
+    if tone is not None:
+        if subject.appearance is not None:
+            skin = skin_presentation(tone, mode=mode)
+            return skin.photo if model.photo else skin.illustration
+        return f"{skin_shade(tone)} skin"
+    shade = (
+        man_traits.SKIN[subject.skin].photo
+        if isinstance(subject, ManSheet)
+        else woman_photo.SKIN[subject.skin]
+    )
+    return f"{shade} skin"
+
+
+def _rendered_hair(
+    identity: Appearance,
+    model: ImageModel,
+    grounded: bool,
+    banned: Collection[str],
+    grey: str | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    tags = model.dialect == "tags"
+    colour = hair_colour_words(identity, tags=tags, photo=model.photo, colour=grey)
+    axes = ("base_cut", "texture", "fringe", "hair_detail")
+    requested = hair_structure_words(identity, tags=tags, photo=False)
+    applied = hair_structure_words(
+        identity, tags=tags, photo=model.photo, grounded=grounded, banned=banned
+    )
+    changes = {
+        axis: new or "none"
+        for axis, old, new in zip(axes, requested, applied, strict=True)
+        if old != new
+    }
+    if identity.base_cut == "bald" or grey is not None:
+        changes["swatch_id"] = None if identity.base_cut == "bald" else grey
+    elif colour != hair_colour_words(identity, tags=tags, photo=False):
+        changes["swatch"] = colour
+    words = dict(zip(axes, applied, strict=True))
+    return {
+        "swatch": colour or None,
+        "hair_structure": words,
+        "hair_detail": changes.get("hair_detail", effective_hair_detail(identity, banned)),
+    }, changes
+
+
+def _rendered_eyes(
+    identity: Appearance, model: ImageModel, grounded: bool, shape: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    tags = model.dialect == "tags"
+    requested = eye_feature_words(identity, shape=identity.eye_shape, tags=tags, photo=False)
+    applied = eye_feature_words(
+        identity, shape=shape, tags=tags, photo=model.photo, grounded=grounded
+    )
+    changes: dict[str, Any] = {
+        field: applied.get(field) for field, old in requested.items() if applied.get(field) != old
+    }
+    if identity.eye_shape != shape:
+        changes["eye_shape"] = shape
+    sanpaku = "sanpaku" in applied
+    if identity.sanpaku != sanpaku:
+        changes["sanpaku"] = sanpaku
+    words = (
+        eye_tags(identity, shape=shape, grounded=grounded)
+        if tags
+        else eye_sentences(
+            identity,
+            shape=shape,
+            grounded=grounded,
+            photo=model.photo,
+        )
+    )
+    return {
+        "eyes": words,
+        "eye_features": applied,
+        "eye_shape": shape,
+        "sanpaku": sanpaku,
+    }, changes
+
+
+def _studio_wear(studio: StudioSettings, home: Kit, career: Career, job: Job) -> Outfit:
+    """Keep Studio's editable clothes text authoritative when selecting garment-dependent poses."""
+    text = manager_prompt.effective_outfit(studio, home, career.key, job.unique_id, job.age)
+    wear = Outfit(
+        role="manager",
+        look="custom" if text else "unspecified",
+        prop="none",
+        text=text,
+        sporty=False,
+        home=home,
+        custom=text,
+    )
+    if studio.outfit_prompt or studio.appearance_prompt is not None:
+        return wear
+    # The automatic suggestion is always the first wardrobe look, even on a redraw.
+    seed = derive_seed("seed", career.key, job.unique_id, 1)
+    automatic = outfit_for(home, HUMAN_MANAGER_JOB, job.age, seed, 1)
+    return replace(
+        wear,
+        has_pockets=automatic.has_pockets,
+        has_collar=automatic.has_collar,
+        training_attire=automatic.training_attire,
+    )
+
+
+def _studio_setup(
+    settings: Settings,
+    kit: tuple[Kit, KitSource],
+    career: Career,
+    job: Job,
+    sheet: CharacterSheet,
+    version: int,
+    man: ManSheet | None,
+    studio: StudioSettings,
+) -> Setup:
+    home, source = kit
+    wear = _studio_wear(
+        studio, manager_prompt.NEUTRAL_KIT if source == "fallback" else home, career, job
+    )
+    subject = man or sheet
+    automatic_appearance = studio.appearance_prompt is None
+    framing = settings.style.framing
+    shot = studio_shot(
+        sheet.base_seed,
+        version,
+        framing=framing,
+        mode=effective_palette_mode(subject),
+        has_pockets=wear.has_pockets,
+        has_collar=wear.has_collar,
+        training_attire=wear.training_attire,
+        hair_tuckable=automatic_appearance and hair_reaches_ear(subject),
+        wearing_glasses=automatic_appearance
+        and visible_glasses(
+            subject,
+            staff=True,
+            banned_traits=settings.my_club.banned_traits if job.at_my_club else (),
+        ),
+    )
+    pose = media_pose(wear, sheet.base_seed, version) if framing == "face" else shot.to_pose()
+    return Setup(wear, pose, DEFAULT_BACKDROP, source, shot)
+
 
 def setup_portrait(
     settings: Settings,
@@ -83,44 +398,199 @@ def setup_portrait(
     previous: PreviousOutfit | None = None,
     *,
     studio_prompt: str = "",
+    studio: StudioSettings | None = None,
 ) -> Setup:
-    """Select a player shoot or a staff/media outfit with its role's pose and backdrop."""
+    """Resolve the shot with the outfit, worn accessories and hair visible in this picture."""
+    if job.staff and job.staff_job == HUMAN_MANAGER_JOB:
+        return _studio_setup(
+            settings,
+            kits.kit_for(job.target_club_id, False),
+            career,
+            job,
+            sheet,
+            version,
+            man,
+            studio or StudioSettings(outfit_prompt=studio_prompt),
+        )
+    framing = settings.style.framing
+    subject = man or sheet
+    mode = effective_palette_mode(subject)
+    hair_tuckable = hair_reaches_ear(subject)
+    glasses = visible_glasses(
+        subject,
+        staff=job.staff,
+        media=bool(job.media_role),
+        banned_traits=settings.my_club.banned_traits if job.at_my_club else (),
+    )
     if job.staff or job.media_role:
-        manager = job.staff and is_first_team_manager(job.staff_job)
         home, source = kits.kit_for(job.target_club_id, False)
-        outfit = outfit_for(
-            home,
-            job.media_role or job.staff_job,
-            job.age,
+        manager = job.staff and is_first_team_manager(job.staff_job)
+        outfit_args = (home, job.media_role or job.staff_job, job.age, sheet.base_seed, version)
+        outfit = outfit_for(*outfit_args, previous=previous)
+        requested_prop = outfit.prop
+        crop = shot_crop(sheet.base_seed, version, framing=framing)
+        if framing == "varied" and not prop_visible(requested_prop, crop):
+            outfit = outfit_for(*outfit_args, previous=previous, crop=crop)
+        shot = staff_shot_for(
+            outfit,
             sheet.base_seed,
             version,
-            previous=previous,
-            custom=studio_prompt if job.staff and job.staff_job == HUMAN_MANAGER_JOB else "",
+            framing=framing,
+            mode=mode,
+            role="media" if job.media_role else "manager" if manager else "staff",
+            hair_tuckable=hair_tuckable,
+            wearing_glasses=glasses,
         )
-        pose = (
-            media_pose(outfit, sheet.base_seed, version)
-            if job.media_role or manager
-            else pick_pose(sheet.base_seed, version)
-        )
-        backdrop = DEFAULT_BACKDROP
-        if settings.style.framing == "varied":
-            avoid = clothes_families(home) | HAIR_FAMILIES.get(sheet.hair_colour, frozenset())
-            backdrop = pick_backdrop(sheet.base_seed, version, avoid)
-        return Setup(outfit, pose, backdrop, source)
+        if framing == "face":
+            pose = (
+                media_pose(outfit, sheet.base_seed, version)
+                if job.media_role or manager
+                else pick_pose(sheet.base_seed, version)
+            )
+            return Setup(
+                outfit, pose, DEFAULT_BACKDROP, source, shot, requested_prop=requested_prop
+            )
+        hair_colour = shoot_hair(sheet, man, job.age)
+        avoid = clothes_families(home) | hair_avoid_families(hair_colour, sheet, man, age=job.age)
+        backdrop = pick_backdrop(sheet.base_seed, version, avoid)
+        return Setup(outfit, shot.to_pose(), backdrop, source, shot, requested_prop=requested_prop)
     kit, source = kits.kit_for(job.target_club_id, job.goalkeeper)
     home: Kit = kit
     if job.goalkeeper:
         home, _ = kits.kit_for(job.target_club_id, False)
+    hair_colour = shoot_hair(sheet, man, job.age)
     shoot = shoot_for(
         kit,
-        shoot_hair(sheet, man, job.age),
+        hair_colour,
         sheet.base_seed,
         version,
         home=home,
         age=job.age,
         game_date=career.game_date,
+        framing=framing,
+        mode=mode,
+        hair_tuckable=hair_tuckable,
+        wearing_glasses=glasses,
+        hair_families=(
+            hair_avoid_families(hair_colour, sheet, man, age=job.age)
+            if framing == "varied"
+            else None
+        ),
     )
-    return Setup(shoot.wear, shoot.pose, shoot.backdrop, source, shoot)
+    assert shoot.shot is not None  # Explicit framing always selects a shot.
+    return Setup(shoot.wear, shoot.pose, shoot.backdrop, source, shoot.shot, shoot)
+
+
+def preview_sheets(
+    conn: sqlite3.Connection, career: Career, job: Job, settings: Settings, *, include_man: bool
+) -> tuple[int, CharacterSheet, ManSheet | None]:
+    """Read or sample the sheets that claiming this job would assign."""
+    found = sheet_store.load_sheet(conn, career.id, job.unique_id, job.traits_version)
+    man = None
+    if found is None or (job.kind == "reroll" and job.traits_version is None):
+        version = sheet_store.next_sheet_version(conn, career.id, job.unique_id)
+        sheet = jobs.preview_sheet(career.key, job, version, settings)
+    else:
+        version, sheet = found
+        if include_man:
+            man = sheet_store.load_man_sheet(conn, career.id, job.unique_id, version)
+    if include_man and man is None:
+        man = jobs.preview_man_sheet(career.key, job, version, settings, sheet=sheet)
+    return version, sheet, man
+
+
+def _prepare_studio(
+    settings: Settings,
+    kit: tuple[Kit, KitSource],
+    images: ImageStore,
+    job: Job,
+    sheet: CharacterSheet,
+    man: ManSheet | None,
+    gender: str,
+    studio: StudioSettings,
+    *,
+    include_defaults: bool = False,
+) -> StudioPreview:
+    version = images.next_version(job.unique_id)
+    setup = _studio_setup(
+        settings, kit, images.career, job, sheet, version, man if gender == "man" else None, studio
+    )
+    if settings.style.framing == "face":
+        setup = replace(setup, pose="")
+    appearance = studio.appearance_prompt
+    defaults = {}
+    if appearance is None or include_defaults:
+        defaults = sheet_store.manager_appearance_defaults(
+            images.conn,
+            images.career,
+            job.unique_id,
+            age=job.age,
+            nation=job.nation,
+            fm_skin_tone=job.fm_skin_tone,
+            fm_hair_colour=job.fm_hair_colour,
+            sheet=sheet,
+            man=man,
+            version=job.traits_version or 1,
+            palette_mode=settings.style.palette_mode,
+            photo=IMAGE_MODELS[settings.style.model].photo,
+            banned_traits=settings.my_club.banned_traits if job.at_my_club else (),
+            round_eyes=settings.my_club.round_eyes if job.at_my_club else 0.0,
+        )
+        if appearance is None:
+            appearance = defaults[gender]
+    outfit = setup.wear.words(crop=setup.shot.crop)
+    prompt = manager_prompt.assemble(settings.style, gender, appearance, outfit, shot=setup.shot)
+    return StudioPreview(version, setup, gender, defaults, appearance, outfit, prompt)
+
+
+def studio_preview(
+    conn: sqlite3.Connection,
+    career: Career,
+    uid: int,
+    studio: StudioSettings,
+    settings: Settings,
+    *,
+    kit: tuple[Kit, KitSource],
+    new_face: bool = False,
+) -> StudioPreview:
+    """Preview a proposed Studio draw before queuing it, using the club's home kit and source."""
+    from kitshot.pipeline.manager_portrait import studio_person
+
+    person = studio_person(conn, career.id, uid)
+    job = Job(
+        id=0,
+        unique_id=uid,
+        kind="reroll" if new_face else "redraw",
+        group=person["group_name"] or "a",
+        target_club_id=person["club_id"],
+        target_band=None,
+        name=person["name"],
+        at_my_club=bool(person["at_my_club"]),
+        goalkeeper=False,
+        height_cm=person["height_cm"],
+        strength=person["strength"],
+        age=person["age"],
+        personality=personality_from_json(person["personality"]),
+        staff=True,
+        staff_job=HUMAN_MANAGER_JOB,
+        nation=person["nation"],
+        female=person["female"],
+        fm_skin_tone=person["fm_skin_tone"],
+        fm_hair_colour=person["fm_hair_colour"],
+        gender_override=studio.gender,
+    )
+    version, sheet, man = preview_sheets(conn, career, job, settings, include_man=True)
+    return _prepare_studio(
+        settings,
+        kit,
+        ImageStore(conn, settings.paths.data_dir, career),
+        replace(job, traits_version=version),
+        sheet,
+        man,
+        job.portrait_gender(settings.style),
+        studio,
+        include_defaults=True,
+    )
 
 
 def prepare_portrait(
@@ -140,7 +610,6 @@ def prepare_portrait(
     The age wording is the picture's age band for everyone: a man is re-drawn when it
     changes too, and his prompt states his age in years (user, 2026-11-20)."""
     style = settings.style
-    version = images.next_version(job.unique_id)
     wording = job.target_band or age_wording(
         job.age,
         job.group,
@@ -151,39 +620,41 @@ def prepare_portrait(
     )
     my_club = settings.my_club if job.at_my_club else None
     if job.staff and job.staff_job == HUMAN_MANAGER_JOB:
-        studio = studio or StudioSettings()
-        home, source = kits.kit_for(job.target_club_id, False)
-        if source == "fallback":
-            home = manager_prompt.NEUTRAL_KIT
-        outfit = manager_prompt.effective_outfit(studio, home, career.key, job.unique_id, job.age)
-        appearance = studio.appearance_prompt
-        if appearance is None:
-            appearance = manager_appearance_defaults(
-                images.conn,
-                career,
-                job.unique_id,
-                age=job.age,
-                nation=job.nation,
-                fm_skin_tone=job.fm_skin_tone,
-                fm_hair_colour=job.fm_hair_colour,
-            )[gender]
-        wear = Outfit(
-            role="manager",
-            look="custom" if outfit else "unspecified",
-            prop="none",
-            text=outfit,
-            sporty=False,
-            home=home,
-            custom=outfit,
+        result = _prepare_studio(
+            settings,
+            kits.kit_for(job.target_club_id, False),
+            images,
+            job,
+            sheet,
+            man,
+            gender,
+            studio or StudioSettings(),
         )
-        setup = Setup(wear, "", DEFAULT_BACKDROP, source)
-        prompt = manager_prompt.assemble(style, gender, appearance, outfit)
         return _PreparedPortrait(
-            version, wording, setup, my_club, prompt, gender, sheet, man, appearance, outfit
+            result.version,
+            wording,
+            result.setup,
+            my_club,
+            result.prompt,
+            gender,
+            sheet,
+            man,
+            result.appearance_prompt,
+            result.outfit_prompt,
         )
 
+    version = images.next_version(job.unique_id)
     previous = images.current_outfit(job.unique_id) if job.season_outfit else None
-    setup = setup_portrait(settings, kits, career, job, sheet, version, man, previous)
+    setup = setup_portrait(
+        settings,
+        kits,
+        career,
+        job,
+        sheet,
+        version,
+        man if gender == "man" else None,
+        previous,
+    )
     if style.framing == "face":
         setup = replace(setup, pose="")
     prompt = None
@@ -197,6 +668,7 @@ def prepare_portrait(
             age=job.age,
             wear=setup.wear,
             pose=setup.pose,
+            shot=setup.shot,
             backdrop=setup.backdrop,
             my_club=my_club,
             framing=style.framing,

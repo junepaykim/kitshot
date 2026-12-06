@@ -1,33 +1,22 @@
-"""Prompts for a man: photo prompts in sentences (RealVisXL, Z-Image-Turbo) and Animagine tags
-(Phase 15f; user, 2026-11-20).
+"""Men's portrait adapters and the shared sentence vocabulary for clothing and the studio.
 
-The photo prompt follows run `realistic`'s measured template (scripts/spikes/realistic_test.py,
-docs/research.md section 20): a studio headshot, head and shoulders, his age in years, his
-look, then his clothes "fully clothed", the backdrop, and "He is the only person in the
-picture". Z-Image-Turbo draws without a negative prompt, so the positive states the clothing;
-RealVisXL takes PHOTO_NEGATIVE, the content negative the user approved for photos of men.
-
-The anime prompt is the women's (prompt.py) with a man's subject and age words: the same
-rating, framing, quality and fixed clothing terms, and a negative of every term of the women's
-content negative plus MAN_CONTENT_NEGATIVE, with BOY_NEGATIVE under 18 (user, 2026-11-20).
-
-Players wear their kit in the shoot's look; staff and media the wardrobe's work clothes
-(wardrobe.py), worded here as sentences for photos. My club's banned-trait and round-eye
-rules are the women's and do not apply to men (user, 2026-11-20). The sentence helpers here
-also word a woman's photo prompt (woman_photo.py).
+Current portraits project one assigned identity and one resolved shot into the model's
+dialect. Legacy callers without a resolved shot retain their original prompt wording.
 """
 
 from __future__ import annotations
 
-from kitshot.core.kit_values import COLOURS, Kit, join_and
+from kitshot.core.kit_values import COLOURS, Kit, join_and, prop_visible
 from kitshot.core.man_traits import (
     EXPRESSION,
     EYE_COLOUR,
     FACIAL_HAIR,
+    GREY_AFTER_YEARS,
     HAIR_COLOUR,
     HAIR_STYLE,
     LOOKS,
     SKIN,
+    Drawn,
     ManSheet,
     drawn,
 )
@@ -37,14 +26,28 @@ from kitshot.core.prompt import (
     QUALITY,
     QUALITY_NEGATIVE,
     RATING,
+    ROLE_NOUNS,
     Prompt,
     Wear,
+    clothing_tags,
     content_terms,
+    effective_eye_shape,
+    eye_sentences,
+    eye_tags,
     framing_words,
+    grounded_features,
+    hair_sentence_parts,
+    hair_tags,
     pose_words,
+    resolved_pose,
+    role_words,
+    shot_tag_parts,
+    skin_tags,
 )
-from kitshot.core.shoot import DEFAULT_BACKDROP, Backdrop, KitLook, Pose
-from kitshot.core.swatch import anime_hair_words, skin_key, skin_shade
+from kitshot.core.settings_values import MyClubSettings
+from kitshot.core.shoot import DEFAULT_BACKDROP, Backdrop, KitLook, Pose, ResolvedShot
+from kitshot.core.swatch import anime_hair_words, skin_key, skin_presentation, skin_shade
+from kitshot.core.traits import EXPRESSION_V2, visible_glasses
 from kitshot.core.wardrobe import HELD_PROPS, Outfit, accent_colour
 
 # --- Animagine ---------------------------------------------------------------------------------
@@ -59,6 +62,8 @@ MAN_COMPOSITION_NEGATIVE = (
     "username, artist name"
 )
 ADULT_FROM_AGE = 18
+DARK_SKIN_KEYS = ("brown", "dark brown", "deep")
+DARK_SKIN_NEGATIVE = "pale skin, fair skin"
 
 ANIME_AGES: tuple[tuple[int, str], ...] = (
     (0, "teenage boy, teenage, youthful face"),
@@ -82,51 +87,111 @@ def _join(*parts: str) -> str:
     return ", ".join(p for p in parts if p)
 
 
-def anime_prompt(
-    sheet: ManSheet,
-    age: int,
-    wear: Wear,
-    pose: str | Pose,
-    *,
-    backdrop: Backdrop = DEFAULT_BACKDROP,
-    framing: str = "varied",
-    image_version: int = 1,
-) -> Prompt:
-    """Animagine's prompt for a picture of a man at `age` (real age in years).
-
-    `wear` is a player's kit, or a staff or media outfit (wardrobe.py); `pose` a key of
-    traits.POSE or a shoot's arms and angle, as for prompt.build_prompt.
-    """
-    now = drawn(sheet, age)
+def _legacy_hair_tags(sheet: ManSheet, now: Drawn) -> str:
     hair = HAIR_COLOUR[now.hair_colour].anime
     if now.hair_shade:
         hair = anime_hair_words(now.hair_shade, hair)
     elif sheet.hair_shade and not HAIR_STYLE[sheet.hair_style].coloured:
         hair = ""
-    skin = SKIN[sheet.skin].anime
-    if sheet.fm_skin_tone is not None:
-        skin = _join(skin, f"{skin_shade(sheet.fm_skin_tone)} skin")
-    look = _join(
-        hair,
-        HAIR_STYLE[sheet.hair_style].anime,
-        FACIAL_HAIR[now.facial_hair].anime,
-        EYE_COLOUR[sheet.eye_colour].anime,
-        skin,
-        "glasses" if _glasses(sheet, wear) else "",
+    return _join(hair, HAIR_STYLE[sheet.hair_style].anime)
+
+
+def grey_hair_override(sheet: ManSheet, age: int | None) -> str | None:
+    """Only complete age-related greying replaces the assigned swatch."""
+    return "grey" if age is not None and age >= sheet.greying_from + GREY_AFTER_YEARS else None
+
+
+def anime_prompt(
+    sheet: ManSheet,
+    age: int,
+    wear: Wear,
+    pose: str | Pose | ResolvedShot,
+    *,
+    backdrop: Backdrop = DEFAULT_BACKDROP,
+    framing: str = "varied",
+    image_version: int = 1,
+    shot: ResolvedShot | None = None,
+    photo: bool = False,
+    my_club: MyClubSettings | None = None,
+) -> Prompt:
+    """Compose tags, keeping the crop and the man's identity ahead of wardrobe and posture."""
+    shot = resolved_pose(
+        pose,
+        shot,
+        sheet=sheet,
+        wear=wear,
+        framing=framing,
+        image_version=image_version,
+        my_club=my_club,
     )
+    now = drawn(sheet, age)
+    banned = my_club.banned_traits if my_club and shot is not None else ()
+    skin = SKIN[sheet.skin].anime
+    skin_negative = ""
+    if sheet.skin_step is not None:
+        if shot is None and sheet.appearance is None:
+            skin = _join(skin, f"{skin_shade(sheet.skin_step)} skin")
+        else:
+            skin, skin_negative = skin_tags(
+                sheet.skin_step, sheet.palette_mode or "faithful", photo=photo
+            )
+    elif shot and sheet.skin in DARK_SKIN_KEYS:
+        skin_negative = DARK_SKIN_NEGATIVE
+
+    if appearance := sheet.appearance:
+        grounded = grounded_features(photo=photo, male=True, mode=appearance.palette_mode)
+        hair = hair_tags(
+            appearance,
+            photo=photo,
+            grounded=grounded,
+            banned=banned,
+            colour=grey_hair_override(sheet, age),
+        )
+        hair = _join(hair, "greying temples" if now.greying else "")
+        eyes = eye_tags(
+            appearance,
+            shape=effective_eye_shape(appearance.eye_shape, sheet.base_seed, my_club),
+            grounded=grounded,
+        )
+        expression = EXPRESSION_V2[appearance.expression].tag
+    else:
+        hair = _legacy_hair_tags(sheet, now)
+        eyes = EYE_COLOUR[sheet.eye_colour].anime
+        expression = EXPRESSION[sheet.expression].anime
+    glasses = visible_glasses(sheet, staff=isinstance(wear, Outfit), banned_traits=banned)
+    facial = FACIAL_HAIR[now.facial_hair].anime
+    eyewear = "glasses" if glasses else ""
     content, wear_negative = content_terms(wear)
+    headshot = shot.crop == "face" if shot else framing == "face"
+    if shot:
+        # tag_words begins with the crop. Keep the other directions after the face so a
+        # long gesture or held prop cannot push identity out of the first CLIP chunk.
+        crop, posture = shot_tag_parts(shot)
+        clauses = (
+            crop,
+            role_words(wear),
+            _join(skin, hair, eyes, facial, eyewear),
+            expression,
+            "centered composition" if headshot else "",
+            posture,
+            clothing_tags(wear, shot, headshot=headshot),
+        )
+    else:
+        clauses = (
+            _join(hair, facial, eyes, skin, eyewear),
+            wear.words(headshot=headshot),
+            pose_words(pose) if not headshot else "",
+            expression,
+            framing_words(framing, sheet.base_seed, image_version),
+        )
     positive = _join(
         MAN_SUBJECT,
         RATING,
         anime_age_words(age),
-        look,
-        wear.words(headshot=framing == "face"),
-        pose_words(pose) if framing == "varied" else "",
-        EXPRESSION[sheet.expression].anime,
-        framing_words(framing, sheet.base_seed, image_version),
+        *clauses,
         backdrop.words(),
         content,
-        QUALITY,
+        "studio photograph, natural skin texture" if photo else QUALITY,
     )
     negative = _join(
         CONTENT_NEGATIVE,
@@ -134,7 +199,8 @@ def anime_prompt(
         BOY_NEGATIVE if age < ADULT_FROM_AGE else "",
         wear_negative,
         MAN_COMPOSITION_NEGATIVE,
-        HEADSHOT_QUALITY_NEGATIVE if framing == "face" else QUALITY_NEGATIVE,
+        HEADSHOT_QUALITY_NEGATIVE if headshot else QUALITY_NEGATIVE,
+        skin_negative,
     )
     return Prompt(positive, negative)
 
@@ -158,20 +224,9 @@ PHOTO_NEGATIVE = _join(PHOTO_CONTENT_NEGATIVE, PHOTO_COMPOSITION_NEGATIVE, PHOTO
 FULLY_CLOTHED = "fully clothed"
 ONLY_PERSON = "He is the only person in the picture."
 LIGHTING = "soft even lighting, sharp focus, natural skin texture, realistic photo"
+ILLUSTRATION_LIGHTING = "soft studio lighting, clear contours and layered colour"
 
-ROLE_WORDS: dict[str, str] = {
-    "manager": "male football manager",
-    "coach": "male football coach",
-    "analyst": "male football analyst",
-    "director": "male football club director",
-    "scout": "male football scout",
-    "doctor": "male club doctor",
-    "medical": "male sports physiotherapist",
-    "journalist": "male sports journalist",
-    "press officer": "male football club press officer",
-    "personal assistant": "male personal assistant to a football club manager",
-    "staff": "male football club staff member",
-}
+ROLE_WORDS = {role: f"male {noun}" for role, noun in ROLE_NOUNS.items()}
 """What a man on the staff or in the media is, by wardrobe role."""
 PLAYER_WORDS = "male football player"
 KEEPER_WORDS = "male football goalkeeper"
@@ -319,7 +374,9 @@ def prop_sentence(prop: str, *, woman: bool = False) -> str:
     return text.replace("He ", "She ").replace("his ", "her ") if woman else text
 
 
-def outfit_sentence(outfit: Outfit, *, headshot: bool = False, woman: bool = False) -> str:
+def outfit_sentence(
+    outfit: Outfit, *, headshot: bool = False, woman: bool = False, crop: str | None = None
+) -> str:
     """A staff or media outfit's clothes in words, with a visible worn prop; `woman` words
     the prop for a woman (woman_photo.py)."""
     if outfit.custom:
@@ -333,7 +390,9 @@ def outfit_sentence(outfit: Outfit, *, headshot: bool = False, woman: bool = Fal
         accent=_colour(accent_colour(home)),
         jacket=jacket_sentence(home),
     )
-    if outfit.prop in HELD_PROPS or (headshot and not outfit.prop_in_headshot):
+    if outfit.prop in HELD_PROPS or not prop_visible(
+        outfit.prop, crop or ("face" if headshot else "waist")
+    ):
         return text
     worn = prop_sentence(outfit.prop, woman=woman)
     return f"{text}, with {worn}" if worn else text
@@ -350,16 +409,35 @@ def backdrop_sentence(backdrop: Backdrop) -> str:
     return f"A two-tone {colours} studio background"
 
 
-def _glasses(sheet: ManSheet, wear: Wear) -> bool:
-    """Glasses are drawn on staff and media, never on a player in his kit."""
-    return sheet.glasses and isinstance(wear, Outfit)
+def clothes_sentence(wear: Wear, shot: ResolvedShot, *, woman: bool = False) -> str:
+    """Describe the garments and worn accessories that fit in this exact shot.
 
-
-def _who(wear: Wear) -> str:
+    Held props come from the shot's action sentence. Use the kit's own visibility
+    decisions while wording the shirt and its pattern in natural language.
+    """
     if isinstance(wear, Outfit):
-        return ROLE_WORDS[wear.role]
+        return outfit_sentence(wear, crop=shot.crop, woman=woman)
+    words = wear.words(crop=shot.crop, gesture=shot.gesture).split(", ")
     kit = wear if isinstance(wear, Kit) else wear.kit
-    return KEEPER_WORDS if kit.goalkeeper else PLAYER_WORDS
+    pieces = [kit_sentence(wear)]
+    for garment in (kit.shorts_words(), kit.gloves_words()):
+        if garment and garment in words:
+            pieces.append(garment)
+    if isinstance(wear, KitLook) and wear.extra in words:
+        pieces.append(_a(wear.extra))
+    return join_and(pieces)
+
+
+def _legacy_face_sentence(sheet: ManSheet, now: Drawn) -> str:
+    style = HAIR_STYLE[sheet.hair_style]
+    hair = style.photo.format(c=now.hair_shade or HAIR_COLOUR[now.hair_colour].photo)
+    if now.greying:
+        hair += ", going grey at the temples"
+    skin = SKIN[sheet.skin].photo if sheet.fm_skin_tone is None else skin_shade(sheet.fm_skin_tone)
+    return (
+        f"He has {skin} skin, {hair}, {FACIAL_HAIR[now.facial_hair].photo}, "
+        f"{EYE_COLOUR[sheet.eye_colour].photo} eyes and {EXPRESSION[sheet.expression].photo}."
+    )
 
 
 def photo_prompt(
@@ -369,58 +447,126 @@ def photo_prompt(
     *,
     backdrop: Backdrop = DEFAULT_BACKDROP,
     framing: str = "face",
-    pose: str | Pose = "",
+    pose: str | Pose | ResolvedShot = "",
     image_version: int = 1,
+    shot: ResolvedShot | None = None,
+    photo: bool = True,
+    my_club: MyClubSettings | None = None,
 ) -> Prompt:
-    """The photo prompt for a picture of a man at `age` (real age in years). The negative is
-    RealVisXL's; Z-Image-Turbo uses the positive alone."""
-    now = drawn(sheet, age)
-    style = HAIR_STYLE[sheet.hair_style]
-    hair = style.photo.format(c=now.hair_shade or HAIR_COLOUR[now.hair_colour].photo)
-    if now.greying:
-        hair += ", going grey at the temples"
-    skin = SKIN[sheet.skin].photo if sheet.fm_skin_tone is None else skin_shade(sheet.fm_skin_tone)
-    face = (
-        f"He has {skin} skin, {hair}, {FACIAL_HAIR[now.facial_hair].photo}, "
-        f"{EYE_COLOUR[sheet.eye_colour].photo} eyes and {EXPRESSION[sheet.expression].photo}."
+    """Describe the same portrait in expanded illustration or photographic language."""
+    shot = resolved_pose(
+        pose,
+        shot,
+        sheet=sheet,
+        wear=wear,
+        framing=framing,
+        image_version=image_version,
+        my_club=my_club,
+        compose=not photo,
     )
-    if isinstance(wear, Outfit):
-        clothes = outfit_sentence(wear, headshot=framing == "face")
-        held = PROP_SENTENCES[wear.prop] if not wear.custom and wear.prop in HELD_PROPS else ""
+    now = drawn(sheet, age)
+    banned = my_club.banned_traits if my_club and shot is not None else ()
+    if appearance := sheet.appearance:
+        grounded = grounded_features(photo=photo, male=True, mode=appearance.palette_mode)
+        skin = f"He has {SKIN[sheet.skin].photo} skin."
+        if appearance.skin_step is not None:
+            presentation = skin_presentation(appearance.skin_step, mode=appearance.palette_mode)
+            skin = presentation.photo if photo else presentation.illustration
+        hair_colour, hair_structure = hair_sentence_parts(
+            appearance,
+            pronoun="he",
+            photo=photo,
+            grounded=grounded,
+            banned=banned,
+            colour=grey_hair_override(sheet, age),
+        )
+        eyes = eye_sentences(
+            appearance,
+            shape=effective_eye_shape(appearance.eye_shape, sheet.base_seed, my_club),
+            photo=photo,
+            grounded=grounded,
+        )
+        expression = EXPRESSION_V2[appearance.expression]
+        expression_words = expression.photo if photo else expression.illustration
+        face = " ".join(
+            words
+            for words in (
+                skin,
+                hair_colour,
+                eyes,
+                hair_structure,
+                "His hair is going grey at the temples." if now.greying else "",
+                f"He has {FACIAL_HAIR[now.facial_hair].photo} and {expression_words}.",
+            )
+            if words
+        )
     else:
-        clothes, held = kit_sentence(wear), ""
+        face = _legacy_face_sentence(sheet, now)
     subject_look = LOOKS[sheet.look].words
-    if sheet.fm_skin_tone is not None:
-        depth = skin_key(sheet.fm_skin_tone, male=True)
-        if depth in ("brown", "dark brown", "deep"):
-            colour = "brown-skinned" if depth == "brown" else "dark-skinned"
-            subject_look = f"{colour} {subject_look}"
-    if framing == "face":
-        subject = (
-            f"Professional studio headshot photograph of {age_phrase(age)} "
-            f"{subject_look} {_who(wear)}, head and shoulders, centred, facing the "
-            "camera and looking into the lens."
-        )
+    depth = (
+        sheet.skin
+        if sheet.skin_step is None
+        else skin_key(sheet.skin_step, male=True, mode=sheet.palette_mode or "faithful")
+    )
+    dark = depth in DARK_SKIN_KEYS
+    if dark and sheet.skin_step is not None:
+        colour = "brown-skinned" if depth == "brown" else "dark-skinned"
+        subject_look = f"{colour} {subject_look}"
+    subject = f"{age_phrase(age)} {subject_look} male {role_words(wear)}"
+    held = ""
+    posture = ""
+    if shot is not None:
+        clothes = clothes_sentence(wear, shot)
+        crop, _, posture = shot.sentence_words("he").partition(". ")
+        medium = "photograph" if photo else "illustration"
+        if shot.crop == "face":
+            subject = f"Professional studio headshot {medium} of {subject}, centred."
+        else:
+            subject = f"Professional studio {medium} of {subject}."
+        subject += f" {crop}."
     else:
-        shot = framing_words(framing, sheet.base_seed, image_version)
-        subject = (
-            f"Professional studio photograph of {age_phrase(age)} {subject_look} "
-            f"{_who(wear)}, {shot}."
-        )
-        posture = pose_words(pose)
-        if posture:
-            subject += f" Pose: {posture}."
+        if isinstance(wear, Outfit):
+            clothes = outfit_sentence(wear, headshot=framing == "face")
+            if framing == "varied" and not wear.custom and wear.prop in HELD_PROPS:
+                held = PROP_SENTENCES[wear.prop]
+        else:
+            clothes = kit_sentence(wear)
+        if framing == "face":
+            subject = (
+                f"Professional studio headshot photograph of {subject}, head and shoulders, "
+                "centred, facing the camera and looking into the lens."
+            )
+        else:
+            frame = framing_words(framing, sheet.base_seed, image_version)
+            subject = f"Professional studio photograph of {subject}, {frame}."
+            if legacy_pose := pose_words(pose):
+                subject += f" Pose: {legacy_pose}."
+    glasses = visible_glasses(sheet, staff=isinstance(wear, Outfit), banned_traits=banned)
     positive = " ".join(
         p
         for p in (
             subject,
             face,
-            "He wears glasses." if _glasses(sheet, wear) else "",
+            "He wears glasses." if glasses else "",
+            posture,
             f"He wears {clothes}, {FULLY_CLOTHED}.",
-            held if framing == "varied" else "",
-            f"{backdrop_sentence(backdrop)}, {LIGHTING}.",
+            held,
+            f"{backdrop_sentence(backdrop)}, {LIGHTING if photo else ILLUSTRATION_LIGHTING}.",
             ONLY_PERSON,
         )
         if p
     )
-    return Prompt(positive, PHOTO_NEGATIVE)
+    negative = (
+        PHOTO_NEGATIVE
+        if photo
+        else _join(
+            CONTENT_NEGATIVE,
+            MAN_CONTENT_NEGATIVE,
+            BOY_NEGATIVE if age < ADULT_FROM_AGE else "",
+            content_terms(wear)[1],
+            MAN_COMPOSITION_NEGATIVE,
+            HEADSHOT_QUALITY_NEGATIVE if shot and shot.crop == "face" else QUALITY_NEGATIVE,
+            DARK_SKIN_NEGATIVE if dark else "",
+        )
+    )
+    return Prompt(positive, negative)

@@ -5,13 +5,16 @@ used, All -1 / All +1 as one change; then players at my club, height and build, 
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections.abc import Iterator
+from contextlib import closing
 from html import unescape
 from pathlib import Path
 
 import pytest
 from factories import MANUAL_MODE, MY_CLUB, media_person, player, snapshot, staff_member
 from fastapi.testclient import TestClient
+from starlette.datastructures import FormData
 from support.web import KOREAN_WINDOWS, autosave, client_for, fake_worker
 
 from kitshot.core.age import TABLES
@@ -19,9 +22,18 @@ from kitshot.i18n import Translator
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings, set_overrides
 from kitshot.pipeline.sync import run_sync
-from kitshot.web.forms import describe_key, label_parts, value_text
+from kitshot.runtime.worker_service import WorkerService
+from kitshot.web.dependencies import AppDependencies
+from kitshot.web.forms import (
+    describe_key,
+    input_text,
+    label_parts,
+    parse_settings_changes,
+    value_text,
+)
 
 MINE = 1030  # at my club, 19: my club's W03 (19-21)
+PALETTE = "style.palette_mode"
 
 
 @pytest.fixture
@@ -207,3 +219,143 @@ def test_every_tables_mode_and_spread_have_labels(lang: str) -> None:
         assert value_text("auto", t, f"age.{table}.mode") == t("settings.choice.age_mode.auto")
     assert value_text("manual", Translator("en"), "age.b.mode") == "Custom"
     assert value_text("auto", Translator("en"), "cutoffs.mode") == "Auto (top %)"
+
+
+@pytest.mark.parametrize("level", ["basic", "advanced"])
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_palette_choices_and_independent_help(client: TestClient, level: str, lang: str) -> None:
+    headers = KOREAN_WINDOWS if lang == "ko" else {}
+    page = unescape(client.get(f"/settings/{level}", headers=headers).text)
+    panel = page.split('class="portrait-style"', 1)[1].split('id="portrait-gender"', 1)[0]
+    row = panel.split('name="style.model"', 1)[1].split('name="picture.background"', 1)[0]
+    if lang == "en":
+        label = "FM appearance"
+        labels = ("Faithful", "Stylized", "Free")
+        tips = (
+            (
+                "Accurately reflects the player's FM appearance. Hair colors will naturally skew "
+                "toward black and brown."
+            ),
+            (
+                "Builds on the player's FM appearance with stylized color and feature variations "
+                "for natural diversity."
+            ),
+            "Ignores FM appearance traits for maximum visual variety.",
+        )
+        note = "All modes use the FM skin tone when available."
+        help_text = (
+            "New faces use the selected mode. Existing faces keep their assigned appearance."
+        )
+    else:
+        label = "FM 외형 반영"
+        labels = ("원본 충실", "스타일 보정", "미반영")
+        tips = (
+            "선수의 외형을 정확히 반영합니다. 검은 머리색, 갈색 머리색 등으로 편중됩니다.",
+            "선수 외형을 기반으로 변주를 주어 자연스럽게 분산합니다.",
+            "선수 외형을 반영하지 않아 가장 다양하게 나옵니다.",
+        )
+        note = "FM 피부색 정보가 있으면 모든 모드에서 반영합니다."
+        help_text = (
+            "새 얼굴에는 선택한 모드가 적용됩니다. 기존 얼굴은 이미 정해진 외형을 유지합니다."
+        )
+    assert f'class="name">{label} ' in row
+    assert f'role="radiogroup" aria-label="{label}"' in row
+    assert help_text in row and f'id="palette-note">{note}</p>' in row
+    options = re.findall(
+        r'<label><input type="radio" name="style\.palette_mode" value="(\w+)" ([^>]*)>'
+        r'\s*([^<]+)</label>\s*<button type="button" class="info" aria-label="([^"]+)">'
+        r'\s*<svg[^>]*>.*?</svg>\s*<span class="tip" aria-hidden="true">([^<]+)</span></button>',
+        row,
+        re.DOTALL,
+    )
+    assert [value for value, *_ in options] == ["faithful", "stylized", "free"]
+    for (value, attrs, text, name, tip), expected_label, expected_tip in zip(
+        options, labels, tips, strict=True
+    ):
+        assert "data-key" in attrs and 'data-default="faithful"' in attrs
+        assert ("checked" in attrs) == (value == "faithful")
+        assert text == expected_label and tip == expected_tip
+        assert expected_label in name
+
+
+def test_palette_autosave_and_history_leave_the_roster_alone(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = client.get("/settings/basic").text
+    revision = re.search(r'data-selection-rev="([^"]+)"', page)[1]
+    queries: list[str] = []
+    connect = AppDependencies.connect
+
+    def traced(deps: AppDependencies) -> sqlite3.Connection:
+        conn = connect(deps)
+        conn.set_trace_callback(queries.append)
+        return conn
+
+    with monkeypatch.context() as guard:
+        guard.setattr(AppDependencies, "connect", traced)
+        guard.setattr(WorkerService, "wake", lambda self: pytest.fail("woke the queue"))
+        saved = autosave(client, **{PALETTE: "stylized"})
+        assert saved["ok"] and saved["changed"] and not saved["reload"]
+        assert saved["fields"][PALETTE] == {
+            "value": "stylized",
+            "text": "stylized",
+            "changed": True,
+        }
+        assert saved["effective"] == {} and saved["parts"] == {}
+        assert "FM appearance Faithful → Stylized" in saved["message"]
+        assert "FM appearance: Faithful → <strong>Stylized</strong>" in saved["history_html"]
+        assert client.post("/settings", data={"action": "undo"}).status_code == 303
+        assert client.post("/settings", data={"action": "redo"}).status_code == 303
+    assert not any(
+        re.search(r"\b(players|jobs|traits|images)\b", q, re.IGNORECASE) for q in queries
+    )
+    page = client.get("/settings/advanced", headers=KOREAN_WINDOWS).text
+    assert f'data-selection-rev="{revision}"' in page
+    assert re.findall(r'name="style\.palette_mode" value="(\w+)"[^>]* checked', page) == [
+        "stylized"
+    ]
+    assert "FM 외형 반영: 원본 충실 → <strong>스타일 보정</strong>" in page
+    mixed = autosave(client, **{PALETTE: "free", "cutoffs.scope": "my_club"})
+    assert mixed["ok"] and mixed["effective"] and "tier-summary" in mixed["parts"]
+    assert f'data-selection-rev="{revision}"' not in mixed["parts"]["tier-summary"]
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_parse_settings_changes_rejects_choices_from_another_field(lang: str) -> None:
+    t = Translator(lang)
+    form = FormData({PALETTE: "varied", "style.framing": "stylized"})
+    defaults = {PALETTE: "faithful", "style.framing": "face"}
+
+    values, errors = parse_settings_changes(form, defaults, t)
+
+    assert values == {}
+    assert errors == {
+        PALETTE: t("settings.error.choice", choices="faithful, stylized, free"),
+        "style.framing": t("settings.error.choice", choices="face, varied"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("path", "action"), [("basic", "apply-some"), ("advanced", "apply-some"), ("advanced", "apply")]
+)
+def test_invalid_palette_points_to_the_field(
+    client: TestClient, config_file: Path, path: str, action: str
+) -> None:
+    bad = {PALETTE: "invented"}
+    error = "must be one of faithful, stylized, free"
+    rejected = autosave(client, **bad)
+    assert rejected["ok"] is False and rejected["errors"] == {PALETTE: error}
+    form = {}
+    db_path = load_settings(defaults_path=config_file).paths.db_path
+    with closing(db.connect(db_path)) as conn:
+        if action == "apply":
+            form = {k: input_text(v, k) for k, v in load_settings(conn, config_file).values.items()}
+        response = client.post(
+            "/settings", data={**form, **bad, "action": action, "next": f"/settings/{path}"}
+        )
+        assert response.status_code == 200
+        assert ("basic-settings" in response.text) == (path == "basic")
+        row = response.text.split('aria-label="FM appearance"', 1)[1].split("</div>", 1)[0]
+        assert f"data-error> · {error}</span>" in row
+        assert load_settings(conn, config_file).style.palette_mode == "faithful"
+        assert conn.execute("SELECT COUNT(*) FROM settings_history").fetchone()[0] == 0

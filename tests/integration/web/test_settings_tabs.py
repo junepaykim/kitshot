@@ -45,20 +45,24 @@ APP_SCRIPTS = (
 )
 
 
-def test_autosave_waits_for_edits_before_reload() -> None:
+def run_browser_script(case: str, *scripts: str) -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node.js is needed to exercise browser JavaScript")
     static = ROOT / "src/kitshot/web/static"
     run_quiet(
-        [
-            node,
-            Path(__file__).with_name("settings_autosave.cjs"),
-            *(static / name for name in APP_SCRIPTS),
-        ],
+        [node, Path(__file__).with_name(case), *(static / name for name in scripts)],
         check=True,
         timeout=15,
     )
+
+
+def test_autosave_waits_for_edits_before_reload() -> None:
+    run_browser_script("settings_autosave.cjs", *APP_SCRIPTS)
+
+
+def test_tooltips_on_hover_focus_click_tap_and_escape() -> None:
+    run_browser_script("tooltips.cjs", "app-ui.js")
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])

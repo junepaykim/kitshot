@@ -98,6 +98,8 @@ RENDER_KEYS = {
     "wording", "framing", "pose", "kit", "kit_known", "kit_source", "backdrop", "shoot",
     "goalkeeper", "staff", "media", "outfit", "my_club", "sheet_version", "man_sheet",
     "reference", "aspect", "seconds", "qc_content_enforced",
+    # Assigned identity, target-specific projection, and the resolved composition
+    "gender", "role", "requested", "capabilities", "appearance", "effective", "shot", "substitutions",
 }  # fmt: skip
 
 

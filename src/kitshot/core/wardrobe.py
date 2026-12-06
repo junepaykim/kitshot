@@ -15,14 +15,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
-from kitshot.core.kit_values import COLOURS, Kit
+from kitshot.core.kit_values import COLOURS, HELD_PROPS, Kit, prop_visible
 from kitshot.core.manager_studio import fill_colours
 from kitshot.core.records import is_first_team_manager
+from kitshot.core.shoot import ResolvedShot, resolve_shot
 from kitshot.core.traits import POSE, Option, pick
 
 
 @dataclass(frozen=True, slots=True)
 class Look:
+    """A clothing ensemble and the gestures its visible garments can support."""
+
     words: str
     """Prompt words. `{tone}` is a neutral colour from `tones`; `{club}` the first home shirt
     colour; `{accent}` the first home colour that is not white; `{jacket}` the club track
@@ -36,6 +39,9 @@ class Look:
     tones: tuple[str, ...] = ()
     lean: str | None = None
     """"senior" or "young": favoured for those people."""
+    has_pockets: bool = False
+    has_collar: bool = False
+    training_attire: bool = False
 
 
 def _look(
@@ -46,18 +52,40 @@ def _look(
     colour_on: str | None = None,
     tones: tuple[str, ...] = (),
     lean: str | None = None,
+    has_pockets: bool = False,
+    has_collar: bool = False,
+    training_attire: bool = False,
 ) -> Look:
-    return Look(words, frozenset(tags), sporty, colour_on, tones, lean)
+    return Look(
+        words,
+        frozenset(tags),
+        sporty,
+        colour_on,
+        tones,
+        lean,
+        has_pockets=has_pockets,
+        has_collar=has_collar,
+        training_attire=training_attire,
+    )
 
 
 SUIT_TONES = ("black", "grey", "navy blue")
 
 LOOKS: dict[str, Look] = {
-    "track jacket": _look("{jacket}", ("track jacket",), sporty=True),
+    "track jacket": _look(
+        "{jacket}",
+        ("track jacket",),
+        sporty=True,
+        has_pockets=True,
+        has_collar=True,
+        training_attire=True,
+    ),
     "half-zip": _look(
         "{club} sweater, high collar, zipper",
         ("high collar", "sweater"),
         sporty=True,
+        has_collar=True,
+        training_attire=True,
         colour_on="sweater",
         lean="young",
     ),
@@ -65,15 +93,27 @@ LOOKS: dict[str, Look] = {
         "{tone} vest, {club} hoodie, hood down",
         ("hoodie", "vest"),
         sporty=True,
+        has_pockets=True,
+        training_attire=True,
         colour_on="hoodie",
         tones=("black", "navy blue", "grey"),
         lean="young",
     ),
-    "polo shirt": _look("{club} polo shirt", ("polo shirt",), sporty=True, colour_on="shirt"),
+    "polo shirt": _look(
+        "{club} polo shirt",
+        ("polo shirt",),
+        sporty=True,
+        colour_on="shirt",
+        has_collar=True,
+        training_attire=True,
+    ),
     "polo and jacket": _look(
         "{club} polo shirt, {tone} track jacket, open jacket",
         ("polo shirt", "track jacket"),
         sporty=True,
+        has_pockets=True,
+        has_collar=True,
+        training_attire=True,
         colour_on="shirt",
         tones=("black", "navy blue"),
     ),
@@ -81,6 +121,8 @@ LOOKS: dict[str, Look] = {
         "{tone} vest, {club} shirt",
         ("vest",),
         sporty=True,
+        has_pockets=True,
+        training_attire=True,
         colour_on="shirt",
         tones=("black", "navy blue", "grey"),
         lean="young",
@@ -89,6 +131,9 @@ LOOKS: dict[str, Look] = {
         "{tone} winter coat, long coat, {club} track jacket",
         ("winter coat", "long coat", "coat"),
         sporty=True,
+        has_pockets=True,
+        has_collar=True,
+        training_attire=True,
         colour_on="jacket",
         tones=("black", "navy blue", "grey"),
     ),
@@ -96,6 +141,8 @@ LOOKS: dict[str, Look] = {
         "{tone} suit, white collared shirt, {accent} necktie",
         ("suit", "business suit", "formal"),
         sporty=False,
+        has_pockets=True,
+        has_collar=True,
         colour_on="necktie",
         tones=SUIT_TONES,
         lean="senior",
@@ -104,6 +151,8 @@ LOOKS: dict[str, Look] = {
         "{tone} suit, waistcoat, white collared shirt, {accent} necktie",
         ("suit", "waistcoat"),
         sporty=False,
+        has_pockets=True,
+        has_collar=True,
         colour_on="necktie",
         tones=SUIT_TONES,
         lean="senior",
@@ -112,12 +161,15 @@ LOOKS: dict[str, Look] = {
         "{tone} blazer, white dress shirt, open collar",
         ("blazer", "dress shirt"),
         sporty=False,
+        has_pockets=True,
+        has_collar=True,
         tones=("navy blue", "grey", "brown"),
     ),
     "turtleneck and blazer": _look(
         "{tone} blazer, black turtleneck sweater",
         ("blazer", "turtleneck"),
         sporty=False,
+        has_pockets=True,
         tones=("grey", "navy blue", "brown"),
         lean="senior",
     ),
@@ -125,6 +177,8 @@ LOOKS: dict[str, Look] = {
         "{tone} overcoat, suit, white collared shirt, {accent} scarf",
         ("overcoat", "coat"),
         sporty=False,
+        has_pockets=True,
+        has_collar=True,
         colour_on="scarf",
         tones=("black", "grey", "brown"),
         lean="senior",
@@ -133,12 +187,14 @@ LOOKS: dict[str, Look] = {
         "white collared shirt, {tone} sweater",
         ("sweater",),
         sporty=False,
+        has_collar=True,
         tones=("navy blue", "grey", "brown", "green"),
     ),
     "cardigan": _look(
         "{tone} cardigan, white collared shirt, {accent} necktie",
         ("cardigan",),
         sporty=False,
+        has_collar=True,
         colour_on="necktie",
         tones=("grey", "brown", "navy blue"),
         lean="senior",
@@ -147,6 +203,8 @@ LOOKS: dict[str, Look] = {
         "{tone} blazer, open jacket, {club} shirt",
         ("blazer",),
         sporty=False,
+        has_pockets=True,
+        has_collar=True,
         colour_on="shirt",
         tones=("black", "navy blue", "grey"),
         lean="young",
@@ -155,6 +213,8 @@ LOOKS: dict[str, Look] = {
         "trench coat, turtleneck sweater, {accent} scarf",
         ("trench coat",),
         sporty=False,
+        has_pockets=True,
+        has_collar=True,
         colour_on="scarf",
         lean="senior",
     ),
@@ -162,24 +222,32 @@ LOOKS: dict[str, Look] = {
         "{tone} jacket, high collar, plaid shirt",
         ("plaid shirt", "jacket"),
         sporty=False,
+        has_pockets=True,
+        has_collar=True,
         tones=("green", "brown", "black"),
     ),
     "lab coat and tie": _look(
         "lab coat, white collared shirt, {accent} necktie",
         ("lab coat",),
         sporty=False,
+        has_pockets=True,
+        has_collar=True,
         colour_on="necktie",
     ),
     "lab coat and knit": _look(
         "lab coat, {tone} sweater, collared shirt",
         ("lab coat",),
         sporty=False,
+        has_pockets=True,
+        has_collar=True,
         tones=("navy blue", "grey", "black"),
     ),
     "press trench coat": _look(
         "trench coat, {tone} turtleneck sweater",
         ("trench coat", "turtleneck"),
         sporty=False,
+        has_pockets=True,
+        has_collar=True,
         tones=("black", "grey", "brown"),
         lean="senior",
     ),
@@ -187,6 +255,7 @@ LOOKS: dict[str, Look] = {
         "{tone} cardigan, white collared shirt",
         ("cardigan",),
         sporty=False,
+        has_collar=True,
         tones=("grey", "brown", "navy blue", "beige"),
     ),
 }
@@ -203,8 +272,6 @@ PROPS: dict[str, Option] = {
     "microphone": Option("holding microphone", 1, frozenset({"holding microphone", "microphone"})),
     "clipboard": Option("holding clipboard", 1, frozenset({"holding clipboard", "clipboard"})),
 }
-HELD_PROPS = frozenset({"notebook", "microphone", "clipboard"})
-"""Props held in both hands: the picture takes no arm pose."""
 MEDIA_POSES = {"crossed": 2, "behind": 2, "hips": 1}
 """Arm poses for media roles without a prop in hand (keys of traits.POSE)."""
 
@@ -389,21 +456,24 @@ class Outfit:
     """The home kit whose colours dress it; the photo prompt words the same clothes."""
 
     custom: str = ""
+    has_pockets: bool = False
+    has_collar: bool = False
+    training_attire: bool = False
 
     @property
     def prop_in_headshot(self) -> bool:
-        return self.prop not in HELD_PROPS and self.prop != "wristwatch"
+        return prop_visible(self.prop, "face")
 
-    def words(self, *, headshot: bool = False) -> str:
+    def words(self, *, headshot: bool = False, crop: str | None = None) -> str:
         """Prompt words for the clothes and any visible prop."""
         if self.custom:
             return self.custom
-        if not headshot:
-            return self.text
+        if crop is None:
+            crop = "face" if headshot else "waist"
         text = self.text
-        if not self.prop_in_headshot:
+        if not prop_visible(self.prop, crop):
             text = text.removesuffix(", " + PROPS[self.prop].words)
-        return text.replace(", knee-length dress", "")
+        return text.replace(", knee-length dress", "") if crop == "face" else text
 
     def describe(self) -> str:
         if self.custom:
@@ -458,11 +528,13 @@ def outfit_for(
     *,
     previous: PreviousOutfit | None = None,
     custom: str = "",
+    crop: str | None = None,
 ) -> Outfit:
     """The clothes for one picture of a member of my club's staff. Same inputs, same outfit.
 
     `home` is the club's home kit (its colours); `job` the staff job in words, None where
-    the save names none; `age` the real age.
+    the save names none; `age` the real age. An out-of-frame prop is replaced by another
+    choice from the role's weighted prop list before its words and ranking tags are built.
     """
     role_name = role_for(job)
     role = ROLES[role_name]
@@ -478,6 +550,13 @@ def outfit_for(
             looks.pop(previous_look, None)
     look_name = pick(looks, "outfit", base_seed, image_version, "look")
     prop_name = pick(_weighted(role.props), "outfit", base_seed, image_version, "prop")
+    if crop is not None and not prop_visible(prop_name, crop):
+        allowed = {name: weight for name, weight in role.props.items() if prop_visible(name, crop)}
+        prop_name = (
+            pick(_weighted(allowed), "outfit", base_seed, image_version, "prop substitute", crop)
+            if allowed
+            else "none"
+        )
     tones = {t: Option(t) for t in LOOKS[look_name].tones}
     if previous and previous_look == look_name and len(tones) > 1:
         last_tone = previous.tone or pick(tones, "outfit", base_seed, previous.version, "tone")
@@ -501,6 +580,33 @@ def media_pose(outfit: Outfit, base_seed: int, image_version: int) -> str:
         return ""
     poses = {name: Option(POSE[name].words, weight) for name, weight in MEDIA_POSES.items()}
     return pick(poses, "media pose", base_seed, image_version)
+
+
+def staff_shot_for(
+    outfit: Outfit,
+    base_seed: int,
+    image_version: int,
+    *,
+    framing: str,
+    mode: str = "faithful",
+    role: str = "staff",
+    hair_tuckable: bool = False,
+    wearing_glasses: bool = False,
+) -> ResolvedShot:
+    """Compose a staff, manager or media shot around its crop-compatible outfit."""
+    return resolve_shot(
+        base_seed,
+        image_version,
+        framing=framing,
+        mode=mode,
+        role=role,
+        has_pockets=outfit.has_pockets,
+        has_collar=outfit.has_collar,
+        training_attire=outfit.training_attire,
+        hair_tuckable=hair_tuckable,
+        wearing_glasses=wearing_glasses,
+        prop=outfit.prop,
+    )
 
 
 def dress(
@@ -539,4 +645,7 @@ def dress(
         rank=tuple(rank),
         tone=tone if look.tones else None,
         home=home,
+        has_pockets=look.has_pockets,
+        has_collar=look.has_collar,
+        training_attire=look.training_attire,
     )

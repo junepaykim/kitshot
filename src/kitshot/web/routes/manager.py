@@ -17,23 +17,23 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from kitshot.core import manager_prompt, manager_studio
 from kitshot.core.job_records import Career
-from kitshot.core.kit_values import Kit
+from kitshot.core.kit_values import Kit, KitSource
 from kitshot.core.nations import NATIONS
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import Settings
 from kitshot.i18n import Translator
 from kitshot.persistence import club_queries
 from kitshot.persistence.jobs import load_career
-from kitshot.persistence.sheet_store import manager_appearance_defaults
 from kitshot.pipeline import custom_portraits, publish
 from kitshot.pipeline import manager_portrait as manager
 from kitshot.pipeline.manual import CareerChanged, ManualError
+from kitshot.pipeline.portrait_setup import studio_preview
 from kitshot.runtime.logging import logger
 from kitshot.web import live, queries
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.forms import form_of
 from kitshot.web.messages import manual_error_text, problem_line
-from kitshot.web.presentation import Presentation, portrait_gender
+from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to, wants_json
 
 type Action = Literal[
@@ -169,11 +169,14 @@ def _act(
         operation(*args, settings, active_only=True, read_settings=fresh)
 
 
-def _home(club_id: int | None, settings: Settings) -> Kit:
-    colours = queries.managed_club_kit(club_id, settings)
-    if colours["source"] == "fallback":
-        return manager_prompt.NEUTRAL_KIT
-    return Kit(tuple(colours["home_colours"]), colours["home_pattern"], trim=colours["home_trim"])
+def _kit_with_source(club_id: int | None, settings: Settings) -> tuple[Kit, KitSource]:
+    shirts, source = queries.club_kits_with_source(club_id, settings)
+    return shirts.home, source
+
+
+def _preset_home(kit: tuple[Kit, KitSource]) -> Kit:
+    home, source = kit
+    return manager_prompt.NEUTRAL_KIT if source == "fallback" else home
 
 
 def _presets(
@@ -193,72 +196,45 @@ def _presets(
     ]
 
 
-def _studio_fields(
+def _card_context(
     conn: sqlite3.Connection,
     career: Career,
-    person: dict | sqlite3.Row,
     settings: Settings,
-    studio: manager_studio.StudioSettings,
+    m: dict,
+    t: Translator,
     *,
-    home: Kit | None = None,
-) -> dict:
-    gender = studio.gender
-    if gender is None:
-        raise ManualError("Choose a gender.", "studio_gender")
-    uid, age = person["unique_id"], person["age"]
-    defaults = manager_appearance_defaults(
-        conn,
-        career,
-        uid,
-        age=age,
-        nation=person["nation"],
-        fm_skin_tone=person["fm_skin_tone"],
-        fm_hair_colour=person["fm_hair_colour"],
-    )
-    # A live preview of literal inputs needs no kit lookup.
-    if home is None and (
-        "{" in studio.outfit_prompt
-        or (not studio.outfit_prompt and studio.appearance_prompt is None)
-    ):
-        home = _home(person["club_id"], settings)
-    outfit = manager_prompt.effective_outfit(
-        studio, home or manager_prompt.NEUTRAL_KIT, career.key, uid, age
-    )
-    appearance = (
-        studio.appearance_prompt if studio.appearance_prompt is not None else defaults[gender]
-    )
-    return {
-        "gender": gender,
-        "appearance_defaults": defaults,
-        "default_appearance_prompt": defaults[gender],
-        "outfit_prompt": outfit,
-        "appearance_prompt": appearance,
-        "assembled_prompt_preview": manager_prompt.assemble(
-            settings.style,
-            gender,
-            appearance,
-            outfit,
-        ).positive,
-    }
-
-
-def _card_context(
-    conn: sqlite3.Connection, career: Career, settings: Settings, m: dict, t: Translator
+    show_studio: bool = False,
 ) -> dict:
     uid = m["unique_id"]
-    home = _home(m["club_id"], settings)
+    kit = _kit_with_source(m["club_id"], settings)
     studio = manager_studio.StudioSettings(
-        portrait_gender(m, settings), m["outfit_prompt"], m["appearance_prompt"]
+        queries.portrait_gender(m, settings), m["outfit_prompt"], m["appearance_prompt"]
     )
-    fields = _studio_fields(conn, career, m, settings, studio, home=home)
+    preview = studio_preview(conn, career, uid, studio, settings, kit=kit)
+    home = _preset_home(kit)
     active_appearance = None
+    new_face = False
     if m["current"] and not m["custom_portrait"]:
         active_appearance = m["current"]["appearance_prompt"]
+        active_gender = m["current"]["gender"]
         if active_appearance is None:
             # Portraits drawn before separate fields used their selected character sheet.
-            active_appearance = fields["appearance_defaults"].get(
-                m["current"]["gender"], fields["default_appearance_prompt"]
+            active_appearance = preview.appearance_defaults.get(
+                active_gender, preview.appearance_defaults[preview.gender]
             )
+        new_face = (active_gender and active_gender != preview.gender) or (
+            active_appearance != preview.appearance_prompt
+        )
+    prompt = preview.prompt
+    if show_studio:
+        # The split form submits both textareas literally, including automatic suggestions.
+        submitted = manager_studio.StudioSettings(
+            preview.gender, preview.outfit_prompt, preview.appearance_prompt
+        )
+        if new_face or submitted != studio:
+            prompt = studio_preview(
+                conn, career, uid, submitted, settings, kit=kit, new_face=new_face
+            ).prompt
     presets = _presets(conn, t, home, manager_prompt.auto_outfit(home, career.key, uid, m["age"]))
     return {
         "career": career,
@@ -268,7 +244,18 @@ def _card_context(
         "values": settings.values,
         "nation": NATIONS.get(m["nation"]),
         "base": f"/manager/{uid}",
-        **fields,
+        "gender": preview.gender,
+        "appearance_defaults": preview.appearance_defaults,
+        "outfit_prompt": preview.outfit_prompt,
+        "appearance_prompt": preview.appearance_prompt,
+        "assembled_prompt_preview": prompt.positive,
+        "preview_context": (
+            preview.version,
+            settings.style.model,
+            settings.style.framing,
+            settings.style.palette_mode,
+        ),
+        "new_face": new_face,
         "active_appearance": active_appearance,
         "presets": presets,
         "preset_prompts": {str(p["id"]): p["prompt"] for p in presets},
@@ -295,7 +282,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             request,
             "my_manager.html",
             conn,
-            **_card_context(conn, career, settings, m, translator_for(request, settings)),
+            **_card_context(
+                conn, career, settings, m, translator_for(request, settings), show_studio=True
+            ),
             managers=cards,
             manager_rev=live.manager_revision(conn, career.id),
         )
@@ -347,7 +336,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                             career = form_career(conn, form.get("career_id"), t)
                             uid = _image_id(form, "manager_uid")
                             person = manager.studio_person(conn, career.id, uid)
-                            home = _home(person["club_id"], settings)
+                            home = _preset_home(_kit_with_source(person["club_id"], settings))
                         preset = manager.create_preset(
                             conn, form.get("name", ""), _studio_form(form).outfit_prompt
                         )
@@ -385,12 +374,25 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     if not 0 < uid < 2**32:
                         raise ManualError("Invalid manager ID", "not_manager")
                     person = manager.studio_person(conn, career.id, uid)
-                    fields = _studio_fields(conn, career, person, settings, _studio_form(form))
+                    studio = _studio_form(form)
+                    if studio.gender is None:
+                        raise ManualError(t("manual.error.studio_gender"), "studio_gender")
+                    preview = studio_preview(
+                        conn,
+                        career,
+                        uid,
+                        studio,
+                        settings,
+                        kit=_kit_with_source(person["club_id"], settings),
+                        new_face=form.get("face") == "new",
+                    )
                     return JSONResponse(
                         {
                             "ok": True,
-                            "assembled_prompt_preview": fields["assembled_prompt_preview"],
-                            "default_appearance_prompt": fields["default_appearance_prompt"],
+                            "assembled_prompt_preview": preview.prompt.positive,
+                            "default_appearance_prompt": preview.appearance_defaults[
+                                preview.gender
+                            ],
                         }
                     )
                 except ManualError as exc:

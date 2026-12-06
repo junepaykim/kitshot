@@ -22,6 +22,7 @@ from kitshot.core.man_traits import (
     TEXTURES,
     ManSheet,
     drawn,
+    legacy_hair_style,
     sample_man_sheet,
 )
 from kitshot.core.man_traits import EYE_COLOUR as MAN_EYES
@@ -155,3 +156,206 @@ def test_json_round_trip_keeps_the_base_seed_apart() -> None:
 def test_describe_names_the_look(nation: int | None) -> None:
     s = sample_man_sheet("c", 1, 1, nation=nation)
     assert s.describe().startswith(f"{s.look}, {s.skin} skin")
+
+
+@pytest.mark.parametrize(
+    ("mode", "shade"),
+    [
+        (None, "light beige"),
+        ("faithful", "light beige"),
+        ("stylized", "light neutral beige"),
+        ("free", "light beige"),
+    ],
+)
+def test_describe_names_the_fm_shade_for_the_stored_mode(mode, shade):
+    sheet = sample_man_sheet("description", 1, 1, palette_mode=mode, fm_skin_tone=5)
+    assert sheet.fm_skin_tone == 5
+    assert sheet.describe().startswith(f"{sheet.look}, {shade} skin,")
+
+
+@pytest.mark.parametrize(
+    ("uid", "cut", "texture"),
+    [
+        (7, "medium", "wavy"),
+        (564, "medium", "curly"),
+        (490, "shoulder length", "wavy"),
+        (296, "shoulder length", "curly"),
+    ],
+)
+def test_sampled_medium_male_styles_keep_the_stored_texture_in_legacy_prompts(uid, cut, texture):
+    sheet = sample_man_sheet("medium styles", uid, 1, palette_mode="free")
+    assert (sheet.appearance.base_cut, sheet.appearance.texture) == (cut, texture)
+    assert sheet.hair_style == f"medium {texture}"
+    assert legacy_hair_style(cut, male=True) == "medium"
+    assert legacy_hair_style(cut, male=False, texture=texture) == (
+        "bob" if cut == "medium" else "long"
+    )
+
+
+@pytest.mark.parametrize("mode", ("faithful", "stylized", "free"))
+def test_v2_man_round_trip_preserves_semantics_and_legacy_prompt_keys(mode):
+    from kitshot.core.swatch import PALETTE_REVISION, swatch_by_id
+    from kitshot.core.traits import effective_palette_mode
+
+    sheet = sample_man_sheet(
+        "round trip", 202, 3, nation=NIGERIA, palette_mode=mode, fm_hair_colour=11, fm_skin_tone=0
+    )
+    a = sheet.appearance
+    assert a is not None and a.appearance_schema == 2
+    assert (a.palette_revision, effective_palette_mode(sheet)) == (PALETTE_REVISION, mode)
+    assert (sheet.source_hair_code, sheet.source_skin_code) == (11, 0)
+    assert a.skin_step == sheet.fm_skin_tone and a.skin_step in (0, 1)
+    assert a.hair_family == swatch_by_id(a.swatch_id).family
+    data = json.loads(sheet.to_json())
+    assert {
+        "appearance_schema",
+        "palette_mode",
+        "palette_revision",
+        "skin_step",
+        "hair_origin",
+        "skin_origin",
+        "swatch_id",
+        "hair_family",
+        "base_cut",
+        "texture",
+        "fringe",
+        "eye_primary",
+        "eye_shape",
+        "sanpaku",
+        "iris_effect",
+        "pupil_shape",
+        "expression",
+    } <= data.keys()
+    assert ("eye_secondary" in data) == (a.eye_secondary is not None)
+    assert "appearance" not in data and "base_seed" not in data and None not in data.values()
+    assert data["expression"] == a.expression and data["legacy_expression"] == sheet.expression
+    assert (
+        sheet.expression in EXPRESSION
+        and sheet.eye_colour in MAN_EYES
+        and sheet.hair_style in HAIR_STYLE
+    )
+    assert ManSheet.from_json(sheet.to_json(), sheet.base_seed) == sheet
+    assert ManSheet.from_json(sheet.to_json(), sheet.base_seed).to_json() == sheet.to_json()
+
+
+def test_legacy_json_stays_exactly_in_its_saved_vocabulary():
+    from kitshot.core.traits import effective_palette_mode
+
+    row = {
+        "look": "mixed",
+        "skin": "olive",
+        "hair_colour": "dark brown",
+        "hair_style": "undercut",
+        "facial_hair": "stubble",
+        "eye_colour": "hazel",
+        "expression": "confident",
+        "greying_from": 48,
+        "glasses": False,
+    }
+    text = json.dumps(row, sort_keys=True)
+    sheet = ManSheet.from_json(text, 4217)
+    assert sheet.appearance_schema == 1 and sheet.appearance is None
+    assert effective_palette_mode(sheet) == "faithful" and sheet.to_json() == text
+
+
+def test_fallbacks_are_independent_and_free_hair_ignores_all_fm_hair_inputs():
+    for mode in ("faithful", "stylized", "free"):
+        for hair, skin, expected_hair_code, expected_skin_code in (
+            (0, 0, None, 0),
+            (17, None, 17, None),
+            (True, False, None, None),
+            (19, 21, None, None),
+            (None, 19, None, 19),
+        ):
+            s = sample_man_sheet(
+                "nullable",
+                JAPAN,
+                3,
+                nation=JAPAN,
+                palette_mode=mode,
+                fm_hair_colour=hair,
+                fm_skin_tone=skin,
+            )
+            a = s.appearance
+            assert (a.source_hair_code, a.source_skin_code) == (
+                expected_hair_code,
+                expected_skin_code,
+            )
+            if expected_skin_code is None:
+                assert a.skin_step is None and s.skin in LOOKS[s.look].skin
+            if expected_hair_code is None and mode != "free":
+                assert (
+                    a.hair_origin == "fallback"
+                    and s.hair_colour in LOOKS[s.look].hair
+                    and s.hair_shade is None
+                )
+            if mode == "free":
+                other = sample_man_sheet(
+                    "nullable",
+                    JAPAN,
+                    3,
+                    nation=JAPAN,
+                    palette_mode=mode,
+                    fm_hair_colour=3,
+                    fm_skin_tone=skin,
+                )
+                assert replace(a, source_hair_code=3) == other.appearance
+                assert (s.hair_colour, s.hair_shade) == (other.hair_colour, other.hair_shade)
+
+
+def test_v2_bald_and_greying_project_through_existing_prompt_and_age_rules():
+    from kitshot.core.kit_values import Kit
+    from kitshot.core.man_prompt import anime_prompt, photo_prompt
+    from kitshot.core.man_traits import hair_reaches_ear
+
+    cases = [sample_man_sheet("bald", uid, 1, palette_mode="free") for uid in range(250)]
+    bald = next(s for s in cases if s.appearance.base_cut == "bald")
+    assert bald.appearance.texture == "none" and bald.appearance.hair_detail == "none"
+    assert bald.appearance.swatch_id is not None and bald.appearance.hair_family is None
+    assert not hair_reaches_ear(bald)
+    assert not drawn(bald, 90).hair_colour and not drawn(bald, 90).greying
+    wear = Kit(shirt=("blue",))
+    assert "shaved head" in photo_prompt(bald, 80, wear).positive
+    art = anime_prompt(bald, 20, wear, "crossed").positive
+    assert not any(word.anime in art for word in HAIR_COLOUR.values())
+    coloured = next(s for s in cases if s.appearance.base_cut == "shoulder length")
+    assert hair_reaches_ear(coloured)
+    assert drawn(coloured, 16).facial_hair == "none" and not drawn(coloured, 16).greying
+    assert drawn(coloured, 19).facial_hair in {"none", "stubble"}
+    assert drawn(coloured, coloured.greying_from).greying
+    grey = drawn(coloured, coloured.greying_from + GREY_AFTER_YEARS)
+    assert grey.hair_colour == "grey" and grey.hair_shade is None
+
+
+def test_eyeglasses_follow_the_same_role_and_active_club_bans():
+    from kitshot.core.traits import visible_glasses
+
+    uid, sheet = next(
+        (uid, sheet)
+        for uid in range(50)
+        if (sheet := sample_man_sheet("glasses", uid, 1, palette_mode="free")).glasses
+    )
+    assert not visible_glasses(sheet)
+    assert visible_glasses(sheet, media=True) and visible_glasses(sheet, staff=True)
+    assert not visible_glasses(sheet, staff=True, banned_traits=("glasses",))
+    banned = sample_man_sheet("glasses", uid, 1, palette_mode="free", banned_traits=("glasses",))
+    assert not banned.glasses and not visible_glasses(banned, staff=True)
+
+
+@pytest.mark.parametrize("mode", ("faithful", "stylized"))
+def test_man_keeps_all_eight_assigned_slots_even_across_shaven_versions(mode):
+    # Look for a cycle containing both shaved and visible heads.
+    for uid in range(100):
+        sheets = [
+            sample_man_sheet("cycle", uid, v, palette_mode=mode, fm_hair_colour=11)
+            for v in range(1, 10)
+        ]
+        if any(s.appearance.base_cut == "bald" for s in sheets[:8]):
+            break
+    else:
+        pytest.fail("fixture contains no shaven version")
+    slots = [s.appearance.swatch_id for s in sheets]
+    assert None not in slots and len(set(slots[:8])) == 8 and slots[8] == slots[0]
+    for sheet in sheets:
+        if sheet.appearance.base_cut == "bald":
+            assert sheet.appearance.hair_family is None and drawn(sheet, 40).hair_shade is None

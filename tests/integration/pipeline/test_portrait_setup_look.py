@@ -1,6 +1,8 @@
-"""Studio prompt preparation returns the setup and prompt used for drawing."""
+"""Pipeline selection of a picture's clothes, pose and backdrop across roles and framings."""
 
+import sqlite3
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -9,7 +11,17 @@ from kitshot.core.kit_values import ClubKits, Kit, KitTable
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.records import HUMAN_MANAGER_JOB
-from kitshot.core.traits import sample_sheet
+from kitshot.core.settings_values import Settings
+from kitshot.core.shoot import (
+    DEFAULT_BACKDROP,
+    Pose,
+    clothes_families,
+    pick_backdrop,
+    shoot_for,
+    studio_shot,
+)
+from kitshot.core.traits import pick_pose, sample_sheet
+from kitshot.core.wardrobe import HELD_PROPS, Outfit, media_pose, outfit_for
 from kitshot.persistence.image_store import ImageStore
 from kitshot.pipeline.portrait_setup import prepare_portrait, setup_portrait
 
@@ -87,3 +99,416 @@ def test_explicit_studio_inputs_hide_no_save_age_or_skin_in_either_prompt(
         ).prompt
 
     assert prepared(16, 1) == prepared(66, 19)
+
+
+@pytest.mark.parametrize("framing", ["face", "varied"])
+@pytest.mark.parametrize("gender", ["woman", "man"])
+@pytest.mark.parametrize(
+    ("role", "job"),
+    [
+        ("player", replace(JOB, staff=False, staff_job=None)),
+        ("keeper", replace(JOB, staff=False, staff_job=None, goalkeeper=True)),
+        ("staff", replace(JOB, staff_job="first team coach")),
+        ("manager", replace(JOB, staff_job="head coach")),
+        ("media", replace(JOB, staff=False, staff_job=None, media_role="journalist")),
+        ("studio", replace(JOB, drafts=3)),
+    ],
+)
+def test_prepare_reuses_each_roles_resolved_shot(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    tmp_path: Path,
+    framing: str,
+    gender: str,
+    role: str,
+    job: Job,
+) -> None:
+    settings = replace(settings, style=replace(settings.style, framing=framing))
+    images = ImageStore(conn, tmp_path, CAREER)
+    man = MAN if gender == "man" else None
+    prepared = prepare_portrait(settings, KITS, CAREER, images, job, SHEET, man, gender)
+    assert prepared == prepare_portrait(settings, KITS, CAREER, images, job, SHEET, man, gender)
+    assert prepared.prompt is not None
+    setup = prepared.setup
+    direct = setup_portrait(settings, KITS, CAREER, job, SHEET, prepared.version, man)
+    shot = setup.shot
+    assert shot is not None and shot == direct.shot and shot.role == role
+    assert shot.mode == "faithful"  # Legacy sheets, independent of the current setting.
+    if framing == "face":
+        assert shot.crop == "face" and shot.gesture == "none"
+        assert setup.pose == ""
+    else:
+        assert shot.crop in {"bust", "upper", "waist"}
+        assert isinstance(setup.pose, Pose) and setup.pose.shot is shot
+        assert setup == direct
+    if role in {"player", "keeper"}:
+        assert setup.shoot is not None and setup.shoot.shot is shot
+        assert setup.shoot.pose.shot is shot
+    else:
+        assert setup.shoot is None
+        assert isinstance(setup.wear, Outfit)
+        if framing == "face" and not setup.wear.prop_in_headshot:
+            assert shot.prop == "none"
+        else:
+            assert shot.prop == setup.wear.prop
+        if shot.prop in HELD_PROPS:
+            assert shot.gesture == "none"
+
+
+@pytest.mark.parametrize(
+    ("job", "expected_props"),
+    [
+        (
+            replace(JOB, staff=False, staff_job=None, media_role="journalist"),
+            {"microphone", "notebook", "lanyard"},
+        ),
+        (replace(JOB, staff_job="director"), {"wristwatch", "none"}),
+    ],
+)
+def test_face_staff_and_media_retain_legacy_outfit_and_pose(
+    settings: Settings, job: Job, expected_props: set[str]
+) -> None:
+    settings = replace(settings, style=replace(settings.style, framing="face"))
+    seen = set()
+    for version in range(1, 33):
+        legacy = outfit_for(
+            HOME, job.media_role or job.staff_job, job.age, SHEET.base_seed, version
+        )
+        setup = setup_portrait(settings, KITS, CAREER, job, SHEET, version)
+        assert setup.wear == legacy
+        expected_pose = (
+            media_pose(legacy, SHEET.base_seed, version)
+            if job.media_role
+            else pick_pose(SHEET.base_seed, version)
+        )
+        assert setup.pose == expected_pose
+        assert setup.shot is not None
+        if not legacy.prop_in_headshot:
+            assert setup.shot.prop == "none" and legacy.prop not in setup.wear.words(headshot=True)
+        else:
+            assert setup.shot.prop == legacy.prop
+        seen.add(legacy.prop)
+    assert expected_props <= seen
+
+
+def test_custom_studio_uses_the_helpers_default_garment_capabilities(settings: Settings) -> None:
+    settings = replace(settings, style=replace(settings.style, framing="varied"))
+    studio = StudioSettings(appearance_prompt="", outfit_prompt="a plain sweater")
+    for version in range(1, 65):
+        setup = setup_portrait(settings, KITS, CAREER, JOB, SHEET, version, studio=studio)
+        assert setup.shot == studio_shot(SHEET.base_seed, version)
+
+
+def test_face_keeps_the_legacy_player_backdrop_and_fixed_staff_backdrop(settings: Settings) -> None:
+    settings = replace(settings, style=replace(settings.style, framing="face"))
+    sheet = sample_sheet("club", 90, 1, palette_mode="free")
+    assert sheet.swatch_id == "free.aqua.2.split"
+    player = replace(JOB, staff=False, staff_job=None)
+    coach = replace(JOB, staff_job="coach")
+    for version in range(1, 33):
+        legacy = shoot_for(HOME, sheet.hair_colour, sheet.base_seed, version, age=player.age)
+        assert (
+            setup_portrait(settings, KITS, CAREER, player, sheet, version).backdrop
+            == legacy.backdrop
+        )
+        assert (
+            setup_portrait(settings, KITS, CAREER, coach, sheet, version).backdrop
+            == DEFAULT_BACKDROP
+        )
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        replace(JOB, staff_job="coach"),
+        replace(JOB, staff=False, staff_job=None, media_role="journalist"),
+    ],
+)
+def test_legacy_staff_and_media_backdrops_follow_grey_and_shaved_hair(
+    settings: Settings, job: Job
+) -> None:
+    settings = replace(settings, style=replace(settings.style, framing="varied"))
+    for man, avoided in (
+        (replace(MAN, hair_colour="black", greying_from=18), {"grey", "white"}),
+        (replace(MAN, hair_style="shaved"), set()),
+    ):
+        for version in range(1, 33):
+            setup = setup_portrait(settings, KITS, CAREER, job, SHEET, version, man)
+            expected = pick_backdrop(SHEET.base_seed, version, clothes_families(HOME) | avoided)
+            assert setup.backdrop == expected
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        replace(JOB, staff=False, staff_job=None),
+        replace(JOB, staff_job="coach"),
+        replace(JOB, staff=False, staff_job=None, media_role="journalist"),
+    ],
+    ids=("player", "staff", "media"),
+)
+@pytest.mark.parametrize(
+    ("uid", "swatch", "gender", "age", "hair_families"),
+    [
+        (90, "free.aqua.2.split", "woman", 30, {"blue", "green", "purple"}),
+        (23, "free.green.2.split", "woman", 30, {"green", "grey", "white"}),
+        (108, "free.purple.2.split", "woman", 30, {"purple", "pink"}),
+        (90, "free.aqua.2.split", "man", 30, {"blue", "green", "purple"}),
+        (23, "free.green.2.split", "man", 30, {"green", "grey", "white"}),
+        (108, "free.purple.2.split", "man", 30, {"purple", "pink"}),
+        # This man's legacy colour is grey even before his aqua hair ages to grey at 63.
+        (90, "free.aqua.2.split", "man", 63, {"grey", "white"}),
+        # This identity retains its assigned aqua swatch beneath a shaved cut.
+        (41, "free.aqua.1.solid", "man", 70, set()),
+    ],
+)
+def test_varied_backdrop_uses_only_visible_v2_hair_and_kit_families(
+    settings: Settings,
+    job: Job,
+    uid: int,
+    swatch: str,
+    gender: str,
+    age: int,
+    hair_families: set[str],
+) -> None:
+    """All roles keep clear of the drawn swatch, its accent, or the fully grey hair."""
+    settings = replace(settings, style=replace(settings.style, framing="varied"))
+    job = replace(job, unique_id=uid, age=age)
+    sheet = sample_sheet("club", uid, 1, palette_mode="free")
+    man = sample_man_sheet("club", uid, 1, palette_mode="free") if gender == "man" else None
+    assert (man or sheet).swatch_id == swatch
+    avoid = clothes_families(HOME) | hair_families
+    for version in range(1, 33):
+        setup = setup_portrait(settings, KITS, CAREER, job, sheet, version, man)
+        assert setup.backdrop == pick_backdrop(sheet.base_seed, version, avoid)
+
+
+def test_gestures_use_the_rendered_sheet_and_current_club_bans(settings: Settings) -> None:
+    sheet = replace(SHEET, accessory="glasses", hair_style="long")
+    man = replace(MAN, glasses=True, hair_style="crew cut")
+    allowed = replace(settings, my_club=replace(settings.my_club, banned_traits=()))
+    banned = replace(allowed, my_club=replace(allowed.my_club, banned_traits=("glasses",)))
+    coach = replace(JOB, staff_job="coach")
+    player = replace(JOB, staff=False, staff_job=None)
+
+    def gestures(config: Settings, job: Job, male: bool) -> set[str]:
+        config = replace(config, style=replace(config.style, framing="varied"))
+        result = set()
+        for version in range(1, 501):
+            shot = setup_portrait(
+                config, KITS, CAREER, job, sheet, version, man if male else None
+            ).shot
+            assert shot is not None
+            result.add(shot.gesture)
+        return result
+
+    assert {"adjust_glasses", "hair_tuck"} <= gestures(allowed, player, False)
+    assert "adjust_glasses" not in gestures(banned, player, False)
+    assert "adjust_glasses" in gestures(banned, replace(player, at_my_club=False), False)
+    assert not {"adjust_glasses", "hair_tuck"} & gestures(allowed, player, True)
+    assert "adjust_glasses" in gestures(allowed, coach, True)
+    assert "adjust_glasses" not in gestures(banned, coach, True)
+
+
+def test_mode_comes_from_the_rendered_sheet(settings: Settings) -> None:
+    job = replace(JOB, staff_job="coach")
+    sheet = sample_sheet("club", 7, 1, palette_mode="free")
+    man = sample_man_sheet("club", 7, 1, palette_mode="stylized")
+    assert setup_portrait(settings, KITS, CAREER, job, sheet, 1).shot.mode == "free"
+    assert setup_portrait(settings, KITS, CAREER, job, sheet, 1, man).shot.mode == "stylized"
+
+
+@pytest.mark.parametrize(
+    ("model", "eye", "pupils", "detail"),
+    [
+        ("animagine", "grey eyes", "round pupils", "cowlick"),
+        (
+            "realvis",
+            "grey with a violet undertone",
+            "ordinary round pupils",
+            "a small natural cowlick",
+        ),
+    ],
+)
+def test_render_context_records_applied_traits_and_replacements(
+    conn, settings, tmp_path, model, eye, pupils, detail
+):
+    settings = replace(
+        settings,
+        style=replace(settings.style, model=model, framing="varied", palette_mode="free"),
+        my_club=replace(settings.my_club, round_eyes=1.0, banned_traits=("glasses",)),
+    )
+    job = replace(JOB, staff_job="coach", age=17)
+    sheet = sample_sheet("club", 7, 1, palette_mode="stylized")
+    man = sample_man_sheet("club", 7, 1, palette_mode="stylized", fm_hair_colour=15, fm_skin_tone=8)
+    identity = replace(
+        man.appearance,
+        base_cut="undercut",
+        texture="wavy",
+        fringe="parted",
+        hair_detail="ahoge",
+        eye_primary="purple",
+        eye_secondary=None,
+        eye_shape="tsurime",
+        sanpaku=True,
+        pupil_shape="slit",
+        iris_effect="plain",
+        expression="composed",
+    )
+    man = replace(
+        man,
+        appearance=identity,
+        glasses=True,
+        hair_style="undercut",
+        greying_from=40,
+        facial_hair="short beard",
+    )
+    prepared = prepare_portrait(
+        settings,
+        KITS,
+        CAREER,
+        ImageStore(conn, tmp_path, CAREER),
+        job,
+        sheet,
+        man,
+        "man",
+    )
+    record = prepared.render_context(settings, job)
+    assigned, effective, changes = (
+        record["appearance"],
+        record["effective"],
+        record["substitutions"],
+    )
+    assert assigned["palette_mode"] == "stylized" and record["requested"]["palette_mode"] == "free"
+    assert assigned["source_hair_code"] == 15 and assigned["source_skin_code"] == 8
+    assert assigned["hair_origin"] == assigned["skin_origin"] == "fm"
+    assert assigned["swatch_id"] == man.swatch_id and assigned["skin_step"] == man.skin_step
+    assert assigned["hair_detail"] == "ahoge" and assigned["pupil_shape"] == "slit"
+    assert effective["eye_features"]["eye_primary"] == changes["eye_primary"] == eye
+    assert effective["eye_features"]["pupil_shape"] == changes["pupil_shape"] == pupils
+    assert effective["hair_structure"]["hair_detail"] == changes["hair_detail"] == detail
+    assert changes["eye_shape"] == "round" and changes["sanpaku"] is False
+    assert assigned["glasses"] and changes["glasses"] is False
+    assert changes["facial_hair"] == "none" and effective["facial_hair"] == "none"
+    assert record["shot"]["gesture"] != "adjust_glasses"
+    for words in (effective["skin"], effective["swatch"], effective["eyes"], detail):
+        assert words and words in prepared.prompt.positive
+
+
+@pytest.mark.parametrize("bald", [True, False])
+def test_render_context_explains_grey_or_hidden_swatch(conn, settings, tmp_path, bald):
+    settings = replace(settings, style=replace(settings.style, model="animagine"))
+    job = replace(JOB, staff_job="coach", age=65)
+    sheet = sample_sheet("club", 7, 1, palette_mode="free")
+    man = sample_man_sheet("club", 7, 1, palette_mode="free")
+    identity = replace(
+        man.appearance,
+        base_cut="bald" if bald else "crew",
+        texture="none" if bald else "curly",
+        fringe="none" if bald else "short",
+        hair_detail="none",
+        swatch_id="free.aqua.2.split",
+    )
+    man = replace(
+        man, appearance=identity, hair_style="shaved" if bald else "crew cut", greying_from=40
+    )
+    prepared = prepare_portrait(
+        settings,
+        KITS,
+        CAREER,
+        ImageStore(conn, tmp_path, CAREER),
+        job,
+        sheet,
+        man,
+        "man",
+    )
+    record = prepared.render_context(settings, job)
+    assert record["appearance"]["swatch_id"] == "free.aqua.2.split"
+    assert record["substitutions"]["swatch_id"] == (None if bald else "grey")
+    assert record["effective"]["swatch"] == (None if bald else "grey hair")
+    assert "aqua hair" not in prepared.prompt.positive
+    assert ("grey hair" in prepared.prompt.positive) != bald
+
+
+@pytest.mark.parametrize(
+    ("gender", "mode", "model", "grounded"),
+    [
+        ("woman", "stylized", "animagine", False),
+        ("man", "stylized", "animagine", True),
+        ("man", "free", "animagine", False),
+        ("woman", "free", "realvis", True),
+    ],
+)
+def test_automatic_studio_projects_rare_eyes_and_current_club_rounding(
+    conn, settings, tmp_path, gender, mode, model, grounded
+):
+    settings = replace(settings, style=replace(settings.style, model=model))
+    woman = sample_sheet("club", 7, 1, palette_mode=mode)
+    man = sample_man_sheet("club", 7, 1, palette_mode=mode)
+    selected = woman if gender == "woman" else man
+    identity = replace(
+        selected.appearance,
+        eye_shape="tsurime",
+        sanpaku=True,
+        iris_effect="gradient",
+        pupil_shape="ringed",
+        eye_secondary=None,
+    )
+    if gender == "woman":
+        woman = replace(woman, appearance=identity)
+    else:
+        man = replace(man, appearance=identity)
+    images = ImageStore(conn, tmp_path, CAREER)
+    for share in (0.0, 1.0):
+        current = replace(settings, my_club=replace(settings.my_club, round_eyes=share))
+        prepared = prepare_portrait(current, KITS, CAREER, images, JOB, woman, man, gender)
+        suggestion = prepared.appearance_prompt
+        assert suggestion and len(suggestion) <= 300 and suggestion in prepared.prompt.positive
+        gradient = "a subtle tonal gradient" if grounded else "irises shaded from light to dark"
+        core, optional = suggestion.split(" She has " if gender == "woman" else " He has ")
+        assert "The eyes are " in core and "hair" in core.lower()
+        assert gradient in optional
+        assert ("subtle limbal rings" if grounded else "concentric iris rings") in suggestion
+        sanpaku = (
+            "a sliver of white below the irises" if grounded else "white showing beneath each iris"
+        )
+        assert (sanpaku in suggestion) == (share == 0)
+
+
+@pytest.mark.parametrize("appearance, outfit", [("", ""), ("freckles", "buttoned blazer")])
+def test_v2_studio_render_context_records_only_the_authored_appearance_and_wardrobe(
+    conn, settings, tmp_path, appearance, outfit
+):
+    sheet = sample_sheet("club", 7, 1, palette_mode="free")
+    studio = StudioSettings(gender="woman", appearance_prompt=appearance, outfit_prompt=outfit)
+    prepared = prepare_portrait(
+        settings,
+        KITS,
+        CAREER,
+        ImageStore(conn, tmp_path, CAREER),
+        JOB,
+        sheet,
+        None,
+        "woman",
+        studio=studio,
+    )
+    record = prepared.render_context(settings, JOB)
+    assert record["appearance"]["swatch_id"] == sheet.swatch_id
+    assert record["effective"] == {"appearance_prompt": appearance, "outfit_prompt": outfit}
+    assert record["substitutions"] == {}
+
+
+def test_render_records_the_prop_replaced_before_composing_a_media_shot(conn, settings, tmp_path):
+    s = replace(settings, style=replace(settings.style, framing="varied"))
+    job = replace(JOB, staff=False, staff_job=None, media_role="journalist")
+    # The original outfit rolls a notebook. This bust shot can show a microphone.
+    sheet = replace(SHEET, base_seed=30)
+    prepared = prepare_portrait(
+        s, KITS, CAREER, ImageStore(conn, tmp_path, CAREER), job, sheet, None, "woman"
+    )
+    record = prepared.render_context(s, job)
+    assert record["requested"]["prop"] == "notebook"
+    assert record["shot"]["crop"] == "bust" and record["shot"]["gesture"] == "none"
+    assert record["substitutions"]["prop"] == record["shot"]["held_prop"] == "microphone"
+    assert prepared.prompt.positive.count("microphone") == 1
+    assert "notebook" not in prepared.prompt.positive

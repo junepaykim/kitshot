@@ -32,9 +32,11 @@
 </form>
 {% endmacro %}
 
+{# The live fragment also changes when only the next Studio composition or its model changes. #}
 {% set uid = m.unique_id %}
 {% set full = "/custom-portraits/" ~ uid ~ "/image?career_id=" ~ career.id if m.custom_portrait else "/pictures/" ~ m.current.id if m.current else none %}
 <section class="card manager-current" id="manager-current" data-manager-uid="{{ uid }}" data-career="{{ career.id }}"
+  data-preview-context='{{ preview_context|default([])|tojson }}'
   data-appearance-defaults='{{ appearance_defaults|default({})|tojson }}' data-preset-prompts='{{ preset_prompts|default({})|tojson }}'
   data-draw-disabled="{{ 'true' if m.pin == 'never' or m.custom_portrait or m.job_status == 'running' else 'false' }}"
   {% if m.current and not m.custom_portrait %}

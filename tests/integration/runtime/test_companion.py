@@ -2107,3 +2107,130 @@ def test_companion_finishes_studio_job_without_mask_or_publication(world, monkey
         conn.execute("SELECT is_current,held FROM images WHERE id=?", (result.image_id,)).fetchone()
     ) == (0, "studio")
     assert publication.worker_generation(conn, career.id) is None
+
+
+@pytest.mark.parametrize("gender", ["man", "woman"])
+def test_custom_config_preview_inline_and_companion_replay_one_portrait(world, gender):
+    import json
+
+    from kitshot.core.settings_values import IMAGE_MODELS
+
+    worker, config, renderer = world
+    config.write_text(
+        config.read_text(encoding="utf8").replace(
+            'palette_mode = "faithful"', 'palette_mode = "free"'
+        ),
+        encoding="utf8",
+    )
+    settings = worker.settings = set_overrides(
+        worker.conn,
+        {
+            "style.player_gender": "male" if gender == "man" else "female",
+            "groups.a.candidates": 2,
+            "groups.a.detail_size": "x1.5",
+        },
+        config,
+    )
+    worker.conn.execute("UPDATE players SET fm_hair_colour=15, fm_skin_tone=0")
+    worker._tagger = FakeTagger(default="boy" if gender == "man" else "pass")
+    preview, upcoming = worker.preview(JobFilter(), limit=2)
+    assert preview.shot and preview.prompt and preview.sheet.appearance_schema == 2
+    assert preview.sheet.palette_mode == "free"
+    inputs = draw_files.SheetInputs.for_job(preview.job, settings)
+    snapshot = draw_files.SheetInputs.from_wire(json.loads(json.dumps(inputs.to_wire())))
+    assert snapshot == inputs and snapshot.settings.defaults_path == config
+
+    def evidence(conn):
+        found = load_sheet(conn, worker.career.id, preview.job.unique_id)
+        assert found == (1, preview.sheet)
+        assert load_man_sheet(conn, worker.career.id, preview.job.unique_id, 1) == preview.man
+        row = conn.execute(
+            "SELECT prompt, negative_prompt, seed, render FROM images WHERE unique_id=?",
+            (preview.job.unique_id,),
+        ).fetchone()
+        assert (row["prompt"], row["negative_prompt"]) == (
+            preview.prompt.positive,
+            preview.prompt.negative,
+        )
+        record = json.loads(row["render"])
+        assert {k: record["shot"][k] for k in preview.shot.context()} == preview.shot.context()
+        a = (preview.man or preview.sheet).appearance
+        for key in (
+            "swatch_id",
+            "skin_step",
+            "source_hair_code",
+            "source_skin_code",
+            "hair_origin",
+            "skin_origin",
+            "palette_mode",
+            "palette_revision",
+        ):
+            assert record["appearance"][key] == getattr(a, key)
+        spec = IMAGE_MODELS[settings.style.model]
+        assert record["capabilities"] == {
+            "model": settings.style.model,
+            "dialect": spec.dialect,
+            "photo": spec.photo,
+            "reference": spec.reference,
+            "negative": spec.negative,
+        }
+        assert record["effective"]["eyes"] in row["prompt"]
+        assert record["requested"]["palette_mode"] == "free" and record["role"] == "player"
+        return (
+            row["seed"],
+            record["appearance"],
+            record["effective"],
+            record["shot"],
+            record["substitutions"],
+        )
+
+    # Replay the same unallocated job on two independent DBs. A later settings write
+    # must not change the policy attached to the in-flight claim on either transport.
+    set_overrides(worker.conn, {"style.palette_mode": "stylized"}, config)
+    with closing(db.connect(":memory:")) as conn:
+        worker.conn.backup(conn)
+        inline_renderer = FakeRenderer()
+        inline = Worker(
+            conn,
+            replace(settings, paths=replace(settings.paths, data_dir=config.parent / "inline")),
+            worker.kits,
+            worker.career,
+            renderer_factory=lambda _: inline_renderer,
+            tagger_factory=lambda: FakeTagger(default="boy" if gender == "man" else "pass"),
+        )
+        assert inline.run_job(preview.job, [upcoming.job], publish=False).status == "done"
+        expected = evidence(conn)
+
+    with companion_client(settings.paths.db_path, config) as cpu:
+        claimed = cpu.try_claim(worker.career, preview.job, inputs)
+        assert claimed and claimed.traits_version == 1
+        worker.handoff(claimed, [upcoming.job], cpu, publish=False)
+        cpu.drain()
+    assert evidence(worker.conn) == expected
+    assert renderer.calls == inline_renderer.calls
+    assert renderer.trips == inline_renderer.trips == [[preview.prompt, upcoming.prompt]]
+    assert renderer.prompts == inline_renderer.prompts == [preview.prompt] * 2
+    first, second, detail = renderer.calls
+    assert first[1] != second[1] and detail[0] == "detail" and detail[1] in (first[1], second[1])
+
+
+def test_sheet_inputs_transmit_the_typed_allocation_policy(world):
+    import json
+
+    worker, _, _ = world
+    job = worker.runnable(JobFilter())[0]
+    s = worker.settings
+    policy = replace(
+        s,
+        style=replace(s.style, palette_mode="stylized"),
+        body=replace(s.body, short_below_cm=156),
+        my_club=replace(s.my_club, round_eyes=1.0, banned_traits=frozenset({"glasses"})),
+        personality=replace(s.personality, weight=0),
+    )
+    inputs = draw_files.SheetInputs.for_job(job, policy)
+    restored = draw_files.SheetInputs.from_wire(json.loads(json.dumps(inputs.to_wire())))
+    assert restored.gender == inputs.gender
+    assert restored.settings.body == policy.body
+    assert restored.settings.personality == policy.personality
+    assert restored.settings.style.palette_mode == "stylized"
+    assert restored.settings.my_club == policy.my_club

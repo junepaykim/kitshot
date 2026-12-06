@@ -28,7 +28,7 @@
         aria-label="{{ tr('manager.preset_delete') }} · {{ name }}">×</button>{% endif %}
     </span>
     {%- endmacro %}
-    <form action="{{ base }}/draw" method="post" data-studio-action{{ " data-auto-outfit" if not m.outfit_prompt and m.appearance_prompt is none }}>
+    <form action="{{ base }}/draw" method="post" data-studio-action{{ " data-auto-appearance" if m.appearance_prompt is none }}{{ " data-auto-outfit" if not m.outfit_prompt and m.appearance_prompt is none }}>
       {% include "_player_action_fields.html" %}
       <input type="hidden" name="manager_uid" value="{{ m.unique_id }}">
       <input type="hidden" name="next" value="{{ here }}">
@@ -82,9 +82,6 @@
         <div class="manager-controls">
           <label>{{ t("manager.count") }} <select name="drafts">{% for n in (2, 3, 4) %}<option value="{{ n }}"{{ " selected" if n == 4 }}>{{ n }}</option>{% endfor %}</select></label>
           <span id="manager-face-label">{{ t("manager.face") }}</span>
-          {% set new_face = m.current and not m.custom_portrait and (
-            (m.current.gender and m.current.gender != gender) or
-            active_appearance != appearance_prompt) %}
           <fieldset class="segmented seg-field" aria-labelledby="manager-face-label">
             <label><input type="radio" name="face" value="keep"{{ " checked" if not new_face }}><span>{{ t("manager.face_keep") }}</span></label>
             <label><input type="radio" name="face" value="new"{{ " checked" if new_face }}><span>{{ t("manager.face_new") }}</span></label>

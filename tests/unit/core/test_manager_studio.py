@@ -1,10 +1,22 @@
+from dataclasses import replace
+
+import pytest
+
+from kitshot.core import man_prompt, manager_prompt, prompt, woman_photo
+from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.manager_studio import (
     BUILTIN_PRESETS,
+    PROMPT_LIMIT,
     StudioSettings,
     fill_colours,
     normalize_preset_name,
     normalize_prompt,
 )
+from kitshot.core.records import Personality
+from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
+from kitshot.core.shoot import ResolvedShot
+from kitshot.core.swatch import swatch_by_id
+from kitshot.core.traits import sample_sheet
 
 
 def test_normalization():
@@ -65,3 +77,208 @@ def test_manager_outfit_uses_club_trim_or_secondary_and_a_neutral_fallback():
     assert (
         resolve_outfit(template, NEUTRAL_KIT) == "navy blue jacket, navy blue shirt, navy blue tie"
     )
+
+
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("photo", [False, True])
+def test_automatic_suggestion_follows_allocation_and_keeps_the_selected_face(gender, photo):
+    key, uid, ver = "career", 23, 2
+    facts = {"fm_skin_tone": 4, "fm_hair_colour": 15, "nation": 765}
+    descriptions = []
+    for mode in ("faithful", "stylized", "free"):
+        kwargs = {**facts, "palette_mode": mode}
+        sheet = (
+            sample_man_sheet(key, uid, ver, **kwargs)
+            if gender == "man"
+            else sample_sheet(key, uid, ver, manager=True, **kwargs)
+        )
+        words = manager_prompt.default_appearance(
+            gender, key, uid, version=ver, age=24, photo=photo, **kwargs
+        )
+        assert "24 years old" in words and "skin" in words and len(words) <= 300
+        swatch = swatch_by_id(sheet.swatch_id)
+        if sheet.appearance.base_cut == "bald":
+            assert "shaven head" in words
+        else:
+            assert (swatch.photo if photo else swatch.illustration) in words
+        changed = manager_prompt.default_appearance(
+            gender,
+            key,
+            uid,
+            version=ver,
+            age=24,
+            photo=photo,
+            palette_mode="stylized",
+            fm_skin_tone=18,
+            fm_hair_colour=3,
+            nation=None,
+            **{"man" if gender == "man" else "sheet": sheet},
+        )
+        assert changed == words
+        descriptions.append(words)
+    assert len(set(descriptions)) == 3
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["pinned-v2", "legacy-v1"])
+def test_late_studio_man_matches_companion_for_selected_parent(legacy):
+    key, uid, version = "studio", 73, 3
+    original = {
+        "nation": 765,
+        "fm_hair_colour": 17,
+        "fm_skin_tone": 4,
+        "personality": Personality(19, 15, 10, 14, 16, 18, 10, 5),
+        "personality_weight": 10,
+        "round_eyes": 1.0,
+        "banned_traits": ("glasses",),
+        "palette_mode": None if legacy else "stylized",
+    }
+    parent = sample_sheet(key, uid, version, manager=True, **original)
+    today = {"nation": 12, "fm_hair_colour": 4, "fm_skin_tone": 19}
+    actual = manager_prompt.default_appearance(
+        "man", key, uid, version=version, age=33, sheet=parent, palette_mode="free", **today
+    )
+    inputs = today if legacy else original
+    companion = sample_man_sheet(key, uid, version, **inputs)
+    expected = manager_prompt.default_appearance(
+        "man", key, uid, version=version, age=33, man=companion, **today
+    )
+    assert actual == expected
+
+    if not legacy:
+        # The stored revision is obligatory even when the current catalog cannot replay it.
+        future = replace(parent, appearance=replace(parent.appearance, palette_revision=99))
+        with pytest.raises(ValueError, match="revision 99"):
+            manager_prompt.default_appearance(
+                "man", key, uid, version=version, age=33, sheet=future, **today
+            )
+
+
+@pytest.mark.parametrize("gender", ["woman", "man"])
+def test_stored_studio_glasses_follow_current_club_ban(gender):
+    key, uid = "club", 24
+    facts = {"age": 33, "nation": None, "fm_skin_tone": None, "fm_hair_colour": None}
+    if gender == "woman":
+        selected = replace(
+            sample_sheet(key, uid, 1, manager=True, palette_mode="free"), accessory="glasses"
+        )
+        fields = {"sheet": selected}
+    else:
+        selected = replace(sample_man_sheet(key, uid, 1, palette_mode="free"), glasses=True)
+        fields = {"man": selected}
+    displayed = manager_prompt.default_appearance(gender, key, uid, **facts, **fields)
+    banned = manager_prompt.default_appearance(
+        gender, key, uid, banned_traits=("glasses", "clip"), **facts, **fields
+    )
+    assert "glasses" in displayed and "glasses" not in banned
+    if gender == "woman":
+        assert "a slim pin securing the hair above the ear" in displayed
+        assert "a slim pin securing the hair above the ear" not in banned
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_studio_appearance_fits_complete_phrases_even_when_baseline_overflows(monkeypatch, extra):
+    key, uid, version = "career", 23, 2
+    sheet = sample_sheet(key, uid, version, manager=True, palette_mode="faithful")
+    eyes = sheet.appearance.iris_words(photo=True).replace("The irises are ", "The eyes are ", 1)
+    swatch = swatch_by_id(sheet.swatch_id)
+    # At the limit only the eye and hair sentences fit; one more character drops the hair sentence.
+    colour = "A" * (PROMPT_LIMIT - len(eyes) - 2 + extra) + "."
+    long_swatch = replace(swatch, photo=colour)
+    monkeypatch.setattr(manager_prompt, "swatch_by_id", lambda *args, **kwargs: long_swatch)
+    words = manager_prompt.default_appearance(
+        "woman",
+        key,
+        uid,
+        version=version,
+        sheet=sheet,
+        age=33,
+        nation=None,
+        fm_skin_tone=None,
+        fm_hair_colour=None,
+    )
+    assert len(words) <= PROMPT_LIMIT
+    assert eyes in words
+    if extra == 0:
+        assert words == eyes + " " + colour
+    else:
+        assert colour not in words and words.startswith("33 years old, ")
+
+
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("model", ["animagine", "realvis", "zimage_turbo", "illustration"])
+def test_manager_face_prompt_keeps_legacy_order(monkeypatch, gender, model):
+    monkeypatch.setitem(IMAGE_MODELS, "illustration", replace(IMAGE_MODELS["realvis"], photo=False))
+    style = StyleSettings(model, framing="face")
+    shot = ResolvedShot("waist", gaze="side", role="studio")
+    result = manager_prompt.assemble(style, gender, "small freckles", "silver coat", shot=shot)
+    male = gender == "man"
+    if model == "animagine":
+        expected = ", ".join(
+            (
+                man_prompt.MAN_SUBJECT if male else prompt.SUBJECT,
+                prompt.RATING,
+                "small freckles",
+                "silver coat",
+                prompt.HEADSHOT,
+                "plain grey studio background",
+                prompt.STAFF_POSITIVE,
+                prompt.QUALITY,
+            )
+        )
+    else:
+        photo = IMAGE_MODELS[model].photo
+        medium = "Professional studio photograph" if photo else "Studio illustration"
+        subject = "male" if male else "female"
+        pronoun = "He" if male else "She"
+        expected = " ".join(
+            (
+                f"{medium} of a {subject} football manager, head and shoulders, centred and facing the camera.",
+                "small freckles.",
+                f"{pronoun} wears silver coat, fully clothed.",
+                f"A plain grey studio background, {man_prompt.LIGHTING}."
+                if photo
+                else "Soft light models the face against a plain grey studio background.",
+                man_prompt.ONLY_PERSON if male else woman_photo.ONLY_PERSON,
+            )
+        )
+    assert result.positive == expected
+
+
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("dialect", ["tags", "sentences"])
+@pytest.mark.parametrize("photo", [False, True])
+@pytest.mark.parametrize("negative", [False, True])
+def test_manager_varied_prompt_uses_shot_and_independent_capabilities(
+    monkeypatch, gender, dialect, photo, negative
+):
+    model = replace(IMAGE_MODELS["realvis"], dialect=dialect, photo=photo, negative=negative)
+    monkeypatch.setitem(IMAGE_MODELS, "fixture", model)
+    style = StyleSettings("fixture", framing="varied")
+    shot = ResolvedShot(
+        "upper",
+        gaze="side",
+        elevation="above",
+        orientation="three_quarter",
+        tilt="head_tilt",
+        lean="forward",
+        gesture="crossed",
+        role="studio",
+    )
+    result = manager_prompt.assemble(style, gender, "small freckles", "silver coat", shot=shot)
+    words = result.positive
+    assert words.count("small freckles") == words.count("silver coat") == 1
+    assert "football manager" in words and "fully clothed" in words
+    assert "looking at viewer" not in words and "Pose:" not in words
+    assert bool(result.negative) == negative
+    if dialect == "tags":
+        assert shot.tag_words() in words and "solo" in words
+    else:
+        pronoun = "he" if gender == "man" else "she"
+        assert shot.sentence_words(pronoun) in words and "only person" in words
+        assert ("studio photograph" in words) == photo
+        assert ("Studio illustration" in words) == (not photo)
+    empty = manager_prompt.assemble(style, gender, "", "", shot=shot)
+    assert "freckles" not in empty.positive and "coat" not in empty.positive
+    assert "hair" not in empty.positive and "wears " not in empty.positive
+    if dialect == "tags":
+        assert prompt.STAFF_POSITIVE in words and prompt.STAFF_POSITIVE in empty.positive

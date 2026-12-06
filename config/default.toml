@@ -414,6 +414,8 @@ player_gender = "in_game"
 staff_gender = "in_game"
 # A centered head-and-shoulders portrait or a wider range of framing, for all genders.
 framing = "face"
+# FM appearance for newly assigned faces: "faithful", "stylized" or "free".
+palette_mode = "faithful"
 
 [display]
 # How the window looks (Phase 12). "auto" follows Windows: the display language the window

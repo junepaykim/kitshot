@@ -1,48 +1,70 @@
-"""Women's prompts, in Animagine XL tags, with fixed content safeguards (spec section 3).
+"""Women's tag adapter and shared projections for portrait prompts.
 
-Every prompt includes the safe rating; negatives include CONTENT_NEGATIVE and, for under-18
-wordings, YOUNG_NEGATIVE. Players receive sportswear terms. Staff and media receive long
-sleeves and negatives excluding playing kit; sportswear outfits add sportswear to the
-positive prompt, smart outfits to the negative. Settings cannot weaken these terms.
-Animagine draws women from these prompts; photo models draw them in sentences
-(woman_photo.py) and men's prompts are in man_prompt.py. core/style.py picks one by model and
-resolved portrait gender.
-
-My-club adjustments omit banned traits and negate them, and draw a seeded share of sharp
-eyes round without changing the stored sheet. Players use shoots;
-staff use wardrobe outfits and the backdrop chosen for their framing. Height/build words come
-from the sheet's derived classes. Kits may carry logos, brands, lettering and numbers.
+Both dialects read the assigned appearance and the prepared composition. A direct
+legacy call can still reproduce the original sheet and pose vocabulary. Club rules
+apply to the projected eyes, accessories and build. Content and clothing safeguards
+are fixed for every portrait.
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from kitshot.core.age import WORDINGS
-from kitshot.core.kit_values import Kit
-from kitshot.core.shoot import DEFAULT_BACKDROP, Backdrop, KitLook, Pose
-from kitshot.core.swatch import anime_hair_words, skin_key, skin_shade
+from kitshot.core.kit_values import HELD_PROPS, Kit, join_and
+from kitshot.core.man_traits import (
+    BASE_CUTS,
+    HAIR_DETAILS,
+    HAIR_FRINGES,
+    HAIR_TEXTURES,
+    ManSheet,
+    hair_reaches_ear,
+    legacy_ornament,
+)
+from kitshot.core.shoot import (
+    DEFAULT_BACKDROP,
+    LOOKS,
+    Backdrop,
+    KitLook,
+    Pose,
+    ResolvedShot,
+    resolve_shot,
+)
+from kitshot.core.swatch import (
+    anime_hair_words,
+    skin_key,
+    skin_presentation,
+    skin_shade,
+    swatch_by_id,
+)
 from kitshot.core.traits import (
     ACCESSORY,
     BANNABLE,
     BUILD,
     EXPRESSION,
+    EXPRESSION_V2,
+    EYE_COLORS_V2,
     EYE_COLOUR,
+    EYE_EFFECTS_V2,
     EYE_SHAPE,
+    EYE_SHAPES_V2,
     FRINGE,
     HAIR_COLOUR,
     HAIR_STYLE,
     HEIGHT,
     MARK,
     POSE,
+    Appearance,
     CharacterSheet,
     Option,
     eyes_drawn_round,
     pick,
     skin_words,
+    visible_glasses,
 )
-from kitshot.core.wardrobe import Outfit
+from kitshot.core.wardrobe import PROPS, Outfit, staff_shot_for
 
 if TYPE_CHECKING:
     from kitshot.core.settings_values import MyClubSettings
@@ -93,13 +115,325 @@ def _join(*parts: str) -> str:
 
 def drawn_eye_shape(sheet: CharacterSheet, my_club: MyClubSettings | None = None) -> str:
     """The sheet's eye shape, or "round" where my club's `round_eyes` share picks it."""
-    if my_club and eyes_drawn_round(sheet.eye_shape, sheet.base_seed, my_club.round_eyes):
+    return effective_eye_shape(sheet.eye_shape, sheet.base_seed, my_club)
+
+
+def effective_eye_shape(shape: str, base_seed: int, my_club: MyClubSettings | None) -> str:
+    if my_club and eyes_drawn_round(shape, base_seed, my_club.round_eyes):
         return "round"
-    return sheet.eye_shape
+    return shape
 
 
 type Wear = Kit | KitLook | Outfit
 """A player's kit (as a plain match kit, or in a shoot's look), or a staff outfit."""
+
+
+type ShotPose = str | Pose | ResolvedShot
+
+
+def resolved_pose(
+    pose: ShotPose,
+    shot: ResolvedShot | None,
+    *,
+    sheet: CharacterSheet | ManSheet,
+    wear: Wear,
+    framing: str,
+    image_version: int,
+    my_club: MyClubSettings | None = None,
+    compose: bool = False,
+) -> ResolvedShot | None:
+    """Prefer the prepared shot; direct v2 calls compose from the clothes supplied."""
+    if shot is not None:
+        return shot
+    if isinstance(pose, ResolvedShot):
+        return pose
+    if isinstance(pose, Pose) and pose.shot is not None:
+        return pose.shot
+    if sheet.appearance is None and not compose:
+        return None  # Replay a caller supplying a legacy pose and sheet.
+    mode = sheet.palette_mode or "faithful"
+    tuck = hair_reaches_ear(sheet)
+    glasses = visible_glasses(
+        sheet,
+        staff=isinstance(wear, Outfit),
+        banned_traits=my_club.banned_traits if my_club else (),
+    )
+    if isinstance(wear, Outfit):
+        role = (
+            "media"
+            if wear.role in ("journalist", "press officer", "personal assistant")
+            else ("manager" if wear.role == "manager" else "staff")
+        )
+        return staff_shot_for(
+            wear,
+            sheet.base_seed,
+            image_version,
+            framing=framing,
+            mode=mode,
+            role=role,
+            wearing_glasses=glasses,
+            hair_tuckable=tuck,
+        )
+    kit = wear.kit if isinstance(wear, KitLook) else wear
+    garment = LOOKS[wear.look] if isinstance(wear, KitLook) else None
+    return resolve_shot(
+        sheet.base_seed,
+        image_version,
+        framing=framing,
+        mode=mode,
+        role="keeper" if kit.goalkeeper else "player",
+        has_gloves=kit.goalkeeper,
+        has_pockets=bool(garment and garment.has_pockets),
+        has_collar=garment.has_collar if garment else bool(kit.trim),
+        training_attire=bool(garment and garment.training_attire),
+        wearing_glasses=glasses,
+        hair_tuckable=tuck,
+    )
+
+
+def clothing_tags(wear: Wear, shot: ResolvedShot | None, *, headshot: bool = False) -> str:
+    if shot is None:
+        return wear.words(headshot=headshot)
+    if isinstance(wear, Outfit):
+        clothes = wear.words(crop=shot.crop)
+        if not wear.custom and wear.prop in HELD_PROPS:
+            # The shot owns the hand action and its single visible prop.
+            clothes = clothes.removesuffix(", " + PROPS[wear.prop].words)
+        return clothes
+    return wear.words(crop=shot.crop, gesture=shot.gesture)
+
+
+def skin_tags(tone: int, mode: str, *, photo: bool = False) -> tuple[str, str]:
+    presentation = skin_presentation(tone, mode=mode)
+    dark = skin_key(tone, male=False, mode=mode) == "dark"
+    tags = _join(*presentation.tags)
+    if photo and not (mode == "stylized" and 2 <= tone <= 7):
+        tags = f"{skin_shade(tone, mode=mode)} skin"
+    return tags, "pale skin, fair skin" if dark else ""
+
+
+def fallback_skin_tags(sheet: CharacterSheet) -> str:
+    if sheet.skin == "fair" and sheet.palette_mode == "stylized":
+        return "light beige skin"
+    return skin_words(sheet.skin)
+
+
+def grounded_features(*, photo: bool, male: bool, mode: str) -> bool:
+    """Only a free-mode illustration can show fantasy accents on a man."""
+    return photo or (male and mode != "free")
+
+
+def effective_hair_detail(appearance: Appearance, banned: Collection[str] = ()) -> str:
+    detail = appearance.hair_detail
+    if appearance.base_cut == "bald" or legacy_ornament(detail) in banned or detail in banned:
+        return "none"
+    return detail
+
+
+def hair_colour_words(
+    appearance: Appearance,
+    *,
+    tags: bool,
+    photo: bool,
+    colour: str | None = None,
+) -> str:
+    """Colour projection alone, after a bald head or completed greying masks the swatch."""
+    if appearance.base_cut == "bald":
+        return ""
+    if colour:
+        return f"{colour} hair" if tags else f"The hair is {colour}."
+    swatch = swatch_by_id(appearance.swatch_id, revision=appearance.palette_revision)
+    if not tags:
+        return swatch.photo if photo else swatch.illustration
+    if not photo:
+        return _join(*swatch.tags)
+    # A photographic tag dialect needs practical dye and cast terms, just as the
+    # swatch's photograph sentence keeps the natural root or muted undertone.
+    if appearance.palette_mode == "free":
+        if swatch.placement or swatch.family in {"pink", "blue", "purple", "aqua", "green"}:
+            accent = swatch.tags[-2:] if swatch.placement else ()
+            return _join(f"{swatch.shade} dyed hair", "natural roots", *accent)
+    elif swatch.family == "pink":
+        return "muted rose-auburn hair"
+    elif swatch.family in {"blue", "purple", "green", "aqua"} and swatch.placement is None:
+        return f"dark hair with a {swatch.shade} cast"
+    return _join(*swatch.tags)
+
+
+def hair_structure_words(
+    appearance: Appearance,
+    *,
+    tags: bool,
+    photo: bool,
+    grounded: bool = False,
+    banned: Collection[str] = (),
+) -> tuple[str, str, str, str]:
+    """Project base, texture, fringe and the optional visible detail in that order."""
+    grounded = grounded or photo
+    cut = BASE_CUTS[appearance.base_cut].words
+    base = cut.tags if tags else cut.photo if grounded else cut.illustration
+    if appearance.base_cut == "bald":
+        return ("a shaved head" if photo and not tags else base), "", "", ""
+    detail = effective_hair_detail(appearance, banned)
+    texture = HAIR_TEXTURES[appearance.texture]
+    fringe = HAIR_FRINGES[appearance.fringe]
+    ornament = HAIR_DETAILS[detail] if detail != "none" else None
+    if tags:
+        if grounded:
+            base = {
+                "drill curls": "long hair, curly hair",
+                "hime": "long hair, face-framing layers",
+            }.get(appearance.base_cut, base)
+        detail_words = ornament.tags if ornament else ""
+        if grounded and detail == "ahoge":
+            detail_words = "cowlick"
+        return base, texture.tags, fringe.tags, detail_words
+    if grounded:
+        return base, texture.photo, fringe.photo, ornament.photo if ornament else ""
+    return (
+        base,
+        texture.illustration,
+        fringe.illustration,
+        ornament.illustration if ornament else "",
+    )
+
+
+def hair_tags(
+    appearance: Appearance,
+    *,
+    grounded: bool = False,
+    banned: Collection[str] = (),
+    colour: str | None = None,
+    photo: bool = False,
+) -> str:
+    shade = hair_colour_words(appearance, tags=True, photo=photo, colour=colour)
+    axes = hair_structure_words(
+        appearance, tags=True, grounded=grounded, photo=photo, banned=banned
+    )
+    return _join(*dict.fromkeys(_join(shade, *axes).split(", ")))
+
+
+def hair_sentence_parts(
+    appearance: Appearance,
+    *,
+    pronoun: str,
+    photo: bool,
+    grounded: bool = False,
+    banned: Collection[str] = (),
+    colour: str | None = None,
+) -> tuple[str, str]:
+    shade = hair_colour_words(appearance, tags=False, photo=photo, colour=colour)
+    cut, *axes = hair_structure_words(
+        appearance, tags=False, photo=photo, grounded=grounded, banned=banned
+    )
+    construction = f"{pronoun.capitalize()} has {cut}"
+    if features := list(filter(None, axes)):
+        construction += ", with " + join_and(features)
+    return shade, construction + "."
+
+
+# Grounded tag conditioning expresses the same natural substitutes as FaceWords.photo.
+_GROUNDED_EYE_TAGS = {
+    "aqua": "blue-green eyes",
+    "purple": "grey eyes",
+    "red": "brown eyes",
+    "pink": "hazel eyes",
+    "golden": "honey-gold eyes",
+}
+_GROUNDED_EFFECT_TAGS = {
+    "slit": "round pupils",
+    "ringed": "subtle limbal rings",
+    "gradient": "subtle iris gradient",
+    "sanpaku": "sliver of white below the irises",
+}
+
+
+def eye_feature_words(
+    appearance: Appearance,
+    *,
+    shape: str,
+    tags: bool,
+    photo: bool,
+    grounded: bool = False,
+) -> dict[str, str]:
+    """Render only the visible axes; the keys identify which substitutes were applied."""
+    grounded = grounded or photo
+    words = {}
+    for axis in ("eye_primary", "eye_secondary"):
+        if name := getattr(appearance, axis):
+            colour = EYE_COLORS_V2[name]
+            if tags:
+                words[axis] = _GROUNDED_EYE_TAGS.get(name, colour.tag) if grounded else colour.tag
+            else:
+                words[axis] = colour.photo if grounded else colour.illustration
+    outline = EYE_SHAPES_V2[shape]
+    words["eye_shape"] = (
+        outline.photo if grounded else outline.tag if tags else outline.illustration
+    )
+    sanpaku = appearance.sanpaku and shape in ("jitome", "tsurime")
+    for axis, name in (
+        ("sanpaku", "sanpaku" if sanpaku else "plain"),
+        ("iris_effect", appearance.iris_effect),
+        ("pupil_shape", appearance.pupil_shape),
+    ):
+        if name == "plain":
+            continue
+        effect = EYE_EFFECTS_V2[name]
+        if tags:
+            words[axis] = _GROUNDED_EFFECT_TAGS.get(name, effect.tag) if grounded else effect.tag
+        else:
+            words[axis] = effect.photo if grounded else effect.illustration
+    return words
+
+
+def eye_tags(appearance: Appearance, *, shape: str, grounded: bool = False) -> str:
+    return _join(
+        *eye_feature_words(
+            appearance, shape=shape, tags=True, photo=False, grounded=grounded
+        ).values()
+    )
+
+
+def eye_sentences(
+    appearance: Appearance, *, shape: str, photo: bool, grounded: bool = False
+) -> str:
+    words = eye_feature_words(appearance, shape=shape, tags=False, photo=photo, grounded=grounded)
+    features = [words["eye_shape"]]
+    for axis in ("sanpaku", "iris_effect", "pupil_shape"):
+        if axis == "iris_effect" and appearance.iris_effect == "heterochromia":
+            continue  # iris_words names both colours and their sides.
+        if axis in words:
+            features.append(words[axis])
+    return f"{appearance.iris_words(photo=photo or grounded)} The face has {join_and(features)}."
+
+
+ROLE_NOUNS = {
+    "manager": "football manager",
+    "coach": "football coach",
+    "analyst": "football analyst",
+    "director": "football club director",
+    "scout": "football scout",
+    "doctor": "club doctor",
+    "medical": "sports physiotherapist",
+    "journalist": "sports journalist",
+    "press officer": "football club press officer",
+    "personal assistant": "personal assistant to a football club manager",
+    "staff": "football club staff member",
+}
+
+
+def role_words(wear: Wear) -> str:
+    if isinstance(wear, Outfit):
+        return ROLE_NOUNS[wear.role]
+    kit = wear.kit if isinstance(wear, KitLook) else wear
+    return "football goalkeeper" if kit.goalkeeper else "football player"
+
+
+def shot_tag_parts(shot: ResolvedShot) -> tuple[str, str]:
+    """Place the crop ahead of identity and longer posture/gesture clauses after it."""
+    crop_terms = 2 if shot.crop in ("face", "bust") else 1
+    parts = shot.tag_words().split(", ", crop_terms)
+    return _join(*parts[:-1]), parts[-1]
 
 
 def content_terms(wear: Wear) -> tuple[str, str]:
@@ -125,12 +459,14 @@ def build_prompt(
     sheet: CharacterSheet,
     wording: str,
     wear: Wear,
-    pose: str | Pose,
+    pose: ShotPose,
     my_club: MyClubSettings | None = None,
     *,
     backdrop: Backdrop = DEFAULT_BACKDROP,
     framing: str = "varied",
     image_version: int = 1,
+    shot: ResolvedShot | None = None,
+    photo: bool = False,
 ) -> Prompt:
     """The prompt for one picture.
 
@@ -139,36 +475,59 @@ def build_prompt(
     Pass `my_club` only for someone at my club when the picture is drawn; it applies that
     club's adjustments.
     """
-    headshot = framing == "face"
-    frame_words = framing_words(framing, sheet.base_seed, image_version)
-    age = WORDINGS[wording]  # KeyError on an unknown wording: never guess an age
-    banned = frozenset(my_club.banned_traits) & BANNABLE.keys() if my_club else frozenset()
-
-    hair = HAIR_COLOUR[sheet.hair_colour].words
-    if sheet.hair_shade:
-        hair = anime_hair_words(sheet.hair_shade)
-    skin = skin_words(sheet.skin)
-    skin_negative = ""
-    if sheet.skin_tone is not None:
-        tone = sheet.skin_tone
-        skin = f"{skin_shade(tone)} skin"
-        # Animagine can render a prose brown shade as fair.
-        if skin_key(tone, male=False) == "dark":
-            skin = _join("dark skin", skin)
-            skin_negative = "pale skin, fair skin"
-        elif tone in (7, 8):
-            skin = _join("lightly tanned skin", skin)
+    shot = resolved_pose(
+        pose,
+        shot,
+        sheet=sheet,
+        wear=wear,
+        framing=framing,
+        image_version=image_version,
+        my_club=my_club,
+    )
+    headshot = shot.crop == "face" if shot else framing == "face"
+    if shot:
+        frame_words, posture = shot_tag_parts(shot)
+        if headshot:
+            frame_words = _join(frame_words, "centered composition")
+    else:
+        frame_words = framing_words(framing, sheet.base_seed, image_version)
+        posture = "" if headshot else pose_words(pose)
+    age = WORDINGS[wording]
+    banned = frozenset(my_club.banned_traits).intersection(BANNABLE) if my_club else frozenset()
+    appearance = sheet.appearance
+    if appearance is not None:
+        shape = effective_eye_shape(appearance.eye_shape, sheet.base_seed, my_club)
+        hair = hair_tags(appearance, grounded=photo, banned=banned, photo=photo)
+        eyes = eye_tags(appearance, shape=shape, grounded=photo)
+        expression = EXPRESSION_V2[appearance.expression].tag
+        accessory = "glasses" if visible_glasses(sheet, banned_traits=banned) else ""
+    else:
+        colour = (
+            anime_hair_words(sheet.hair_shade)
+            if sheet.hair_shade
+            else HAIR_COLOUR[sheet.hair_colour].words
+        )
+        hair = _join(colour, HAIR_STYLE[sheet.hair_style].words, FRINGE[sheet.fringe].words)
+        eyes = _join(
+            EYE_COLOUR[sheet.eye_colour].words, EYE_SHAPE[drawn_eye_shape(sheet, my_club)].words
+        )
+        expression = EXPRESSION[sheet.expression].words
+        accessory = "" if sheet.accessory in banned else ACCESSORY[sheet.accessory].words
+    skin, skin_negative = fallback_skin_tags(sheet), ""
+    if sheet.skin_step is not None:
+        skin, skin_negative = skin_tags(
+            sheet.skin_step, sheet.palette_mode or "faithful", photo=photo
+        )
+    elif appearance and sheet.skin == "dark":
+        skin_negative = "pale skin, fair skin"
 
     look = _join(
         hair,
-        HAIR_STYLE[sheet.hair_style].words,
-        FRINGE[sheet.fringe].words,
-        EYE_COLOUR[sheet.eye_colour].words,
-        EYE_SHAPE[drawn_eye_shape(sheet, my_club)].words,
+        eyes,
         skin,
         "" if headshot or sheet.height in banned else HEIGHT[sheet.height].words,
         "" if headshot or sheet.build in banned else BUILD[sheet.build].words,
-        "" if sheet.accessory in banned else ACCESSORY[sheet.accessory].words,
+        accessory,
         "" if sheet.mark in banned else MARK[sheet.mark].words,
     )
     content, wear_negative = content_terms(wear)
@@ -177,13 +536,14 @@ def build_prompt(
         RATING,
         age.text,
         frame_words,
+        role_words(wear) if shot else "",
         look,
-        wear.words(headshot=headshot),
-        "" if headshot else pose_words(pose),
-        EXPRESSION[sheet.expression].words,
+        clothing_tags(wear, shot, headshot=headshot),
+        posture,
+        expression,
         backdrop.words(),
         content,
-        QUALITY,
+        "studio photograph, natural skin texture" if photo else QUALITY,
     )
     negative = _join(
         CONTENT_NEGATIVE,
@@ -197,8 +557,10 @@ def build_prompt(
     return Prompt(positive, negative)
 
 
-def pose_words(pose: str | Pose) -> str:
+def pose_words(pose: ShotPose) -> str:
     """A shoot's arms and angle, a key of traits.POSE, or "" for no pose (a held prop)."""
+    if isinstance(pose, ResolvedShot):
+        return pose.tag_words()
     if isinstance(pose, Pose):
         return pose.words()
     return POSE[pose].words if pose else ""

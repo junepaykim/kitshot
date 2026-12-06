@@ -27,8 +27,11 @@
 </svg>
 {%- endmacro %}
 
-{# An ⓘ that shows a short explanation on hover or focus (Phase 12): text that one or two
-   uses would make obvious stays off the page. #}
-{% macro info(text) -%}
-<span class="info" tabindex="0" role="note" aria-label="{{ text|striptags }}"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v6"/><path d="M12 7.5v.01"/></svg><span class="tip" aria-hidden="true">{{ text }}</span></span>
+{# Standalone options use a named button. Inside a form label a span leaves the
+   label associated with its input. Both present the same rich tooltip. #}
+{% macro info(text, label=None) -%}
+{%- set tag = "button" if label else "span" -%}
+<{{ tag }}{% if label %} type="button"{% endif %} class="info"{% if not label %} tabindex="0" role="button"{% endif %} aria-label="{{ label or text|striptags }}">
+  <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v6"/><path d="M12 7.5v.01"/></svg>
+  <span class="tip" aria-hidden="true">{{ text }}</span></{{ tag }}>
 {%- endmacro %}

@@ -24,6 +24,7 @@ from kitshot.core.settings_values import (
     LANGUAGE_CHOICES,
     MODEL_CHOICES,
     MY_CLUB_TIER_CHOICES,
+    PALETTE_MODES,
     PICTURE_BACKGROUNDS,
     PICTURE_HEIGHTS,
     PORTRAIT_FRAMINGS,
@@ -118,6 +119,7 @@ CHOICES: dict[str, tuple[str, ...]] = {
     "model": MODEL_CHOICES,
     "generation_gender": GENERATION_GENDERS,
     "framing": PORTRAIT_FRAMINGS,
+    "palette_mode": PALETTE_MODES,
     "background": PICTURE_BACKGROUNDS,
     "mode": CUTOFF_MODES,
     "scope": CUTOFF_SCOPES,
@@ -224,9 +226,10 @@ def number_choices_of(key: str, t: Translator = ENGLISH) -> tuple[tuple[str, str
 
 
 def control_of(key: str) -> str:
-    """How a setting is edited when not by its kind's usual field: "segmented", "stepper" or
-    "select" (a list of whole numbers); "" for the usual field."""
+    """The setting's custom control, or an empty string for its usual field."""
     name = choice_name(key)
+    if key == "style.palette_mode":
+        return "radio_tips"
     if name in SEGMENTED:
         return "segmented"
     if name in STEPPERS:
@@ -251,7 +254,7 @@ class Field:
     """The label's catalog key, for a page to word it with group chips; `label` is plain."""
     label_values: dict[str, Any] = field(default_factory=dict)
     control: str = ""
-    """`control_of`: a segmented row, a stepper or a list of numbers; "" for the usual field."""
+    """`control_of`: radios with help, a segmented row, a stepper or a list of numbers."""
     limits: tuple[int, int] | None = None
     """A stepper's lowest and highest value."""
 
@@ -483,7 +486,9 @@ def _typed(default: Any, text: str, key: str = "") -> Any:
         return float(text) if key.startswith("cutoffs.share.") else int(text)
     if kind == "groups":
         return [x.lower() for x in re.split(r"[,\s]+", text) if x]
-    if kind in ("choice", "text"):  # a choice's value is checked with the settings
+    if kind == "choice" and text not in CHOICES[choice_name(key)]:
+        raise ValueError(text)
+    if kind in ("choice", "text"):
         return text
     if kind == "int":
         return int(text)
@@ -497,6 +502,8 @@ def _typed(default: Any, text: str, key: str = "") -> Any:
 
 def _error(default: Any, t: Translator = ENGLISH, key: str = "") -> str:
     kind = _kind(default, key)
+    if kind == "choice":
+        return t("settings.error.choice", choices=", ".join(CHOICES[choice_name(key)]))
     if kind == "band":
         return t("settings.error.band")
     if kind == "max_age":

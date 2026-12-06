@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 
 from kitshot.core.age import WORDINGS
+from kitshot.core.kit_values import CROPS
 from kitshot.core.prompt import (
     CONTENT_NEGATIVE,
     CONTENT_POSITIVE,
@@ -17,18 +19,24 @@ from kitshot.core.prompt import (
     YOUNG_NEGATIVE,
     build_prompt,
 )
-from kitshot.core.traits import CharacterSheet
+from kitshot.core.shoot import shot_crop
+from kitshot.core.traits import POSE, CharacterSheet
 from kitshot.core.wardrobe import (
+    HELD_PROPS,
     LOOKS,
+    MEDIA_POSES,
     PROPS,
     ROLES,
+    Outfit,
     PreviousOutfit,
     Role,
     accent_colour,
     dress,
+    media_pose,
     outfit_for,
     role_for,
     seniority,
+    staff_shot_for,
     track_jacket_words,
 )
 from kitshot.datasource.kits import Kit, load_kits
@@ -133,6 +141,109 @@ def test_look_templates_are_consistent() -> None:
         assert bool(look.colour_on) == bool(fields & {"club", "accent"}), name
         assert look.lean in (None, "senior", "young"), name
         assert look.tags, name
+
+
+def test_garment_capabilities_follow_each_ensemble_into_the_outfit() -> None:
+    # Pockets, accessible collar, training attire. The blazer over a turtleneck
+    # has pockets, but there is no shirt collar to straighten.
+    groups = {
+        (True, True, True): ("track jacket", "polo and jacket", "bench coat"),
+        (False, True, True): ("half-zip", "polo shirt"),
+        (True, False, True): ("hoodie and vest", "training vest"),
+        (True, True, False): (
+            "suit and tie",
+            "three-piece suit",
+            "open-collar blazer",
+            "overcoat and suit",
+            "blazer and shirt",
+            "trench coat",
+            "field jacket",
+            "lab coat and tie",
+            "lab coat and knit",
+            "press trench coat",
+        ),
+        (True, False, False): ("turtleneck and blazer",),
+        (False, True, False): ("shirt and knit", "cardigan", "press cardigan"),
+    }
+    expected = {name: flags for flags, names in groups.items() for name in names}
+    assert expected.keys() == LOOKS.keys()
+    for name, look in LOOKS.items():
+        outfit = dress(RED, "staff", name)
+        assert (look.has_pockets, look.has_collar, look.training_attire) == expected[name]
+        assert (outfit.has_pockets, outfit.has_collar, outfit.training_attire) == expected[name]
+    plain = Outfit("staff", "custom", "none", "sweater", False)
+    assert not any((plain.has_pockets, plain.has_collar, plain.training_attire))
+
+
+@pytest.mark.parametrize(
+    ("crop", "hidden"),
+    [
+        ("face", {"notebook", "clipboard", "microphone", "wristwatch"}),
+        ("bust", {"notebook", "clipboard", "wristwatch"}),
+        ("upper", {"wristwatch"}),
+        ("waist", set()),
+    ],
+)
+def test_outfit_words_include_only_frameable_props(crop: str, hidden: set[str]) -> None:
+    base = dress(RED, "staff", "cardigan").text
+    for prop, option in PROPS.items():
+        outfit = dress(RED, "staff", "cardigan", prop)
+        expected = base if prop in hidden or not option.words else f"{base}, {option.words}"
+        assert outfit.words(crop=crop) == expected
+        assert outfit.words(headshot=True, crop=crop) == expected
+        custom = replace(outfit, custom="blue suit, wristwatch")
+        assert custom.words(crop=crop) == custom.custom
+
+
+def test_face_crop_removes_dress_length_and_respects_legacy_headshot() -> None:
+    outfit = Outfit(
+        "staff", "dress", "clipboard", "jacket, knee-length dress, holding clipboard", False
+    )
+    assert outfit.words(crop="face") == outfit.words(headshot=True) == "jacket"
+    assert outfit.words(crop="waist") == outfit.words() == outfit.text
+
+
+@pytest.mark.parametrize("crop", CROPS)
+def test_manager_wristwatch_is_selected_and_ranked_only_at_the_waist(crop: str) -> None:
+    # This manager's original prop draw selects the watch.
+    args = (RED, "manager", 40, 5, 1)
+    assert outfit_for(*args).prop == "wristwatch"
+    outfit = outfit_for(*args, crop=crop)
+    expected = "wristwatch" if crop == "waist" else "none"
+    assert outfit.prop == expected
+    assert ("wristwatch" in outfit.words()) == (crop == "waist")
+    assert outfit.rank_tags().get("prop", frozenset()) == PROPS[expected].tags
+
+
+def test_unknown_outfit_crops_are_rejected() -> None:
+    with pytest.raises(ValueError, match="crop"):
+        dress(RED, "staff", "cardigan").words(crop="wide")
+    with pytest.raises(ValueError, match="crop"):
+        outfit_for(RED, "journalist", 34, 4, 1, crop="")
+
+
+@pytest.mark.parametrize("job", ["journalist", "press officer", "manager", "chief doctor"])
+def test_outfit_substitutes_only_incompatible_props_before_dressing(job: str) -> None:
+    for seed in range(64):
+        original = outfit_for(RED, job, 40, seed, 2)
+        for crop in CROPS:
+            outfit = outfit_for(RED, job, 40, seed, 2, crop=crop)
+            assert outfit == outfit_for(RED, job, 40, seed, 2, crop=crop)
+            assert (outfit.look, outfit.tone) == (original.look, original.tone)
+            if original.words(crop=crop) == original.text:
+                assert outfit == original
+            else:
+                assert outfit.prop != original.prop
+                assert PROPS[original.prop].words not in outfit.text
+            assert outfit.prop in ROLES[outfit.role].props
+            assert outfit.words(crop=crop) == outfit.text
+            assert outfit.rank_tags().get("prop", frozenset()) == PROPS[outfit.prop].tags
+
+
+def test_no_frameable_role_prop_falls_back_to_no_prop(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(ROLES, "journalist", Role({"press cardigan": 1}, {"notebook": 1}))
+    outfit = outfit_for(RED, "journalist", 40, 7, 2, crop="bust")
+    assert outfit.prop == "none" and "prop" not in outfit.rank_tags()
 
 
 def test_no_look_or_prop_shows_skin_or_the_playing_kit() -> None:
@@ -300,9 +411,6 @@ def test_quality_check_ranks_on_the_outfit() -> None:
 
 # --- journalists and press officers (user, 2026-11-13) ----------------------------------------
 
-from kitshot.core.traits import POSE
-from kitshot.core.wardrobe import HELD_PROPS, MEDIA_POSES, media_pose
-
 
 def test_media_roles_from_their_titles() -> None:
     assert role_for("journalist") == "journalist"
@@ -343,6 +451,26 @@ def test_a_prop_in_hand_means_no_arm_pose() -> None:
             assert pose in MEDIA_POSES and pose in POSE
     props = {outfit_for(RED, "journalist", 50, seed, 1).prop for seed in range(300)}
     assert {"notebook", "microphone", "lanyard", "none"} <= props
+
+
+@pytest.mark.parametrize("job", ["journalist", "press officer"])
+def test_resolved_shot_uses_the_same_frameable_prop_as_the_outfit(job: str) -> None:
+    observed = set()
+    for seed in range(250):
+        crop = shot_crop(seed, 1, framing="varied")
+        outfit = outfit_for(RED, job, 40, seed, 1, crop=crop)
+        shot = staff_shot_for(outfit, seed, 1, role="media", framing="varied")
+        assert shot.crop == crop and shot.prop == outfit.prop
+        if shot.prop in HELD_PROPS:
+            assert shot.gesture == "none"
+            observed.add((crop, shot.prop))
+    if job == "journalist":
+        assert ("bust", "microphone") in observed
+        assert ("bust", "notebook") not in observed
+        assert ("waist", "notebook") in observed
+    else:
+        assert ("bust", "clipboard") not in observed
+        assert ("waist", "clipboard") in observed
 
 
 def test_media_prompts_keep_the_content_rule() -> None:

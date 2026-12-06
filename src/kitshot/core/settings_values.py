@@ -17,6 +17,7 @@ LANGUAGE_CHOICES = ("auto", "en", "ko")
 """`display.language`: auto follows the window's language (Phase 12a)."""
 THEME_CHOICES = ("auto", "light", "dark")
 """`display.theme`: auto follows Windows's light or dark app mode (Phase 12b)."""
+PROMPT_DIALECTS = ("tags", "sentences")
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +28,9 @@ class ImageModel:
     repo: str
     """Model identifier stored with each picture, also used for loading its weights."""
     photo: bool
-    """Draws photos: a man gets the photo prompt in sentences (core/man_prompt.py)."""
+    """Draws photographs when true and illustrations when false."""
+    dialect: str = field(kw_only=True)
+    """Text conditioning format, independent of visual treatment."""
     reference: bool
     """Takes the current picture as a reference on a re-draw (an IP-Adapter)."""
     negative: bool
@@ -39,6 +42,10 @@ class ImageModel:
     """How long a picture takes against Animagine's, for the dashboard's estimate until this
     PC has drawn a few with the model (core/estimate.py)."""
 
+    def __post_init__(self) -> None:
+        if self.dialect not in PROMPT_DIALECTS:
+            raise ValueError(f"unknown prompt dialect {self.dialect!r}")
+
 
 SDXL_WEIGHTS = "fp16, INT8 UNet blocks"
 
@@ -47,6 +54,7 @@ IMAGE_MODELS: dict[str, ImageModel] = {
         "RealVisXL V5.0",
         "SG161222/RealVisXL_V5.0",
         photo=True,
+        dialect="sentences",
         reference=True,
         negative=True,
         weights=SDXL_WEIGHTS,
@@ -56,6 +64,7 @@ IMAGE_MODELS: dict[str, ImageModel] = {
         "Z-Image-Turbo",
         "Tongyi-MAI/Z-Image-Turbo",
         photo=True,
+        dialect="sentences",
         reference=False,
         negative=False,
         weights="BF16, NF4 transformer blocks, INT8 text encoder",
@@ -65,6 +74,7 @@ IMAGE_MODELS: dict[str, ImageModel] = {
         "Animagine XL 4.0",
         "cagliostrolab/animagine-xl-4.0",
         photo=False,
+        dialect="tags",
         reference=True,
         negative=True,
         weights=SDXL_WEIGHTS,
@@ -81,6 +91,7 @@ GENDER_CHOICES = (WOMAN, MAN)
 """The gender recorded with an image and its prompt."""
 GENERATION_GENDERS = ("in_game", "male", "female")
 PORTRAIT_FRAMINGS = ("face", "varied")
+PALETTE_MODES = ("faithful", "stylized", "free")
 PICTURE_BACKGROUNDS = ("studio", "cutout", "gunzo")
 """`picture.background`: what the pack and the app show, drawn from the same studio original:
 the original, its transparent cutout, or the 건조폼 card (Gunzo style, FEAT-006)."""
@@ -409,6 +420,7 @@ class StyleSettings:
     player_gender: str = "in_game"
     staff_gender: str = "in_game"
     framing: str = "face"
+    palette_mode: str = "faithful"
 
     def portrait_gender(
         self,

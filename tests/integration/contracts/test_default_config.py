@@ -140,6 +140,7 @@ def test_portrait_defaults_follow_the_save_with_a_studio_headshot():
         "player_gender": "in_game",
         "staff_gender": "in_game",
         "framing": "face",
+        "palette_mode": "faithful",
     }
 
 

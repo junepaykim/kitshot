@@ -16,10 +16,10 @@ from kitshot.core.job_records import Career, Job
 from kitshot.core.prompt import Prompt
 from kitshot.core.records import Personality
 from kitshot.core.settings_values import ASPECTS, MAN, Settings
-from kitshot.core.traits import BodyThresholds
 from kitshot.persistence import jobs, masks, portrait_locks, publication
 from kitshot.persistence.db import transaction
 from kitshot.persistence.image_store import ImageStore, master_dir, save_webp
+from kitshot.persistence.settings import build_settings
 from kitshot.persistence.sheet_store import select_sheet
 from kitshot.pipeline.reclassification import classify_and_plan
 from kitshot.platform.pipes import wait_result
@@ -115,17 +115,44 @@ class DrawFiles(Protocol):
 class SheetInputs:
     """Allocation policy from the same settings snapshot the GPU uses for this draw."""
 
-    body: BodyThresholds
-    personality_weight: int
+    settings: Settings
     gender: str
 
     @classmethod
     def for_job(cls, job: Job, settings: Settings) -> Self:
-        return cls(settings.body, settings.personality.weight, job.portrait_gender(settings.style))
+        return cls(settings, job.portrait_gender(settings.style))
+
+    def to_wire(self) -> dict[str, Any]:
+        # The settings accessor already represents the effective configuration as JSON
+        # values. Rebuild that snapshot on the companion, even if the file or DB changed.
+        settings = self.settings
+        values = dict(settings.values)
+        # Inline workers can receive typed overrides on a Settings snapshot. Carry the
+        # actual allocation inputs even when its original display values predate an edit.
+        values.update({f"body.{key}": value for key, value in asdict(settings.body).items()})
+        values["personality.weight"] = settings.personality.weight
+        values["style.palette_mode"] = settings.style.palette_mode
+        values["my_club.round_eyes"] = settings.my_club.round_eyes
+        if set(values["my_club.banned_traits"]) != settings.my_club.banned_traits:
+            values["my_club.banned_traits"] = sorted(settings.my_club.banned_traits)
+        return {
+            "gender": self.gender,
+            "values": values,
+            "overridden": sorted(settings.overridden),
+            "origins": dict(settings.paths.origins),
+            "defaults_path": str(settings.defaults_path) if settings.defaults_path else None,
+        }
 
     @classmethod
     def from_wire(cls, data: dict[str, Any]) -> Self:
-        return cls(BodyThresholds(**data["body"]), data["personality_weight"], data["gender"])
+        path = data["defaults_path"]
+        settings = build_settings(
+            data["values"],
+            frozenset(data["overridden"]),
+            data["origins"],
+            defaults_path=Path(path) if path is not None else None,
+        )
+        return cls(settings, data["gender"])
 
 
 def claim_and_prepare(
@@ -140,11 +167,12 @@ def claim_and_prepare(
     """Reserve the job and persist its sheets before permitting any GPU operations."""
 
     def prepare(claimed: Job) -> Job:
+        weight = inputs.settings.personality.weight
         version, _ = jobs.allocate_sheet(
-            conn, career, claimed, inputs.body, inputs.personality_weight
+            conn, career, claimed, inputs.settings.body, weight, settings=inputs.settings
         )
         if inputs.gender == MAN:
-            jobs.allocate_man_sheet(conn, career, claimed, version, inputs.personality_weight)
+            jobs.allocate_man_sheet(conn, career, claimed, version, weight)
         return replace(claimed, traits_version=version)
 
     return jobs.claim(

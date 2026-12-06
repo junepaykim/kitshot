@@ -28,7 +28,7 @@ from factories import (
     snapshot,
     staff_member,
 )
-from fakes import FakeRenderer, FakeTagger
+from fakes import VERDICTS, FakeRenderer, FakeTagger
 from PIL import Image
 from support.tagger import TaggerBackend
 
@@ -50,7 +50,7 @@ from kitshot.persistence.settings import (
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline import manual, settings_history
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import MAX_ATTEMPTS, Worker
+from kitshot.pipeline.worker import MAX_ATTEMPTS, Preview, Worker
 from kitshot.runtime.locks import WorkerBusy, worker_lock
 from kitshot.web import queries
 
@@ -596,6 +596,44 @@ def test_the_best_passing_candidate_is_chosen(env: Env) -> None:
     assert check["candidates"][0]["failures"][0].startswith("rated sensitive")
 
 
+@pytest.mark.parametrize(("gender", "uid"), [("female", 1322), ("male", 1269)])
+@pytest.mark.parametrize(("model", "winner"), [("animagine", 2), ("realvis", 1)])
+def test_worker_breaks_score_ties_with_the_drawn_shot_and_model_treatment(
+    env: Env, monkeypatch: pytest.MonkeyPatch, gender: str, uid: int, model: str, winner: int
+) -> None:
+    """These free-mode faces have slit pupils and fold their arms in picture one.
+
+    Only the illustration draws slit pupils. The crossed arms remain visible on both models.
+    """
+    settings = replace(
+        env.settings,
+        style=replace(env.settings.style, model=model, player_gender=gender, palette_mode="free"),
+    )
+    run_sync(env.conn, snapshot([*world(), player(uid)]), settings, save_file="career.fm")
+    plain = "boy" if gender == "male" else "pass"
+    base = VERDICTS[plain]
+    for tag, probability in (("crossed arms", 0.6), ("slit pupils", 0.95)):
+        monkeypatch.setitem(VERDICTS, tag, replace(base, tags={**base.tags, tag: probability}))
+    tagger = FakeTagger([plain, "crossed arms", "slit pupils"], default=plain)
+    worker, renderer, _ = env.worker(FakeRenderer(model), tagger, settings=settings)
+    job = next(job for job in worker.runnable(MINE) if job.unique_id == uid)
+    assert worker.run_job(job, publish=False).status == "done"
+
+    image = env.current(uid)
+    assert image is not None
+    render = json.loads(image["render"])
+    assert render["shot"]["gesture"] == "crossed"
+    assert render["appearance"]["pupil_shape"] == "slit"
+    check = json.loads(image["check_result"])
+    plain_result, arms, eyes = check["candidates"]
+    assert all(candidate["passed"] for candidate in check["candidates"])
+    assert plain_result["score"] == arms["score"] == eyes["score"]
+    assert plain_result["traits"] == arms["traits"] == eyes["traits"]
+    assert check["chosen"]["index"] == winner
+    assert check["attempts"] == 1 and (renderer.renders, renderer.details) == (3, 1)
+    assert render["detail"]["used"]
+
+
 def test_worker_can_use_an_injected_content_policy_for_candidates_and_detail(env: Env) -> None:
     career = load_career(env.conn)
     assert career is not None
@@ -870,6 +908,55 @@ def test_a_redraw_at_my_club_uses_the_current_picture_as_a_reference(env: Env) -
     assert (env.data / info["crop"]).is_file()
 
 
+def test_age_reference_and_quality_changes_keep_the_assigned_face(env: Env) -> None:
+    def configured(changes: dict[str, object]) -> Settings:
+        settings = set_overrides(env.conn, changes, env.settings.defaults_path)
+        return replace(settings, paths=env.settings.paths)
+
+    settings = configured(
+        {"style.model": "realvis", "style.player_gender": "male", "style.palette_mode": "stylized"}
+    )
+
+    def draw(settings: Settings, kind: str) -> tuple[Preview, sqlite3.Row, FakeRenderer]:
+        worker, renderer, _ = env.worker(FakeRenderer("realvis"), settings=settings)
+        preview = next(p for p in worker.preview(MINE) if p.job.unique_id == OLD_HAND)
+        assert preview.job.kind == kind
+        assert worker.run_job(preview.job, publish=False).status == "done"
+        image = env.current(OLD_HAND)
+        assert image is not None
+        assert renderer.prompts[0] == preview.prompt
+        assert image["traits_version"] == 1
+        assert load_sheet(env.conn, worker.career.id, OLD_HAND) == (1, preview.sheet)
+        assert load_man_sheet(env.conn, worker.career.id, OLD_HAND, 1) == preview.man
+        return preview, image, renderer
+
+    first, original, _ = draw(settings, "initial")
+    assert first.man is not None and first.man.palette_mode == "stylized"
+    assert "29-year-old" in original["prompt"]
+    grown = [replace(p, age=36) if p.unique_id == OLD_HAND else p for p in world()]
+    run_sync(env.conn, snapshot(grown), settings, save_file="career.fm")
+    aged, image, with_reference = draw(settings, "age")
+    assert (aged.sheet, aged.man) == (first.sheet, first.man)
+    assert "36-year-old" in image["prompt"] and image["age_band"] != original["age_band"]
+    assert with_reference.references[0] is not None
+
+    settings = configured(
+        {"reference.enabled": False, "groups.a.candidates": 1, "groups.a.detail_size": "off"}
+    )
+    career = load_career(env.conn)
+    assert career is not None
+    manual.new_picture(env.conn, career.id, OLD_HAND, settings)
+    redraw, final, without_reference = draw(settings, "redraw")
+    assert (redraw.sheet, redraw.man) == (first.sheet, first.man)
+    assert without_reference.references == [None]
+    assert (without_reference.renders, without_reference.details) == (1, 0)
+    assert (
+        json.loads(original["render"])["appearance"]
+        == json.loads(image["render"])["appearance"]
+        == json.loads(final["render"])["appearance"]
+    )
+
+
 def test_a_picture_of_a_man_is_never_a_reference(env: Env) -> None:
     w, _, _ = env.worker()
     w.run(MINE)
@@ -1015,9 +1102,23 @@ def test_the_sheet_is_weighted_by_the_players_personality(env: Env) -> None:
     )
     career = load_career(env.conn)
     assert career is not None
-    plain = sample_sheet(career.key, OLD_HAND, 1, height_cm=180, strength=12)
-    weighted = sample_sheet(career.key, OLD_HAND, 1, height_cm=180, strength=12, personality=quiet)
-    assert weighted != plain  # this player's draw changes, so the test can tell them apart
+
+    def expected_sheet(personality):
+        return sample_sheet(
+            career.key,
+            OLD_HAND,
+            1,
+            height_cm=180,
+            strength=12,
+            personality=personality,
+            palette_mode=env.settings.style.palette_mode,
+            round_eyes=env.settings.my_club.round_eyes,
+            banned_traits=env.settings.my_club.banned_traits,
+        )
+
+    plain = expected_sheet(None)
+    weighted = expected_sheet(quiet)
+    assert weighted.expression != plain.expression
 
     off = replace(env.settings, personality=PersonalitySettings(weight=0))
     w_off, _, _ = env.worker(settings=off)
@@ -1354,7 +1455,10 @@ def test_a_players_picture_is_a_shoot_recorded_with_it(env: Env) -> None:
         colours = [c for c in BACKDROP_COLOURS if f"{c} background" in image["prompt"]]
         assert colours and set(colours) <= set(render["backdrop"].split())
         assert CONTENT_NEGATIVE in image["negative_prompt"]
-    assert "gloves" in env.current(KEEPER)["prompt"]
+    keeper = env.current(KEEPER)
+    shot = json.loads(keeper["render"])["shot"]
+    assert shot["crop"] == "bust" and "goalkeeper" in keeper["prompt"]
+    assert "gloves" not in keeper["prompt"]
 
 
 def test_the_season_follows_the_in_game_date(env: Env) -> None:
@@ -1702,9 +1806,51 @@ def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env) ->
         ).fetchone()
         man = ManSheet.from_json(row["man_sheet"], row["base_seed"])
         nation = 765 if uid == OLD_HAND else None
-        assert man == sample_man_sheet(career.key, uid, 1, nation=nation)
+        assert man == sample_man_sheet(
+            career.key,
+            uid,
+            1,
+            nation=nation,
+            palette_mode=env.settings.style.palette_mode,
+            round_eyes=env.settings.my_club.round_eyes,
+            banned_traits=env.settings.my_club.banned_traits,
+        )
         assert man == next(p.man for p in previews if p.job.unique_id == uid)
         assert json.loads(image["render"])["man_sheet"] == man.describe()
+
+
+def test_missing_man_sheet_for_a_v1_parent_matches_preview_and_draw(env: Env) -> None:
+    from kitshot.core.man_traits import sample_man_sheet
+    from kitshot.persistence.sheet_store import store_sheet
+
+    career = load_career(env.conn)
+    assert career is not None
+    parent = sample_sheet(career.key, LEAGUE_B, 1, fm_hair_colour=2, fm_skin_tone=0)
+    store_sheet(env.conn, career.id, LEAGUE_B, 1, parent)
+
+    current = set_overrides(env.conn, {"style.player_gender": "male", "style.palette_mode": "free"})
+    worker, renderer, _ = env.worker(settings=replace(current, paths=env.settings.paths))
+    env.conn.execute(
+        "UPDATE players SET nation=765, fm_hair_colour=15, fm_skin_tone=17"
+        " WHERE career_id=? AND unique_id=?",
+        (career.id, LEAGUE_B),
+    )
+    expected = sample_man_sheet(
+        career.key, LEAGUE_B, 1, palette_mode=None, nation=765, fm_hair_colour=15, fm_skin_tone=17
+    )
+    assert parent.appearance_schema == expected.appearance_schema == 1
+    group_b = JobFilter(groups=frozenset({"b"}))
+    (preview,) = worker.preview(group_b)
+    assert preview.sheet == parent and preview.man == expected
+    assert load_man_sheet(env.conn, career.id, LEAGUE_B, 1) is None
+
+    (done,) = worker.run(group_b, publish=False).done
+    assert done.job.id == preview.job.id
+    assert load_man_sheet(env.conn, career.id, LEAGUE_B, 1) == expected
+    assert renderer.prompts == [preview.prompt]
+    image = env.current(LEAGUE_B)
+    assert image is not None and image["traits_version"] == 1
+    assert json.loads(image["render"])["man_sheet"] == expected.describe()
 
 
 def test_a_mans_details_show_the_mens_sheet_he_was_drawn_from(env: Env) -> None:

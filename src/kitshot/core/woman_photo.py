@@ -1,36 +1,26 @@
-"""Photo prompts for a woman, in sentences (RealVisXL, Z-Image-Turbo; user, 2026-12-01).
+"""Sentence-conditioned portraits of women, drawn as photographs or illustrations.
 
-The men's photo template (man_prompt.photo_prompt) with her character sheet: a studio
-photograph of "a 22-year-old woman, a female football player", her look in a sentence, her
-clothes "fully clothed", the backdrop and "She is the only person in the picture". Her real
-age in years replaces the anime age wordings, which looked too young on the photo models;
-the wording still marks her age band, so she is re-drawn when it changes, as a man is. Under
-18 she is "a 16-year-old girl" and, on RealVisXL, the negative adds prompt.YOUNG_NEGATIVE.
-
-RealVisXL's negative keeps every term of the women's content negative with the men's photo
-negative, the staff wardrobe's kit terms, my club's banned traits and the dark-skin terms.
-Z-Image-Turbo reads no negative (core/style.py drops it): the positive states the clothing,
-and the check is the gate. My club's banned traits and round eyes apply as on the anime
-prompt. Height and build are left out, as in the men's photo prompt.
+State the real age, role, clothing and a single subject. Keep the photographic or
+illustrated treatment of the same assigned identity, the prepared shot, and all
+women's content negatives plus the under-18 safeguards. Legacy callers retain their
+original wording. The model router discards negatives for a positive-only model.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from kitshot.core.kit_values import Kit
 from kitshot.core.man_prompt import (
     ADULT_FROM_AGE,
     FULLY_CLOTHED,
-    KEEPER_WORDS,
+    ILLUSTRATION_LIGHTING,
     LIGHTING,
     PHOTO_COMPOSITION_NEGATIVE,
     PHOTO_CONTENT_NEGATIVE,
     PHOTO_STYLE_NEGATIVE,
-    PLAYER_WORDS,
-    ROLE_WORDS,
     age_phrase,
     backdrop_sentence,
+    clothes_sentence,
     kit_sentence,
     outfit_sentence,
     prop_sentence,
@@ -38,17 +28,31 @@ from kitshot.core.man_prompt import (
 from kitshot.core.man_traits import EXPRESSION as PHOTO_EXPRESSION
 from kitshot.core.prompt import (
     CONTENT_NEGATIVE,
+    HEADSHOT_QUALITY_NEGATIVE,
+    QUALITY_NEGATIVE,
     YOUNG_NEGATIVE,
     Prompt,
+    ShotPose,
     Wear,
     content_terms,
     drawn_eye_shape,
+    effective_eye_shape,
+    eye_sentences,
     framing_words,
+    hair_sentence_parts,
     pose_words,
+    resolved_pose,
+    role_words,
 )
-from kitshot.core.shoot import DEFAULT_BACKDROP, Backdrop, Pose
-from kitshot.core.swatch import skin_key, skin_shade
-from kitshot.core.traits import BANNABLE, HAIR_COLOUR, CharacterSheet
+from kitshot.core.shoot import DEFAULT_BACKDROP, Backdrop, ResolvedShot
+from kitshot.core.swatch import skin_key, skin_presentation, skin_shade
+from kitshot.core.traits import (
+    BANNABLE,
+    EXPRESSION_V2,
+    HAIR_COLOUR,
+    CharacterSheet,
+    visible_glasses,
+)
 from kitshot.core.wardrobe import HELD_PROPS, Outfit
 
 if TYPE_CHECKING:
@@ -94,14 +98,42 @@ PHOTO_WOMAN_CONTENT_NEGATIVE = _terms(PHOTO_CONTENT_NEGATIVE, CONTENT_NEGATIVE)
 """The men's photo content negative with every term of the women's (prompt.py)."""
 
 
-def _role(wear: Wear) -> str:
-    """ "female football player", "female football goalkeeper", "female club doctor"..."""
-    if isinstance(wear, Outfit):
-        words = ROLE_WORDS[wear.role]
-    else:
-        kit = wear if isinstance(wear, Kit) else wear.kit
-        words = KEEPER_WORDS if kit.goalkeeper else PLAYER_WORDS
-    return "female " + words.removeprefix("male ")
+def _face(
+    sheet: CharacterSheet,
+    banned: frozenset[str],
+    my_club: MyClubSettings | None,
+    *,
+    photo: bool,
+) -> str:
+    mark = "" if sheet.mark in banned else MARK[sheet.mark]
+    appearance = sheet.appearance
+    if appearance is not None:
+        if appearance.skin_step is not None:
+            complexion = skin_presentation(appearance.skin_step, mode=appearance.palette_mode)
+            skin = complexion.photo if photo else complexion.illustration
+        else:
+            skin = f"She has {SKIN[sheet.skin]} skin."
+        colour, cut = hair_sentence_parts(appearance, pronoun="she", photo=photo, banned=banned)
+        shape = effective_eye_shape(appearance.eye_shape, sheet.base_seed, my_club)
+        eyes = eye_sentences(appearance, shape=shape, photo=photo)
+        expression = EXPRESSION_V2[appearance.expression]
+        details = [mark, expression.photo if photo else expression.illustration]
+        face = f"She has {' and '.join(filter(None, details))}."
+        glasses = ACCESSORY["glasses"] if visible_glasses(sheet, banned_traits=banned) else ""
+        return " ".join(filter(None, (skin, colour, eyes, cut, face, glasses)))
+
+    skin = skin_shade(sheet.skin_tone) if sheet.skin_tone is not None else SKIN[sheet.skin]
+    colour = sheet.hair_shade or HAIR_COLOUR[sheet.hair_colour].words.removesuffix(" hair")
+    hair = HAIR_STYLE[sheet.hair_style].format(c=colour)
+    shape = EYE_SHAPE[drawn_eye_shape(sheet, my_club)]
+    eyes = " ".join(w for w in (shape, sheet.eye_colour, "eyes") if w)
+    features = ", ".join(w for w in (eyes, mark) if w)
+    face = (
+        f"She has {skin} skin, {hair} with {FRINGE[sheet.fringe]}, {features} and "
+        f"{PHOTO_EXPRESSION[sheet.expression].photo}."
+    )
+    accessory = "" if sheet.accessory in banned else ACCESSORY[sheet.accessory]
+    return " ".join(filter(None, (face, accessory)))
 
 
 def photo_prompt(
@@ -112,64 +144,71 @@ def photo_prompt(
     my_club: MyClubSettings | None = None,
     backdrop: Backdrop = DEFAULT_BACKDROP,
     framing: str = "face",
-    pose: str | Pose = "",
+    pose: ShotPose = "",
     image_version: int = 1,
+    shot: ResolvedShot | None = None,
+    photo: bool = True,
 ) -> Prompt:
-    """The photo prompt for a picture of a woman at `age` (real age in years). Pass `my_club`
-    only for someone at my club. The negative is RealVisXL's."""
-    banned = frozenset(my_club.banned_traits) & BANNABLE.keys() if my_club else frozenset()
+    """Describe the assigned woman and composition for a sentence-conditioned model."""
+    banned = frozenset(my_club.banned_traits).intersection(BANNABLE) if my_club else frozenset()
+    shot = resolved_pose(
+        pose,
+        shot,
+        sheet=sheet,
+        wear=wear,
+        framing=framing,
+        image_version=image_version,
+        my_club=my_club,
+        compose=not photo,
+    )
+    headshot = shot.crop == "face" if shot else framing == "face"
     young = age < ADULT_FROM_AGE
     person = "girl" if young else "woman"
-    skin_negative = ""
-    if sheet.skin_tone is not None:
-        skin = skin_shade(sheet.skin_tone)
-        dark = skin_key(sheet.skin_tone, male=False) == "dark"
-    else:
-        skin = SKIN[sheet.skin]
-        dark = sheet.skin == "dark"
+    dark = (
+        sheet.skin == "dark"
+        if sheet.skin_step is None
+        else skin_key(sheet.skin_step, male=False, mode=sheet.palette_mode or "faithful") == "dark"
+    )
     if dark:
         person = f"dark-skinned {person}"
-        skin_negative = DARK_SKIN_NEGATIVE
-    colour = sheet.hair_shade or HAIR_COLOUR[sheet.hair_colour].words.removesuffix(" hair")
-    hair = HAIR_STYLE[sheet.hair_style].format(c=colour)
-    shape = EYE_SHAPE[drawn_eye_shape(sheet, my_club)]
-    eyes = " ".join(w for w in (shape, sheet.eye_colour, "eyes") if w)
-    mark = "" if sheet.mark in banned else MARK[sheet.mark]
-    features = ", ".join(w for w in (eyes, mark) if w)
-    face = (
-        f"She has {skin} skin, {hair} with {FRINGE[sheet.fringe]}, {features} and "
-        f"{PHOTO_EXPRESSION[sheet.expression].photo}."
-    )
-    who = f"{age_phrase(age)} {person}, a {_role(wear)}"
-    if framing == "face":
+    who = f"{age_phrase(age)} {person}, a female {role_words(wear)}"
+    medium = "photograph" if photo else "illustration"
+    studio = "Professional studio" if photo else "Detailed studio"
+    posture = ""
+    if shot:
+        frame, _, posture = shot.sentence_words("she").partition(". ")
+        prefix = f"{studio} headshot" if headshot else studio
+        centered = ", centred" if headshot else ""
+        subject = f"{prefix} {medium} of {who}{centered}. {frame}."
+    elif headshot:
         subject = (
-            f"Professional studio headshot photograph of {who}, head and shoulders, centred, "
+            f"{studio} headshot {medium} of {who}, head and shoulders, centred, "
             "facing the camera and looking into the lens."
         )
     else:
-        shot = framing_words(framing, sheet.base_seed, image_version)
-        subject = f"Professional studio photograph of {who}, {shot}."
-        posture = pose_words(pose)
-        if posture:
-            subject += f" Pose: {posture}."
-    if isinstance(wear, Outfit):
-        clothes = outfit_sentence(wear, headshot=framing == "face", woman=True)
-        held = (
-            prop_sentence(wear.prop, woman=True)
-            if not wear.custom and wear.prop in HELD_PROPS
-            else ""
-        )
+        # Direct legacy calls can replay their saved two-axis pose verbatim.
+        frame = framing_words(framing, sheet.base_seed, image_version)
+        subject = f"Professional studio photograph of {who}, {frame}."
+        if legacy_pose := pose_words(pose):
+            subject += f" Pose: {legacy_pose}."
+    held = ""
+    if shot:
+        clothes = clothes_sentence(wear, shot, woman=True)
+    elif isinstance(wear, Outfit):
+        clothes = outfit_sentence(wear, headshot=headshot, woman=True)
+        if not headshot and not wear.custom and wear.prop in HELD_PROPS:
+            held = prop_sentence(wear.prop, woman=True)
     else:
-        clothes, held = kit_sentence(wear), ""
+        clothes = kit_sentence(wear)
     positive = " ".join(
         p
         for p in (
             subject,
-            face,
-            "" if sheet.accessory in banned else ACCESSORY[sheet.accessory],
+            _face(sheet, banned, my_club, photo=photo),
+            posture,
             f"She wears {clothes}, {FULLY_CLOTHED}.",
-            held if framing == "varied" else "",
-            f"{backdrop_sentence(backdrop)}, {LIGHTING}.",
+            held,
+            f"{backdrop_sentence(backdrop)}, {LIGHTING if photo else ILLUSTRATION_LIGHTING}.",
             ONLY_PERSON,
         )
         if p
@@ -179,8 +218,12 @@ def photo_prompt(
         YOUNG_NEGATIVE if young else "",
         ", ".join(BANNABLE[t].words for t in sorted(banned)),
         content_terms(wear)[1],
-        skin_negative,
+        DARK_SKIN_NEGATIVE if dark else "",
         PHOTO_COMPOSITION_NEGATIVE,
-        PHOTO_STYLE_NEGATIVE,
+        PHOTO_STYLE_NEGATIVE
+        if photo
+        else HEADSHOT_QUALITY_NEGATIVE
+        if headshot
+        else QUALITY_NEGATIVE,
     )
     return Prompt(positive, negative)

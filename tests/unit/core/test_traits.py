@@ -282,3 +282,158 @@ def test_raising_the_round_eye_share_only_adds_players() -> None:
     low = {s for s in range(3000) if eyes_drawn_round("sharp", s, 0.2)}
     high = {s for s in range(3000) if eyes_drawn_round("sharp", s, 0.3)}
     assert low < high
+
+
+@pytest.mark.parametrize("sample", [sample_sheet, sample_man_sheet])
+def test_legacy_json_is_unchanged_and_discriminator_controls_replay(sample):
+    import json
+
+    sheet = sample("baseline", 11, 4, fm_skin_tone=0, fm_hair_colour=17)
+    saved = sheet.to_json()
+    fields = json.loads(saved)
+    assert "appearance_schema" not in fields and "palette_mode" not in fields
+    assert sheet.appearance_schema == 1 and traits.effective_palette_mode(sheet) == "faithful"
+    # Future-looking metadata alone must never opt an old portrait into v2.
+    loaded = type(sheet).from_json(
+        json.dumps({**fields, "palette_mode": "free", "source_skin_code": 19}), sheet.base_seed
+    )
+    assert loaded == sheet and loaded.to_json() == saved
+
+
+@pytest.mark.parametrize("sample", [sample_sheet, sample_man_sheet])
+@pytest.mark.parametrize("mode", ["faithful", "stylized", "free"])
+def test_v2_json_omits_absent_fields_and_preserves_compatible_lookup_keys(sample, mode):
+    import json
+
+    from kitshot.core.man_traits import ManSheet
+
+    reader = CharacterSheet if sample is sample_sheet else ManSheet
+    for hair, skin in ((15, 0), (None, 17), (10, None), (None, None), (0, 0), (False, True)):
+        sheet = sample("career", 9, 7, fm_hair_colour=hair, fm_skin_tone=skin, palette_mode=mode)
+        appearance = sheet.appearance
+        assert appearance and traits.effective_palette_mode(sheet) == mode
+        data = json.loads(sheet.to_json())
+        for name in (
+            "appearance_schema",
+            "palette_mode",
+            "palette_revision",
+            "hair_origin",
+            "skin_origin",
+            "swatch_id",
+            "base_cut",
+            "texture",
+            "fringe",
+            "eye_primary",
+            "eye_shape",
+            "sanpaku",
+            "iris_effect",
+            "pupil_shape",
+            "expression",
+        ):
+            assert data[name] == getattr(appearance, name)
+        assert "appearance" not in data and "base_seed" not in data and None not in data.values()
+        assert ("source_hair_code" in data) == (type(hair) is int and hair > 0)
+        assert ("source_skin_code" in data) == (type(skin) is int)
+        assert ("skin_step" in data) == ("source_skin_code" in data)
+        assert ("eye_secondary" in data) == (data["iris_effect"] == "heterochromia")
+        restored = reader.from_json(json.dumps({**data, "future": 0}), sheet.base_seed)
+        assert restored == sheet and restored.to_json() == sheet.to_json()
+        if sample is sample_sheet:
+            assert all(getattr(sheet, name) in table for name, table in FIELDS.items())
+
+
+@pytest.mark.parametrize("sample", [sample_sheet, sample_man_sheet])
+def test_assigned_swatch_cycle_and_free_code_independence_on_the_actual_sheets(sample):
+    from kitshot.core.fm_palette import fm_hair_family
+    from kitshot.core.swatch import swatch_by_id
+
+    for code in range(1, 19):
+        for mode in ("faithful", "stylized"):
+            sequence = [
+                sample("cycle", 571, v, fm_hair_colour=code, palette_mode=mode).appearance
+                for v in range(1, 10)
+            ]
+            ids = [a.swatch_id for a in sequence]
+            assert len(set(ids[:8])) == 8 and ids[0] == ids[8]
+            for a in sequence:
+                assert a.source_hair_code == code and a.hair_origin == "fm"
+                assert a.hair_family == (
+                    None if a.base_cut == "bald" else swatch_by_id(a.swatch_id).family
+                )
+                if mode == "faithful" and a.base_cut != "bald":
+                    assert a.hair_family == fm_hair_family(code)
+            if mode == "stylized" and code in (5, 10, 11, 12, 15, 16, 17):
+                assert any(a.hair_family not in (None, fm_hair_family(code)) for a in sequence)
+    for uid in range(64):
+        missing = sample("free", uid, 2, palette_mode="free", fm_skin_tone=0)
+        for hair in (1, 15, 17):
+            coded = sample("free", uid, 2, palette_mode="free", fm_hair_colour=hair, fm_skin_tone=0)
+            assert coded.appearance == replace(missing.appearance, source_hair_code=hair)
+            assert (
+                coded.hair_shade == missing.hair_shade and coded.hair_colour == missing.hair_colour
+            )
+        dark = sample("free", uid, 2, palette_mode="free", fm_skin_tone=19)
+        assert dark.appearance == replace(
+            missing.appearance, source_skin_code=19, skin_step=dark.appearance.skin_step
+        )
+        assert dark.appearance.skin_step >= 18
+
+
+@pytest.mark.parametrize("sample", [sample_sheet, sample_man_sheet])
+def test_full_v2_sheets_ignore_zero_weight_personality_and_keep_picture_seeds(sample):
+    p = replace(PLAIN_PERSONALITY, pressure=20, professionalism=20)
+    for uid in range(60):
+        legacy = sample("career", uid, 1)
+        for mode in ("faithful", "stylized", "free"):
+            new = sample("career", uid, 1, palette_mode=mode)
+            off = sample("career", uid, 1, palette_mode=mode, personality=p, personality_weight=0)
+            assert off == new and off.to_json() == new.to_json()
+            assert picture_seed(new.base_seed, 7, 2, 1) == picture_seed(legacy.base_seed, 7, 2, 1)
+            if new.appearance.both_eyes_visible or new.appearance.expression == "wink":
+                assert new.appearance.fringe != "hair over one eye"
+
+
+def test_visible_glasses_respects_equipment_role_and_club_bans():
+    man = replace(sample_man_sheet("career", 1, 1), glasses=True)
+    woman = replace(sample_sheet("career", 1, 1), accessory="glasses")
+    assert not traits.visible_glasses(man)
+    assert traits.visible_glasses(man, staff=True) and traits.visible_glasses(man, media=True)
+    assert traits.visible_glasses(woman)
+    for sheet in (man, woman):
+        assert not traits.visible_glasses(sheet, staff=True, banned_traits={"glasses"})
+
+
+@pytest.mark.parametrize("mode", ["faithful", "stylized", "free"])
+def test_existing_prompt_and_ranking_callers_accept_v2_for_both_genders(mode):
+    from kitshot.core.kit_values import Kit
+    from kitshot.core.settings_values import IMAGE_MODELS
+    from kitshot.core.shoot import DEFAULT_BACKDROP
+    from kitshot.core.style import portrait_prompt
+    from kitshot.render.quality_checks import expectation, man_expectation
+
+    kit = Kit(shirt=("blue",))
+    for uid in range(100):
+        inputs = {"palette_mode": mode, "fm_hair_colour": 1 + uid % 18, "fm_skin_tone": uid % 20}
+        sheet = sample_sheet("compatibility", uid, 1, **inputs)
+        man = sample_man_sheet("compatibility", uid, 1, **inputs)
+        for record in (sheet, man):
+            assert (record.hair_family, record.skin_step, record.swatch_id) == (
+                record.appearance.hair_family,
+                record.appearance.skin_step,
+                record.appearance.swatch_id,
+            )
+        assert expectation(sheet, kit).rank and man_expectation(man, 32, kit).rank
+        for model, capabilities in IMAGE_MODELS.items():
+            for gender in ("man", "woman"):
+                prompt = portrait_prompt(
+                    model,
+                    gender,
+                    sheet=sheet,
+                    man=man,
+                    wording="W07",
+                    age=32,
+                    wear=kit,
+                    pose="",
+                    backdrop=DEFAULT_BACKDROP,
+                )
+                assert prompt.positive and bool(prompt.negative) == capabilities.negative

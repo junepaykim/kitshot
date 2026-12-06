@@ -213,3 +213,57 @@ def test_gender_override_wins_over_global_setting_and_save(staff):
         assert (
             style.portrait_gender(staff_or_media=staff, female=True, override=override) == "woman"
         )
+
+
+@pytest.mark.parametrize("model_key", [*MODEL_CHOICES, "illustrated_prose"])
+@pytest.mark.parametrize("gender", ["woman", "man"])
+def test_v2_capability_dialects_preserve_every_wardrobe_role(model_key, gender):
+    from kitshot.core.settings_values import ImageModel
+    from kitshot.core.shoot import ResolvedShot
+    from kitshot.core.wardrobe import ROLES
+
+    spec = (
+        ImageModel("Illustrated prose", "fixture", False, True, True, dialect="sentences")
+        if model_key == "illustrated_prose"
+        else IMAGE_MODELS[model_key]
+    )
+    sheet = sample_sheet("dialects", 121, 1, palette_mode="free")
+    man = sample_man_sheet("dialects", 121, 1, palette_mode="free")
+    roles = {"player": KIT, "goalkeeper": replace(KIT, goalkeeper=True, gloves="blue")}
+    roles.update({role: dress(KIT, role, next(iter(bank.looks))) for role, bank in ROLES.items()})
+    for role, wear in roles.items():
+        shot = ResolvedShot("bust", "side", "above", "three_quarter")
+        result = portrait_prompt(
+            spec,
+            gender,
+            sheet=sheet,
+            man=man,
+            wording="W02",
+            age=17,
+            wear=wear,
+            pose="",
+            shot=shot,
+            framing="varied",
+            backdrop=BACKDROP,
+        )
+        assert result is not None
+        words = result.positive
+        assert bool(result.negative) is spec.negative
+        assert "looking at viewer" not in words and "Pose:" not in words
+        assert ("physiotherapist" if role == "medical" else role) in words
+        if spec.dialect == "tags":
+            assert words.startswith("1boy, solo" if gender == "man" else "1girl, solo")
+            assert "safe" in words and ("teenage" if gender == "man" else "young girl") in words
+            assert "looking to the side" in words and "chest up" in words
+            assert (
+                "soccer uniform" if role in ("player", "goalkeeper") else "long sleeves"
+            ) in words
+            assert "nsfw" in result.negative
+        else:
+            assert ("photograph" if spec.photo else "illustration") in words
+            assert "17-year-old" in words and "fully clothed" in words and "only person" in words
+            assert "just off camera" in words and "mid-chest" in words
+            if not spec.photo:
+                assert "realistic photo" not in words and "illustration" not in result.negative
+        # Bound clause growth for every role, independently of availability of model tokenizers.
+        assert len(words.split()) <= (140 if spec.dialect == "tags" else 220)

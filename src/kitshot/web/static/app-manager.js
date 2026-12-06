@@ -9,6 +9,7 @@
   const appearance = studio.elements.appearance_prompt;
   const outfit = studio.elements.outfit_prompt;
   let defaults = JSON.parse(page.querySelector("#manager-current").dataset.appearanceDefaults);
+  let followsAppearance = studio.hasAttribute("data-auto-appearance");
   let followedPreset = studio.hasAttribute("data-auto-outfit") ? "auto" : null;
   const gender = studio.elements.gender;
   const face = studio.elements.face;
@@ -28,18 +29,33 @@
 
   const disclosure = studio.querySelector("[data-prompt-preview]");
   const output = disclosure.querySelector("[data-preview-output]");
+  async function submitStudio(body, url) {
+    if (followsAppearance) {
+      body.delete("appearance_prompt");
+      if (!body.get("outfit_prompt").trim()) {
+        // With both fields automatic the server supplies an outfit. Keep a cleared outfit empty.
+        const suggestion = await submitJsonForm(studio, body, disclosure.dataset.promptPreview);
+        body.set("appearance_prompt", suggestion.default_appearance_prompt);
+      }
+    }
+    return submitJsonForm(studio, body, url);
+  }
   let previewRevision = 0;
   let previewTimer;
-  function updatePreview(delay = 0) {
+  function updatePreview(delay = 0, refreshAppearance = false) {
+    if (!disclosure.open && !(refreshAppearance && followsAppearance)) return;
     const revision = ++previewRevision;
     clearTimeout(previewTimer);
-    if (!disclosure.open) return;
     output.textContent = "…";
     output.setAttribute("aria-busy", "true");
     previewTimer = setTimeout(async () => {
       try {
-        const data = await submitJsonForm(studio, new FormData(studio), disclosure.dataset.promptPreview);
-        if (revision === previewRevision) output.textContent = data.assembled_prompt_preview;
+        const data = await submitStudio(new FormData(studio), disclosure.dataset.promptPreview);
+        if (revision !== previewRevision) return;
+        if (followsAppearance && appearance.value !== data.default_appearance_prompt) {
+          appearance.value = data.default_appearance_prompt;
+        }
+        output.textContent = data.assembled_prompt_preview;
       } catch (err) {
         if (revision === previewRevision) output.textContent = err.message;
       } finally {
@@ -48,25 +64,31 @@
     }, delay);
   }
   disclosure.addEventListener("toggle", () => updatePreview());
-  let lastGender = gender.value;
   studio.addEventListener("change", (event) => {
     if (event.target.name === "gender") {
-      if (appearance.value === defaults[lastGender]) appearance.value = defaults[gender.value];
-      lastGender = gender.value;
+      if (followsAppearance) appearance.value = defaults[gender.value];
       face.value = "new";
-      updatePreview();
-    } else if (event.target.name === "face") updatePreview();
+      updatePreview(0, true);
+    } else if (event.target.name === "face") updatePreview(0, true);
   });
-  function appearanceChanged() {
-    const active = page.querySelector("#manager-current").dataset.activeAppearance;
+  function selectFaceForAppearance(active) {
     if (appearance.value !== (active ?? defaults[gender.value])) face.value = "new";
-    updatePreview(150);
   }
-  appearance.addEventListener("input", appearanceChanged);
+  function appearanceChanged() {
+    selectFaceForAppearance(page.querySelector("#manager-current").dataset.activeAppearance);
+    updatePreview(150, true);
+  }
+  appearance.addEventListener("input", () => {
+    followsAppearance = false;
+    appearanceChanged();
+  });
   studio.querySelector("[data-appearance-reset]").addEventListener("click", () => {
+    followsAppearance = true;
     if (appearance.value !== defaults[gender.value]) {
       appearance.value = defaults[gender.value];
       appearanceChanged();
+    } else {
+      updatePreview(0, true);
     }
   });
   const chips = () => Array.from(studio.querySelectorAll("[data-preset-prompt]"));
@@ -203,16 +225,18 @@
   }
   let tabFocused = false;
   let activeImage;
+  let lastPreviewKey;
   function syncDefaults(current) {
     const fresh = JSON.parse(current.dataset.appearanceDefaults);
-    const wasDefault = appearance.value === defaults[gender.value];
+    const keepChanged = fresh[gender.value] !== defaults[gender.value];
     defaults = fresh;
-    if (wasDefault && appearance.value !== fresh[gender.value]) {
-      appearance.value = fresh[gender.value];
-      appearanceChanged();
+    if (followsAppearance && face.value === "keep" && keepChanged) {
+      appearance.value = defaults[gender.value];
+      selectFaceForAppearance(current.dataset.activeAppearance);
     }
     const prompts = JSON.parse(current.dataset.presetPrompts);
     let changed = false;
+    let outfitChanged = false;
     for (const chip of chips()) {
       const updated = prompts[chip.dataset.presetId];
       if (updated === undefined || updated === chip.dataset.presetPrompt) continue;
@@ -220,22 +244,32 @@
       changed = true;
       if (followedPreset === chip.dataset.presetId) {
         outfit.value = updated;
-        updatePreview();
+        outfitChanged = true;
       }
     }
     if (changed) markPreset(chips().find((chip) => chip.dataset.presetId === followedPreset));
+    return outfitChanged;
   }
   function syncCards() {
     const current = page.querySelector("#manager-current");
     syncDrawButton();
     if (!current) return;
-    syncDefaults(current);
     const active = current.dataset;
+    const previousFace = face.value;
+    const outfitChanged = syncDefaults(current);
     if (activeImage !== active.activeImage) {
       activeImage = active.activeImage;
       if ((active.activeAppearance !== undefined && appearance.value !== active.activeAppearance)
           || (active.activeGender && gender.value !== active.activeGender)) face.value = "new";
     }
+    const previewKey = active.previewContext + "|" + active.appearanceDefaults;
+    const contextChanged = lastPreviewKey !== undefined && previewKey !== lastPreviewKey;
+    if (lastPreviewKey === undefined && followsAppearance && face.value === "new") {
+      updatePreview(0, true);
+    } else if (disclosure.open && (contextChanged || previousFace !== face.value || outfitChanged)) {
+      updatePreview();
+    }
+    lastPreviewKey = previewKey;
     drawStatus.replaceChildren(current.querySelector("[data-draw-state]").content.cloneNode(true));
     const fresh = current.querySelector(".manager-preview");
     if (fresh !== preview) {
@@ -287,7 +321,11 @@
         if (document.activeElement === document.body) opener.focus();
         message = deleteForm.dataset.message;
       } else {
-        message = (await submitJsonForm(form, body)).message;
+        const data = button === draw
+          ? await submitStudio(body, url)
+          : await submitJsonForm(form, body);
+        message = data.message;
+        if (button === draw && outfit.value === body.get("outfit_prompt")) followedPreset = null;
       }
       announce(message, true);
     } catch (err) {

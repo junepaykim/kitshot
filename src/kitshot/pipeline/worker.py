@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -39,17 +39,14 @@ from kitshot.core.settings_values import (
     ImageModel,
     Settings,
 )
+from kitshot.core.shoot import ResolvedShot
 from kitshot.core.traits import CharacterSheet
 from kitshot.core.wardrobe import Outfit
 from kitshot.persistence import club_queries, jobs, masks
 from kitshot.persistence.db import transaction, uses_database
 from kitshot.persistence.image_store import ImageStore, master_dir, reference_problem, save_webp
 from kitshot.persistence.jobs import JobGone, queued_jobs
-from kitshot.persistence.sheet_store import (
-    load_man_sheet,
-    load_sheet,
-    next_sheet_version,
-)
+from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline.draw_candidates import (
     Candidate,
     draw_candidate_rounds,
@@ -74,6 +71,7 @@ from kitshot.pipeline.portrait_setup import (
     _reference_settings,
     build_image_record,
     prepare_portrait,
+    preview_sheets,
     setup_portrait,
 )
 from kitshot.pipeline.publish import PublishReport, publish_pack
@@ -138,6 +136,7 @@ class Preview:
     """The strength of the reference picture this job would use, None for none."""
     man: ManSheet | None = None
     """The men's sheet when this job would draw a man."""
+    shot: ResolvedShot | None = None
 
 
 @dataclass
@@ -319,18 +318,10 @@ class Worker:
     def _preview(self, job: Job, *, check_reference: bool = True) -> Preview:
         """What one queued job would draw; reads only."""
         gender = job.portrait_gender(self.settings.style)
-        found = load_sheet(self.conn, self.career.id, job.unique_id, job.traits_version)
-        man = None
-        if found is None or (job.kind == "reroll" and job.traits_version is None):
-            sheet_version = next_sheet_version(self.conn, self.career.id, job.unique_id)
-            sheet = jobs.preview_sheet(self.career.key, job, sheet_version, self.settings)
-        else:
-            sheet_version, sheet = found
-            if gender == MAN:
-                man = load_man_sheet(self.conn, self.career.id, job.unique_id, sheet_version)
-        if gender == MAN and man is None:
-            man = jobs.preview_man_sheet(self.career.key, job, sheet_version, self.settings)
-        portrait = self._prepare_portrait(job, sheet, man, gender)
+        version, sheet, man = preview_sheets(
+            self.conn, self.career, job, self.settings, include_man=gender == MAN
+        )
+        portrait = self._prepare_portrait(replace(job, traits_version=version), sheet, man, gender)
         setup = portrait.setup
         scale = (
             self.reference_scale(job) if check_reference and self.image_model.reference else None
@@ -349,6 +340,7 @@ class Worker:
             portrait.prompt,
             scale,
             portrait.man,
+            setup.shot,
         )
 
     def requeue_stale(self) -> int:
@@ -691,7 +683,14 @@ class Worker:
                 enforce_content=enforce_content,
             )
         elif man is not None and job.age is not None:  # a man has a prompt only with his age
-            expect = qc.man_expectation(man, job.age, wear, enforce_content=enforce_content)
+            expect = qc.man_expectation(
+                man,
+                job.age,
+                wear,
+                shot=setup.shot,
+                photo=self.image_model.photo,
+                enforce_content=enforce_content,
+            )
         else:
             expect = qc.expectation(
                 sheet,
@@ -699,6 +698,7 @@ class Worker:
                 portrait.my_club,
                 framing=self.settings.style.framing,
                 photo=self.image_model.photo,
+                shot=setup.shot,
                 enforce_content=enforce_content,
             )
         self._configure_renderer()
@@ -751,6 +751,7 @@ class Worker:
         if shoot is not None and not setup.pose:
             shoot.update(arms=None, angle=None)
         context = {
+            **portrait.render_context(self.settings, job),
             "wording": wording,
             "framing": self.settings.style.framing,
             "pose": setup.pose_text(),

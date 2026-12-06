@@ -17,7 +17,10 @@ from kitshot.core.prompt import (
     build_prompt,
     drawn_traits,
 )
+from kitshot.core.shoot import KitLook, ResolvedShot
+from kitshot.core.swatch import skin_presentation, swatch_by_id
 from kitshot.core.traits import POSE, CharacterSheet, eyes_drawn_round, sample_sheet
+from kitshot.core.wardrobe import dress
 from kitshot.datasource.kits import Kit
 from kitshot.persistence.settings import MyClubSettings
 
@@ -202,3 +205,137 @@ def test_warm_black_hair_and_light_tan_keep_their_colour_in_anime() -> None:
     anime = build_prompt(sheet, "W07", KIT, "crossed")
     assert "black hair with warm brown undertones" in anime.positive
     assert "lightly tanned skin, warm light tan skin" in anime.positive
+
+
+@pytest.mark.parametrize("tone", range(20))
+def test_stylized_skin_in_final_tags_respects_all_source_bands(tone: int) -> None:
+    for uid in range(8):  # Include the seeded +/- 1 offsets at band boundaries.
+        sheet = sample_sheet("calibration", uid, 1, palette_mode="stylized", fm_skin_tone=tone)
+        assert sheet.skin_step is not None
+        p = build_prompt(sheet, "W08", KIT, "", framing="face")
+        terms = set(p.positive.split(", "))
+        assert set(skin_presentation(sheet.skin_step, mode="stylized").tags) <= terms
+        assert ("pale skin" in terms) == (tone < 2)
+        assert ("lightly tanned skin" in terms) == (8 <= tone <= 9)
+        if 2 <= tone <= 7:
+            assert all("fair" not in t and "pale" not in t for t in terms if "skin" in t)
+        if sheet.skin_step >= 12:
+            assert {"dark skin"} <= terms
+            assert {"pale skin", "fair skin"} <= set(p.negative.split(", "))
+
+
+def test_composed_tags_use_painted_swatch_and_all_semantic_axes_once() -> None:
+    sheet = sample_sheet("shoot", 27, 1, palette_mode="stylized", fm_hair_colour=15)
+    appearance = replace(
+        sheet.appearance,
+        swatch_id="stylized.15.3",
+        base_cut="bob",
+        texture="wavy",
+        fringe="wispy",
+        hair_detail="hairpin",
+        eye_primary="grey",
+        eye_shape="tsurime",
+        eye_secondary=None,
+        sanpaku=True,
+        iris_effect="gradient",
+        pupil_shape="ringed",
+        expression="light smile",
+    )
+    sheet = replace(sheet, appearance=appearance, accessory="clip")
+    shot = ResolvedShot("bust", "side", "above", "three_quarter", "forward", "head_tilt", "chest")
+    wear = KitLook(KIT, "long sleeves", "wristband")
+    p = build_prompt(sheet, "W02", wear, shot.to_pose())
+    tags = p.positive.split(", ")
+    assert set(swatch_by_id(appearance.swatch_id).tags) <= set(tags)
+    assert {
+        "bob cut",
+        "wavy hair",
+        "wispy bangs",
+        "hairpin",
+        "grey eyes",
+        "tsurime",
+        "sanpaku",
+        "gradient eyes",
+        "ringed eyes",
+        "light smile",
+        "football player",
+    } <= set(tags)
+    assert set(shot.tag_words().split(", ")) <= set(tags)
+    assert {
+        "looking at viewer",
+        "black hair",
+        "brown hair",
+        "hairclip",
+        "blue shorts",
+        "wristband",
+    }.isdisjoint(tags)
+    assert tags.count("hairpin") == 1
+    club = MyClubSettings({"clip"}, round_eyes=1.0)
+    rounded = build_prompt(sheet, "W02", wear, shot, club)
+    assert {"hairpin", "tsurime", "sanpaku"}.isdisjoint(rounded.positive.split(", "))
+    assert "round eyes" in rounded.positive
+
+
+@pytest.mark.parametrize("shape", ["jitome", "half-closed", "tareme"])
+def test_round_eye_setting_leaves_other_v2_shapes_alone(shape: str) -> None:
+    sheet = sample_sheet("eye guard", 1, 1, palette_mode="free")
+    appearance = replace(sheet.appearance, eye_shape=shape, sanpaku=shape == "jitome")
+    sheet = replace(sheet, appearance=appearance)
+    text = build_prompt(sheet, "W08", KIT, "", MyClubSettings(frozenset(), round_eyes=1)).positive
+    assert (shape if shape != "half-closed" else "half-closed eyes") in text
+    assert ("sanpaku" in text) == (shape == "jitome")
+
+
+def test_resolved_shot_owns_every_held_prop_and_crops_the_wardrobe() -> None:
+    outfit = dress(KIT, "journalist", "press cardigan", "microphone", "grey")
+    mic = ResolvedShot("bust", "away", "below", prop="microphone", role="media")
+    p = build_prompt(SHEET, "W08", outfit, "crossed", shot=mic)
+    assert p.positive.count("holding microphone") == 1
+    assert {"looking away", "from below", "sports journalist"} <= set(p.positive.split(", "))
+    assert "looking at viewer" not in p.positive and "crossed arms" not in p.positive
+    relaxed = replace(mic, prop="none", gesture="none")
+    wristwatch = dress(KIT, "manager", "suit and tie", "wristwatch")
+    assert "wristwatch" not in build_prompt(SHEET, "W08", wristwatch, relaxed).positive
+    assert "gloves" not in build_prompt(SHEET, "W08", GK, relaxed).positive
+    assert (
+        "black gloves" in build_prompt(SHEET, "W08", GK, replace(relaxed, gesture="chest")).positive
+    )
+    assert "blue shorts" in build_prompt(SHEET, "W08", KIT, replace(relaxed, crop="waist")).positive
+
+
+def test_tag_conditioned_photo_projects_a_grounded_swatch_and_eye_effects() -> None:
+    sheet = sample_sheet("tag-photo", 2, 1, palette_mode="stylized", fm_skin_tone=1)
+    appearance = replace(
+        sheet.appearance,
+        swatch_id="stylized.3.6",
+        base_cut="bob",
+        texture="wavy",
+        hair_detail="ahoge",
+        eye_primary="purple",
+        eye_secondary=None,
+        eye_shape="jitome",
+        iris_effect="gradient",
+        pupil_shape="slit",
+    )
+    sheet = replace(sheet, appearance=appearance)
+    shot = ResolvedShot("face", gaze="side")
+    tags = build_prompt(sheet, "W07", KIT, shot, photo=True).positive.split(", ")
+    assert {
+        "muted rose-auburn hair",
+        "cowlick",
+        "grey eyes",
+        "subtle iris gradient",
+        "round pupils",
+        "looking to the side",
+        "centered composition",
+        "head and shoulders",
+    } <= set(tags)
+    assert {
+        "pink hair",
+        "purple eyes",
+        "ahoge",
+        "slit pupils",
+        "looking at viewer",
+        "pale skin",
+    }.isdisjoint(tags)
+    assert tags.count("looking to the side") == 1

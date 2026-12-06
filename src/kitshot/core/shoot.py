@@ -1,7 +1,8 @@
-"""Deterministic kit looks, poses and backdrops for player portraits (spec section 3).
+"""Deterministic portrait composition, player kit looks and backdrops.
 
-Each shoot uses the sheet's base seed and image version; favourite style uses the base
-seed alone. Staff use the wardrobe and select a backdrop for the chosen framing.
+Players, staff, media and Studio managers share the camera and gesture selector.
+Each shot uses the sheet's base seed and image version. Favourite kit style uses the
+base seed alone. The original two-axis pose bank remains available for legacy shoots.
 Seasonal weights use the in-game date. Winter accessories are excluded so portraits fit
 any season; armbands favour older players because captaincy is unavailable in the save.
 
@@ -19,8 +20,18 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
-from kitshot.core.kit_values import Kit, families
-from kitshot.core.traits import Option, pick
+from kitshot.core.kit_values import (
+    HELD_PROPS,
+    Kit,
+    families,
+    gloves_in_crop,
+    prop_visible,
+    validate_crop,
+)
+from kitshot.core.man_traits import GREY_AFTER_YEARS, ManSheet
+from kitshot.core.settings_values import PALETTE_MODES
+from kitshot.core.swatch import swatch_by_id
+from kitshot.core.traits import Option, SheetAppearance, derive_seed, pick
 
 
 def _o(words: str, weight: int = 1, *tags: str) -> Option:
@@ -29,6 +40,8 @@ def _o(words: str, weight: int = 1, *tags: str) -> Option:
 
 @dataclass(frozen=True, slots=True)
 class Look:
+    """One full football top and the actions its visible garments support."""
+
     words: str
     """Prompt words. `{shirt}` is the kit's shirt, `{jacket}` the track jacket in the kit's
     colours, `{sleeves}` the kit's usual sleeves (short; long for a goalkeeper)."""
@@ -40,10 +53,32 @@ class Look:
     """Weight for an outfield player."""
     keeper: int
     """Weight for a goalkeeper."""
+    has_pockets: bool = False
+    has_collar: bool = False
+    training_attire: bool = False
 
 
-def _look(words: str, tag: str, *, jacket: bool = False, outfield: int, keeper: int) -> Look:
-    return Look(words, frozenset({tag}), jacket, outfield, keeper)
+def _look(
+    words: str,
+    tag: str,
+    *,
+    outfield: int,
+    keeper: int,
+    jacket: bool = False,
+    has_pockets: bool = False,
+    has_collar: bool = False,
+    training_attire: bool = False,
+) -> Look:
+    return Look(
+        words,
+        frozenset({tag}),
+        jacket,
+        outfield,
+        keeper,
+        has_pockets=has_pockets,
+        has_collar=has_collar,
+        training_attire=training_attire,
+    )
 
 
 LOOKS: dict[str, Look] = {
@@ -51,16 +86,41 @@ LOOKS: dict[str, Look] = {
     "long sleeves": _look("{shirt}, long sleeves", "long sleeves", outfield=2, keeper=6),
     "layered sleeves": _look("{shirt}, layered sleeves", "layered sleeves", outfield=1, keeper=1),
     "collared shirt": _look(
-        "{shirt}, collared shirt, {sleeves}", "collared shirt", outfield=1, keeper=1
+        "{shirt}, collared shirt, {sleeves}",
+        "collared shirt",
+        outfield=1,
+        keeper=1,
+        has_collar=True,
     ),
     "track jacket": _look(
-        "{jacket}, long sleeves", "track jacket", jacket=True, outfield=1, keeper=1
+        "{jacket}, long sleeves",
+        "track jacket",
+        jacket=True,
+        outfield=1,
+        keeper=1,
+        has_pockets=True,
+        has_collar=True,
+        training_attire=True,
     ),
     "open jacket": _look(
-        "{jacket}, open jacket, {shirt}", "open jacket", jacket=True, outfield=1, keeper=1
+        "{jacket}, open jacket, {shirt}",
+        "open jacket",
+        jacket=True,
+        outfield=1,
+        keeper=1,
+        has_pockets=True,
+        has_collar=True,
+        training_attire=True,
     ),
     "high collar": _look(
-        "{jacket}, high collar, zipper", "high collar", jacket=True, outfield=1, keeper=1
+        "{jacket}, high collar, zipper",
+        "high collar",
+        jacket=True,
+        outfield=1,
+        keeper=1,
+        has_pockets=True,
+        has_collar=True,
+        training_attire=True,
     ),
 }
 
@@ -74,6 +134,11 @@ SENIOR_ARMBAND = 3
 """The armband's weight for a player of SENIOR_FROM_AGE or over (1 for younger players)."""
 
 
+def _framed_extra(extra: str, crop: str) -> str:
+    """Only the upper armband fits above the waist, and only in an upper-body crop."""
+    return extra if crop == "waist" or (crop == "upper" and extra == "armband") else "none"
+
+
 @dataclass(frozen=True, slots=True)
 class KitLook:
     """What a player wears in one picture: the kit, worn in one look, and an extra."""
@@ -82,20 +147,25 @@ class KitLook:
     look: str
     extra: str = "none"
 
-    def words(self, *, headshot: bool = False) -> str:
+    def words(
+        self, *, headshot: bool = False, crop: str | None = None, gesture: str | None = None
+    ) -> str:
         """Prompt words for the clothes visible in the shot."""
+        if crop is None:
+            crop = "face" if headshot else "waist"
+        validate_crop(crop)
         kit, look = self.kit, LOOKS[self.look]
         body = look.words.format(
             shirt=kit.shirt_words(),
             jacket=kit.jacket_words(),
             sleeves="long sleeves" if kit.goalkeeper else "short sleeves",
         )
-        if headshot:
-            return f"goalkeeper, {body}" if kit.goalkeeper else body
-        parts = ["goalkeeper", body, kit.gloves_words()] if kit.goalkeeper else [body]
-        if not kit.goalkeeper and not look.jacket:
+        parts = ["goalkeeper", body] if kit.goalkeeper else [body]
+        if kit.goalkeeper and gloves_in_crop(crop, gesture):
+            parts.append(kit.gloves_words())
+        if not kit.goalkeeper and not look.jacket and crop == "waist":
             parts.append(kit.shorts_words())
-        parts.append(EXTRAS[self.extra].words)
+        parts.append(EXTRAS[_framed_extra(self.extra, crop)].words)
         return ", ".join(p for p in parts if p)
 
     def rank_tags(self) -> dict[str, frozenset[str]]:
@@ -139,16 +209,345 @@ ANGLES: dict[str, Option] = {
     "below": _o("from below", 1, "from below"),
 }
 
+# These weights and seed preserve the established per-picture camera distance.
+_VARIED_CROPS = {"upper": _o("", 2), "bust": _o(""), "waist": _o("")}
+_GAZE = {"viewer": _o("", 83), "side": _o("", 12), "away": _o("", 5)}
+_ORIENTATION = {"front": _o("", 55), "three_quarter": _o("", 45)}
+_ELEVATION = {
+    "faithful": {"above": _o("", 5), "below": _o("", 6), "eye": _o("", 89)},
+    "expressive": {"above": _o("", 7), "below": _o("", 6), "eye": _o("", 87)},
+}
+
+
+def shot_crop(base_seed: int, image_version: int, *, framing: str) -> str:
+    """Select the picture's crop, also used to frame props before dressing staff."""
+    if framing == "face":
+        return "face"
+    if framing == "varied":
+        return pick(_VARIED_CROPS, "portrait framing", base_seed, image_version)
+    raise ValueError(f"unknown portrait framing {framing!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class _Gesture:
+    """Two projections of one action and its mode weights, in half-weight units."""
+
+    tag: str
+    sentence: str
+    faithful: int
+    expressive: int
+
+
+_GESTURES = {
+    "none": _Gesture("", "", 8, 8),
+    "crossed": _Gesture("crossed arms", "The forearms are folded at chest height.", 8, 8),
+    "chest": _Gesture("hand on own chest", "One hand rests flat against the upper chest.", 8, 8),
+    "hips": _Gesture("hands on own hips", "Both hands rest on the hips.", 8, 8),
+    "pockets": _Gesture("hands in pockets", "The hands rest inside visible pockets.", 8, 8),
+    "ball": _Gesture("holding ball, soccer ball", "A football is cradled against the torso.", 8, 8),
+    "gloves": _Gesture("adjusting gloves", "One hand adjusts the fit of a goalkeeper glove.", 8, 8),
+    "chin": _Gesture("hand on own chin", "The knuckles rest lightly under the chin.", 4, 6),
+    "cheek": _Gesture("finger to cheek", "One fingertip touches the cheek.", 4, 4),
+    "raised_fist": _Gesture(
+        "raised fist", "One closed fist is raised beside the upper chest.", 4, 6
+    ),
+    "towel": _Gesture(
+        "towel around neck", "A training towel rests around the neck over the shirt.", 4, 4
+    ),
+    "collar": _Gesture("adjusting collar", "One hand straightens the collar.", 4, 4),
+    "adjust_glasses": _Gesture(
+        "adjusting eyewear", "One hand adjusts the temple of the glasses.", 4, 4
+    ),
+    "hair_tuck": _Gesture("hair tucking", "One hand tucks a lock of hair behind the ear.", 2, 6),
+    "behind_head": _Gesture(
+        "arms behind head", "The hands rest behind the head, elbows out to either side.", 2, 2
+    ),
+    "v": _Gesture("v", "One hand makes a small peace sign at shoulder level.", 1, 6),
+    "thumbs_up": _Gesture("thumbs up", "One hand gives a thumbs-up at shoulder level.", 1, 6),
+    "salute": _Gesture("salute", "One hand gives a short salute clear of the eyes.", 0, 4),
+    "wave": _Gesture("waving", "One open hand waves at shoulder level.", 0, 4),
+    # Assigned its own quota among waist shots with a compatible orientation and free hands.
+    "behind": _Gesture(
+        "arms behind back", "The arms rest behind the waist, shoulders relaxed.", 0, 0
+    ),
+}
+_CROP_GESTURES = {
+    "face": ("none",),
+    "bust": ("none", "chest", "chin", "cheek", "hair_tuck", "adjust_glasses", "v", "thumbs_up", "salute"),
+    "upper": ("none", "crossed", "chest", "raised_fist", "behind_head", "ball", "v", "thumbs_up",
+              "wave", "collar", "towel", "gloves", "chin"),
+    "waist": ("none", "hips", "pockets", "ball", "crossed", "gloves"),
+}  # fmt: skip
+_PLAYER_GESTURES = {
+    "ball",
+    "salute",
+    "wave",
+    "behind_head",
+    "raised_fist",
+    "v",
+    "thumbs_up",
+    "cheek",
+}
+
+
+def gesture_weights(
+    crop: str,
+    *,
+    mode: str,
+    role: str,
+    has_pockets: bool = False,
+    has_collar: bool = False,
+    training_attire: bool = False,
+    has_gloves: bool = False,
+    hair_tuckable: bool = False,
+    wearing_glasses: bool = False,
+) -> dict[str, Option]:
+    """Eligible ordinary actions for a front or three-quarter shot with free hands."""
+    allowed = {
+        "pockets": has_pockets,
+        "collar": has_collar,
+        "towel": training_attire,
+        "gloves": role == "keeper" and has_gloves,
+        "hair_tuck": hair_tuckable,
+        "adjust_glasses": wearing_glasses,
+    }
+    athlete = role in ("player", "keeper")
+    options = {}
+    for name in _CROP_GESTURES[crop]:
+        if not allowed.get(name, True) or (not athlete and name in _PLAYER_GESTURES):
+            continue
+        action = _GESTURES[name]
+        weight = action.faithful if mode == "faithful" else action.expressive
+        if weight:
+            options[name] = Option(action.tag, weight)
+    return options
+
+
+_CROP_WORDS = {
+    "face": ("portrait, head and shoulders", "The portrait frames the head and shoulders."),
+    "bust": ("chest up, portrait", "The frame starts at mid-chest."),
+    "upper": ("upper body", "The frame includes the upper torso and elbows."),
+    "waist": ("waist up", "The frame includes the waistband with room for the hands."),
+}
+_ORIENTATION_WORDS = {
+    "front": ("front view", "facing the camera"),
+    "three_quarter": (
+        "three-quarter view",
+        "standing with shoulders at a shallow angle to the camera",
+    ),
+    "look_back": (
+        "looking back, looking over shoulder",
+        "turned away with the face looking back over the near shoulder",
+    ),
+}
+_GAZE_WORDS = {
+    "viewer": ("looking at viewer", "eyes meet the lens"),
+    "side": ("looking to the side", "eyes glance just off camera"),
+    "away": ("looking away", "gaze turns toward a point beside the photographer"),
+}
+_ELEVATION_WORDS = {
+    "eye": ("", "The lens is at eye level."),
+    "above": ("from above", "The lens is slightly above eye level."),
+    "below": ("from below", "The lens is slightly below eye level."),
+}
+_HELD_WORDS = {
+    "microphone": ("holding microphone", "A microphone is held at chest height."),
+    "notebook": ("holding notebook", "A notebook is held in front of the torso."),
+    "clipboard": ("holding clipboard", "A clipboard is held in front of the torso."),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedShot:
+    """The camera, posture and framed prop shared by every candidate for one picture."""
+
+    crop: str
+    gaze: str = "viewer"
+    elevation: str = "eye"
+    orientation: str = "front"
+    lean: str = "none"
+    tilt: str = "none"
+    gesture: str = "none"
+    prop: str = "none"
+    role: str = "player"
+    mode: str = "faithful"
+
+    @property
+    def horizontal_view(self) -> str:
+        """The camera sees the face at a shallow angle when the torso turns away."""
+        return "three_quarter" if self.orientation == "look_back" else self.orientation
+
+    def _posture_tags(self) -> tuple[str, ...]:
+        """Elevation, lean, head tilt and the selected gesture in prompt order."""
+        return (
+            _ELEVATION_WORDS[self.elevation][0],
+            "leaning forward" if self.lean == "forward" else "",
+            "head tilt" if self.tilt == "head_tilt" else "",
+            _GESTURES[self.gesture].tag,
+        )
+
+    def pose_tag_words(self) -> str:
+        """Tags to add when the prompt builder already supplies framing, gaze and props."""
+        orientation = _ORIENTATION_WORDS[self.orientation][0] if self.orientation != "front" else ""
+        return ", ".join(filter(None, (orientation, *self._posture_tags())))
+
+    def tag_words(self) -> str:
+        """Compose illustration tags from the effective choices in camera-to-action order."""
+        words = (
+            _CROP_WORDS[self.crop][0],
+            _ORIENTATION_WORDS[self.orientation][0],
+            _GAZE_WORDS[self.gaze][0],
+            *self._posture_tags(),
+            _HELD_WORDS.get(self.prop, ("", ""))[0],
+        )
+        return ", ".join(filter(None, words))
+
+    def sentence_words(self, pronoun: str = "they") -> str:
+        """Describe the same composition in sentences for he, she or singular they."""
+        subject = pronoun.lower()
+        possessive = {"he": "His", "she": "Her", "they": "Their"}[subject]
+        verb = "are" if subject == "they" else "is"
+        sentences = (
+            _CROP_WORDS[self.crop][1],
+            _ELEVATION_WORDS[self.elevation][1],
+            f"{subject.capitalize()} {verb} {_ORIENTATION_WORDS[self.orientation][1]}.",
+            f"{possessive} {_GAZE_WORDS[self.gaze][1]}.",
+            "The upper body leans a little toward the camera." if self.lean == "forward" else "",
+            "The head tips slightly to one side." if self.tilt == "head_tilt" else "",
+            _GESTURES[self.gesture].sentence,
+            _HELD_WORDS.get(self.prop, ("", ""))[1],
+        )
+        return " ".join(filter(None, sentences))
+
+    def context(self) -> dict[str, str]:
+        """JSON-ready framing and effective directions, including a held prop when present."""
+        return {
+            "crop": self.crop,
+            "gaze": self.gaze,
+            "elevation": self.elevation,
+            "horizontal_view": self.horizontal_view,
+            "orientation": self.orientation,
+            "lean": self.lean,
+            "tilt": self.tilt,
+            "gesture": self.gesture,
+            "prop": self.prop,
+            "role": self.role,
+            "mode": self.mode,
+        }
+
+    def to_pose(self) -> Pose:
+        """Expose the shot to existing pose and render-record callers."""
+        return Pose(self.gesture, self.orientation, self)
+
+
+def resolve_shot(
+    base_seed: int,
+    image_version: int,
+    *,
+    framing: str = "varied",
+    mode: str = "faithful",
+    role: str = "player",
+    has_pockets: bool = False,
+    has_collar: bool = False,
+    training_attire: bool = False,
+    has_gloves: bool = False,
+    hair_tuckable: bool = False,
+    wearing_glasses: bool = False,
+    prop: str = "none",
+) -> ResolvedShot:
+    """Resolve one repeatable composition from the subject and the clothes actually worn."""
+    if mode not in PALETTE_MODES:
+        raise ValueError(f"unknown palette mode {mode!r}")
+    crop = shot_crop(base_seed, image_version, framing=framing)
+    prop = prop if prop and prop_visible(prop, crop) else "none"
+    if crop == "face":
+        return ResolvedShot(crop, prop=prop, role=role, mode=mode)
+
+    parts = ("shot", base_seed, image_version)
+    gaze = pick(_GAZE, *parts, "gaze")
+    elevation = pick(
+        _ELEVATION["faithful" if mode == "faithful" else "expressive"], *parts, "elevation"
+    )
+    look_back = gaze == "viewer" and derive_seed(*parts, "look back") % 100 < 19
+    orientation = "look_back" if look_back else pick(_ORIENTATION, *parts, "orientation")
+    lean = "forward" if not look_back and derive_seed(*parts, "lean") % 100 < 12 else "none"
+    tilt = "head_tilt" if not look_back and derive_seed(*parts, "tilt") % 100 < 15 else "none"
+
+    gesture = "none"
+    if not look_back and prop not in HELD_PROPS:
+        if crop == "waist" and derive_seed(*parts, "behind") % 100 < 7:
+            gesture = "behind"
+        else:
+            options = gesture_weights(
+                crop,
+                mode=mode,
+                role=role,
+                has_pockets=has_pockets,
+                has_collar=has_collar,
+                training_attire=training_attire,
+                has_gloves=has_gloves,
+                hair_tuckable=hair_tuckable,
+                wearing_glasses=wearing_glasses,
+            )
+            if options:
+                gesture = pick(options, *parts, "gesture")
+    return ResolvedShot(
+        crop=crop,
+        gaze=gaze,
+        elevation=elevation,
+        orientation=orientation,
+        lean=lean,
+        tilt=tilt,
+        gesture=gesture,
+        prop=prop,
+        role=role,
+        mode=mode,
+    )
+
+
+def studio_shot(
+    base_seed: int,
+    image_version: int,
+    *,
+    framing: str = "varied",
+    mode: str = "faithful",
+    has_pockets: bool = False,
+    has_collar: bool = False,
+    training_attire: bool = False,
+    hair_tuckable: bool = False,
+    wearing_glasses: bool = False,
+) -> ResolvedShot:
+    """Choose a Studio composition. Catalog outfits supply their known garment flags."""
+    return resolve_shot(
+        base_seed,
+        image_version,
+        framing=framing,
+        mode=mode,
+        role="studio",
+        has_pockets=has_pockets,
+        has_collar=has_collar,
+        training_attire=training_attire,
+        hair_tuckable=hair_tuckable,
+        wearing_glasses=wearing_glasses,
+    )
+
 
 @dataclass(frozen=True, slots=True)
 class Pose:
+    """Arms and angle for a legacy shoot, or a projection of a resolved composition."""
+
     arms: str
     angle: str = "front"
+    shot: ResolvedShot | None = None
 
     def words(self) -> str:
+        """The pose clause consumed by the existing portrait prompt builders."""
+        if self.shot is not None:
+            return self.shot.pose_tag_words()
         return ", ".join(p for p in (ARMS[self.arms].words, ANGLES[self.angle].words) if p)
 
     def describe(self) -> str:
+        """The arms and angle recorded in logs and render metadata."""
         return f"{self.arms}, {self.angle}"
 
 
@@ -173,6 +572,9 @@ BACKDROP_COLOURS: dict[str, BackdropColour] = {
     "purple": _bg("purple"),
     "orange": _bg("orange"),
     "pink": _bg("pink"),
+    # Reserved for multi-colour kits and two-tone hair that exhaust the usual palette.
+    "white": _bg("white", 0),
+    "black": _bg("black", 0),
 }
 BACKDROP_KINDS: dict[str, Option] = {
     "plain": _o("", 6),
@@ -190,6 +592,10 @@ HAIR_FAMILIES: dict[str, frozenset[str]] = {
     "silver": frozenset({"grey", "white"}),
     "pink": frozenset({"pink"}),
     "blue": frozenset({"blue"}),
+    "aqua": frozenset({"blue", "green"}),
+    "green": frozenset({"green"}),
+    "purple": frozenset({"purple"}),
+    "white": frozenset({"white", "grey"}),
     # A man's (man_traits.HAIR_COLOUR) where its name differs from a woman's.
     "dark brown": frozenset({"brown"}),
     "light brown": frozenset({"brown"}),
@@ -199,6 +605,61 @@ HAIR_FAMILIES: dict[str, frozenset[str]] = {
 }
 """Hair colour (traits.HAIR_COLOUR, man_traits.HAIR_COLOUR) to the backdrop families it would
 blend with."""
+
+# Swatches name dyed accents by shade. Some, such as indigo, straddle two backdrop hues.
+_ACCENT_FAMILIES = {
+    shade: frozenset(colours)
+    for colours, shades in (
+        (("grey", "white"), ("pearl", "silver", "steel grey")),
+        (("green", "grey", "white"), ("mint silver",)),
+        (
+            ("yellow",),
+            (
+                "cool blonde",
+                "blonde",
+                "honey",
+                "flax",
+                "pale gold",
+                "wheat",
+                "gold",
+                "pearl blonde",
+                "honey blonde",
+            ),
+        ),
+        (("red", "orange"), ("copper", "light copper", "ginger", "cinnamon")),
+        (("purple",), ("violet", "purple", "lilac")),
+        (("blue",), ("blue", "cool blue", "cobalt")),
+        (("purple", "blue"), ("indigo",)),
+        (("red", "purple"), ("wine",)),
+        (("brown", "orange"), ("caramel",)),
+        (("pink",), ("dusty rose", "rose pink")),
+    )
+    for shade in shades
+}
+
+
+def hair_avoid_families(
+    hair_colour: str, sheet: SheetAppearance, man: ManSheet | None = None, *, age: int | None = None
+) -> frozenset[str]:
+    """Backdrop families occupied by the hair as drawn, including a visible dyed accent.
+
+    The stored v1 colour on a v2 sheet can be a proxy for the assigned swatch.
+    A shaved head or a man's fully grey hair takes precedence over that swatch.
+    """
+    if not hair_colour:
+        return frozenset()
+    if man is not None:
+        fully_grey = age is not None and age >= man.greying_from + GREY_AFTER_YEARS
+        if hair_colour == "grey" and (fully_grey or man.hair_colour != "grey"):
+            return HAIR_FAMILIES["grey"]
+    appearance = (man or sheet).appearance
+    if appearance is None:
+        return HAIR_FAMILIES.get(hair_colour, frozenset())
+    if not appearance.hair_family:
+        return frozenset()
+    primary = HAIR_FAMILIES[appearance.hair_family]
+    swatch = swatch_by_id(appearance.swatch_id, revision=appearance.palette_revision)
+    return primary | _ACCENT_FAMILIES[swatch.accent] if swatch.accent else primary
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,9 +693,12 @@ def pick_backdrop(
     allowed = {
         name: Option("", c.weight * (CLUB_FACTOR if c.families & favour else 1))
         for name, c in BACKDROP_COLOURS.items()
-        if not c.families & avoid
+        if c.weight and not c.families & avoid
     }
-    if not allowed:  # cannot happen with this palette: a kit and hair cover at most five
+    if not allowed:
+        for name, colour in BACKDROP_COLOURS.items():
+            if not colour.families & avoid:
+                return Backdrop("plain", (name,))
         return DEFAULT_BACKDROP
     kinds = BACKDROP_KINDS if len(allowed) > 1 else {"plain": BACKDROP_KINDS["plain"]}
     kind = pick(kinds, "shoot", base_seed, image_version, "backdrop")
@@ -341,6 +805,7 @@ class Shoot:
     """The player's favourite style."""
     season: str
     """The in-game season the picture was drawn in."""
+    shot: ResolvedShot | None = None
 
     def context(self) -> dict[str, Any]:
         """What the picture's record keeps about the shoot."""
@@ -352,6 +817,7 @@ class Shoot:
             "backdrop": self.backdrop.describe(),
             "style": self.style,
             "season": self.season,
+            **(self.shot.context() if self.shot is not None else {}),
         }
 
 
@@ -364,21 +830,49 @@ def shoot_for(
     home: Kit | None = None,
     age: int | None = None,
     game_date: date | None = None,
+    framing: str | None = None,
+    mode: str = "faithful",
+    hair_tuckable: bool = False,
+    wearing_glasses: bool = False,
+    hair_families: frozenset[str] | None = None,
 ) -> Shoot:
     """The shoot for one picture of a player. Same inputs, same shoot.
 
     `kit` is what the player wears (the goalkeeper kit for a goalkeeper); `home` the club's
     home kit, whose colours the backdrop favours where the picture does not wear them;
-    `hair_colour` the sheet's; `age` the real age; `game_date` the in-game date.
+    `hair_colour` is the colour as drawn and `hair_families` can include a dyed accent.
+    Omitting `framing` replays the legacy pose selection.
     """
     style = favourite_style(base_seed)
     season = season_of(game_date)
     parts = ("shoot", base_seed, image_version)
     look = pick(look_weights(kit.goalkeeper, style, season), *parts, "look")
     extra = pick(extra_weights(kit.goalkeeper, look, age), *parts, "extra")
-    arms = pick(arm_weights(kit.goalkeeper, look), *parts, "arms")
-    angle = pick(ANGLES, *parts, "angle")
-    avoid = clothes_families(kit) | HAIR_FAMILIES.get(hair_colour, frozenset())
+    shot = None
+    if framing is None:
+        arms = pick(arm_weights(kit.goalkeeper, look), *parts, "arms")
+        pose = Pose(arms, pick(ANGLES, *parts, "angle"))
+    else:
+        garment = LOOKS[look]
+        shot = resolve_shot(
+            base_seed,
+            image_version,
+            framing=framing,
+            mode=mode,
+            role="keeper" if kit.goalkeeper else "player",
+            has_pockets=garment.has_pockets,
+            has_collar=garment.has_collar,
+            training_attire=garment.training_attire,
+            has_gloves=kit.goalkeeper,
+            hair_tuckable=hair_tuckable,
+            wearing_glasses=wearing_glasses,
+        )
+        pose = shot.to_pose()
+        if framing == "varied":
+            extra = _framed_extra(extra, shot.crop)
+    if hair_families is None:
+        hair_families = HAIR_FAMILIES.get(hair_colour, frozenset())
+    avoid = clothes_families(kit) | hair_families
     favour = families((home or kit).colours()) - avoid
     backdrop = pick_backdrop(base_seed, image_version, avoid, favour)
-    return Shoot(KitLook(kit, look, extra), Pose(arms, angle), backdrop, style, season)
+    return Shoot(KitLook(kit, look, extra), pose, backdrop, style, season, shot)

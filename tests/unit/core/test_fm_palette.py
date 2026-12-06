@@ -43,3 +43,14 @@ def test_players_with_the_same_fm_code_sample_all_shades_without_one_dominating(
         )
         assert len(counts) == 8
         assert max(counts.values()) < 512 // 4
+
+
+def test_raw_codebooks_use_independent_integer_ranges_and_accept_zero_only_for_skin():
+    from kitshot.core.fm_palette import HAIR, SKIN, fm_skin_code
+
+    assert set(HAIR) == set(range(1, 19))
+    assert len(SKIN) == 20
+    assert [fm_skin_code(step) for step in range(20)] == list(range(20))
+    for unknown in (None, False, True, -1, 20, 255, "1", 1.0):
+        assert fm_skin_code(unknown) is None
+        assert fm_hair_family(unknown) is None

@@ -10,11 +10,24 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, fields, replace
+from typing import TYPE_CHECKING, ClassVar
 
+from kitshot.core.fm_palette import fm_hair_family, fm_skin_code
 from kitshot.core.records import Personality
-from kitshot.core.swatch import hair_swatch, skin_key, skin_shade, skin_swatch
+from kitshot.core.swatch import (
+    PALETTE_REVISION,
+    hair_swatch,
+    sample_hair_swatch,
+    skin_key,
+    skin_shade,
+    skin_swatch,
+    swatch_by_id,
+)
+
+if TYPE_CHECKING:
+    from kitshot.core.man_traits import Look, ManSheet
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,15 +233,44 @@ LEANS = (
     Lean("sportsmanship", True, 14, "cheerful"),
 )
 
+
+@dataclass(frozen=True, slots=True)
+class ExpressionLean(Lean):
+    secondary: str
+
+
+LEANS_V2 = (
+    ExpressionLean("pressure", True, 14, "confident smile", "composed"),
+    ExpressionLean("pressure", False, 8, "closed mouth", "composed"),
+    ExpressionLean("ambition", True, 15, "determined", "focused"),
+    ExpressionLean("controversy", True, 10, "wry smile", "smirk"),
+    ExpressionLean("professionalism", True, 16, "focused", "stoic"),
+    ExpressionLean("professionalism", False, 9, "playful", "smirk"),
+    ExpressionLean("temperament", True, 19, "composed", "expressionless"),
+    ExpressionLean("adaptability", True, 19, "light smile", "playful"),
+    ExpressionLean("adaptability", False, 7, "stoic", "closed mouth"),
+    ExpressionLean("sportsmanship", True, 14, "gentle smile", "light smile"),
+)
+
+
+def lean_matches_expression(lean: Lean, expression: str) -> bool:
+    return expression == lean.expression or (
+        isinstance(lean, ExpressionLean) and expression == lean.secondary
+    )
+
+
 DEFAULT_PERSONALITY_WEIGHT = 2
 """Settings `personality.weight`."""
 
 
-def personality_leans(personality: Personality | None) -> tuple[Lean, ...]:
+def personality_leans(
+    personality: Personality | None, *, appearance_schema: int = 1
+) -> tuple[Lean, ...]:
     """The leans a player's personality reaches, in LEANS order; none without one."""
     if personality is None:
         return ()
-    return tuple(lean for lean in LEANS if lean.applies(personality))
+    rules = LEANS_V2 if appearance_schema == 2 else LEANS
+    return tuple(lean for lean in rules if lean.applies(personality))
 
 
 def weighted(
@@ -257,7 +299,7 @@ def eyes_drawn_round(eye_shape: str, base_seed: int, share: float) -> bool:
     Seeded by the sheet's base seed alone, so all of a player's pictures agree. Raising
     `share` only adds players: whoever is drawn round at 0.2 is also drawn round at 0.3.
     """
-    if eye_shape != "sharp" or share <= 0:
+    if eye_shape not in ("sharp", "tsurime") or share <= 0:
         return False
     return int.from_bytes(_digest("round eyes", base_seed)[:8], "big") < share * 2**64
 
@@ -296,7 +338,526 @@ def pick(options: Mapping[str, Option], *parts: object) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class CharacterSheet:
+class FaceWords:
+    """An illustration tag and prose descriptions for both visual treatments."""
+
+    tag: str
+    illustration: str
+    photo: str
+
+
+# Grounded substitutes keep ordinary round pupils and identifiable human iris colours.
+EYE_COLORS_V2 = {
+    "brown": FaceWords("brown eyes", "warm brown", "warm brown"),
+    "dark brown": FaceWords("brown eyes", "deep brown", "deep brown"),
+    "blue": FaceWords("blue eyes", "clear blue", "blue"),
+    "green": FaceWords("green eyes", "leaf green", "green"),
+    "amber": FaceWords("amber eyes", "coppery amber", "coppery amber"),
+    "grey": FaceWords("grey eyes", "cool slate grey", "slate grey"),
+    "aqua": FaceWords("aqua eyes", "clear turquoise", "pale blue-green"),
+    "purple": FaceWords("purple eyes", "violet", "grey with a violet undertone"),
+    "red": FaceWords("red eyes", "ruby red", "warm reddish brown"),
+    "pink": FaceWords("pink eyes", "rose pink", "hazel with a copper undertone"),
+    "golden": FaceWords("yellow eyes", "golden yellow", "honey gold"),
+}
+# Reserve visibly different hues for a two-eye identity, even on a photographic target.
+_GROUNDED_HUES = {
+    "brown": "brown",
+    "dark brown": "brown",
+    "red": "brown",
+    "blue": "blue",
+    "aqua": "blue",
+    "green": "green",
+    "grey": "grey",
+    "purple": "grey",
+    "amber": "amber",
+    "golden": "amber",
+    "pink": "amber",
+}
+EYE_SHAPES_V2 = {
+    "round": FaceWords("round eyes", "softly rounded eye openings", "naturally rounded eyes"),
+    "tareme": FaceWords("tareme", "gently downturned eyes", "slightly downturned outer corners"),
+    "tsurime": FaceWords("tsurime", "upturned eyes", "outer corners angled gently upward"),
+    "half-closed": FaceWords(
+        "half-closed eyes", "relaxed half-lidded eyes", "naturally heavy lids"
+    ),
+    "jitome": FaceWords(
+        "jitome", "level low-set upper lids", "a level gaze beneath low upper lids"
+    ),
+}
+EYE_EFFECTS_V2 = {
+    "plain": FaceWords("normal eyes", "evenly coloured irises", "evenly coloured irises"),
+    "sanpaku": FaceWords(
+        "sanpaku", "white showing beneath each iris", "a sliver of white below the irises"
+    ),
+    "gradient": FaceWords(
+        "gradient eyes", "irises shaded from light to dark", "a subtle tonal gradient in each iris"
+    ),
+    "heterochromia": FaceWords(
+        "heterochromia", "two differently coloured eyes", "naturally different iris colours"
+    ),
+    "slit": FaceWords("slit pupils", "slender vertical pupils", "ordinary round pupils"),
+    "ringed": FaceWords(
+        "ringed eyes", "concentric iris rings", "subtle limbal rings around round pupils"
+    ),
+}
+EXPRESSION_V2 = {
+    "composed": FaceWords("calm", "a composed expression", "a calm, composed expression"),
+    "closed mouth": FaceWords("closed mouth", "gently closed lips", "the lips resting together"),
+    "light smile": FaceWords("light smile", "a slight smile", "a faint smile"),
+    "gentle smile": FaceWords("gentle smile", "a gentle smile", "a soft, gentle smile"),
+    "smirk": FaceWords("smirk", "a slight smirk", "one corner of the mouth lifted"),
+    "stoic": FaceWords("serious", "a stoic expression", "a steady, stoic expression"),
+    "expressionless": FaceWords(
+        "expressionless", "an impassive expression", "a neutral, still expression"
+    ),
+    "focused": FaceWords("serious", "a focused expression", "an intent, focused expression"),
+    "determined": FaceWords("determined", "a determined expression", "a look of determination"),
+    "playful": FaceWords("playful", "a playful smile", "an amused, playful expression"),
+    "confident smile": FaceWords("confident smile", "a confident smile", "a self-assured smile"),
+    "wry smile": FaceWords("wry smile", "a wry smile", "a wry, uneven smile"),
+    "wink": FaceWords("one eye closed", "a wink", "a brief, playful wink"),
+}
+_QUIET_EXPRESSIONS = (
+    "composed",
+    "closed mouth",
+    "light smile",
+    "gentle smile",
+    "smirk",
+    "stoic",
+    "expressionless",
+    "focused",
+)
+_LEGACY_EXPRESSIONS = {
+    "composed": "serious",
+    "closed mouth": "serious",
+    "light smile": "shy",
+    "gentle smile": "shy",
+    "smirk": "confident",
+    "stoic": "serious",
+    "expressionless": "serious",
+    "focused": "serious",
+    "determined": "serious",
+    "playful": "cheerful",
+    "confident smile": "confident",
+    "wry smile": "confident",
+    "wink": "cheerful",
+}
+
+
+def _weights(weights: Mapping[str, int]) -> dict[str, Option]:
+    return {name: Option("", weight) for name, weight in weights.items()}
+
+
+_COLORS_BY_MODE = {
+    "faithful": _weights(
+        {"brown": 3, "dark brown": 2, "blue": 2, "green": 2, "amber": 1, "grey": 1}
+    ),
+    "stylized": _weights(
+        {
+            "brown": 17,
+            "dark brown": 13,
+            "blue": 13,
+            "green": 12,
+            "amber": 10,
+            "grey": 10,
+            "aqua": 11,
+            "purple": 9,
+            "red": 3,
+            "pink": 2,
+        }
+    ),
+    "free": dict.fromkeys(EYE_COLORS_V2, Option("")),
+}
+_SHAPES_BY_MODE = {
+    "faithful": _weights({"round": 3, "tareme": 3, "tsurime": 3, "half-closed": 1}),
+    "stylized": _weights({"round": 3, "tareme": 3, "tsurime": 3, "half-closed": 2, "jitome": 2}),
+    "free": _weights({"round": 2, "tareme": 3, "tsurime": 3, "half-closed": 2, "jitome": 3}),
+}
+# Units are parts per thousand of all sheets. Heterochromia takes its
+# full share before the remaining sheets are split by pupil shape.
+_IRIS_OPTIONS = {
+    "faithful": _weights({"plain": 1000}),
+    "stylized": _weights({"plain": 870, "gradient": 120, "heterochromia": 10}),
+    "free": _weights({"plain": 735, "gradient": 200, "heterochromia": 65}),
+}
+_PUPIL_OPTIONS = {
+    "faithful": _weights({"plain": 1000}),
+    "stylized": _weights({"plain": 980, "slit": 5, "ringed": 5}),
+    "free": _weights({"plain": 875, "slit": 30, "ringed": 30}),
+}
+_SANPAKU_PERCENT = {"faithful": 0, "stylized": 2, "free": 4}
+
+_EXPRESSION_OPTIONS = {name: Option("", 1 if name == "wink" else 16) for name in EXPRESSION_V2}
+_QUIET_OPTIONS = {name: _EXPRESSION_OPTIONS[name] for name in _QUIET_EXPRESSIONS}
+_TWO_EYE_OPTIONS = {name: option for name, option in _EXPRESSION_OPTIONS.items() if name != "wink"}
+
+
+def _sample_expression(
+    key: tuple[object, ...],
+    shape: str,
+    both_eyes: bool,
+    personality: Personality | None,
+    personality_weight: int,
+) -> str:
+    if shape in ("jitome", "half-closed"):
+        expressions = _QUIET_OPTIONS
+    elif both_eyes:
+        expressions = _TWO_EYE_OPTIONS
+    else:
+        expressions = _EXPRESSION_OPTIONS
+    favoured = (
+        name
+        for lean in LEANS_V2
+        if personality and lean.applies(personality)
+        for name in (lean.expression, lean.secondary)
+        if name in expressions
+    )
+    return pick(weighted(expressions, favoured, personality_weight), *key, "expression")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EyeAppearance:
+    eye_primary: str
+    eye_secondary: str | None = None
+    eye_shape: str
+    sanpaku: bool
+    iris_effect: str
+    pupil_shape: str
+    expression: str
+    eye_intensity: str | None = None
+
+    @property
+    def both_eyes_visible(self) -> bool:
+        return self.sanpaku or self.iris_effect != "plain" or self.pupil_shape != "plain"
+
+    @property
+    def legacy_expression(self) -> str:
+        return _LEGACY_EXPRESSIONS[self.expression]
+
+    @property
+    def legacy_eye_shape(self) -> str:
+        return {"tsurime": "sharp", "tareme": "gentle"}.get(self.eye_shape, "round")
+
+    def iris_words(self, *, photo: bool) -> str:
+        """A complete sentence; heterochromia always assigns primary to the subject's left."""
+
+        def colour(name: str) -> str:
+            words = EYE_COLORS_V2[name]
+            return words.photo if photo else words.illustration
+
+        if self.eye_secondary is not None:
+            return f"The left iris is {colour(self.eye_primary)} and the right is {colour(self.eye_secondary)}."
+        words = colour(self.eye_primary)
+        if self.eye_intensity:
+            return f"The irises are {words}, with {self.eye_intensity} pigmentation."
+        return f"The irises are {words}."
+
+
+def sample_eyes(
+    base_seed: int,
+    mode: str,
+    *,
+    male: bool = False,
+    eye_prior: Mapping[str, int] | None = None,
+    round_eyes: float = 0.0,
+    personality: Personality | None = None,
+    personality_weight: int = DEFAULT_PERSONALITY_WEIGHT,
+) -> EyeAppearance:
+    """Resolve eye overlays, shape adjustment and masked expression before the fringe."""
+    key = ("appearance eyes", base_seed, mode, male)
+    colors = _COLORS_BY_MODE[mode]
+    if eye_prior and mode != "free":
+        # Among natural eyes retain this look's grounded proportions. In
+        # stylized mode the extra hues still have their full 25% allocation.
+        natural: Counter[str] = Counter()
+        for color, weight in eye_prior.items():
+            natural["amber" if color == "hazel" else color] += weight
+        if mode == "stylized":
+            extra = {k: v.weight for k, v in colors.items() if k not in _COLORS_BY_MODE["faithful"]}
+            grounded_mass = sum(v.weight for v in colors.values()) - sum(extra.values())
+            total_prior = natural.total()
+            colors = _weights(
+                {k: w * grounded_mass for k, w in natural.items()}
+                | {k: w * total_prior for k, w in extra.items()}
+            )
+        else:
+            colors = _weights(natural)
+    primary = pick(colors, *key, "primary")
+    shape = pick(_SHAPES_BY_MODE[mode], *key, "shape")
+    if eyes_drawn_round(shape, base_seed, round_eyes):
+        shape = "round"
+    sanpaku = (
+        shape in ("tsurime", "jitome")
+        and derive_seed(*key, "sanpaku") % 100 < _SANPAKU_PERCENT[mode]
+    )
+
+    iris = pick(_IRIS_OPTIONS[mode], *key, "iris")
+    secondary = None
+    pupil_shape = "plain"
+    if iris == "heterochromia":
+        secondary = pick(
+            {k: v for k, v in colors.items() if _GROUNDED_HUES[k] != _GROUNDED_HUES[primary]},
+            *key,
+            "secondary",
+        )
+    else:
+        pupil_shape = pick(_PUPIL_OPTIONS[mode], *key, "pupil")
+
+    expression = _sample_expression(
+        key,
+        shape,
+        sanpaku or iris != "plain" or pupil_shape != "plain",
+        personality,
+        personality_weight,
+    )
+    return EyeAppearance(
+        eye_primary=primary,
+        eye_secondary=secondary,
+        eye_shape=shape,
+        sanpaku=sanpaku,
+        iris_effect=iris,
+        pupil_shape=pupil_shape,
+        expression=expression,
+        eye_intensity=("soft", "moderate", "rich")[derive_seed(*key, "intensity") % 3]
+        if mode == "free"
+        else None,
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Appearance(EyeAppearance):
+    """The assigned, target-independent identity, serialized flat in a v2 sheet."""
+
+    appearance_schema: int = 2
+    palette_mode: str
+    palette_revision: int
+    source_hair_code: int | None = None
+    source_skin_code: int | None = None
+    hair_origin: str
+    skin_origin: str
+    hair_family: str | None = None
+    swatch_id: str
+    skin_step: int | None = None
+    base_cut: str
+    texture: str
+    fringe: str
+    hair_detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class CompanionInputs:
+    """Save facts and policy needed if this version is later drawn as a man."""
+
+    nation: int | None
+    personality: Personality | None
+    personality_weight: int
+    round_eyes: float
+    banned_traits: tuple[str, ...]
+
+
+class SheetAppearance:
+    """V1 exposes its original dataclass and prompt vocabulary. V2 adds an identity."""
+
+    __slots__ = ()
+    appearance: ClassVar[Appearance | None] = None
+    hair_colour: str
+
+    @property
+    def appearance_schema(self) -> int:
+        return self.appearance.appearance_schema if self.appearance else 1
+
+    @property
+    def palette_mode(self) -> str | None:
+        return self.appearance.palette_mode if self.appearance else None
+
+    @property
+    def palette_revision(self) -> int | None:
+        return self.appearance.palette_revision if self.appearance else None
+
+    @property
+    def source_hair_code(self) -> int | None:
+        return self.appearance.source_hair_code if self.appearance else None
+
+    @property
+    def source_skin_code(self) -> int | None:
+        return self.appearance.source_skin_code if self.appearance else None
+
+    @property
+    def hair_family(self) -> str | None:
+        """The assigned primary family. A shaved v2 head has no visible family."""
+        if self.appearance is not None:
+            return self.appearance.hair_family
+        colour = self.hair_colour
+        return {
+            "silver": "grey",
+            "blond": "blonde",
+            "ginger": "red",
+            "dark brown": "brown",
+            "light brown": "brown",
+        }.get(colour, colour)
+
+    @property
+    def swatch_id(self) -> str | None:
+        return self.appearance.swatch_id if self.appearance else None
+
+    @property
+    def skin_step(self) -> int | None:
+        if self.appearance is not None:
+            return self.appearance.skin_step
+        return self.skin_tone if isinstance(self, CharacterSheet) else self.fm_skin_tone
+
+    def to_json(self) -> str:
+        data = asdict(self)
+        del data["base_seed"]  # its own column
+        appearance = data.pop("appearance", None)
+        if appearance is not None:
+            # These three names were already read by the pre-v2 prompt builders.
+            # Persist their projections as well so a restore does not reinterpret them.
+            for name in ("fringe", "eye_shape", "expression"):
+                if name in data:
+                    data[f"legacy_{name}"] = data.pop(name)
+            data.update(appearance)
+        if inputs := data.get("companion_inputs"):
+            data["companion_inputs"] = {k: v for k, v in inputs.items() if v is not None}
+        return json.dumps({k: v for k, v in data.items() if v is not None}, sort_keys=True)
+
+
+def sheet_from_json[S: SheetAppearance](
+    legacy: type[S], v2: type[S], text: str, base_seed: int
+) -> S:
+    data = json.loads(text)
+    cls = legacy
+    if data.get("appearance_schema", 1) == 2:
+        cls = v2
+        names = {f.name for f in fields(Appearance)}
+        data["appearance"] = Appearance(**{name: data.pop(name) for name in names if name in data})
+        for name in ("fringe", "eye_shape", "expression"):
+            if f"legacy_{name}" in data:
+                data[name] = data.pop(f"legacy_{name}")
+        if inputs := data.get("companion_inputs"):
+            personality = inputs.get("personality")
+            data["companion_inputs"] = CompanionInputs(
+                nation=inputs.get("nation"),
+                personality=Personality(**personality) if personality else None,
+                personality_weight=inputs["personality_weight"],
+                round_eyes=inputs["round_eyes"],
+                banned_traits=tuple(inputs["banned_traits"]),
+            )
+    elif data.get("appearance_schema", 1) != 1:
+        raise ValueError(f"unsupported appearance schema {data['appearance_schema']}")
+    known = {f.name for f in fields(cls)} - {"base_seed"}
+    return cls(**{k: data[k] for k in known if k in data}, base_seed=base_seed)
+
+
+def effective_palette_mode(sheet: SheetAppearance) -> str:
+    return sheet.palette_mode or "faithful"
+
+
+def visible_glasses(
+    sheet: CharacterSheet | ManSheet,
+    *,
+    staff: bool = False,
+    media: bool = False,
+    banned_traits: Collection[str] = (),
+) -> bool:
+    """Men wear their glasses with staff/media outfits. Women use their accessory."""
+    if "glasses" in banned_traits:
+        return False
+    if isinstance(sheet, CharacterSheet):
+        return sheet.accessory == "glasses"
+    return sheet.glasses and (staff or media)
+
+
+def sample_appearance(
+    career_key: str,
+    unique_id: int,
+    version: int,
+    *,
+    palette_mode: str,
+    fm_hair_colour: int | None,
+    fm_skin_tone: int | None,
+    fallback_colour: str,
+    personality: Personality | None = None,
+    personality_weight: int = DEFAULT_PERSONALITY_WEIGHT,
+    palette_revision: int = PALETTE_REVISION,
+    round_eyes: float = 0.0,
+    banned_traits: Collection[str] = (),
+    look: Look | None = None,
+) -> Appearance:
+    from kitshot.core.man_traits import BASE_CUTS, HairLength, sample_hair_structure
+    from kitshot.core.settings_values import PALETTE_MODES
+
+    if palette_mode not in PALETTE_MODES:
+        raise ValueError(f"unknown palette mode {palette_mode!r}")
+    if palette_revision != PALETTE_REVISION:
+        raise ValueError(f"unknown palette revision {palette_revision}")
+    seed = derive_seed("seed", career_key, unique_id, version)
+    eyes = sample_eyes(
+        seed,
+        palette_mode,
+        male=look is not None,
+        eye_prior=look.eyes if look else None,
+        round_eyes=round_eyes,
+        personality=personality,
+        personality_weight=personality_weight,
+    )
+    hair = sample_hair_structure(
+        seed,
+        palette_mode,
+        male=look is not None,
+        look=look,
+        both_eyes=eyes.both_eyes_visible,
+        banned_traits=banned_traits,
+    )
+    if hair.fringe == "hair over one eye" and eyes.expression == "wink":
+        # The fringe does not depend on personality. Mask the wink on this cut
+        # using the same independent expression key as an unobstructed sheet.
+        expression = _sample_expression(
+            ("appearance eyes", seed, palette_mode, look is not None),
+            eyes.eye_shape,
+            True,
+            personality,
+            personality_weight,
+        )
+        eyes = replace(eyes, expression=expression)
+    source_hair = fm_hair_colour if fm_hair_family(fm_hair_colour) else None
+    source_skin = fm_skin_code(fm_skin_tone)
+    skin_seed = derive_seed(seed, "fm skin") if look else seed
+    hair_origin = "fm" if source_hair is not None else "fallback"
+    if palette_mode == "free":
+        hair_origin = "free"
+    swatch = sample_hair_swatch(
+        palette_mode,
+        source_hair,
+        career_key,
+        unique_id,
+        version,
+        revision=palette_revision,
+        fallback_colour=fallback_colour,
+        allow_accents=BASE_CUTS[hair.base_cut].shape.crown >= HairLength.EAR,
+    )
+    return Appearance(
+        **asdict(eyes),
+        palette_mode=palette_mode,
+        palette_revision=palette_revision,
+        source_hair_code=source_hair,
+        source_skin_code=source_skin,
+        hair_origin=hair_origin,
+        skin_origin="fm" if source_skin is not None else "fallback",
+        hair_family=swatch.family if hair.base_cut != "bald" else None,
+        swatch_id=swatch.swatch_id,
+        skin_step=skin_swatch(source_skin, skin_seed, mode=palette_mode),
+        base_cut=hair.base_cut,
+        texture=hair.texture,
+        fringe=hair.fringe,
+        hair_detail=hair.hair_detail,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CharacterSheet(SheetAppearance):
+    companion_inputs: ClassVar[CompanionInputs | None] = None
     hair_colour: str
     hair_style: str
     fringe: str
@@ -312,25 +873,28 @@ class CharacterSheet:
     hair_shade: str | None = None
     skin_tone: int | None = None
 
-    def to_json(self) -> str:
-        data = asdict(self)
-        del data["base_seed"]  # its own column
-        return json.dumps({k: v for k, v in data.items() if v is not None}, sort_keys=True)
-
     @classmethod
     def from_json(cls, text: str, base_seed: int) -> CharacterSheet:
-        data = json.loads(text)
-        known = {f.name for f in fields(cls)} - {"base_seed"}
-        return cls(**{k: v for k, v in data.items() if k in known}, base_seed=base_seed)
+        return sheet_from_json(CharacterSheet, CharacterSheetV2, text, base_seed)
 
     def describe(self) -> str:
-        skin = self.skin if self.skin_tone is None else skin_shade(self.skin_tone)
+        skin = (
+            self.skin
+            if self.skin_tone is None
+            else skin_shade(self.skin_tone, mode=effective_palette_mode(self))
+        )
         return (
             f"{self.hair_shade or self.hair_colour} {self.hair_style} hair, {self.fringe} fringe, "
             f"{self.eye_colour} {self.eye_shape} eyes, {skin} skin, "
             f"accessory {self.accessory}, mark {self.mark}, {self.expression}, "
             f"{self.height}, {self.build}"
         )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CharacterSheetV2(CharacterSheet):
+    appearance: Appearance
+    companion_inputs: CompanionInputs
 
 
 def sample_sheet(
@@ -346,12 +910,36 @@ def sample_sheet(
     manager: bool = False,
     fm_hair_colour: int | None = None,
     fm_skin_tone: int | None = None,
+    palette_mode: str | None = None,
+    palette_revision: int = PALETTE_REVISION,
+    round_eyes: float = 0.0,
+    banned_traits: Collection[str] = (),
+    nation: int | None = None,
 ) -> CharacterSheet:
     """The character sheet for a player. Same inputs, same sheet.
 
-    Personality only re-weights the expression; each field still uses its own hash, so the
+    Omitting palette_mode replays the original sampler. Allocators pass their pinned
+    mode for schema 2. Personality only re-weights the expression; each field still uses its own hash, so the
     other fields are the same with or without one.
     """
+    if palette_mode is not None:
+        if not personality_weight or not personality_leans(personality, appearance_schema=2):
+            personality, personality_weight = None, 0
+        return _sample_sheet_v2(
+            career_key,
+            unique_id,
+            version,
+            height=height_class(height_cm, body),
+            build=build_class(strength, body),
+            manager=manager,
+            fm_hair_colour=fm_hair_colour,
+            fm_skin_tone=fm_skin_tone,
+            palette_mode=palette_mode,
+            palette_revision=palette_revision,
+            companion_inputs=CompanionInputs(
+                nation, personality, personality_weight, round_eyes, tuple(sorted(banned_traits))
+            ),
+        )
     favoured = (lean.expression for lean in personality_leans(personality))
     tables = {**FIELDS, "expression": weighted(EXPRESSION, favoured, personality_weight)}
     if manager:
@@ -374,6 +962,86 @@ def sample_sheet(
         build=build_class(strength, body),
         base_seed=seed,
         hair_shade=shade,
+        skin_tone=tone,
+    )
+
+
+def _sample_sheet_v2(
+    career_key: str,
+    unique_id: int,
+    version: int,
+    *,
+    height: str,
+    build: str,
+    manager: bool,
+    fm_hair_colour: int | None,
+    fm_skin_tone: int | None,
+    palette_mode: str,
+    palette_revision: int,
+    companion_inputs: CompanionInputs,
+) -> CharacterSheetV2:
+    from kitshot.core.man_traits import legacy_fringe, legacy_hair_style, legacy_ornament
+
+    key = ("sheet", career_key, unique_id, version)
+    colors = MANAGER_HAIR_COLOUR if manager else HAIR_COLOUR
+    if palette_mode == "faithful":
+        colors = {k: v for k, v in colors.items() if k not in ("pink", "blue")}
+    fallback = pick(colors, *key, "hair_colour")
+    appearance = sample_appearance(
+        career_key,
+        unique_id,
+        version,
+        palette_mode=palette_mode,
+        palette_revision=palette_revision,
+        fm_hair_colour=fm_hair_colour,
+        fm_skin_tone=fm_skin_tone,
+        fallback_colour=fallback,
+        personality=companion_inputs.personality,
+        personality_weight=companion_inputs.personality_weight,
+        round_eyes=companion_inputs.round_eyes,
+        banned_traits=companion_inputs.banned_traits,
+    )
+    hair = appearance.hair_family
+    eyes = appearance.eye_primary
+    tone = appearance.skin_step
+    accessory = legacy_ornament(appearance.hair_detail)
+    if (
+        accessory == "none"
+        and "glasses" not in companion_inputs.banned_traits
+        and pick(ACCESSORY, *key, "accessory") == "glasses"
+    ):
+        accessory = "glasses"
+    return CharacterSheetV2(
+        appearance=appearance,
+        companion_inputs=companion_inputs,
+        hair_colour={"grey": "silver", "aqua": "blue", "green": "blue", "purple": "pink"}.get(
+            hair, hair
+        )
+        or fallback,
+        hair_style=legacy_hair_style(appearance.base_cut, male=False),
+        fringe=legacy_fringe(appearance.fringe),
+        eye_colour={
+            "grey": "blue",
+            "dark brown": "brown",
+            "aqua": "blue",
+            "purple": "violet",
+            "red": "brown",
+            "pink": "amber",
+            "golden": "amber",
+        }.get(eyes, eyes),
+        eye_shape=appearance.legacy_eye_shape,
+        skin=skin_key(tone, male=False, mode=palette_mode)
+        if tone is not None
+        else pick(SKIN, *key, "skin"),
+        accessory=accessory,
+        mark=pick(MARK, *key, "mark"),
+        expression=appearance.legacy_expression,
+        height=height,
+        build=build,
+        base_seed=derive_seed("seed", career_key, unique_id, version),
+        hair_shade=swatch_by_id(appearance.swatch_id).shade
+        if appearance.swatch_id and appearance.hair_origin != "fallback"
+        else None,
         skin_tone=tone,
     )
 

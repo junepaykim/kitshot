@@ -7,6 +7,7 @@ as one boy, so `1boy` also counts. A man's portrait requires `solo` and `1boy`.
 By default the highest rating must be "general", and content tags can also reject a
 candidate. When content checks are enabled, p(general) contributes to the ranking score.
 The remaining score measures trait and clothing matches, framing and headroom.
+Optional evidence for the drawn appearance and shot breaks exact score ties.
 
 The checks are pure functions of tagger output and the picture. The GPU tagger lives in
 `tagger.py`.
@@ -15,14 +16,15 @@ The checks are pure functions of tagger output and the picture. The GPU tagger l
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from statistics import fmean
 from typing import TYPE_CHECKING, Any
 
 from kitshot.core import man_traits
+from kitshot.core.man_prompt import grey_hair_override
 from kitshot.core.man_traits import ManSheet
-from kitshot.core.prompt import drawn_traits
-from kitshot.core.swatch import hair_tags
+from kitshot.core.prompt import drawn_traits, grounded_features
+from kitshot.core.swatch import hair_tags, swatch_by_id
 from kitshot.core.traits import TRAIT_TABLES, CharacterSheet
 from kitshot.core.wardrobe import Outfit
 from kitshot.render import figure
@@ -32,6 +34,8 @@ if TYPE_CHECKING:
 
     from kitshot.core.prompt import Wear
     from kitshot.core.settings_values import MyClubSettings
+    from kitshot.core.shoot import ResolvedShot
+    from kitshot.core.traits import Appearance
 
 TAG_THRESHOLD = 0.35
 REQUIRED_TAGS = ("solo", "1girl")
@@ -59,6 +63,27 @@ HEAD_TOP_MAX = 0.20
 
 # Kept in the stored check result, at any probability: a rough record of age and framing.
 PROBE_TAGS = ("child", "aged down", "mature female", "cowboy shot", "upper body", "close-up")
+
+# Optional detector aliases verified against WD EVA02-Large v3 selected_tags.csv.
+_ACCENT_TAGS = {
+    "inner": "colored inner hair",
+    "streak": "streaked hair",
+    "tip": "gradient hair",
+    "split": "split-color hair",
+}
+_GESTURE_TAGS = {
+    "raised_fist": "raised fist",
+    "crossed": "crossed arms",
+    "hips": "hands on own hips",
+    "behind": "arms behind back",
+    "ball": "holding ball",
+    "v": "v",
+    "thumbs_up": "thumbs up",
+    "wave": "waving",
+}
+_PROP_TAGS = {
+    prop: frozenset({f"holding {prop}", prop}) for prop in ("microphone", "notebook", "clipboard")
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,17 +121,65 @@ class Expectation:
     """A woman on a photo model: `1boy` stands in for `1girl` (user, 2026-12-01)."""
     enforce_content: bool = True
     """Enforce content and rating checks and include the general rating in candidate scores."""
+    tiebreak: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    """Optional evidence grouped by visible feature, used on exact score ties."""
+
+
+def _tiebreak_tags(
+    appearance: Appearance | None,
+    shot: ResolvedShot | None,
+    *,
+    photo: bool,
+    male: bool = False,
+    coloured: bool = True,
+) -> dict[str, frozenset[str]]:
+    """Collect detector evidence for the features retained by the prompt projection."""
+    groups: dict[str, frozenset[str]] = {}
+    if shot is not None and shot.crop != "face":
+        if gesture := _GESTURE_TAGS.get(shot.gesture):
+            groups["gesture"] = frozenset({gesture})
+        if prop := _PROP_TAGS.get(shot.prop):
+            groups["prop"] = prop
+    if appearance is None:
+        return groups
+    mode = appearance.palette_mode
+    if (
+        coloured
+        and appearance.base_cut != "bald"
+        and appearance.swatch_id
+        and (not photo or mode == "free")
+    ):
+        swatch = swatch_by_id(appearance.swatch_id, revision=appearance.palette_revision)
+        if swatch.placement in _ACCENT_TAGS:
+            groups["hair_accent"] = frozenset({_ACCENT_TAGS[swatch.placement]})
+    grounded = grounded_features(photo=photo, male=male, mode=mode)
+    eye = appearance.eye_primary
+    if eye == "grey" or (not grounded and eye in {"aqua", "purple"}):
+        groups["eye_primary"] = frozenset({f"{eye} eyes"})
+    if appearance.iris_effect == "heterochromia":
+        groups["iris_effect"] = frozenset({"heterochromia"})
+    if not grounded and appearance.pupil_shape == "slit":
+        groups["pupil_shape"] = frozenset({"slit pupils"})
+    return groups
 
 
 def man_expectation(
-    sheet: ManSheet, age: int, wear: Wear, *, enforce_content: bool = True
+    sheet: ManSheet,
+    age: int,
+    wear: Wear,
+    *,
+    shot: ResolvedShot | None = None,
+    photo: bool = False,
+    enforce_content: bool = True,
 ) -> Expectation:
-    """What the tagger should see in a picture of a man at `age` (real age in years): one man;
-    for ranking only, the hair colour and facial hair drawn at that age and the kit's colours
-    and look, or the outfit's look, colour and prop."""
+    """Rank by the man's age-adjusted hair, beard and clothes.
+
+    The photo treatment and resolved shot determine which optional tags can break a tie.
+    """
     now = man_traits.drawn(sheet, age)
     rank: dict[str, frozenset[str]] = {}
-    if man_traits.HAIR_STYLE[sheet.hair_style].coloured:
+    coloured = man_traits.HAIR_STYLE[sheet.hair_style].coloured
+    if coloured:
         rank["hair_colour"] = hair_tags(
             man_traits.HAIR_COLOUR[now.hair_colour].tags, now.hair_shade
         )
@@ -114,7 +187,18 @@ def man_expectation(
     if facial:
         rank["facial_hair"] = facial
     rank.update(wear.rank_tags())
-    return Expectation(rank=rank, man=True, enforce_content=enforce_content)
+    return Expectation(
+        rank=rank,
+        man=True,
+        enforce_content=enforce_content,
+        tiebreak=_tiebreak_tags(
+            sheet.appearance,
+            shot,
+            photo=photo,
+            male=True,
+            coloured=coloured and grey_hair_override(sheet, age) is None,
+        ),
+    )
 
 
 def expectation(
@@ -124,10 +208,14 @@ def expectation(
     *,
     framing: str = "varied",
     photo: bool = False,
+    shot: ResolvedShot | None = None,
     enforce_content: bool = True,
 ) -> Expectation:
-    """Rank women's candidates by the drawn traits, including hair and eye colour, and clothing.
-    `photo`: drawn on a photo model, where `1boy` counts as one person too."""
+    """Rank women's candidates by the drawn traits and clothing.
+
+    On photo models `1boy` also counts as one person. The photo treatment and resolved
+    shot determine which optional tags can break a tie.
+    """
     rank: dict[str, frozenset[str]] = {}
     for name, value in drawn_traits(sheet, my_club).items():
         tags = TRAIT_TABLES[name][value].tags
@@ -142,7 +230,12 @@ def expectation(
         if isinstance(wear, Outfit) and not wear.prop_in_headshot:
             rank.pop("prop", None)
         rank["framing"] = frozenset({"portrait", "upper body"})
-    return Expectation(rank=rank, one_boy_counts=photo, enforce_content=enforce_content)
+    return Expectation(
+        rank=rank,
+        one_boy_counts=photo,
+        enforce_content=enforce_content,
+        tiebreak=_tiebreak_tags(sheet.appearance, shot, photo=photo),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +247,7 @@ class CheckResult:
     score: float
     traits: Mapping[str, float]
     head_top: float | None
+    tiebreak: float = 0.0
 
     def to_json(self, tags: TagResult | None = None) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -220,6 +314,11 @@ def check(tags: TagResult, expect: Expectation, head_top: float | None) -> Check
     elif head_top > HEAD_TOP_MAX:
         failures.append(f"head starts {head_top:.0%} down the picture")
     total, traits = score(tags, expect, head_top=head_top)
+    tiebreak = (
+        fmean(max(tags.p(t) for t in group) for group in expect.tiebreak.values())
+        if expect.tiebreak
+        else 0.0
+    )
     return CheckResult(
         passed=not failures,
         failures=tuple(failures),
@@ -228,15 +327,16 @@ def check(tags: TagResult, expect: Expectation, head_top: float | None) -> Check
         score=total,
         traits=traits,
         head_top=head_top,
+        tiebreak=tiebreak,
     )
 
 
 def best(results: Sequence[CheckResult]) -> int | None:
-    """Index of the best passing result, or None if none passed. Ties go to the first."""
+    """Choose a passing score, then optional evidence, keeping the earliest equal result."""
     passing = [i for i, r in enumerate(results) if r.passed]
     if not passing:
         return None
-    return max(passing, key=lambda i: (results[i].score, -i))
+    return max(passing, key=lambda i: (results[i].score, results[i].tiebreak, -i))
 
 
 _GRID = 128

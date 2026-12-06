@@ -13,7 +13,8 @@ from kitshot.core.kit_values import Kit
 from kitshot.core.man_prompt import PHOTO_CONTENT_NEGATIVE
 from kitshot.core.prompt import CONTENT_NEGATIVE, STAFF_NEGATIVE, YOUNG_NEGATIVE
 from kitshot.core.settings_values import MyClubSettings
-from kitshot.core.shoot import Backdrop, KitLook, Pose
+from kitshot.core.shoot import Backdrop, KitLook, Pose, ResolvedShot
+from kitshot.core.swatch import skin_presentation, swatch_by_id
 from kitshot.core.traits import CharacterSheet
 from kitshot.core.wardrobe import HELD_PROPS, ROLES, dress
 from kitshot.core.woman_photo import (
@@ -152,3 +153,118 @@ def test_every_trait_has_words() -> None:
             sheet = replace(SHEET, hair_style=style, hair_colour=colour)
             text = photo_prompt(sheet, 25, HOME).positive
             assert f"{colour} hair" in text and "{" not in text and "  " not in text
+
+
+@pytest.mark.parametrize("photo", [True, False])
+def test_expanded_woman_shares_identity_shot_content_and_wardrobe(photo: bool) -> None:
+    sheet = traits.sample_sheet("media day", 79, 2, palette_mode="free", fm_skin_tone=16)
+    appearance = replace(
+        sheet.appearance,
+        swatch_id="stylized.3.6",
+        base_cut="low ponytail",
+        texture="wavy",
+        fringe="forehead",
+        hair_detail="ribbon",
+        eye_primary="blue",
+        eye_secondary="amber",
+        eye_shape="half-closed",
+        sanpaku=False,
+        iris_effect="heterochromia",
+        pupil_shape="plain",
+        expression="closed mouth",
+    )
+    sheet = replace(sheet, appearance=appearance, accessory="ribbon")
+    shot = ResolvedShot("bust", "away", "above", "three_quarter", prop="microphone", role="media")
+    wear = dress(HOME, "journalist", "press cardigan", "microphone", "grey")
+    p = photo_prompt(sheet, 17, wear, framing="varied", shot=shot, photo=photo)
+    swatch = swatch_by_id(appearance.swatch_id)
+    skin = skin_presentation(appearance.skin_step, mode="free")
+    assert (swatch.photo if photo else swatch.illustration) in p.positive
+    assert (skin.photo if photo else skin.illustration) in p.positive
+    assert appearance.iris_words(photo=photo) in p.positive
+    for words in (
+        "mid-chest",
+        "slightly above eye level",
+        "shoulders at a shallow angle",
+        "Her gaze turns toward a point beside the photographer",
+        "one ponytail gathered low at the nape",
+        "loose S-shaped waves",
+        "a ribbon tied around the gathered hair",
+        "17-year-old dark-skinned girl",
+        "female sports journalist",
+        "fully clothed",
+        ONLY_PERSON,
+    ):
+        assert words in p.positive
+    assert p.positive.count("ribbon") == 1
+    assert p.positive.count("microphone") == 1
+    assert "realistic photo" in p.positive if photo else "illustration" in p.positive
+    assert ("anime" in terms(p.negative)) == photo
+    assert {"pale skin", "fair skin"} | terms(YOUNG_NEGATIVE) | terms(CONTENT_NEGATIVE) <= terms(
+        p.negative
+    )
+    for excluded in (
+        "Pose:",
+        "looking at viewer",
+        "eyes meet the lens",
+        "his ",
+        "looking into the lens",
+    ):
+        assert excluded not in p.positive
+
+
+def test_slit_pupils_and_cowlick_use_the_targets_wording() -> None:
+    sheet = traits.sample_sheet("expressive", 1, 1, palette_mode="free")
+    appearance = replace(
+        sheet.appearance,
+        hair_detail="ahoge",
+        eye_primary="pink",
+        eye_secondary=None,
+        eye_shape="tsurime",
+        sanpaku=True,
+        iris_effect="gradient",
+        pupil_shape="slit",
+    )
+    sheet = replace(sheet, appearance=appearance)
+    studio = {
+        "my_club": MyClubSettings(frozenset(), round_eyes=1),
+        "shot": ResolvedShot("upper", "side"),
+    }
+    art = photo_prompt(sheet, 29, HOME, photo=False, **studio).positive
+    photo = photo_prompt(sheet, 29, HOME, photo=True, **studio).positive
+    for semantic in (
+        "rose pink",
+        "slender vertical pupils",
+        "shaded from light to dark",
+        "springy strand",
+        "softly rounded",
+    ):
+        assert semantic in art and semantic not in photo
+    for grounded in (
+        "hazel with a copper undertone",
+        "ordinary round pupils",
+        "a small natural cowlick",
+        "a subtle tonal gradient",
+        "naturally rounded eyes",
+    ):
+        assert grounded in photo
+    assert "white below" not in photo and "white showing beneath" not in art
+    assert "Her eyes glance just off camera" in art and "Her eyes glance just off camera" in photo
+
+
+@pytest.mark.parametrize("photo", [True, False])
+def test_expanded_wear_obeys_crop_and_selected_gesture(photo: bool) -> None:
+    sheet = traits.sample_sheet("keeper", 23, 1, palette_mode="stylized")
+    relaxed = ResolvedShot("bust", "side", role="keeper")
+
+    def render(wear, shot):
+        return photo_prompt(sheet, 25, wear, framing="varied", shot=shot, photo=photo).positive
+
+    assert "gloves" not in render(KEEPER, relaxed)
+    assert "gloves" in render(KEEPER, replace(relaxed, gesture="chest"))
+    wrist = KitLook(HOME, "long sleeves", "wristband")
+    assert "wristband" not in render(wrist, relaxed)
+    assert "shorts" not in render(HOME, relaxed)
+    assert "shorts" in render(HOME, replace(relaxed, crop="waist"))
+    outfit = dress(HOME, "coach", "track jacket", "wristwatch")
+    assert "wristwatch" not in render(outfit, relaxed)

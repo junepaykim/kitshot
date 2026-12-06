@@ -150,6 +150,7 @@ def _settings(facts: ReportFacts) -> list[str]:
     lines = [
         f"Image model: {model_text}; files {files[facts.models_ready]}",
         f"Portrait gender: players {s.style.player_gender}, staff and media {s.style.staff_gender}",
+        f"Portrait appearance: {s.style.palette_mode}",
         f"Portrait framing: {s.style.framing}; background: {s.picture.background}",
         f"Picture shape: {s.picture.aspect}, rendered at {width}x{height}",
         "Groups:",

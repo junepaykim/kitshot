@@ -20,7 +20,14 @@ from kitshot.core.records import HUMAN_MANAGER_JOB, is_first_team_manager
 from kitshot.core.settings_values import Settings
 from kitshot.core.traits import BodyThresholds, CharacterSheet, personality_from_json, sample_sheet
 from kitshot.persistence.db import ACTIVE_CAREER_ORDER, active_career_id, transaction
-from kitshot.persistence.sheet_store import load_sheet, man_sheet_for, sheet_for
+from kitshot.persistence.settings import load_settings
+from kitshot.persistence.sheet_store import (
+    load_man_sheet,
+    load_sheet,
+    man_sheet_for,
+    sample_companion,
+    sheet_for,
+)
 
 
 def now() -> str:
@@ -349,7 +356,9 @@ def finish(
         raise JobGone(f"job {job_id} is no longer running")
 
 
-def _sheet_kwargs(job: Job, body: BodyThresholds, personality_weight: int) -> dict[str, Any]:
+def _sheet_kwargs(
+    job: Job, body: BodyThresholds, personality_weight: int, settings: Settings
+) -> dict[str, Any]:
     """The job's facts as `sample_sheet` (and `sheet_for`) take them: one mapping for the
     allocated sheet and its preview, so the two cannot draw different people."""
     return {
@@ -361,6 +370,16 @@ def _sheet_kwargs(job: Job, body: BodyThresholds, personality_weight: int) -> di
         "fm_hair_colour": job.fm_hair_colour,
         "personality_weight": personality_weight,
         "manager": job.staff and is_first_team_manager(job.staff_job),
+        "nation": job.nation,
+        **_appearance_kwargs(job, settings),
+    }
+
+
+def _appearance_kwargs(job: Job, settings: Settings) -> dict[str, Any]:
+    return {
+        "palette_mode": settings.style.palette_mode,
+        "round_eyes": settings.my_club.round_eyes if job.at_my_club else 0.0,
+        "banned_traits": settings.my_club.banned_traits if job.at_my_club else frozenset(),
     }
 
 
@@ -375,20 +394,57 @@ def _man_sheet_kwargs(job: Job, personality_weight: int) -> dict[str, Any]:
     }
 
 
-def preview_sheet(career_key: str, job: Job, version: int, settings: Settings) -> CharacterSheet:
-    """What `allocate_sheet` samples for the job at `version`; reads and stores nothing."""
+def preview_sheet(
+    career_key: str,
+    job: Job,
+    version: int,
+    settings: Settings,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> CharacterSheet:
+    """Preview the requested version. A persisted identity takes precedence over new settings."""
+    if conn is not None:
+        career = load_career(conn, career_key)
+        if career is not None:
+            found = load_sheet(conn, career.id, job.unique_id, version)
+            if found is not None:
+                return found[1]
     return sample_sheet(
         career_key,
         job.unique_id,
         version,
-        **_sheet_kwargs(job, settings.body, settings.personality.weight),
+        **_sheet_kwargs(job, settings.body, settings.personality.weight, settings),
     )
 
 
-def preview_man_sheet(career_key: str, job: Job, version: int, settings: Settings) -> ManSheet:
-    """What `allocate_man_sheet` samples for the job at `version`; reads and stores nothing."""
+def preview_man_sheet(
+    career_key: str,
+    job: Job,
+    version: int,
+    settings: Settings,
+    *,
+    conn: sqlite3.Connection | None = None,
+    sheet: CharacterSheet | None = None,
+) -> ManSheet:
+    """Preview an existing version from its stored identity, or a new one from current policy.
+
+    Pass the caller's connection for stored versions, or its already loaded parent
+    sheet when the companion is known to be absent. A new version needs neither.
+    """
+    facts = _man_sheet_kwargs(job, settings.personality.weight)
+    if conn is not None:
+        career = load_career(conn, career_key)
+        if career is not None:
+            man = load_man_sheet(conn, career.id, job.unique_id, version)
+            if man is not None:
+                return man
+            parent = load_sheet(conn, career.id, job.unique_id, version)
+            if parent is not None:
+                sheet = parent[1]
+    if sheet is not None:
+        return sample_companion(career_key, job.unique_id, version, sheet, **facts)
     return sample_man_sheet(
-        career_key, job.unique_id, version, **_man_sheet_kwargs(job, settings.personality.weight)
+        career_key, job.unique_id, version, **facts, **_appearance_kwargs(job, settings)
     )
 
 
@@ -418,6 +474,8 @@ def allocate_sheet(
     job: Job,
     body: BodyThresholds,
     personality_weight: int,
+    *,
+    settings: Settings | None = None,
 ) -> tuple[int, CharacterSheet]:
     """Assign a sheet once per job, atomically with sampling, before GPU work starts."""
     with _sheet_transaction(conn):
@@ -436,7 +494,7 @@ def allocate_sheet(
             career.id,
             career.key,
             job.unique_id,
-            **_sheet_kwargs(job, body, personality_weight),
+            **_sheet_kwargs(job, body, personality_weight, settings or load_settings(conn)),
             new_face=job.kind == "reroll",
             activate=False,
         )
@@ -535,18 +593,29 @@ def queue_manual(
     band = age_wording(p["age"], group, bool(p["at_my_club"]), settings.age, **audience(p))
     timestamp = now()
     values = (kind, group, TIER_MANUAL, rank, p["club_id"], band, reason, drafts)
+    traits_version = None
+    if reason == "requested: retry":
+        # Review creates a new job for the latest failure. Keep its allocated
+        # identity even if it was a reroll that never became the active picture.
+        failed = conn.execute(
+            "SELECT traits_version FROM jobs WHERE career_id=? AND unique_id=?"
+            " AND status='failed' ORDER BY id DESC LIMIT 1",
+            (career_id, p["unique_id"]),
+        ).fetchone()
+        if failed is not None:
+            traits_version = failed[0]
     cur = conn.execute(
         "UPDATE jobs SET kind = ?, group_name = ?, manual = 1, tier = ?, rank = ?,"
         " target_club_id = ?, target_band = ?, reason = ?, drafts = ?, error = NULL, updated_at = ?,"
-        " traits_version = NULL, revision = revision + 1, skipped = 0"
+        " traits_version = ?, revision = revision + 1, skipped = 0"
         " WHERE career_id = ? AND unique_id = ? AND status = 'queued'",
-        (*values, timestamp, career_id, p["unique_id"]),
+        (*values, timestamp, traits_version, career_id, p["unique_id"]),
     )
     if cur.rowcount == 0:
         conn.execute(
             "INSERT INTO jobs (career_id, unique_id, kind, group_name, manual, tier, rank,"
-            " status, target_club_id, target_band, reason, drafts, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, 1, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
+            " status, target_club_id, target_band, reason, drafts, traits_version, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, 1, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
             (
                 career_id,
                 p["unique_id"],
@@ -555,6 +624,7 @@ def queue_manual(
                 TIER_MANUAL,
                 rank,
                 *values[4:],
+                traits_version,
                 timestamp,
                 timestamp,
             ),

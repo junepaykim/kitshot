@@ -16,7 +16,6 @@ from markupsafe import Markup
 
 from kitshot.core.planner import reference_scale
 from kitshot.core.settings_values import Settings
-from kitshot.core.traits import TRAIT_TABLES
 from kitshot.i18n import GROUPS, Translator
 from kitshot.persistence.image_store import reference_problem
 from kitshot.persistence.jobs import load_career
@@ -34,6 +33,7 @@ from kitshot.web.messages import (
     why_lines,
     why_tracking,
 )
+from kitshot.web.queries import portrait_gender
 
 HERE = Path(__file__).resolve().parent
 
@@ -67,15 +67,6 @@ def static_version(folder: Path) -> str:
             digest.update(path.name.encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()[:10]
-
-
-def portrait_gender(person: Mapping[str, Any], settings: Settings) -> str:
-    return settings.style.portrait_gender(
-        staff_or_media=bool(person["is_staff"] or person["media_role"]),
-        female=person["female"],
-        club_gender=person["club_gender"],
-        override=person.get("gender_override"),
-    )
 
 
 def uses_reference(
@@ -159,7 +150,6 @@ def create_templates() -> Jinja2Templates:
     env.globals.update(
         gigabytes=gigabytes,
         model_repos=REPOS,
-        trait_tables=TRAIT_TABLES,
         uses_reference=uses_reference,
         static_version=static_version(HERE / "static"),
     )

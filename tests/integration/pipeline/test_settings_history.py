@@ -312,6 +312,79 @@ def test_settings_the_rules_do_not_read_are_saved_without_reclassifying(
     assert history.save(conn, {"no_photo.enabled": True}).report is not None
 
 
+def test_palette_mode_defaults_and_survives_restart(tmp_path: Path, config_file: Path) -> None:
+    key = "style.palette_mode"
+    path = tmp_path / "settings.db"
+    with closing(db.connect(path)) as conn:
+        assert load_settings(conn, config_file).style.palette_mode == "faithful"
+        set_override(conn, "style.model", "realvis", config_file)
+
+    # A customized defaults file and an existing settings store can both predate this choice.
+    old = config_file.read_text(encoding="utf-8").replace('palette_mode = "faithful"\n', "")
+    config_file.write_text(old, encoding="utf-8")
+    with closing(db.connect(path)) as conn:
+        assert read_overrides(conn) == {"style.model": "realvis"}
+        assert load_settings(conn, config_file).style.palette_mode == "faithful"
+        history.save(conn, {key: "free"}, defaults_path=config_file)
+    with closing(db.connect(path)) as conn:
+        assert load_settings(conn, config_file).style.palette_mode == "free"
+        assert (
+            history.undo(conn, defaults_path=config_file).settings.style.palette_mode == "faithful"
+        )
+
+
+@pytest.mark.parametrize("invalid", ["unknown", 1, None])
+def test_invalid_palette_mode_is_rejected_on_write_and_load(
+    conn: sqlite3.Connection, invalid: object
+) -> None:
+    key = "style.palette_mode"
+    with pytest.raises(SettingsError, match=key):
+        history.save(conn, {key: invalid})
+    assert read_overrides(conn) == {} and history.entries(conn) == []
+
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 'now')",
+        (key, json.dumps(invalid)),
+    )
+    with pytest.raises(SettingsError, match=key):
+        load_settings(conn)
+
+
+def test_palette_mode_changes_only_settings_and_their_history(conn: sqlite3.Connection) -> None:
+    run_sync(conn, snapshot([player(NEWGEN)]), load_settings(conn), save_file="career.fm")
+    key = "style.palette_mode"
+    tables: set[str] = set()
+    accesses = (
+        sqlite3.SQLITE_READ,
+        sqlite3.SQLITE_INSERT,
+        sqlite3.SQLITE_UPDATE,
+        sqlite3.SQLITE_DELETE,
+    )
+
+    def track_access(action: int, table: str | None, *unused: object) -> int:
+        if action in accesses and table:
+            tables.add(table)
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(track_access)
+    try:
+        saved = history.save(conn, {key: "stylized"}, convert=True)
+        (entry,) = saved.entries
+        assert saved.report is None
+        assert entry.display_before == {key: "faithful"}
+        assert entry.display_after == {key: "stylized"}
+        assert history.undo(conn).settings.style.palette_mode == "faithful"
+        assert history.redo(conn).settings.style.palette_mode == "stylized"
+        reset = history.save_defaults(conn)
+        assert reset.settings.style.palette_mode == "faithful" and key not in read_overrides(conn)
+        assert history.undo(conn).settings.style.palette_mode == "stylized"
+    finally:
+        conn.set_authorizer(None)
+
+    # Any roster scan, job/identity change or publication request would access another table.
+    assert tables == {"settings", "settings_history", "settings_history_values"}
+
+
 def test_youth_and_media_edits_undo_and_redo_keep_groups_and_queue_in_sync(
     conn: sqlite3.Connection,
 ) -> None:

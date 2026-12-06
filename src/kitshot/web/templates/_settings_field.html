@@ -9,6 +9,15 @@
 {% macro input(fd, label=None, off=False) %}
   {% if fd.kind == "bool" %}
     <input type="hidden" name="{{ fd.key }}" value="off"{{ " disabled" if off }}><input type="checkbox" name="{{ fd.key }}" data-key data-default="{{ fd.default_input }}" {{ "checked" if fd.value is sameas true }}{% if label %} aria-label="{{ label }}"{% endif %}{{ " disabled" if off }}>
+  {% elif fd.control == "radio_tips" %}
+    <span class="palette-options" role="radiogroup" aria-label="{{ fd.label }}" aria-describedby="palette-note">
+      {% for value, text in fd.choices %}
+      <span class="palette-option">
+        <label><input type="radio" name="{{ fd.key }}" value="{{ value }}" data-key data-default="{{ fd.default_input }}" {{ "checked" if fd.text == value }}> {{ text }}</label>
+        {{ tip(t("settings.palette_tip." ~ value), label=tr("settings.portrait.option_help", option=text)) }}
+      </span>
+      {% endfor %}
+    </span>
   {% elif fd.control == "segmented" %}
     {# Buttons in a row: one radio each, all with the setting's name, so a change posts as before. #}
     {% set custom = custom_option(fd) %}
@@ -71,8 +80,8 @@
 {% macro field(fd, errors, off=False, min_scope=None) %}
   {% set unavailable = off %}
   {% set off = off or (min_scope and values["cutoffs.scope"] not in (min_scope, "all")) %}
-  {% set box = "div" if fd.kind == "groups" or fd.control in ("segmented", "stepper") else "label" %}
-  {% set wide = fd.kind == "groups" or fd.key == "cutoffs.scope" %}
+  {% set box = "div" if fd.kind == "groups" or fd.control in ("segmented", "stepper", "radio_tips") else "label" %}
+  {% set wide = fd.kind == "groups" or fd.key == "cutoffs.scope" or fd.control == "radio_tips" %}
   {% set name = fd.key.rsplit(".", 1)[-1] %}
   <{{ box }} class="field {{ 'changed' if fd.changed }} {{ 'error' if fd.key in errors }} {{ 'off' if off }}{{ ' wide' if wide }}" data-field{{ scope_attrs(min_scope, unavailable) }}>
     {% set field_tip = "settings.field_tip." ~ name %}

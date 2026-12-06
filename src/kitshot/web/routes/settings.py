@@ -83,7 +83,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
     def wake_after_settings(outcome: Outcome) -> None:
         keys = {key for entry in outcome.entries for key in entry.after}
-        if keys - {"picture.background"}:
+        if keys - {"picture.background", "style.palette_mode"}:
             wake()
         if settings_history.changes_publication(keys):
             deps.wake_publication()
@@ -231,7 +231,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
         return await run_in_threadpool(apply)
 
-    def basic_page(request: Request, conn: sqlite3.Connection) -> Response:
+    def basic_page(
+        request: Request,
+        conn: sqlite3.Connection,
+        changes: dict[str, Any] | None = None,
+        *,
+        errors: dict[str, str] | None = None,
+    ) -> Response:
         """Who gets a picture, the quality preset and when to draw, on one screen (Phase 12g)."""
         defaults = load_defaults(ctx.defaults_path)
         current = settings_now(conn)
@@ -240,7 +246,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         recommended = (
             hardware.recommend(card.vram_gib).name if card is not None and card.has_gpu else None
         )
-        values = current.values
+        values = dict(current.values) | (changes or {})
         career = load_career(conn)
         t = deps.translator(request, conn)
         return page(
@@ -263,6 +269,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 key: setting_field(key, values[key], defaults[key], t)
                 for key in (
                     "style.model",
+                    "style.palette_mode",
                     "picture.background",
                     "style.framing",
                     "style.player_gender",
@@ -271,6 +278,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             },
             **(cutout_context(conn) if values["picture.background"] in MASKED_BACKGROUNDS else {}),
             values=values,
+            errors=errors or {},
+            err=t("msg.settings.check_field") if errors else request.query_params.get("err"),
             can_undo=settings_history.can_undo(conn),
             can_redo=settings_history.can_redo(conn),
         )
@@ -450,10 +459,17 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                                 conn, values, defaults_path=ctx.defaults_path, convert=True
                             )
                         case "apply-some":
-                            # The Basic page without its script: only the fields it shows.
+                            # A Basic page or Advanced tab without its script posts its own fields.
                             values, errors = parse_settings_changes(form, defaults, t)
                             chosen, labels, bad = posted_preset(form, defaults)
-                            if errors or bad:
+                            if errors:
+                                if back == BASIC or (
+                                    back == "/settings"
+                                    and remembered_level(deps.data_dir) == "basic"
+                                ):
+                                    return basic_page(request, conn, values, errors=errors)
+                                return settings_page(request, conn, values, errors=errors)
+                            if bad:
                                 return _redirect(back, err=t("msg.settings.check_field"))
                             verb = "saved"
                             outcome = settings_history.save(
@@ -560,20 +576,28 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     for key in sorted(touched)
                     if key in current
                 }
-                career = load_career(conn)
-                report = outcome.report
-                live = live_parts(
-                    conn,
-                    outcome.settings,
-                    career.id if career else None,
-                    t,
-                    before=report.before if report is not None and report.changed_total else None,
-                )
                 texts = presentation.texts(request, outcome.settings)
-                parts = {
-                    name: templates.get_template(file).render(**texts, **live, values=current)
-                    for name, file in LIVE_PARTS.items()
-                }
+                parts = {}
+                effective = {}
+                # A palette edit affects only future faces. Refreshing the unrelated counts
+                # here would scan the active roster on every appearance choice.
+                if touched != {"style.palette_mode"}:
+                    career = load_career(conn)
+                    report = outcome.report
+                    live = live_parts(
+                        conn,
+                        outcome.settings,
+                        career.id if career else None,
+                        t,
+                        before=report.before
+                        if report is not None and report.changed_total
+                        else None,
+                    )
+                    effective = live["cutoffs"].effective | live["age_texts"]
+                    parts = {
+                        name: templates.get_template(file).render(**texts, **live, values=current)
+                        for name, file in LIVE_PARTS.items()
+                    }
                 if touched & {"style.model", "picture.background"} and ctx.model_cache is not None:
                     storage = storage_view(
                         ctx, outcome.settings.style.model, outcome.settings.picture.background
@@ -597,7 +621,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         if outcome.changed
                         else t("msg.settings.nothing"),
                         "fields": fields,
-                        "effective": live["cutoffs"].effective | live["age_texts"],
+                        "effective": effective,
                         "parts": parts,
                         "presets": chosen_now,
                         "history_html": history_html,

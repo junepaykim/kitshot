@@ -612,6 +612,8 @@ def test_live_revision_tracks_queue_drawing_completion_and_publication(world):
 def test_live_manager_card_sends_updated_appearance_defaults(world, client):
     import json
 
+    from kitshot.core.swatch import sample_hair_swatch
+
     def defaults(html):
         return json.loads(re.search(r"data-appearance-defaults='([^']+)'", card(html))[1])
 
@@ -620,12 +622,15 @@ def test_live_manager_card_sends_updated_appearance_defaults(world, client):
 
     conn = world.conn
     before = live.manager_revision(conn, world.career.id)
-    assert defaults(part()) == defaults(client.get(PAGE).text)
+    first = defaults(part())
+    assert first == defaults(client.get(PAGE).text)
     conn.execute("UPDATE players SET fm_hair_colour=4 WHERE unique_id=?", (UID,))
     hair = live.manager_revision(conn, world.career.id)
     updated = defaults(part())
     assert hair != before
-    assert all("natural ginger" in prompt for prompt in updated.values())
+    assert updated != first and updated == defaults(client.get(PAGE).text)
+    ginger = sample_hair_swatch("faithful", 4, world.career.key, UID, 1, fallback_colour="brown")
+    assert all(ginger.shade in prompt for prompt in updated.values())
     conn.execute("UPDATE players SET fm_skin_tone=19 WHERE unique_id=?", (UID,))
     assert live.manager_revision(conn, world.career.id) != hair
     assert defaults(part()) == defaults(client.get(PAGE).text) != updated
@@ -654,6 +659,74 @@ def test_manager_revision_tracks_selection_history_and_pending_pack(world):
     conn.execute("UPDATE players SET pin='never' WHERE unique_id=?", (OTHER,))
     revisions.append(revision())
     assert len(set(revisions)) == len(revisions)
+
+
+def test_studio_suggestions_follow_palette_until_a_sheet_is_allocated(world, client):
+    from kitshot.core.job_records import JobFilter
+    from kitshot.persistence import jobs
+
+    conn, career = world.conn, world.career
+    path = f"/manager/{UID}"
+    form = {"career_id": career.id, "gender": "woman", "csrf_token": form_token(client, PAGE)}
+
+    def suggestion(face):
+        reply = client.post(path + "/preview", data=form | {"face": face})
+        assert reply.status_code == 200
+        preview = reply.json()
+        suggested = preview["default_appearance_prompt"]
+        assert suggested in preview["assembled_prompt_preview"]
+        return suggested
+
+    faithful = suggestion("keep")
+    assert "data-auto-appearance" in client.get(PAGE).text
+    revision = live.manager_revision(conn, career.id)
+    settings = set_overrides(conn, {"style.palette_mode": "free"}, world.config)
+    assert live.manager_revision(conn, career.id) != revision
+    free = suggestion("keep")
+    assert free != faithful
+    assert not conn.execute("SELECT 1 FROM traits WHERE unique_id=?", (UID,)).fetchone()
+
+    assert client.post(path + "/draw", data=form, headers=JSON).status_code == 200
+    queued = next(j for j in jobs.queued_jobs(conn, career.id, JobFilter()) if j.unique_id == UID)
+    job = jobs.claim(conn, career.id, queued)
+    _, sheet = jobs.allocate_sheet(
+        conn, career, job, settings.body, settings.personality.weight, settings=settings
+    )
+    assert sheet.palette_mode == "free"
+    set_overrides(conn, {"style.palette_mode": "faithful"}, world.config)
+    assert suggestion("keep") == free
+    assert suggestion("new") != free
+    page = client.get(PAGE).text
+    assert (
+        unescape(
+            re.search(r'<textarea [^>]*name="appearance_prompt"[^>]*>(.*?)</textarea>', page)[1]
+        )
+        == free
+    )
+
+
+def test_live_studio_preview_tracks_model_framing_and_next_image(world, client):
+    import json
+
+    conn, career = world.conn, world.career
+    club_queries.store_studio(conn, career.id, UID, StudioSettings("woman", "", ""))
+
+    def state():
+        part = client.get("/manager/part", params={"uid": UID, "career_id": career.id}).text
+        return live.manager_revision(conn, career.id), json.loads(
+            re.search(r"data-preview-context='([^']+)'", card(part))[1]
+        )
+
+    assert "data-auto-appearance" not in client.get(PAGE).text
+    before, context = state()
+    for key, value in (("style.model", "realvis"), ("style.framing", "face")):
+        set_overrides(conn, {key: value}, world.config)
+        after, updated = state()
+        assert after != before and updated != context
+        before, context = after, updated
+    world.image(1, passed=False)
+    after, updated = state()
+    assert after != before and updated[0] == context[0] + 1
 
 
 @pytest.mark.parametrize("script", [False, True])
@@ -729,6 +802,20 @@ def test_draw_and_preset_forms(world, client, script):
 
 
 def test_face_mode_compares_saved_inputs_to_the_active_picture(world, client):
+    from kitshot.persistence.sheet_store import sheet_for
+
+    set_overrides(world.conn, {"style.framing": "varied"}, world.config)
+    sheet_for(
+        world.conn,
+        world.career.id,
+        world.career.key,
+        UID,
+        height_cm=None,
+        strength=None,
+        manager=True,
+        palette_mode="faithful",
+    )
+    form = {"career_id": world.career.id, "csrf_token": form_token(client, PAGE)}
     image = world.image(1, current=True)
     world.conn.execute(
         """UPDATE images SET gender='man', render='{"appearance_prompt":"green eyes"}' WHERE id=?""",
@@ -745,6 +832,20 @@ def test_face_mode_compares_saved_inputs_to_the_active_picture(world, client):
         page = client.get(PAGE).text
         assert 'data-active-appearance="green eyes"' in card(page)
         assert f'name="face" value="{mode}" checked' in page
+        reply = client.post(
+            f"/manager/{UID}/preview",
+            data=form
+            | {
+                "face": mode,
+                "gender": gender,
+                "appearance_prompt": appearance,
+                "outfit_prompt": "white jacket",
+            },
+        )
+        assert reply.status_code == 200
+        assert reply.json()["assembled_prompt_preview"] == unescape(
+            re.search(r"<pre data-preview-output[^>]*>(.*?)</pre>", page)[1]
+        )
 
     # A pre-migration portrait has only its character sheet. Saving a new prompt
     # without applying the drafts must still suggest a new face after reloading.
@@ -867,25 +968,48 @@ def test_card_says_when_staff_pictures_are_off(world, client):
     assert note not in client.get(PAGE).text
 
 
+@pytest.mark.parametrize("allocated", [False, True], ids=["first", "allocated"])
 @pytest.mark.parametrize(
-    ("model", "gender", "appearance"),
+    ("model", "gender", "appearance", "drafts", "face"),
     [
-        ("animagine", "man", ""),
-        ("realvis", "woman", "East Asian, 27 years old, green eyes"),
-        ("zimage_turbo", "man", "East Asian, purple hair"),
+        ("animagine", "man", "", 2, "keep"),
+        ("realvis", "woman", "East Asian, 27 years old, green eyes", 3, "new"),
+        ("zimage_turbo", "man", "East Asian, purple hair", 4, "keep"),
     ],
 )
-def test_manager_preview_is_the_exact_renderer_input(world, client, model, gender, appearance):
+def test_manager_preview_is_the_exact_renderer_input(
+    world, client, model, gender, appearance, drafts, face, allocated
+):
     import json
 
     from fakes import FakeRenderer, FakeTagger
 
     from kitshot.core.job_records import JobFilter
     from kitshot.datasource.kits import load_kits
+    from kitshot.persistence.sheet_store import sheet_for
     from kitshot.pipeline.worker import Worker
 
     c, conn = world.career, world.conn
-    settings = set_overrides(conn, {"style.model": model}, world.config)
+    settings = set_overrides(
+        conn,
+        {
+            "style.model": model,
+            "style.framing": "varied" if allocated else "face",
+            "style.palette_mode": "free",
+        },
+        world.config,
+    )
+    if allocated:
+        sheet_for(
+            conn,
+            c.id,
+            c.key,
+            UID,
+            height_cm=None,
+            strength=None,
+            manager=True,
+            palette_mode="faithful",
+        )
     conn.execute(
         "UPDATE players SET age=51, fm_skin_tone=15, fm_hair_colour=4 "
         "WHERE career_id=? AND unique_id=?",
@@ -896,8 +1020,9 @@ def test_manager_preview_is_the_exact_renderer_input(world, client, model, gende
         "career_id": c.id,
         "gender": gender,
         "appearance_prompt": appearance,
-        "outfit_prompt": "a silver coat",
-        "drafts": 2,
+        "outfit_prompt": "" if allocated and not appearance else "a silver coat with {accent} trim",
+        "drafts": drafts,
+        "face": face,
     }
     reply = client.post(f"/manager/{UID}/preview", data=form)
     assert reply.status_code == 200, reply.text
@@ -906,7 +1031,7 @@ def test_manager_preview_is_the_exact_renderer_input(world, client, model, gende
     assert (
         "51 years old" not in preview and "mustache" not in preview and "moustache" not in preview
     )
-    assert "a silver coat" in preview
+    assert ("a silver coat" in preview) == bool(form["outfit_prompt"])
     if appearance:
         assert appearance in preview
     else:
@@ -916,14 +1041,24 @@ def test_manager_preview_is_the_exact_renderer_input(world, client, model, gende
     worker = Worker(
         conn,
         settings,
-        load_kits(bundled=False),
+        load_kits(data_dir=settings.paths.data_dir, install_dir=settings.paths.fm_install_dir),
         c,
         renderer_factory=lambda _: renderer,
         tagger_factory=lambda: FakeTagger(default="boy" if gender == "man" else "pass"),
     )
     job = next(j for j in worker.runnable(JobFilter()) if j.unique_id == UID)
     image_id = worker.run_job(job).image_id
-    assert renderer.prompts and all(p.positive == preview for p in renderer.prompts)
-    saved = conn.execute("SELECT prompt, render FROM images WHERE id=?", (image_id,)).fetchone()
+    assert [p.positive for p in renderer.prompts] == [preview] * drafts
+    assert len({seed for kind, seed in renderer.calls if kind == "render"}) == drafts
+    saved = conn.execute(
+        "SELECT prompt, render, traits_version FROM images WHERE id=?", (image_id,)
+    ).fetchone()
     assert saved["prompt"] == preview
-    assert json.loads(saved["render"])["appearance_prompt"] == appearance
+    recorded = json.loads(saved["render"])
+    assert recorded["appearance_prompt"] == appearance
+    if form["outfit_prompt"]:
+        assert "{accent}" not in recorded["outfit_prompt"] and recorded["outfit_prompt"] in preview
+    else:
+        assert recorded["outfit_prompt"] == ""
+    assert (recorded["shot"]["crop"] != "face") == allocated
+    assert saved["traits_version"] == (2 if allocated and face == "new" else 1)

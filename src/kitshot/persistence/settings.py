@@ -37,6 +37,7 @@ from kitshot.core.settings_values import (
     MODEL_CHOICES,
     MY_CLUB_TIER_CHOICES,
     NOT_SET,
+    PALETTE_MODES,
     PICTURE_BACKGROUNDS,
     PORTRAIT_FRAMINGS,
     THEME_CHOICES,
@@ -203,6 +204,7 @@ def _load_defaults(path: Path | None) -> tuple[dict[str, Any], dict[str, str], b
     values.setdefault("style.player_gender", legacy_choice)
     values.setdefault("style.staff_gender", legacy_choice)
     values.setdefault("style.framing", "face")
+    values.setdefault("style.palette_mode", "faithful")
     values.setdefault("picture.background", "studio")
     # Custom defaults from older installations can predate these switches.
     for key in _CUTOFF_AGE_KEYS:
@@ -548,6 +550,7 @@ def build_settings(
             player_gender=one_of("style.player_gender", GENERATION_GENDERS),
             staff_gender=one_of("style.staff_gender", GENERATION_GENDERS),
             framing=one_of("style.framing", PORTRAIT_FRAMINGS),
+            palette_mode=one_of("style.palette_mode", PALETTE_MODES),
         ),
         display=DisplaySettings(
             language=one_of("display.language", LANGUAGE_CHOICES),
@@ -603,6 +606,8 @@ def load_settings_values(
             try:
                 merged[key] = check_override(key, value, defaults)
             except SettingsError as exc:
+                if key == "style.palette_mode":
+                    raise  # An invalid identity policy must not silently become faithful.
                 warnings.warn(f"ignoring stored setting: {exc}", stacklevel=2)
                 continue
             overridden.add(key)

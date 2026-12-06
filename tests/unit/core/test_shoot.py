@@ -6,12 +6,17 @@ The content-rule tests here guard AGENTS.md hard rule 3 for players' clothes and
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from datetime import date
+from itertools import product
+from math import sqrt
 
 import pytest
 
+from kitshot.core import man_prompt, woman_photo
 from kitshot.core.age import WORDINGS
 from kitshot.core.man_traits import HAIR_COLOUR as MAN_HAIR_COLOUR
+from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.prompt import CONTENT_NEGATIVE, CONTENT_POSITIVE, QUALITY, build_prompt
 from kitshot.core.shoot import (
     ANGLES,
@@ -30,12 +35,17 @@ from kitshot.core.shoot import (
     Pose,
     clothes_families,
     favourite_style,
+    gesture_weights,
+    hair_avoid_families,
     pick_backdrop,
+    resolve_shot,
     season_of,
     shoot_for,
+    studio_shot,
 )
-from kitshot.core.traits import HAIR_COLOUR, CharacterSheet
-from kitshot.core.wardrobe import dress
+from kitshot.core.swatch import _FREE_BANK, STYLIZED_SWATCHES, swatch_by_id
+from kitshot.core.traits import HAIR_COLOUR, CharacterSheet, CharacterSheetV2, sample_sheet
+from kitshot.core.wardrobe import dress, staff_shot_for
 from kitshot.datasource.kits import COLOURS, Kit
 
 COLCHESTER = Kit(shirt=("blue", "white"), pattern="stripes", shorts="blue")
@@ -139,6 +149,71 @@ def test_look_words() -> None:
     assert KitLook(RED, "high collar").words() == "red track jacket, high collar, zipper"
 
 
+def test_garments_allow_only_actions_supported_by_the_look() -> None:
+    jackets = {"track jacket", "open jacket", "high collar"}
+    assert {k for k, v in LOOKS.items() if v.has_pockets} == jackets
+    assert {k for k, v in LOOKS.items() if v.training_attire} == jackets
+    assert {k for k, v in LOOKS.items() if v.has_collar} == jackets | {"collared shirt"}
+
+
+@pytest.mark.parametrize("crop", ["face", "bust", "upper", "waist"])
+def test_crop_limits_visible_kit_and_extras(crop: str) -> None:
+    assert ("shorts" in RED.words(crop=crop)) == (crop == "waist")
+    for look, spec in LOOKS.items():
+        for extra in ("armband", "wristband"):
+            words = KitLook(RED, look, extra).words(crop=crop)
+            assert ("shorts" in words) == (crop == "waist" and not spec.jacket)
+            if not spec.jacket:
+                visible = crop == "waist" or (crop == "upper" and extra == "armband")
+                assert (extra in words) == visible
+        for gesture in (
+            "none",
+            "chest",
+            "chin",
+            "cheek",
+            "hair_tuck",
+            "adjust_glasses",
+            "v",
+            "thumbs_up",
+            "salute",
+            "gloves",
+            "raised_fist",
+            "wave",
+            "collar",
+        ):
+            gloves_in_frame = crop in ("upper", "waist") or (crop == "bust" and gesture != "none")
+            for keeper in (KEEPER, KitLook(KEEPER, look)):
+                words = keeper.words(crop=crop, gesture=gesture)
+                assert "goalkeeper" in words and ("gloves" in words) == gloves_in_frame
+
+
+@pytest.mark.parametrize("wear", [RED, KitLook(KEEPER, "high collar")])
+def test_explicit_crop_takes_precedence_over_headshot(wear: Kit | KitLook) -> None:
+    assert wear.words(crop="waist", headshot=True) == wear.words()
+    assert wear.words(crop="face", headshot=False) == wear.words(headshot=True)
+    with pytest.raises(ValueError):
+        wear.words(crop="unknown")
+
+
+def test_live_varied_prompt_frames_the_selected_arm_and_wrist_accessories() -> None:
+    seen = set()
+    for version in range(1, 401):
+        extra = shoot_for(RED, "black", SHEET.base_seed, version).wear.extra
+        if extra == "none":
+            continue
+        shoot = shoot_for(RED, "black", SHEET.base_seed, version, framing="varied")
+        assert shoot.shot is not None
+        crop = shoot.shot.crop
+        seen.add((extra, crop))
+        visible = crop == "waist" or (crop == "upper" and extra == "armband")
+        prompt = build_prompt(
+            SHEET, "W07", shoot.wear, shoot.pose, framing="varied", image_version=version
+        )
+        assert (extra in prompt.positive) == visible
+        assert shoot.context()["extra"] == (extra if visible else "none")
+    assert seen == set(product(("armband", "wristband"), ("bust", "upper", "waist")))
+
+
 def test_rank_tags_follow_the_garment() -> None:
     assert KitLook(COLCHESTER, "short sleeves", "wristband").rank_tags() == {
         "shirt colour 1": frozenset({"blue shirt"}),
@@ -225,12 +300,448 @@ def test_front_is_the_most_common_angle_and_from_below_the_rarest() -> None:
     assert Pose("hips").words() == "hands on own hips"
 
 
+# Membership here is the promised crop/action matrix. "behind" is drawn separately
+# from this pool, against ordinary waist shots with free hands and a visible front.
+GESTURES_BY_CROP = {
+    "bust": {"none", "chest", "chin", "cheek", "hair_tuck", "adjust_glasses", "v",
+             "thumbs_up", "salute"},
+    "upper": {"none", "crossed", "chest", "raised_fist", "behind_head", "ball", "v",
+              "thumbs_up", "wave", "collar", "towel", "gloves", "chin"},
+    "waist": {"none", "hips", "pockets", "ball", "crossed", "gloves"},
+}  # fmt: skip
+PLAYER_ONLY = {"ball", "gloves", "salute", "wave", "behind_head", "raised_fist", "v",
+               "thumbs_up", "cheek"}  # fmt: skip
+REQUIRES = {
+    "pockets": "has_pockets",
+    "collar": "has_collar",
+    "towel": "training_attire",
+    "gloves": "has_gloves",
+    "adjust_glasses": "wearing_glasses",
+    "hair_tuck": "hair_tuckable",
+}
+MODES = ("faithful", "stylized", "free")
+ROLES = ("player", "keeper", "manager", "staff", "media", "studio")
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("role", ROLES)
+def test_gesture_pools_and_mode_weights(mode: str, role: str) -> None:
+    capabilities = dict.fromkeys(REQUIRES.values(), True)
+    weights = {
+        "none": 8, "crossed": 8, "chest": 8, "hips": 8, "pockets": 8, "ball": 8, "gloves": 8,
+        "chin": 4, "cheek": 4, "raised_fist": 4, "towel": 4, "collar": 4, "adjust_glasses": 4,
+        "hair_tuck": 2, "behind_head": 2, "v": 1, "thumbs_up": 1,
+    }  # fmt: skip
+    if mode != "faithful":
+        weights.update(chin=6, raised_fist=6, hair_tuck=6, v=6, thumbs_up=6, salute=4, wave=4)
+    if role not in ("player", "keeper"):
+        for key in PLAYER_ONLY:
+            weights.pop(key, None)
+    elif role == "player":
+        del weights["gloves"]
+    for crop, allowed in GESTURES_BY_CROP.items():
+        pool = gesture_weights(crop, mode=mode, role=role, **capabilities)
+        assert {g: opt.weight for g, opt in pool.items() if opt.weight} == {
+            g: w for g, w in weights.items() if g in allowed
+        }
+
+
+def test_every_combination_of_capabilities_filters_the_gesture_pool() -> None:
+    """Toggle flags independently to catch gating a gesture on the wrong garment or trait."""
+    for role, mode in product(ROLES, MODES):
+        excluded = set()
+        if role != "keeper":
+            excluded.update({"gloves"} if role == "player" else PLAYER_ONLY)
+        if mode == "faithful":
+            excluded.update(("salute", "wave"))
+        for flags in product((False, True), repeat=len(REQUIRES)):
+            capabilities = dict(zip(REQUIRES.values(), flags, strict=True))
+            for crop, allowed in {"face": {"none"}, **GESTURES_BY_CROP}.items():
+                weights = gesture_weights(crop, mode=mode, role=role, **capabilities)
+                supported = {
+                    key
+                    for key in allowed - excluded
+                    if key not in REQUIRES or capabilities[REQUIRES[key]]
+                }
+                assert {key for key, opt in weights.items() if opt.weight} == supported
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("role", ROLES)
+def test_varied_shot_frequencies_and_eligibility(mode: str, role: str) -> None:
+    """Measure against all shots except the waist quota, which excludes occupied hands and look-back."""
+    n = 20_000
+    crops: Counter[str] = Counter()
+    gazes: Counter[str] = Counter()
+    elevations: Counter[str] = Counter()
+    orientations: Counter[str] = Counter()
+    ordinary_postures: set[tuple[str, str]] = set()
+    look_back_crops: set[str] = set()
+    waist_eligible = behind = 0
+    for seed in range(n):
+        cap = {name: bool(seed & (1 << i)) for i, name in enumerate(REQUIRES.values())}
+        # A full-sized microphone remains frameable in every varied crop.
+        prop = "microphone" if role == "media" and seed % 3 == 0 else "none"
+        shot = resolve_shot(seed, 1, framing="varied", role=role, mode=mode, prop=prop, **cap)
+        crops[shot.crop] += 1
+        gazes[shot.gaze] += 1
+        elevations[shot.elevation] += 1
+        orientations[shot.orientation] += 1
+        assert shot.prop == prop
+        if shot.orientation == "look_back":
+            assert shot.gaze == "viewer" and shot.gesture == "none"
+            look_back_crops.add(shot.crop)
+        else:
+            ordinary_postures.add((shot.lean, shot.tilt))
+        if prop == "microphone":
+            assert shot.gesture == "none"
+        if shot.crop == "waist" and shot.orientation != "look_back" and prop == "none":
+            waist_eligible += 1
+            if shot.gesture == "behind":
+                behind += 1
+                continue
+        assert shot.gesture in GESTURES_BY_CROP[shot.crop]
+        if shot.gesture in REQUIRES:
+            assert cap[REQUIRES[shot.gesture]]
+        if shot.gesture in PLAYER_ONLY:
+            assert role in ("player", "keeper")
+        if shot.gesture == "gloves":
+            assert role == "keeper"
+        if mode == "faithful":
+            assert shot.gesture not in ("salute", "wave")
+    for category, expected, counts in (
+        ("bust", 0.25, crops),
+        ("upper", 0.50, crops),
+        ("waist", 0.25, crops),
+        ("viewer", 0.83, gazes),
+        ("side", 0.12, gazes),
+        ("away", 0.05, gazes),
+        ("below", 0.06, elevations),
+        ("above", 0.05 if mode == "faithful" else 0.07, elevations),
+        ("look_back", 0.83 * 0.19, orientations),
+    ):
+        error = sqrt(expected * (1 - expected) / n)
+        assert counts[category] / n == pytest.approx(expected, abs=3 * error)
+    assert set(orientations) == {"front", "three_quarter", "look_back"}
+    assert look_back_crops == {"bust", "upper", "waist"}
+    assert ordinary_postures == set(product(("none", "forward"), ("none", "head_tilt")))
+    assert 0.8 <= gazes["viewer"] / n <= 0.85
+    assert 0.15 <= orientations["look_back"] / n <= 0.17
+    assert 0.05 <= behind / waist_eligible <= 0.10
+    assert behind / waist_eligible == pytest.approx(
+        0.07, abs=3 * sqrt(0.07 * 0.93 / waist_eligible)
+    )
+
+
+def test_resolved_face_and_per_picture_determinism() -> None:
+    varied = [resolve_shot(123, v, framing="varied") for v in range(1, 21)]
+    assert varied == [resolve_shot(123, v, framing="varied") for v in range(1, 21)]
+    assert len(set(varied)) > 1
+    face = resolve_shot(123, 42, framing="face")
+    expected = {
+        "crop": "face",
+        "gaze": "viewer",
+        "elevation": "eye",
+        "orientation": "front",
+        "lean": "none",
+        "tilt": "none",
+        "gesture": "none",
+    }
+    assert expected.items() <= face.context().items()
+    for shot in [*varied, face]:
+        pose = shot.to_pose()
+        assert pose.shot == shot
+        assert pose.words() == shot.pose_tag_words()
+        pose_tags = set(pose.words().split(", "))
+        assert pose_tags.isdisjoint(
+            {
+                "chest up",
+                "upper body",
+                "waist up",
+                "head and shoulders",
+                "portrait",
+                "looking at viewer",
+                "looking to the side",
+                "looking away",
+            }
+        )
+        assert pose.describe() == f"{pose.arms}, {pose.angle}"
+    assert Pose("crossed", "side").describe() == "crossed, side"
+
+
+def test_studio_uses_the_same_per_picture_composition() -> None:
+    for seed in range(30):
+        for framing in ("face", "varied"):
+            assert studio_shot(seed, 2, framing=framing) == resolve_shot(
+                seed,
+                2,
+                framing=framing,
+                role="studio",
+            )
+
+
+def test_pose_adapter_keeps_only_visible_posture_and_gesture_tags() -> None:
+    neutral = resolve_shot(1, 1, framing="face")
+    assert neutral.to_pose().words() == ""
+    active = replace(
+        neutral,
+        crop="upper",
+        gaze="side",
+        elevation="above",
+        orientation="three_quarter",
+        lean="forward",
+        tilt="head_tilt",
+        gesture="crossed",
+    )
+    assert set(active.to_pose().words().split(", ")) == {
+        "three-quarter view",
+        "from above",
+        "leaning forward",
+        "head tilt",
+        "crossed arms",
+    }
+    held = replace(neutral, crop="bust", gaze="away", prop="microphone")
+    assert held.to_pose().words() == ""
+    assert {"chest up", "looking away", "holding microphone"} <= set(held.tag_words().split(", "))
+
+
+@pytest.mark.parametrize("prop", ["microphone", "notebook", "clipboard", "wristwatch"])
+def test_held_props_preempt_arm_gestures_only_when_visible(prop: str) -> None:
+    visible = {
+        "face": set(),
+        "bust": {"microphone"},
+        "upper": {"microphone", "notebook", "clipboard"},
+        "waist": {"microphone", "notebook", "clipboard", "wristwatch"},
+    }
+    for seed in range(100):
+        for framing in ("face", "varied"):
+            shot = resolve_shot(seed, 7, framing=framing, role="media", prop=prop)
+            assert (shot.prop == prop) == (prop in visible[shot.crop])
+            if shot.prop in {"microphone", "notebook", "clipboard"}:
+                assert shot.gesture == "none"
+                assert shot.prop in shot.tag_words() and shot.prop in shot.sentence_words()
+
+
+BANNED_ACTIONS = (
+    "pointing at viewer",
+    "point at the viewer",
+    "reaching towards viewer",
+    "reach toward",
+    "heart hands",
+    "hand heart",
+    "interlaced fingers",
+    "interlace",
+    "clasped hands",
+    "clasp",
+    "arms up",
+    "arms overhead",
+    "contrapposto",
+)
+GESTURE_TAGS = {
+    "chest": "hand on own chest", "chin": "hand on own chin", "cheek": "finger to cheek",
+    "hair_tuck": "hair tucking", "adjust_glasses": "adjusting eyewear", "v": "v",
+    "thumbs_up": "thumbs up", "salute": "salute", "crossed": "crossed arms",
+    "raised_fist": "raised fist", "behind_head": "arms behind head", "ball": "soccer ball",
+    "wave": "waving", "collar": "adjusting collar", "towel": "towel around neck",
+    "gloves": "adjusting gloves", "hips": "hands on own hips", "pockets": "hands in pockets",
+    "behind": "arms behind back",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("role", "prop"),
+    [
+        ("journalist", "none"),
+        ("journalist", "microphone"),
+        ("journalist", "notebook"),
+        ("press officer", "clipboard"),
+    ],
+)
+def test_live_builders_describe_crop_gaze_and_held_prop_once(role: str, prop: str) -> None:
+    """Each builder describes the resolved shot once in its own dialect."""
+    outfit = dress(RED, role, "open-collar blazer", prop)
+    man = replace(sample_man_sheet("press", 42, 1), base_seed=SHEET.base_seed)
+    gazes: set[str] = set()
+    crop_tags = {"bust": "chest up", "upper": "upper body", "waist": "waist up"}
+    gaze_tags = {
+        "viewer": "looking at viewer",
+        "side": "looking to the side",
+        "away": "looking away",
+    }
+    direct_gaze = (
+        "looking at viewer",
+        "eyes meet the lens",
+        "into the lens",
+        "meets the viewer",
+        "faces the camera",
+    )
+    for version in range(1, 151):
+        shot = staff_shot_for(outfit, SHEET.base_seed, version, framing="varied", role="media")
+        if shot.prop != prop:  # A notebook or clipboard is out of frame at bust height.
+            continue
+        gazes.add(shot.gaze)
+        pose = shot.to_pose()
+        illustration = build_prompt(
+            SHEET, "W07", outfit, pose, framing="varied", image_version=version
+        ).positive
+        tags = illustration.split(", ")
+        assert [tag for tag in tags if tag in crop_tags.values()] == [crop_tags[shot.crop]]
+        assert [tag for tag in tags if tag in gaze_tags.values()] == [gaze_tags[shot.gaze]]
+        if prop != "none":
+            assert tags.count(f"holding {prop}") == 1
+
+        man_prose = man_prompt.photo_prompt(
+            man, 32, outfit, framing="varied", pose=pose, shot=shot, image_version=version
+        ).positive
+        woman_prose = woman_photo.photo_prompt(
+            SHEET, 32, outfit, framing="varied", pose=pose, shot=shot, image_version=version
+        ).positive
+        for pronoun, prose in (("he", man_prose), ("she", woman_prose)):
+            sentences = prose.removesuffix(".").split(". ")
+            for sentence in shot.sentence_words(pronoun).removesuffix(".").split(". "):
+                assert sentences.count(sentence) == 1
+            if shot.gaze in ("side", "away"):
+                for phrase in direct_gaze:
+                    assert phrase not in prose.lower()
+
+        for positive in (illustration, man_prose, woman_prose):
+            words = positive.lower().replace("-", " ")
+            if prop != "none":
+                assert words.count(prop) == 1
+            assert not any(term in words for term in BANNED_ACTIONS)
+    assert gazes == {"viewer", "side", "away"}
+
+
+@pytest.mark.parametrize(
+    "gaze,gaze_tag",
+    [
+        ("viewer", "looking at viewer"),
+        ("side", "looking to the side"),
+        ("away", "looking away"),
+    ],
+)
+def test_both_shot_dialects_describe_one_gaze_and_one_action(gaze: str, gaze_tag: str) -> None:
+    base = resolve_shot(10, 1, framing="face")
+    for crop, pool in GESTURES_BY_CROP.items():
+        for gesture in pool | ({"behind"} if crop == "waist" else set()):
+            shot = replace(base, crop=crop, gesture=gesture, gaze=gaze)
+            tags = shot.tag_words().split(", ")
+            assert tags.count(gaze_tag) == 1
+            assert ("looking at viewer" in tags) == (gaze == "viewer")
+            expected = {GESTURE_TAGS[gesture]} if gesture != "none" else set()
+            assert set(tags).intersection(GESTURE_TAGS.values()) == expected
+            prose = shot.sentence_words(pronoun="she").lower()
+            assert prose and "{" not in prose and "}" not in prose
+            assert all(
+                term not in text for term in BANNED_ACTIONS for text in (", ".join(tags), prose)
+            )
+            if gaze != "viewer":
+                assert not any(
+                    term in prose
+                    for term in (
+                        "looks into the lens",
+                        "meets the lens",
+                        "meets the viewer",
+                        "looking at viewer",
+                        "looks directly at",
+                    )
+                )
+
+
+@pytest.mark.parametrize("kit", [RED, KEEPER])
+def test_shoot_carries_its_resolved_pose_and_serializes_it(kit: Kit) -> None:
+    for seed in range(100):
+        shoot = shoot_for(kit, "black", seed, 1, framing="varied", mode="free")
+        assert shoot.shot is not None and shoot.pose.shot is shoot.shot
+        garment = LOOKS[shoot.wear.look]
+        assert shoot.shot == resolve_shot(
+            seed,
+            1,
+            framing="varied",
+            mode="free",
+            role="keeper" if kit.goalkeeper else "player",
+            has_pockets=garment.has_pockets,
+            has_collar=garment.has_collar,
+            training_attire=garment.training_attire,
+            has_gloves=kit.goalkeeper,
+        )
+        record = shoot.context()
+        assert record["arms"] == shoot.pose.arms and record["angle"] == shoot.pose.angle
+        for field in (
+            "crop",
+            "gesture",
+            "orientation",
+            "gaze",
+            "lean",
+            "tilt",
+            "elevation",
+            "prop",
+        ):
+            assert record[field] == getattr(shoot.shot, field)
+
+
 # --- backdrop ------------------------------------------------------------------------------------
 
 
 def test_every_hair_colour_has_backdrop_families() -> None:
-    """Women's and men's (Phase 15g); a colour with both names blends with the same."""
-    assert set(HAIR_FAMILIES) == set(HAIR_COLOUR) | set(MAN_HAIR_COLOUR)
+    """Every legacy name and painted v2 hue has a backdrop-avoidance mapping."""
+    primary = set(HAIR_COLOUR) | set(MAN_HAIR_COLOUR) | {"aqua", "green", "purple", "white"}
+    for name in primary:
+        assert HAIR_FAMILIES[name]
+    assert HAIR_FAMILIES["aqua"] == {"blue", "green"}
+    assert HAIR_FAMILIES["purple"] == {"purple"}
+    assert HAIR_FAMILIES["green"] == {"green"}
+    assert HAIR_FAMILIES["white"] == HAIR_FAMILIES["grey"] == {"grey", "white"}
+
+
+# A shade can blend with more than one backdrop family.
+ACCENT_FAMILIES = {
+    "grey white": {"pearl", "silver", "steel grey"},
+    "green grey white": {"mint silver"},
+    "yellow": {"cool blonde", "blonde", "honey", "flax", "pale gold", "wheat", "gold",
+               "pearl blonde", "honey blonde"},
+    "red orange": {"copper", "light copper", "ginger", "cinnamon"},
+    "purple": {"violet", "purple", "lilac"},
+    "blue": {"blue", "cool blue", "cobalt"},
+    "blue purple": {"indigo"},
+    "red purple": {"wine"},
+    "brown orange": {"caramel"},
+    "pink": {"dusty rose", "rose pink"},
+}  # fmt: skip
+
+
+def test_all_stylized_and_free_accents_join_the_painted_primary_family() -> None:
+    """A two-tone swatch excludes every family in its primary and accent shades."""
+    template = sample_sheet("backdrop", 11, 1, palette_mode="free")
+    assert isinstance(template, CharacterSheetV2)
+    swatches = [entry for row in STYLIZED_SWATCHES.values() for entry in row]
+    for family in _FREE_BANK:
+        swatches.append(swatch_by_id(f"free.{family}.1.split"))
+    accents = {
+        accent: set(keys.split()) for keys, shades in ACCENT_FAMILIES.items() for accent in shades
+    }
+    for entry in swatches:
+        appearance = replace(
+            template.appearance, hair_family=entry.family, swatch_id=entry.swatch_id
+        )
+        sheet = replace(template, appearance=appearance)
+        avoid = hair_avoid_families(sheet.hair_colour, sheet)
+        expected_accent = accents[entry.accent] if entry.accent else set()
+        assert avoid == HAIR_FAMILIES[entry.family] | expected_accent, entry
+
+
+def test_shaving_and_full_ageing_remove_an_assigned_accent() -> None:
+    man = sample_man_sheet("backdrop", 11, 1, fm_hair_colour=5, palette_mode="stylized")
+    assert man.appearance is not None
+    entry = swatch_by_id("stylized.5.7")
+    man = replace(
+        man,
+        hair_colour="black",
+        appearance=replace(man.appearance, hair_family="black", swatch_id=entry.swatch_id),
+    )
+    assert "purple" in hair_avoid_families("black", SHEET, man)
+    assert hair_avoid_families("", SHEET, man) == frozenset()
+    assert hair_avoid_families("grey", SHEET, man) == HAIR_FAMILIES["grey"]
 
 
 @pytest.mark.parametrize("hair", sorted(set(HAIR_COLOUR) | set(MAN_HAIR_COLOUR)))
@@ -258,6 +769,16 @@ def test_a_goalkeeper_backdrop_favours_the_club_colours() -> None:
     assert club["blue"] > 2 * plain["blue"]
     # An outfield player in the same kit never gets it: it is the shirt's colour.
     assert all("blue" not in s.backdrop.colours for s in shoots(COLCHESTER, home=COLCHESTER))
+
+
+def test_two_tone_hair_and_a_multicolour_kit_can_exhaust_the_usual_backdrops() -> None:
+    kit = Kit(("amber", "red", "pink"), "stripes", trim="grey")
+    hair = HAIR_FAMILIES["aqua"] | HAIR_FAMILIES["purple"]
+    avoid = clothes_families(kit) | hair
+    backdrop = pick_backdrop(21, 3, avoid)
+    assert backdrop.kind == "plain"
+    assert all(not BACKDROP_COLOURS[name].families & avoid for name in backdrop.colours)
+    assert backdrop.colours[0] + " background" in backdrop.words()
 
 
 def test_backdrop_words() -> None:

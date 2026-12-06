@@ -1,6 +1,8 @@
 {% from "_settings_field.html" import field with context %}
 <div class="portrait-style" data-basic-aspect="{{ values['picture.aspect'] }}">
   {{ field(fields["style.model"], errors|default({})) }}
+  {{ field(fields["style.palette_mode"], errors|default({})) }}
+  <p class="portrait-help muted small" id="palette-note">{{ t("settings.portrait.palette_note") }}</p>
   {{ field(fields["picture.background"], errors|default({})) }}
   <p class="portrait-help muted small">{{ t("settings.portrait.background_help") }}</p>
   <p class="portrait-help gunzo-help muted small">{{ t("settings.portrait.gunzo_help") }}</p>

@@ -10,14 +10,30 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from kitshot.core import man_traits
 from kitshot.core.domain import display_job_kind
 from kitshot.core.estimate import Drawn
 from kitshot.core.job_records import Career
+from kitshot.core.kit_values import ClubKits, Kit, KitSource
 from kitshot.core.man_traits import ManSheet
+from kitshot.core.prompt import (
+    effective_eye_shape,
+    eye_feature_words,
+    hair_colour_words,
+    hair_structure_words,
+)
 from kitshot.core.records import CLUB_CHANGE_NUMBERS
-from kitshot.core.settings_values import Settings
-from kitshot.core.swatch import skin_shade
-from kitshot.core.traits import CharacterSheet, personality_from_json, personality_leans
+from kitshot.core.settings_values import MyClubSettings, Settings
+from kitshot.core.swatch import skin_presentation, skin_shade, swatch_by_id
+from kitshot.core.traits import (
+    EXPRESSION_V2,
+    TRAIT_TABLES,
+    CharacterSheet,
+    effective_palette_mode,
+    lean_matches_expression,
+    personality_from_json,
+    personality_leans,
+)
 from kitshot.datasource import kits
 from kitshot.persistence import club_queries, image_checks, photo_index, player_queries, review_seen
 from kitshot.persistence.jobs import QUEUE_ORDER
@@ -62,8 +78,133 @@ def manager_cards(
     return cards
 
 
+def portrait_gender(person: Mapping[str, Any], settings: Settings) -> str:
+    return settings.style.portrait_gender(
+        staff_or_media=bool(person["is_staff"] or person["media_role"]),
+        female=person["female"],
+        club_gender=person["club_gender"],
+        override=person.get("gender_override"),
+    )
+
+
+_HAIR_AXES = ("base_cut", "texture", "fringe", "hair_detail")
+_EYE_AXES = (
+    "eye_primary",
+    "eye_secondary",
+    "eye_shape",
+    "sanpaku",
+    "iris_effect",
+    "pupil_shape",
+    "eye_intensity",
+)
+_MAN_TAG_TABLES = {
+    "hair_colour": man_traits.HAIR_COLOUR,
+    "hair_style": man_traits.HAIR_STYLE,
+    "skin": man_traits.SKIN,
+    "eye_colour": man_traits.EYE_COLOUR,
+    "expression": man_traits.EXPRESSION,
+    "facial_hair": man_traits.FACIAL_HAIR,
+}
+
+
+def _sheet_fields(subject: CharacterSheet | ManSheet) -> dict[str, Any]:
+    """Visible identity only. V2's legacy projections and allocation inputs are private."""
+    appearance = subject.appearance
+    if appearance:
+        fields = {k: getattr(appearance, k) for k in (*_HAIR_AXES, *_EYE_AXES, "expression")}
+        if appearance.hair_family:
+            swatch = swatch_by_id(appearance.swatch_id, revision=appearance.palette_revision)
+            fields.update(hair_colour=swatch.shade, hair_family=appearance.hair_family)
+    else:
+        fields = {k: getattr(subject, k) for k in ("hair_style", "eye_colour", "expression")}
+        fields["hair_colour"] = subject.hair_shade or subject.hair_colour
+
+    if isinstance(subject, ManSheet):
+        fields.update(
+            look=subject.look,
+            facial_hair=subject.facial_hair,
+            greying_from=subject.greying_from,
+            glasses=subject.glasses,
+        )
+    else:
+        fields.update(height=subject.height, build=subject.build, mark=subject.mark)
+        if appearance:
+            fields["glasses"] = subject.accessory == "glasses"
+        else:
+            fields.update(
+                accessory=subject.accessory, fringe=subject.fringe, eye_shape=subject.eye_shape
+            )
+    tone = subject.skin_step
+    fields["skin"] = (
+        skin_shade(tone, mode=effective_palette_mode(subject)) if tone is not None else subject.skin
+    )
+    return fields
+
+
+def _sheet_tags(subject: CharacterSheet | ManSheet, fields: dict[str, Any]) -> dict[str, str]:
+    """Illustration vocabulary for this sheet. The image records its exact model input."""
+    if isinstance(subject, ManSheet):
+        tags = {
+            k: option.anime
+            for k, table in _MAN_TAG_TABLES.items()
+            if (option := table.get(fields.get(k)))
+        }
+    else:
+        tags = {
+            k: option.words
+            for k, table in TRAIT_TABLES.items()
+            if (option := table.get(fields.get(k)))
+        }
+    if appearance := subject.appearance:
+        tags["hair_colour"] = hair_colour_words(appearance, tags=True, photo=False)
+        tags.update(
+            zip(_HAIR_AXES, hair_structure_words(appearance, tags=True, photo=False), strict=True)
+        )
+        tags.update(
+            eye_feature_words(appearance, shape=fields["eye_shape"], tags=True, photo=False)
+        )
+        tags["expression"] = EXPRESSION_V2[appearance.expression].tag
+    if subject.skin_step is not None:
+        tags["skin"] = ", ".join(
+            skin_presentation(subject.skin_step, mode=effective_palette_mode(subject)).tags
+        )
+    return tags
+
+
+def _sheet_detail(row: sqlite3.Row, gender: str, my_club: MyClubSettings | None) -> dict[str, Any]:
+    man = gender == "man"
+    subject = (
+        ManSheet.from_json(row["man_sheet"], row["base_seed"])
+        if man
+        else CharacterSheet.from_json(row["sheet"], row["base_seed"])
+    )
+    fields = _sheet_fields(subject)
+    rounded = False
+    if "eye_shape" in fields:
+        stored = fields["eye_shape"]
+        fields["eye_shape"] = effective_eye_shape(stored, subject.base_seed, my_club)
+        rounded = fields["eye_shape"] != stored
+        if rounded:
+            fields["sanpaku"] = False
+    return {
+        "version": row["version"],
+        "created_at": row["created_at"],
+        "base_seed": subject.base_seed,
+        "appearance_schema": subject.appearance_schema,
+        "man": man,
+        "eyes_round": rounded,
+        "fields": fields,
+        "tags": _sheet_tags(subject, fields),
+    }
+
+
 def player_detail(
-    conn: sqlite3.Connection, career_id: int, uid: int, data_dir: Path | None = None
+    conn: sqlite3.Connection,
+    career_id: int,
+    uid: int,
+    data_dir: Path | None = None,
+    *,
+    settings: Settings | None = None,
 ) -> dict[str, Any] | None:
     """Everything the player page shows. With `data_dir`, each earlier picture says whether
     it can be restored (it passed its check and its file is still there)."""
@@ -93,27 +234,19 @@ def player_detail(
         " (SELECT MAX(version) FROM traits WHERE career_id = ? AND unique_id = ?))",
         (career_id, uid, shown, career_id, uid, career_id, uid),
     ).fetchone()
+    gender = portrait_gender(player, settings) if settings else "woman"
+    if current:
+        gender = current["gender"]
+    my_club = settings.my_club if settings and player["at_my_club"] else None
     sheet = None
+    schema = 2  # A first allocation uses v2.
     if sheet_row is not None:
-        man = current is not None and current["gender"] == "man" and sheet_row["man_sheet"]
-        cs: CharacterSheet | ManSheet = (
-            ManSheet.from_json(sheet_row["man_sheet"], sheet_row["base_seed"])
-            if man
-            else CharacterSheet.from_json(sheet_row["sheet"], sheet_row["base_seed"])
-        )
-        shown_fields = asdict(cs)
-        hair_shade = shown_fields.pop("hair_shade")
-        tone = shown_fields.pop("fm_skin_tone" if man else "skin_tone")
-        if hair_shade is not None:
-            shown_fields["hair_colour"] = hair_shade
-        if tone is not None:
-            shown_fields["skin"] = skin_shade(tone)
-        sheet = {
-            "version": sheet_row["version"],
-            "created_at": sheet_row["created_at"],
-            "man": bool(man),
-            "fields": shown_fields,
-        }
+        if gender == "man" and sheet_row["man_sheet"] is None:
+            # The parent pins the version's rules even before its male companion exists.
+            schema = json.loads(sheet_row["sheet"]).get("appearance_schema", 1)
+        else:
+            sheet = _sheet_detail(sheet_row, gender, my_club)
+            schema = sheet["appearance_schema"]
     jobs = [
         dict(j, display_kind=display_job_kind(j["kind"], j["manual"]))
         for j in conn.execute(
@@ -127,19 +260,32 @@ def player_detail(
     )
     # Each expression the personality favours, with the attribute ends that favour it, in
     # LEANS order: [{"expression": "confident", "reasons": [{"attribute", "high"}, ...]}].
-    leans: dict[str, list[dict[str, Any]]] = {}
-    for lean in personality_leans(personality):
-        leans.setdefault(lean.expression, []).append(
-            {"attribute": lean.attribute, "high": lean.high}
-        )
+    rules = personality_leans(personality, appearance_schema=schema)
+    leans = {}
+    matched = []
+    for rule in rules:
+        leans.setdefault(rule.expression, []).append(rule)
+        if sheet and lean_matches_expression(rule, sheet["fields"]["expression"]):
+            matched.append(rule)
     return {
         "player": player,
         "images": images,
         "current": current,
         "sheet": sheet,
+        "sheet_unavailable": sheet_row is not None and sheet is None,
         "leans": [{"expression": e, "reasons": reasons} for e, reasons in leans.items()],
+        "expression_reasons": matched,
+        "portrait_gender": gender,
         "jobs": jobs,
     }
+
+
+SHOT_FIELDS = {
+    "crop": ("face", "bust", "upper", "waist"),
+    "gaze": ("viewer", "side", "away"),
+    "orientation": ("front", "three_quarter", "look_back"),
+    "elevation": ("eye", "above", "below"),
+}
 
 
 def _image(row: sqlite3.Row, data_dir: Path | None = None) -> dict[str, Any]:
@@ -157,6 +303,15 @@ def _image(row: sqlite3.Row, data_dir: Path | None = None) -> dict[str, Any]:
     )
     image["check"] = check or {}
     image["render"] = render or {}
+    shot = image["render"].get("shot")
+    # Resolved shots record the gesture and orientation as keys, e.g. "raised_fist, front".
+    if isinstance(shot, dict) and isinstance(pose := image["render"].get("pose"), str):
+        image["render"]["pose"] = pose.replace("_", " ")
+    image["shot_details"] = {
+        axis: f"shot.{axis}.{shot[axis]}" if shot[axis] in choices else "common.unknown"
+        for axis, choices in SHOT_FIELDS.items()
+        if isinstance(shot, dict) and shot.get(axis) is not None
+    }
     image["display_kind"] = (
         "season_outfit" if image["render"].get("season_outfit") else image["reason"]
     )
@@ -459,11 +614,16 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
         image = None
         if r["job_id"] is not None:
             image = conn.execute(
-                "SELECT * FROM images WHERE career_id = ? AND unique_id = ? AND is_current = 0"
+                "SELECT id, check_result FROM images"
+                " WHERE career_id = ? AND unique_id = ? AND is_current = 0"
                 " AND master_path LIKE '%-rejected.png' ORDER BY version DESC LIMIT 1",
                 (career_id, r["unique_id"]),
             ).fetchone()
-        item["image"] = _image(image) if image is not None else None
+        item["image"] = (
+            {"id": image["id"], "check": image_checks.json_record(image["check_result"]) or {}}
+            if image is not None
+            else None
+        )
         # What FM27 shows now, to compare the candidates with (Phase 12i).
         item["current_id"] = current_picture_id(conn, career_id, r["unique_id"])
         items.append(item)
@@ -490,28 +650,22 @@ def old_kit_ranks(conn: sqlite3.Connection, career_id: int, settings: Settings) 
     )
 
 
-def managed_club_kit(club_id: int | None, settings: Settings) -> dict[str, Any]:
-    """Resolve the managed club's home and goalkeeper kit summary safely.
-
-    Never raises when FM27's install folder is missing or a kit catalog cannot be read.
-    """
+def club_kits_with_source(club_id: int | None, settings: Settings) -> tuple[ClubKits, KitSource]:
+    """Resolve the club colours and their provenance even when a kit catalog is unavailable."""
     try:
-        shirts, source = kits.load_club_kit(
+        return kits.load_club_kit(
             club_id,
             data_dir=settings.paths.data_dir,
             install_dir=settings.paths.fm_install_dir,
         )
-        home, gk = shirts.home, shirts.goalkeeper
     except (kits.KitError, tomllib.TOMLDecodeError, OSError):
-        return {
-            "home_colours": ["white"],
-            "home_pattern": "plain",
-            "home_trim": None,
-            "home_shorts": None,
-            "gk_colours": ["green"],
-            "gk_pattern": "plain",
-            "source": "fallback",
-        }
+        return ClubKits(Kit(("white",)), Kit(("green",))), "fallback"
+
+
+def managed_club_kit(club_id: int | None, settings: Settings) -> dict[str, Any]:
+    """Summarize the managed club's home and goalkeeper kits for display."""
+    shirts, source = club_kits_with_source(club_id, settings)
+    home, gk = shirts.home, shirts.goalkeeper
     return {
         "home_colours": list(home.shirt),
         "home_pattern": home.pattern,

@@ -14,7 +14,6 @@ from kitshot.core.age import audience, table_name
 from kitshot.core.classify import Group
 from kitshot.core.planner import REFERENCE_KINDS
 from kitshot.core.records import HUMAN_MANAGER_JOB
-from kitshot.core.traits import eyes_drawn_round
 from kitshot.persistence import photo_index, player_queries
 from kitshot.persistence.jobs import load_career
 from kitshot.pipeline import manual
@@ -33,7 +32,7 @@ from kitshot.web.messages import (
     problem_line,
     review_problem,
 )
-from kitshot.web.presentation import Presentation, portrait_gender, uses_reference
+from kitshot.web.presentation import Presentation, uses_reference
 from kitshot.web.responses import _redirect, _safe_next, back_to, wants_json
 
 
@@ -183,7 +182,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         settings = settings_now(conn)
         t = translator_for(request, settings)
         career = need_career(conn, t)
-        detail = queries.player_detail(conn, career.id, uid, data_dir)
+        detail = queries.player_detail(conn, career.id, uid, data_dir, settings=settings)
         if detail is None:
             raise HTTPException(404, t("msg.player.none", uid=uid))
         for job in detail["jobs"]:  # an error folded under what happened (Phase 12e)
@@ -213,15 +212,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             human_manager=p["present"] and p["is_staff"] and p["staff_job"] == HUMAN_MANAGER_JOB,
             settings=settings,
             age_table=table_name(p["group_name"], bool(p["at_my_club"]), **audience(p)),
-            next_portrait_gender=portrait_gender(p, settings),
             redraw_reference=uses_reference("redraw", p, settings, detail["current"]),
-            eyes_round=bool(detail["sheet"])
-            and not detail["sheet"]["man"]
-            and eyes_drawn_round(
-                detail["sheet"]["fields"]["eye_shape"],
-                detail["sheet"]["fields"]["base_seed"],
-                settings.my_club.round_eyes,
-            ),
             group_for_redraw=group_for_redraw,
             photo_status=photo_index.status(conn),
             reference_kinds=REFERENCE_KINDS,

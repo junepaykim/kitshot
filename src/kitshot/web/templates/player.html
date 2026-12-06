@@ -6,7 +6,7 @@
 {% block title %}{{ p.name }}{% endblock %}
 {% block head %}{% set title %}{{ p.name }}{% if p.is_goalkeeper %} <span class="tag">GK</span>{% endif %}{% if p.is_staff %} <span class="tag">{{ p.staff_job or t("tag.staff") }}</span>{% endif %}{% if p.media_role %} <span class="tag">{{ t("tag.media." ~ p.media_role) if tr.has("tag.media." ~ p.media_role) else p.media_role }}</span>{% endif %}{% if p.youth_team %} <span class="tag">{{ t("tag.youth_team") }}</span>{% endif %}{% endset %}{{ page_head(title) }}{% endblock %}
 {# The attribute ends that favour one expression: "high pressure, high controversy". #}
-{% macro lean_reasons(lean) %}{% for r in lean.reasons %}{{ t("player.lean_high" if r.high else "player.lean_low", attribute=tr("personality_attr." ~ r.attribute)|lower) }}{{ ", " if not loop.last }}{% endfor %}{% endmacro %}
+{% macro lean_reasons(reasons) %}{% for r in reasons %}{{ t("player.lean_high" if r.high else "player.lean_low", attribute=tr("personality_attr." ~ r.attribute)|lower) }}{{ ", " if not loop.last }}{% endfor %}{% endmacro %}
 {% macro action_fields() -%}
   {% include "_player_action_fields.html" %}
   {% if club_back %}<input type="hidden" name="next" value="/players/{{ p.unique_id }}?{{ {'back': club_back}|urlencode }}">{% endif %}
@@ -15,7 +15,7 @@
 {% if club_back %}<a class="small" href="{{ club_back }}">← {{ t("nav.club") }}</a>{% endif %}
 {% if human_manager %}<a class="button" href="/manager?uid={{ p.unique_id }}">{{ t("nav.manager") }}</a>{% endif %}
 {% set cur = d.current %}
-{% set portrait_gender = cur.gender if cur else next_portrait_gender %}
+{% set portrait_gender = d.portrait_gender %}
 {# The hero (FEAT-002): the portrait, then who they are, what is happening and what to do. #}
 <div class="player-hero">
   <div class="portrait">
@@ -119,7 +119,7 @@
       <dt>{{ t("col.why") }}</dt><dd>{{ why_lines(p)|join("; ") or t("player.no_rule") }}</dd>
       <dt>{{ t("player.personality") }}</dt><dd>
         {% if p.personality %}
-          {% if d.leans %}{% for l in d.leans %}<span class="lean">{{ t("player.lean", reason=lean_reasons(l), expression=t("expression." ~ l.expression)) }}</span>{{ "; " if not loop.last }}{% endfor %}{% if settings.personality.weight == 0 %}<span class="muted">{{ t("player.leans_off") }}</span>{% endif %}
+          {% if d.leans %}{% for l in d.leans %}<span class="lean">{{ t("player.lean", reason=lean_reasons(l.reasons), expression=t("expression." ~ l.expression)) }}</span>{{ "; " if not loop.last }}{% endfor %}{% if settings.personality.weight == 0 %}<span class="muted">{{ t("player.leans_off") }}</span>{% endif %}
           {% else %}<span class="muted">{{ t("player.leans_none") }}</span>{% endif %}
           {% if not display.hide_abilities %}{# FM's hidden attributes: a spoiler while CA/PA are hidden #}
           <details class="stats"><summary>{{ t("player.personality_all") }}</summary>
@@ -136,19 +136,19 @@
   {% set pickable_any = cur.check.passed is sameas true and p.job_status != "running" and (cur.check.candidates or [])|selectattr("passed", "sameas", true)|list|length > 1 %}
   <h2>{{ t("player.current") }}{% if pickable_any %} {{ tip(t("player.pick_tip_detail" if cur.render.detail and cur.render.detail.used else "player.pick_tip")) }}{% endif %}</h2>
   <div class="pic-summary small">
-    <span>{{ t("player.kit", kit=cur.render.kit) }}{% if cur.render.kit_source == "catalog" %} <em>{{ t("player.kit_catalog") }}</em>{% elif cur.render.kit_source == "bundled" %} <em>{{ t("player.kit_bundled") }}</em>{% elif cur.render.kit_known == false %} <em>{{ t("player.kit_fallback") }}</em>{% endif %}</span>
+    <span>{{ t("player.kit", kit=cur.render.kit or tr("common.unknown")) }}{% if cur.render.kit_source == "catalog" %} <em>{{ t("player.kit_catalog") }}</em>{% elif cur.render.kit_source == "bundled" %} <em>{{ t("player.kit_bundled") }}</em>{% elif cur.render.kit_known == false %} <em>{{ t("player.kit_fallback") }}</em>{% endif %}</span>
     {% if cur.check.auto %}<span class="badge">{{ t("player.picked_by_hand") }}</span>
-    {% elif cur.render.detail %}<span class="badge {{ 'tone-ok' if cur.render.detail.used else 'tone-warn' }}">{{ t("player.detail_used" if cur.render.detail.used else "player.detail_rejected") }}</span>{% endif %}
-    {% if cur.render.seconds %}<span class="badge">{{ t("player.took", time=dur(cur.render.seconds)) }}</span>{% endif %}
+    {% elif cur.render.detail is mapping and cur.render.detail.used is boolean %}<span class="badge {{ 'tone-ok' if cur.render.detail.used else 'tone-warn' }}">{{ t("player.detail_used" if cur.render.detail.used else "player.detail_rejected") }}</span>{% endif %}
+    {% if cur.render.seconds is number and cur.render.seconds > 0 %}<span class="badge">{{ t("player.took", time=dur(cur.render.seconds)) }}</span>{% endif %}
   </div>
   {% set ref = cur.render.reference %}
-  {% if ref and ref.used %}
+  {% if ref is mapping and ref.used and ref.crop %}
   <div class="ref">
     <a href="/files?path={{ ref.crop|urlencode }}" data-lightbox="reference" data-caption="{{ tr('player.reference_alt') }}"><img src="/files?path={{ ref.crop|urlencode }}&amp;size=96" alt="{{ t('player.reference_alt') }}"></a>
-    <p class="small">{{ t("player.reference_used", version=ref.version, scale=ref.scale) }}</p>
+    <p class="small">{{ t("player.reference_used", version=ref.version|default(tr("common.unknown")), scale=ref.scale|default(tr("common.unknown"))) }}</p>
   </div>
-  {% elif ref %}
-  <p class="small muted">{{ t("player.reference_unused", why=ref.why) }}</p>
+  {% elif ref is mapping and ref.used is sameas false %}
+  <p class="small muted">{{ t("player.reference_unused", why=ref.why or tr("common.unknown")) }}</p>
   {% endif %}
   {% if cur.check.candidates %}
   <div class="cands">
@@ -178,36 +178,49 @@
   </div>
   {% endif %}
   <details class="gen"><summary>{{ t("player.generation") }}</summary>
-    <p class="small">{{ t("player.pose", pose=cur.render.pose) }}{% if cur.render.backdrop %} · {{ t("player.backdrop", backdrop=cur.render.backdrop) }}{% endif %}{% if cur.render.shoot and cur.render.shoot.style != "none" %} · {{ t("player.style", style=cur.render.shoot.style) }}{% endif %}{% if cur.render.shoot and cur.render.shoot.season != "unknown" %} · {{ cur.render.shoot.season }}{% endif %} · {{ t("player.seed", seed=cur.seed) }} · {{ cur.model }}</p>
+    {% set shoot = cur.render.shoot %}
+    <p class="small">{{ t("player.pose", pose=cur.render.pose or tr("common.unknown")) }}
+      {% if cur.render.backdrop %} · {{ t("player.backdrop", backdrop=cur.render.backdrop) }}{% endif %}
+      {% if shoot is mapping and shoot.style and shoot.style != "none" %} · {{ t("player.style", style=shoot.style) }}{% endif %}
+      {% if shoot is mapping and shoot.season and shoot.season != "unknown" %} · {{ shoot.season }}{% endif %}
+      · {{ t("player.seed", seed=cur.seed) }} · {{ cur.model }}</p>
+    {% if cur.shot_details %}
+    <dl class="traits">
+      {% for axis, value_key in cur.shot_details.items() %}
+      <div><dt>{{ t("shot.label." ~ axis) }}</dt><dd>{{ t(value_key) }}</dd></div>
+      {% endfor %}
+    </dl>
+    {% endif %}
     <pre>{{ cur.prompt }}
 
-negative: {{ cur.negative_prompt }}</pre>
+{{ t("player.negative_prompt", prompt=cur.negative_prompt) }}</pre>
   </details>
 </section>
 {% endif %}
 
 <section class="card sheet">
-  <h2>{{ t("player.sheet") }}{% if p.at_my_club and portrait_gender == "woman" %} {{ tip(t("player.sheet_tip", percent=(settings.my_club.round_eyes * 100)|round|int)) }}{% endif %}</h2>
+  <h2>{{ t("player.sheet") }}{% if p.at_my_club and (portrait_gender == "woman" or (d.sheet and d.sheet.appearance_schema == 2)) %} {{ tip(t("player.sheet_tip", percent=(settings.my_club.round_eyes * 100)|round|int)) }}{% endif %}</h2>
   {% if d.sheet %}
     {# The traits drawn; "none" and no glasses say nothing. #}
     <dl class="traits">
-      {% for k, v in d.sheet.fields.items() if k != "base_seed" and v not in ("none", none, false) %}
-        <div><dt>{{ t("trait." ~ k) if tr.has("trait." ~ k) else k|replace("_", " ") }}</dt><dd>{{ t("common.yes") if v is sameas true else v }}</dd>
-        {% if k == "expression" %}{% for l in d.leans if l.expression == v %}<dd class="muted small">{{ t("player.expression_lean", reasons=lean_reasons(l)) }}</dd>{% endfor %}{% endif %}</div>
+      {% for k, v in d.sheet.fields.items() if v not in ("none", none, false) %}
+        <div><dt>{{ t("trait." ~ k) }}</dt><dd>{{ t("expression." ~ v) if k == "expression" else t("common.yes") if v is sameas true else v }}</dd>
+        {% if k == "expression" and d.expression_reasons %}<dd class="muted small">{{ t("player.expression_lean", reasons=lean_reasons(d.expression_reasons)) }}</dd>{% endif %}</div>
       {% endfor %}
     </dl>
-    {% if p.at_my_club and eyes_round %}<p class="muted small">{{ t("player.eyes_round") }}</p>{% endif %}
+    {% if d.sheet.eyes_round %}<p class="muted small">{{ t("player.eyes_round") }}</p>{% endif %}
     <details class="tech"><summary>{{ t("player.sheet_details") }}</summary>
       <table class="kv small">
-        {% if not d.sheet.man %}{% for k, v in d.sheet.fields.items() if k in trait_tables and v in trait_tables[k] and trait_tables[k][v].words %}
-          <tr><th>{{ t("trait." ~ k) if tr.has("trait." ~ k) else k|replace("_", " ") }}</th><td><code>{{ trait_tables[k][v].words }}</code></td></tr>
-        {% endfor %}{% endif %}
-        <tr><th>{{ t("player.base_seed") }}</th><td>{{ d.sheet.fields.base_seed }}</td></tr>
+        <caption>{{ t("player.sheet_tags") }}</caption>
+        {% for k, words in d.sheet.tags.items() if words %}
+          <tr><th>{{ t("trait." ~ k) }}</th><td><code>{{ words }}</code></td></tr>
+        {% endfor %}
+        <tr><th>{{ t("player.base_seed") }}</th><td>{{ d.sheet.base_seed }}</td></tr>
         <tr><th>{{ t("player.version") }}</th><td>{{ d.sheet.version }} <span class="muted">({{ d.sheet.created_at[:10] }})</span></td></tr>
       </table>
     </details>
   {% else %}
-    <p class="muted">{{ t("player.sheet_later") }}</p>
+    <p class="muted">{{ t("player.sheet_unavailable" if d.sheet_unavailable else "player.sheet_later") }}</p>
   {% endif %}
 </section>
 

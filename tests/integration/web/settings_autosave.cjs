@@ -16,7 +16,7 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
     },
     querySelector() { return { value: "token" }; },
     querySelectorAll(selector) {
-      if (selector === "[data-key]") return [mode, cutoff, theme, ...seg, ...scope, candidates];
+      if (selector === "[data-key]") return [mode, cutoff, theme, ...seg, ...palette, ...scope, candidates];
       if (selector === "[data-min-scope]") return scopeFields;
       if (selector === "[data-step-of]") return [minus, plus];
       if (selector === "[data-age-shift]") return [shiftGroup];
@@ -52,11 +52,16 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
   const preset = input("preset.quality", "medium", true);
   const theme = input("display.theme", "auto");  // Settings' field; the sidebar has none (17d)
   // A row of buttons (Phase 17j): one radio per value, all named as the setting.
-  const segField = fieldBox(() => seg[0]);
-  const seg = ["0", "1", "2"].map((value) => ({
-    name: "personality.weight", value, type: "radio", checked: value === "2", dataset: { default: "2" },
-    closest: (s) => s === "[data-field]" ? segField : null, matches: () => false,
-  }));
+  function segments(name, values, initial) {
+    const field = fieldBox(() => radios[0]);
+    const radios = values.map((value) => ({
+      name, value, type: "radio", checked: value === initial, dataset: { default: initial },
+      closest: (s) => s === "[data-field]" ? field : null, matches: () => false,
+    }));
+    return radios;
+  }
+  const seg = segments("personality.weight", ["0", "1", "2"], "2");
+  const palette = segments("style.palette_mode", ["faithful", "stylized", "free"], "faithful");
   const scope = ["my_club", "my_league", "all"].map((value) => ({
     name: "cutoffs.scope", value, type: "radio", checked: value === "all",
     closest: () => null, matches: () => false,
@@ -68,14 +73,14 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
       classList: { toggle() {} }, querySelectorAll: () => [control],
     };
   });
-  const chooseScope = (value) => {
-    scope.forEach((r) => { r.checked = r.value === value; });
-    for (const fn of listeners) fn({ target: scope.find((r) => r.value === value) });
+  const choose = (radios, value) => {
+    radios.forEach((r) => { r.checked = r.value === value; });
+    for (const fn of listeners) fn({ target: radios.find((r) => r.value === value) });
   };
-  const pick = (value) => {
-    seg.forEach((r) => { r.checked = r.value === value; });
-    for (const fn of listeners) fn({ target: seg.find((r) => r.value === value) });
-  };
+  const chooseScope = (value) => choose(scope, value);
+  const choosePalette = (value) => choose(palette, value);
+  const pick = (value) => choose(seg, value);
+  const segField = seg[0].closest("[data-field]");
   const useDefault = { closest: (s) => (s === "[data-use-default]" ? useDefault : s === "[data-field]" ? segField : null) };
   // A stepper: − and + beside a number with its limits.
   const candidates = {
@@ -163,7 +168,8 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
     vm.runInContext(fs.readFileSync(scriptPath, "utf8"), context, { filename: scriptPath });
   }
   return {
-    mode, cutoff, preset, theme, requests, status, scopeFields, chooseScope, numbers, reloads: () => reloads,
+    mode, cutoff, preset, theme, requests, status, scopeFields, chooseScope, choosePalette,
+    numbers, reloads: () => reloads,
     seg, pick, checked: () => seg.filter((r) => r.checked).map((r) => r.value).join(),
     reset: () => click(useDefault), candidates, minus, plus, step: click, legend, opener, closer, drawer,
     shiftGroup, allDown, allUp, runTimers: () => timers.splice(0).forEach((fn) => fn()),
@@ -305,6 +311,20 @@ async function clubPolicySavesEditsInOrder() {
 
 async function main() {
   await clubPolicySavesEditsInOrder();
+  const appearance = page();
+  appearance.choosePalette("stylized");
+  assert.deepEqual(appearance.requests[0].values, { "style.palette_mode": "stylized" });
+  appearance.requests[0].reply({ parts: {} });
+  await tick();
+  appearance.chooseScope("my_club");
+  assert.equal(appearance.numbers.innerHTML, "1");  // the palette kept the cached counts
+  const syncing = page();
+  syncing.choosePalette("free");
+  syncing.revision("new save");
+  syncing.requests[0].reply({ parts: {} });
+  await tick();
+  syncing.chooseScope("my_club");
+  assert.equal(syncing.numbers.innerHTML, "3");  // the concurrent sync invalidated them
   const otherTab = page();
   otherTab.revision("new save");
   otherTab.chooseScope("my_club");

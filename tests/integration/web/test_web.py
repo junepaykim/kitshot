@@ -395,12 +395,12 @@ def test_player_page_actions(env: Env) -> None:
 def test_player_page_shows_personality_and_what_it_weights(env: Env) -> None:
     text = unescape(env.client.get(f"/players/{STAR}").text)
     # The leans in plain words; the eight attributes folded below them (FEAT-002).
-    assert '<span class="lean">high pressure → confident</span>' in text
+    assert '<span class="lean">high pressure → confident smile</span>' in text
     assert "temperament →" not in text  # low temperament weights nothing
     stats = text[text.index('<details class="stats">') : text.index("</details>")]
     assert "Pressure 17" in stats and "Temperament 4" in stats
     korean = unescape(env.client.get(f"/players/{STAR}", headers=KOREAN_WINDOWS).text)
-    assert '<span class="lean">압박감 대처 높음 → 자신감</span>' in korean
+    assert '<span class="lean">압박감 대처 높음 → 자신감 있는 미소</span>' in korean
     assert "압박감 대처 17" in korean
     mine = env.client.get(f"/players/{MINE}").text
     assert "unknown until the next sync" in mine and 'class="lean"' not in mine
@@ -408,7 +408,7 @@ def test_player_page_shows_personality_and_what_it_weights(env: Env) -> None:
     with closing(env.conn()) as conn:
         set_overrides(conn, {"display.hide_abilities": True}, env.config)
     hidden = unescape(env.client.get(f"/players/{STAR}").text)
-    assert "high pressure → confident" in hidden and "Pressure 17" not in hidden
+    assert "high pressure → confident smile" in hidden and "Pressure 17" not in hidden
     env.drain()  # MINE gets a sheet; at my club the page states the round-eye share
     assert "20% of sharp eyes are drawn round" in env.client.get(f"/players/{MINE}").text
 

@@ -50,8 +50,15 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
     sql = f"""
         SELECT p.unique_id, p.name, c.name, p.pin, j.id, j.status, j.revision, j.kind, j.manual,
                p.age, p.nation, p.female, p.fm_skin_tone, p.fm_hair_colour, p.club_id,
-               p.active_traits_version, c.gender, j.drafts, ms.updated_at,
+               p.at_my_club, p.personality, p.active_traits_version, c.gender, j.drafts,
+               j.traits_version, ms.updated_at,
                (SELECT value FROM settings WHERE key='style.staff_gender'),
+               (SELECT json_group_object(key, value) FROM (SELECT key, value FROM settings
+                WHERE key IN ('style.model', 'style.framing', 'style.palette_mode',
+                              'my_club.round_eyes', 'my_club.banned_traits', 'personality.weight')
+                ORDER BY key)),
+               (SELECT MAX(im.version) FROM images im
+                WHERE im.career_id=p.career_id AND im.unique_id=p.unique_id),
                i.id, i.seed, i.applied_at, i.is_current, CASE WHEN i.is_current THEN i.published_path ELSE i.held END,
                pl.image_id, cp.digest, cp.published,
                (SELECT MAX(h.applied_at) FROM manager_import_history h
@@ -82,12 +89,14 @@ def selection_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
 
 
 def _selection_state(conn: sqlite3.Connection) -> tuple:
+    # Palette-only edits reuse the displayed tier counts, including across live updates.
     return tuple(
         conn.execute(
-            "SELECT (SELECT MAX(id) FROM sync_runs),"
-            " (SELECT finished_at FROM sync_runs ORDER BY id DESC LIMIT 1),"
-            " (SELECT MAX(id) FROM settings_history),"
-            " (SELECT COUNT(*) FROM settings_history WHERE undone = 1)"
+            """SELECT (SELECT MAX(id) FROM sync_runs),
+                      (SELECT finished_at FROM sync_runs ORDER BY id DESC LIMIT 1),
+                      MAX(id), COUNT(*) FILTER (WHERE undone = 1)
+               FROM settings_history
+               WHERE json_remove(after, '$."style.palette_mode"') <> '{}'"""
         ).fetchone()
     )
 

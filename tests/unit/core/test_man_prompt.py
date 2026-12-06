@@ -30,10 +30,12 @@ from kitshot.core.man_prompt import (
     shirt_sentence,
 )
 from kitshot.core.man_traits import LOOKS as MAN_LOOKS
-from kitshot.core.man_traits import ManSheet, sample_man_sheet
+from kitshot.core.man_traits import ManSheet, ManSheetV2, sample_man_sheet
 from kitshot.core.prompt import CONTENT_NEGATIVE, CONTENT_POSITIVE, QUALITY, RATING
+from kitshot.core.settings_values import MyClubSettings
 from kitshot.core.shoot import LOOKS as KIT_LOOKS
-from kitshot.core.shoot import Backdrop, KitLook, Pose
+from kitshot.core.shoot import Backdrop, KitLook, Pose, ResolvedShot
+from kitshot.core.swatch import skin_presentation, swatch_by_id
 from kitshot.core.wardrobe import HELD_PROPS, LOOKS, PROPS, ROLES, dress, outfit_for
 
 SHEET = ManSheet(
@@ -263,3 +265,217 @@ def test_fm_brown_photo_names_both_the_complexion_and_the_seeded_look(framing: s
     prompt = photo_prompt(sheet, 19, HOME, framing=framing).positive
     assert f"brown-skinned {MAN_LOOKS[sheet.look].words}" in prompt
     assert "medium warm brown skin" in prompt
+
+
+def v2_man(mode: str = "free", tone: int = 15) -> ManSheetV2:
+    man = sample_man_sheet("sdxl", 5, 1, palette_mode=mode, fm_skin_tone=tone)
+    assert isinstance(man, ManSheetV2)
+    return replace(
+        man,
+        appearance=replace(
+            man.appearance,
+            swatch_id="free.aqua.2.split" if mode == "free" else "stylized.15.3",
+            skin_step=tone,
+            base_cut="taper fade",
+            texture="curly",
+            fringe="forehead",
+            hair_detail="ahoge",
+            eye_primary="purple",
+            eye_secondary=None,
+            eye_shape="tsurime",
+            sanpaku=True,
+            iris_effect="gradient",
+            pupil_shape="slit",
+            expression="focused",
+            eye_intensity=None,
+        ),
+        hair_style="close fade",
+        greying_from=45,
+        glasses=True,
+        facial_hair="short beard",
+        fm_skin_tone=tone,
+    )
+
+
+COACH = dress(HOME, "coach", "track jacket", "wristwatch")
+OFF_CAMERA = ResolvedShot(
+    "bust",
+    gaze="side",
+    orientation="three_quarter",
+    elevation="above",
+    lean="forward",
+    tilt="head_tilt",
+    gesture="adjust_glasses",
+    role="staff",
+)
+
+
+def test_subject_crop_and_identity_in_the_first_sdxl_chunk() -> None:
+    # Both CLIP tokenizers on Animagine and RealVis encode these exact prefixes in
+    # 66 and 68 tokens respectively, excluding BOS/EOS. Pin their placement offline.
+    sheet = v2_man()
+    ani = anime_prompt(sheet, 32, COACH, OFF_CAMERA)
+    first_tags = (
+        "1boy, solo, male focus, safe, mature male, adult, chest up, portrait, football coach, "
+        "dark skin, medium-dark brown skin, aqua hair, clear aqua hair, split-color hair, "
+        "violet on one side, taper fade, short hair, curly hair, forehead, ahoge, purple eyes"
+    )
+    assert ani.positive.startswith(first_tags)
+    prose = photo_prompt(sheet, 32, COACH, shot=OFF_CAMERA)
+    first_sentences = (
+        "Professional studio photograph of a 32-year-old dark-skinned Central African male "
+        "football coach. The frame starts at mid-chest. The skin appears medium-dark brown "
+        "in neutral light. Beneath natural roots the hair is dyed clear aqua on the left and "
+        "violet on the right. The irises are grey with a violet undertone."
+    )
+    assert prose.positive.startswith(first_sentences)
+    for prompt in (ani, prose):
+        assert "wristwatch" not in prompt.positive
+        assert "looking at viewer" not in prompt.positive and "Pose:" not in prompt.positive
+    for direction in (
+        "three-quarter view",
+        "looking to the side",
+        "from above",
+        "leaning forward",
+        "head tilt",
+        "adjusting eyewear",
+    ):
+        assert direction in terms(ani.positive)
+    for sentence in OFF_CAMERA.sentence_words("he").split(". "):
+        assert sentence in prose.positive
+
+
+@pytest.mark.parametrize("tone", range(20))
+def test_v2_male_skin_uses_one_catalog_projection_in_both_dialects(tone: int) -> None:
+    man = v2_man("stylized", tone)
+    tags = anime_prompt(man, 35, HOME, OFF_CAMERA)
+    expected = skin_presentation(tone, mode="stylized")
+    for token in expected.tags:
+        assert terms(tags.positive).count(token) == 1
+    assert ("pale skin" in terms(tags.positive)) == (tone <= 1)
+    assert ("lightly tanned skin" in tags.positive) == (tone in (8, 9))
+    assert ("pale skin, fair skin" in tags.negative) == (tone >= 12)
+    if 2 <= tone <= 7:
+        assert "fair skin" not in tags.positive
+    for photo, sentence in ((True, expected.photo), (False, expected.illustration)):
+        prose = photo_prompt(man, 35, HOME, shot=OFF_CAMERA, photo=photo)
+        assert sentence in prose.positive
+        assert ("pale skin, fair skin" in prose.negative) == (not photo and tone >= 12)
+
+
+@pytest.mark.parametrize(
+    "skin,dark", [("light brown", False), ("brown", True), ("dark brown", True), ("deep", True)]
+)
+def test_illustration_skin_negative_uses_fallback_when_fm_tone_is_missing(
+    skin: str, dark: bool
+) -> None:
+    man = replace(SHEET, skin=skin)
+    prose = photo_prompt(man, 35, HOME, shot=OFF_CAMERA, photo=False)
+    assert ("pale skin, fair skin" in prose.negative) == dark
+
+
+@pytest.mark.parametrize("mode", ["faithful", "stylized", "free"])
+def test_mode_and_visual_treatment_control_male_art_accents(mode: str) -> None:
+    # Force rare features, including ones a faithful sampler would already rule out.
+    man = v2_man(mode)
+    swatch = swatch_by_id(man.swatch_id)
+    for photo in (False, True):
+        art = mode == "free" and not photo
+        tags = terms(anime_prompt(man, 32, HOME, OFF_CAMERA, photo=photo).positive)
+        assert ("ahoge" in tags) is art and ("cowlick" in tags) is not art
+        assert ("slit pupils" in tags) is art and ("round pupils" in tags) is not art
+        assert ("purple eyes" in tags) is art and ("grey eyes" in tags) is not art
+        if photo:
+            assert ("natural roots" in tags) is (mode == "free")
+            assert any("dyed hair" in tag or "cast" in tag for tag in tags)
+        else:
+            assert all(token in tags for token in swatch.tags)
+        assert "black hair" not in tags and "brown hair" not in tags
+        prose = photo_prompt(man, 32, HOME, shot=OFF_CAMERA, photo=photo).positive
+        assert (swatch.photo if photo else swatch.illustration) in prose
+        assert ("a small natural cowlick" in prose) is not art
+        assert ("ordinary round pupils" in prose) is not art
+        assert ("slender vertical pupils" in prose) is art
+        assert ("realistic photo" in prose) is photo
+        assert "fully clothed" in prose and prose.endswith(ONLY_PERSON)
+
+
+def test_age_changes_hair_and_beard_without_replacing_any_other_v2_axis() -> None:
+    man = v2_man()
+
+    def prompts(age: int) -> tuple[str, str]:
+        return (
+            anime_prompt(man, age, COACH, OFF_CAMERA).positive,
+            photo_prompt(man, age, COACH, shot=OFF_CAMERA).positive,
+        )
+
+    tags, prose = prompts(16)
+    assert "beard" not in tags and "no facial hair" in prose
+    tags, prose = prompts(19)
+    assert "stubble" in tags and "light stubble" in prose
+    tags, prose = prompts(45)
+    assert "greying temples" in tags and "going grey at the temples" in prose
+    assert "aqua hair" in tags and "clear aqua" in prose and "short trimmed beard" in prose
+    tags, prose = prompts(57)
+    assert "grey hair" in tags and "The hair is grey." in prose
+    assert all("aqua" not in p and "violet on the right" not in p for p in (tags, prose))
+    assert "taper fade" in tags and "forehead" in prose
+    man = replace(
+        man,
+        hair_style="shaved",
+        appearance=replace(
+            man.appearance,
+            base_cut="bald",
+            texture="none",
+            fringe="none",
+            hair_detail="none",
+        ),
+    )
+    for age in (16, 45, 57):
+        tags, prose = prompts(age)
+        assert "bald" in tags and "shaved head" in prose
+        for p in (tags, prose):
+            assert not any(term in p for term in ("aqua", "temples", "grey hair", "cowlick"))
+
+
+def test_male_club_rules_clear_only_rounded_tsurime_overlay_and_hidden_glasses() -> None:
+    club = MyClubSettings(frozenset({"glasses"}), round_eyes=1)
+    man = v2_man()
+    shot = ResolvedShot("upper", gaze="away")
+    for shape, rounded in (("tsurime", True), ("jitome", False)):
+        sheet = replace(man, appearance=replace(man.appearance, eye_shape=shape))
+        tags = terms(anime_prompt(sheet, 32, COACH, shot, my_club=club).positive)
+        assert ("round eyes" in tags) == rounded
+        assert ("sanpaku" in tags) != rounded
+        assert "glasses" not in tags and "looking at viewer" not in tags
+        prose = photo_prompt(sheet, 32, COACH, shot=shot, my_club=club).positive
+        assert "glasses" not in prose and ("sliver of white" in prose) != rounded
+    assert "glasses" in terms(anime_prompt(man, 32, COACH, shot).positive)
+    assert "glasses" not in terms(anime_prompt(man, 32, HOME, shot).positive)
+
+
+@pytest.mark.parametrize(
+    "crop,gesture,visible",
+    [
+        ("face", "none", False),
+        ("bust", "none", False),
+        ("bust", "chest", True),
+        ("upper", "none", True),
+        ("waist", "none", True),
+    ],
+)
+def test_every_clothing_projection_uses_both_crop_and_gesture(
+    crop: str,
+    gesture: str,
+    visible: bool,
+) -> None:
+    shot = ResolvedShot(crop, gesture=gesture, role="keeper")
+    sheet = v2_man()
+    for wear, item, allowed in (
+        (KitLook(KEEPER, "track jacket"), "gloves", visible),
+        (HOME, "shorts", crop == "waist"),
+        (KitLook(HOME, "short sleeves", "wristband"), "wristband", crop == "waist"),
+        (COACH, "wristwatch", crop == "waist"),
+    ):
+        assert (item in anime_prompt(sheet, 32, wear, shot.to_pose()).positive) == allowed
+        assert (item in photo_prompt(sheet, 32, wear, shot=shot).positive) == allowed

@@ -5,17 +5,30 @@
 // Hover texts for Kitshot's own words (Phase 12): a group chip says what the group is, and so
 // do a few terms such as auto-update and pinned (data-tip), and each ⓘ (its hidden .tip, which
 // may hold group chips). One floating box, placed by the word inside the window, so no table
-// or card cuts it off and it never widens the page; keyboard focus shows it too.
+// or card cuts it off. Hover or focus shows it. A click or tap keeps it open until dismissed.
 (function hoverTips() {
   const tip = document.createElement("div");
+  tip.id = "hover-tip";
   tip.className = "hover-tip";
   tip.setAttribute("role", "tooltip");
   tip.hidden = true;
   document.body.appendChild(tip);
-  const target = (node) => node.closest("[data-tip], .info");
+  const target = (node) => node && node.closest ? node.closest("[data-tip], .info") : null;
   let current = null;
-  const hide = () => { current = null; tip.hidden = true; };
+  let describedBy = null;
+  let pinned = false;
+  const hide = () => {
+    if (current) {
+      if (describedBy) current.setAttribute("aria-describedby", describedBy);
+      else current.removeAttribute("aria-describedby");
+    }
+    current = null;
+    pinned = false;
+    tip.hidden = true;
+  };
   const show = (el) => {
+    if (el === current) return;
+    hide();
     current = el;
     const source = el.matches(".info") ? el.querySelector(".tip") : null;
     if (source) tip.replaceChildren(...source.cloneNode(true).childNodes);
@@ -31,17 +44,46 @@
     tip.style.left = Math.max(8, left) + "px";
     tip.style.top = Math.max(8, top) + "px";
     tip.style.visibility = "";
+    describedBy = el.getAttribute("aria-describedby");
+    el.setAttribute("aria-describedby", [describedBy, tip.id].filter(Boolean).join(" "));
   };
   document.addEventListener("mouseover", (e) => {
     const el = target(e.target);
-    if (el && el !== current) show(el);
-    else if (!el && current) hide();
+    if (!pinned && el && el !== target(e.relatedTarget)) show(el);
+  });
+  document.addEventListener("mouseout", (e) => {
+    if (current && !pinned && document.activeElement !== current &&
+        target(e.target) === current && target(e.relatedTarget) !== current) hide();
   });
   document.addEventListener("focusin", (e) => {
     const el = target(e.target);
     if (el) show(el);
   });
-  document.addEventListener("focusout", hide);
+  document.addEventListener("focusout", (e) => { if (current === target(e.target)) hide(); });
+  document.addEventListener("click", (e) => {
+    const el = target(e.target);
+    // Chips inside interactive controls leave activation to the enclosing control.
+    if (!el || (!el.matches(".info") && el.closest("a[href], button, label, summary"))) {
+      hide();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (pinned && el === current) hide();
+    else { show(el); pinned = true; }
+  }, true);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && current) {
+      if (pinned || current === document.activeElement || current.contains?.(document.activeElement)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      hide();
+    } else if ((e.key === "Enter" || e.key === " ") && e.target.matches("span.info")) {
+      e.preventDefault();
+      if (!e.repeat) e.target.click();
+    }
+  }, true);
   window.addEventListener("scroll", hide, true);
   // A live update can take the word away under the mouse.
   setInterval(() => { if (current && !current.isConnected) hide(); }, 500);

@@ -195,7 +195,7 @@ class RemoteCompanion:
             "try_claim",
             career=record,
             selected=dataclasses.asdict(job),
-            inputs=dataclasses.asdict(inputs),
+            inputs=inputs.to_wire(),
             active_only=active_only,
             defer_publish=defer_publish,
         )

@@ -13,6 +13,50 @@ probe report on this PC), the bundled catalog, or the fallback kit."""
 
 type RGB = tuple[int, int, int]
 
+CROPS = ("face", "bust", "upper", "waist")
+HELD_PROPS = frozenset({"notebook", "microphone", "clipboard"})
+"""Handheld wardrobe props that occupy the hands for a shot."""
+
+_HIDDEN_PROPS = {
+    "face": HELD_PROPS | {"wristwatch"},
+    "bust": frozenset({"notebook", "clipboard", "wristwatch"}),
+    "upper": frozenset({"wristwatch"}),
+    "waist": frozenset(),
+}
+_RAISED_HAND = frozenset(
+    {
+        "chest",
+        "chin",
+        "cheek",
+        "hair_tuck",
+        "adjust_glasses",
+        "v",
+        "thumbs_up",
+        "salute",
+        "gloves",
+        "raised_fist",
+        "wave",
+        "collar",
+    }
+)
+
+
+def validate_crop(crop: str) -> None:
+    """Check the crop against the portrait clothing vocabulary."""
+    if crop not in CROPS:
+        raise ValueError(f"unknown portrait crop {crop!r}")
+
+
+def prop_visible(prop: str, crop: str) -> bool:
+    """Whether a wardrobe prop fits inside the given crop."""
+    validate_crop(crop)
+    return prop not in _HIDDEN_PROPS[crop]
+
+
+def gloves_in_crop(crop: str, gesture: str | None) -> bool:
+    """A keeper's gloves fit a chest-up frame only when a hand is raised."""
+    return crop in ("upper", "waist") or (crop == "bust" and gesture in _RAISED_HAND)
+
 
 @dataclass(frozen=True, slots=True)
 class Colour:
@@ -92,15 +136,20 @@ class Kit:
     gloves: str | None = None
     goalkeeper: bool = False
 
-    def words(self, *, headshot: bool = False) -> str:
-        """The match kit, with shorts or goalkeeper gloves in the wider shot."""
+    def words(
+        self, *, headshot: bool = False, crop: str | None = None, gesture: str | None = None
+    ) -> str:
+        """Describe the visible match kit. Legacy callers select a headshot or full kit."""
+        if crop is None:
+            crop = "face" if headshot else "waist"
+        validate_crop(crop)
         if self.goalkeeper:
             top = f"goalkeeper, {self.shirt_words()}, long sleeves"
-            extra = self.gloves_words()
+            extra = self.gloves_words() if gloves_in_crop(crop, gesture) else ""
         else:
             top = f"{self.shirt_words()}, short sleeves"
-            extra = self.shorts_words()
-        return f"{top}, {extra}" if extra and not headshot else top
+            extra = self.shorts_words() if crop == "waist" else ""
+        return f"{top}, {extra}" if extra else top
 
     def shirt_words(self) -> str:
         """The shirt alone: colours, pattern and collar."""

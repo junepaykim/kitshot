@@ -160,6 +160,8 @@ def test_open_folder_needs_the_token_and_says_when_it_fails(
 
 
 def test_the_report_is_plain_text_from_the_running_app(log_client: TestClient) -> None:
+    saved = log_client.post("/settings/save", data={"style.palette_mode": "stylized"}).json()
+    assert saved["ok"]
     r = log_client.get("/log/report")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain")
     assert r.headers["cache-control"] == "no-store"
@@ -168,6 +170,7 @@ def test_the_report_is_plain_text_from_the_running_app(log_client: TestClient) -
     for expected in (
         "Graphics card: not asked in this process",
         "Image model: Animagine XL 4.0 (fp16, INT8 UNet blocks); files not checked in this process",
+        "Portrait appearance: stylized",
         "Save watcher: off",
         "Last sync: career.fm at ",
         "Worker log, oldest first (4 line(s)):",

@@ -91,13 +91,14 @@
   const numbers = () => tierSummary && tierSummary.querySelector("[data-tier-numbers]");
   let committedCounts = numbers()?.innerHTML;
   let estimatesValid = true;
+  const affectsEstimates = (el) => el !== scope && el.name !== "style.palette_mode";
   const showEstimate = () => {
     if (!scope || !tierSummary) return;
     const node = numbers();
     if (!node) return;
     const value = read(scope);
     const canPreview = estimatesValid && value !== saved.get(scope.name)
-      && !dirty().some((el) => el !== scope) && !chosen.size && !shifts.size;
+      && !dirty().some(affectsEstimates) && !chosen.size && !shifts.size;
     const preview = canPreview && tierSummary.querySelector(`template[data-scope-preview="${value}"]`);
     node.innerHTML = preview ? preview.innerHTML : committedCounts;
   };
@@ -119,9 +120,8 @@
 
   document.addEventListener("selection:revision", (event) => {
     // A sync or an edit in another window can change the population behind the preview.
-    // Our own in-flight save sends fresh estimates with its committed result.
     const node = numbers();
-    if (node && !saving && event.detail !== node.dataset.selectionRev) invalidateEstimate();
+    if (node && event.detail !== node.dataset.selectionRev) invalidateEstimate();
   });
 
   async function saveDirty() {
@@ -129,7 +129,7 @@
     const picked = new Map(chosen);
     const moved = new Map(shifts);
     if (!fields.length && !picked.size && !moved.size) return true;
-    if (fields.some((el) => el !== scope) || picked.size || moved.size) invalidateEstimate();
+    if (fields.some(affectsEstimates) || picked.size || moved.size) invalidateEstimate();
     say(text("js.saving"));
     const body = new FormData();
     const posted = new Map(fields.map((el) => [el.name, read(el)]));

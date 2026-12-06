@@ -5,18 +5,23 @@ from dataclasses import asdict, replace
 from unittest.mock import Mock
 
 import pytest
-from factories import player, snapshot, staff_member
+from factories import MY_CLUB, player, snapshot, staff_member
 from fakes import FakeRenderer, FakeTagger
 from PIL import Image
 
 from kitshot.core.job_records import JobFilter
 from kitshot.core.kit_values import ClubKits, Kit, KitTable
 from kitshot.core.manager_studio import StudioSettings
+from kitshot.core.settings_values import IMAGE_MODELS
+from kitshot.core.traits import sample_sheet
 from kitshot.persistence import club_queries, jobs, masks, portrait_locks, publication
+from kitshot.persistence.settings import set_override
+from kitshot.persistence.sheet_store import load_man_sheet, load_sheet, select_sheet, store_sheet
 from kitshot.pipeline import manager_portrait as manager
 from kitshot.pipeline import manual, publish
 from kitshot.pipeline.custom_portraits import clear_portrait, set_portrait
 from kitshot.pipeline.draw_files import job_from_wire
+from kitshot.pipeline.portrait_setup import studio_preview
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import Worker
 
@@ -468,13 +473,171 @@ def test_studio_draw_refusals_and_atomic_queue(conn, world):
     assert club_queries.studio_settings(conn, c.id, UID) == StudioSettings("man", "새 모습")
 
 
+@pytest.mark.parametrize(
+    ("drafts", "gender", "model"),
+    [(2, "woman", "realvis"), (3, "man", "animagine"), (4, "man", "zimage_turbo")],
+)
+def test_varied_studio_preview_drafts_and_detail_share_one_composition(
+    conn, world, drafts, gender, model
+):
+    career, settings = world
+    settings = replace(
+        settings,
+        style=replace(settings.style, model=model, framing="varied", palette_mode="free"),
+        groups=replace(settings.groups, a=replace(settings.groups.a, detail="smaller")),
+    )
+    studio = StudioSettings(gender, outfit_prompt="", appearance_prompt="")
+    manager.draw_drafts(conn, career.id, UID, studio, drafts, settings)
+    renderer = FakeRenderer(model)
+    renderer.detail = Mock(wraps=renderer.detail)
+    worker = Worker(
+        conn,
+        settings,
+        KitTable({}, ClubKits(Kit(("red",)), Kit(("green",)))),
+        career,
+        renderer_factory=lambda _: renderer,
+        tagger_factory=lambda: FakeTagger(default="boy" if gender == "man" else "pass"),
+        fm_check=lambda: False,
+    )
+    preview = worker.preview(JobFilter(), 1)[0]
+    shot = preview.shot
+    assert shot.role == "studio" and shot.mode == "free"
+    assert shot.crop in {"bust", "upper", "waist"}
+    words = (
+        shot.tag_words()
+        if model == "animagine"
+        else shot.sentence_words("he" if gender == "man" else "she")
+    )
+    assert words in preview.prompt.positive
+    assert ("looking at viewer" in preview.prompt.positive) == (
+        model == "animagine" and shot.gaze == "viewer"
+    )
+    outcome = worker.run_job(preview.job)
+    assert renderer.prompts == [preview.prompt] * drafts
+    assert renderer.trips == [[preview.prompt]]
+    assert renderer.detail.call_count == 1 and renderer.detail.call_args.args[1] == preview.prompt
+    row = conn.execute(
+        "SELECT prompt, negative_prompt, render, check_result FROM images WHERE id=?",
+        (outcome.image_id,),
+    ).fetchone()
+    assert (row["prompt"], row["negative_prompt"]) == (
+        preview.prompt.positive,
+        preview.prompt.negative,
+    )
+    render = json.loads(row["render"])
+    assert render["appearance_prompt"] == render["outfit_prompt"] == ""
+    assert all(render["shot"][k] == v for k, v in shot.context().items())
+    seeds = [candidate["seed"] for candidate in json.loads(row["check_result"])["candidates"]]
+    assert len(set(seeds)) == drafts
+    assert [seed for kind, seed in renderer.calls if kind == "render"] == seeds
+
+
+@pytest.mark.parametrize("framing", ["face", "varied"])
+@pytest.mark.parametrize(
+    ("model", "gender"),
+    [("animagine", "woman"), ("realvis", "man"), ("zimage_turbo", "woman"), ("imagine_xl", "man")],
+)
+def test_studio_preview_before_queue_matches_worker_and_saved_draw(
+    conn, world, monkeypatch, model, gender, framing
+):
+    if model == "imagine_xl":
+        monkeypatch.setitem(
+            IMAGE_MODELS,
+            model,
+            replace(
+                IMAGE_MODELS["animagine"],
+                name="Imagine XL",
+                repo="fixture/imagine-xl",
+                dialect="sentences",
+            ),
+        )
+    career, settings = world
+    settings = replace(
+        settings, style=replace(settings.style, model=model, framing=framing, palette_mode="free")
+    )
+    colours = ClubKits(Kit(("red",), trim="white"), Kit(("green",)))
+    kits = KitTable({MY_CLUB: colours}, colours)
+    worker = Worker(
+        conn,
+        settings,
+        kits,
+        career,
+        renderer_factory=FakeRenderer,
+        tagger_factory=lambda: FakeTagger(default="boy" if gender == "man" else "pass"),
+        fm_check=lambda: False,
+    )
+    studio = StudioSettings(gender)
+    changes = conn.total_changes
+    preview = studio_preview(conn, career, UID, studio, settings, kit=kits.kit_for(MY_CLUB, False))
+    assert conn.total_changes == changes
+    assert preview.gender == gender
+    assert set(preview.appearance_defaults) == {"woman", "man"}
+    assert preview.appearance_defaults[gender] == preview.appearance_prompt
+    assert preview.appearance_prompt and preview.outfit_prompt
+    assert bool(preview.prompt.negative) == IMAGE_MODELS[model].negative
+    assert (preview.setup.shot.crop == "face") == (framing == "face")
+
+    manager.draw_drafts(conn, career.id, UID, studio, 2, settings)
+    queued = worker.preview(JobFilter(), 1)[0]
+    assert queued.prompt == preview.prompt
+    assert queued.shot == preview.setup.shot
+    outcome = worker.run_job(queued.job)
+    assert outcome.held and worker.renderer.prompts == [preview.prompt] * 2
+    row = conn.execute(
+        "SELECT version, model, prompt, negative_prompt, render FROM images WHERE id=?",
+        (outcome.image_id,),
+    ).fetchone()
+    assert row["version"] == preview.version == 1
+    assert row["model"] == IMAGE_MODELS[model].repo
+    assert (row["prompt"], row["negative_prompt"]) == (
+        preview.prompt.positive,
+        preview.prompt.negative,
+    )
+    record = json.loads(row["render"])
+    assert record["appearance_prompt"] == preview.appearance_prompt
+    assert record["outfit_prompt"] == preview.outfit_prompt
+    assert record["gender"] == gender
+    assert record["shot"].items() >= preview.setup.shot.context().items()
+
+
+def test_studio_glasses_follow_current_club_on_the_same_stored_face(conn, studio_worker):
+    worker, _, _ = studio_worker
+    career = worker.career
+    worker.settings = replace(
+        worker.settings,
+        my_club=replace(worker.settings.my_club, banned_traits=frozenset({"glasses"})),
+    )
+    saved = replace(
+        sample_sheet(career.key, UID, 3, manager=True, palette_mode="stylized"), accessory="glasses"
+    )
+    store_sheet(conn, career.id, UID, 3, saved)
+    select_sheet(conn, career.id, UID, 3)
+    studio = StudioSettings("woman")
+    manager.draw_drafts(conn, career.id, UID, studio, 2, worker.settings)
+    kit = worker.kits.kit_for(MY_CLUB, False)
+
+    for at_my_club in (False, True, False):
+        conn.execute("UPDATE players SET at_my_club=? WHERE unique_id=?", (at_my_club, UID))
+        fields = studio_preview(conn, career, UID, studio, worker.settings, kit=kit)
+        queued = worker.preview(JobFilter(), 1)[0]
+        assert queued.sheet == saved
+        assert ("glasses" in fields.appearance_prompt) == (not at_my_club)
+        assert ("glasses" in queued.prompt.positive) == (not at_my_club)
+        assert fields.prompt == queued.prompt
+
+
 def test_studio_worker_choice_and_history(conn, studio_worker):
     w, renderer, tagger = studio_worker
     c, s = w.career, w.settings
 
     def draft(look, *, new_face=False):
+        preview = studio_preview(
+            conn, c, UID, look, s, kit=w.kits.kit_for(MY_CLUB, False), new_face=new_face
+        )
         manager.draw_drafts(conn, c.id, UID, look, 3, s, new_face=new_face)
-        return w.preview(JobFilter(), 1)[0]
+        queued = w.preview(JobFilter(), 1)[0]
+        assert (queued.prompt, queued.shot) == (preview.prompt, preview.setup.shot)
+        return queued
 
     look = StudioSettings("man", outfit_prompt="감색 재킷")
     first = draft(look)
@@ -494,12 +657,8 @@ def test_studio_worker_choice_and_history(conn, studio_worker):
     assert im["held"] == "studio" and not im["is_current"] and not im["published_path"]
     assert im["applied_at"] is None
     assert not publication.worker_due(conn)
-    assert (
-        conn.execute(
-            "SELECT active_traits_version FROM players WHERE unique_id=?", (UID,)
-        ).fetchone()[0]
-        is None
-    )
+    selected_version = "SELECT active_traits_version FROM players WHERE unique_id=?"
+    assert conn.execute(selected_version, (UID,)).fetchone()[0] is None
     render, check = json.loads(im["render"]), json.loads(im["check_result"])
     assert "hair_colour" not in check["result"]["traits"]
     assert "facial_hair" not in check["result"]["traits"]
@@ -516,9 +675,13 @@ def test_studio_worker_choice_and_history(conn, studio_worker):
             conn, c.id, key, uid, img, 0, index, s, expected_current=expected
         )
 
+    # A setting edited while reviewing a draft applies only to the next new face.
+    edited = set_override(conn, "style.palette_mode", "free", s.defaults_path)
+    w.settings = s = replace(s, style=replace(s.style, palette_mode=edited.style.palette_mode))
     with pytest.raises(manual.ManualError) as failed:
         choose(im["id"], 1, None)
     assert failed.value.code == "candidate_failed"
+    assert conn.execute(selected_version, (UID,)).fetchone()[0] is None
     with pytest.raises(manual.CareerChanged):
         choose(im["id"], 0, None, key="wrong")
     with pytest.raises(manual.ManualError) as wrong_person:
@@ -527,6 +690,9 @@ def test_studio_worker_choice_and_history(conn, studio_worker):
     cards = club_queries.human_managers(conn, c.id, s.paths.data_dir, uid=UID)
     assert [a["index"] for a in cards[0]["drafts_tab"][0]["candidates"]] == [0, 2]
     choose(im["id"], check["chosen"]["index"], None)
+    assert load_sheet(conn, c.id, UID) == (1, first.sheet)
+    assert load_man_sheet(conn, c.id, UID, 1) == first.man
+    assert first.man.palette_mode == "faithful"
     assert image(im["id"])["master_path"] == im["master_path"]
     assert image(im["id"])["applied_at"] == image(im["id"])["restored_at"] is not None
     assert manager.publication_state(conn, s, c, UID).state == "published"
@@ -546,6 +712,7 @@ def test_studio_worker_choice_and_history(conn, studio_worker):
     assert json.loads(image(unchosen.image_id)["render"])["reference"] is None
     second = draft(look, new_face=True)
     assert second.job.kind == "reroll"
+    assert second.man.palette_mode == "free"
     next_id = w.run_job(second.job).image_id
     assert all(ref is None for ref in renderer.references)
     assert image(im["id"])["is_current"] and not image(next_id)["is_current"]
@@ -563,9 +730,7 @@ def test_studio_worker_choice_and_history(conn, studio_worker):
     assert portrait_locks.image_id(conn, c.id, UID) == next_id
     assert manager.publication_state(conn, s, c, UID).state == "published"
     assert (
-        conn.execute(
-            "SELECT active_traits_version FROM players WHERE unique_id=?", (UID,)
-        ).fetchone()[0]
+        conn.execute(selected_version, (UID,)).fetchone()[0]
         == picked["traits_version"]
         != im["traits_version"]
     )
@@ -754,8 +919,7 @@ def test_global_presets(conn, world):
 
 def test_legacy_manager_appearance_defaults_follow_the_applied_sheet(conn, world):
     from kitshot.core.man_traits import sample_man_sheet
-    from kitshot.core.traits import sample_sheet
-    from kitshot.persistence.sheet_store import manager_appearance_defaults, store_sheet
+    from kitshot.persistence.sheet_store import manager_appearance_defaults
 
     career, settings = world
     fields = {"age": 35, "nation": None, "fm_hair_colour": None, "fm_skin_tone": None}

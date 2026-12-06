@@ -9,8 +9,9 @@ from fakes import BACKDROPS, backdrop
 from fakes import figure as figure_on
 from PIL import Image, ImageDraw
 
-from kitshot.core.man_traits import ManSheet
-from kitshot.core.traits import CharacterSheet
+from kitshot.core.man_traits import GREY_AFTER_YEARS, ManSheet, ManSheetV2, sample_man_sheet
+from kitshot.core.shoot import ResolvedShot
+from kitshot.core.traits import CharacterSheet, CharacterSheetV2, sample_sheet
 from kitshot.datasource.kits import Kit
 from kitshot.persistence.settings import MyClubSettings
 from kitshot.render import quality_checks as qc
@@ -370,3 +371,160 @@ def test_optional_content_check_preserves_portrait_quality_and_tagger_data(
     two = TagResult(sensitive.ratings, {**detected, "multiple views": 0.95})
     assert "multiple views" in check(two, expect, 0.03).failures[0]
     assert check(sensitive, expect, 0.3).failures == ("head starts 30% down the picture",)
+
+
+WOMAN_V2 = sample_sheet("qc", 17, 1, palette_mode="free")
+MAN_V2 = sample_man_sheet("qc", 17, 1, palette_mode="free")
+assert isinstance(WOMAN_V2, CharacterSheetV2) and isinstance(MAN_V2, ManSheetV2)
+
+
+@pytest.mark.parametrize(
+    ("swatch_id", "alias"),
+    [
+        ("stylized.5.7", "colored inner hair"),
+        ("stylized.1.7", "streaked hair"),
+        ("stylized.1.8", "gradient hair"),
+        ("free.aqua.1.split", "split-color hair"),
+        ("free.aqua.1.solid", None),
+    ],
+)
+@pytest.mark.parametrize("photo", [False, True])
+def test_only_visible_swatch_accents_break_ties(
+    swatch_id: str, alias: str | None, photo: bool
+) -> None:
+    mode = swatch_id.split(".")[0]
+    identity = replace(WOMAN_V2.appearance, swatch_id=swatch_id, palette_mode=mode, base_cut="bob")
+    woman = replace(WOMAN_V2, appearance=identity)
+    man = replace(MAN_V2, appearance=identity, hair_style="side parting")
+    expected = {alias} if alias and (mode == "free" or not photo) else None
+    assert expectation(woman, KIT, photo=photo).tiebreak.get("hair_accent") == expected
+    assert man_expectation(man, 20, KIT, photo=photo).tiebreak.get("hair_accent") == expected
+
+
+def test_hair_accents_follow_actual_age_and_shaving() -> None:
+    identity = replace(MAN_V2.appearance, base_cut="undercut", swatch_id="free.grey.1.split")
+    man = replace(MAN_V2, appearance=identity, hair_colour="grey", hair_style="undercut")
+    grey_at = man.greying_from + GREY_AFTER_YEARS
+    assert man_expectation(man, grey_at - 1, KIT).tiebreak["hair_accent"] == {"split-color hair"}
+    assert "hair_accent" not in man_expectation(man, grey_at, KIT).tiebreak
+
+    bald = replace(identity, base_cut="bald", hair_family=None)
+    shaved = replace(man, appearance=bald, hair_style="shaved")
+    assert "hair_accent" not in man_expectation(shaved, 20, KIT).tiebreak
+    assert "hair_accent" not in expectation(replace(WOMAN_V2, appearance=bald), KIT).tiebreak
+
+
+@pytest.mark.parametrize(
+    ("primary", "iris", "pupil", "art", "grounded"),
+    [
+        ("aqua", "plain", "slit", {"aqua eyes", "slit pupils"}, set()),
+        ("purple", "heterochromia", "plain", {"purple eyes", "heterochromia"}, {"heterochromia"}),
+        ("grey", "plain", "ringed", {"grey eyes"}, {"grey eyes"}),
+        ("dark brown", "plain", "plain", set(), set()),
+        ("amber", "plain", "plain", set(), set()),
+        ("golden", "gradient", "plain", set(), set()),
+    ],
+)
+def test_eye_evidence_respects_the_rendered_gender_and_model(
+    primary: str, iris: str, pupil: str, art: set[str], grounded: set[str]
+) -> None:
+    for mode, solid in (("free", "free.grey.1.solid"), ("stylized", "stylized.6.1")):
+        identity = replace(
+            WOMAN_V2.appearance,
+            palette_mode=mode,
+            swatch_id=solid,
+            eye_primary=primary,
+            eye_secondary="blue" if iris == "heterochromia" else None,
+            iris_effect=iris,
+            pupil_shape=pupil,
+        )
+        woman = replace(WOMAN_V2, appearance=identity)
+        man = replace(MAN_V2, appearance=identity)
+        for expect, wanted in (
+            (expectation(woman, KIT), art),
+            (expectation(woman, KIT, photo=True), grounded),
+            (man_expectation(man, 30, KIT), art if mode == "free" else grounded),
+            (man_expectation(man, 30, KIT, photo=True), grounded),
+        ):
+            assert frozenset().union(*expect.tiebreak.values()) == wanted
+
+
+@pytest.mark.parametrize(
+    ("crop", "gesture", "alias"),
+    [
+        ("upper", "raised_fist", "raised fist"),
+        ("upper", "crossed", "crossed arms"),
+        ("waist", "hips", "hands on own hips"),
+        ("waist", "behind", "arms behind back"),
+        ("upper", "ball", "holding ball"),
+        ("bust", "v", "v"),
+        ("bust", "thumbs_up", "thumbs up"),
+        ("upper", "wave", "waving"),
+        ("upper", "collar", None),
+        ("upper", "towel", None),
+        ("bust", "hair_tuck", None),
+        ("bust", "adjust_glasses", None),
+        ("face", "none", None),
+    ],
+)
+def test_shot_tiebreak_uses_only_selected_gesture_aliases(
+    crop: str, gesture: str, alias: str | None
+) -> None:
+    shot = ResolvedShot(crop, gesture=gesture, orientation="three_quarter", gaze="away")
+    for expect in (expectation(SHEET, KIT, shot=shot), man_expectation(MAN, 30, KIT, shot=shot)):
+        assert expect.tiebreak == ({"gesture": {alias}} if alias else {})
+
+
+@pytest.mark.parametrize("prop", ["microphone", "notebook", "clipboard"])
+def test_held_prop_aliases_count_as_one_group(prop: str) -> None:
+    shot = ResolvedShot("upper", role="media", prop=prop)
+    for expect in (expectation(SHEET, KIT, shot=shot), man_expectation(MAN, 30, KIT, shot=shot)):
+        assert expect.tiebreak == {"prop": {prop, f"holding {prop}"}}
+
+
+@pytest.mark.parametrize("shot", [None, ResolvedShot("face")])
+def test_optional_face_evidence_keeps_existing_scores_checks_and_json(
+    shot: ResolvedShot | None,
+) -> None:
+    identity = replace(
+        WOMAN_V2.appearance, eye_primary="aqua", pupil_shape="slit", iris_effect="plain"
+    )
+    woman = replace(WOMAN_V2, eye_colour="blue", appearance=identity)
+    man = replace(MAN_V2, appearance=identity)
+    for expect, subject in (
+        (expectation(woman, KIT, framing="face", shot=shot), tags),
+        (man_expectation(man, 30, KIT, shot=shot), man_tags),
+    ):
+        assert "pupil_shape" in expect.tiebreak and "gesture" not in expect.tiebreak
+        original = replace(expect, tiebreak={})
+        missing = check(subject(), expect, 0.03)
+        assert missing.passed and missing.tiebreak == 0
+        for read in (subject(), subject(aqua_eyes=0.78, slit_pupils=0.8), subject(solo=0)):
+            # Aqua already contributes to the woman's legacy blue-eye rank.
+            result = check(read, expect, 0.03)
+            baseline = check(read, original, 0.03)
+            assert replace(result, tiebreak=0.0) == baseline
+            assert result.to_json(read) == baseline.to_json(read)
+            assert "tiebreak" not in result.to_json()
+
+
+def test_best_uses_mean_optional_evidence_after_an_exact_passing_score_tie() -> None:
+    identity = replace(
+        WOMAN_V2.appearance,
+        swatch_id="free.blue.1.inner",
+        base_cut="bob",
+        eye_primary="brown",
+        iris_effect="plain",
+        pupil_shape="plain",
+    )
+    shot = ResolvedShot("upper", role="media", prop="microphone")
+    expect = expectation(replace(WOMAN_V2, appearance=identity), KIT, shot=shot)
+    missing = check(tags(), expect, 0.03)
+    matched = check(
+        tags(colored_inner_hair=0.2, holding_microphone=0.4, microphone=0.8), expect, 0.03
+    )
+    assert matched.tiebreak == pytest.approx((0.2 + 0.8) / 2)
+    assert missing.score == matched.score and missing.traits == matched.traits
+    assert best([missing, matched, matched]) == 1
+    assert best([replace(missing, score=matched.score + 1e-12), matched]) == 0
+    assert best([missing, replace(matched, passed=False)]) == 0
