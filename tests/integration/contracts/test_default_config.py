@@ -38,15 +38,15 @@ def test_the_users_cutoff_table():
     """The user's table (2026-11-20, "at least" 2026-11-21, new numbers 2026-11-22): Detailed my
     league CA or PA top 2.5%, everywhere CA 165 or PA 180; Standard my league CA or PA top 12%,
     the league above CA top 15%, a continental competition CA top 30%, everywhere CA 145 or PA
-    160; Light my league CA top 80%, the league above CA top 50% (on) and the league below CA top
+    160; Light my league CA top 60%, the league above CA top 25% (on) and the league below CA top
     50% (off), each its own switch; no global cut."""
     c = load()["cutoffs"]
     assert c["mode"] == "auto"
     assert (c["light_above"], c["light_below"]) == (True, False)
     assert "adjacent_light" not in c
     assert c["share"] == {
-        "a_ca": 2.5, "a_pa": 2.5, "b_ca": 12.0, "b_pa": 12.0, "c_ca": 80.0, "c_pa": "-",
-        "above_b_ca": 15.0, "above_c_ca": 50.0, "below_c_ca": 50.0, "continental_b_ca": 30.0,
+        "a_ca": 2.5, "a_pa": 2.5, "b_ca": 12.0, "b_pa": 12.0, "c_ca": 60.0, "c_pa": "-",
+        "above_b_ca": 15.0, "above_c_ca": 25.0, "below_c_ca": 50.0, "continental_b_ca": 30.0,
     }  # fmt: skip
     assert c["everywhere"] == {
         "a_ca": 165, "a_pa": 180, "b_ca": 145, "b_pa": 160, "c_ca": "-", "c_pa": "-",

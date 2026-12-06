@@ -105,19 +105,20 @@ academy_alumni = true
 
 [cutoffs.share]
 # My league's cells in auto mode (percent, one decimal, or "-"). Detailed and Standard lowered
-# from 6/3% and 40/20% (user, 2026-11-22: "around top 2.5% and top 12%").
+# from 6/3% and 40/20% (user, 2026-11-22: "around top 2.5% and top 12%"). Light lowered from
+# 80% here and 50% in the league above to 60% and 25% (user, 2026-12-03: fewer Light pictures).
 a_ca = 2.5
 a_pa = 2.5
 b_ca = 12.0
 b_pa = 12.0
-c_ca = 80.0
+c_ca = 60.0
 c_pa = "-"
 # The league above mine, the league below (each a level of my pyramid as the save's own rules
 # list it; parallel divisions share a level; where the rules do not place my league there is no
 # league above or below, and their cells show as off) and the continental competitions my club
 # plays in.
 above_b_ca = 15.0
-above_c_ca = 50.0                   # only while light_above is on
+above_c_ca = 25.0                   # only while light_above is on
 below_c_ca = 50.0                   # only while light_below is on
 continental_b_ca = 30.0
 

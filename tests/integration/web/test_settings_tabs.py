@@ -210,19 +210,19 @@ def test_the_cutoffs_tab_shows_live_values_counts_and_the_leagues(client: TestCl
     )
     assert "CA 165+ or PA 180+" in page
 
-    # Light: top 80% is CA 80+ (four players: CA 80-110, the rest are Detailed or Standard by
-    # PA 160+ and 180+ everywhere); top 40% is CA 120+ (none left).
+    # Light: top 60% is CA 100+ (two players: CA 100 and 110, the rest are Detailed or Standard
+    # by PA 160+ and 180+ everywhere); top 40% is CA 120+ (none left).
     data = autosave(client, **{"cutoffs.share.c_ca": "40"})
     assert data["ok"] and data["changed"]
     assert data["effective"]["cutoffs.share.c_ca"] == "≈ CA 120+"
-    assert "Light 4 → 0" in data["message"]
+    assert "Light 2 → 0" in data["message"]
     summary = data["parts"]["tier-summary"]
-    assert re.search(r'Light</span>\s*<span class="muted">4</span> → <strong>0</strong>', summary)
+    assert re.search(r'Light</span>\s*<span class="muted">2</span> → <strong>0</strong>', summary)
     undone = client.post("/settings", data={"action": "undo"})
     assert undone.status_code == 303
     page = unescape(client.get("/settings/advanced").text)
-    assert 'data-effective="cutoffs.share.c_ca">≈ CA 80+' in page
-    assert re.search(r"Light</span>\s*<strong>4</strong>", page)
+    assert 'data-effective="cutoffs.share.c_ca">≈ CA 100+' in page
+    assert re.search(r"Light</span>\s*<strong>2</strong>", page)
 
 
 def test_hidden_ca_and_pa_leave_no_cut_number_and_no_pa_of_who_moved(client: TestClient) -> None:
@@ -230,7 +230,7 @@ def test_hidden_ca_and_pa_leave_no_cut_number_and_no_pa_of_who_moved(client: Tes
     or PA, so none shows; the recent changes list who moved by name, without their PA. It is on
     System, under Language and look, and the page loads again once it changes."""
     assert load_settings(defaults_path=DEFAULTS_PATH).display.hide_abilities is True
-    assert autosave(client, **{"cutoffs.share.c_ca": "40"})["ok"]  # four players move
+    assert autosave(client, **{"cutoffs.share.c_ca": "40"})["ok"]  # two players move
     page = unescape(client.get("/settings/advanced").text)
     assert '<th class="num">PA</th>' in page
     display = page[page.index('id="section-display"') :].split("</fieldset>")[0]

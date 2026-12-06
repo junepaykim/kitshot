@@ -269,7 +269,7 @@ measured again at every sync, so they follow promotion and relegation by themsel
 |---|---|---|---|---|
 | **Detailed (A)** | Your first team and your staff; the top 2.5% of your league by CA or by PA; anyone with CA 165+ or PA 180+ | best of 3 | yes | 1024 px |
 | **Standard (B)** | Your youth teams and the players you loaned out; your academy graduates after they leave; the top 12% of your league by CA or by PA; the top 15% of the league above by CA; the top 30% of a continental competition your club plays in; anyone with CA 145+ or PA 160+; journalists from your club's country and your press officers | 1 | no | 768 px |
-| **Light (C)** | The top 80% of your league by CA, so most of the players you meet on match day have a face; the top 50% of the league above (the league below can be switched on too); the other clubs' managers in your league who have no photo | 1 | no | 512 px |
+| **Light (C)** | The top 60% of your league by CA, so most of the players you meet on match day have a face; the top 25% of the league above (the league below can be switched on too); the other clubs' managers in your league who have no photo | 1 | no | 512 px |
 | none | Everyone else | no picture, unless you pick them by hand in the web UI | | |
 
 A player takes the highest group any rule gives. Pictures are square by default, or 3:4

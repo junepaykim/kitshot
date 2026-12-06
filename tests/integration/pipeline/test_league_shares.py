@@ -209,19 +209,38 @@ def test_protected_newgens_do_not_set_other_players_share_cutoffs(conn: sqlite3.
 def test_the_default_shares_pick_by_league(conn: sqlite3.Connection) -> None:
     world(conn)
     # My league's 9 candidates, CA 55-95: top 2.5% is rank 1 (CA 95), top 12% rank 2 (CA 90),
-    # top 80% rank 8 (CA 60); PA 105-145: top 2.5% PA 145, top 12% rank 2 (PA 140).
+    # top 60% rank 6 (CA 70); PA 105-145: top 2.5% PA 145, top 12% rank 2 (PA 140).
     g = groups(conn)
     assert [g[NEWGEN + i] for i in range(1, 10)] == [
-        None, "c", "c", "c", "c", "c", "c", "b", "a",
+        None, None, None, "c", "c", "c", "c", "b", "a",
     ]  # fmt: skip
     # The league above: top 15% of 10 is rank 2 (CA 90), so CA 90 and 95 are B; Light for the
-    # league above is on by default: top 50% is rank 5 (CA 75), so CA 75-85 are C.
-    assert [g[NEWGEN + 100 + i] for i in range(10)] == [None] * 5 + ["c"] * 3 + ["b", "b"]
+    # league above is on by default: top 25% is rank 3 (CA 85), so only CA 85 is C.
+    assert [g[NEWGEN + 100 + i] for i in range(10)] == [None] * 7 + ["c"] + ["b", "b"]
     assert all(g[NEWGEN + 200 + i] is None for i in range(10))  # Light below: off by default
     reasons = json.loads(
         conn.execute("SELECT reasons FROM players WHERE unique_id = ?", (NEWGEN + 9,)).fetchone()[0]
     )
     assert reasons == ["newgen in my league, CA 95 (top 2.5%: 95+)"]  # CA's rule, then PA's
+
+
+def test_saved_light_shares_win_over_the_defaults(conn: sqlite3.Connection) -> None:
+    """FEAT-012 lowered Light to 60% here and 25% above; a share the user saved stays, so
+    the old 80% and 50% saved by hand pick as before."""
+    world(conn)
+    history.save(conn, {"cutoffs.share.c_ca": 80.0, "cutoffs.share.above_c_ca": 50.0})
+    assert read_overrides(conn) == {
+        "cutoffs.share.c_ca": 80.0,
+        "cutoffs.share.above_c_ca": 50.0,
+    }
+    g = groups(conn)
+    # top 80% of 9 is rank 8 (CA 60); top 50% of the 10 above is rank 5 (CA 75).
+    assert [g[NEWGEN + i] for i in range(1, 10)] == [
+        None, "c", "c", "c", "c", "c", "c", "b", "a",
+    ]  # fmt: skip
+    assert [g[NEWGEN + 100 + i] for i in range(10)] == [None] * 5 + ["c"] * 3 + ["b", "b"]
+    world(conn)
+    assert groups(conn) == g  # a later sync keeps them
 
 
 def test_a_share_change_reclassifies_without_a_new_save_and_one_undo_restores(
@@ -308,7 +327,7 @@ def test_auto_manual_auto_is_one_change_each_and_picks_the_same_people(
         "cutoffs.manual.a_pa": 145,
         "cutoffs.manual.b_ca": 90,
         "cutoffs.manual.b_pa": 140,
-        "cutoffs.manual.c_ca": 60,
+        "cutoffs.manual.c_ca": 70,
         "cutoffs.manual.c_pa": "-",
     }
     assert groups(conn) == auto and out.report is not None and out.report.changed_total == 0
