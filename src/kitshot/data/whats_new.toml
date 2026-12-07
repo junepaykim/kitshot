@@ -4,6 +4,59 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "0.5.0"
+
+[release.en]
+summary = [
+  "Automatic portrait history cleanup",
+  "More varied faces and framing",
+  "AMD Radeon support (experimental)",
+]
+new = [
+  "Portrait history — Kitshot keeps each person's current and previous versions as originals. See cleanup progress and space freed in Settings → Advanced → Storage, and use Clean up now or Retry.",
+  "AMD Radeon (experimental) — On Windows, owners of a Radeon RX 9070, 9060, 7900, 7800/7700 or 7600 can try AMD's ROCm build.",
+  "Model file folder — Choose the folder or drive for downloaded model files from the dashboard or Settings → Storage.",
+]
+improved = [
+  "More varied looks — Hair, eye and skin colours vary more by gender and role, with more expressions and eye details.",
+  "Poses and camera angles now fit the chosen framing, so people are no longer cut off at the edge of the picture.",
+  "FM appearance setting — Choose Faithful, Stylized or Free to set how closely new faces follow FM's hair and eye colours. Existing faces keep their current look.",
+  "Thumbnail previews now use at most 128 MB and clean up after themselves.",
+]
+fixed = [
+  "Fixed an issue with update checks and downloads on some Windows PCs.",
+]
+notes = [
+  "Kitshot upgrades its local database on first launch. To return to 0.4.2 or earlier, you’ll need a database backup from before the update.",
+  "Portrait history from before this update is sorted in the background. If Kitshot can't tell whether someone was in the first team, their history is held, and you can choose what to do for each person in Settings → Advanced → Storage.",
+]
+
+[release.ko]
+summary = [
+  "초상화 기록 자동 정리",
+  "더 다양해진 얼굴과 구도",
+  "AMD Radeon 실험 지원",
+]
+new = [
+  "초상화 기록 — 사람마다 지금 버전과 바로 전 버전을 원본 그대로 둡니다. 설정 → 고급 → 저장 공간에서 정리 현황과 확보한 공간을 보고, ‘지금 정리’나 ‘다시 시도’를 누를 수 있습니다.",
+  "AMD Radeon 실험 지원 — Windows에서 Radeon RX 9070, 9060, 7900, 7800/7700, 7600 사용자는 AMD ROCm 버전을 써 볼 수 있습니다.",
+  "모델 파일 폴더 지정 — 대시보드나 설정 → 저장 공간에서 모델 파일을 받을 폴더나 드라이브를 바꿀 수 있습니다.",
+]
+improved = [
+  "더 다양한 외모 — 성별과 역할에 따라 머리·눈·피부색이 더 다양해지고, 표정과 눈 묘사가 늘었습니다.",
+  "포즈와 카메라 각도가 선택한 구도에 맞춰져 인물이 화면 밖으로 잘리지 않습니다.",
+  "‘FM 외형 반영’ 설정 — 원본 충실·스타일 보정·미반영 중에서 새 얼굴이 FM의 머리·눈 색을 얼마나 따를지 고를 수 있습니다. 기존 얼굴은 지금 모습을 유지합니다.",
+  "미리보기 이미지는 최대 128MB만 쓰고 스스로 정리됩니다.",
+]
+fixed = [
+  "일부 Windows PC에서 업데이트 확인과 다운로드 관련된 이슈를 수정했습니다.",
+]
+notes = [
+  "처음 실행할 때 Kitshot의 로컬 데이터베이스가 업그레이드됩니다. 0.4.2 이하로 돌아가려면 업데이트 전 데이터베이스 백업이 필요합니다.",
+  "이번 업데이트 전의 초상화 기록은 백그라운드에서 정리됩니다. 1군이었는지 알 수 없는 사람의 기록은 보류되며, 설정 → 고급 → 저장 공간에서 사람마다 처리 방법을 고를 수 있습니다.",
+]
+
+[[release]]
 version = "0.4.2"
 
 [release.en]
