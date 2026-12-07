@@ -1,0 +1,264 @@
+"""FEAT-015 on the pages: the model folder on the first-run guide and Settings' Storage card.
+
+Saving checks the folder, makes it, writes config/local.toml, and restarts an idle worker's
+processes; a download or a portrait being drawn blocks it. Files left in the folder used before
+are named, never moved or deleted (Decision 1-A).
+"""
+
+from __future__ import annotations
+
+import tomllib
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
+
+import pytest
+from factories import player
+from fastapi.testclient import TestClient
+from support.desktop import status
+from support.web import Opener, client_for, settings_client, synced
+
+from kitshot.persistence.settings import load_model_cache_dir, load_paths, local_path
+from kitshot.runtime.contracts import WorkerStatus
+from kitshot.setup import models
+from kitshot.setup.folder_setup import write_local_path
+from kitshot.setup.models import DownloadStatus, HubCache
+
+
+@dataclass
+class FakeDownload:
+    running: bool = False
+
+    def status(self) -> DownloadStatus:
+        return DownloadStatus(running=self.running)
+
+
+@dataclass
+class RecyclingWorker:
+    """A worker process stand-in that counts reload_environment calls."""
+
+    now: WorkerStatus = field(default_factory=status)
+    reloads: int = 0
+    wakes: int = 0
+
+    def status(self) -> WorkerStatus:
+        return self.now
+
+    def wake(self) -> None:
+        self.wakes += 1
+
+    def reload_environment(self) -> bool:
+        self.reloads += 1
+        return True
+
+    def log(self, line: str, level: str = "info") -> None:
+        pass
+
+
+@dataclass
+class World:
+    client: TestClient
+    config: Path
+    download: FakeDownload
+    worker: RecyclingWorker
+
+
+def hub_for(config: Path) -> HubCache:
+    return HubCache(models.hub_cache_root(model_cache_dir=load_model_cache_dir(config)))
+
+
+def pages(config: Path, worker: Any, download: FakeDownload, **kw: Any) -> TestClient:
+    """The app as `build_runtime` makes it: the model status and cache follow the folder now."""
+    return client_for(
+        config,
+        synced(config, [player(1001, name="Mine")]),
+        worker,
+        models=lambda m: models.status(m, hub_for(config)),
+        model_cache=lambda: hub_for(config),
+        download=download,
+        **kw,
+    )
+
+
+@pytest.fixture
+def world(config_file: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    # The default cache, as Hugging Face's variables would say, is in the test's folder.
+    monkeypatch.setenv("HF_HUB_CACHE", str(config_file.parent / "default-hub"))
+    download = FakeDownload()
+    worker = RecyclingWorker()
+    client = pages(config_file, worker, download, open_folder=Opener())
+    yield World(client, config_file, download, worker)
+    client.close()
+
+
+def said(response: Any) -> tuple[str, str]:
+    assert response.status_code == 303, response.text
+    location = unquote(response.headers["location"])
+    kind = "err" if "err=" in location else "msg"
+    return kind, location.split(f"{kind}=", 1)[1].split("&", 1)[0].split("#", 1)[0]
+
+
+def local_value(config: Path) -> str | None:
+    local = local_path(config)
+    if not local.is_file():
+        return None
+    return tomllib.loads(local.read_text(encoding="utf-8")).get("paths", {}).get("model_cache_dir")
+
+
+def make_repo(hub: Path, repo: str, size: int) -> None:
+    folder = HubCache(hub).repo_dir(repo)
+    (folder / "snapshots" / "abc").mkdir(parents=True)
+    (folder / "snapshots" / "abc" / "model.safetensors").write_bytes(b"x" * size)
+
+
+def test_a_folder_is_checked_made_saved_and_used_at_once(world: World) -> None:
+    w = world
+    folder = w.config.parent / "D" / "KitshotModels"
+    r = w.client.post("/setup/model-folder", data={"model_folder": str(folder), "next": "/"})
+    assert said(r) == ("msg", f"Model files now go in {folder}.")
+    assert folder.is_dir() and local_value(w.config) == str(folder)
+    assert w.worker.reloads == 1  # the next worker and companion read the new folder
+    # The guide's free space and files are worked out for the new folder at once.
+    page = w.client.get("/").text
+    assert str(folder / "hub") in page
+    # The same folder again restarts nothing.
+    w.client.post("/setup/model-folder", data={"model_folder": str(folder), "next": "/"})
+    assert w.worker.reloads == 1
+
+
+def test_refusals_keep_the_text_and_the_file(world: World) -> None:
+    w = world
+    fm = load_paths(w.config).fm_user_dir
+    assert fm is not None
+    r = w.client.post("/setup/model-folder", data={"model_folder": str(fm / "models"), "next": "/"})
+    kind, text = said(r)
+    assert kind == "err" and "cannot go inside FM27's folder" in text
+    assert f"model_folder={fm / 'models'}" in unquote(r.headers["location"])
+    r = w.client.post("/setup/model-folder", data={"model_folder": "relative", "next": "/"})
+    assert said(r)[0] == "err"
+    assert local_value(w.config) is None and w.worker.reloads == 0
+
+
+def test_nothing_changes_while_downloading_or_drawing(world: World) -> None:
+    w = world
+    folder = str(w.config.parent / "models")
+    w.download.running = True
+    r = w.client.post("/setup/model-folder", data={"model_folder": folder, "next": "/"})
+    assert said(r) == ("err", "Wait for the download to finish, then change the folder.")
+    assert w.client.post("/setup/model-folder/reset", data={"next": "/"}).status_code == 303
+    w.download.running = False
+    w.worker.now = status("running", current=object())
+    r = w.client.post("/setup/model-folder", data={"model_folder": folder, "next": "/"})
+    assert said(r) == ("err", "A picture is being drawn: pause first, then change the folder.")
+    r = w.client.post("/setup/model-folder/browse", data={"next": "/"})
+    assert said(r)[0] == "err"
+    assert local_value(w.config) is None and w.worker.reloads == 0
+
+
+def test_reset_goes_back_to_the_default_and_names_the_files_left_behind(
+    world: World,
+) -> None:
+    w = world
+    folder = w.config.parent / "models"
+    w.client.post("/setup/model-folder", data={"model_folder": str(folder), "next": "/"})
+    make_repo(folder / "hub", models.TAGGER, 2_000_000)
+    make_repo(folder / "hub", "someone/else", 9_000_000)  # not Kitshot's: not counted
+    r = w.client.post("/setup/model-folder/reset", data={"next": "/settings/advanced#storage"})
+    kind, text = said(r)
+    default = w.config.parent / "default-hub"
+    assert kind == "msg"
+    assert text.startswith(f"Model files go in Hugging Face's default folder again ({default}).")
+    assert f"({models.gigabytes(2_000_000)}) stay in {folder / 'hub'}" in text
+    assert r.headers["location"].endswith("#storage")
+    assert local_value(w.config) == ""
+    assert (folder / "hub" / "models--someone--else").is_dir()  # never moved or deleted
+    assert w.worker.reloads == 2
+
+
+def test_a_picked_hub_folder_is_corrected_with_a_note(world: World) -> None:
+    w = world
+    hub = w.config.parent / "old" / "hub"
+    make_repo(hub, models.TAGGER, 10)
+    r = w.client.post("/setup/model-folder", data={"model_folder": str(hub), "next": "/"})
+    kind, text = said(r)
+    assert kind == "msg" and text.startswith("That is Hugging Face's hub folder")
+    assert local_value(w.config) == str(hub.parent)
+
+
+def test_browse_names_the_model_folder_in_its_title(config_file: Path) -> None:
+    asked: list[tuple[str | None, str | None]] = []
+
+    def browse(start: str | None, title: str | None = None) -> str | None:
+        asked.append((start, title))
+        return str(config_file.parent / "picked")
+
+    client = settings_client(config_file, browse=browse)
+    r = client.post("/setup/model-folder/browse", data={"model_folder": "D:\\x", "next": "/"})
+    client.close()
+    assert said(r)[0] == "msg"
+    assert asked == [("D:\\x", "Folder for Kitshot's model files")]
+    assert local_value(config_file) == str(config_file.parent / "picked")
+
+
+def test_the_storage_card_shows_the_folder_its_origin_and_the_buttons(world: World) -> None:
+    page = world.client.get("/settings/advanced").text
+    assert "Hugging Face&#39;s default" in page or "Hugging Face's default" in page
+    assert 'action="/setup/model-folder"' in page
+    assert "/setup/model-folder/reset" not in page  # nothing to reset yet
+    assert 'name="name" value="models"' in page  # Open folder (Windows)
+    folder = world.config.parent / "models"
+    world.client.post("/setup/model-folder", data={"model_folder": str(folder), "next": "/"})
+    page = world.client.get("/settings/advanced").text
+    assert str(folder / "hub") in page and str(local_path(world.config)) in page
+    assert "/setup/model-folder/reset" in page
+    world.download.running = True
+    page = world.client.get("/settings/advanced").text
+    assert 'action="/setup/model-folder"' not in page  # not while downloading
+
+
+def test_open_folder_shows_the_model_folder(world: World) -> None:
+    opener = Opener()
+    client = settings_client(world.config, open_folder=opener)
+    json = {"Accept": "application/json"}
+    folder = world.config.parent / "models"
+    folder.mkdir()
+    write_local_path(local_path(world.config), "model_cache_dir", str(folder))
+    assert client.post("/folders/open", data={"name": "models"}, headers=json).json()["ok"]
+    client.close()
+    assert opener.opened == [folder]
+
+
+def test_fm27s_folder_cannot_be_chosen_around_the_model_folder(world: World) -> None:
+    w = world
+    fm = w.config.parent / "Football Manager 27"
+    (fm / "games").mkdir(parents=True)
+    models_in = fm / "models"
+    write_local_path(local_path(w.config), "model_cache_dir", str(models_in))
+    r = w.client.post("/setup/folder", data={"folder": str(fm), "next": "/"})
+    kind, text = said(r)
+    assert kind == "err" and text.startswith(f"The model folder ({models_in}) would be inside it")
+    # Nothing was written, so the pages still load.
+    assert w.client.get("/settings/advanced").status_code == 200
+
+
+def test_reset_works_even_when_the_settings_refuse_the_model_folder(world: World) -> None:
+    w = world
+    fm = load_paths(w.config).fm_user_dir
+    assert fm is not None
+    write_local_path(local_path(w.config), "model_cache_dir", str(fm / "models"))  # by hand
+    r = w.client.post("/setup/model-folder/reset", data={"next": "/"})
+    assert said(r)[0] == "msg" and local_value(w.config) == ""
+    assert load_paths(w.config).model_cache_dir is None
+
+
+def test_the_worker_restarts_when_the_folder_changes_even_if_the_hub_does_not(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = world
+    folder = w.config.parent / "models"
+    # Hugging Face's variables already put the hub there, but not Xet's chunks.
+    monkeypatch.setenv("HF_HUB_CACHE", str(folder / "hub"))
+    r = w.client.post("/setup/model-folder", data={"model_folder": str(folder), "next": "/"})
+    assert said(r)[0] == "msg" and w.worker.reloads == 1

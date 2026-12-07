@@ -7,7 +7,7 @@ import os
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
 from contextlib import contextmanager
 from pathlib import Path
@@ -40,7 +40,10 @@ class CompanionChild:
         state_changed: Callable[[dict], None] | None = None,
         log: LogFn | None = None,
         echo_stderr: bool = True,
+        env: Mapping[str, str] | None = None,
     ) -> None:
+        """`env`: the environment to start from (the model folder's, FEAT-015); None: this
+        process's own."""
         from kitshot.runtime.cpu_budget import cpu_environment
 
         session = uuid4().hex
@@ -48,7 +51,7 @@ class CompanionChild:
             command,
             detached=True,
             env={
-                **os.environ,
+                **(os.environ if env is None else env),
                 **cpu_environment(),
                 SESSION_ENV: session,
                 "KITSHOT_COMPANION_DB": str(db_path),

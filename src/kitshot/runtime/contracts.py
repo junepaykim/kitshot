@@ -10,9 +10,11 @@ from typing import Any, Literal, Protocol
 from kitshot.core.job_records import Job
 from kitshot.core.records import CLUB_CHANGE_NUMBERS
 
-ExitReason = Literal["stopped", "paused", "error", "freed", "fault", "crashed", "skipped"]
-"""A requested stop, pause, job error, model unload, GPU fault, loop crash, or Skip of the job
-being drawn (Phase 17m)."""
+ExitReason = Literal[
+    "stopped", "paused", "error", "freed", "fault", "crashed", "skipped", "reloaded"
+]
+"""A requested stop, pause, job error, model unload, GPU fault, loop crash, Skip of the job
+being drawn (Phase 17m), or a restart for a changed environment between jobs (FEAT-015)."""
 
 
 @dataclass(frozen=True, slots=True)

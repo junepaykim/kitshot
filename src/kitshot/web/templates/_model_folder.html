@@ -1,0 +1,12 @@
+{# The model folder's form (FEAT-015), on the first-run guide and Settings' Storage card: the
+   folder typed or picked with Browse becomes HF_HOME; Reset goes back to Hugging Face's own
+   cache. Expects model_folder_next, model_folder_custom (the chosen folder or ""),
+   model_folder_locked (a download runs) and model_folder_browse (a dialog can open). #}
+{% if not model_folder_locked %}
+<form method="post" action="/setup/model-folder" class="folder-form model-folder-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ model_folder_next }}">
+  <input type="text" name="model_folder" value="{{ model_folder_text or model_folder_custom or '' }}" placeholder="D:\KitshotModels" aria-label="{{ t('setup.model_folder.aria') }}" required>
+  <button>{{ t("setup.folder.use") }}</button>
+  {% if model_folder_browse %}<button formaction="/setup/model-folder/browse" formnovalidate title="{{ t('setup.folder.browse_title') }}">{{ t("setup.folder.browse") }}</button>{% endif %}
+  {% if model_folder_custom %}<button formaction="/setup/model-folder/reset" formnovalidate>{{ t("setup.model_folder.reset") }}</button>{% endif %}
+</form>
+{% endif %}

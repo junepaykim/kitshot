@@ -27,7 +27,7 @@ from kitshot.web.responses import _redirect, back_to, wants_json
 CARD_WAIT_SECONDS = 15.0
 """How long the report waits for the graphics card's answer when nobody has asked yet."""
 
-FOLDERS = ("logs", "data", "fm", "pack")
+FOLDERS = ("logs", "data", "fm", "pack", "models")
 """The folders Open folder may show, by name (Phase 17i; "fm" and "pack" for 17k): never a
 path from the request."""
 
@@ -129,6 +129,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 return settings.paths.data_dir
             case "fm":
                 return fm
+            case "models":  # the chosen model folder, else Hugging Face's Hub cache (FEAT-015)
+                from kitshot.setup.models import hub_cache_root
+
+                return settings.paths.model_cache_dir or hub_cache_root()
             case _:
                 return packs_root(fm) if fm is not None else None
 

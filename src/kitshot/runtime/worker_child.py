@@ -138,6 +138,8 @@ def _read_commands(
                         svc.generate_now(career_id, request_id)
                 case "wake":
                     svc.wake()
+                case "reload":
+                    svc.request_reload()
                 case "skip":
                     skips.put(message)
                 case "stop":

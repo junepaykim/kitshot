@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import functools
 import io
 import os
 from contextlib import ExitStack, closing
@@ -653,7 +654,8 @@ def test_only_the_real_renderer_checks_the_card_and_model_files() -> None:
     from kitshot.cli import Gpu
     from kitshot.setup import hardware, models
 
-    assert Gpu().models_check() is models.ready_now
+    check = Gpu().models_check()
+    assert isinstance(check, functools.partial) and check.func is models.ready_now
     assert Gpu(renderer=FakeRenderer).models_check() is None  # the tests' fakes need none
     check = lambda model: True
     assert Gpu(renderer=FakeRenderer, models_ready=check).models_check() is check
@@ -697,7 +699,7 @@ def test_serve_with_the_real_worker_offers_the_model_download(
 
     run(env, "sync")
 
-    def nothing_here(model: str) -> models.ModelsStatus:
+    def nothing_here(model: str, *_: object, **__: object) -> models.ModelsStatus:
         files = models.files_for(model)
         return models.ModelsStatus(model, env["data"], files, files, 10**12)
 

@@ -324,7 +324,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "watching": ctx.poller is not None,
                 "photos": photo_index.status(conn),
             },
-            storage=storage_view(ctx, current.style.model, current.picture.background),
+            storage=storage_view(
+                ctx, current.style.model, current.picture.background, current.paths
+            ),
             # Queue, counter and index aggregates only: no picture is stat'ed (FEAT-013).
             portrait_storage=cleanup_status(conn, int(time.time())),
             folders=folders_of(request, current, t),
@@ -604,7 +606,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     }
                 if touched & {"style.model", "picture.background"} and ctx.model_cache is not None:
                     storage = storage_view(
-                        ctx, outcome.settings.style.model, outcome.settings.picture.background
+                        ctx,
+                        outcome.settings.style.model,
+                        outcome.settings.picture.background,
+                        outcome.settings.paths,
                     )
                     parts["storage"] = templates.get_template("_storage.html").render(
                         **texts, storage=storage

@@ -163,6 +163,9 @@ class Paths:
     is neither set nor found: then no one counts as without a photo."""
     origins: Mapping[str, str] = field(default_factory=dict)
     """Where each folder came from, by key: the file that set it, `FOUND` or `NOT_SET`."""
+    model_cache_dir: Path | None = None
+    """The folder chosen for downloaded model files, used as Hugging Face's HF_HOME
+    (FEAT-015); None: Hugging Face's own cache, as its environment variables say."""
 
     @property
     def games_dir(self) -> Path | None:
@@ -175,9 +178,15 @@ class Paths:
     def describe(self, key: str) -> str:
         """A folder and where it came from, for the CLI and the UI."""
         origin = self.origins.get(key)
-        value = {"paths.fm_user_dir": self.fm_user_dir, "paths.fm_install_dir": self.fm_install_dir}
+        value = {
+            "paths.fm_user_dir": self.fm_user_dir,
+            "paths.fm_install_dir": self.fm_install_dir,
+            "paths.model_cache_dir": self.model_cache_dir,
+        }
         path = value.get(key)
         if path is None:
+            if key == "paths.model_cache_dir":
+                return "Hugging Face's own cache (not set)"
             return "not set, and not found on this PC"
         if origin == FOUND:
             return f"{path} (found on this PC)"

@@ -20,9 +20,20 @@
     </tr>
     {% endfor %}
   </table>
-  <p class="muted small"><span class="path">{{ storage.cache }}</span></p>
   {% else %}
   <p class="muted">{{ t("settings.storage.none") }}</p>
+  {% endif %}
+  {# The model folder (FEAT-015): where downloads go; files already elsewhere are not moved. #}
+  <table class="kv folder-paths">
+    <tr><th>{{ t("settings.storage.folder") }}</th><td><span class="path">{{ storage.cache }}</span> <span class="muted small origin">{{ t("settings.folders.from", file=storage.origin) if storage.folder else t("settings.storage.folder_default") }}</span></td></tr>
+  </table>
+  {% set model_folder_next = "/settings/advanced#storage" %}{% set model_folder_custom = storage.folder %}{% set model_folder_locked = storage.downloading %}{% set model_folder_browse = storage.can_browse %}
+  {% include "_model_folder.html" %}
+  {% if storage.can_open %}
+  <div class="buttons folder-open" data-notes>
+    <form method="post" action="/folders/open" data-open-folder><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="name" value="models"><input type="hidden" name="next" value="/settings/advanced#storage"><button>{{ t("settings.storage.open") }}</button></form>
+    <span class="muted small" data-note role="status" aria-live="polite"></span>
+  </div>
   {% endif %}
   <p class="muted small">{{ t("settings.storage.uninstall") }}</p>
 </div>

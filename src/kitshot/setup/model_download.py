@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
 from kitshot.platform import procs
@@ -157,10 +158,11 @@ def run_child(
     return 0
 
 
-def child_command(program: Sequence[str] | None = None) -> list[str]:
-    """The command line that starts the download process: this Python, unless `program`.
+def child_command(program: Sequence[str] | None = None, config: Path | None = None) -> list[str]:
+    """The command line that starts the download process: this Python, unless `program`, with
+    the parent's defaults file, so the child reads the same model folder (FEAT-015).
     `ModelDownload.start` adds `--model KEY`."""
-    return procs.cli_command(program, "models", "--child")
+    return procs.cli_command(program, "models", "--child", config=config)
 
 
 @dataclass
@@ -198,10 +200,16 @@ class ModelDownload:
         *,
         on_done: Callable[[], Any] = lambda: None,
         env: dict[str, str] | None = None,
+        cache_dir: Callable[[], Path | None] | None = None,
+        config: Path | None = None,
     ) -> None:
-        self._command = list(command) if command else child_command()
+        """`config`: the defaults file the child is given when no `command` is (`--config`)."""
+        self._command = list(command) if command else child_command(config=config)
         self._on_done = on_done
         self._env = env
+        self._cache_dir = cache_dir
+        """The model folder (FEAT-015), asked again for each download; None: the
+        environment's Hugging Face cache."""
         self._lock = threading.Lock()
         self._status = DownloadStatus()
         self._child: subprocess.Popen[str] | None = None
@@ -265,15 +273,21 @@ class ModelDownload:
             case _:
                 logger.warning("models: unknown message %r", message)
 
+    def _child_env(self) -> dict[str, str]:
+        from kitshot.setup.models import cache_env
+
+        folder = self._cache_dir() if self._cache_dir is not None else None
+        return child_env(cache_env(folder, self._env))
+
     def _run(self, command: list[str]) -> None:
         try:
             child = procs.popen_json(
                 command,
                 detached=False,
                 stdin=subprocess.DEVNULL,
-                env=child_env(self._env),
+                env=self._child_env(),
             )
-        except OSError as exc:
+        except Exception as exc:  # noqa: BLE001 - an unreadable folder setting too
             self._update(running=False, error=f"the download could not be started: {exc}")
             return
         with self._lock:

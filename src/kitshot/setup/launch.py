@@ -240,7 +240,7 @@ def refresh_shortcuts(
 
 def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
     """`kitshot launch` (module docstring)."""
-    from kitshot.persistence.settings import load_saved_settings
+    from kitshot.persistence.settings import load_model_cache_dir, load_saved_settings
     from kitshot.setup import models
     from kitshot.setup import operations as setup_operations
 
@@ -270,20 +270,29 @@ def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
         )
         if data_dir is None:
             return 2
-        code = prepare(
-            tee,
-            native_step=lambda o: setup_operations.prepare_native(
-                install=True, report=partial(print, file=o)
-            ),
-            models_step=lambda o: setup_operations.prepare_models(
+
+        def models_step(o: TextIO) -> int:
+            folder = load_model_cache_dir(args.config)  # FEAT-015: maybe on another drive
+            return setup_operations.prepare_models(
                 model=load_saved_settings(args.config).style.model,  # only the chosen one's
                 download=True,
                 confirmed=False,
                 report=partial(print, file=o),
                 ask=asker(o),
                 interactive=interactive,
-                run_download=lambda m: models.wait_and_print(models.ModelDownload(), m, o),
+                run_download=lambda m: models.wait_and_print(
+                    models.ModelDownload(cache_dir=lambda: folder, config=args.config), m, o
+                ),
+                cache=models.HubCache(models.hub_cache_root(model_cache_dir=folder)),
+                folder_tip=True,
+            )
+
+        code = prepare(
+            tee,
+            native_step=lambda o: setup_operations.prepare_native(
+                install=True, report=partial(print, file=o)
             ),
+            models_step=models_step,
         )
         refresh_shortcuts(data_dir, args.config, tee)
         return code

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kitshot.datasource.base import DataSource
     from kitshot.render.renderer import Renderer, Tagger
     from kitshot.setup.hardware import Hardware
@@ -76,9 +79,13 @@ class Gpu:
 
         return hardware.detect if self.renderer is default_renderer else None
 
-    def models_check(self) -> Callable[[str], bool] | None:
+    def models_check(self, model_cache_dir: Path | None = None) -> Callable[[str], bool] | None:
+        """`model_cache_dir`: the model folder the real renderer's files are looked for in
+        (FEAT-015); None: the Hugging Face cache the environment names."""
         if self.models_ready is not None:
             return self.models_ready
         from kitshot.setup import models
 
-        return models.ready_now if self.renderer is default_renderer else None
+        if self.renderer is not default_renderer:
+            return None
+        return partial(models.ready_now, model_cache_dir=model_cache_dir)

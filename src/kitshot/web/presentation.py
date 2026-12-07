@@ -244,6 +244,7 @@ class Presentation:
                 "here": _here(request),
                 "setup": setup,
                 "folder_text": request.query_params.get("folder"),
+                "model_folder_text": request.query_params.get("model_folder"),
                 "folder_now": settings.paths.fm_user_dir,
                 **context,
             },

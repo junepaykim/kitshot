@@ -172,6 +172,9 @@ def serve_companion(
     link = PipeLink(out)
     session = os.environ[SESSION_ENV]
     paths = load_paths(defaults_path)
+    from kitshot.setup.models import apply_cache_env
+
+    apply_cache_env(paths.model_cache_dir)  # before the cutout model loads (FEAT-015)
     if paths.db_path.resolve() != db_path.resolve():
         raise ValueError("companion database differs from the configured Kitshot data directory")
     inbox: _Inbox = Queue()

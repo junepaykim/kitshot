@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from kitshot.i18n import Translator
 from kitshot.persistence.db import active_career_id
 from kitshot.persistence.player_queries import portrait_search
+from kitshot.persistence.settings import load_model_cache_dir
 from kitshot.pipeline import custom_portraits as portraits
 from kitshot.pipeline.publish import FolderNotSetError, PublishError
 from kitshot.runtime.logging import logger
@@ -106,7 +107,15 @@ def create_router(deps: AppDependencies) -> APIRouter:
             return _error(str(exc.detail), exc.status_code)
         try:
             data = await _image_body(request)
-            png = await run_in_threadpool(portraits.normalize_picture, data, remove_background=True)
+            folder = await run_in_threadpool(load_model_cache_dir, deps.ctx.defaults_path)
+            png = await run_in_threadpool(
+                partial(
+                    portraits.normalize_picture,
+                    data,
+                    remove_background=True,
+                    model_cache_dir=folder,
+                )
+            )
         except portraits.CustomPortraitError as exc:
             return _problem(exc, t)
         return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
@@ -148,8 +157,18 @@ def create_router(deps: AppDependencies) -> APIRouter:
             return _error(str(exc.detail), exc.status_code)
         try:
             data = await _image_body(request)
+            folder = (
+                await run_in_threadpool(load_model_cache_dir, deps.ctx.defaults_path)
+                if remove_background
+                else None
+            )
             png = await run_in_threadpool(
-                portraits.normalize_picture, data, remove_background=remove_background
+                partial(
+                    portraits.normalize_picture,
+                    data,
+                    remove_background=remove_background,
+                    model_cache_dir=folder,
+                )
             )
         except portraits.CustomPortraitError as exc:
             return _problem(exc, t)

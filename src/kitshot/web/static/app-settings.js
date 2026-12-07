@@ -438,8 +438,11 @@
 
 // Open folder (Phase 17i, 17k): the server shows one of Kitshot's folders in Explorer, by name,
 // and the page stays. Why it could not is said in the note beside the button: the card's
-// ([data-notes]) or the page header's.
-document.querySelectorAll("form[data-open-folder]").forEach((form) => {
+// ([data-notes]) or the page header's. Listened for on the page, so a card drawn again live
+// (Settings' Storage card, FEAT-015) keeps it.
+document.addEventListener("submit", async (e) => {
+  const form = e.target;
+  if (e.defaultPrevented || !form.matches || !form.matches("form[data-open-folder]")) return;
   const scope = form.closest("[data-notes], .page-head");
   const note = scope && scope.querySelector("[data-note]");
   const say = (words) => {
@@ -448,17 +451,15 @@ document.querySelectorAll("form[data-open-folder]").forEach((form) => {
     clearTimeout(note._clear);
     note._clear = setTimeout(() => { note.textContent = ""; }, 4000);
   };
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    try {
-      const body = new URLSearchParams(new FormData(form));
-      const { data, status } = await postForm(form.action, form, body);
-      if (data && !data.ok) say(data.error || text("js.quick_reload"));
-      else if (!data) say(failText(status));
-    } catch (err) {
-      say(text("js.quick_no_answer"));
-    }
-  });
+  e.preventDefault();
+  try {
+    const body = new URLSearchParams(new FormData(form));
+    const { data, status } = await postForm(form.action, form, body);
+    if (data && !data.ok) say(data.error || text("js.quick_reload"));
+    else if (!data) say(failText(status));
+  } catch (err) {
+    say(text("js.quick_no_answer"));
+  }
 });
 
 // FM27's folder (Phase 17k): no Change button. A typed folder applies on Enter, or when the box

@@ -48,7 +48,8 @@ GRACEFUL_SHUTDOWN_SECONDS = 2
 """uvicorn waits this long for open responses, then ends them: a page's live event stream
 (Phase 12d) never ends by itself."""
 
-Browse = Callable[[str | None], str | None]
+Browse = Callable[..., str | None]
+"""A folder dialog: the folder to start in, and `title=` naming what is chosen."""
 DEFAULT_BROWSE: Any = object()
 """`build_runtime`'s browse when none is given: the tkinter dialog where one can be shown."""
 
@@ -147,6 +148,7 @@ def build_runtime(
 ) -> Runtime:
     """The parts of a running Kitshot, none started. Raises CannotStart when it cannot run
     as configured (an address beyond this PC, a broken kit table)."""
+    from kitshot.persistence.settings import load_model_cache_dir
     from kitshot.platform import explorer
     from kitshot.runtime import sync_process
     from kitshot.runtime.contracts import no_log
@@ -167,6 +169,11 @@ def build_runtime(
         raise CannotStart(f"kits: {exc}") from exc
     db_path = settings.paths.db_path
     retention = RetentionService(db_path, settings.paths.data_dir, settings.paths.fm_user_dir)
+
+    def model_cache_dir() -> Path | None:
+        """The model folder as set now (FEAT-015): it can change while Kitshot runs."""
+        return load_model_cache_dir(config)
+
     proxy = None
     if worker:
         proxy = WorkerProxy(
@@ -175,6 +182,7 @@ def build_runtime(
             start_paused=paused,
             echo_stderr=echo_stderr,
             on_portrait_commit=retention.wake,
+            environment=lambda: models.cache_env(model_cache_dir()),
         )
     syncer = SyncService(
         db_path,
@@ -190,7 +198,9 @@ def build_runtime(
     # The model files matter only to the real GPU worker: not with --no-worker or fakes.
     download = None
     if proxy is not None and gpu.models_check() is not None:
-        download = models.ModelDownload(on_done=proxy.wake)
+        download = models.ModelDownload(
+            on_done=proxy.wake, cache_dir=model_cache_dir, config=config
+        )
     if browse is DEFAULT_BROWSE:
         browse = folder_setup.browse if folder_setup.dialog_available() else None
     updates = UpdateService(settings.paths.data_dir, lambda: updates_enabled(db_path, config))
@@ -200,9 +210,13 @@ def build_runtime(
         proxy,
         syncer,
         poller,
-        models=models.status if download is not None else None,
+        models=(lambda model: models.status(model, model_cache_dir=model_cache_dir()))
+        if download is not None
+        else None,
         download=download,
-        model_cache=(lambda: models.HubCache(models.hub_cache_root()))
+        model_cache=(
+            lambda: models.HubCache(models.hub_cache_root(model_cache_dir=model_cache_dir()))
+        )
         if download is not None
         else None,
         hardware=lambda: hardware.probe(gpu.program, config),

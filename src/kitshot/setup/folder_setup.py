@@ -49,6 +49,14 @@ class Disk(Protocol):
     def is_file(self, path: PurePath) -> bool: ...
 
 
+class FolderDisk(Disk, Protocol):
+    """What the model folder's check also asks (FEAT-015)."""
+
+    def can_write(self, path: PurePath) -> bool: ...
+
+    def names(self, path: PurePath) -> list[str]: ...
+
+
 class RealDisk:
     def is_dir(self, path: PurePath) -> bool:
         try:
@@ -61,6 +69,21 @@ class RealDisk:
             return Path(path).is_file()
         except OSError:
             return False
+
+    def can_write(self, path: PurePath) -> bool:
+        """Whether a file can be made in the folder: tried, as Windows's read-only flag on a
+        folder says nothing about it."""
+        try:
+            with tempfile.TemporaryFile(dir=Path(path), prefix=".kitshot-check-"):
+                return True
+        except OSError:
+            return False
+
+    def names(self, path: PurePath) -> list[str]:
+        try:
+            return os.listdir(Path(path))
+        except OSError:
+            return []
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,10 +175,106 @@ def check_folder(text: str, kind: Kind, disk: Disk) -> FolderCheck:
     )
 
 
+HUB_FOLDER = "hub"
+"""Hugging Face's Hub folder inside HF_HOME; picking it means the folder above."""
+REPO_PREFIX = "models--"
+
+
+@dataclass(frozen=True, slots=True)
+class ModelFolderCheck:
+    """The answer to "can the model files go in this folder?" (FEAT-015)."""
+
+    folder: PurePath | None
+    """The folder to use as HF_HOME, corrected from what was given; None if refused."""
+    problem: str
+    """Why it was refused, as a code the page words (`msg.model_folder.<problem>`); or "hub"
+    when a Hub folder was corrected to the folder above; empty when taken as given."""
+    values: Mapping[str, str]
+    """The folder (and the given text) for the message."""
+
+    @property
+    def ok(self) -> bool:
+        return self.folder is not None
+
+
+def _model_refused(problem: str, **values: str) -> ModelFolderCheck:
+    return ModelFolderCheck(None, problem, values)
+
+
+def inside_fm(path: PurePath, fm_user_dir: PurePath | None, kind: Kind) -> bool:
+    """Whether `path` is FM27's user folder or inside it: by name, and on this system also with
+    links and missing folders resolved (fm_paths.require_outside_fm)."""
+    if fm_user_dir is None:
+        return False
+    cls = _path_class(kind)
+    if cls(path).is_relative_to(cls(str(fm_user_dir))):
+        return True
+    if cls is not type(PurePath()):  # a path of another system: names alone
+        return False
+    try:
+        fm_paths.require_outside_fm(Path(fm_user_dir), Path(path))
+    except fm_paths.UnsafeOutputPath:
+        return True
+    return False
+
+
+def check_model_folder(
+    text: str, kind: Kind, disk: FolderDisk, *, fm_user_dir: PurePath | None = None
+) -> ModelFolderCheck:
+    """Whether the model files can go in the folder `text` (FEAT-015): a full path, not a file,
+    outside FM27's user folder (hard rules 1 and 2), on a drive that is there and in a folder
+    that can be written, or one that can be made in the nearest folder above that exists. A Hub
+    folder (`hub` holding `models--*` folders) is corrected to the folder above. Pure: the disk
+    is asked through `disk`."""
+    given = _clean(text)
+    if not given:
+        return _model_refused("empty")
+    try:
+        native = fm_paths.native_path(given, kind)
+    except fm_paths.PathStyleError as exc:
+        return _model_refused("path_style", folder=given, error=str(exc))
+    path = _path_class(kind)(native)
+    if not path.is_absolute():
+        return _model_refused("not_full", folder=given)
+    problem = ""
+    if (
+        _named(path, HUB_FOLDER)
+        and disk.is_dir(path)
+        and any(n.startswith(REPO_PREFIX) and disk.is_dir(path / n) for n in disk.names(path))
+    ):
+        path, problem = path.parent, "hub"
+    if disk.is_file(path):
+        return _model_refused("file", folder=str(path))
+    if inside_fm(path, fm_user_dir, kind):
+        return _model_refused("inside_fm", folder=str(path), fm=str(fm_user_dir))
+    root = _drive_root(path, kind)
+    for folder in (path, *path.parents):
+        if root is not None and not folder.is_relative_to(root):
+            break  # never above the drive: on WSL /mnt is there with no drive F: in it
+        if disk.is_file(folder):
+            return _model_refused("file", folder=str(folder))
+        if disk.is_dir(folder):
+            if not disk.can_write(folder):
+                return _model_refused("not_writable", folder=str(folder))
+            return ModelFolderCheck(path, problem, {"folder": str(path)})
+    return _model_refused("no_drive", folder=str(path))
+
+
+def _drive_root(path: PurePath, kind: Kind) -> PurePath | None:
+    """The drive `path` is on: `D:\\` on Windows, `/mnt/d` for a Windows drive on WSL; None
+    for any other path."""
+    if kind == "windows":
+        return _path_class(kind)(path.anchor) if path.anchor else None
+    if kind == "wsl" and fm_paths.windows_path_of_wsl(str(path)) is not None:
+        return PurePosixPath(*path.parts[:3])
+    return None
+
+
 LOCAL_HEADER = (
     "# This PC's own folders. Not in git (.gitignore): it holds the Windows user name.\n"
     "# Laid over [paths] in config/default.toml; only [paths] keys are allowed here.\n"
-    "# Kitshot's first-run setup and its Settings page write fm_user_dir here.\n"
+    "# Kitshot's first-run setup and its Settings page write fm_user_dir and model_cache_dir\n"
+    "# here.\n"
 )
 _TABLE = re.compile(r"^\s*\[\s*([^\]]*?)\s*\]\s*(?:#.*)?$")
 
@@ -268,6 +387,7 @@ def dialog_available(
     return kind == "windows" or bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
 
 
+FM_DIALOG_TITLE = "FM27's folder (it holds games and graphics)"
 _DIALOG = r"""
 import json, sys, tkinter
 from tkinter import filedialog
@@ -275,20 +395,25 @@ root = tkinter.Tk()
 root.withdraw()
 root.attributes("-topmost", True)
 chosen = filedialog.askdirectory(
-    parent=root, title="FM27's folder (it holds games and graphics)",
-    initialdir=sys.argv[1] or None, mustexist=True,
+    parent=root, title=sys.argv[2], initialdir=sys.argv[1] or None, mustexist=True,
 )
 root.destroy()
 print(json.dumps({"path": chosen or None}))
 """
 
 
-def browse(initial: str | None = None, *, timeout: float = DIALOG_SECONDS) -> str | None:
+def browse(
+    initial: str | None = None,
+    *,
+    title: str | None = None,
+    timeout: float = DIALOG_SECONDS,
+) -> str | None:
     """Open the folder dialog on this PC and wait for it: the folder chosen, or None if it was
-    cancelled or could not be shown. The server calls this from a worker thread."""
+    cancelled or could not be shown. `title` names what is chosen (FM27's folder by default).
+    The server calls this from a worker thread."""
     try:
         done = procs.run_quiet(
-            [sys.executable, "-c", _DIALOG, initial or ""],
+            [sys.executable, "-c", _DIALOG, initial or "", title or FM_DIALOG_TITLE],
             timeout=timeout,
             capture_output=True,
             text=True,

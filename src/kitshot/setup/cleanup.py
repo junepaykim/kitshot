@@ -346,13 +346,21 @@ class Places:
     paths: Paths
     root: Path = PROJECT_ROOT
     """Kitshot's folder: the data folder the uninstaller deletes is its `data`."""
-    hub_root: Callable[[], Path] = models.hub_cache_root
+    hub_root: Callable[[], Path] | None = None
+    """The Hub cache; None: the one for `paths.model_cache_dir` (FEAT-015), which may be on
+    another drive, else the environment's."""
     uv: Callable[[], Uv | None] | None = None
     """Finds uv; None: `find_uv(root)`."""
     clean: Callable[[Uv, Path], None] = clean_uv_cache
 
     def find_uv(self) -> Uv | None:
         return self.uv() if self.uv is not None else find_uv(self.root)
+
+    def hub(self) -> HubCache:
+        """Only Kitshot's repositories in it are ever deleted; never the folder itself."""
+        if self.hub_root is not None:
+            return HubCache(self.hub_root())
+        return HubCache(models.hub_cache_root(model_cache_dir=self.paths.model_cache_dir))
 
 
 def inventory(places: Places) -> list[Item]:
@@ -365,7 +373,7 @@ def inventory(places: Places) -> list[Item]:
     data = places.root / "data"
     if data.is_dir():
         found[DATA] = Item(DATA, folder_size(data), data)
-    hub = HubCache(places.hub_root())
+    hub = places.hub()
     folders = model_folders(hub)
     if folders:
         found[MODELS] = Item(MODELS, sum(folder_size(f) for f in folders), hub.root)
@@ -395,7 +403,7 @@ def remove(keys: Collection[str], places: Places) -> list[Outcome]:
                 where = uv_cache_dir(uv, places.root)
                 places.clean(uv, places.root)
             elif key == MODELS:
-                hub = HubCache(places.hub_root())
+                hub = places.hub()
                 where = hub.root
                 remove_models(hub)
             else:

@@ -19,13 +19,14 @@ Child stdout messages:
 
 Commands from parent to child stdin:
 
-    {"cmd": "pause" | "resume" | "wake" | "stop"}
+    {"cmd": "pause" | "resume" | "wake" | "stop" | "reload"}
     {"cmd": "generate-now", "career_id": ID, "request_id": ID}
     {"cmd": "skip", "job": ID, "revision": REVISION, "request_id": ID}
     {"cmd": "cpu-reply", "session": ID, "id": N, "result": ...}  or remote error fields
 
 `pause`, `stop` and stdin EOF end the child at once during a GPU job, or let a publication
-finish between jobs. A drawing interrupted by Pause is requeued for Resume. `skip`
+finish between jobs. `reload` (FEAT-015) ends it only between jobs, with reason "reloaded",
+and the parent starts another with the environment as it is now. A drawing interrupted by Pause is requeued for Resume. `skip`
 (Phase 17m) queues job ID behind the rest of the queue if it is the one being drawn, says
 `exit` with reason "skipped" and ends the child at once; the parent starts another, which draws
 the next job. The queue remains in SQLite, shared with the parent and web app.
@@ -46,7 +47,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from contextlib import ExitStack, closing
 from pathlib import Path
@@ -204,8 +205,15 @@ class WorkerProxy:
         clock: Callable[[], float] = time.monotonic,
         echo_stderr: bool = True,
         on_portrait_commit: Callable[[], None] = lambda: None,
+        environment: Callable[[], Mapping[str, str]] | None = None,
     ) -> None:
         self._command = list(command)
+        self._environment = environment
+        """The environment each child starts from, asked at each start (the model folder's
+        HF_* folders, FEAT-015); None: this process's own."""
+        self._recycle_cpu = threading.Event()
+        """reload_environment asked for a new CPU companion: the supervisor closes the old one
+        before the next GPU process starts."""
         config = Path(command[command.index("--config") + 1]) if "--config" in command else None
         self._cpu_command = (
             list(companion_command)
@@ -684,6 +692,7 @@ class WorkerProxy:
                     state_changed=self._observe,
                     log=self.log,
                     echo_stderr=self._echo_stderr,
+                    env=self._base_env(),
                 )
             except OSError as exc:
                 error = f"Could not start CPU companion: {exc}"
@@ -719,14 +728,42 @@ class WorkerProxy:
 
         future.add_done_callback(reply)
 
+    def _base_env(self) -> Mapping[str, str]:
+        if self._environment is None:
+            return os.environ
+        try:
+            return self._environment()
+        except Exception as exc:  # noqa: BLE001 - the settings file broke while running
+            logger.warning("model folder unreadable, using the default environment: %s", exc)
+            return os.environ
+
     def _spawn(self) -> subprocess.Popen[str]:
         return procs.popen_json(
             self._command,
             detached=True,  # Ctrl+C belongs to the parent, which sends "stop".
-            env={**os.environ, **CHILD_ENV, SESSION_ENV: self._session},
+            env={**self._base_env(), **CHILD_ENV, SESSION_ENV: self._session},
         )
 
+    def reload_environment(self) -> bool:
+        """Start the worker and CPU companion processes again so they read the environment
+        anew (the model folder changed, FEAT-015). A live worker process is asked to leave at
+        its next point between jobs, never during one, and Resume or Generate now does not
+        undo that; the companion is closed before the next process starts. True: asked."""
+        with self._lock:
+            child = self._child
+            self._recycle_cpu.set()
+            if child is None and self._restart_at is not None:
+                self._restart_at = self._clock()  # a pending restart starts now
+        if child is not None:
+            self._send_to(child, "reload")
+        self._wake.set()
+        return True
+
     def _run_child(self) -> None:
+        if self._recycle_cpu.is_set():
+            self._recycle_cpu.clear()
+            if self._cpu is not None:
+                self._close_cpu()  # the next one starts with the new environment
         try:
             # Reserve the first write before exposing the child to Pause and other commands.
             with self._writer.lock:
@@ -734,6 +771,10 @@ class WorkerProxy:
                     # A companion that died between GPU processes had no child to terminate.
                     if self._stop.is_set() or self._paused or self._cpu_dead.is_set():
                         return
+                    if self._recycle_cpu.is_set():
+                        if self._cpu is not None:
+                            return  # asked for after the check above: closed on the next pass
+                        self._recycle_cpu.clear()  # the new process reads the new environment
                     self._session = uuid4().hex
                     child = self._spawn()
                     request = self._generate_now
@@ -914,7 +955,7 @@ class WorkerProxy:
                     self._paused = True
                     self._last_error = text
                     self._mark("error", text, "paused_error", error=text)
-            case "paused" | "freed" | "stopped" | "skipped":
+            case "paused" | "freed" | "stopped" | "skipped" | "reloaded":
                 with self._lock:
                     if self._paused:
                         self._mark("paused", "", "paused")

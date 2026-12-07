@@ -89,6 +89,7 @@ def test_the_system_tab_lists_kitshots_model_files_with_their_sizes(client: Test
         "RealVisXL V5.0",
         "IP-Adapter plus-face",
         "WD EVA02 tagger",
+        "Model folder",  # where they are (FEAT-015)
     ]  # not the other program's model in the same cache
     assert "9 MB" in found["Animagine XL 4.0"]  # its unfinished downloads included
     assert "2 MB unfinished" in found["Animagine XL 4.0"]

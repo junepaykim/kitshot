@@ -19,6 +19,10 @@ fm_user_dir = ""
 # found: no pre-existing player counts as without a photo.
 fm_install_dir = ""
 data_dir = "data"
+# The folder for downloaded model files (Hugging Face's HF_HOME: hub/, xet/ and assets/ go in
+# it). Empty: Hugging Face's own cache (HF_HOME or %USERPROFILE%\.cache\huggingface). Set it
+# on the dashboard or in Settings; it is written to config/local.toml.
+model_cache_dir = ""
 
 [eligibility]
 # "men", "women" or "all": the clubs whose people count, by gender.

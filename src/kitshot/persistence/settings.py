@@ -103,6 +103,9 @@ CELL_PREFIXES = ("cutoffs.share.", "cutoffs.manual.", "cutoffs.everywhere.")
 
 DETECTED_KEYS = ("paths.fm_user_dir", "paths.fm_install_dir")
 """Folders that are looked for on this PC (fm_paths.py) when no file sets them."""
+MODEL_CACHE_KEY = "paths.model_cache_dir"
+"""The folder for downloaded model files (FEAT-015): set by the user or empty, never looked
+for."""
 
 
 class SettingsError(ValueError):
@@ -192,10 +195,15 @@ def _tagger_default(values: Mapping[str, Any], defaults: Mapping[str, Any] | Non
     )
 
 
-def _load_defaults(path: Path | None) -> tuple[dict[str, Any], dict[str, str], bool]:
-    """Defaults as dotted keys, folder origins, and whether TOML specified tagger residency."""
+def _load_defaults(
+    path: Path | None, *, detect: bool = True
+) -> tuple[dict[str, Any], dict[str, str], bool]:
+    """Defaults as dotted keys, folder origins, and whether TOML specified tagger residency.
+    `detect=False` leaves FM27's unset folders empty instead of looking for them."""
     source = path or DEFAULTS_PATH
     values = _toml_values(source)
+    # Older custom defaults files have no model folder (FEAT-015); local.toml may still set it.
+    values.setdefault(MODEL_CACHE_KEY, "")
     # Older custom defaults used a single forced gender.
     legacy_gender = values.pop("style.gender", None)
     if legacy_gender not in (None, "man", "woman"):
@@ -235,7 +243,9 @@ def _load_defaults(path: Path | None) -> tuple[dict[str, Any], dict[str, str], b
             values[key] = fm_paths.native_path(values[key], kind)
         except fm_paths.PathStyleError as exc:
             raise SettingsError(f"{origins.get(key, source.name)}, {key}: {exc}") from exc
-    for key in DETECTED_KEYS:
+    if not values[MODEL_CACHE_KEY]:
+        origins[MODEL_CACHE_KEY] = NOT_SET
+    for key in DETECTED_KEYS if detect else ():
         if key in values and not values[key]:
             folder = detect_folder(key)
             values[key] = str(folder) if folder is not None else ""
@@ -331,6 +341,30 @@ def load_paths(defaults_path: Path | None = None) -> Paths:
     return _build_paths(defaults, origins)
 
 
+def load_model_cache_dir(defaults_path: Path | None = None, *, check: bool = True) -> Path | None:
+    """Only the model folder (FEAT-015), read again on each call: the running app asks it
+    whenever it starts a process or checks the files. FM27's folder is looked for only when a
+    model folder is set, to refuse one inside it (hard rules 1 and 2) unless `check` is False."""
+    values, _, _ = _load_defaults(defaults_path, detect=False)
+    folder = _model_cache_dir(values)
+    if folder is not None and check:
+        text = values.get("paths.fm_user_dir") or ""
+        fm = Path(text) if text else detect_folder("paths.fm_user_dir")
+        try:
+            fm_paths.require_outside_fm(fm, folder)
+        except fm_paths.UnsafeOutputPath as exc:
+            raise SettingsError(f"{MODEL_CACHE_KEY}: {exc}") from exc
+    return folder
+
+
+def _model_cache_dir(v: Mapping[str, Any]) -> Path | None:
+    text = v.get(MODEL_CACHE_KEY) or ""
+    if not text:
+        return None
+    folder = Path(text)
+    return folder if folder.is_absolute() else PROJECT_ROOT / folder
+
+
 def _build_paths(v: Mapping[str, Any], origins: Mapping[str, str] | None) -> Paths:
     data_dir = Path(v["paths.data_dir"])
     if not data_dir.is_absolute():
@@ -341,11 +375,17 @@ def _build_paths(v: Mapping[str, Any], origins: Mapping[str, str] | None) -> Pat
         data_dir=data_dir,
         fm_install_dir=Path(v["paths.fm_install_dir"]) if v["paths.fm_install_dir"] else None,
         origins=dict(origins or {}),
+        model_cache_dir=_model_cache_dir(v),
     )
     try:
         check_database_path(paths.db_path, paths.fm_user_dir, paths.snapshots_dir)
     except fm_paths.UnsafeOutputPath as exc:
         raise SettingsError(f"paths.data_dir: {exc}") from exc
+    if paths.model_cache_dir is not None:
+        try:  # hard rules 1 and 2: never inside FM27's folder, even when set by hand
+            fm_paths.require_outside_fm(paths.fm_user_dir, paths.model_cache_dir)
+        except fm_paths.UnsafeOutputPath as exc:
+            raise SettingsError(f"{MODEL_CACHE_KEY}: {exc}") from exc
     return paths
 
 

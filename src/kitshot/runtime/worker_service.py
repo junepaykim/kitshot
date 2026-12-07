@@ -157,6 +157,9 @@ class WorkerService:
         self._failed = 0
         self._last_error: str | None = None
         self._gpu_fault = False
+        self._reload = False
+        """The parent asked for a new process (the model folder changed, FEAT-015): leave at
+        the next point between jobs. Resume and Generate now do not undo it."""
         self._idle_since: float | None = None
         self._initial_publish = True
         self._reload_hint = False
@@ -320,10 +323,21 @@ class WorkerService:
         if self._link is not None:
             self._link.status(self.status)
 
+    def request_reload(self) -> None:
+        """End this worker process between jobs, never during one, so its parent starts a new
+        one with the environment as it is now (FEAT-015). Nothing in a thread of its own."""
+        with self._lock:
+            self._reload = True
+        self.wake()
+
     def _leave_if_paused(self) -> bool:
-        """Release the GPU before waiting for the companion. In a child, end the loop."""
+        """Release the GPU before waiting for the companion. In a child, end the loop. A
+        requested reload ends it too, at the same points between jobs."""
         with self._lock:
             paused = self._paused
+            reload = self._reload
+        if reload and self._leave("reloaded"):
+            return True
         if not paused:
             return False
         if self._worker is not None and self._worker.unload():

@@ -146,8 +146,11 @@ def test_kitshot_launch_runs_the_wheel_and_the_models_steps(config_file: Path, m
         report("Rust code   not in use")
         return 3
 
-    def fake_models(*, model, download, confirmed, report, ask, interactive, run_download):  # type: ignore[no-untyped-def]
+    def fake_models(  # type: ignore[no-untyped-def]
+        *, model, download, confirmed, report, ask, interactive, run_download, cache, folder_tip
+    ):
         seen.append(("models", (model, download, confirmed)))
+        assert folder_tip  # the console says another drive can be chosen (FEAT-015)
         return 0
 
     monkeypatch.setattr(setup_operations, "prepare_native", fake_native)

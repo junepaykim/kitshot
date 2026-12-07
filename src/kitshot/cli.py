@@ -40,6 +40,7 @@ from kitshot.persistence import db
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import (
     folder_not_set_message,
+    load_model_cache_dir,
     load_saved_settings,
     load_settings,
 )
@@ -218,9 +219,11 @@ def cmd_sync(
 def cmd_status(settings: Settings, conn: sqlite3.Connection, out: TextIO) -> int:
     print(f"FM27 folder   {settings.paths.describe('paths.fm_user_dir')}", file=out)
     print(f"FM27 install  {settings.paths.describe('paths.fm_install_dir')}", file=out)
+    print(f"Model folder  {settings.paths.describe('paths.model_cache_dir')}", file=out)
     print(f"Rust code     {native.status().describe()}", file=out)
     try:
-        print(f"Models        {models.status(settings.style.model).describe()}", file=out)
+        now = models.status(settings.style.model, model_cache_dir=settings.paths.model_cache_dir)
+        print(f"Models        {now.describe()}", file=out)
     except Exception as exc:  # noqa: BLE001 - a status line, never a reason to stop
         print(f"Models        unknown ({type(exc).__name__}: {exc})", file=out)
     if settings.paths.fm_user_dir is None:
@@ -310,7 +313,10 @@ def cmd_models(
     interactive: Callable[[], bool] = lambda: sys.stdin is not None and sys.stdin.isatty(),
 ) -> int:
     model = args.model or load_saved_settings(args.config).style.model
+    folder = load_model_cache_dir(args.config)
     if args.child:
+        # The parent sets these too; run by hand, the child must not fall back to C:.
+        models.apply_cache_env(folder)
         return models.run_child(out, files=models.files_for(model))
     return setup_operations.prepare_models(
         model=model,
@@ -319,8 +325,10 @@ def cmd_models(
         report=partial(print, file=out),
         ask=ask,
         interactive=interactive,
-        run_download=lambda m: models.wait_and_print(models.ModelDownload(command), m, out),
-        cache=cache,
+        run_download=lambda m: models.wait_and_print(
+            models.ModelDownload(command, cache_dir=lambda: folder, config=args.config), m, out
+        ),
+        cache=cache or models.HubCache(models.hub_cache_root(model_cache_dir=folder)),
     )
 
 
@@ -410,12 +418,13 @@ def cmd_run(
     if not args.dry_run:
         from kitshot.render.gpu import prepare_environment
 
+        models.apply_cache_env(settings.paths.model_cache_dir)  # before any ML import
         prepare_environment()
         card_check = gpu.card_check()
         if card_check is not None and (card := card_check()).blocked:
             print(card.describe(), file=out)
             return 2
-        check = gpu.models_check()
+        check = gpu.models_check(settings.paths.model_cache_dir)
         model = settings.style.model
         if check is not None and not check(model):
             print(
@@ -600,6 +609,7 @@ def cmd_worker(args: argparse.Namespace, settings: Settings, gpu: Gpu, out: Text
     from kitshot.platform.pipes import protocol_streams
     from kitshot.runtime.worker_child import serve_child
 
+    models.apply_cache_env(settings.paths.model_cache_dir)  # before any ML import
     commands: Iterable[str] = sys.stdin
     process = out is sys.stdout
     if process:
@@ -615,7 +625,7 @@ def cmd_worker(args: argparse.Namespace, settings: Settings, gpu: Gpu, out: Text
         commands=commands,
         out=out,
         generate_now=args.generate_now,
-        models_ready=gpu.models_check(),
+        models_ready=gpu.models_check(settings.paths.model_cache_dir),
         card_check=gpu.card_check(),
     )
     if process and ended.reason == "fault":

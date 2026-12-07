@@ -452,12 +452,14 @@ def _run(
         notices: list[Notice] = []
         window_gone = threading.Event()
 
-        def browse_in_window(start: str | None) -> str | None:
+        def browse_in_window(start: str | None, title: str | None = None) -> str | None:
             from kitshot.setup import folder_setup
 
             if window is not None and not window_gone.is_set():
-                return window.browse(start)
-            return folder_setup.browse(start) if folder_setup.dialog_available() else None
+                return window.browse(start)  # pywebview's folder dialog takes no title
+            if not folder_setup.dialog_available():
+                return None
+            return folder_setup.browse(start, title=title)
 
         rt = build_runtime(
             settings,

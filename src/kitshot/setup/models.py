@@ -41,6 +41,7 @@ from kitshot.setup.model_download import (
 
 __all__ = [
     "ANIMAGINE",
+    "CACHE_ENV_KEYS",
     "CUTOUT_FILE",
     "CUTOUT_MODEL",
     "IP_ADAPTER",
@@ -56,6 +57,8 @@ __all__ = [
     "ModelDownload",
     "ModelFile",
     "ModelsStatus",
+    "apply_cache_env",
+    "cache_env",
     "files_for",
     "free_space",
     "gigabytes",
@@ -73,21 +76,65 @@ SPACE_MARGIN = 1 << 30
 final place before moving it, and the disk should not be left full."""
 
 
-def hub_cache_root(env: Mapping[str, str] | None = None) -> Path:
-    """Resolve the Hub cache from environment variables without importing huggingface_hub."""
+CACHE_ENV_KEYS = ("HF_HOME", "HF_HUB_CACHE", "HF_XET_CACHE", "HF_ASSETS_CACHE")
+"""What a chosen model folder sets (FEAT-015): Hub files, Xet's chunks and assets all go in it."""
+LEGACY_HUB_KEY = "HUGGINGFACE_HUB_CACHE"
+"""An older name for HF_HUB_CACHE, dropped when a folder is chosen so it cannot win."""
+
+
+def hub_cache_root(
+    env: Mapping[str, str] | None = None, *, model_cache_dir: Path | None = None
+) -> Path:
+    """The Hub cache: `<model_cache_dir>/hub` when the user chose a folder (FEAT-015), which
+    wins over any HF_* variable; otherwise as Hugging Face resolves it from the environment,
+    without importing huggingface_hub."""
+    if model_cache_dir is not None:
+        return Path(model_cache_dir) / "hub"
 
     def expand(path: str) -> str:
         path = os.path.expanduser(path)
         return os.path.expandvars(path) if env is None else path
 
     values = os.environ if env is None else env
-    cache = values.get("HF_HUB_CACHE") or values.get("HUGGINGFACE_HUB_CACHE")
+    cache = values.get("HF_HUB_CACHE") or values.get(LEGACY_HUB_KEY)
     if not cache:
         base = values.get("XDG_CACHE_HOME") or "~/.cache"
         home = values.get("HF_HOME") or os.path.join(base, "huggingface")
         # The Hub expands HF_HOME before using it to build the default cache path.
         cache = os.path.join(expand(home), "hub")
     return Path(expand(cache))
+
+
+def _cache_values(root: Path) -> dict[str, str]:
+    return {
+        "HF_HOME": str(root),
+        "HF_HUB_CACHE": str(root / "hub"),
+        "HF_XET_CACHE": str(root / "xet"),
+        "HF_ASSETS_CACHE": str(root / "assets"),
+    }
+
+
+def cache_env(
+    model_cache_dir: Path | None, base: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """A child process's environment for the model folder: `base` (this process's own by
+    default) with the HF_* folders pointed into `model_cache_dir`, or unchanged when none is
+    chosen. huggingface_hub reads them once, when imported, so a child gets them at start."""
+    env = dict(os.environ if base is None else base)
+    if model_cache_dir is not None:
+        env.pop(LEGACY_HUB_KEY, None)
+        env.update(_cache_values(Path(model_cache_dir)))
+    return env
+
+
+def apply_cache_env(model_cache_dir: Path | None) -> None:
+    """Point this process's HF_* folders at `model_cache_dir`, for a command run by hand: call
+    it before huggingface_hub, diffusers, transformers or timm is imported. Nothing when no
+    folder is chosen."""
+    if model_cache_dir is None:
+        return
+    os.environ.pop(LEGACY_HUB_KEY, None)
+    os.environ.update(_cache_values(Path(model_cache_dir)))
 
 
 def _snapshot_has(snapshot: Path | None, filename: str) -> bool:
@@ -212,11 +259,13 @@ class ModelsStatus:
         )
 
 
-def status(model: str, cache: HubCache | None = None) -> ModelsStatus:
+def status(
+    model: str, cache: HubCache | None = None, *, model_cache_dir: Path | None = None
+) -> ModelsStatus:
     """The files of the image model `model` (a `style.model` key) in the cache: `cache`, or
-    this PC's Hugging Face cache."""
+    the one for `model_cache_dir` (this PC's Hugging Face cache when None)."""
     files = files_for(model)
-    cache = cache or HubCache(hub_cache_root())
+    cache = cache or HubCache(hub_cache_root(model_cache_dir=model_cache_dir))
     return ModelsStatus(
         model=model,
         cache=cache.root,
@@ -226,10 +275,10 @@ def status(model: str, cache: HubCache | None = None) -> ModelsStatus:
     )
 
 
-def ready_now(model: str) -> bool:
-    """Whether the selected model's files are all in this PC's cache: the worker asks before
+def ready_now(model: str, *, model_cache_dir: Path | None = None) -> bool:
+    """Whether the selected model's files are all in the model folder: the worker asks before
     it loads the models."""
     try:
-        return status(model).ready
+        return status(model, model_cache_dir=model_cache_dir).ready
     except Exception:  # noqa: BLE001 - a cache it cannot read: loading reports the real error
         return True

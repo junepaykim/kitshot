@@ -269,8 +269,9 @@ def test_browse_reads_the_dialogs_answer(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(folder_setup.procs, "run_quiet", run)
     assert folder_setup.browse("C:/start") == "C:/Users/me/FM27"
-    assert calls[0][-1] == "C:/start"
-    assert folder_setup.browse() is None  # cancelled
+    assert calls[0][-2:] == ["C:/start", folder_setup.FM_DIALOG_TITLE]
+    assert folder_setup.browse(title="Models") is None  # cancelled
+    assert calls[1][-1] == "Models"  # the dialog names what is chosen (FEAT-015)
     assert folder_setup.browse() is None  # no answer
 
 

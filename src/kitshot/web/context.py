@@ -30,8 +30,9 @@ class AppContext:
     download: ModelDownload | None = None
     hardware: Callable[[], hardware.Hardware] | None = None
     """Asks for the graphics card (hardware.probe, in a child process); asked once."""
-    browse: Callable[[str | None], str | None] | None = None
-    """Opens a folder dialog on this PC (folder_setup.browse); None where there is no display."""
+    browse: Callable[..., str | None] | None = None
+    """Opens a folder dialog on this PC (folder_setup.browse): called with the folder to start
+    in, and `title=` naming what is chosen (FEAT-015); None where there is no display."""
     platform: platform_info.Kind | None = None
     """The system the folder check reads paths for; None: this one."""
     updates: UpdateService | None = None

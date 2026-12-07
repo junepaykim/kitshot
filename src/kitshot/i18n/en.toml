@@ -215,6 +215,12 @@ no_space = "Not enough free space: {size} and 1 GB to spare are needed there."
 download = "Download {size}"
 done = "The models are downloaded."
 
+[setup.model_folder]
+aria = "Folder for the model files"
+reset = "Use the default"
+hint = "Short on space? Choose another folder or drive first."
+dialog_title = "Folder for Kitshot's model files"
+
 [dash.unsupported]
 title = "The newest save cannot be read"
 build = "<strong>{file}</strong> was saved by FM27 build <strong>{build}</strong>, which the save reader does not support."
@@ -882,6 +888,9 @@ unfinished = "{size} unfinished"
 remove_confirm = "Delete {name} ({size})? Using it again means downloading it again."
 none = "No model files on this PC yet."
 uninstall = "When you uninstall Kitshot, you can choose to delete Python, the models and the pictures too."
+folder = "Model folder"
+folder_default = "Hugging Face's default"
+open = "Open model folder"
 
 [settings.storage.button]
 remove = "Delete"
@@ -1436,6 +1445,22 @@ no_hold = "That person has no history on hold."
 [msg.portrait_storage.hold]
 album = "Their older versions will each keep one WebP in the album after 30 days."
 standard = "Their older versions follow the Standard policy after 30 days."
+
+[msg.model_folder]
+empty = "Enter a folder for the model files, such as D:\\KitshotModels."
+path_style = "Kitshot cannot use that folder: {error}."
+not_full = "{folder} is not a full path: start with a drive, such as D:\\."
+file = "{folder} is a file, not a folder."
+inside_fm = "The model files cannot go inside FM27's folder ({fm})."
+no_drive = "{folder}: that drive is not on this PC."
+not_writable = "Kitshot cannot write in {folder}."
+hub = "That is Hugging Face's hub folder, so the folder above it is used."
+saved = "Model files now go in {folder}."
+reset = "Model files go in Hugging Face's default folder again ({folder})."
+old_files = "The model files already downloaded ({size}) stay in {folder}: move or delete them yourself if you like."
+downloading = "Wait for the download to finish, then change the folder."
+drawing = "A picture is being drawn: pause first, then change the folder."
+holds_models = "The model folder ({folder}) would be inside it: choose another model folder first."
 
 [msg.player]
 bad_id = "Bad player ID."

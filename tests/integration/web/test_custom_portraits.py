@@ -118,7 +118,7 @@ def test_cutout_preview_does_not_register_or_lock(roster, monkeypatch):
     calls = []
     normalized = custom_portraits.normalize_picture(photo())
 
-    def matte(data, *, remove_background):
+    def matte(data, *, remove_background, model_cache_dir=None):
         calls.append(remove_background)
         return normalized
 

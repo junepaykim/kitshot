@@ -9,6 +9,11 @@ from typing import Protocol
 from kitshot.platform import native
 from kitshot.setup import models, native_wheel
 
+FOLDER_TIP = (
+    "Tip: to put the models on another drive or folder, answer N and choose it on the"
+    " Kitshot dashboard before downloading."
+)
+
 
 class Report(Protocol):
     def __call__(self, line: str, *, flush: bool = False) -> None: ...
@@ -64,9 +69,11 @@ def prepare_models(
     interactive: Callable[[], bool],
     run_download: Callable[[str], models.DownloadStatus],
     cache: models.HubCache | None = None,
+    folder_tip: bool = False,
 ) -> int:
     """Check the files of `model` (the selected `style.model`) and run their download, only
-    theirs, after consent and a free-space check."""
+    theirs, after consent and a free-space check. `folder_tip`: before asking, say that another
+    drive can be chosen on the dashboard (the first-run console, FEAT-015)."""
     now = models.status(model, cache)
     label = "Background removal model" if model == models.CUTOUT_MODEL else "Image model"
     report(f"{label}  {model}")
@@ -93,6 +100,8 @@ def prepare_models(
         if not interactive():
             report("Not downloaded: confirm with --yes, or run this in a console.")
             return 3
+        if folder_tip:
+            report(FOLDER_TIP)
         answer = ask(f"Download {size} from Hugging Face into {now.cache}? [y/N] ")
         if answer.strip().lower() not in ("y", "yes"):
             report("Not downloaded.")

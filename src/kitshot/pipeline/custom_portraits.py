@@ -25,8 +25,11 @@ from kitshot.pipeline.publish import FolderNotSetError, PublishError, publish_ac
 from kitshot.pipeline.reclassification import classify_and_plan
 from kitshot.platform.procs import run_quiet
 from kitshot.render.picture import crop_to_aspect, published_size
+from kitshot.setup.models import cache_env
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kitshot.core.settings_values import Settings
 
 MAX_UPLOAD_BYTES = 16 * 1024 * 1024
@@ -53,13 +56,14 @@ def _png(image: Image.Image) -> bytes:
     return output.getvalue()
 
 
-def _remove_background(image: Image.Image) -> None:
+def _remove_background(image: Image.Image, model_cache_dir: Path | None = None) -> None:
     # The web process owns no ML weights or CUDA context. Bound concurrent model loads.
     if not _matting_lock.acquire(blocking=False):
         raise CustomPortraitError("cutout_busy")
     try:
         result = run_quiet(
             [sys.executable, "-m", "kitshot.render.cutout"],
+            env=cache_env(model_cache_dir),  # the chosen model folder (FEAT-015)
             timeout=180,
             input=_png(image.convert("RGB")),
             capture_output=True,
@@ -92,8 +96,10 @@ def normalize_picture(
     *,
     remove_background: bool = False,
     manager_shape: tuple[int, tuple[int, int]] | None = None,
+    model_cache_dir: Path | None = None,
 ) -> bytes:
-    """Decode the selected crop (or center a direct upload), orient it and strip metadata."""
+    """Decode the selected crop (or center a direct upload), orient it and strip metadata.
+    `model_cache_dir`: where the cutout model's files are (FEAT-015); None: the default."""
     if len(data) > MAX_UPLOAD_BYTES:
         raise CustomPortraitError("too_large")
     try:
@@ -117,7 +123,7 @@ def normalize_picture(
     except (OSError, ValueError, SyntaxError, OverflowError) as exc:
         raise CustomPortraitError("invalid_image") from exc
     if remove_background:
-        _remove_background(image)
+        _remove_background(image, model_cache_dir)
     return _png(image)
 
 
