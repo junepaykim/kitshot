@@ -157,6 +157,7 @@ def create_templates() -> Jinja2Templates:
     env.filters["upper_group"] = lambda g: (g or "-").upper()
     env.filters["picture_filename"] = lambda path: Path(path).name
     env.filters["num"] = lambda n: f"{n:,}" if isinstance(n, int) else n
+    env.filters["epoch_date"] = lambda ts: datetime.fromtimestamp(ts).date().isoformat()
     return templates
 
 

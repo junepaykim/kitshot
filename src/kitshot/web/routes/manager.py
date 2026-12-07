@@ -19,7 +19,6 @@ from kitshot.core import manager_prompt, manager_studio
 from kitshot.core.job_records import Career
 from kitshot.core.kit_values import Kit, KitSource
 from kitshot.core.nations import NATIONS
-from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import Settings
 from kitshot.i18n import Translator
 from kitshot.persistence import club_queries
@@ -517,17 +516,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         career = load_career(conn)
         if not career or str(career.id) != career_id or not 0 < uid < 2**32:
             return Response(status_code=404)
-        row = conn.execute(
-            "SELECT h.png FROM manager_import_history h JOIN players p USING(career_id,unique_id)"
-            " WHERE h.career_id=? AND h.unique_id=? AND h.digest=?"
-            " AND p.present=1 AND p.is_staff=1 AND p.staff_job=?",
-            (career.id, uid, digest, HUMAN_MANAGER_JOB),
-        ).fetchone()
+        png = club_queries.fetch_manager_import(conn, career.id, uid, digest)
         return (
-            Response(
-                row["png"], media_type="image/png", headers={"Cache-Control": "private, no-cache"}
-            )
-            if row
+            Response(png, media_type="image/png", headers={"Cache-Control": "private, no-cache"})
+            if png is not None
             else Response(status_code=404)
         )
 

@@ -27,9 +27,10 @@ from kitshot.core.outfits import outfit_period, period_order
 from kitshot.core.planner import ImageState, JobState, Plan, PlayerPlanState, plan
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import CUTOFF_SCOPES, Settings
-from kitshot.persistence import league_stats, photo_index, publication
+from kitshot.persistence import league_stats, photo_index, publication, retention_owners
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.jobs import apply_plan
+from kitshot.persistence.retention import current_job_sql
 from kitshot.pipeline.publish import publication_needs_reconciliation
 
 
@@ -259,8 +260,7 @@ def job_and_image_states(
         r["unique_id"]: _job_state(r)
         for r in conn.execute(
             f"SELECT {job_columns} FROM jobs{failed_index} WHERE career_id = ? AND status = 'failed'"
-            + where
-            + " ORDER BY id",
+            f" AND {current_job_sql('jobs')}" + where + " ORDER BY id",
             (career_id, *args),
         )
     }
@@ -440,6 +440,7 @@ def classify_and_plan(
     """
     if only is not None and not only:
         return PlanResult(Plan(), {})
+    retention_owners.observe_stored_roles(conn, career_id, only=only)
     result, changed, stamps = _classify(
         conn,
         career_id,

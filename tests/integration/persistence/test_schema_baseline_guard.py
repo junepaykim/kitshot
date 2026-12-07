@@ -17,6 +17,7 @@ from fixtures.db.schema_v20 import (
     SCHEMA_V28,
     SCHEMA_V29,
     SCHEMA_V30,
+    SCHEMA_V31,
     normalized_sql,
 )
 from fixtures.db.v18 import install_v18, populate_v18
@@ -24,7 +25,7 @@ from fixtures.db.v18 import install_v18, populate_v18
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.persistence import club_queries, db
 
-EXPECTED_USER_VERSION = 31
+EXPECTED_USER_VERSION = 36
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -330,3 +331,34 @@ def test_v30_studio_keeps_old_outfit_and_distinguishes_cleared_appearance(tmp_pa
     with closing(db.connect(path)) as conn:
         assert club_queries.studio_settings(conn, 1, 42) == cleared
         assert club_queries.studio_settings(conn, 1, 43) == StudioSettings()
+
+
+def test_v31_upgrade_captures_retention_bounds_and_keeps_foreign_keys(tmp_path):
+    path = tmp_path / "synthetic-v31.db"
+    with closing(sqlite3.connect(path)) as old:
+        old.row_factory = sqlite3.Row
+        old.executescript(SCHEMA_V31)
+        old.executescript("PRAGMA user_version=31; PRAGMA foreign_keys=ON;")
+        populate_v18(old)
+        old.commit()
+        db.migrate(old)
+        assert tuple(
+            old.execute(
+                "SELECT pass, cursor_key, json_extract(upper_bounds,'$.images')"
+                " FROM portrait_retention_backfill"
+            ).fetchone()
+        ) == ("owners", None, 1)
+        assert tuple(
+            old.execute(
+                "SELECT retention_owner,apply_seq,storage_state,archive_path,legacy_hold FROM images"
+            ).fetchone()
+        ) == (None, None, "full", None, 0)
+        with pytest.raises(sqlite3.IntegrityError):
+            old.execute("UPDATE images SET retention_owner=99")
+    with closing(db.connect(path)) as upgraded:
+        assert db.schema_version(upgraded) == EXPECTED_USER_VERSION
+        assert upgraded.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert (
+            upgraded.execute("SELECT pass FROM portrait_retention_backfill").fetchone()[0] == "done"
+        )

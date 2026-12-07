@@ -236,12 +236,14 @@ class SyncProcess:
         *,
         log: LogFn = no_log,
         echo_stderr: bool = True,
+        on_committed: Callable[[], None] = lambda: None,
         stop_seconds: float = STOP_SECONDS,
         publish_seconds: float = PUBLISH_SECONDS,
     ) -> None:
         self.command = list(command)
         self._log = log
         self._echo_stderr = echo_stderr
+        self._on_committed = on_committed
         self.stop_seconds = stop_seconds
         self.publish_seconds = publish_seconds
         self._lock = threading.Lock()
@@ -309,6 +311,7 @@ class SyncProcess:
                         case "committed":
                             with self._lock:
                                 self._committed_at = time.monotonic()
+                            self._on_committed()
                         case "result":
                             result = result_from_json(message["result"])
                         case _:

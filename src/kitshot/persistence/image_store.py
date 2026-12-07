@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import re
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,9 +17,12 @@ from kitshot.core.job_records import Career, Job
 from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.core.wardrobe import PreviousOutfit
+from kitshot.persistence import encode_journal
 from kitshot.persistence.jobs import now
+from kitshot.persistence.portrait_versions import peek_version
 from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
+from kitshot.platform.retention_locks import private_path, private_root
 
 if TYPE_CHECKING:
     from PIL.Image import Image
@@ -85,23 +88,7 @@ class ImageStore:
         self.career = career
 
     def next_version(self, unique_id: int) -> int:
-        row = self.conn.execute(
-            "SELECT COALESCE(MAX(version), 0) + 1 FROM images WHERE career_id = ? AND unique_id = ?",
-            (self.career.id, unique_id),
-        ).fetchone()
-        version = int(row[0])
-        folder = master_dir(self.data_dir, self.career.key, unique_id)
-        if any(folder.glob(f"v{version:03d}*")):
-            # A rekeyed journalist's or press officer's masters stay in their original folder.
-            # If this UID now owns that folder, allocate past the other person's versions.
-            prefix = self.rel(folder) + "/"
-            reserved = self.conn.execute(
-                "SELECT MAX(version) FROM images WHERE career_id = ? AND unique_id != ?"
-                " AND substr(master_path, 1, ?) = ?",
-                (self.career.id, unique_id, len(prefix), prefix),
-            ).fetchone()[0]
-            version = max(version, (reserved or 0) + 1)
-        return version
+        return peek_version(self.conn, self.career.id, unique_id)
 
     def rel(self, path: Path) -> str:
         return path.relative_to(self.data_dir).as_posix()
@@ -200,21 +187,29 @@ def worker_temp_path(path: Path) -> Path:
 
 
 @contextmanager
-def manual_encode_lock(data_dir: Path, fm_user_dir: Path | None) -> Iterator[Path]:
+def manual_encode_lock(
+    data_dir: Path, fm_user_dir: Path | None, *, blocking: bool = True
+) -> Iterator[Path]:
     """Exclude archive recovery and other picks. Acquire before a database transaction."""
-    root = data_dir.resolve()
+    root = private_root(data_dir)
     marker = root / "manual-encodes.active"
     lock = root / "manual-encodes.lock"
     require_outside_fm(fm_user_dir, marker, lock)
-    if marker.is_symlink() or lock.is_symlink():
-        raise ValueError("Manual encode session files must be inside Kitshot data")
-    with file_lock(lock):
+    private_path(root, marker)
+    private_path(root, lock)
+    with (
+        file_lock(lock, blocking=blocking),
+        encode_journal.output_session(root, "manual") as committed,
+    ):
         yield marker
+        committed()
 
 
 @contextmanager
-def mark_manual_encoding(marker: Path) -> Iterator[None]:
+def mark_manual_encoding(marker: Path, *, image_id: int | None = None) -> Iterator[None]:
     """Mark a validated pick under the manual encode lock for recovery after interruption."""
+    if image_id is not None:
+        encode_journal.manual_image(image_id)
     already_dirty = marker.exists()
     marker.touch()
     yield
@@ -229,9 +224,12 @@ def manual_encode_session(data_dir: Path, fm_user_dir: Path | None) -> Iterator[
         yield
 
 
-def begin_encode_session(data_dir: Path, fm_user_dir: Path | None) -> Path:
+def begin_encode_session(
+    data_dir: Path, fm_user_dir: Path | None, *, database: sqlite3.Connection | Path | None = None
+) -> Path:
     """Under exclusive ownership, recover interrupted encodes and mark this session active."""
-    marker = data_dir.resolve() / "worker-encodes.active"
+    root = private_root(data_dir)
+    marker = private_path(root, root / "worker-encodes.active")
     require_outside_fm(fm_user_dir, marker)
     with manual_encode_lock(data_dir, fm_user_dir) as manual:
         try:
@@ -241,49 +239,63 @@ def begin_encode_session(data_dir: Path, fm_user_dir: Path | None) -> Path:
                 raise ValueError(f"Invalid worker encode session marker: {marker}") from None
             recover = True
         else:
-            recover = manual.exists()
+            recover = manual.exists() or encode_journal.pending(root)
         if recover:
-            cleanup_interrupted_encodes(data_dir, fm_user_dir)
+            cleanup_interrupted_encodes(data_dir, fm_user_dir, database=database)
             manual.unlink(missing_ok=True)
     return marker
 
 
-def cleanup_interrupted_encodes(data_dir: Path, fm_user_dir: Path | None) -> None:
+@contextmanager
+def direct_encode_session(
+    data_dir: Path, fm_user_dir: Path | None, conn: sqlite3.Connection
+) -> Iterator[None]:
+    marker = begin_encode_session(data_dir, fm_user_dir, database=conn)
+    yield
+    marker.unlink(missing_ok=True)
+
+
+def cleanup_interrupted_encodes(
+    data_dir: Path, fm_user_dir: Path | None, *, database: sqlite3.Connection | Path | None = None
+) -> None:
     """Cold start under exclusive ownership of worker and manual encodes."""
-    for folder in ("masters", "masks"):
-        root = data_dir.resolve() / folder
-        if root.resolve() != root:
-            raise ValueError(f"Worker images folder must be inside Kitshot data: {root}")
-        for path in root.rglob(".*.part"):
-            worker = re.fullmatch(r"\.kitshot-encode-[0-9a-f]{32}\.part", path.name)
-            manual = folder == "masters" and re.fullmatch(
-                r"\..+\.png\.[0-9a-f]{32}\.part", path.name
-            )
-            if (worker or manual) and path.resolve() == path and path.is_file():
-                require_outside_fm(fm_user_dir, path)
-                path.unlink(missing_ok=True)
+    encode_journal.recover(data_dir, fm_user_dir, database)
+
+
+@contextmanager
+def mask_output_session(data_dir: Path) -> Iterator[Callable[[], None]]:
+    """Keep the writer registered until its mask row is committed."""
+    with encode_journal.output_session(data_dir, "mask") as committed:
+        yield committed
 
 
 @contextmanager
 def atomic_image(path: Path, *, worker_file: bool = True) -> Iterator[Path]:
     """Install the completed encoding, preserving any earlier file and encoder error."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = (
         worker_temp_path(path)
         if worker_file
         else path.with_name(f".{path.name}.{uuid4().hex}.part")
     )
+    journal = encode_journal.register(path, tmp)
     failure = None
+    installed = False
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         yield tmp
+        if journal is not None:
+            encode_journal.installing(journal, tmp, path)
         os.replace(tmp, path)
+        installed = True
     except BaseException as exc:
         failure = exc
         raise
     finally:
         try:
             tmp.unlink(missing_ok=True)
-        except OSError as exc:
+            if journal is not None and not installed:
+                encode_journal.forget_part(journal, tmp)
+        except (OSError, sqlite3.Error) as exc:
             if failure is None:
                 raise
             failure.add_note(f"Removing incomplete image {tmp.name} also failed: {exc}")
@@ -295,8 +307,28 @@ def _save_rgb(path: Path, image: Image, format: str, *, worker_file: bool, **opt
         rgb.save(tmp, format=format, **options)
 
 
-def save_webp(path: Path, image: Image) -> None:
-    _save_rgb(path, image, "WEBP", worker_file=True, quality=90)
+CANDIDATE_WEBP_QUALITY = 90
+ARCHIVE_REUSE_QUALITIES = range(92, 96)
+
+
+def save_webp(path: Path, image: Image) -> dict[str, Any] | None:
+    """Write a generation preview. Only archive-grade encodes need a raster/byte receipt."""
+    rgb = image if image.mode == "RGB" else image.convert("RGB")
+    quality = CANDIDATE_WEBP_QUALITY
+    with atomic_image(path) as tmp:
+        rgb.save(tmp, format="WEBP", quality=quality)
+        if quality not in ARCHIVE_REUSE_QUALITIES:
+            return None
+        # The candidate precedes detail/upscale. The archive reader must compare this
+        # cropped input with the *final* selected raster, even for the same seed.
+        with tmp.open("rb") as encoded:
+            return {
+                "encoder": "pillow-webp-rgb-v1",
+                "quality": quality,
+                "size": list(rgb.size),
+                "input_sha256": hashlib.sha256(rgb.tobytes()).hexdigest(),
+                "sha256": hashlib.file_digest(encoded, "sha256").hexdigest(),
+            }
 
 
 def save_png(path: Path, image: Image, meta: dict[str, Any], *, worker_file: bool = False) -> None:

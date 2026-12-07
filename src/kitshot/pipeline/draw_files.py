@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -16,13 +17,15 @@ from kitshot.core.job_records import Career, Job
 from kitshot.core.prompt import Prompt
 from kitshot.core.records import Personality
 from kitshot.core.settings_values import ASPECTS, MAN, Settings
-from kitshot.persistence import jobs, masks, portrait_locks, publication
+from kitshot.persistence import encode_journal, jobs, masks, portrait_locks, publication
 from kitshot.persistence.db import transaction
 from kitshot.persistence.image_store import ImageStore, master_dir, save_webp
+from kitshot.persistence.portrait_mutation import portrait_mutation
 from kitshot.persistence.settings import build_settings
 from kitshot.persistence.sheet_store import select_sheet
 from kitshot.pipeline.reclassification import classify_and_plan
 from kitshot.platform.pipes import wait_result
+from kitshot.platform.retention_locks import private_root
 from kitshot.render import quality_checks as qc
 from kitshot.render.picture import crop_to_aspect
 
@@ -34,6 +37,7 @@ if TYPE_CHECKING:
 class CandidateFiles:
     head_top: float | None
     relative_path: str
+    encoding: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,8 +179,22 @@ def claim_and_prepare(
             jobs.allocate_man_sheet(conn, career, claimed, version, weight)
         return replace(claimed, traits_version=version)
 
+    def output_occupied(version: int) -> bool:
+        folder = master_dir(inputs.settings.paths.data_dir, career.key, job.unique_id)
+        prefix = f"v{version:03d}"
+        return any(
+            os.path.lexists(folder / (prefix + suffix))
+            for suffix in (".png", "-rejected.png", "-candidates", "-reference.webp")
+        )
+
     return jobs.claim(
-        conn, career.id, job, active_only=active_only, prepare=prepare, cancelled=cancelled
+        conn,
+        career.id,
+        job,
+        active_only=active_only,
+        prepare=prepare,
+        output_occupied=output_occupied,
+        cancelled=cancelled,
     )
 
 
@@ -185,14 +203,16 @@ def master_output_path(data_dir: Path, name: str) -> Path:
     target = masks.data_file(data_dir, name, "masters")
     if Path(name).is_absolute() or target != data_dir.resolve() / name:
         raise ValueError(f"Invalid master output path: {name}")
-    return target
+    # The journal records outputs relative to the configured spelling of the data root.
+    return private_root(data_dir) / name
 
 
 def save_candidate(data_dir: Path, path: str, image: Image, aspect: str) -> CandidateFiles:
-    target = master_output_path(data_dir, path)
+    master_output_path(data_dir, path)
     top = qc.head_top(image)
-    save_webp(target, crop_to_aspect(image, ASPECTS[aspect]))
-    return CandidateFiles(top, path)
+    target = encode_journal.candidate_staging_path(data_dir, path)
+    encoding = save_webp(target, crop_to_aspect(image, ASPECTS[aspect]))
+    return CandidateFiles(top, path, encoding)
 
 
 def save_master(data_dir: Path, record: MasterRecord, image: Image | None) -> None:
@@ -210,14 +230,15 @@ def save_master(data_dir: Path, record: MasterRecord, image: Image | None) -> No
     )
     if record.master_path != expected.relative_to(data_dir).as_posix():
         raise ValueError("Master path does not match its claim")
-    ImageStore.save_master(
-        master_output_path(data_dir, record.master_path),
-        crop_to_aspect(image, ASPECTS[meta.aspect]),
-        meta.prompt,
-        meta.seed,
-        meta.model,
-        json.loads(meta.drawn),
-    )
+    with encode_journal.generated_output(data_dir):
+        ImageStore.save_master(
+            master_output_path(data_dir, record.master_path),
+            crop_to_aspect(image, ASPECTS[meta.aspect]),
+            meta.prompt,
+            meta.seed,
+            meta.model,
+            json.loads(meta.drawn),
+        )
 
 
 def finalize_master(
@@ -233,8 +254,20 @@ def finalize_master(
     mask_available = record.status == "done" and not job.drafts and record.cutout and mask_ready()
     store = ImageStore(conn, data_dir, Career(record.career_id, record.career_key, ""))
     image_id = 0
-    with transaction(conn):
+    batch = None
+    if record.image is not None:
+        assert record.master_path is not None
+        check = json.loads(record.image.check_result)
+        encode_journal.promote_candidates(data_dir, record.master_path, check)
+    with (
+        transaction(conn),
+        portrait_mutation(
+            conn, record.career_id, job.unique_id, creating_image=record.image is not None
+        ) as mutation,
+    ):
         jobs.require_running(conn, job.id, revision=job.revision)
+        if job.reserved_portrait_version != record.version:
+            raise jobs.JobGone(f"Portrait version changed for job {job.id}")
         held = None
         if record.status == "done":
             if job.drafts:
@@ -252,6 +285,7 @@ def finalize_master(
         if record.image is not None:
             meta = record.image
             assert record.master_path is not None
+            render = json.loads(meta.render)
             image_id = store.insert_image(
                 job,
                 record.version,
@@ -260,13 +294,18 @@ def finalize_master(
                 meta.prompt,
                 meta.seed,
                 data_dir / record.master_path,
-                json.loads(meta.render),
-                json.loads(meta.check_result),
+                render,
+                check,
                 current=current,
                 model=meta.model,
                 gender=record.gender,
                 aspect=meta.aspect,
             )
+            batch = encode_journal.bind_draw(data_dir, record.master_path, image_id, check, render)
+            if current:
+                mutation.applied(image_id)
+            else:
+                mutation.include(image_id)
             if held:
                 conn.execute("UPDATE images SET held = ? WHERE id = ?", (held, image_id))
             if create_mask:
@@ -285,6 +324,10 @@ def finalize_master(
         ).fetchone()
         if transferred and not held:
             classify_and_plan(conn, record.career_id, read_settings(), only=[job.unique_id])
+    if batch is not None:
+        encode_journal.finish_draw(
+            data_dir, conn, batch, image_id, lambda: read_settings().paths.fm_user_dir
+        )
     notes = {"locked": ", kept in history (portrait locked)", "studio": ", saved as studio drafts"}
     return JobOutcome(
         job,

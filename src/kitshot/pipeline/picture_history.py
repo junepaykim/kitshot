@@ -18,6 +18,7 @@ from kitshot.persistence.image_store import (
     mark_pictures_changed,
     save_png,
 )
+from kitshot.persistence.portrait_mutation import PortraitMutation, portrait_mutation
 from kitshot.persistence.sheet_store import select_sheet
 from kitshot.pipeline import manual_common
 from kitshot.pipeline.manual_common import (
@@ -36,14 +37,15 @@ from kitshot.pipeline.reclassification import classify_and_plan
 
 def _clear_flag(conn: sqlite3.Connection, career_id: int, uid: int) -> bool:
     """Take the player's current picture off Review's flagged list; whether it was on it."""
-    return (
-        conn.execute(
+    with portrait_mutation(conn, career_id, uid) as mutation:
+        row = conn.execute(
             "UPDATE images SET flagged_at = NULL WHERE career_id = ? AND unique_id = ?"
-            " AND is_current = 1 AND flagged_at IS NOT NULL",
+            " AND is_current = 1 AND flagged_at IS NOT NULL RETURNING id",
             (career_id, uid),
-        ).rowcount
-        == 1
-    )
+        ).fetchone()
+        if row:
+            mutation.include(row[0])
+        return row is not None
 
 
 def flag(
@@ -65,14 +67,15 @@ def flag(
             raise _refused(REFUSALS["never"], name=p["name"])
         if p["image_group"] is None:
             raise ManualError(f"{p['name']} has no picture", "no_current", name=p["name"])
-        return (
-            conn.execute(
+        with portrait_mutation(conn, career_id, uid) as mutation:
+            row = conn.execute(
                 "UPDATE images SET flagged_at = ? WHERE career_id = ? AND unique_id = ?"
-                " AND is_current = 1 AND flagged_at IS NULL",
+                " AND is_current = 1 AND flagged_at IS NULL RETURNING id",
                 (jobs.now(), career_id, uid),
-            ).rowcount
-            == 1
-        )
+            ).fetchone()
+            if row:
+                mutation.include(row[0])
+            return row is not None
 
 
 def keep_picture(
@@ -113,6 +116,10 @@ def _require_checked_master(img: sqlite3.Row, data_dir: Path) -> None:
         )
 
 
+def _archived(version: int) -> ManualError:
+    return ManualError(f"v{version} is archived", "archived_version", version=version)
+
+
 def lock_portrait(
     conn: sqlite3.Connection,
     career_id: int,
@@ -138,8 +145,10 @@ def lock_portrait(
         if img is None:
             raise ManualError(f"{p['name']} has no picture", "no_current", name=p["name"])
         _require_checked_master(img, current.paths.data_dir)
-        portrait_locks.set_lock(conn, career_id, uid, image_id)
-        classify_and_plan(conn, career_id, current, only=(uid,))
+        with portrait_mutation(conn, career_id, uid) as mutation:
+            mutation.include(image_id)
+            portrait_locks.set_lock(conn, career_id, uid, image_id)
+            classify_and_plan(conn, career_id, current, only=(uid,))
         return img["version"]
 
 
@@ -175,7 +184,10 @@ def restore_picture(
         conn, career_id, active_only, settings, read_settings
     ) as current:
         p = _player(conn, career_id, uid)
-        version = _restore_selection(conn, career_id, uid, image_id, current, p, lock=lock)
+        with portrait_mutation(conn, career_id, uid) as mutation:
+            version = _restore_selection(
+                conn, career_id, uid, image_id, current, p, mutation, lock=lock
+            )
     report = publish_pack(conn, current, career_id, career_key, read_settings=read_settings)
     return Restored(version, p["pin"] == "never", report)
 
@@ -199,23 +211,28 @@ def _restore_selection(
     image_id: int,
     current: Settings,
     p: sqlite3.Row,
+    mutation: PortraitMutation,
     *,
     lock: bool,
     allow_current: bool = False,
+    replacing_upload: bool = False,
 ) -> int:
     """Select a history master under the caller's write lock. Publish after commit."""
     data_dir = current.paths.data_dir
     _require_ai_portrait(p)
     _require_idle(p)
     img = conn.execute(
-        "SELECT * FROM images WHERE id = ? AND career_id = ? AND unique_id = ?",
-        (image_id, career_id, uid),
+        "SELECT * FROM images WHERE id = ? AND career_id = ? AND unique_id = ?"
+        " AND storage_state IN ('full','archived') AND (retention_owner IS NULL OR retention_owner=?)",
+        (image_id, career_id, uid, mutation.owner),
     ).fetchone()
     if img is None:
         raise ManualError(
             f"{p['name']} has no picture {image_id}", "no_image", name=p["name"], image=image_id
         )
     version = img["version"]
+    if img["storage_state"] == "archived":
+        raise _archived(version)
     if img["is_current"] and not allow_current:
         raise ManualError(
             f"v{version} is already the current picture", "already_current", version=version
@@ -228,12 +245,15 @@ def _restore_selection(
         " WHERE career_id = ? AND unique_id = ? AND is_current = 1 AND id != ?",
         (career_id, uid, image_id),
     )
-    applied = datetime.now(UTC).isoformat(timespec="microseconds")
+    applied = img["restored_at"]
+    if not img["is_current"] or replacing_upload:
+        applied = datetime.now(UTC).isoformat(timespec="microseconds")
+        mutation.applied(image_id, applied)
     conn.execute(
-        "UPDATE images SET is_current = 1, published_path = NULL, restored_at = ?, applied_at = ?,"
+        "UPDATE images SET is_current = 1, published_path = NULL, restored_at = ?,"
         " restored_group = ?, restored_club_id = ?, restored_band = ?, flagged_at = NULL"
         " WHERE id = ?",
-        (applied, applied, group, p["club_id"], band, image_id),
+        (applied, group, p["club_id"], band, image_id),
     )
     _queue_held_mask(conn, img, img["master_path"], current)
     if lock:
@@ -244,11 +264,12 @@ def _restore_selection(
         select_sheet(conn, career_id, uid, img["traits_version"])
     # A queued keep-face redraw must follow the restored selection. A pending
     # new-face request retains its separately allocated sheet.
-    conn.execute(
-        "UPDATE jobs SET traits_version = NULL, revision = revision + 1"
-        " WHERE career_id = ? AND unique_id = ? AND status = 'queued' AND kind != 'reroll'",
-        (career_id, uid),
-    )
+    if not img["is_current"] or replacing_upload:
+        conn.execute(
+            "UPDATE jobs SET traits_version=NULL, reserved_portrait_version=NULL, revision=revision+1"
+            " WHERE career_id=? AND unique_id=? AND status='queued' AND kind!='reroll'",
+            (career_id, uid),
+        )
     # The restored master is this period's chosen look as well.
     classify_and_plan(conn, career_id, current, only=(uid,), start_outfits=True)
     return version
@@ -291,14 +312,26 @@ def pick_candidate(
         manual_common._action_transaction(
             conn, career_id, active_only, settings, read_settings
         ) as current,
+        portrait_mutation(conn, career_id, uid) as mutation,
     ):
         p = _player(conn, career_id, uid)
         _require_ai_portrait(p)
         _require_idle(p)
         img = conn.execute(
-            "SELECT * FROM images WHERE career_id = ? AND unique_id = ? AND is_current = 1",
+            "SELECT * FROM images WHERE career_id = ? AND unique_id = ? AND is_current = 1"
+            " AND storage_state='full'",
             (career_id, uid),
         ).fetchone()
+        if (
+            version is not None
+            and (img is None or img["version"] != version)
+            and conn.execute(
+                "SELECT 1 FROM images WHERE career_id=? AND unique_id=? AND version=?"
+                " AND retention_owner=? AND storage_state='archived'",
+                (career_id, uid, version, mutation.owner),
+            ).fetchone()
+        ):
+            raise _archived(version)
         if img is None:
             raise ManualError(f"{p['name']} has no picture", "no_current", name=p["name"])
         if version is not None and img["version"] != version:
@@ -309,7 +342,7 @@ def pick_candidate(
             )
         version = img["version"]
         master = _pick_checked_candidate(
-            conn, data_dir, marker, img, attempt, index, refuse_published=True
+            conn, data_dir, marker, img, attempt, index, mutation, refuse_published=True
         )
         _queue_held_mask(conn, img, master, current)
     report = publish_pack(conn, current, career_id, career_key, read_settings=read_settings)
@@ -323,6 +356,7 @@ def _pick_checked_candidate(
     img: sqlite3.Row,
     attempt: int,
     index: int,
+    mutation: PortraitMutation,
     *,
     refuse_published: bool,
 ) -> str:
@@ -345,11 +379,16 @@ def _pick_checked_candidate(
             "that candidate failed the quality check; it is never published",
             "candidate_failed",
         )
-    chosen = check.get("chosen")
+    chosen = check.get("selected", check.get("chosen"))
     if not isinstance(chosen, dict) or chosen.get("seed") != img["seed"]:
         raise ManualError("invalid selected candidate", "candidate_failed")
     if (chosen.get("attempt"), chosen.get("index")) != (attempt, index):
-        return _choose(conn, data_dir, marker, img, check, cand, source)
+        master = _choose(conn, data_dir, marker, img, check, cand, source)
+        if img["is_current"]:
+            mutation.applied(img["id"])
+        else:
+            mutation.include(img["id"])
+        return master
     elif not image_checks.selected_master_passed(
         img, check, image_checks.json_record(img["render"]), data_dir
     ):
@@ -361,6 +400,24 @@ def _pick_checked_candidate(
             version=version,
         )
     return master
+
+
+def _legacy_auto(
+    data_dir: Path, original: str, img: sqlite3.Row, check: dict[str, Any]
+) -> dict[str, int]:
+    """Recover the checked automatic candidate of an explicit legacy pick from its original PNG."""
+    seed = image_checks.png_seed(data_dir / original, img, None)
+    if seed is not None:
+        candidates = [
+            c
+            for c in check.get("candidates", [])
+            if image_checks.passed(c)
+            and c.get("seed") == seed
+            and image_checks.source_path(original, img["version"], c)
+        ]
+        if len(candidates) == 1:
+            return {key: candidates[0][key] for key in ("attempt", "index", "seed")}
+    raise ManualError("invalid automatic master", "candidate_failed")
 
 
 def _choose(
@@ -379,9 +436,13 @@ def _choose(
     original = (folder / f"v{version:03d}.png").as_posix()
     auto = check.get("auto")
     if auto is None:
-        if img["master_path"].replace("\\", "/") != original:
+        if img["master_path"].replace("\\", "/") == original:
+            identity = check.get("selected", check.get("chosen"))
+        elif "selected" in check:
+            identity = _legacy_auto(data_dir, original, img, check)
+        else:
             raise ManualError("invalid automatic master", "candidate_failed")
-        auto = {**check["chosen"], "master": original}
+        auto = {**identity, "master": original}
     if not isinstance(auto, dict):
         raise ManualError("invalid automatic pick", "candidate_failed")
     automatic = (auto.get("attempt"), auto.get("index")) == (attempt, index)
@@ -394,10 +455,11 @@ def _choose(
         ):
             raise ManualError("invalid automatic pick", "candidate_failed")
         master = original
-        check.pop("auto")
+        check.pop("auto", None)
     else:
         master = (folder / f"v{version:03d}-pick-a{attempt}c{index}.png").as_posix()
         check["auto"] = auto
+    check.pop("selected", None)
     check["chosen"] = {"attempt": attempt, "index": index, "seed": seed}
     if not image_checks.restorable(
         master, check, version=version, seed=seed, render=image_checks.json_record(img["render"])
@@ -411,8 +473,9 @@ def _choose(
         if not image_checks.png_matches(data_dir / master, img, seed, None):
             raise ManualError("invalid automatic master", "candidate_failed")
     elif (data_dir / source).is_file():
-        with mark_manual_encoding(marker):
+        with mark_manual_encoding(marker, image_id=img["id"]):
             _write_pick(data_dir / source, data_dir / master, img, seed, attempt, index)
+            cand["materialized_pick"] = master
     elif not image_checks.png_matches(
         data_dir / master, img, seed, {"attempt": attempt, "index": index}
     ):
@@ -422,10 +485,18 @@ def _choose(
             version=version,
         )
     conn.execute(
-        "UPDATE images SET master_path = ?, seed = ?, published_path = NULL,"
+        "UPDATE images SET master_path = ?, seed = ?, published_path = NULL, published_background='studio',"
         " check_result = ?, flagged_at = NULL WHERE id = ?",
         (master, seed, json.dumps(check), img["id"]),
     )
+    if img["is_current"]:
+        # An interrupted redraw using the former master must start a fresh output version.
+        conn.execute(
+            "UPDATE jobs SET reserved_portrait_version=NULL, revision=revision+1"
+            " WHERE career_id=? AND unique_id=? AND status='queued' AND kind!='reroll'"
+            " AND reserved_portrait_version IS NOT NULL",
+            (img["career_id"], img["unique_id"]),
+        )
     mark_pictures_changed(conn, img["career_id"])
     return master
 

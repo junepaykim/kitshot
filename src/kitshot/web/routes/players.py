@@ -26,9 +26,11 @@ from kitshot.web.dependencies import AppDependencies, form_career, need_career, 
 from kitshot.web.filters import PlayerPageFilter
 from kitshot.web.forms import form_of
 from kitshot.web.messages import (
+    Problem,
     check_failure_text,
     manual_error_text,
     manual_summary,
+    problem,
     problem_line,
     review_problem,
 )
@@ -185,6 +187,30 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         detail = queries.player_detail(conn, career.id, uid, data_dir, settings=settings)
         if detail is None:
             raise HTTPException(404, t("msg.player.none", uid=uid))
+        for image in detail["images"]:
+            error = image["cleanup_error"]
+            if error and error.startswith("UnreconstructableAppearance:"):
+                detail_text = error.partition(":")[2].strip()
+                reason = {
+                    "Matte": "player.history_kept_matte",
+                    "Card": "player.history_kept_card",
+                }.get(detail_text.partition(" ")[0], "player.history_kept_full")
+                image["archive_problem"] = Problem(
+                    id=f"archive-{image['id']}",
+                    title=t(reason),
+                    cause="",
+                    todo="",
+                    detail=detail_text,
+                    more=t("problem.details"),
+                )
+            elif error and image["cleanup_action"] == "archive_version":
+                image["archive_problem"] = problem(
+                    f"archive-{image['id']}",
+                    t("player.history_pending", date=image["cleanup_date"]),
+                    error,
+                    t,
+                    log=False,
+                )
         for job in detail["jobs"]:  # an error folded under what happened (Phase 12e)
             job["problem"] = review_problem(f"job-{job['id']}", job.get("error"), t)
         current = detail["current"]
@@ -229,11 +255,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         # place: JSON instead of a redirect with a message.
         is_json = wants_json(request)
 
-        def answer(to: str, msg: str | None = None, err: str | None = None) -> Response:
+        def answer(
+            to: str, msg: str | None = None, err: str | None = None, *, status: int = 200
+        ) -> Response:
             if not is_json:
                 return _redirect(to, msg=msg, err=err)
             if err is not None:
-                return JSONResponse({"ok": False, "error": err})
+                return JSONResponse({"ok": False, "error": err}, status_code=status)
             reply = {"ok": True, "message": msg}
             if action == "flag":  # the card's note: not "Queued" (Phase 17m)
                 reply["note"] = t("gallery.sent")
@@ -388,7 +416,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         except CareerChanged as exc:
             return answer(back_to(form, "/players"), err=manual_error_text(exc, t))
         except ManualError as exc:
-            return answer(back_to(form, back), err=manual_error_text(exc, t))
+            return answer(
+                back_to(form, back),
+                err=manual_error_text(exc, t),
+                status=409 if exc.code == "archived_version" else 200,
+            )
         except HTTPException as exc:
             return answer(back_to(form, back), err=str(exc.detail))
         except (PublishError, OSError) as exc:

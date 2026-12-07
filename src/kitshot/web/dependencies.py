@@ -24,6 +24,7 @@ from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.runtime.update_service import offer_state
 from kitshot.setup.hardware import Hardware
 from kitshot.web.context import AppContext
+from kitshot.web.thumb_cache import ThumbCache
 
 
 class CardProbe:
@@ -105,7 +106,8 @@ class AppDependencies:
         self.ctx = ctx
         self.data_dir = load_settings(defaults_path=ctx.defaults_path).paths.data_dir
         self.masters_dir = self.data_dir / "masters"
-        self.thumbs_dir = self.data_dir / "thumbs"
+        # Bounded two-generation cache; the pre-upgrade flat folder retires on first use.
+        self.thumbs = ThumbCache(self.data_dir / "thumb-cache", legacy=self.data_dir / "thumbs")
         self.connection = Depends(self.get_conn)
         self.card = CardProbe(ctx.hardware)
         self.closing = threading.Event()

@@ -18,7 +18,7 @@ from PIL import Image
 from kitshot.core.job_records import JobFilter
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.datasource.kits import load_kits
-from kitshot.persistence import db, jobs, masks, publication
+from kitshot.persistence import db, encode_journal, jobs, masks, publication
 from kitshot.persistence.settings import load_paths, set_overrides
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline import draw_files, pack_files, publish
@@ -434,8 +434,11 @@ def test_replacement_cleans_reference_left_by_an_interrupted_gpu(world):
         job = claim(cpu, worker)
         folder = master_dir(worker.data_dir, worker.career.key, job.unique_id)
         folder.mkdir(parents=True)
-        partial = worker_temp_path(folder / "v001-reference.webp")
-        partial.write_bytes(b"incomplete")
+        reference = folder / "v001-reference.webp"
+        partial = worker_temp_path(reference)
+        with encode_journal.generated_output(worker.data_dir):
+            encode_journal.register(reference, partial)
+            partial.write_bytes(b"incomplete")
         cpu.fence()
     with closing(Companion(path, config)):
         assert not partial.exists()
@@ -957,7 +960,9 @@ def test_skip_interrupts_a_waiting_slot_and_all_admitted_candidates_settle(world
         finally:
             for gate in release:
                 gate.set()
-        assert (worker.data_dir / futures[1].result().relative_path).is_file()
+        name = futures[1].result().relative_path
+        assert encode_journal.candidate_staging_path(worker.data_dir, name).is_file()
+        assert not (worker.data_dir / name).exists()
         assert not list((cpu.data_dir / "worker-slots").glob("**/*.rgb"))
         assert (
             worker.conn.execute("SELECT status FROM jobs WHERE id=?", (job.id,)).fetchone()[0]
@@ -2234,3 +2239,83 @@ def test_sheet_inputs_transmit_the_typed_allocation_policy(world):
     assert restored.settings.personality == policy.personality
     assert restored.settings.style.palette_mode == "stylized"
     assert restored.settings.my_club == policy.my_club
+
+
+@pytest.mark.parametrize("companion_writer", [False, True], ids=["direct", "companion"])
+@pytest.mark.parametrize("file_format", ["WEBP", "PNG"], ids=["candidate", "master"])
+def test_restart_recovers_partial_pre_db_encoder_output(
+    world, monkeypatch, companion_writer, file_format
+):
+    from pathlib import Path
+
+    from kitshot.persistence.image_store import direct_encode_session
+
+    worker, config, _ = world
+    conn = worker.conn
+    paths = worker.settings.paths
+    partials = []
+    save, unlink = Image.Image.save, Path.unlink
+
+    def interrupt_encoding(image, path, **options):
+        if options.get("format") == file_format:
+            partials.append(path)
+            path.write_bytes(b"partial pixels")
+            raise OSError("interrupted encoding")
+        return save(image, path, **options)
+
+    def sharing_violation(path, **options):
+        if path in partials:
+            raise PermissionError("encoder still owns the file")
+        return unlink(path, **options)
+
+    def session():
+        if companion_writer:
+            return closing(Companion(paths.db_path, config))
+        return direct_encode_session(paths.data_dir, paths.fm_user_dir, conn)
+
+    with session() as cpu, monkeypatch.context() as patch:
+        patch.setattr(Image.Image, "save", interrupt_encoding)
+        patch.setattr(Path, "unlink", sharing_violation)
+        if not companion_writer:
+            with pytest.raises(OSError, match="interrupted encoding"):
+                worker.run_job(worker.runnable(JobFilter(), limit=1)[0], publish=False)
+        elif file_format == "WEBP":
+            with pytest.raises(OSError, match="interrupted encoding"):
+                draw(cpu, worker, publish=False)
+        else:
+            draw(cpu, worker, publish=False)
+            cpu.drain()
+            assert "interrupted encoding" in cpu.poll()["errors"][0]["error"]
+    assert conn.execute("SELECT count(*) FROM images").fetchone()[0] == 0
+    assert len(partials) == 1 and partials[0].read_bytes() == b"partial pixels"
+    assert partials[0].suffix == ".part"
+    # An old worker could leave an unattributed scratch file elsewhere in the portrait tree.
+    old = paths.data_dir / "masters/old/7/.kitshot-encode-00000000000000000000000000000000.part"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"unregistered")
+    assert encode_journal.pending(paths.data_dir)
+    with session():
+        assert not partials[0].exists()
+        assert not encode_journal.pending(paths.data_dir)
+        assert old.read_bytes() == b"unregistered"
+
+
+def test_encode_recovery_and_writers_respect_fm_folder_inside_candidate_staging(world):
+    from kitshot.persistence.image_store import begin_encode_session
+    from kitshot.platform.fm_paths import UnsafeOutputPath
+
+    worker, _, _ = world
+    data = worker.data_dir
+    job = worker.runnable(JobFilter(), limit=1)[0]
+    name = f"masters/{worker.career.key}/{job.unique_id}/v001-candidates/a0c0-1.webp"
+    target = encode_journal.candidate_staging_path(data, name)
+    fm = target.parent
+    fm.mkdir(parents=True)
+    target.write_bytes(b"preserve")
+    worker.settings = replace(worker.settings, paths=replace(worker.settings.paths, fm_user_dir=fm))
+    with pytest.raises(UnsafeOutputPath):
+        worker.run_job(job, publish=False)
+    with pytest.raises(UnsafeOutputPath):
+        begin_encode_session(data, fm, database=worker.conn)
+    assert target.read_bytes() == b"preserve"
+    assert list(fm.iterdir()) == [target]

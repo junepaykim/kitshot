@@ -82,7 +82,9 @@ class Companion:
         paths = load_paths(defaults_path)
         db.check_database_path(db_path, paths.fm_user_dir)
         self.data_dir = paths.data_dir
-        self._encode_session = begin_encode_session(self.data_dir, paths.fm_user_dir)
+        self._encode_session = begin_encode_session(
+            self.data_dir, paths.fm_user_dir, database=db_path
+        )
         self._interrupted_draw = False
         self._slots = PixelSlots(self.data_dir, paths.fm_user_dir)
         self._allocator = ThreadPoolExecutor(1, thread_name_prefix="rgb-slot")
@@ -273,7 +275,7 @@ class Companion:
         person = PurePosixPath("masters", draw.career.key, str(draw.job.unique_id))
         if (
             target.parent.parent != person
-            or not re.fullmatch(r"v[0-9]{3,}-candidates", target.parent.name)
+            or target.parent.name != f"v{draw.job.reserved_portrait_version:03d}-candidates"
             or not re.fullmatch(r"a[0-9]+c[0-9]+-[0-9]+\.webp", target.name)
         ):
             raise ValueError("Candidate path does not belong to this draw")
@@ -292,9 +294,10 @@ class Companion:
 
     def master(self, claim: str, slot: str | None, record: MasterRecord) -> None:
         draw = self._draws[claim]
-        if draw.job != record.job or (draw.career.id, draw.career.key) != (
-            record.career_id,
-            record.career_key,
+        if (
+            draw.job != record.job
+            or draw.job.reserved_portrait_version != record.version
+            or (draw.career.id, draw.career.key) != (record.career_id, record.career_key)
         ):
             raise ValueError("Master metadata does not match its claim")
         draw.settle()

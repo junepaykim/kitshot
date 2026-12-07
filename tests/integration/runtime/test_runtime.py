@@ -45,7 +45,9 @@ def test_the_parts_stop_in_order(config_file: Path) -> None:
     rt = build_runtime(
         settings, fake_gpu(), inline_source=NoSource, config=config_file, paused=True
     )
-    assert [name for name, _ in rt.stop_steps()] == ["drawing", "sync", "save watcher", "worker"]
+    assert [name for name, _ in rt.stop_steps()] == [
+        "drawing", "sync", "save watcher", "worker", "portrait cleanup",
+    ]  # fmt: skip
     assert rt.url == f"http://127.0.0.1:{settings.ui.port}/"
     assert rt.context.browse is None or callable(rt.context.browse)
     # With the real worker's model check, downloads also stop before waiting for the sync.
@@ -57,12 +59,36 @@ def test_the_parts_stop_in_order(config_file: Path) -> None:
         paused=True,
     )
     assert [name for name, _ in rt.stop_steps()] == [
-        "drawing", "model download", "sync", "save watcher", "worker",
+        "drawing", "model download", "sync", "save watcher", "worker", "portrait cleanup",
     ]  # fmt: skip
     rt = build_runtime(
         settings, fake_gpu(), inline_source=NoSource, worker=False, watch=False, browse=None
     )
-    assert [name for name, _ in rt.stop_steps()] == ["sync"] and rt.context.browse is None
+    assert [name for name, _ in rt.stop_steps()] == ["sync", "portrait cleanup"]
+    assert rt.context.browse is None
+
+
+@pytest.mark.parametrize("worker", [False, True])
+def test_runtime_starts_and_joins_portrait_cleanup(config_file: Path, worker: bool) -> None:
+    rt = build_runtime(
+        load_settings(defaults_path=config_file),
+        fake_gpu(),
+        inline_source=NoSource,
+        config=config_file,
+        worker=worker,
+        watch=False,
+        paused=True,
+        browse=None,
+    )
+    rt.updates = None
+    assert not rt.retention.running
+    try:
+        rt.start()
+        assert rt.retention.running
+    finally:
+        for _, stop in rt.stop_steps():
+            stop()
+    assert not rt.retention.running
 
 
 def test_the_real_save_reader_syncs_in_a_process_of_its_own(config_file: Path) -> None:
@@ -115,7 +141,8 @@ def test_startup_checks_for_packs_installed_while_kitshot_was_closed(config_file
             )
             assert conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0] == 1
         finally:
-            rt.syncer.stop()
+            for _, stop in rt.stop_steps():
+                stop()
 
 
 def test_an_address_beyond_this_pc_is_refused(config_file: Path) -> None:

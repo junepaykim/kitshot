@@ -15,11 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from kitshot.persistence.publication import mark_pending
+from kitshot.persistence.retention_events import notify_on_commit
 from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 31
+LATEST_VERSION = 36
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BASELINE_V18 = """
@@ -458,6 +459,138 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
             PRIMARY KEY (career_id, unique_id, digest)
         );
     """,
+    32: """
+        CREATE TABLE portrait_retention_owners (
+            id INTEGER PRIMARY KEY,
+            career_id INTEGER NOT NULL REFERENCES careers(id),
+            unique_id INTEGER NOT NULL,
+            current_identity INTEGER NOT NULL DEFAULT 1 CHECK (current_identity IN (0,1)),
+            is_archive_tier INTEGER NOT NULL DEFAULT 0 CHECK (is_archive_tier IN (0,1)),
+            was_human_manager INTEGER NOT NULL DEFAULT 0 CHECK (was_human_manager IN (0,1)),
+            identity_evidence TEXT,             -- compact DOB/name/source facts for this lifetime
+            last_apply_seq INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE UNIQUE INDEX retention_live_uid ON portrait_retention_owners(career_id,unique_id)
+            WHERE current_identity=1;
+
+        ALTER TABLE images ADD COLUMN retention_owner INTEGER REFERENCES portrait_retention_owners(id);
+        ALTER TABLE images ADD COLUMN apply_seq INTEGER;
+        ALTER TABLE images ADD COLUMN storage_state TEXT NOT NULL DEFAULT 'full'
+            CHECK (storage_state IN ('full','archived','purged'));
+        ALTER TABLE images ADD COLUMN archive_path TEXT;
+        ALTER TABLE images ADD COLUMN legacy_hold INTEGER NOT NULL DEFAULT 0 CHECK (legacy_hold IN (0,1));
+        CREATE INDEX retention_full_history ON images(retention_owner,apply_seq DESC,id DESC)
+            WHERE storage_state='full' AND retention_owner IS NOT NULL;
+        CREATE INDEX retention_latest_failure ON images(retention_owner,version DESC)
+            WHERE storage_state='full' AND master_path GLOB '*-rejected.png';
+        ALTER TABLE manager_import_history ADD COLUMN apply_seq INTEGER;
+        CREATE INDEX retention_mask_path ON image_masks(mask_path) WHERE mask_path IS NOT NULL;
+
+        CREATE TABLE portrait_cleanup (
+            image_id INTEGER PRIMARY KEY REFERENCES images(id),
+            action TEXT NOT NULL CHECK (action IN ('delete_version','archive_version')),
+            phase TEXT NOT NULL CHECK (phase IN ('waiting','preparing','sweeping')),
+            eligible_at INTEGER NOT NULL,
+            scheduled_at INTEGER NOT NULL,       -- grace end, retry time or lease expiry
+            token TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            manifest TEXT,                      -- JSON, only while work is in flight
+            last_error TEXT
+        );
+        CREATE INDEX portrait_cleanup_due ON portrait_cleanup(scheduled_at,image_id);
+
+        CREATE TABLE portrait_version_floor (
+            career_id INTEGER NOT NULL REFERENCES careers(id),
+            folder_uid INTEGER NOT NULL,
+            last_version INTEGER NOT NULL,
+            PRIMARY KEY(career_id,folder_uid)
+        ) WITHOUT ROWID;
+        ALTER TABLE jobs ADD COLUMN reserved_portrait_version INTEGER;
+
+        CREATE TABLE portrait_retention_backfill (
+            singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+            pass TEXT NOT NULL,                 -- owners, versions, classify, done
+            cursor_key TEXT,                    -- JSON keyset cursor for this pass
+            upper_bounds TEXT NOT NULL          -- captured once; new writes use the new hooks
+        );
+        INSERT INTO portrait_retention_backfill VALUES (1,'owners',NULL,json_object(
+            'players',(SELECT COALESCE(MAX(rowid),0) FROM players),
+            'images',(SELECT COALESCE(MAX(id),0) FROM images),
+            'career_images',(SELECT json_group_object(career_id,json_array(last_id,last_version)) FROM
+                (SELECT career_id,MAX(id) AS last_id,MAX(version) AS last_version
+                 FROM images GROUP BY career_id)),
+            'imports',(SELECT COALESCE(MAX(rowid),0) FROM manager_import_history),
+            'custom',(SELECT COALESCE(MAX(rowid),0) FROM custom_portraits)
+        ));
+    """,
+    33: """
+        CREATE INDEX retention_master_namespace ON images(lower(replace(master_path,char(92),'/')))
+            WHERE storage_state='full';
+        CREATE INDEX retention_auto_namespace ON images(
+            lower(replace(CASE WHEN json_valid(check_result) THEN json_extract(check_result,'$.auto.master') END,char(92),'/'))
+        ) WHERE storage_state='full' AND
+            CASE WHEN json_valid(check_result) THEN json_extract(check_result,'$.auto.master') END IS NOT NULL;
+        CREATE INDEX retention_archive_path ON images(lower(replace(archive_path,char(92),'/')))
+            WHERE archive_path IS NOT NULL;
+        CREATE INDEX retention_mask_alias ON image_masks(lower(replace(mask_path,char(92),'/')))
+            WHERE mask_path IS NOT NULL AND mask_path!=lower(replace(mask_path,char(92),'/'));
+        CREATE INDEX retention_recipe_mask ON images(
+            lower(replace(CASE WHEN json_valid(render) THEN json_extract(render,'$.appearance.mask_path') END,char(92),'/'))
+        ) WHERE storage_state IN ('full','archived') AND
+            CASE WHEN json_valid(render) THEN json_extract(render,'$.appearance.mask_path') END IS NOT NULL;
+        CREATE INDEX retention_locked_image ON portrait_locks(image_id);
+        CREATE INDEX retention_uid_image ON images(career_id,unique_id,id);
+        CREATE INDEX retention_uid_purged ON images(career_id,unique_id,id)
+            WHERE storage_state='purged';
+        CREATE TABLE portrait_cleanup_totals (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            deleted_versions INTEGER NOT NULL
+        );
+        INSERT INTO portrait_cleanup_totals VALUES(1,0);
+    """,
+    34: """
+        CREATE INDEX retention_selected_mask ON images(
+            lower(replace(CASE WHEN json_valid(render) THEN json_extract(render,'$.selected_appearance.mask_path') END,char(92),'/'))
+        ) WHERE storage_state IN ('full','archived') AND
+            CASE WHEN json_valid(render) THEN json_extract(render,'$.selected_appearance.mask_path') END IS NOT NULL;
+    """,
+    35: """
+        CREATE TABLE closed_manager_imports (
+            retention_owner INTEGER NOT NULL REFERENCES portrait_retention_owners(id),
+            career_id INTEGER NOT NULL,
+            unique_id INTEGER NOT NULL,
+            digest TEXT NOT NULL,
+            applied_at TEXT NOT NULL,
+            apply_seq INTEGER,
+            PRIMARY KEY (retention_owner,digest),
+            FOREIGN KEY (career_id,unique_id,digest)
+                REFERENCES manager_import_history(career_id,unique_id,digest) ON UPDATE CASCADE
+        ) WITHOUT ROWID;
+        CREATE INDEX closed_manager_import_asset ON closed_manager_imports(career_id,unique_id,digest);
+        CREATE INDEX retention_closed_uid ON portrait_retention_owners(career_id,unique_id,last_apply_seq)
+            WHERE current_identity=0;
+        CREATE TRIGGER preserve_closed_manager_import BEFORE UPDATE OF apply_seq ON manager_import_history
+        WHEN NEW.apply_seq>0 AND NEW.apply_seq IS NOT OLD.apply_seq
+        BEGIN
+            INSERT INTO closed_manager_imports(retention_owner,career_id,unique_id,digest,applied_at,apply_seq)
+            SELECT id,OLD.career_id,OLD.unique_id,OLD.digest,OLD.applied_at,OLD.apply_seq
+            FROM portrait_retention_owners
+            WHERE career_id=OLD.career_id AND unique_id=OLD.unique_id AND current_identity=0
+              AND last_apply_seq<NEW.apply_seq
+              AND (OLD.apply_seq IS NULL OR OLD.apply_seq<=last_apply_seq)
+              AND (json_extract(identity_evidence,'$.import_after_seq') IS NULL
+                   OR OLD.apply_seq>json_extract(identity_evidence,'$.import_after_seq'));
+        END;
+    """,
+    # FEAT-013 step 5: committed outcome counters for Settings' Storage card. Bytes are
+    # counted only after a sweep removed them; archive bytes are what the album added.
+    36: """
+        ALTER TABLE portrait_cleanup_totals ADD COLUMN archived_versions INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE portrait_cleanup_totals ADD COLUMN freed_bytes INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE portrait_cleanup_totals ADD COLUMN archive_bytes INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX retention_legacy_hold ON images(retention_owner)
+            WHERE legacy_hold=1 AND storage_state='full';
+    """,
 }
 
 # The active career: the one whose save was written last (spec section 8). A career synced
@@ -636,6 +769,10 @@ def _unapplied_media_repairs(conn: sqlite3.Connection) -> dict[str, str]:
 
 def _repair_media_ids(conn: sqlite3.Connection) -> None:
     """Move legacy media history to the IDs used in FM27's portraits."""
+    from kitshot.persistence.portrait_mutation import portrait_mutation
+    from kitshot.persistence.portrait_versions import move_logical_floor
+    from kitshot.persistence.retention_owners import move_owner, vacated_limits
+
     # Another process may have finished the repair before we acquired the write lock.
     pending = _unapplied_media_repairs(conn)
     if not pending:
@@ -662,37 +799,97 @@ def _repair_media_ids(conn: sqlite3.Connection) -> None:
                 f"SELECT 1 FROM {table} WHERE career_id = ? AND unique_id = ? LIMIT 1",
                 (career_id, new_uid),
             ).fetchone()
-            for table in (*_HISTORY_TABLES, "custom_portraits")
+            for table in (*_HISTORY_TABLES, "custom_portraits", "manager_import_history")
         )
+        occupied = (
+            occupied
+            or conn.execute(
+                "SELECT 1 FROM portrait_retention_owners WHERE career_id=? AND unique_id=?"
+                " AND current_identity=1",
+                (career_id, new_uid),
+            ).fetchone()
+            is not None
+        )
+        # A retirement may have committed before the old slot was withdrawn. Preserve
+        # its last witness (possibly a compact tombstone) before moving the history.
         pack_changes += conn.execute(
             f"INSERT INTO {pending[role]} (career_id, old_uid, new_uid, image_id)"
             " SELECT career_id, unique_id, ?, id FROM images"
-            " WHERE career_id = ? AND unique_id = ? AND is_current = 1",
+            " WHERE career_id = ? AND unique_id = ? ORDER BY is_current DESC,id DESC LIMIT 1",
             (None if occupied else new_uid, *key),
         ).rowcount
         if occupied:
-            conn.execute("DELETE FROM portrait_locks WHERE career_id = ? AND unique_id = ?", key)
-            conn.execute("DELETE FROM manager_studio WHERE career_id = ? AND unique_id = ?", key)
-            # Preserve both histories. A different person already owns the game's portrait slot.
-            conn.execute(
-                "UPDATE players SET present = 0, in_scope = 0, group_name = NULL, tracked = 0"
-                " WHERE career_id = ? AND unique_id = ?",
-                key,
-            )
-            conn.execute(
-                "UPDATE images SET is_current = 0 WHERE career_id = ? AND unique_id = ?", key
-            )
-            conn.execute(
-                "UPDATE jobs SET status = 'cancelled', error = ?"
-                " WHERE career_id = ? AND unique_id = ? AND status IN ('queued', 'running')",
-                (f"{role} ID already in use", *key),
-            )
+            with portrait_mutation(conn, career_id, old_uid):
+                conn.execute(
+                    "DELETE FROM portrait_locks WHERE career_id = ? AND unique_id = ?", key
+                )
+                conn.execute(
+                    "DELETE FROM manager_studio WHERE career_id = ? AND unique_id = ?", key
+                )
+                # Preserve both histories. A different person already owns the game's portrait slot.
+                conn.execute(
+                    "UPDATE players SET present = 0, in_scope = 0, group_name = NULL, tracked = 0"
+                    " WHERE career_id = ? AND unique_id = ?",
+                    key,
+                )
+                conn.execute(
+                    "UPDATE images SET is_current = 0 WHERE career_id = ? AND unique_id = ?", key
+                )
+                conn.execute(
+                    "UPDATE jobs SET status = 'cancelled', error = ?"
+                    " WHERE career_id = ? AND unique_id = ? AND status IN ('queued', 'running')",
+                    (f"{role} ID already in use", *key),
+                )
             continue
         # The stored master and candidate paths still point to the original files.
-        for table in _HISTORY_TABLES:
+        move_logical_floor(conn, career_id, old_uid, new_uid)
+        lifetime = conn.execute(
+            "SELECT id,identity_evidence FROM portrait_retention_owners"
+            " WHERE career_id=? AND unique_id=? AND current_identity=1",
+            key,
+        ).fetchone()
+        evidence = (
+            json.loads(lifetime[1] or "{}")
+            if lifetime
+            else vacated_limits(conn, career_id, old_uid)
+        )
+        # A vacated slot can have only a closed lifetime. Its assigned images
+        # stay with it even when the newly observed occupant has no owner yet.
+        limits = {
+            "images": (
+                " AND (retention_owner IS NULL OR retention_owner=?)",
+                (lifetime[0] if lifetime else None,),
+            )
+        }
+        for table, column, boundary in (
+            ("jobs", "id", "job_after_id"),
+            ("traits", "version", "traits_after_version"),
+            ("manager_import_history", "apply_seq", "import_after_seq"),
+        ):
+            if evidence.get(boundary) is not None:
+                limits[table] = (f" AND {column}>?", (evidence[boundary],))
+        if lifetime is None and evidence:
+            # Missing legacy cutoffs can leave terminal work or sheets ambiguous. A
+            # closed person's jobs were cancelled, so a live request can still move.
+            limits["jobs"] = (
+                " AND (id>? OR status IN ('queued','running'))",
+                (evidence["job_after_id"],),
+            )
             conn.execute(
-                f"UPDATE {table} SET unique_id = ? WHERE career_id = ? AND unique_id = ?",
-                (new_uid, *key),
+                "UPDATE jobs SET traits_version=NULL WHERE career_id=? AND unique_id=?"
+                " AND status IN ('queued','running') AND traits_version<=?",
+                (*key, evidence["traits_after_version"]),
+            )
+            conn.execute(
+                "UPDATE players SET active_traits_version=NULL WHERE career_id=? AND unique_id=?"
+                " AND active_traits_version<=?",
+                (*key, evidence["traits_after_version"]),
+            )
+        for table in (*_HISTORY_TABLES, "manager_import_history"):
+            predicate, extra = limits.get(table, ("", ()))
+            conn.execute(
+                f"UPDATE {table} SET unique_id=? WHERE career_id=? AND unique_id=?" + predicate,
+                (new_uid, *key, *extra),
             )
         # The custom pack names the PNG by UID and digest even when there is no AI image.
         pack_changes += conn.execute(
@@ -700,6 +897,7 @@ def _repair_media_ids(conn: sqlite3.Connection) -> None:
             " WHERE career_id = ? AND unique_id = ?",
             (new_uid, *key),
         ).rowcount
+        move_owner(conn, career_id, old_uid, new_uid)
     if pack_changes:
         mark_pending(conn)
 
@@ -766,6 +964,13 @@ def connect(path: Path | str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connect
     if _unapplied_media_repairs(conn):
         with transaction(conn):
             _repair_media_ids(conn)
+    from kitshot.persistence.retention_backfill import backfill_batch
+
+    # Finish tiny legacy databases (and let standalone CLI invocations make progress).
+    # The retention service drains larger migrations between cleanup batches.
+    for _ in range(5):
+        if not backfill_batch(conn, batch_size=16):
+            break
     rename_settings(conn)
     return conn
 
@@ -801,8 +1006,9 @@ def transaction(
     """Run a block in one write transaction. With rollback=True nothing is kept (dry runs)."""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        yield conn
-        conn.execute("ROLLBACK" if rollback else "COMMIT")
+        with notify_on_commit(conn, rollback=rollback):
+            yield conn
+            conn.execute("ROLLBACK" if rollback else "COMMIT")
     except BaseException as original:
         try:
             if conn.in_transaction:  # SQLite can roll back a failed statement itself.

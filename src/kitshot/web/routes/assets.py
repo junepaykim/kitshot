@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import sqlite3
 from pathlib import Path
-from threading import Lock
-from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
@@ -14,13 +13,14 @@ from fastapi.responses import FileResponse, Response
 from kitshot.core.card import GUNZO, CardSpec
 from kitshot.core.settings_values import ASPECTS, MASKED_BACKGROUNDS
 from kitshot.persistence import masks
+from kitshot.pipeline import retention_paths
 from kitshot.pipeline.cards import card_kits, card_spec
 from kitshot.render.picture import published_size
 from kitshot.web.dependencies import AppDependencies
+from kitshot.web.thumb_cache import ThumbCache
 
 THUMB_SIZES = (96, 192, 384)
 _PICTURE_SUFFIXES = (".png", ".webp")
-_THUMB_PUBLISH_LOCK = Lock()
 _KEEP = "private, max-age=86400"
 """A file addressed by its own path never changes (candidates, references)."""
 _REVALIDATE = "private, no-cache"
@@ -52,29 +52,37 @@ CARD_LONG_EDGE = 1024
 """Height of a 건조폼 card shown at full size, as the Detailed group publishes it."""
 
 
-def make_thumb(
+def thumb_name(
     source: Path,
     size: int | None,
-    cache_dir: Path,
     *,
     mask: Path | None = None,
     card: tuple[CardSpec, str] | None = None,
-) -> Path:
-    """A cached WebP thumbnail of a picture, `size` pixels on its long edge (3:4 pictures are
-    `size` high). Masters never change once written; a picked candidate is another file.
-
-    With `card` (the spec and the picture's shape) it is the 건조폼 card FM27 gets, drawn at
-    that size, or CARD_LONG_EDGE high without one; a new name or club makes a new file."""
+) -> str:
+    """The cache entry for a derived picture, named by everything that shapes it: the
+    source's (and matte's) path, time and size, the size asked for and the card's look. A new
+    name or club, a new matte or a picked candidate makes a new entry."""
     identity = f"{_etag(source)}|{_etag(mask) if mask is not None else ''}|{size}"
     if card is not None:
         identity += f"|{card[0].published_background(mask is not None)}|{card[1]}"
     key = hashlib.sha1(identity.encode()).hexdigest()[:20]
-    dest = cache_dir / (f"{key}-{size}.webp" if size is not None else f"{key}.png")
-    if dest.is_file():
-        return dest
+    return f"{key}-{size}.webp" if size is not None else f"{key}.png"
+
+
+def render_thumb(
+    source: Path,
+    size: int | None,
+    *,
+    mask: Path | None = None,
+    card: tuple[CardSpec, str] | None = None,
+) -> bytes:
+    """A WebP thumbnail of a picture, `size` pixels on its long edge (3:4 pictures are
+    `size` high), or a PNG at full size.
+
+    With `card` (the spec and the picture's shape) it is the 건조폼 card FM27 gets, drawn at
+    that size, or CARD_LONG_EDGE high without one."""
     from PIL import Image
 
-    cache_dir.mkdir(parents=True, exist_ok=True)
     if card is not None:
         from kitshot.render.card import card_image
 
@@ -83,7 +91,7 @@ def make_thumb(
         img = card_image(source, shape, spec, mask=mask)
     else:
         with Image.open(source) as im:
-            img = im.convert("RGB")
+            img = im.convert("RGBA" if "A" in im.getbands() else "RGB")
         if mask is not None:
             with Image.open(mask) as matte:
                 if matte.size != img.size:
@@ -91,32 +99,32 @@ def make_thumb(
                 img.putalpha(matte.convert("L"))
         if size is not None:
             img.thumbnail((size, size), Image.Resampling.LANCZOS)
-    tmp = dest.with_name(f".{dest.name}.{uuid4().hex}.part")
-    try:
-        if size is None:
-            img.save(tmp, format="PNG")
-        else:
-            img.save(tmp, format="WEBP", quality=85)
-        # Keep the first completed encode so concurrent misses cannot replace a file
-        # another request is already serving.
-        with _THUMB_PUBLISH_LOCK:
-            if not dest.is_file():
-                try:
-                    tmp.replace(dest)
-                except PermissionError:
-                    # Another process may have published and opened it on Windows.
-                    if not dest.is_file():
-                        raise
-    finally:
-        tmp.unlink(missing_ok=True)
-    return dest
+    out = io.BytesIO()
+    if size is None:
+        img.save(out, format="PNG")
+    else:
+        img.save(out, format="WEBP", quality=85)
+    return out.getvalue()
+
+
+def make_thumb(
+    source: Path,
+    size: int | None,
+    cache: ThumbCache,
+    *,
+    mask: Path | None = None,
+    card: tuple[CardSpec, str] | None = None,
+) -> tuple[str, bytes]:
+    """The entry's name and bytes, from the bounded cache or encoded once on a miss."""
+    name = thumb_name(source, size, mask=mask, card=card)
+    return name, cache.get(name, lambda: render_thumb(source, size, mask=mask, card=card))
 
 
 def create_router(deps: AppDependencies) -> APIRouter:
     router = APIRouter()
     data_dir = deps.data_dir
     masters_dir = deps.masters_dir
-    thumbs_dir = deps.thumbs_dir
+    thumbs = deps.thumbs
     Conn = deps.connection
 
     def send_picture(
@@ -126,28 +134,80 @@ def create_router(deps: AppDependencies) -> APIRouter:
         *,
         mask: Path | None = None,
         card: tuple[CardSpec, str] | None = None,
+        folder: Path = masters_dir,
+        filename: str | None = None,
     ) -> Response:
         """The picture or its thumbnail. With `if_none_match` (a page asking by image ID) the
         browser revalidates by ETag instead of keeping its copy for a day."""
-        if not _within(path, masters_dir) or path.suffix not in _PICTURE_SUFFIXES:
+        if not _within(path, folder) or path.suffix not in _PICTURE_SUFFIXES:
             raise HTTPException(404)
         if not path.is_file():
             raise HTTPException(404, "picture file missing")
         if size is not None and size not in THUMB_SIZES:
             raise HTTPException(400, f"size must be one of {THUMB_SIZES}")
         if size is not None or mask is not None or card is not None:
-            path = make_thumb(path, size, thumbs_dir, mask=mask, card=card)
+            return send_derived(path, size, if_none_match, mask=mask, card=card)
         media_type = "image/webp" if path.suffix == ".webp" else "image/png"
         headers = {"Cache-Control": _KEEP}
         if if_none_match is not None:
             headers = {"Cache-Control": _REVALIDATE, "ETag": _etag(path)}
             if _matches(if_none_match, headers["ETag"]):
                 return Response(status_code=304, headers=headers)
-        if size is not None:
-            # Read the small thumbnail before sending headers so Content-Length and
-            # the body come from the same bytes.
-            return Response(path.read_bytes(), media_type=media_type, headers=headers)
-        return FileResponse(path, media_type=media_type, headers=headers)
+        return FileResponse(path, media_type=media_type, headers=headers, filename=filename)
+
+    def send_derived(
+        path: Path,
+        size: int | None,
+        if_none_match: str | None,
+        *,
+        mask: Path | None,
+        card: tuple[CardSpec, str] | None,
+    ) -> Response:
+        """A thumbnail, cutout or card from the bounded cache. Its name is its ETag: an
+        unchanged picture is a 304 without even a cache lookup."""
+        name = thumb_name(path, size, mask=mask, card=card)
+        headers = {"Cache-Control": _KEEP}
+        if if_none_match is not None:
+            headers = {"Cache-Control": _REVALIDATE, "ETag": f'"{name.split(".")[0]}"'}
+            if _matches(if_none_match, headers["ETag"]):
+                return Response(status_code=304, headers=headers)
+        body = thumbs.get(name, lambda: render_thumb(path, size, mask=mask, card=card))
+        # Content-Length and the body come from the same already-read bytes, even if the
+        # entry's generation is retired while the response is sent.
+        media_type = "image/webp" if name.endswith(".webp") else "image/png"
+        return Response(body, media_type=media_type, headers=headers)
+
+    def send_archive(
+        row: sqlite3.Row, request: Request, size: int | None, *, download: bool = False
+    ) -> Response:
+        try:
+            path = retention_paths.archive_file(
+                data_dir, row["archive_path"], row["key"], row["retention_owner"], row["id"]
+            )
+        except (ValueError, OSError):
+            raise HTTPException(404) from None
+        filename = f"kitshot-{row['unique_id']}-v{row['version']}.webp" if download else None
+        return send_picture(
+            path,
+            size,
+            request.headers.get("if-none-match", ""),
+            folder=data_dir / "archives",
+            filename=filename,
+        )
+
+    @router.get("/pictures/{image_id}/download")
+    def download_archive(
+        image_id: int, request: Request, conn: sqlite3.Connection = Conn
+    ) -> Response:
+        row = conn.execute(
+            "SELECT i.id,i.unique_id,i.version,i.archive_path,i.retention_owner,c.key"
+            " FROM images i JOIN careers c ON c.id=i.career_id"
+            " WHERE i.id=? AND i.storage_state='archived'",
+            (image_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404)
+        return send_archive(row, request, None, download=True)
 
     @router.get("/pictures/{image_id}")
     def picture(
@@ -157,10 +217,17 @@ def create_router(deps: AppDependencies) -> APIRouter:
         conn: sqlite3.Connection = Conn,
     ) -> Response:
         row = conn.execute(
-            "SELECT master_path, career_id, unique_id, aspect FROM images WHERE id = ?",
+            "SELECT i.id,i.master_path,i.career_id,i.unique_id,i.aspect,i.storage_state,"
+            " i.archive_path,i.retention_owner,i.version,c.key"
+            " FROM images i JOIN careers c ON c.id=i.career_id"
+            " WHERE i.id=? AND i.storage_state IN ('full','archived')",
             (image_id,),
         ).fetchone()
-        if row is None or not row["master_path"]:
+        if row is None:
+            raise HTTPException(404)
+        if row["storage_state"] == "archived":
+            return send_archive(row, request, size)
+        if not row["master_path"]:
             raise HTTPException(404)
         asked = request.headers.get("if-none-match", "")
         background = deps.picture_background(conn)

@@ -264,7 +264,7 @@ def cmd_status(settings: Settings, conn: sqlite3.Connection, out: TextIO) -> int
         print("  jobs    " + ("  ".join(f"{s} {n:,}" for s, n in jobs) or "none"), file=out)
         pics = conn.execute(
             "SELECT COUNT(*) AS current, COUNT(published_path) AS published FROM images"
-            " WHERE career_id = ? AND is_current = 1",
+            " WHERE career_id = ? AND is_current = 1 AND storage_state!='purged'",
             (c["id"],),
         ).fetchone()
         print(f"  pictures {pics['current']:,} current, {pics['published']:,} published", file=out)

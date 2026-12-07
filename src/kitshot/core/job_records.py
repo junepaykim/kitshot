@@ -52,6 +52,8 @@ class Job:
     target_outfit: str | None = None
     drafts: int | None = None
     gender_override: str | None = None
+    reserved_portrait_version: int | None = None
+    """Assigned on claim and reused when the same interrupted draw resumes."""
 
     @property
     def season_outfit(self) -> bool:

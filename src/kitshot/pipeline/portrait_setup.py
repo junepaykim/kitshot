@@ -511,7 +511,7 @@ def _prepare_studio(
     *,
     include_defaults: bool = False,
 ) -> StudioPreview:
-    version = images.next_version(job.unique_id)
+    version = job.reserved_portrait_version or images.next_version(job.unique_id)
     setup = _studio_setup(
         settings, kit, images.career, job, sheet, version, man if gender == "man" else None, studio
     )
@@ -643,7 +643,7 @@ def prepare_portrait(
             result.outfit_prompt,
         )
 
-    version = images.next_version(job.unique_id)
+    version = job.reserved_portrait_version or images.next_version(job.unique_id)
     previous = images.current_outfit(job.unique_id) if job.season_outfit else None
     setup = setup_portrait(
         settings,

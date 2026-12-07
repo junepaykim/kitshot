@@ -31,6 +31,8 @@ from typing import TYPE_CHECKING
 from kitshot.persistence import portrait_locks, publication
 from kitshot.persistence.db import MEDIA_ID_REPAIRS, active_career_id, transaction
 from kitshot.persistence.image_store import mark_pictures_changed
+from kitshot.persistence.portrait_mutation import portrait_mutation
+from kitshot.pipeline.archive_appearance import publication_render
 from kitshot.pipeline.pack_encoding import _CHUNK, published_bytes, published_pictures
 from kitshot.pipeline.pack_files import (
     CUSTOM_PACK,
@@ -56,7 +58,7 @@ from kitshot.pipeline.pack_plan import (
     _Outstanding,
     _Plan,
     _plan,
-    _unlink_entry,
+    _unlink_slot,
     _withdraw,
     _withheld_reason,
     publication_needs_reconciliation,
@@ -143,49 +145,63 @@ def _next_media_repair(
     ).fetchone()
     if row is None:
         return None
-    old = folder / f"{row['old_uid']}.png"
-    dest = folder / f"{row['new_uid']}.png"
     claims = conn.execute(
         "SELECT i.id, i.unique_id, i.published_path, r.image_id AS moving_here FROM images i"
         f" LEFT JOIN ({_PENDING_MEDIA}) r ON r.image_id = i.id"
         " AND r.career_id = i.career_id AND r.new_uid = i.unique_id"
         " WHERE i.career_id = ? AND i.is_current = 1 AND i.id != ?"
-        " AND (i.unique_id = ? OR i.published_path IN (?, ?)) ORDER BY i.id",
-        (career_id, row["image_id"], row["old_uid"], str(old), str(dest)),
+        " AND (i.unique_id = ? OR i.published_path IN (?, ?, ?)) ORDER BY i.id",
+        (
+            career_id,
+            row["image_id"],
+            row["old_uid"],
+            str(folder / f"{row['old_uid']}.png"),
+            str(folder / f"r-{row['old_uid']}.png"),
+            str(folder / f"{row['new_uid']}.png"),
+        ),
     )
     return _MediaRepair(row, tuple(claims))
 
 
-def _move_media_png(repair: _MediaRepair, old: Path, fm_user_dir: Path) -> str | None:
-    _guard(old, fm_user_dir)
+def _move_media_png(
+    repair: _MediaRepair, folder: Path, fm_user_dir: Path
+) -> tuple[bool, str | None]:
+    """Move a recorded source or withdraw its orphaned slot. Return any changed DB path."""
     row = repair.row
+    old_paths = (folder / f"{row['old_uid']}.png", folder / f"r-{row['old_uid']}.png")
+    slots = tuple(map(str, old_paths))
+    source = next((p for p in old_paths if str(p) == row["published_path"]), None)
+    if source is None and row["published_path"] is not None:
+        return False, None  # The publication record names a different location.
     claims = [
-        c
-        for c in repair.claims
-        if c["unique_id"] == row["old_uid"] or c["published_path"] == str(old)
+        c for c in repair.claims if c["unique_id"] == row["old_uid"] or c["published_path"] in slots
     ]
     # With adjacent IDs the lower one is moving into this slot. The higher
     # ID moves out first, but after a rollback the slot may already hold its
     # new owner's picture. Leave it there when the higher one's destination exists.
-    can_move = all(c["moving_here"] and c["published_path"] != str(old) for c in claims)
+    can_move = all(c["moving_here"] and c["published_path"] not in slots for c in claims)
     published = None
-    if row["is_current"] and row["unique_id"] == row["new_uid"]:
-        dest = old.with_name(f"{row['new_uid']}.png")
+    if source is not None and row["is_current"] and row["unique_id"] == row["new_uid"]:
+        _guard(source, fm_user_dir)
+        dest = folder / f"{row['new_uid']}.png"
         _guard(dest, fm_user_dir)
         # A user may already have renamed the PNG, or an interrupted publish may
         # have moved it before its database transaction committed.
         if not any(c["published_path"] == str(dest) for c in repair.claims) and not _is_link(dest):
             if _published_png(dest):
                 published = str(dest)
-            elif can_move and _published_png(old):
-                _guard(old, fm_user_dir)
+            elif can_move and _published_png(source):
+                _guard(source, fm_user_dir)
                 _guard(dest, fm_user_dir)
-                old.replace(dest)
+                source.replace(dest)
                 published = str(dest)
-    if not claims and not _is_link(old) and old.is_file():
-        _guard(old, fm_user_dir)
-        old.unlink()
-    return published
+    if not claims:
+        for path in old_paths:
+            _guard(path, fm_user_dir)
+            if not _is_link(path) and path.is_file():
+                _guard(path, fm_user_dir)
+                path.unlink()
+    return source is not None, published
 
 
 def _repair_media_pack(
@@ -202,10 +218,7 @@ def _repair_media_pack(
         row = repair.row
         if _is_link(folder):
             raise PublishError(f"refusing to move media portraits in a linked pack: {folder}")
-        old = folder / f"{row['old_uid']}.png"
-        move = row["published_path"] == str(old)
-        retired = row["is_current"] == 0 and row["published_path"] is None
-        published = _move_media_png(repair, old, fm_user_dir) if move or retired else None
+        move, published = _move_media_png(repair, folder, fm_user_dir)
         with transaction(conn):
             if _version(conn) != before and _next_media_repair(conn, career_id, folder) != repair:
                 revisions += 1
@@ -306,8 +319,12 @@ class _Staged:
     plan: _Plan
     before: tuple[int, int]
     own_changes: int
-    images: frozenset[int]
+    recorded_render: dict[int, str]
     metadata: _PackMetadata
+
+    @property
+    def images(self) -> frozenset[int]:
+        return frozenset(self.recorded_render)
 
     @property
     def version(self) -> tuple[int, int]:
@@ -324,7 +341,9 @@ class _Staged:
             != self.metadata
         ):
             return False
-        recorded = {i.image_id: i for i in self.plan.outstanding if i.image_id in self.images}
+        recorded = {
+            i.image_id: i for i in self.plan.outstanding if i.image_id in self.recorded_render
+        }
         originals = iter(self.plan.pictures)
         for current in _current_pictures(conn, career_id):
             original = next(originals, None)
@@ -332,7 +351,11 @@ class _Staged:
                 return False
             if item := recorded.get(original["id"]):
                 expected = dict(original)
-                expected.update(published_path=str(item.dest), published_background=item.background)
+                expected.update(
+                    published_path=str(item.dest),
+                    published_background=item.background,
+                    render=self.recorded_render[item.image_id],
+                )
                 if expected != dict(current):
                     return False
             elif original != current:
@@ -373,49 +396,59 @@ def _stage_plan(
         _guard(folder, options.fm_user_dir)
         folder.mkdir(parents=True, exist_ok=True)
     own_changes = 0
-    recorded: set[int] = set()
-    chunk: list[_Outstanding] = []
+    recorded: dict[int, str] = {}
+    rows = {row["id"]: row for row in plan.pictures}
+    chunk: list[tuple[_Outstanding, str]] = []
 
     def record() -> None:
         nonlocal own_changes
         with transaction(conn):
             before = conn.total_changes
-            now = {
-                item.image_id
-                for item in chunk
+            count = 0
+            for item, render in chunk:
+                row = rows[item.image_id]
                 if conn.execute(
-                    "UPDATE images SET published_path = ?, published_background = ?"
-                    " WHERE id = ? AND is_current = 1 AND master_path IS ?"
-                    " AND group_name IS ? AND aspect IS ? AND NOT EXISTS ("
+                    "UPDATE images SET published_path=?, published_background=?, render=?"
+                    " WHERE id=? AND is_current=1 AND storage_state='full' AND master_path IS ?"
+                    " AND group_name IS ? AND aspect IS ? AND apply_seq IS ? AND seed IS ?"
+                    " AND render IS ? AND check_result IS ? AND NOT EXISTS ("
                     f" SELECT 1 FROM ({_PENDING_MEDIA}) r"
                     " WHERE r.career_id=images.career_id AND r.image_id=images.id)",
                     (
                         str(item.dest),
                         item.background,
+                        render,
                         item.image_id,
                         item.master_path,
                         item.group,
                         item.aspect,
+                        row["apply_seq"],
+                        row["seed"],
+                        row["render"],
+                        row["accepted_check"],
                     ),
-                ).rowcount
-            }
-            if now:
+                ).rowcount:
+                    recorded[item.image_id] = render
+                    count += 1
+            if count:
                 mark_pictures_changed(conn, career_id)
             own_changes += conn.total_changes - before
-        recorded.update(now)
         chunk.clear()
 
-    for item, data in _encoded(plan.outstanding):
+    for item, data, mask_sha in _encoded(plan.outstanding, options.data_dir):
         entry = plan.entries.get(item.dest.name)
         dest = item.dest.with_name(entry.name) if entry is not None else item.dest
         _guard(dest, options.fm_user_dir)
+        render = publication_render(
+            rows[item.image_id], item.background, item.size, item.card, mask_sha, data
+        )
         _write_atomic(dest, data)
-        chunk.append(item)
+        chunk.append((item, render))
         if len(chunk) == _CHUNK:
             record()
     if chunk:
         record()
-    return _Staged(folder, plan, before, own_changes, frozenset(recorded), metadata)
+    return _Staged(folder, plan, before, own_changes, recorded, metadata)
 
 
 def stage_pictures(
@@ -836,24 +869,25 @@ def _removal_folder(
         raise FolderNotSetError()
     folder = pack_dir(fm_user_dir, career_key)
     name = portrait_png(folder, uid).name
-    _guard(folder / name, fm_user_dir)
-    if deferred:
-        # The next publish scans and guards the actual filename after the caller commits.
-        return folder
-    entry = _folder_entries(folder).get(name)
-    if entry is not None and entry.name != name:
-        _guard(folder / entry.name, fm_user_dir)
+    # A deferred removal scans and guards the actual filename only after commit.
+    entries = {} if deferred else _folder_entries(folder)
+    for filename in (name, "r-" + name):
+        _guard(folder / filename, fm_user_dir)
+        entry = entries.get(filename)
+        if entry is not None and entry.name != filename:
+            _guard(folder / entry.name, fm_user_dir)
     return folder
 
 
 def _retire_picture(conn: sqlite3.Connection, career_id: int, uid: int) -> int:
     """Retain the masters and commit a retryable removal in the caller's transaction."""
-    portrait_locks.clear(conn, career_id, uid)
-    conn.execute(
-        "UPDATE images SET published_path = NULL, is_current = 0"
-        " WHERE career_id = ? AND unique_id = ?",
-        (career_id, uid),
-    )
+    with portrait_mutation(conn, career_id, uid):
+        portrait_locks.clear(conn, career_id, uid)
+        conn.execute(
+            "UPDATE images SET published_path = NULL, is_current = 0"
+            " WHERE career_id = ? AND unique_id = ? AND (is_current=1 OR published_path IS NOT NULL)",
+            (career_id, uid),
+        )
     mark_pictures_changed(conn, career_id)
     publication.mark_worker_due(conn, career_id)
     generation = publication.worker_generation(conn, career_id)
@@ -877,8 +911,7 @@ def _finish_removal(
     """Unlink the retired PNG and map the remaining published pictures under the pack lock."""
     assert not conn.in_transaction
     _repair_media_pack(conn, career_id, folder, fm_user_dir)
-    entry = _folder_entries(folder).get(f"{uid}.png")
-    changed = _unlink_entry(entry, folder, fm_user_dir)
+    changed = _unlink_slot(_folder_entries(folder), uid, folder, fm_user_dir)
     for _ in range(_MAX_ATTEMPTS):
         before = _version(conn)
         metadata = _pack_metadata(conn, career_id)

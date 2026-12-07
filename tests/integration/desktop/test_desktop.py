@@ -277,7 +277,7 @@ def test_the_app_from_start_to_quit(
     assert app.code == 0
     # The real worker's model check is in use, so there is a model download to stop too.
     assert controller.steps_run == [
-        "drawing", "model download", "sync", "save watcher", "worker", "web server",
+        "drawing", "model download", "sync", "save watcher", "worker", "portrait cleanup", "web server",
     ]  # fmt: skip
     assert tray.stopped.is_set() and window.closed.is_set()
     assert not port_answers("127.0.0.1", port)
@@ -334,7 +334,14 @@ def test_the_tray_alone_opens_the_dashboard_in_the_browser(config_file: Path) ->
     assert view.entry("pause").label == "Resume"  # type: ignore[union-attr]  # --paused
     app.quit()
     assert app.code == 0
-    assert app.controller.steps_run == ["drawing", "sync", "save watcher", "worker", "web server"]
+    assert app.controller.steps_run == [
+        "drawing",
+        "sync",
+        "save watcher",
+        "worker",
+        "portrait cleanup",
+        "web server",
+    ]
 
 
 def test_quit_during_a_sync_ends_its_process_at_once(

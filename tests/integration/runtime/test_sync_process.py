@@ -429,12 +429,14 @@ def test_quit_after_the_commit_lets_publication_finish_for_a_while(
 ) -> None:
     write_save(child.settings)
     before = len(child.runs())
-    syncer = child.syncer("slow-publish")
+    committed = threading.Event()
+    syncer = child.syncer("slow-publish", on_committed=committed.set)
     assert syncer.process is not None
     syncer.process.publish_seconds = 1.0
     caplog.set_level(logging.INFO, logger="kitshot")
     assert syncer.start()
     wait_for(lambda: child.marker("publishing") is not None and bool(child.log))
+    assert committed.is_set()  # portrait cleanup can wake while publication is still pending
     assert child.log[0].startswith("Synced career.fm")  # sent after "committed"
     started = time.monotonic()
     syncer.stop()

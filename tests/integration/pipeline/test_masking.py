@@ -15,7 +15,7 @@ from support.tagger import TaggerBackend
 
 from kitshot import cli
 from kitshot.datasource.kits import load_kits
-from kitshot.persistence import db, masks, publication
+from kitshot.persistence import db, encode_journal, masks, publication
 from kitshot.persistence.settings import load_paths, load_settings, set_overrides
 from kitshot.pipeline.custom_portraits import clear_portrait, normalize_picture, set_portrait
 from kitshot.pipeline.masking import MaskProcessor
@@ -218,6 +218,30 @@ def test_standalone_mask_requests_publication_from_sync(conn, source):
     assert proc.process(conn, 1, data, task, lambda: True, lambda *_: None)
     assert publication.pending(conn)
     assert publication.worker_generation(conn, 1) is None
+
+
+def test_mask_registers_and_commits_under_symlinked_parent(conn, source, tmp_path_factory):
+    data, master, image_id = source
+    link = tmp_path_factory.mktemp("linked-mask") / "workspace"
+    try:
+        link.symlink_to(data.parent, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Cannot create test link: {exc}")
+    linked_data = link / data.name
+    assert masks.enqueue_batch(conn, 1, masks.MODEL, linked_data) == 1
+    task = masks.claim(conn, 1, image_id)
+    assert task is not None
+
+    def before_commit():
+        assert encode_journal.pending(linked_data)
+        return False
+
+    processor = MaskProcessor(lambda _: alpha)
+    assert processor.process(conn, 1, linked_data, task, before_commit, lambda *_: None)
+    assert not encode_journal.pending(linked_data)
+    name = masks.mask_path(conn, image_id, master.relative_to(data).as_posix(), masks.MODEL)
+    with Image.open(data / name) as matte:
+        assert matte.mode == "L" and matte.getextrema() == (0, 255)
 
 
 @pytest.mark.parametrize("available", [False, True])

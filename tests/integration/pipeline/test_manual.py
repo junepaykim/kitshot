@@ -31,7 +31,7 @@ from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db, image_checks, image_store, photo_index, publication
 from kitshot.persistence.db import transaction
 from kitshot.persistence.image_store import ImageStore
-from kitshot.persistence.jobs import load_career
+from kitshot.persistence.jobs import load_career, send_to_review
 from kitshot.persistence.settings import Paths, Settings, set_overrides
 from kitshot.pipeline import manual, publish
 from kitshot.pipeline.custom_portraits import clear_portrait, normalize_picture, set_portrait
@@ -41,6 +41,7 @@ from kitshot.pipeline.reclassification import reclassify, reconcile_facepacks
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import Worker
 from kitshot.web import queries
+from kitshot.web.filters import GalleryFilter
 
 MINE = 1001  # pre-existing at my club: A
 STAR = 1002  # pre-existing star at another club: in no group, picked by hand
@@ -419,6 +420,15 @@ def test_interrupted_manual_removal_recovers_the_retired_png_and_xml(env, monkey
             manual.remove_picture(env.conn, cid, key, MINE, env.settings)
     assert png.is_file() and env.player(MINE)["pin"] == "never"
     assert publication.worker_generation(env.conn, cid) == 1
+    # A compact history tombstone is still evidence for withdrawing the retired slot.
+    # Simulate the later cleanup cutover without running a filesystem worker.
+    env.conn.execute(
+        "UPDATE images SET storage_state='purged',master_path=NULL WHERE career_id=? AND unique_id=?",
+        (cid, MINE),
+    )
+    assert not queries.player_detail(env.conn, cid, MINE)["images"]
+    gallery, total = queries.gallery_page(env.conn, cid, GalleryFilter(q=str(MINE)))
+    assert gallery == [] and total == 0
     report = publish.publish_pack(env.conn, env.settings, cid, key)
     assert report.withdrawn == 1 and not png.exists()
     assert (pack / "config.xml").read_text() == publish.config_xml([A_NEWGEN])
@@ -894,15 +904,69 @@ def test_pick_acquires_manual_encode_lock_before_sqlite_transaction(
     transactions_at_lock = []
     file_lock = image_store.file_lock
 
-    def observe_lock(path: Path):
+    def observe_lock(path: Path, *, blocking: bool = True):
         transactions_at_lock.append(env.conn.in_transaction)
-        return file_lock(path)
+        return file_lock(path, blocking=blocking)
 
     monkeypatch.setattr(image_store, "file_lock", observe_lock)
     manual.pick_candidate(
         env.conn, env.cid, env.key, MINE, other["attempt"], other["index"], env.settings
     )
     assert transactions_at_lock == [False]
+
+
+@pytest.mark.parametrize("selection", ["automatic", "manual", "back_to_auto"])
+def test_archive_preserves_applied_selection_after_redraws(env: Env, monkeypatch, selection):
+    from kitshot.persistence.retention_owners import promote_owner
+    from kitshot.pipeline import retention_cleanup
+
+    # The synthetic high-quality generator exercises both reuse and rejection on a
+    # genuinely accepted detail pass that shares its seed with the lower-resolution base.
+    monkeypatch.setattr(image_store, "CANDIDATE_WEBP_QUALITY", 93)
+    row = _picked_draw(env)
+    check = _check(row)
+    auto = check["chosen"]
+    other = next(c for c in check["candidates"] if c["passed"] and c["index"] != auto["index"])
+    data = env.settings.paths.data_dir
+    assert json.loads(row["render"])["detail"]["used"]
+    if selection != "automatic":
+        manual.pick_candidate(env.conn, env.cid, env.key, MINE, 0, other["index"], env.settings)
+    if selection == "back_to_auto":
+        manual.pick_candidate(env.conn, env.cid, env.key, MINE, 0, auto["index"], env.settings)
+    row = _image(env, MINE, 2)
+    chosen = _check(row)["chosen"]
+    selected = next(c for c in check["candidates"] if c["index"] == chosen["index"])
+    master = data / row["master_path"]
+    with Image.open(master) as image, Image.open(data / selected["path"]) as candidate:
+        assert row["seed"] == selected["seed"]
+        if selection == "manual":
+            assert image.size == candidate.size and image.tobytes() == candidate.tobytes()
+            expected = (data / selected["path"]).read_bytes()
+        else:
+            assert image.size != candidate.size
+            encoded = BytesIO()
+            image.save(
+                encoded, "WEBP", lossless=False, quality=94, method=4, alpha_quality=100, exact=True
+            )
+            expected = encoded.getvalue()
+    with transaction(env.conn):
+        promote_owner(env.conn, row["retention_owner"])
+    for _ in range(2):
+        manual.new_picture(env.conn, env.cid, MINE, env.settings)
+        env.draw(ONLY_MANUAL)
+    job = env.conn.execute(
+        "SELECT * FROM portrait_cleanup WHERE image_id=?", (row["id"],)
+    ).fetchone()
+    assert job["action"] == "archive_version"
+    for _ in range(5):
+        retention_cleanup.run_due_batch(env.conn, data, clock=lambda: job["scheduled_at"])
+        archived = _image(env, MINE, 2)
+        if archived["storage_state"] == "archived":
+            break
+    assert archived["storage_state"] == "archived" and archived["master_path"] is None
+    assert (data / archived["archive_path"]).read_bytes() == expected
+    assert not master.exists() and not any((data / c["path"]).exists() for c in check["candidates"])
+    assert json.loads(archived["render"])["archive"]["reused"] == (selection == "manual")
 
 
 def test_pick_shows_another_candidate_and_the_automatic_pick_comes_back(env: Env) -> None:
@@ -914,11 +978,23 @@ def test_pick_shows_another_candidate_and_the_automatic_pick_comes_back(env: Env
     published = Path(v2["published_path"])
     before = published.read_bytes()
 
+    # A live preparation can refer to the former selection. A genuine pick must
+    # cancel its snapshot without touching the claim's private paths or token.
+    env.conn.execute(
+        "INSERT INTO portrait_cleanup(image_id,action,phase,eligible_at,scheduled_at,token,manifest)"
+        " VALUES(?,'archive_version','preparing',0,1,'token',?)",
+        (v2["id"], json.dumps({"master": v2["master_path"]})),
+    )
     r = manual.pick_candidate(
         env.conn, env.cid, env.key, MINE, other["attempt"], other["index"], env.settings
     )
     assert r.version == 2 and r.publish.written == 1 and r.publish.active
     row = _image(env, MINE, 2)
+    claim = env.conn.execute(
+        "SELECT token,phase,manifest FROM portrait_cleanup WHERE image_id=?", (row["id"],)
+    ).fetchone()
+    assert tuple(claim[:2]) == ("token", "preparing")
+    assert json.loads(claim["manifest"]) == {"master": v2["master_path"], "replacement": None}
     assert row["is_current"] and row["seed"] == other["seed"]
     assert row["master_path"].endswith(f"v002-pick-a0c{other['index']}.png")
     assert row["published_path"] == str(published) and published.read_bytes() != before
@@ -1016,6 +1092,7 @@ def test_picking_again_finishes_a_publish_that_failed(
             env.conn, env.cid, env.key, MINE, other["attempt"], other["index"], env.settings
         )
     row = _image(env, MINE, 2)
+    assert row["apply_seq"] == v2["apply_seq"] + 1
     assert row["seed"] == other["seed"] and row["published_path"] is None
     assert published.read_bytes() == before  # FM27 still shows the old one
 
@@ -1023,6 +1100,7 @@ def test_picking_again_finishes_a_publish_that_failed(
     r = manual.pick_candidate(
         env.conn, env.cid, env.key, MINE, other["attempt"], other["index"], env.settings
     )
+    assert _image(env, MINE, 2)["apply_seq"] == row["apply_seq"]
     assert r.publish.written == 1 and published.read_bytes() != before
     with pytest.raises(ManualError) as e:  # now it is in FM27
         manual.pick_candidate(
@@ -1456,3 +1534,86 @@ def test_pick_candidate_preserves_a_portrait_lock(env: Env) -> None:
     )
     assert env.conn.execute("SELECT image_id FROM portrait_locks").fetchone()[0] == v2["id"]
     assert _image(env, MINE, 2)["seed"] == other["seed"]
+
+
+def test_retention_tracks_applied_order_through_restore_and_removal(env: Env) -> None:
+    uid = A_NEWGEN
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    for _ in range(4):
+        manual.new_picture(env.conn, env.cid, uid, env.settings)
+        env.draw(ONLY_MANUAL)
+
+    def scheduled():
+        return dict(
+            env.conn.execute(
+                "SELECT i.version,c.action FROM portrait_cleanup c JOIN images i ON i.id=c.image_id"
+                " WHERE i.career_id=? AND i.unique_id=?",
+                (env.cid, uid),
+            )
+        )
+
+    assert scheduled() == dict.fromkeys([1, 2, 3], "delete_version")
+    old = _image(env, uid, 2)
+    manual.restore_picture(env.conn, env.cid, env.key, uid, old["id"], env.settings)
+    assert _image(env, uid, 2)["apply_seq"] == 6
+    assert scheduled() == dict.fromkeys([1, 3, 4], "delete_version")
+    manual.remove_picture(env.conn, env.cid, env.key, uid, env.settings)
+    assert scheduled() == dict.fromkeys([1, 3, 4, 5], "delete_version")
+    assert (env.settings.paths.data_dir / old["master_path"]).is_file()
+
+
+def test_rejected_draws_schedule_displaced_image_and_follow_custom_review(env: Env) -> None:
+    uid = B_NEWGEN
+    env.draw(B_ONLY, FakeTagger(["sensitive"] * 9))
+    first = _image(env, uid, 1)
+    manual.retry(env.conn, env.cid, uid, env.settings)
+    env.draw(ONLY_MANUAL, FakeTagger(["sensitive"] * 9))
+    second = _image(env, uid, 2)
+
+    def pending():
+        return {r[0] for r in env.conn.execute("SELECT image_id FROM portrait_cleanup")}
+
+    assert first["id"] in pending() and second["id"] not in pending()
+    assert queries.review_items(env.conn, env.cid)[0]["image"]["id"] == second["id"]
+    # Uploading removes the failed job from Review. Removing it exposes the same
+    # rejected result again without needing another draw or a filesystem inventory.
+    source = BytesIO()
+    Image.new("RGB", (2, 2)).save(source, "PNG")
+    set_portrait(env.conn, env.settings, env.cid, uid, normalize_picture(source.getvalue()))
+    assert {first["id"], second["id"]} <= pending()
+    clear_portrait(env.conn, env.settings, env.cid, uid)
+    assert queries.review_items(env.conn, env.cid)[0]["image"]["id"] == second["id"]
+    assert first["id"] in pending() and second["id"] not in pending()
+
+    manual.retry(env.conn, env.cid, uid, env.settings)
+    assert second["id"] in pending()
+    assert manual.cancel(env.conn, env.cid, uid, env.settings)
+    assert second["id"] not in pending()
+    manual.retry(env.conn, env.cid, uid, env.settings)
+    [retry] = env.active(uid)
+    assert send_to_review(env.conn, retry["id"], "driver failed before rendering")
+    assert queries.review_items(env.conn, env.cid)[0]["image"]["id"] == second["id"]
+    assert first["id"] in pending() and second["id"] not in pending()
+
+
+def test_recovery_after_next_pick_preserves_committed_alternate(env: Env, monkeypatch):
+    from kitshot.persistence import encode_journal
+
+    img = _picked_draw(env)
+    check = _check(img)
+    auto = check["chosen"]
+    other = next(c for c in check["candidates"] if c["passed"] and c["index"] != auto["index"])
+    with monkeypatch.context() as patch:
+        # The first selection committed, but the process did not acknowledge its journal.
+        patch.setattr(encode_journal, "forget_batch", lambda *_: None)
+        manual.pick_candidate(
+            env.conn, env.cid, env.key, MINE, other["attempt"], other["index"], env.settings
+        )
+    data = env.settings.paths.data_dir
+    alternate = data / _image(env, MINE, 2)["master_path"]
+    assert encode_journal.pending(data)
+    manual.pick_candidate(
+        env.conn, env.cid, env.key, MINE, auto["attempt"], auto["index"], env.settings
+    )
+    image_store.begin_encode_session(data, env.settings.paths.fm_user_dir, database=env.conn)
+    assert alternate.is_file() and not encode_journal.pending(data)

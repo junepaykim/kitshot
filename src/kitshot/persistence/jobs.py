@@ -20,6 +20,9 @@ from kitshot.core.records import HUMAN_MANAGER_JOB, is_first_team_manager
 from kitshot.core.settings_values import Settings
 from kitshot.core.traits import BodyThresholds, CharacterSheet, personality_from_json, sample_sheet
 from kitshot.persistence.db import ACTIVE_CAREER_ORDER, active_career_id, transaction
+from kitshot.persistence.portrait_mutation import portrait_mutation
+from kitshot.persistence.portrait_versions import reserve_version
+from kitshot.persistence.retention import current_job_sql, reconcile_review_changes
 from kitshot.persistence.settings import load_settings
 from kitshot.persistence.sheet_store import (
     load_man_sheet,
@@ -127,7 +130,8 @@ def queued_jobs(
         params.append(limit)
     rows = conn.execute(
         "SELECT j.id, j.unique_id, j.kind, j.group_name, j.target_club_id, j.target_band,"
-        " j.target_outfit, j.drafts, j.manual, j.traits_version, j.revision, p.name, p.at_my_club, p.is_goalkeeper,"
+        " j.target_outfit, j.drafts, j.manual, j.traits_version, j.revision, j.reserved_portrait_version,"
+        " p.name, p.at_my_club, p.is_goalkeeper,"
         " p.height_cm, p.strength, p.age, p.personality, p.is_staff,"
         " p.staff_job, p.media_role, p.nation, p.female, p.fm_skin_tone, p.fm_hair_colour,"
         " (SELECT c.gender FROM clubs c WHERE c.career_id = p.career_id AND c.club_id = p.club_id)"
@@ -153,6 +157,7 @@ def queued_jobs(
             manual=bool(r["manual"]),
             traits_version=r["traits_version"],
             revision=r["revision"],
+            reserved_portrait_version=r["reserved_portrait_version"],
             personality=personality_from_json(r["personality"]),
             staff=bool(r["is_staff"]),
             staff_job=r["staff_job"],
@@ -205,6 +210,7 @@ def claim(
     *,
     active_only: bool = False,
     prepare: Callable[[Job], Job] | None = None,
+    output_occupied: Callable[[int], bool] | None = None,
     cancelled: Event | None = None,
 ) -> Job:
     """Validate, claim and optionally prepare a selection under one write lock."""
@@ -230,15 +236,26 @@ def claim(
                 " updated_at = ? WHERE id = ?",
                 (now(), selected.id),
             )
+            reconcile_review_changes(conn, career_id, (selected.unique_id,))
             current = None
         else:
-            conn.execute(
-                "UPDATE jobs SET status = 'running', revision = revision + 1,"
-                " error = NULL, updated_at = ? WHERE id = ?",
-                (now(), current.id),
-            )
-            current = replace(current, revision=current.revision + 1)
-            if prepare is not None:
+            version = current.reserved_portrait_version
+            if version is None:
+                version = reserve_version(
+                    conn, career_id, current.unique_id, output_occupied=output_occupied
+                )
+            if version is None:
+                preparation_error = JobGone("Advanced past interrupted portrait files; retry claim")
+            else:
+                conn.execute(
+                    "UPDATE jobs SET status = 'running', revision = revision + 1,"
+                    " reserved_portrait_version = ?, error = NULL, updated_at = ? WHERE id = ?",
+                    (version, now(), current.id),
+                )
+                current = replace(
+                    current, revision=current.revision + 1, reserved_portrait_version=version
+                )
+            if version is not None and prepare is not None:
                 try:
                     current = prepare(current)
                 except BaseException as exc:
@@ -287,15 +304,25 @@ def _interrupted_state(fallback_error: str = "error") -> str:
     """
 
 
+def _after_interruption(conn: sqlite3.Connection, row: sqlite3.Row | None) -> str | None:
+    if row is None:
+        return None
+    if row["status"] == "cancelled":
+        reconcile_review_changes(conn, row["career_id"], (row["unique_id"],))
+    return row["status"]
+
+
 def release(
     conn: sqlite3.Connection, job_id: int, error: str, *, revision: int | None = None
 ) -> None:
     with nullcontext() if conn.in_transaction else transaction(conn):
-        conn.execute(
+        row = conn.execute(
             f"UPDATE jobs SET {_interrupted_state('?')}, updated_at = ?"
-            " WHERE id = ? AND status = 'running' AND (? IS NULL OR revision = ?)",
+            " WHERE id = ? AND status = 'running' AND (? IS NULL OR revision = ?)"
+            " RETURNING status,career_id,unique_id",
             (error, now(), job_id, revision, revision),
-        )
+        ).fetchone()
+        _after_interruption(conn, row)
 
 
 def requeue_stale(conn: sqlite3.Connection) -> int:
@@ -303,10 +330,10 @@ def requeue_stale(conn: sqlite3.Connection) -> int:
     with transaction(conn):
         statuses = conn.execute(
             f"UPDATE jobs SET {_interrupted_state()}, updated_at = ?"
-            " WHERE status = 'running' RETURNING status",
+            " WHERE status = 'running' RETURNING status,career_id,unique_id",
             (now(),),
-        )
-        return sum(row[0] == "queued" for row in statuses)
+        ).fetchall()
+        return sum(_after_interruption(conn, row) == "queued" for row in statuses)
 
 
 def skip(conn: sqlite3.Connection, job_id: int, *, revision: int | None = None) -> str | None:
@@ -318,10 +345,11 @@ def skip(conn: sqlite3.Connection, job_id: int, *, revision: int | None = None) 
             f"UPDATE jobs SET {_interrupted_state()}, updated_at = ?, skipped ="
             " (SELECT COALESCE(MAX(s.skipped), 0) + 1 FROM jobs s"
             " WHERE s.career_id = jobs.career_id)"
-            " WHERE id = ? AND status = 'running' AND (? IS NULL OR revision = ?) RETURNING status",
+            " WHERE id = ? AND status = 'running' AND (? IS NULL OR revision = ?)"
+            " RETURNING status,career_id,unique_id",
             (now(), job_id, revision, revision),
         ).fetchone()
-        return row[0] if row else None
+        return _after_interruption(conn, row)
 
 
 def send_to_review(conn: sqlite3.Connection, job_id: int, error: str) -> bool:
@@ -329,14 +357,18 @@ def send_to_review(conn: sqlite3.Connection, job_id: int, error: str) -> bool:
     it, more than once), so it waits on the review list instead of being tried again. No
     picture is kept. False if the job is no longer queued or running."""
     with transaction(conn):
-        return (
+        person = conn.execute(
+            "SELECT career_id,unique_id FROM jobs WHERE id=? AND status IN ('queued','running')",
+            (job_id,),
+        ).fetchone()
+        if person is None:
+            return False
+        with portrait_mutation(conn, *person):
             conn.execute(
-                "UPDATE jobs SET status = 'failed', error = ?, updated_at = ?"
-                " WHERE id = ? AND status IN ('queued', 'running')",
+                "UPDATE jobs SET status='failed', error=?, updated_at=? WHERE id=?",
                 (error, now(), job_id),
-            ).rowcount
-            == 1
-        )
+            )
+        return True
 
 
 def finish(
@@ -555,25 +587,30 @@ def apply_plan(conn: sqlite3.Connection, career_id: int, p: Plan) -> None:
         ],
     )
     conn.executemany(
-        "UPDATE jobs SET kind = ?, group_name = ?, tier = ?, rank = ?, target_club_id = ?,"
-        " target_band = ?, target_outfit = ?, reason = ?, updated_at = ?, revision = revision + 1"
-        " WHERE id = ? AND status = 'queued'",
+        "UPDATE jobs SET kind=:kind,group_name=:group_name,tier=:tier,rank=:rank,"
+        " target_club_id=:club,target_band=:band,target_outfit=:outfit,reason=:reason,"
+        " updated_at=:at,revision=revision+1, reserved_portrait_version=CASE"
+        " WHEN (kind,group_name,target_club_id,target_band,target_outfit)"
+        " IS (:kind,:group_name,:club,:band,:outfit) THEN reserved_portrait_version END"
+        " WHERE id=:id AND status='queued'",
         [
-            (
-                a.job.kind,
-                a.job.group.value,
-                a.job.tier,
-                a.job.rank,
-                a.job.target_club_id,
-                a.job.target_band,
-                a.job.target_outfit,
-                a.job.reason,
-                timestamp,
-                a.job_id,
-            )
+            {
+                "id": a.job_id,
+                "kind": a.job.kind,
+                "group_name": a.job.group.value,
+                "tier": a.job.tier,
+                "rank": a.job.rank,
+                "club": a.job.target_club_id,
+                "band": a.job.target_band,
+                "outfit": a.job.target_outfit,
+                "reason": a.job.reason,
+                "at": timestamp,
+            }
             for a in p.update
         ],
     )
+    if p.enqueue or p.cancel:
+        reconcile_review_changes(conn, career_id, {a.unique_id for a in (*p.enqueue, *p.cancel)})
 
 
 def queue_manual(
@@ -593,39 +630,41 @@ def queue_manual(
     band = age_wording(p["age"], group, bool(p["at_my_club"]), settings.age, **audience(p))
     timestamp = now()
     values = (kind, group, TIER_MANUAL, rank, p["club_id"], band, reason, drafts)
-    traits_version = None
-    if reason == "requested: retry":
-        # Review creates a new job for the latest failure. Keep its allocated
-        # identity even if it was a reroll that never became the active picture.
-        failed = conn.execute(
-            "SELECT traits_version FROM jobs WHERE career_id=? AND unique_id=?"
-            " AND status='failed' ORDER BY id DESC LIMIT 1",
-            (career_id, p["unique_id"]),
-        ).fetchone()
-        if failed is not None:
-            traits_version = failed[0]
-    cur = conn.execute(
-        "UPDATE jobs SET kind = ?, group_name = ?, manual = 1, tier = ?, rank = ?,"
-        " target_club_id = ?, target_band = ?, reason = ?, drafts = ?, error = NULL, updated_at = ?,"
-        " traits_version = ?, revision = revision + 1, skipped = 0"
-        " WHERE career_id = ? AND unique_id = ? AND status = 'queued'",
-        (*values, timestamp, traits_version, career_id, p["unique_id"]),
-    )
-    if cur.rowcount == 0:
-        conn.execute(
-            "INSERT INTO jobs (career_id, unique_id, kind, group_name, manual, tier, rank,"
-            " status, target_club_id, target_band, reason, drafts, traits_version, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, 1, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
-            (
-                career_id,
-                p["unique_id"],
-                kind,
-                group,
-                TIER_MANUAL,
-                rank,
-                *values[4:],
-                traits_version,
-                timestamp,
-                timestamp,
-            ),
+    with nullcontext() if conn.in_transaction else transaction(conn):
+        traits_version = None
+        if reason == "requested: retry":
+            # Review creates a new job for the latest failure. Keep its allocated
+            # identity even if it was a reroll that never became the active picture.
+            failed = conn.execute(
+                "SELECT j.traits_version FROM jobs j WHERE j.career_id=? AND j.unique_id=?"
+                f" AND j.status='failed' AND {current_job_sql('j')} ORDER BY j.id DESC LIMIT 1",
+                (career_id, p["unique_id"]),
+            ).fetchone()
+            if failed is not None:
+                traits_version = failed[0]
+        cur = conn.execute(
+            "UPDATE jobs SET kind = ?, group_name = ?, manual = 1, tier = ?, rank = ?,"
+            " target_club_id = ?, target_band = ?, reason = ?, drafts = ?, error = NULL, updated_at = ?,"
+            " traits_version = ?, reserved_portrait_version = NULL, revision = revision + 1, skipped = 0"
+            " WHERE career_id = ? AND unique_id = ? AND status = 'queued'",
+            (*values, timestamp, traits_version, career_id, p["unique_id"]),
         )
+        if cur.rowcount == 0:
+            conn.execute(
+                "INSERT INTO jobs (career_id, unique_id, kind, group_name, manual, tier, rank,"
+                " status, target_club_id, target_band, reason, drafts, traits_version, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, 1, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    career_id,
+                    p["unique_id"],
+                    kind,
+                    group,
+                    TIER_MANUAL,
+                    rank,
+                    *values[4:],
+                    traits_version,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            reconcile_review_changes(conn, career_id, (p["unique_id"],))

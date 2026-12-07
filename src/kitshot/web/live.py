@@ -21,6 +21,7 @@ from kitshot.persistence import publication
 from kitshot.persistence.image_checks import PASSED_SQL
 from kitshot.persistence.image_store import picture_revision
 from kitshot.persistence.jobs import load_career
+from kitshot.persistence.retention import current_job_sql
 from kitshot.runtime.contracts import SyncStatus, WorkerStatus
 from kitshot.web import queries
 from kitshot.web.context import AppContext
@@ -58,13 +59,13 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
                               'my_club.round_eyes', 'my_club.banned_traits', 'personality.weight')
                 ORDER BY key)),
                (SELECT MAX(im.version) FROM images im
-                WHERE im.career_id=p.career_id AND im.unique_id=p.unique_id),
+                WHERE im.career_id=p.career_id AND im.unique_id=p.unique_id AND im.storage_state!='purged'),
                i.id, i.seed, i.applied_at, i.is_current, CASE WHEN i.is_current THEN i.published_path ELSE i.held END,
                pl.image_id, cp.digest, cp.published,
                (SELECT MAX(h.applied_at) FROM manager_import_history h
                 WHERE h.career_id=p.career_id AND h.unique_id=p.unique_id),
                (SELECT last.status FROM jobs last WHERE last.career_id=p.career_id
-                AND last.unique_id=p.unique_id ORDER BY last.id DESC LIMIT 1) IS 'failed',
+                AND last.unique_id=p.unique_id AND {current_job_sql("last")} ORDER BY last.id DESC LIMIT 1) IS 'failed',
                (SELECT value FROM settings WHERE key='staff.include_human_manager'),
                (SELECT value FROM settings WHERE key='staff.enabled')
         FROM players p
@@ -72,7 +73,7 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
         LEFT JOIN jobs j ON j.career_id=p.career_id AND j.unique_id=p.unique_id
                         AND j.status IN ('queued', 'running')
         LEFT JOIN images i ON i.career_id=p.career_id AND i.unique_id=p.unique_id
-                          AND (i.is_current=1 OR (i.master_path IS NOT NULL AND {PASSED_SQL}))
+                          AND i.storage_state!='purged' AND (i.is_current=1 OR (i.master_path IS NOT NULL AND {PASSED_SQL}))
         LEFT JOIN manager_studio ms ON ms.career_id=p.career_id AND ms.unique_id=p.unique_id
         LEFT JOIN portrait_locks pl ON pl.career_id=p.career_id AND pl.unique_id=p.unique_id
         LEFT JOIN custom_portraits cp ON cp.career_id=p.career_id AND cp.unique_id=p.unique_id
@@ -159,7 +160,7 @@ def snapshot(
     # Any picture made, restored or removed changes the current set's sum of ids.
     current = list(
         conn.execute(
-            "SELECT MAX(id), COUNT(*), TOTAL(id) FROM images WHERE is_current = 1"
+            "SELECT MAX(id), COUNT(*), TOTAL(id) FROM images WHERE is_current = 1 AND storage_state!='purged'"
         ).fetchone()
     )
     if career:

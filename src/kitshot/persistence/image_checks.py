@@ -67,9 +67,15 @@ def restorable(
     if not master or master.endswith("-rejected.png") or check is None or not passed(check):
         return False
     name = PurePosixPath(master.replace("\\", "/")).name
-    picked = "auto" in check
-    if "chosen" in check or "candidates" in check or picked or "-pick-" in name:
-        chosen = check.get("chosen")
+    picked = "auto" in check or ("selected" in check and "-pick-" in name)
+    if (
+        "chosen" in check
+        or "selected" in check
+        or "candidates" in check
+        or picked
+        or "-pick-" in name
+    ):
+        chosen = check.get("selected", check.get("chosen"))
         if not isinstance(chosen, dict) or chosen.get("seed") != seed:
             return False
         attempt, index = chosen.get("attempt"), chosen.get("index")
@@ -96,28 +102,34 @@ def restorable(
     )
 
 
-def png_matches(path: Path, row: sqlite3.Row, seed: int, picked: dict | None) -> bool:
-    """Match the provenance saved in a worker or hand-picked master, without decoding pixels."""
+def png_seed(path: Path, row: sqlite3.Row, picked: dict | None) -> int | None:
+    """The PNG's seed if its model, prompt and pick provenance belong to this draw."""
     from PIL import Image
 
     try:
         with Image.open(path) as picture:
             meta = json_record(picture.info.get("facegen"))
-            return (
+            if (
                 picture.format == "PNG"
                 and meta is not None
+                and type(meta.get("seed")) is int
                 and meta.get("picked") == picked
-                and meta.get("seed") == seed
                 and meta.get("model") == row["model"]
                 and meta.get("prompt") == row["prompt"]
                 and meta.get("negative") == row["negative_prompt"]
-            )
+            ):
+                return meta["seed"]
     except (FileNotFoundError, IsADirectoryError, ValueError, SyntaxError):
-        return False
+        return None
     except OSError as exc:
         if exc.errno is not None:
             raise  # Retry an I/O failure without withdrawing a previously accepted picture.
-        return False  # Pillow could not identify or read the PNG header.
+    return None
+
+
+def png_matches(path: Path, row: sqlite3.Row, seed: int, picked: dict | None) -> bool:
+    """Match the provenance saved in a worker or hand-picked master, without decoding pixels."""
+    return png_seed(path, row, picked) == seed
 
 
 type _Selection = tuple[bool, bool, tuple[int, int] | None]
@@ -127,9 +139,10 @@ def _selection(row: sqlite3.Row, check: dict | None, render: dict | None) -> _Se
     ok = restorable(
         row["master_path"], check, version=row["version"], seed=row["seed"], render=render
     )
-    has_chosen = check is not None and "chosen" in check
-    if ok and has_chosen and "auto" in check:
-        return True, True, (check["chosen"]["attempt"], check["chosen"]["index"])
+    has_chosen = check is not None and ("chosen" in check or "selected" in check)
+    if ok and has_chosen and "-pick-" in PurePosixPath(row["master_path"].replace("\\", "/")).name:
+        chosen = check.get("selected", check.get("chosen"))
+        return True, True, (chosen["attempt"], chosen["index"])
     return ok, has_chosen, None
 
 
@@ -146,7 +159,7 @@ def _matches_selection(
         return True
     provenance = {"attempt": picked[0], "index": picked[1]} if picked is not None else None
     return data_dir is not None and png_matches(
-        data_dir / row["master_path"], row, row["seed"], provenance
+        data_dir / row["master_path"].replace("\\", "/"), row, row["seed"], provenance
     )
 
 

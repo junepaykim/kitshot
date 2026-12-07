@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
-from collections.abc import Callable
+import stat
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 from typing import Literal
 
 from kitshot.core.settings_values import CUTOUT_MODEL
@@ -17,9 +19,59 @@ from kitshot.persistence.image_checks import PASSED_SQL
 from kitshot.persistence.image_store import mark_pictures_changed
 from kitshot.persistence.jobs import JobGone, claim_transaction
 from kitshot.persistence.publication import mark_pending, mark_worker_due
+from kitshot.platform.locking import LockBusy, file_lock
+from kitshot.platform.retention_locks import is_redirect, private_root
 
 MODEL = CUTOUT_MODEL
 type Publisher = Literal["worker", "sync"]
+
+_output_mutex = Lock()
+
+
+@contextmanager
+def output_lock(data_dir: Path, *, blocking: bool = True) -> Iterator[None]:
+    """Fence physical matte installation through its DB commit, and final release."""
+    path = private_root(data_dir) / "mask-output.lock"
+    if not _output_mutex.acquire(blocking=blocking):
+        raise LockBusy(str(path))
+    try:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(info.st_mode) or is_redirect(info):
+                raise ValueError(f"Invalid mask output lock: {path}")
+        with file_lock(path, blocking=blocking):
+            yield
+    finally:
+        _output_mutex.release()
+
+
+def is_referenced(conn: sqlite3.Connection, mask_path: str) -> bool:
+    """A mask row, a full selection, or a legacy appearance can still need this matte."""
+    if conn.execute(
+        "SELECT 1 FROM image_masks WHERE mask_path = ? LIMIT 1", (mask_path,)
+    ).fetchone():
+        return True
+    normalized = "lower(replace(mask_path,char(92),'/'))"
+    if conn.execute(
+        f"SELECT 1 FROM image_masks WHERE mask_path IS NOT NULL AND mask_path!={normalized}"
+        f" AND {normalized}=? LIMIT 1",
+        (mask_path,),
+    ).fetchone():
+        return True
+    for field in ("selected_appearance", "appearance"):
+        recipe = f"CASE WHEN json_valid(render) THEN json_extract(render,'$.{field}.mask_path') END"
+        # Both partial indexes require the IN predicate, even for a full-only lookup.
+        if conn.execute(
+            "SELECT 1 FROM images WHERE storage_state IN ('full','archived') AND "
+            f"{recipe} IS NOT NULL AND lower(replace({recipe},char(92),'/'))=?"
+            " AND (storage_state='full' OR ?) LIMIT 1",
+            (mask_path, field == "appearance"),
+        ).fetchone():
+            return True
+    return False
 
 
 def digest(path: Path) -> str:

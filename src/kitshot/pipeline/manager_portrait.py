@@ -20,6 +20,7 @@ from kitshot.core.settings_values import ASPECTS, Settings
 from kitshot.persistence import club_queries, jobs, portrait_locks, publication, studio_presets
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.image_store import manual_encode_lock
+from kitshot.persistence.portrait_mutation import portrait_mutation
 from kitshot.pipeline import custom_portraits, manual
 from kitshot.pipeline import publish as publisher
 from kitshot.pipeline.manual_common import (
@@ -242,6 +243,7 @@ def choose_draft(
     with (
         manual_encode_lock(settings.paths.data_dir, settings.paths.fm_user_dir) as marker,
         _action_transaction(conn, career_id, active_only, settings, read_settings) as current,
+        portrait_mutation(conn, career_id, uid) as mutation,
     ):
         p = _player(conn, career_id, uid, manager_only=True)
         require_selection(p, expected_current)
@@ -253,17 +255,25 @@ def choose_draft(
         ).fetchone():
             raise manual.CareerChanged()
         img = conn.execute(
-            "SELECT * FROM images WHERE career_id=? AND unique_id=? AND id=? AND held='studio'",
-            (career_id, uid, image_id),
+            "SELECT * FROM images WHERE career_id=? AND unique_id=? AND id=? AND held='studio'"
+            " AND storage_state='full' AND (retention_owner IS NULL OR retention_owner=?)",
+            (career_id, uid, image_id, mutation.owner),
         ).fetchone()
         if img is None:
             raise manual.ManualError("This studio picture is unavailable.", "picture_changed")
         _require_checked_master(img, current.paths.data_dir)
         _pick_checked_candidate(
-            conn, current.paths.data_dir, marker, img, attempt, index, refuse_published=False
+            conn,
+            current.paths.data_dir,
+            marker,
+            img,
+            attempt,
+            index,
+            mutation,
+            refuse_published=False,
         )
         version = _restore_selection(
-            conn, career_id, uid, image_id, current, p, lock=True, allow_current=True
+            conn, career_id, uid, image_id, current, p, mutation, lock=True, allow_current=True
         )
         _pin_explicit_choice(conn, career_id, uid, current)
         publication.mark_worker_due(conn, career_id)
@@ -350,8 +360,11 @@ def unlock(
 ) -> ManagerAction:
     with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
         p = _player(conn, career_id, uid, manager_only=True)
-        portrait_locks.clear(conn, career_id, uid)
-        classify_and_plan(conn, career_id, current, only=(uid,))
+        with portrait_mutation(conn, career_id, uid) as mutation:
+            if p["locked_image_id"] is not None:
+                mutation.include(p["locked_image_id"])
+            portrait_locks.clear(conn, career_id, uid)
+            classify_and_plan(conn, career_id, current, only=(uid,))
         return ManagerAction(uid, p["image_id"])
 
 
@@ -447,7 +460,10 @@ def _choose(
     active_only: bool,
     read_settings: SettingsReader | None,
 ) -> ManagerAction:
-    with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
+    with (
+        _action_transaction(conn, career_id, active_only, settings, read_settings) as current,
+        portrait_mutation(conn, career_id, uid) as mutation,
+    ):
         p = _player(conn, career_id, uid, manager_only=True)
         require_selection(p, expected_current)
         if image_id is None:
@@ -458,25 +474,31 @@ def _choose(
                 raise manual.ManualError("There is no previous picture.", "no_previous")
             image_id = previous[0].get("digest") or previous[0]["id"]
         if isinstance(image_id, str):
-            saved = conn.execute(
-                "SELECT png FROM manager_import_history WHERE career_id=? AND unique_id=? AND digest=?",
-                (career_id, uid, image_id),
-            ).fetchone()
+            saved = club_queries.fetch_manager_import(conn, career_id, uid, image_id)
             if saved is None:
                 raise manual.ManualError("This upload is unavailable.", "picture_changed")
             if current.paths.fm_user_dir is None:
                 raise publisher.FolderNotSetError()
-            custom_portraits.select_custom(conn, current, career_id, uid, saved["png"])
+            custom_portraits.store_custom_selection(conn, current, career_id, uid, saved, mutation)
             version = None
         else:
             had_custom = bool(p["custom_portrait"])
             if had_custom:
-                custom_portraits.select_custom(
-                    conn, current, career_id, uid, None, restore_underlying=False
+                custom_portraits.store_custom_selection(
+                    conn, current, career_id, uid, None, mutation, restore_underlying=False
                 )
                 p = _player(conn, career_id, uid, manager_only=True)
             version = _restore_selection(
-                conn, career_id, uid, image_id, current, p, lock=True, allow_current=had_custom
+                conn,
+                career_id,
+                uid,
+                image_id,
+                current,
+                p,
+                mutation,
+                lock=True,
+                allow_current=had_custom,
+                replacing_upload=had_custom,
             )
             _pin_explicit_choice(conn, career_id, uid, current)
         key = conn.execute("SELECT key FROM careers WHERE id=?", (career_id,)).fetchone()[0]

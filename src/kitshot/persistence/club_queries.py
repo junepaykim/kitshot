@@ -35,6 +35,7 @@ from kitshot.persistence.player_queries import (
     _kit_args,
     name_or_id_match,
 )
+from kitshot.persistence.retention import current_job_sql, prior_manager_uploads
 
 MANAGED_TABS = ("first_team", "youth", "loans", "staff")
 """The sections included in the All tab and summary chips."""
@@ -408,15 +409,37 @@ def store_studio(
     )
 
 
+def fetch_manager_import(
+    conn: sqlite3.Connection, career_id: int, uid: int, digest: str
+) -> bytes | None:
+    """Read a prior upload belonging to the present manager's lifetime."""
+    row = conn.execute(
+        "SELECT h.png FROM manager_import_history h JOIN players p USING(career_id,unique_id)"
+        " LEFT JOIN portrait_retention_owners o ON o.career_id=h.career_id"
+        " AND o.unique_id=h.unique_id AND o.current_identity=1"
+        " WHERE h.career_id=? AND h.unique_id=? AND h.digest=?"
+        " AND p.present=1 AND p.is_staff=1 AND p.staff_job=?"
+        " AND (json_extract(o.identity_evidence,'$.import_after_seq') IS NULL OR"
+        " h.apply_seq > json_extract(o.identity_evidence,'$.import_after_seq'))"
+        " AND NOT EXISTS (SELECT 1 FROM custom_portraits cp WHERE cp.career_id=h.career_id"
+        " AND cp.unique_id=h.unique_id AND cp.digest=h.digest)",
+        (career_id, uid, digest, HUMAN_MANAGER_JOB),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def applied_history(
     conn: sqlite3.Connection, career_id: int, uid: int, data_dir: Path, *, limit: int = 10
 ) -> list[dict]:
     rows = conn.execute(
         "SELECT i.* FROM images i WHERE i.career_id=? AND i.unique_id=?"
+        " AND i.storage_state='full' AND (i.retention_owner IS NULL OR i.retention_owner IN"
+        " (SELECT id FROM portrait_retention_owners WHERE career_id=i.career_id"
+        " AND unique_id=i.unique_id AND current_identity=1))"
         " AND (i.is_current=0 OR EXISTS (SELECT 1 FROM custom_portraits cp"
         " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id))"
         f" AND i.applied_at IS NOT NULL AND {image_checks.PASSED_SQL}"
-        " ORDER BY i.applied_at DESC, i.id DESC",
+        " ORDER BY i.apply_seq DESC, i.applied_at DESC, i.id DESC",
         (career_id, uid),
     )
     history = []
@@ -427,16 +450,24 @@ def applied_history(
         if image_checks.history_restorable(
             data_dir, current=False, qc_passed=passed, master_path=row["master_path"]
         ):
-            history.append({key: row[key] for key in ("id", "version", "seed", "applied_at")})
+            history.append(
+                {key: row[key] for key in ("id", "version", "seed", "applied_at", "apply_seq")}
+            )
             if len(history) == limit:
                 break
-    uploads = conn.execute(
-        "SELECT digest, applied_at FROM manager_import_history WHERE career_id=? AND unique_id=?"
-        " ORDER BY applied_at DESC LIMIT ?",
-        (career_id, uid, limit),
-    )
+    uploads = prior_manager_uploads(conn, career_id, uid, limit)
     history.extend(dict(upload) for upload in uploads)
-    return sorted(history, key=lambda item: item["applied_at"], reverse=True)[:limit]
+    # Live positive sequences precede legacy selections even if the wall clock regresses.
+    # A legacy/null sequence remains displayable while migration is still in progress.
+    history.sort(
+        key=lambda item: (
+            item["apply_seq"] is not None,
+            item["apply_seq"] or 0,
+            item["applied_at"],
+        ),
+        reverse=True,
+    )
+    return history[:limit]
 
 
 def human_managers(
@@ -457,7 +488,7 @@ def human_managers(
         " cp.digest AS custom_digest, j.status AS job_status, j.kind AS job_kind,"
         " j.manual AS job_manual, (SELECT last.status FROM jobs last"
         " WHERE last.career_id=p.career_id AND last.unique_id=p.unique_id"
-        " ORDER BY last.id DESC LIMIT 1) IS 'failed' AS latest_failed"
+        f" AND {current_job_sql('last')} ORDER BY last.id DESC LIMIT 1) IS 'failed' AS latest_failed"
         " FROM players p"
         + _JOINS["c"]
         + _JOINS["cp"]
@@ -481,6 +512,9 @@ def human_managers(
     if managers:
         images = conn.execute(
             "SELECT * FROM images WHERE career_id=? AND unique_id IN (SELECT value FROM json_each(?))"
+            " AND storage_state='full' AND (retention_owner IS NULL OR retention_owner IN"
+            " (SELECT id FROM portrait_retention_owners WHERE career_id=images.career_id"
+            " AND unique_id=images.unique_id AND current_identity=1))"
             " AND (is_current=1 OR held IN ('locked', 'studio')) ORDER BY unique_id, version DESC",
             (career_id, json.dumps(list(managers))),
         )

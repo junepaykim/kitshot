@@ -233,8 +233,15 @@ def card_image(
     if mask is not None:
         with Image.open(mask) as mm:
             matte = mm.convert("L")
-        if matte.size != rgb.size:
-            raise ValueError("mask dimensions differ from the master")
+    return compose_card(rgb, size, spec, matte)
+
+
+def compose_card(rgb: Image, size: tuple[int, int], spec: CardSpec, matte: Image | None) -> Image:
+    """Compose a card from the same decoded portrait and matte that the caller verified."""
+    from PIL import Image
+
+    if matte is not None and matte.size != rgb.size:
+        raise ValueError("mask dimensions differ from the master")
     box = aspect_box(rgb.width, rgb.height, size)
     picture = rgb.crop(box)
     if picture.size != size:

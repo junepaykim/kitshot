@@ -46,6 +46,7 @@ from collections.abc import Iterable
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import Settings
 from kitshot.persistence import jobs
+from kitshot.persistence.retention import current_job_sql
 from kitshot.pipeline import manual_common
 from kitshot.pipeline.manual_common import (
     DEFAULT_GROUP,
@@ -159,8 +160,8 @@ def generate(
 
 def _last_failed(conn: sqlite3.Connection, career_id: int, uid: int) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT kind, group_name, drafts FROM jobs WHERE career_id = ? AND unique_id = ?"
-        " AND status = 'failed' ORDER BY id DESC LIMIT 1",
+        "SELECT kind, group_name, drafts FROM jobs j WHERE career_id = ? AND unique_id = ?"
+        f" AND {current_job_sql('j')} AND status = 'failed' ORDER BY id DESC LIMIT 1",
         (career_id, uid),
     ).fetchone()
 

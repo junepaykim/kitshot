@@ -125,7 +125,13 @@ def test_a_passing_master_keeps_its_prompt_seed_and_model(
     assert row["is_current"] == 1
     meta = _provenance(row, s.paths.data_dir)
     render = json.loads(row["render"])
-    assert set(render) - {"detail"} == RENDER_KEYS
+    assert set(render) - {"detail"} == RENDER_KEYS | {"selected_appearance"}
+    assert render["selected_appearance"] == {
+        "selection_revision": row["apply_seq"],
+        "master_path": row["master_path"],
+        "seed": row["seed"],
+        "background": None,
+    }
     assert render["qc_content_enforced"] is True
     assert set(meta) == {
         "model", "prompt", "negative", "seed", "tagger_keep_on_gpu", *FakeRenderer().settings(),

@@ -40,6 +40,7 @@ class Candidate:
     tags: qc.TagResult
     result: qc.CheckResult
     path: str = ""
+    encoding: dict[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -47,6 +48,7 @@ class Candidate:
             "index": self.index,
             "seed": self.seed,
             "path": self.path,
+            **({"encoding": self.encoding} if self.encoding is not None else {}),
             **self.result.to_json(self.tags),
         }
 
@@ -101,7 +103,9 @@ def draw_candidate_rounds(
                 saved = wait_result(future)
                 result = qc.check(tags, expect, saved.head_top)
                 candidates.append(
-                    Candidate(attempt, k, seed, image, tags, result, saved.relative_path)
+                    Candidate(
+                        attempt, k, seed, image, tags, result, saved.relative_path, saved.encoding
+                    )
                 )
         except BaseException as original:
             if is_fatal(original) or (remote_writers and isinstance(original, KeyboardInterrupt)):

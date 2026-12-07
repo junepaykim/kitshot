@@ -42,9 +42,15 @@ from kitshot.core.settings_values import (
 from kitshot.core.shoot import ResolvedShot
 from kitshot.core.traits import CharacterSheet
 from kitshot.core.wardrobe import Outfit
-from kitshot.persistence import club_queries, jobs, masks
+from kitshot.persistence import club_queries, encode_journal, jobs, masks
 from kitshot.persistence.db import transaction, uses_database
-from kitshot.persistence.image_store import ImageStore, master_dir, reference_problem, save_webp
+from kitshot.persistence.image_store import (
+    ImageStore,
+    direct_encode_session,
+    master_dir,
+    reference_problem,
+    save_webp,
+)
 from kitshot.persistence.jobs import JobGone, queued_jobs
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline.draw_candidates import (
@@ -200,6 +206,9 @@ class Worker:
         relative = self.images.rel(path)
         checked = master_output_path(self.data_dir, relative)
         require_outside_fm(self.settings.paths.fm_user_dir, checked)
+        if path.parent.name.endswith("-candidates"):
+            staged = encode_journal.candidate_staging_path(self.data_dir, relative)
+            require_outside_fm(self.settings.paths.fm_user_dir, staged)
         return relative
 
     @property
@@ -377,7 +386,16 @@ class Worker:
             and uses_database(self.conn, configured_db)
             else nullcontext()
         )
-        with worker_lock(self.data_dir), gpu_lock(self.data_dir), endpoint as cpu:
+        with (
+            worker_lock(self.data_dir),
+            gpu_lock(self.data_dir),
+            endpoint as cpu,
+            (
+                direct_encode_session(self.data_dir, self.settings.paths.fm_user_dir, self.conn)
+                if cpu is None
+                else nullcontext()
+            ),
+        ):
             if cpu is None:  # The inline worker owns claim and mask recovery itself.
                 masks.recover(self.conn)
                 stale = self.requeue_stale()
@@ -652,6 +670,8 @@ class Worker:
         t0 = self.clock()
         group = self._group(job.group)
         self._require_running(job)
+        if job.reserved_portrait_version is None:
+            raise RuntimeError(f"job {job.id}'s portrait version has not been reserved")
         found = load_sheet(self.conn, self.career.id, job.unique_id, job.traits_version)
         if job.traits_version is None or found is None:
             raise RuntimeError(f"job {job.id}'s assigned character sheet is missing")
@@ -1022,7 +1042,8 @@ class Worker:
         crop = picture.crop(box)
         path = folder / f"v{version:03d}-reference.webp"
         relative = self._output_name(path)
-        save_webp(self.data_dir / relative, crop)
+        with encode_journal.generated_output(self.data_dir):
+            save_webp(self.data_dir / relative, crop)
         info.update(
             used=True,
             image_id=row["id"],

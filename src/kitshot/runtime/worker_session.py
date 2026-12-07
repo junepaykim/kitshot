@@ -9,8 +9,10 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kitshot.core.settings_values import Paths
 from kitshot.persistence import db, masks
-from kitshot.persistence.settings import load_settings
+from kitshot.persistence.image_store import direct_encode_session
+from kitshot.persistence.settings import load_paths, load_settings
 from kitshot.runtime.contracts import LogFn
 from kitshot.runtime.locks import WorkerBusy, gpu_lock, worker_lock
 
@@ -46,6 +48,7 @@ def run_locked_session(
     on_inline_recovery: Callable[[sqlite3.Connection], None],
     run_loop: Callable[[bool], None],
     unload_after_companion: Callable[[], None],
+    paths: Paths | None = None,
 ) -> None:
     """Select external companion, owned companion, or inline recovery and run the loop."""
     if has_external_companion:
@@ -70,9 +73,12 @@ def run_locked_session(
                 set_companion(None)
                 unload_after_companion()
     else:
-        masks.recover(conn)
-        on_inline_recovery(conn)
-        run_loop(False)
+        if paths is None:
+            paths = load_paths(defaults_path)
+        with direct_encode_session(paths.data_dir, paths.fm_user_dir, conn):
+            masks.recover(conn)
+            on_inline_recovery(conn)
+            run_loop(False)
 
 
 def run_worker_session(
@@ -108,6 +114,7 @@ def run_worker_session(
                         conn,
                         settings.paths.db_path,
                         defaults_path,
+                        paths=settings.paths,
                         has_external_companion=has_external_companion,
                         owns_conn=owns_conn,
                         has_custom_mask_processor=has_custom_mask_processor,

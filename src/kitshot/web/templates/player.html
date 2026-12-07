@@ -233,12 +233,20 @@
     <tbody>
     {% for im in d.images %}
       <tr>
-        <td>{% if im.master_path %}<a href="/pictures/{{ im.id }}" data-lightbox="versions" data-caption="{{ p.name }} · v{{ im.version }}"><img class="thumb" src="/pictures/{{ im.id }}?size=96" loading="lazy" alt="v{{ im.version }}"></a>{% endif %}</td>
+        <td>{% if im.master_path or im.archive_path %}<a href="/pictures/{{ im.id }}" data-lightbox="versions" data-caption="{{ p.name }} · v{{ im.version }}{% if im.storage_state == 'archived' %} · {{ tr('player.history_archived') }}{% endif %}"><img class="thumb" src="/pictures/{{ im.id }}?size=96" loading="lazy" alt="v{{ im.version }}"></a>{% endif %}</td>
         <td>v{{ im.version }}</td><td>{{ t("kind." ~ im.display_kind) }}{% if im.render.reference and im.render.reference.used %} <span class="muted small">{{ t("player.reference_version", version=im.render.reference.version) }}</span>{% endif %}</td><td>{{ grp(im.group_name) }}</td>
         <td>{{ im.club or "-" }}</td><td>{{ band(im.age_band) }}</td>
-        <td>{% if im.is_current and p.custom_override %}<span class="muted">{{ t("custom.previous_ai") }}</span>{% elif im.is_current %}<span class="st ok">{{ t("player.state_current_restored" if im.restored_at else "player.state_current") }}</span>{% elif im.rejected %}<span class="st bad">{{ t("player.state_failed") }}</span>{% else %}<span class="muted">{{ t("player.state_replaced") }}</span>{% endif %}</td>
+        <td>{% if im.storage_state == "archived" %}{{ t("player.history_archived") }}
+          {% else %}
+            {% if im.is_current and p.custom_override %}<span class="muted">{{ t("custom.previous_ai") }}</span>{% elif im.is_current %}<span class="st ok">{{ t("player.state_current_restored" if im.restored_at else "player.state_current") }}</span>{% elif im.rejected %}<span class="st bad">{{ t("player.state_failed") }}</span>{% else %}<span class="muted">{{ t("player.state_replaced") }}</span>{% endif %}
+            {% if im.archive_problem %}{{ problem(im.archive_problem) }}
+            {% elif im.cleanup_date %}<div class="small">{{ t("player.history_pending", date=im.cleanup_date) }}</div>
+            {% else %}<div class="small">{{ t("player.history_full") }}</div>{% endif %}
+          {% endif %}</td>
         <td>{{ im.created_at[:16]|replace("T", " ") }}</td>
-        <td>{% if not p.custom_override and im.restorable and p.job_status != "running" %}
+        <td>{% if im.storage_state == "archived" and im.archive_path %}
+          <a href="/pictures/{{ im.id }}/download" download>{{ t("player.history_download") }}</a>
+        {% elif not p.custom_override and im.restorable and p.job_status != "running" %}
           <form method="post" action="/players/{{ p.unique_id }}/restore" data-confirm="{{ tr('player.restore_confirm', version=im.version) }}">{{ action_fields() }}<input type="hidden" name="image_id" value="{{ im.id }}"><button>{{ t("player.restore") }}</button></form>
         {% endif %}</td>
       </tr>

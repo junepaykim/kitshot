@@ -1204,6 +1204,36 @@ def test_a_single_job_encodes_its_own_prompt_when_it_draws(env: Env) -> None:
     assert len(r.trips) == 2 and r.trips[1][0] == r.prompts[-1]
 
 
+def test_lookahead_rebuilds_setup_and_seeds_from_the_actual_reservation(env: Env) -> None:
+    from kitshot.core.traits import picture_seed
+    from kitshot.persistence.image_store import master_dir
+
+    w, renderer, _ = env.worker()
+    first, following, *_ = w.runnable(EVERY)
+    preview = w._preview(following)
+    w.run_job(first, [following], publish=False)
+    assert preview.prompt in renderer.trips[0]
+    assert (
+        env.conn.execute(
+            "SELECT reserved_portrait_version FROM jobs WHERE id=?", (following.id,)
+        ).fetchone()[0]
+        is None
+    )
+
+    # The old app could install a PNG before it recorded the version. Its individual
+    # output path is occupied even though the database-only preview predicted v001.
+    orphan = master_dir(env.data, w.career.key, following.unique_id) / "v001.png"
+    orphan.parent.mkdir(parents=True)
+    orphan.write_bytes(b"interrupted legacy output")
+    expected = w._preview(replace(following, reserved_portrait_version=2))
+    draws = len(renderer.calls)
+    done = w.run_job(following, publish=False)
+    assert done.version == 2 and expected.prompt != preview.prompt
+    assert renderer.calls[draws] == ("render", picture_seed(expected.sheet.base_seed, 2, 0, 0))
+    assert renderer.prompts[-1] == expected.prompt
+    assert orphan.read_bytes() == b"interrupted legacy output"
+
+
 def test_a_job_queued_after_the_trip_gets_a_trip_of_its_own(env: Env) -> None:
     from kitshot.pipeline import manual
 

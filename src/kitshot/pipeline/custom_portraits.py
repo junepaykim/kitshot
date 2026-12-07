@@ -15,11 +15,12 @@ from typing import TYPE_CHECKING
 
 from PIL import Image, ImageChops, ImageOps
 
-from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.persistence import masks, publication
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.image_store import mark_pictures_changed
 from kitshot.persistence.jobs import now
+from kitshot.persistence.portrait_mutation import PortraitMutation, portrait_mutation
+from kitshot.persistence.retention import next_upload_seq
 from kitshot.pipeline.publish import FolderNotSetError, PublishError, publish_active
 from kitshot.pipeline.reclassification import classify_and_plan
 from kitshot.platform.procs import run_quiet
@@ -180,40 +181,67 @@ def select_custom(
     restore_underlying: bool = True,
 ) -> str | None:
     """Change the selected upload inside the caller's transaction; publish after commit."""
+    with portrait_mutation(conn, career_id, uid, creating_image=png is not None) as mutation:
+        return store_custom_selection(
+            conn, settings, career_id, uid, png, mutation, restore_underlying=restore_underlying
+        )
+
+
+def store_custom_selection(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    career_id: int,
+    uid: int,
+    png: bytes | None,
+    mutation: PortraitMutation,
+    *,
+    restore_underlying: bool = True,
+) -> str | None:
+    """Also used within a manager choice that replaces an upload and selects an AI portrait."""
     digest = hashlib.sha256(png).hexdigest() if png is not None else None
     key = (career_id, uid)
     at = datetime.now(UTC).isoformat(timespec="microseconds")
-    manager = conn.execute(
-        "SELECT 1 FROM players WHERE career_id=? AND unique_id=? AND is_staff=1 AND staff_job=?",
-        (*key, HUMAN_MANAGER_JOB),
+    previous = conn.execute(
+        "SELECT digest FROM custom_portraits WHERE career_id=? AND unique_id=?", key
     ).fetchone()
+    old_digest = previous[0] if previous else None
+    if digest == old_digest:
+        return digest
+    owner = mutation.owner
+    manager = (
+        owner is not None
+        and conn.execute(
+            "SELECT was_human_manager FROM portrait_retention_owners WHERE id=?", (owner,)
+        ).fetchone()[0]
+    )
     if manager:
-        # Keep the exact previously active upload, including one set outside the studio.
+        # A schema-31 upload (or one imported before this person became a manager)
+        # can still live only in custom_portraits. Preserve its original application.
         conn.execute(
-            "INSERT INTO manager_import_history (career_id,unique_id,digest,png,applied_at)"
+            "INSERT OR IGNORE INTO manager_import_history (career_id,unique_id,digest,png,applied_at)"
             " SELECT career_id,unique_id,digest,png,updated_at FROM custom_portraits"
-            " WHERE career_id=? AND unique_id=? AND digest IS NOT ?"
-            " ON CONFLICT(career_id,unique_id,digest) DO UPDATE SET applied_at=excluded.applied_at",
-            (*key, digest),
+            " WHERE career_id=? AND unique_id=?",
+            key,
         )
         if digest is not None:
+            seq = next_upload_seq(conn, owner, digest)
             conn.execute(
-                "DELETE FROM manager_import_history WHERE career_id=? AND unique_id=? AND digest=?",
-                (*key, digest),
+                "INSERT INTO manager_import_history (career_id,unique_id,digest,png,applied_at,apply_seq)"
+                " VALUES (?,?,?,?,?,?) ON CONFLICT(career_id,unique_id,digest) DO UPDATE SET"
+                " applied_at=excluded.applied_at, apply_seq=excluded.apply_seq",
+                (*key, digest, png, at, seq),
             )
             conn.execute(
                 "UPDATE images SET applied_at=COALESCE(restored_at, created_at, ?)"
-                " WHERE career_id=? AND unique_id=? AND is_current=1 AND applied_at IS NULL"
-                " AND NOT EXISTS (SELECT 1 FROM custom_portraits WHERE career_id=? AND unique_id=?)",
-                (at, *key, *key),
+                " WHERE career_id=? AND unique_id=? AND is_current=1 AND applied_at IS NULL",
+                (at, *key),
             )
-        elif restore_underlying:
-            # Unlocking a custom portrait makes the retained AI portrait active again.
-            conn.execute(
-                "UPDATE images SET applied_at=? WHERE career_id=? AND unique_id=? AND is_current=1"
-                " AND EXISTS (SELECT 1 FROM custom_portraits WHERE career_id=? AND unique_id=?)",
-                (at, *key, *key),
-            )
+    if png is None and restore_underlying:
+        current = conn.execute(
+            "SELECT id FROM images WHERE career_id=? AND unique_id=? AND is_current=1", key
+        ).fetchone()
+        if current:
+            mutation.applied(current[0], at)
     if png is None:
         conn.execute("DELETE FROM custom_portraits WHERE career_id=? AND unique_id=?", key)
     else:

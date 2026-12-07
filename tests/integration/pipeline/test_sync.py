@@ -30,6 +30,7 @@ from factories import (
     snapshot,
     staff_member,
 )
+from support.portrait_io import portrait_io
 
 from kitshot.core.domain import ACTIVE_JOB_STATUSES
 from kitshot.core.planner import TIER_B, TIER_C
@@ -2788,3 +2789,29 @@ def test_human_manager_lock_survives_sync_and_unlock_replans(conn, settings, tmp
             "SELECT status, error FROM jobs WHERE unique_id=? ORDER BY id DESC LIMIT 1", (ME,)
         ).fetchone()
     ) == ("cancelled", "portrait locked")
+
+
+def test_unchanged_ingest_skips_retention_classification_and_image_io(
+    conn: sqlite3.Connection, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    settings = replace(settings, paths=replace(settings.paths, data_dir=data_dir))
+    snap = snapshot(world())
+    sync(conn, snap, settings)
+    add_image(conn, MINE_OLD, "a", MY_CLUB, "W08")
+    conn.execute(
+        "UPDATE images SET retention_owner=(SELECT id FROM portrait_retention_owners"
+        " WHERE career_id=1 AND unique_id=? AND current_identity=1), apply_seq=1,"
+        " master_path='masters/career/person/v001.png', applied_at='0'",
+        (MINE_OLD,),
+    )
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        with portrait_io(monkeypatch, data_dir) as operations:
+            sync(conn, snap, settings)
+    finally:
+        conn.set_trace_callback(None)
+    assert not operations
+    assert not any("FROM images WHERE retention_owner" in query for query in statements)
+    assert not any("portrait_cleanup" in query for query in statements)

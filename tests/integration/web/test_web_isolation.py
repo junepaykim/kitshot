@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -25,36 +26,35 @@ from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.setup.hardware import Hardware
 from kitshot.web.app import AppContext, create_app
 from kitshot.web.routes.assets import make_thumb
+from kitshot.web.thumb_cache import ThumbCache
 
 
 def test_concurrent_thumbnail_misses_publish_the_same_complete_image(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    source, cache = tmp_path / "portrait.png", tmp_path / "thumbs"
+    source = tmp_path / "portrait.png"
+    cache = ThumbCache(tmp_path / "thumb-cache")
     Image.new("RGB", (150, 200), "red").save(source)
     both_saved = threading.Barrier(2)
     save = Image.Image.save
-    replace = Path.replace
-    published = []
 
     def overlapping_save(image, *args, **kwargs):
         save(image, *args, **kwargs)
         both_saved.wait(timeout=5)
 
-    def record_publish(path: Path, dest: Path) -> Path:
-        published.append(dest)
-        return replace(path, dest)
-
     monkeypatch.setattr(Image.Image, "save", overlapping_save)
-    monkeypatch.setattr(Path, "replace", record_publish)
     with ThreadPoolExecutor(max_workers=2) as pool:
         requests = [pool.submit(make_thumb, source, 96, cache) for _ in range(2)]
-        first, second = (request.result(timeout=10) for request in requests)
-    assert first == second and published == [first]
-    with Image.open(first) as thumb:
+        (name, first), (again, second) = (request.result(timeout=10) for request in requests)
+    assert name == again and first == second
+    with Image.open(io.BytesIO(first)) as thumb:
         thumb.load()
         assert thumb.size == (72, 96) and thumb.format == "WEBP"
-    assert list(cache.iterdir()) == [first]
+    # Admitted once: one complete entry, its bytes counted once, no temp left behind.
+    [generation] = [d for d in cache.root.iterdir() if d.is_dir()]
+    assert [f.name for f in generation.iterdir()] == [name]
+    assert (generation / name).read_bytes() == first
+    assert cache.state()["sizes"] == {generation.name[1:]: len(first)}
 
 
 def test_http_surface_and_slash_redirects(config_file: Path) -> None:
@@ -131,6 +131,10 @@ def test_http_surface_and_slash_redirects(config_file: Path) -> None:
         (("POST",), "/whats-new/seen", "whats_new_seen", "JSONResponse"),
         (("POST",), "/update/install", "install", "HTMLResponse"),
         (("POST",), "/storage/models", "storage_models", "JSONResponse"),
+        (("POST",), "/storage/portraits/cleanup", "storage_cleanup", "JSONResponse"),
+        (("POST",), "/storage/portraits/retry", "storage_retry", "JSONResponse"),
+        (("POST",), "/storage/portraits/hold", "storage_hold", "JSONResponse"),
+        (("GET",), "/pictures/{image_id}/download", "download_archive", "JSONResponse"),
         (("GET",), "/pictures/{image_id}", "picture", "JSONResponse"),
         (("GET",), "/files", "files", "JSONResponse"),
         (("GET",), "/events", "events", "JSONResponse"),
@@ -228,7 +232,7 @@ def test_apps_keep_tokens_data_services_and_hardware_separate(tmp_path: Path) ->
             )
             thumb = client.get("/files", params={"path": "masters/portrait.png", "size": 96})
             assert thumb.status_code == 200
-            assert list((settings[index].paths.data_dir / "thumbs").glob("*.webp"))
+            assert list((settings[index].paths.data_dir / "thumb-cache").glob("g*/*.webp"))
         assert workers[0].calls == workers[1].calls == []
 
         assert clients[0].post("/worker/pause").status_code == 303

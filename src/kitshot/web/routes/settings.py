@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from dataclasses import replace
 from typing import Any
 
@@ -16,6 +17,7 @@ from kitshot.core.settings_values import FOUND, MASKED_BACKGROUNDS
 from kitshot.i18n import Translator
 from kitshot.persistence import db, masks, photo_index
 from kitshot.persistence.jobs import load_career
+from kitshot.persistence.retention_status import cleanup_status
 from kitshot.persistence.settings import SettingsError, folder_not_set_message, load_defaults
 from kitshot.pipeline import settings_history
 from kitshot.pipeline.settings_history import Outcome
@@ -323,6 +325,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "photos": photo_index.status(conn),
             },
             storage=storage_view(ctx, current.style.model, current.picture.background),
+            # Queue, counter and index aggregates only: no picture is stat'ed (FEAT-013).
+            portrait_storage=cleanup_status(conn, int(time.time())),
             folders=folders_of(request, current, t),
             sections=sections,
             errors=errors or {},

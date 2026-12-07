@@ -700,7 +700,14 @@ score = "score {score}"
 generation = "Generation details & prompt"
 negative_prompt = "negative: {prompt}"
 history = "History"
-history_tip = "Restore shows an earlier picture in FM27 again. It stays until the player's next club or age change, or a move up to {a}."
+history_tip = "Restore a full version to show it in FM27 again or choose another of its checked candidates. It stays until the player's next club or age change, or a move up to {a}. Open or download an archived version to keep its selected appearance as a WebP."
+history_full = "Full version"
+history_pending = "Full version · cleanup scheduled for {date}"
+history_archived = "Archived WebP"
+history_kept_full = "Full version kept because the selected appearance could not be recreated."
+history_kept_matte = "Full version kept because its original mask could not be verified."
+history_kept_card = "Full version kept because the original card could not be recreated."
+history_download = "Download WebP"
 reference_version = "(reference v{version})"
 state_current = "current"
 state_current_restored = "current (restored)"
@@ -879,6 +886,37 @@ uninstall = "When you uninstall Kitshot, you can choose to delete Python, the mo
 [settings.storage.button]
 remove = "Delete"
 partial = "Delete unfinished downloads"
+
+[settings.portrait_storage]
+title = "Portrait history"
+tip = "Kitshot keeps each person's current and previous complete versions. Older versions wait 30 days, then go: most people's are deleted, while first-team players and key staff keep one WebP of each older look in their album. Restoring a version during those 30 days cancels its cleanup."
+migrating = "Sorting portrait history from before this update: step {step} of 3 ({percent}%)."
+waiting = "In grace"
+next = "next on {date}"
+due = "Due now"
+working = "{n} in progress"
+plan = "Scheduled"
+plan_counts = "{archive} to archive · {delete} to delete"
+done = "Done"
+done_counts = "{archived} archived · {deleted} deleted"
+saved = "Space freed"
+saved_note = "after {archive} of album WebPs"
+problems = "Problems"
+errors = "{n} failed and will retry"
+parked = "{n} kept complete: their older look cannot be rebuilt exactly"
+held_title = "Older history on hold"
+held = "{versions} versions of {people} people from before this update are on hold: Kitshot cannot tell whether they were in your first team. Choose for each person."
+held_versions = "{n} versions"
+thumbnails = "Thumbnails take at most 128 MB and clear themselves."
+
+[settings.portrait_storage.button]
+cleanup = "Clean up now"
+cleaning = "Cleaning up…"
+retry = "Retry"
+
+[settings.portrait_storage.hold]
+album = "Keep in album"
+standard = "Apply Standard policy"
 
 [settings.gpu]
 title = "Graphics card"
@@ -1387,6 +1425,18 @@ removed = "Deleted {name}: {size} freed."
 partial_removed = "Deleted the unfinished downloads of {name}: {size} freed."
 failed = "{name} could not be deleted completely: Kitshot may still have it open. Quit Kitshot, start it again and try once more."
 
+[msg.portrait_storage]
+started = "Cleaning up {n} due versions now."
+nothing_due = "Nothing is due for cleanup."
+nothing_due_until = "Nothing is due yet. The next cleanup is on {date}."
+no_service = "Portrait cleanup is not running in this process."
+retrying = "Retrying {n} failed cleanups."
+no_hold = "That person has no history on hold."
+
+[msg.portrait_storage.hold]
+album = "Their older versions will each keep one WebP in the album after 30 days."
+standard = "Their older versions follow the Standard policy after 30 days."
+
 [msg.player]
 bad_id = "Bad player ID."
 tick_first = "Tick at least one player first."
@@ -1650,6 +1700,7 @@ no_player = "No player {uid} in this career."
 busy = "{name} is being generated right now; try again in a moment."
 nothing_to_retry = "{name} has nothing to retry."
 no_image = "{name} has no picture {image}."
+archived_version = "v{version} is archived. You can view or download its WebP."
 already_current = "v{version} is already the current picture."
 failed_check = "v{version} failed the quality check, so it is never put into FM27."
 file_missing = "The picture file of v{version} is missing."

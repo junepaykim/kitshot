@@ -37,6 +37,7 @@ from kitshot.core.traits import (
 from kitshot.datasource import kits
 from kitshot.persistence import club_queries, image_checks, photo_index, player_queries, review_seen
 from kitshot.persistence.jobs import QUEUE_ORDER
+from kitshot.persistence.retention import REVIEWABLE_FAILURE_SQL, current_job_sql
 from kitshot.pipeline import manager_portrait
 from kitshot.web.filters import GALLERY_SORTS, GalleryFilter
 
@@ -217,9 +218,14 @@ def player_detail(
     images = [
         _image(row, data_dir)
         for row in conn.execute(
-            "SELECT i.*, c.name AS club FROM images i"
+            "SELECT i.*, c.name AS club, date(q.scheduled_at,'unixepoch','localtime') AS cleanup_date,"
+            " q.last_error AS cleanup_error,q.action AS cleanup_action FROM images i"
             " LEFT JOIN clubs c ON c.career_id = i.career_id AND c.club_id = i.club_id"
-            " WHERE i.career_id = ? AND i.unique_id = ? ORDER BY i.version DESC",
+            " LEFT JOIN portrait_cleanup q ON q.image_id=i.id AND q.phase IN ('waiting','preparing')"
+            " AND CASE WHEN json_valid(q.manifest) THEN json_type(q.manifest,'$.replacement') END IS NULL"
+            " WHERE i.career_id = ? AND i.unique_id = ? AND i.storage_state IN ('full','archived')"
+            " AND NOT EXISTS (SELECT 1 FROM portrait_retention_owners o"
+            " WHERE o.id=i.retention_owner AND o.current_identity=0) ORDER BY i.version DESC",
             (career_id, uid),
         )
     ]
@@ -231,7 +237,10 @@ def player_detail(
         "SELECT version, base_seed, sheet, man_sheet, created_at FROM traits"
         " WHERE career_id = ? AND unique_id = ? AND version = COALESCE(?,"
         " (SELECT active_traits_version FROM players WHERE career_id = ? AND unique_id = ?),"
-        " (SELECT MAX(version) FROM traits WHERE career_id = ? AND unique_id = ?))",
+        " (SELECT MAX(version) FROM traits WHERE career_id = ? AND unique_id = ?))"
+        " AND version > COALESCE((SELECT json_extract(o.identity_evidence,'$.traits_after_version')"
+        " FROM portrait_retention_owners o WHERE o.career_id=traits.career_id"
+        " AND o.unique_id=traits.unique_id AND o.current_identity=1),-1)",
         (career_id, uid, shown, career_id, uid, career_id, uid),
     ).fetchone()
     gender = portrait_gender(player, settings) if settings else "woman"
@@ -251,7 +260,8 @@ def player_detail(
         dict(j, display_kind=display_job_kind(j["kind"], j["manual"]))
         for j in conn.execute(
             "SELECT id, kind, group_name, manual, status, reason, attempts, error, created_at,"
-            " drafts, updated_at FROM jobs WHERE career_id = ? AND unique_id = ? ORDER BY id DESC LIMIT 20",
+            " drafts, updated_at FROM jobs j WHERE career_id = ? AND unique_id = ?"
+            f" AND {current_job_sql('j')} ORDER BY id DESC LIMIT 20",
             (career_id, uid),
         )
     ]
@@ -292,7 +302,7 @@ def _image(row: sqlite3.Row, data_dir: Path | None = None) -> dict[str, Any]:
     image = dict(row)
     check = image_checks.json_record(image.pop("check_result"))
     render = image_checks.json_record(image["render"])
-    image["qc_passed"] = image_checks.selected_master_passed(
+    image["qc_passed"] = image["storage_state"] == "full" and image_checks.selected_master_passed(
         row, check, render, data_dir, restoring=not row["is_current"]
     )
     image["restorable"] = image_checks.history_restorable(
@@ -326,7 +336,7 @@ def counts(conn: sqlite3.Connection, career_id: int) -> dict[str, int]:
     pics = conn.execute(
         "SELECT COUNT(*) AS current, COALESCE(SUM(published), 0) AS published FROM ("
         " SELECT published_path IS NOT NULL AS published FROM images i"
-        " WHERE i.career_id = ? AND i.is_current = 1 AND NOT EXISTS ("
+        " WHERE i.career_id = ? AND i.is_current = 1 AND i.storage_state!='purged' AND NOT EXISTS ("
         " SELECT 1 FROM custom_portraits cp WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id)"
         " UNION ALL SELECT published FROM custom_portraits WHERE career_id = ?)",
         (career_id, career_id),
@@ -348,7 +358,7 @@ def queue(conn: sqlite3.Connection, career_id: int, limit: int = 15) -> list[dic
             " LEFT JOIN manager_studio ms ON ms.career_id=p.career_id AND ms.unique_id=p.unique_id"
             " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
             " LEFT JOIN images i ON i.career_id = j.career_id AND i.unique_id = j.unique_id"
-            "  AND i.is_current = 1"
+            "  AND i.is_current = 1 AND i.storage_state!='purged'"
             " WHERE j.career_id = ? AND j.status IN ('queued', 'running')"
             f" ORDER BY j.status = 'queued', {QUEUE_ORDER} LIMIT ?",
             (career_id, limit),
@@ -365,7 +375,7 @@ def drawn_times(conn: sqlite3.Connection, limit: int = TIMING_PICTURES) -> list[
     PC draws does not depend on the career."""
     out = []
     for group, at, render, model in conn.execute(
-        "SELECT group_name, created_at, render, model FROM images ORDER BY id DESC LIMIT ?",
+        "SELECT group_name, created_at, render, model FROM images WHERE storage_state!='purged' ORDER BY id DESC LIMIT ?",
         (limit,),
     ):
         try:
@@ -406,7 +416,9 @@ def recent_pictures(
             " i.is_current, i.master_path, p.name"
             " FROM images i JOIN players p"
             " ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
-            " WHERE i.career_id = ? AND i.master_path IS NOT NULL"
+            " WHERE i.career_id = ? AND i.master_path IS NOT NULL AND i.storage_state!='purged'"
+            " AND NOT EXISTS (SELECT 1 FROM portrait_retention_owners o"
+            " WHERE o.id=i.retention_owner AND o.current_identity=0)"
             " AND i.master_path NOT LIKE '%-rejected.png'"
             " AND NOT EXISTS (SELECT 1 FROM custom_portraits cp"
             " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id)"
@@ -429,7 +441,7 @@ def gallery_page(
     # portrait appears on the wall. Project metadata here, never the PNG blobs.
     portraits = (
         "WITH portraits AS (SELECT i.id, i.unique_id, i.version, i.group_name, i.created_at,"
-        " i.master_path, NULL AS digest FROM images i WHERE i.career_id = ? AND i.is_current = 1"
+        " i.master_path, NULL AS digest FROM images i WHERE i.career_id = ? AND i.is_current = 1 AND i.storage_state!='purged'"
         " AND i.master_path IS NOT NULL AND NOT EXISTS (SELECT 1 FROM custom_portraits cp"
         " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id)"
         " UNION ALL SELECT NULL, unique_id, NULL, NULL, updated_at, NULL, digest"
@@ -477,7 +489,7 @@ def gallery_page(
 def first_picture_at(conn: sqlite3.Connection, career_id: int) -> str | None:
     """When the career's first picture was made (the guide's finish, Phase 12f)."""
     row = conn.execute(
-        "SELECT MIN(created_at) FROM images WHERE career_id = ? AND master_path IS NOT NULL"
+        "SELECT MIN(created_at) FROM images WHERE career_id = ? AND master_path IS NOT NULL AND storage_state!='purged'"
         " AND master_path NOT LIKE '%-rejected.png'",
         (career_id,),
     ).fetchone()
@@ -486,7 +498,7 @@ def first_picture_at(conn: sqlite3.Connection, career_id: int) -> str | None:
 
 def current_picture_id(conn: sqlite3.Connection, career_id: int, unique_id: int) -> int | None:
     row = conn.execute(
-        "SELECT id FROM images WHERE career_id = ? AND unique_id = ? AND is_current = 1"
+        "SELECT id FROM images WHERE career_id = ? AND unique_id = ? AND is_current = 1 AND storage_state!='purged'"
         " AND master_path IS NOT NULL",
         (career_id, unique_id),
     ).fetchone()
@@ -523,22 +535,14 @@ def club_change_counts(numbers: Mapping[str, int]) -> list[tuple[str, int]]:
 def _review_where() -> str:
     """Latest non-cancelled failures for Review, excluding Never draw pins, custom portraits
     and legacy age failures while the player's age is still missing."""
-    return (
-        "j.career_id = ? AND j.status = 'failed' AND j.id = (SELECT MAX(jj.id) FROM jobs jj"
-        " WHERE jj.career_id = j.career_id AND jj.unique_id = j.unique_id"
-        " AND jj.status != 'cancelled') AND NOT EXISTS (SELECT 1 FROM players np"
-        " WHERE np.career_id = j.career_id AND np.unique_id = j.unique_id"
-        " AND (np.pin = 'never' OR (np.age IS NULL AND j.error = 'age unknown')))"
-        " AND NOT EXISTS (SELECT 1 FROM custom_portraits cp"
-        " WHERE cp.career_id=j.career_id AND cp.unique_id=j.unique_id)"
-    )
+    return "j.career_id = ? AND " + REVIEWABLE_FAILURE_SQL
 
 
 def _flagged_where() -> str:
     """Current pictures sent to Review (Phase 17m, `images` as `i`) whose player has no queued
     or running job: a replacement under way takes them off the list until it is done."""
     return (
-        "i.career_id = ? AND i.flagged_at IS NOT NULL AND i.is_current = 1 AND NOT EXISTS"
+        "i.career_id = ? AND i.flagged_at IS NOT NULL AND i.is_current = 1 AND i.storage_state!='purged' AND NOT EXISTS"
         " (SELECT 1 FROM jobs a WHERE a.career_id = i.career_id AND a.unique_id = i.unique_id"
         " AND a.status IN ('queued', 'running'))"
         " AND NOT EXISTS (SELECT 1 FROM custom_portraits cp"
@@ -584,7 +588,7 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
     flagged = dict(
         conn.execute(
             "SELECT unique_id, flagged_at FROM images WHERE career_id = ?"
-            " AND flagged_at IS NOT NULL AND is_current = 1",
+            " AND flagged_at IS NOT NULL AND is_current = 1 AND storage_state!='purged'",
             (career_id,),
         ).fetchall()
     )
@@ -614,9 +618,11 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
         image = None
         if r["job_id"] is not None:
             image = conn.execute(
-                "SELECT id, check_result FROM images"
+                "SELECT id, check_result FROM images i"
                 " WHERE career_id = ? AND unique_id = ? AND is_current = 0"
-                " AND master_path LIKE '%-rejected.png' ORDER BY version DESC LIMIT 1",
+                " AND storage_state='full' AND master_path GLOB '*-rejected.png'"
+                " AND NOT EXISTS (SELECT 1 FROM portrait_retention_owners o"
+                " WHERE o.id=i.retention_owner AND o.current_identity=0) ORDER BY version DESC LIMIT 1",
                 (career_id, r["unique_id"]),
             ).fetchone()
         item["image"] = (

@@ -22,6 +22,7 @@ from support import game_db
 from support.clock import Clock
 from support.logs import Lines
 from support.paths import ROOT
+from support.portrait_io import portrait_io
 from support.tagger import TaggerBackend
 
 from kitshot.core.job_records import JobFilter
@@ -150,6 +151,15 @@ def run_until_idle(svc: WorkerService, steps: int = 20) -> None:
         if svc.step() > 0:
             return
     raise AssertionError("the worker never went idle")
+
+
+def test_empty_worker_poll_issues_no_portrait_or_thumbnail_io(env, monkeypatch):
+    svc = env.service()
+    run_until_idle(svc)
+    assert env.drawn() and not env.queued()
+    with portrait_io(monkeypatch, env.settings.paths.data_dir) as operations:
+        assert svc.step() > 0
+    assert operations == []
 
 
 @pytest.mark.parametrize("startup", ["lazy", "preloaded", "fixed"])

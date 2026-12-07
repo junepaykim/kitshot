@@ -25,9 +25,11 @@ from kitshot.core.records import (
     PlayerRecord,
     Snapshot,
 )
+from kitshot.core.retention import archive_outfit, archive_player
 from kitshot.core.settings_values import Eligibility, Settings
 from kitshot.core.traits import personality_to_json
-from kitshot.persistence import league_stats
+from kitshot.persistence import league_stats, retention_backfill, retention_owners
+from kitshot.persistence.retention import reconcile_review_changes
 
 if TYPE_CHECKING:
     from kitshot.pipeline.sync import Career
@@ -281,6 +283,8 @@ class IngestPlan:
     stats: IngestStats
     absent_regulars: list[int]
     deferred_manager_outfits: list[int]
+    retention: dict[int, tuple[retention_owners.Observation, str | None]]
+    review_changes: list[int]
 
     @property
     def changed_player_ids(self) -> set[int]:
@@ -289,6 +293,10 @@ class IngestPlan:
         )
 
     def apply(self, conn: sqlite3.Connection, sync_id: int) -> IngestStats:
+        if not self.stats.first_sync and (changed := self.changed_player_ids):
+            retention_backfill.remember_legacy_roster(conn, self.career_id, changed)
+        for uid, (fact, prior_dob) in self.retention.items():
+            retention_owners.observe_owner(conn, self.career_id, uid, fact, prior_dob=prior_dob)
         if self.players:
             conn.executemany(
                 _UPSERT_PLAYER,
@@ -324,6 +332,8 @@ class IngestPlan:
                 " league_offset = excluded.league_offset",
                 ((self.career_id, *row) for row in self.clubs.values()),
             )
+        if self.review_changes:
+            reconcile_review_changes(conn, self.career_id, self.review_changes)
         return self.stats
 
 
@@ -385,14 +395,59 @@ def prepare_ingest(
     changed_rows: dict[int, _PlayerRow] = {}
     seen_uids: set[int] = set()
 
-    def compare(row: _PlayerRow) -> None:
+    # Compare against owners as well: a raw slot can change while the saved youth flag stays zero.
+    owners = {
+        r["unique_id"]: r
+        for r in conn.execute(
+            "SELECT unique_id,is_archive_tier,was_human_manager,"
+            " json_extract(identity_evidence,'$.dob') AS dob,"
+            " json_extract(identity_evidence,'$.name') AS name"
+            " FROM portrait_retention_owners WHERE career_id=? AND current_identity=1",
+            (cid,),
+        )
+    }
+    # A media correction can leave a previously used UID vacant. Establish the new
+    # occupant before planning their first job, even for a Standard person without art.
+    vacated = {
+        uid
+        for (uid,) in conn.execute(
+            "SELECT DISTINCT unique_id FROM portrait_retention_owners WHERE career_id=?"
+            " AND current_identity=0",
+            (cid,),
+        )
+        if uid not in owners
+    }
+    retention = {}
+
+    def compare(row: _PlayerRow, archive: bool) -> None:
         uid = row.unique_id
-        if row != prev.get(uid):
+        old = prev.get(uid)
+        dob = row.birth_date
+        # A Standard person may first get a portrait while this feed is incomplete.
+        # Preserve the last known DOB for the owner that draw will create.
+        if old and old.birth_date and dob is None:
+            row = row._replace(birth_date=old.birth_date)
+        if row != old:
             changed_rows[uid] = row
         else:
             # A later copy of a duplicate UID can even restore the original facts.
             changed_rows.pop(uid, None)
         seen_uids.add(uid)
+        known = owners.get(uid)
+        manager = row.is_staff and row.staff_job == HUMAN_MANAGER_JOB
+        if (
+            uid in vacated
+            or (archive and not (known and known["is_archive_tier"]))
+            or (manager and not (known and known["was_human_manager"]))
+            or (known and (known["name"] != row.name or (dob and known["dob"] != dob)))
+            or (old and old.birth_date and dob and not _same_person(old, dob, row.name))
+        ):
+            retention[uid] = (
+                retention_owners.Observation(row.name, dob, archive, bool(manager)),
+                old.birth_date if old else None,
+            )
+        else:
+            retention.pop(uid, None)
 
     arrivals = 0
     for p in snapshot.players:
@@ -484,7 +539,8 @@ def prepare_ingest(
                 nation=_nation(p.nation, old),
                 fm_skin_tone=p.fm_skin_tone if p.fm_skin_tone is not None else last_skin,
                 fm_hair_colour=p.fm_hair_colour if p.fm_hair_colour is not None else last_hair,
-            )
+            ),
+            archive_player(p, my_club),
         )
     staff_arrivals = 0
     for row in _staff_rows(
@@ -493,12 +549,12 @@ def prepare_ingest(
         old = prev.get(row.unique_id)
         if not first_sync and row.at_my_club and not (old and old.present and old.at_my_club):
             staff_arrivals += 1
-        compare(row)
+        compare(row, archive_outfit(row.outfit_cadence))
     league_ids = leagues.scopes.get("league", ())
     for row in _media_rows(
-        snapshot, prev, seen_uids, league_ids[0] if len(league_ids) == 1 else None
+        snapshot, prev, seen_uids, league_ids[0] if len(league_ids) == 1 else None, owners
     ):
-        compare(row)
+        compare(row, archive_outfit(row.outfit_cadence))
     clear_absent_statics = snapshot.outlets_read and snapshot.media_read
     absent_regulars = [
         uid
@@ -555,7 +611,21 @@ def prepare_ingest(
         clubs_upserted=len(changed_clubs),
     )
     return IngestPlan(
-        cid, changed_rows, vanished, changed_clubs, stats, absent_regulars, deferred_manager_outfits
+        cid,
+        changed_rows,
+        vanished,
+        changed_clubs,
+        stats,
+        absent_regulars,
+        deferred_manager_outfits,
+        retention,
+        [
+            uid
+            for uid, row in changed_rows.items()
+            if (uid in prev and (row.age is None) != (prev[uid].age is None))
+            or uid not in prev
+            and uid in owners
+        ],
     )
 
 
@@ -653,6 +723,7 @@ def _media_rows(
     prev: dict[int, _PlayerRow],
     players_and_staff: set[int],
     league_key: int | None,
+    owners: Mapping[int, sqlite3.Row],
 ) -> list[_PlayerRow]:
     """Snapshot facts for journalists, press officers and the manager's personal assistant.
 
@@ -685,10 +756,14 @@ def _media_rows(
             continue
         # The reader lists journalists first. Keep their identity if a club contact maps to it.
         media_seen.add(m.unique_id)
+        dob = _iso(m.birth_date)
+        known = owners.get(m.unique_id)
+        old_dob = (known and known["dob"]) or (old and old.birth_date)
+        reused = bool(dob and old_dob and dob != old_dob)
         regular = m.role == "journalist" and (
             (m.unique_id in regulars or m.unique_id == observed)
             if regulars is not None
-            else bool(old and old.regular_journalist and not old.conference_regular)
+            else bool(old and not reused and old.regular_journalist and not old.conference_regular)
         )
         at_my_club = regular or (my_club is not None and m.club_id == my_club)
         local = (
@@ -700,7 +775,7 @@ def _media_rows(
             _PlayerRow(
                 unique_id=m.unique_id,
                 name=m.name,
-                birth_date=_iso(m.birth_date),
+                birth_date=dob,
                 age=m.age,
                 height_cm=None,
                 ca=0,

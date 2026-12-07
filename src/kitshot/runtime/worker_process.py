@@ -203,6 +203,7 @@ class WorkerProxy:
         drain_timeout: float = DRAIN_TIMEOUT,
         clock: Callable[[], float] = time.monotonic,
         echo_stderr: bool = True,
+        on_portrait_commit: Callable[[], None] = lambda: None,
     ) -> None:
         self._command = list(command)
         config = Path(command[command.index("--config") + 1]) if "--config" in command else None
@@ -225,6 +226,7 @@ class WorkerProxy:
         self.stop_timeout = stop_timeout
         self._clock = clock
         self._echo_stderr = echo_stderr
+        self._on_portrait_commit = on_portrait_commit
         self._lock = threading.Lock()
         self._writer = JsonWriter()
         self._wake = threading.Event()
@@ -617,8 +619,12 @@ class WorkerProxy:
 
     def _observe(self, state: dict) -> None:
         with self._lock:
+            before = self._mirror.done, self._mirror.failed, self._mirror.completed
             if self._mirror.observe(state):
                 self._cpu_failures = 0
+            changed = before != (self._mirror.done, self._mirror.failed, self._mirror.completed)
+        if changed:
+            self._on_portrait_commit()
 
     def _accept_poll(self, state: dict, *, report: bool = False) -> None:
         self._observe(state)

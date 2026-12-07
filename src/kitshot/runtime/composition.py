@@ -1,7 +1,7 @@
 """Shared runtime composition for `serve`, `tray` and `app`.
 
-`build_runtime` constructs without starting; `Runtime.start` starts the watcher, the worker
-and the update check. The update check is not a quit step (it only waits between checks):
+`build_runtime` constructs without starting; `Runtime.start` starts the watcher, the worker,
+portrait cleanup and the update check. The update check is not a quit step (it only waits between checks):
 `Runtime.stop_updates` ends it when Kitshot stops.
 `Runtime.stop_steps` signals the worker immediately so it can abandon a picture being drawn.
 Downloads, sync and the watcher then stop, and the worker is reaped. A committed sync gets
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from kitshot.datasource.base import DataSource
     from kitshot.runtime.dependencies import Gpu
     from kitshot.runtime.poller_service import PollerService
+    from kitshot.runtime.retention_service import RetentionService
     from kitshot.runtime.sync_service import SyncService
     from kitshot.runtime.update_service import UpdateService
     from kitshot.runtime.worker_process import WorkerProxy
@@ -66,6 +67,7 @@ class Runtime:
     download: models.ModelDownload | None
     host: str
     port: int
+    retention: RetentionService
     updates: UpdateService | None = None
 
     @property
@@ -73,7 +75,7 @@ class Runtime:
         return f"http://{'[::1]' if self.host == '::1' else self.host}:{self.port}/"
 
     def start(self) -> None:
-        """Start the save watcher, the GPU worker process and the update check."""
+        """Start the save watcher, GPU worker, portrait cleanup and update check."""
         from contextlib import closing
 
         from kitshot.persistence import db
@@ -104,6 +106,7 @@ class Runtime:
             self.worker.start()
         if self.updates is not None:
             self.updates.start()
+        self.retention.start()
 
     def stop_updates(self) -> None:
         """End the update check's thread (at once: it only waits between checks)."""
@@ -125,6 +128,7 @@ class Runtime:
         if self.worker is not None:
             worker = self.worker
             steps.append(("worker", lambda: worker.stop(timeout=None)))
+        steps.append(("portrait cleanup", self.retention.stop))
         return steps
 
 
@@ -147,6 +151,7 @@ def build_runtime(
     from kitshot.runtime import sync_process
     from kitshot.runtime.contracts import no_log
     from kitshot.runtime.poller_service import PollerService
+    from kitshot.runtime.retention_service import RetentionService
     from kitshot.runtime.sync_service import SyncService
     from kitshot.runtime.update_service import UpdateService
     from kitshot.runtime.worker_process import WorkerProxy, worker_command
@@ -161,6 +166,7 @@ def build_runtime(
     except KitError as exc:
         raise CannotStart(f"kits: {exc}") from exc
     db_path = settings.paths.db_path
+    retention = RetentionService(db_path, settings.paths.data_dir, settings.paths.fm_user_dir)
     proxy = None
     if worker:
         proxy = WorkerProxy(
@@ -168,6 +174,7 @@ def build_runtime(
             db_path=db_path,
             start_paused=paused,
             echo_stderr=echo_stderr,
+            on_portrait_commit=retention.wake,
         )
     syncer = SyncService(
         db_path,
@@ -175,6 +182,7 @@ def build_runtime(
         command=sync_process.sync_command() if inline_source is None else None,
         defaults_path=config,
         on_done=proxy.wake if proxy else (lambda: None),
+        on_committed=retention.wake,
         log=proxy.log if proxy else no_log,
         echo_stderr=echo_stderr,
     )
@@ -211,6 +219,7 @@ def build_runtime(
         download,
         host,
         port or settings.ui.port,
+        retention,
         updates,
     )
 

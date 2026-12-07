@@ -17,6 +17,7 @@ import os
 import sqlite3
 import struct
 from collections.abc import Collection, Iterator, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import groupby
@@ -107,7 +108,7 @@ def _current_pictures(
         params += (json.dumps(list(selected)),)
     return conn.execute(
         "SELECT i.id, i.unique_id, i.group_name, i.master_path, i.published_path, i.aspect,"
-        " i.version, i.seed, i.render, i.model, i.prompt, i.negative_prompt,"
+        " i.version, i.seed, i.render, i.model, i.prompt, i.negative_prompt, i.apply_seq,"
         " EXISTS (SELECT 1 FROM custom_portraits cp"
         " WHERE cp.career_id=i.career_id AND cp.unique_id=i.unique_id) AS custom,"
         f" CASE WHEN {image_checks.PASSED_SQL} THEN i.check_result END AS accepted_check,"
@@ -260,7 +261,11 @@ def _plan(
     cards = background == GUNZO
     kits: KitTable | None = card_kits(data_dir, install_dir) if cards else None
     entries = _folder_entries(folder)
-    remaining = {name[:-4] for name in entries if name.endswith(".png") and name[:-4].isdecimal()}
+    remaining = {
+        uid
+        for name in entries
+        if name.endswith(".png") and (uid := name[:-4].removeprefix("r-")).isdecimal()
+    }
     pictures = tuple(_current_pictures(conn, career_id))
     for r in pictures:
         remaining.discard(str(r["unique_id"]))
@@ -351,29 +356,32 @@ def _plan(
 
 
 def _withdraw(plan: _Plan, folder: Path, fm_user_dir: Path) -> set[int]:
-    """Withdraw only the numeric PNG at its canonical place, even after interrupted staging."""
+    """Withdraw both possible filenames for a known slot, even after interrupted staging."""
     withdrawn: set[int] = set()
     for image_id, unique_id, published in plan.kept:
-        name = f"{unique_id}.png"
-        entry = plan.entries.get(name)
-        existed = _unlink_entry(entry, folder, fm_user_dir)
+        existed = _unlink_slot(plan.entries, unique_id, folder, fm_user_dir)
         if existed or published is not None:
             withdrawn.add(image_id)
     return withdrawn
 
 
-def _unlink_entry(entry: os.DirEntry[str] | None, folder: Path, fm_user_dir: Path) -> bool:
-    if entry is None:
-        return False
-    path = folder / entry.name
-    _guard(path, fm_user_dir)
-    if not (entry.is_file() or entry.is_symlink()):
-        return False
-    path.unlink(missing_ok=True)
-    return True
+def _unlink_slot(
+    entries: dict[str, os.DirEntry[str]], uid: int, folder: Path, fm_user_dir: Path
+) -> bool:
+    removed = False
+    for name in (f"{uid}.png", f"r-{uid}.png"):
+        if entry := entries.get(name):
+            path = folder / entry.name
+            _guard(path, fm_user_dir)
+            if entry.is_file() or entry.is_symlink():
+                path.unlink(missing_ok=True)
+                removed = True
+    return removed
 
 
-def _encoded(items: Sequence[_Outstanding]) -> Iterator[tuple[_Outstanding, bytes]]:
+def _encoded(
+    items: Sequence[_Outstanding], data_dir: Path
+) -> Iterator[tuple[_Outstanding, bytes, str | None]]:
     """Each picture with its published bytes, encoded together so the Rust encoder can work on
     several at once. Cards and cutouts are encoded one at a time."""
 
@@ -381,17 +389,21 @@ def _encoded(items: Sequence[_Outstanding]) -> Iterator[tuple[_Outstanding, byte
         return "card" if item.card is not None else "mask" if item.mask is not None else "plain"
 
     for kind, group in groupby(items, key=way):
-        if kind == "card":
-            for item in group:
-                assert item.card is not None
-                yield (
-                    item,
-                    card_bytes(item.master, item.size, item.aspect, item.card, mask=item.mask),
-                )
-        elif kind == "mask":
-            for item in group:
-                yield item, published_bytes(item.master, item.size, item.aspect, mask=item.mask)
-        else:
+        if kind == "plain":
             batch = list(group)
             pictures = published_pictures([(i.master, i.size, i.aspect) for i in batch])
-            yield from zip(batch, pictures, strict=True)
+            for item, data in zip(batch, pictures, strict=True):
+                yield item, data, None
+            continue
+        for item in group:
+            # A mask is named for its source file. Capture its own byte digest
+            # under the writer's lock so the recipe and encoder see the same matte.
+            with masks.output_lock(data_dir) if item.mask else nullcontext():
+                mask_sha = masks.digest(item.mask) if item.mask else None
+                if item.card is not None:
+                    data = card_bytes(
+                        item.master, item.size, item.aspect, item.card, mask=item.mask
+                    )
+                else:
+                    data = published_bytes(item.master, item.size, item.aspect, mask=item.mask)
+            yield item, data, mask_sha

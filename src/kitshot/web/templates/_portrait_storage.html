@@ -1,0 +1,64 @@
+{# Portrait history cleanup (FEAT-013 step 5). Counts come from the cleanup queue, committed
+   counters and the hold index; painting this card never looks at a picture file. "Clean up
+   now" wakes the same service that expires work by itself and never shortens grace. #}
+{% set ps = portrait_storage %}
+{% if ps %}
+<div class="card" id="portrait-storage">
+  <h2>{{ t("settings.portrait_storage.title") }}</h2>
+  <p class="muted small">{{ t("settings.portrait_storage.tip") }}</p>
+  {% if ps.migrating %}
+  <p class="small" data-migration="{{ ps.backfill_pass }}">{{ t("settings.portrait_storage.migrating", step=ps.backfill_step, percent=ps.backfill_percent) }}</p>
+  {% endif %}
+  <table class="kv storage-models portrait-cleanup">
+    <tr>
+      <th>{{ t("settings.portrait_storage.waiting") }}</th>
+      <td data-count="waiting">{{ ps.waiting|num }}{% if ps.next_at %} <span class="muted small">{{ t("settings.portrait_storage.next", date=ps.next_at|epoch_date) }}</span>{% endif %}</td>
+    </tr>
+    <tr>
+      <th>{{ t("settings.portrait_storage.due") }}</th>
+      <td data-count="due">{{ ps.due|num }}{% if ps.working %} <span class="muted small">{{ t("settings.portrait_storage.working", n=ps.working|num) }}</span>{% endif %}</td>
+    </tr>
+    <tr>
+      <th>{{ t("settings.portrait_storage.plan") }}</th>
+      <td data-count="plan">{{ t("settings.portrait_storage.plan_counts", archive=ps.to_archive|num, delete=ps.to_delete|num) }}</td>
+    </tr>
+    <tr>
+      <th>{{ t("settings.portrait_storage.done") }}</th>
+      <td data-count="done">{{ t("settings.portrait_storage.done_counts", archived=ps.archived_versions|num, deleted=ps.deleted_versions|num) }}</td>
+    </tr>
+    <tr>
+      <th>{{ t("settings.portrait_storage.saved") }}</th>
+      <td data-count="saved">{{ gigabytes(ps.saved_bytes) }} <span class="muted small">{{ t("settings.portrait_storage.saved_note", archive=gigabytes(ps.archive_bytes)) }}</span></td>
+    </tr>
+    {% if ps.errors or ps.parked %}
+    <tr>
+      <th>{{ t("settings.portrait_storage.problems") }}</th>
+      <td data-count="problems">
+        {% if ps.errors %}{{ t("settings.portrait_storage.errors", n=ps.errors|num) }}{% endif %}
+        {% if ps.parked %} <span class="muted small">{{ t("settings.portrait_storage.parked", n=ps.parked|num) }}</span>{% endif %}
+      </td>
+      <td class="storage-action">
+        <form method="post" action="/storage/portraits/retry"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="/settings/advanced#portrait-storage"><button>{{ t("settings.portrait_storage.button.retry") }}</button></form>
+      </td>
+    </tr>
+    {% endif %}
+  </table>
+  {% if ps.held_versions %}
+  <h3>{{ t("settings.portrait_storage.held_title") }}</h3>
+  <p class="muted small" data-count="held">{{ t("settings.portrait_storage.held", versions=ps.held_versions|num, people=ps.held_people|num) }}</p>
+  <table class="kv storage-models portrait-holds">
+    {% for h in ps.held %}
+    <tr>
+      <th>{% if h.linked %}<a href="/players/{{ h.unique_id }}">{{ h.name or h.unique_id }}</a>{% else %}{{ h.name or h.unique_id }}{% endif %}</th>
+      <td>{{ t("settings.portrait_storage.held_versions", n=h.versions|num) }}</td>
+      <td class="storage-action">
+        {% for choice in ("album", "standard") %}<form method="post" action="/storage/portraits/hold"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="owner" value="{{ h.owner }}"><input type="hidden" name="next" value="/settings/advanced#portrait-storage"><button name="choice" value="{{ choice }}">{{ t("settings.portrait_storage.hold." ~ choice) }}</button></form>{% endfor %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+  <form method="post" action="/storage/portraits/cleanup" class="buttons"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="/settings/advanced#portrait-storage"><button data-busy="{{ tr('settings.portrait_storage.button.cleaning') }}">{{ t("settings.portrait_storage.button.cleanup") }}</button></form>
+  <p class="muted small">{{ t("settings.portrait_storage.thumbnails") }}</p>
+</div>
+{% endif %}

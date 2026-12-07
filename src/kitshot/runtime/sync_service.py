@@ -48,6 +48,7 @@ class SyncService:
         command: Sequence[str] | None = None,
         defaults_path: Path | None = None,
         on_done: Callable[[], Any] = lambda: None,
+        on_committed: Callable[[], None] = lambda: None,
         log: LogFn = no_log,
         echo_stderr: bool = True,
     ) -> None:
@@ -57,9 +58,12 @@ class SyncService:
         self.defaults_path = defaults_path
         self._source_factory = source_factory
         self._process = (
-            SyncProcess(command, log=log, echo_stderr=echo_stderr) if command is not None else None
+            SyncProcess(command, log=log, echo_stderr=echo_stderr, on_committed=on_committed)
+            if command is not None
+            else None
         )
         self._on_done = on_done
+        self._on_committed = on_committed
         self._log = log
         self._lock = threading.Condition()
         self._status = SyncStatus()
@@ -162,7 +166,11 @@ class SyncService:
         if self._process is None:
             assert self._source_factory is not None
             result = execute_sync(
-                request, self._source_factory, log=self._log, on_result=self._finished
+                request,
+                self._source_factory,
+                log=self._log,
+                on_committed=self._on_committed,
+                on_result=self._finished,
             )
         else:
             try:

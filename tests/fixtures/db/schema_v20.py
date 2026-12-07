@@ -382,7 +382,7 @@ CREATE TABLE studio_presets (
 """
 )
 
-GOLDEN_SCHEMA = (
+SCHEMA_V31 = (
     SCHEMA_V30
     + """
 ALTER TABLE manager_studio RENAME COLUMN prompt TO outfit_prompt;
@@ -395,5 +395,128 @@ CREATE TABLE manager_import_history (
     applied_at TEXT NOT NULL,
     PRIMARY KEY (career_id, unique_id, digest)
 );
+"""
+)
+
+SCHEMA_V32 = (
+    SCHEMA_V31
+    + """
+CREATE TABLE portrait_retention_owners (
+    id INTEGER PRIMARY KEY,
+    career_id INTEGER NOT NULL REFERENCES careers(id),
+    unique_id INTEGER NOT NULL,
+    current_identity INTEGER NOT NULL DEFAULT 1 CHECK (current_identity IN (0,1)),
+    is_archive_tier INTEGER NOT NULL DEFAULT 0 CHECK (is_archive_tier IN (0,1)),
+    was_human_manager INTEGER NOT NULL DEFAULT 0 CHECK (was_human_manager IN (0,1)),
+    identity_evidence TEXT,             -- compact DOB/name/source facts for this lifetime
+    last_apply_seq INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX retention_live_uid ON portrait_retention_owners(career_id,unique_id)
+    WHERE current_identity=1;
+
+ALTER TABLE images ADD COLUMN retention_owner INTEGER REFERENCES portrait_retention_owners(id);
+ALTER TABLE images ADD COLUMN apply_seq INTEGER;
+ALTER TABLE images ADD COLUMN storage_state TEXT NOT NULL DEFAULT 'full'
+    CHECK (storage_state IN ('full','archived','purged'));
+ALTER TABLE images ADD COLUMN archive_path TEXT;
+ALTER TABLE images ADD COLUMN legacy_hold INTEGER NOT NULL DEFAULT 0 CHECK (legacy_hold IN (0,1));
+CREATE INDEX retention_full_history ON images(retention_owner,apply_seq DESC,id DESC)
+    WHERE storage_state='full' AND retention_owner IS NOT NULL;
+CREATE INDEX retention_latest_failure ON images(retention_owner,version DESC)
+    WHERE storage_state='full' AND master_path GLOB '*-rejected.png';
+ALTER TABLE manager_import_history ADD COLUMN apply_seq INTEGER;
+CREATE INDEX retention_mask_path ON image_masks(mask_path) WHERE mask_path IS NOT NULL;
+
+CREATE TABLE portrait_cleanup (
+    image_id INTEGER PRIMARY KEY REFERENCES images(id),
+    action TEXT NOT NULL CHECK (action IN ('delete_version','archive_version')),
+    phase TEXT NOT NULL CHECK (phase IN ('waiting','preparing','sweeping')),
+    eligible_at INTEGER NOT NULL,
+    scheduled_at INTEGER NOT NULL,       -- grace end, retry time or lease expiry
+    token TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    manifest TEXT,                      -- JSON, only while work is in flight
+    last_error TEXT
+);
+CREATE INDEX portrait_cleanup_due ON portrait_cleanup(scheduled_at,image_id);
+
+CREATE TABLE portrait_version_floor (
+    career_id INTEGER NOT NULL REFERENCES careers(id),
+    folder_uid INTEGER NOT NULL,
+    last_version INTEGER NOT NULL,
+    PRIMARY KEY(career_id,folder_uid)
+) WITHOUT ROWID;
+ALTER TABLE jobs ADD COLUMN reserved_portrait_version INTEGER;
+
+CREATE TABLE portrait_retention_backfill (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+    pass TEXT NOT NULL,                 -- owners, versions, classify, done
+    cursor_key TEXT,                    -- JSON keyset cursor for this pass
+    upper_bounds TEXT NOT NULL          -- captured once; new writes use the new hooks
+);
+"""
+)
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V32
+    + """
+CREATE INDEX retention_master_namespace ON images(lower(replace(master_path,char(92),'/')))
+    WHERE storage_state='full';
+CREATE INDEX retention_auto_namespace ON images(
+    lower(replace(CASE WHEN json_valid(check_result) THEN json_extract(check_result,'$.auto.master') END,char(92),'/'))
+) WHERE storage_state='full' AND
+    CASE WHEN json_valid(check_result) THEN json_extract(check_result,'$.auto.master') END IS NOT NULL;
+CREATE INDEX retention_archive_path ON images(lower(replace(archive_path,char(92),'/')))
+    WHERE archive_path IS NOT NULL;
+CREATE INDEX retention_mask_alias ON image_masks(lower(replace(mask_path,char(92),'/')))
+    WHERE mask_path IS NOT NULL AND mask_path!=lower(replace(mask_path,char(92),'/'));
+CREATE INDEX retention_recipe_mask ON images(
+    lower(replace(CASE WHEN json_valid(render) THEN json_extract(render,'$.appearance.mask_path') END,char(92),'/'))
+) WHERE storage_state IN ('full','archived') AND
+    CASE WHEN json_valid(render) THEN json_extract(render,'$.appearance.mask_path') END IS NOT NULL;
+CREATE INDEX retention_locked_image ON portrait_locks(image_id);
+CREATE INDEX retention_uid_image ON images(career_id,unique_id,id);
+CREATE INDEX retention_uid_purged ON images(career_id,unique_id,id)
+    WHERE storage_state='purged';
+CREATE TABLE portrait_cleanup_totals (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    deleted_versions INTEGER NOT NULL
+);
+INSERT INTO portrait_cleanup_totals VALUES(1,0);
+CREATE INDEX retention_selected_mask ON images(
+    lower(replace(CASE WHEN json_valid(render) THEN json_extract(render,'$.selected_appearance.mask_path') END,char(92),'/'))
+) WHERE storage_state IN ('full','archived') AND
+    CASE WHEN json_valid(render) THEN json_extract(render,'$.selected_appearance.mask_path') END IS NOT NULL;
+CREATE TABLE closed_manager_imports (
+    retention_owner INTEGER NOT NULL REFERENCES portrait_retention_owners(id),
+    career_id INTEGER NOT NULL,
+    unique_id INTEGER NOT NULL,
+    digest TEXT NOT NULL,
+    applied_at TEXT NOT NULL,
+    apply_seq INTEGER,
+    PRIMARY KEY (retention_owner,digest),
+    FOREIGN KEY (career_id,unique_id,digest)
+        REFERENCES manager_import_history(career_id,unique_id,digest) ON UPDATE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX closed_manager_import_asset ON closed_manager_imports(career_id,unique_id,digest);
+CREATE INDEX retention_closed_uid ON portrait_retention_owners(career_id,unique_id,last_apply_seq)
+    WHERE current_identity=0;
+CREATE TRIGGER preserve_closed_manager_import BEFORE UPDATE OF apply_seq ON manager_import_history
+WHEN NEW.apply_seq>0 AND NEW.apply_seq IS NOT OLD.apply_seq
+BEGIN
+    INSERT INTO closed_manager_imports(retention_owner,career_id,unique_id,digest,applied_at,apply_seq)
+    SELECT id,OLD.career_id,OLD.unique_id,OLD.digest,OLD.applied_at,OLD.apply_seq
+    FROM portrait_retention_owners
+    WHERE career_id=OLD.career_id AND unique_id=OLD.unique_id AND current_identity=0
+      AND last_apply_seq<NEW.apply_seq
+      AND (OLD.apply_seq IS NULL OR OLD.apply_seq<=last_apply_seq)
+      AND (json_extract(identity_evidence,'$.import_after_seq') IS NULL
+           OR OLD.apply_seq>json_extract(identity_evidence,'$.import_after_seq'));
+END;
+ALTER TABLE portrait_cleanup_totals ADD COLUMN archived_versions INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE portrait_cleanup_totals ADD COLUMN freed_bytes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE portrait_cleanup_totals ADD COLUMN archive_bytes INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX retention_legacy_hold ON images(retention_owner)
+    WHERE legacy_hold=1 AND storage_state='full';
 """
 )

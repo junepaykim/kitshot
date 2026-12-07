@@ -46,7 +46,10 @@ def load_sheet(
         row = conn.execute(
             """SELECT t.version, t.base_seed, t.sheet FROM traits t
                LEFT JOIN players p ON p.career_id=t.career_id AND p.unique_id=t.unique_id
-               WHERE t.career_id=? AND t.unique_id=? AND (
+               LEFT JOIN portrait_retention_owners o ON o.career_id=t.career_id
+                     AND o.unique_id=t.unique_id AND o.current_identity=1
+               WHERE t.career_id=? AND t.unique_id=? AND
+                   t.version>COALESCE(json_extract(o.identity_evidence,'$.traits_after_version'),-1) AND (
                    t.version=p.active_traits_version OR (p.active_traits_version IS NULL AND (
                        p.unique_id IS NULL OR json_extract(t.sheet, '$.appearance_schema') IS NULL
                        OR EXISTS (SELECT 1 FROM jobs j WHERE j.career_id=t.career_id

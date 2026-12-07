@@ -16,6 +16,7 @@ from typing import Any
 from kitshot.core.classify import whys_from_json
 from kitshot.core.domain import display_job_kind
 from kitshot.persistence import photo_index
+from kitshot.persistence.retention import current_job_sql
 
 PER_PAGE = 100
 
@@ -24,10 +25,10 @@ PER_PAGE = 100
 _LATEST_JOB = (
     "(SELECT CASE WHEN jj.status = 'failed' AND jj.error = 'age unknown' AND p.age IS NULL"
     " THEN NULL ELSE jj.status END FROM jobs jj WHERE jj.career_id = p.career_id"
-    " AND jj.unique_id = p.unique_id AND jj.status != 'cancelled' ORDER BY jj.id DESC LIMIT 1)"
+    f" AND jj.unique_id=p.unique_id AND {current_job_sql('jj')} AND jj.status != 'cancelled' ORDER BY jj.id DESC LIMIT 1)"
 )
 _REVIEWABLE_FAILED_JOB = (
-    "rj.status = 'failed' AND rj.id = (SELECT MAX(rjj.id) FROM jobs rjj"
+    f"rj.status = 'failed' AND {current_job_sql('rj')} AND rj.id = (SELECT MAX(rjj.id) FROM jobs rjj"
     " WHERE rjj.career_id = rj.career_id AND rjj.unique_id = rj.unique_id"
     " AND rjj.status != 'cancelled')"
     " AND NOT (rj.error IS 'age unknown' AND EXISTS (SELECT 1 FROM players rp"
@@ -41,7 +42,7 @@ _IN_REVIEW = (
     "((p.pin IS NOT 'never' AND (p.career_id, p.unique_id) IN (SELECT rj.career_id, rj.unique_id"
     f" FROM jobs rj WHERE {_REVIEWABLE_FAILED_JOB}))"
     " OR (p.career_id, p.unique_id) IN (SELECT fi.career_id, fi.unique_id FROM images fi"
-    " WHERE fi.flagged_at IS NOT NULL AND fi.is_current = 1 AND NOT EXISTS (SELECT 1 FROM jobs fj"
+    " WHERE fi.flagged_at IS NOT NULL AND fi.is_current = 1 AND fi.storage_state!='purged' AND NOT EXISTS (SELECT 1 FROM jobs fj"
     " WHERE fj.career_id = fi.career_id AND fj.unique_id = fi.unique_id"
     " AND fj.status IN ('queued', 'running'))))"
 )
@@ -54,7 +55,7 @@ _TARGET = (
     "p.unique_id IN ("
     "SELECT unique_id FROM players WHERE career_id = ? AND group_name IS NOT NULL"
     " UNION ALL SELECT unique_id FROM players WHERE career_id = ? AND pin IS NOT NULL"
-    " UNION ALL SELECT unique_id FROM images WHERE career_id = ? AND is_current = 1"
+    " UNION ALL SELECT unique_id FROM images WHERE career_id = ? AND is_current = 1 AND storage_state!='purged'"
     " UNION ALL SELECT unique_id FROM custom_portraits WHERE career_id = ?"
     " UNION ALL SELECT unique_id FROM jobs WHERE +career_id = ? AND status IN ('queued', 'running')"
     " UNION ALL SELECT rj.unique_id FROM jobs rj WHERE +rj.career_id = ?"
@@ -122,7 +123,7 @@ def kit_candidate_clubs(conn: sqlite3.Connection, career_id: int) -> set[int]:
     rows = conn.execute(
         "SELECT DISTINCT p.club_id FROM images i JOIN players p"
         " ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
-        " WHERE i.career_id = ? AND i.is_current = 1 AND p.club_id IS NOT NULL"
+        " WHERE i.career_id = ? AND i.is_current = 1 AND i.storage_state!='purged' AND p.club_id IS NOT NULL"
         f" AND ({_STORED_KIT_RANK}) IS NOT NULL",
         (career_id,),
     )
@@ -253,7 +254,7 @@ def _where(
 _JOINS = {
     "c": " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id",
     "i": " LEFT JOIN images i ON i.career_id = p.career_id AND i.unique_id = p.unique_id"
-    "   AND i.is_current = 1",
+    "   AND i.is_current = 1 AND i.storage_state!='purged'",
     "j": " LEFT JOIN jobs j ON j.career_id = p.career_id AND j.unique_id = p.unique_id"
     "   AND j.status IN ('queued', 'running')",
     "ph": " LEFT JOIN photos ph ON ph.unique_id = p.unique_id",

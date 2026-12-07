@@ -655,6 +655,11 @@ def test_studio_worker_choice_and_history(conn, studio_worker):
 
     im = image(outcome.image_id)
     assert im["held"] == "studio" and not im["is_current"] and not im["published_path"]
+    assert im["apply_seq"] is None and im["retention_owner"] is not None
+    assert (
+        conn.execute("SELECT 1 FROM portrait_cleanup WHERE image_id=?", (im["id"],)).fetchone()
+        is None
+    )
     assert im["applied_at"] is None
     assert not publication.worker_due(conn)
     selected_version = "SELECT active_traits_version FROM players WHERE unique_id=?"
@@ -943,3 +948,170 @@ def test_legacy_manager_appearance_defaults_follow_the_applied_sheet(conn, world
     applied = manager_appearance_defaults(conn, career, UID, **fields)
     assert "blue eyes" in applied["man"] and "a goatee" in applied["man"]
     assert "blue eyes" in applied["woman"] and "braid" in applied["woman"]
+
+
+def test_mixed_manager_selections_displace_tenth_entry_in_upload_transaction(conn, world):
+    c, s = world
+    images = [add_image(conn, c, s, version) for version in range(1, 12)]
+    previous = None
+    for image_id in images:
+        manager.choose(conn, c.id, UID, image_id, s, expected_current=previous)
+        previous = image_id
+
+    def pending():
+        return dict(conn.execute("SELECT image_id,action FROM portrait_cleanup"))
+
+    assert pending() == {}
+    master = conn.execute("SELECT master_path FROM images WHERE id=?", (previous,)).fetchone()[0]
+    png = (s.paths.data_dir / master).read_bytes()
+    set_portrait(conn, s, c.id, UID, png)
+    assert pending() == {images[0]: "delete_version"}
+    upload = conn.execute("SELECT digest,apply_seq FROM manager_import_history").fetchone()
+    assert upload["apply_seq"] == 12
+    set_portrait(conn, s, c.id, UID, png)
+    assert (
+        conn.execute(
+            "SELECT last_apply_seq FROM portrait_retention_owners WHERE unique_id=?", (UID,)
+        ).fetchone()[0]
+        == 12
+    )
+    # Ordering is independent of the clock. The underlying AI remains complete.
+    conn.execute("UPDATE images SET applied_at='1999' WHERE id=?", (previous,))
+    assert club_queries.applied_history(conn, c.id, UID, s.paths.data_dir)[0]["id"] == previous
+    manager.revert(conn, c.id, UID, s, expected_current=upload["digest"])
+    assert conn.execute("SELECT apply_seq FROM images WHERE id=?", (previous,)).fetchone()[0] == 13
+    history = club_queries.applied_history(conn, c.id, UID, s.paths.data_dir)
+    assert history[0]["digest"] == upload["digest"]
+    assert pending() == {images[0]: "delete_version"}
+
+
+@pytest.mark.parametrize("promoted", [False, True], ids=["standard", "archive"])
+def test_manager_limits_keep_imports_fallback_and_studio_draft_through_cleanup(
+    conn, studio_worker, promoted
+):
+    from io import BytesIO
+
+    from kitshot.pipeline.retention_cleanup import run_due_batch
+
+    worker, _, _ = studio_worker
+    c, s = worker.career, worker.settings
+    if promoted:
+        # The same staff member previously held a qualifying appointment.
+        for role in (staff_member(UID, job="chief scout"), staff_member(UID, human=True)):
+            run_sync(conn, snapshot([player(1001)], staff=[role]), s, save_file="career.fm")
+    owner = conn.execute(
+        "SELECT id,was_human_manager,is_archive_tier FROM portrait_retention_owners"
+        " WHERE career_id=? AND unique_id=? AND current_identity=1",
+        (c.id, UID),
+    ).fetchone()
+    assert owner["was_human_manager"] and owner["is_archive_tier"] == promoted
+
+    manager.draw_drafts(conn, c.id, UID, StudioSettings("man"), 2, s)
+    draft = worker.run_job(worker.preview(JobFilter(), 1)[0].job)
+    assert draft.held == "studio"
+    draft_master, draft_check = conn.execute(
+        "SELECT master_path,check_result FROM images WHERE id=?", (draft.image_id,)
+    ).fetchone()
+    draft_paths = [draft_master, *(v["path"] for v in json.loads(draft_check)["candidates"])]
+    saved_draft = {p: (s.paths.data_dir / p).read_bytes() for p in draft_paths}
+
+    generated = [add_image(conn, c, s, version) for version in (2, 3, 4)]
+    selected = None
+    for image_id in generated:
+        manager.choose(conn, c.id, UID, image_id, s, expected_current=selected)
+        selected = image_id
+    manager.unlock(conn, c.id, UID, s)
+    uploads = {}
+    for index in range(12):
+        source = BytesIO()
+        Image.new("RGB", (12, 16), (0, index, 50)).save(source, "PNG")
+        manager.import_portrait(conn, c.id, UID, source.getvalue(), s, expected_current=selected)
+        selected, png = conn.execute(
+            "SELECT digest,png FROM custom_portraits WHERE career_id=? AND unique_id=?", (c.id, UID)
+        ).fetchone()
+        uploads[selected] = png
+        if index == 8:
+            mixed = club_queries.applied_history(conn, c.id, UID, s.paths.data_dir)
+            assert [r.get("digest") or r["id"] for r in mixed] == [
+                *list(reversed(uploads))[1:],
+                generated[2],
+                generated[1],
+            ]
+    history = club_queries.applied_history(conn, c.id, UID, s.paths.data_dir)
+    assert [r["digest"] for r in history] == list(reversed(uploads))[1:11]
+    assert len(uploads) == 12
+    assert portrait_locks.image_id(conn, c.id, UID) is None
+    publish.publish_active(conn, s)
+    ((expired, action, due),) = conn.execute(
+        "SELECT image_id,action,scheduled_at FROM portrait_cleanup"
+    )
+    assert (expired, action) == (generated[0], "archive_version" if promoted else "delete_version")
+    assert run_due_batch(conn, s.paths.data_dir, fm_user_dir=s.paths.fm_user_dir, clock=lambda: due)
+    assert not conn.execute("SELECT 1 FROM portrait_cleanup").fetchone()
+    rows = conn.execute(
+        "SELECT id,master_path,storage_state,archive_path FROM images WHERE retention_owner=?",
+        (owner["id"],),
+    ).fetchall()
+    full = {r["id"] for r in rows if r["storage_state"] == "full"}
+    assert full == {draft.image_id, *generated[1:]}
+    assert all((s.paths.data_dir / r["master_path"]).is_file() for r in rows if r["id"] in full)
+    archives = [r for r in rows if r["storage_state"] == "archived"]
+    assert [r["id"] for r in archives] == ([expired] if promoted else [])
+    for row in archives:
+        with Image.open(s.paths.data_dir / row["archive_path"]) as archived:
+            archived.load()
+            assert archived.format == "WEBP"
+    assert not (s.paths.data_dir / f"masters/{c.key}/{UID}/v002.png").exists()
+    assert {p: (s.paths.data_dir / p).read_bytes() for p in draft_paths} == saved_draft
+    assert dict(conn.execute("SELECT digest,png FROM manager_import_history")) == uploads
+    oldest = next(iter(uploads))
+    assert club_queries.fetch_manager_import(conn, c.id, UID, oldest) == uploads[oldest]
+    clear_portrait(conn, s, c.id, UID)
+    assert manager.publication_state(conn, s, c, UID).selection == generated[-1]
+
+
+def test_same_upload_has_independent_history_across_recycled_managers(conn, world):
+    from datetime import date
+    from io import BytesIO
+
+    from kitshot.persistence.retention import prior_manager_uploads
+
+    c, s = world
+    source = BytesIO()
+    Image.new("RGB", (12, 16), "steelblue").save(source, "PNG")
+    same_png = source.getvalue()
+    earlier = []
+    for year in (1981, 1985, 1990):
+        manager_record = replace(staff_member(UID, human=True), birth_date=date(year, 1, 1))
+        run_sync(conn, snapshot([player(1001)], staff=[manager_record]), s, save_file="career.fm")
+        owner = conn.execute(
+            "SELECT id FROM portrait_retention_owners WHERE unique_id=? AND current_identity=1",
+            (UID,),
+        ).fetchone()[0]
+        assert prior_manager_uploads(conn, c.id, UID, 10, owner=owner) == []
+        manager.import_portrait(conn, c.id, UID, same_png, s, expected_current=None)
+        selected = dict(
+            conn.execute(
+                "SELECT digest,applied_at,apply_seq FROM manager_import_history"
+            ).fetchone()
+        )
+        assert selected["apply_seq"] == len(earlier) + 1
+        assert prior_manager_uploads(conn, c.id, UID, 10, owner=owner) == []
+        # Re-selecting the active digest is a no-op even after a collision.
+        manager.import_portrait(conn, c.id, UID, same_png, s, expected_current=selected["digest"])
+        for closed_owner, original in earlier:
+            history = prior_manager_uploads(conn, c.id, UID, 10, owner=closed_owner)
+            assert [dict(row) for row in history] == [original]
+        earlier.append((owner, selected))
+    assert conn.execute("SELECT count(*) FROM manager_import_history").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM closed_manager_imports").fetchone()[0] == 2
+    clear_portrait(conn, s, c.id, UID)
+    assert [dict(r) for r in prior_manager_uploads(conn, c.id, UID, 10)] == [selected]
+    manager.import_portrait(conn, c.id, UID, same_png, s, expected_current=None)
+    assert conn.execute("SELECT apply_seq FROM manager_import_history").fetchone()[0] == 4
+    for closed_owner, original in earlier[:-1]:
+        assert [
+            dict(r) for r in prior_manager_uploads(conn, c.id, UID, 10, owner=closed_owner)
+        ] == [original]
+        assert prior_manager_uploads(conn, c.id + 1, UID, 10, owner=closed_owner) == []
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

@@ -11,7 +11,7 @@ from typing import Any
 
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import Settings
-from kitshot.persistence import publication
+from kitshot.persistence import publication, retention
 from kitshot.persistence.db import active_career_id, transaction
 from kitshot.pipeline.publish import (
     publication_needs_reconciliation,
@@ -206,6 +206,8 @@ def _pin_transaction(
     """Commit changed pins and publication intent together, then update the active pack."""
     with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
         yield current
+        # A pin or cancellation can hide or expose the last rejected picture in Review.
+        retention.reconcile_review_changes(conn, career_id, selected)
         republish = publication_needs_reconciliation(
             conn,
             career_id,
