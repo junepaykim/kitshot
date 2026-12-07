@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import io
 import re
+import ssl
 import tomllib
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,8 @@ import pytest
 from kitshot.setup import native_wheel, net, update
 
 BLOCK = 1 << 16
+UPDATE_DOWNLOAD = update.download
+"""The real one: tests/conftest.py refuses `update.download` in every test."""
 
 
 class Failed(Exception):
@@ -42,26 +46,47 @@ def test_download_errors_become_the_callers_error(tmp_path: Path) -> None:
     assert not (tmp_path / "copy.bin").exists()
 
 
-def test_download_sends_only_the_given_headers(
+def test_download_sends_only_the_given_headers_over_the_tls_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sent: list[tuple[str, list[tuple[str, str]], float]] = []
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    monkeypatch.setattr(net, "ssl_context", lambda: context)
+    sent: list[tuple[str, list[tuple[str, str]], float, ssl.SSLContext]] = []
 
-    def urlopen(request: urllib.request.Request, timeout: float) -> Any:
-        sent.append((request.full_url, sorted(request.header_items()), timeout))
+    def urlopen(request: urllib.request.Request, *, timeout: float, context: Any) -> Any:
+        sent.append((request.full_url, sorted(request.header_items()), timeout, context))
         return io.BytesIO(b"ok")
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     url = "https://example.invalid/file"
+    github = [("Accept", "application/vnd.github+json"), ("User-agent", "kitshot")]
     net.download_capped(url, tmp_path / "a", 10, Failed, "too big", timeout=7.5)
     net.download_capped(url, tmp_path / "b", 10, Failed, "x", timeout=1, headers=update.HEADERS)
     native_wheel.download(url, tmp_path / "c")
+    UPDATE_DOWNLOAD(url, tmp_path / "d" / "archive.zip")
     assert sent == [
-        (url, [("User-agent", "kitshot")], 7.5),
-        (url, [("Accept", "application/vnd.github+json"), ("User-agent", "kitshot")], 1),
-        (url, [("User-agent", "kitshot")], native_wheel.DOWNLOAD_TIMEOUT),
+        (url, [("User-agent", "kitshot")], 7.5, context),
+        (url, github, 1, context),
+        (url, [("User-agent", "kitshot")], native_wheel.DOWNLOAD_TIMEOUT, context),
+        (url, github, update.DOWNLOAD_TIMEOUT, context),
     ]
     assert (tmp_path / "c").read_bytes() == b"ok"
+    assert (tmp_path / "d" / "archive.zip").read_bytes() == b"ok"
+
+
+def test_a_certificate_that_cannot_be_checked_becomes_the_callers_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def urlopen(request: urllib.request.Request, **kwargs: Any) -> Any:
+        reason = "certificate verify failed: unable to get issuer certificate"
+        raise urllib.error.URLError(ssl.SSLCertVerificationError(1, reason))
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    url = "https://example.invalid/file"
+    with pytest.raises(native_wheel.WheelError, match="unable to get issuer certificate"):
+        native_wheel.download(url, tmp_path / "wheel.whl")
+    with pytest.raises(update.UpdateError, match="^could not download .*issuer certificate"):
+        UPDATE_DOWNLOAD(url, tmp_path / "archive.zip")
 
 
 def test_project_version() -> None:

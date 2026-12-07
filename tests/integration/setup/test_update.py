@@ -12,10 +12,13 @@ import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
 import tomllib
+import urllib.error
+import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -24,8 +27,11 @@ import pytest
 from support.paths import ROOT
 
 from kitshot.platform.procs import run_quiet
-from kitshot.setup import cleanup, update
+from kitshot.setup import cleanup, net, update
 from kitshot.setup.update import Release, UpdateError, Updater
+
+FETCH_JSON = update.fetch_json
+"""The real one: the root conftest refuses `update.fetch_json` in every test."""
 
 
 def release(tag: str, **kw: Any) -> dict[str, Any]:
@@ -104,6 +110,57 @@ def test_the_request_says_only_the_programs_name() -> None:
     request = update._request(update.RELEASES_API)
     headers = {k.lower(): v for k, v in request.header_items()}
     assert headers == {"user-agent": "kitshot", "accept": "application/vnd.github+json"}
+
+
+def test_the_check_asks_github_over_the_tls_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    monkeypatch.setattr(net, "ssl_context", lambda: context)
+    sent: list[tuple[str, dict[str, str], float, ssl.SSLContext]] = []
+
+    def urlopen(request: urllib.request.Request, *, timeout: float, context: Any) -> Any:
+        headers = {k.lower(): v for k, v in request.header_items()}
+        sent.append((request.full_url, headers, timeout, context))
+        return io.BytesIO(json.dumps([release("v0.9.1")]).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    found = update.latest_release(FETCH_JSON)
+    assert found is not None and found.version == "0.9.1"
+    github = {"user-agent": "kitshot", "accept": "application/vnd.github+json"}
+    assert sent == [(update.RELEASES_API, github, update.CHECK_TIMEOUT, context)]
+
+
+ISSUER = "certificate verify failed: unable to get issuer certificate"
+
+
+@pytest.mark.parametrize(
+    ("urlopen_error", "context_error"),
+    [
+        (urllib.error.URLError(ssl.SSLCertVerificationError(1, ISSUER)), None),
+        (ssl.SSLError(1, ISSUER), None),
+        (urllib.error.URLError("no network"), None),
+        (TimeoutError("timed out"), None),
+        (None, ssl.SSLError(1, ISSUER)),
+    ],
+)
+def test_a_failed_request_is_an_update_error(
+    monkeypatch: pytest.MonkeyPatch,
+    urlopen_error: OSError | None,
+    context_error: OSError | None,
+) -> None:
+    def context() -> ssl.SSLContext:
+        if context_error is not None:
+            raise context_error
+        return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+    def urlopen(request: urllib.request.Request, **kwargs: Any) -> Any:
+        assert urlopen_error is not None
+        raise urlopen_error
+
+    monkeypatch.setattr(net, "ssl_context", context)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    with pytest.raises(UpdateError, match="^could not reach GitHub: ") as caught:
+        FETCH_JSON(update.RELEASES_API)
+    assert caught.value.__cause__ is (urlopen_error or context_error)
 
 
 def test_the_record_of_a_check_survives_a_restart(tmp_path: Path) -> None:

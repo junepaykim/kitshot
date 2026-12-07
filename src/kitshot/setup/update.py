@@ -14,7 +14,8 @@ removed is copied into data/update/backup-<old version>/ first, and put back if 
 fails. A git checkout is not updated this way: `git pull` is its update.
 
 Only the standard library is used, so the update runs whatever the venv holds; everything it
-needs is imported before the first file is replaced.
+needs is imported before the first file is replaced. Requests to GitHub use `net.ssl_context()`,
+which takes `truststore` or `certifi` from the venv when they are there and works without them.
 """
 
 from __future__ import annotations
@@ -112,9 +113,11 @@ def _request(url: str) -> urllib.request.Request:
 
 
 def fetch_json(url: str, *, timeout: float = CHECK_TIMEOUT) -> Any:
-    """GET `url` as JSON. Raises UpdateError (no network, an error status, not JSON)."""
+    """GET `url` as JSON over `net.ssl_context()`. Raises UpdateError (no network, an error
+    status, a certificate that cannot be checked, not JSON)."""
     try:
-        with urllib.request.urlopen(_request(url), timeout=timeout) as response:
+        context = net.ssl_context()
+        with urllib.request.urlopen(_request(url), timeout=timeout, context=context) as response:
             body = response.read(MAX_LIST_BYTES + 1)
     except OSError as exc:  # urllib's errors are OSErrors
         raise UpdateError(f"could not reach GitHub: {exc}") from exc
