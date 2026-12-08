@@ -8,6 +8,7 @@ without a save file.
 
 from __future__ import annotations
 
+import logging
 import warnings
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
@@ -44,6 +45,10 @@ _FIRST_TEAM_SLOTS = (0, None)
 _PERSONALITY_BYTES = attrgetter(*(f.name for f in fields(Personality)))
 _APPEARANCE_BUILDS = {"27.0.0+2486695", "27.0.1+2503222", "27.1.0+2505117", "27.1.1+2511875"}
 type Colours = tuple[int | None, int | None]
+
+logger = logging.getLogger("kitshot")
+"""Unverified-build notices go here, not to the sync's warnings (BUG-018). The sync child has
+no handler of its own, so they reach its stderr, which the parent writes to the log file."""
 
 
 def competition_key(database_id: int | None, local_id: int) -> int:
@@ -470,12 +475,22 @@ def read_league_rules(save: Any) -> CompetitionRules:
 
 
 def unknown_build_note(build: str, reader: str) -> str:
-    """The sync warning for a build the reader has no layouts of its own for."""
+    """The log line for a build the reader has no layouts of its own for. Logged only: a save
+    that reads cleanly shows no warning on the Dashboard (BUG-018)."""
     return (
         f"FM27 build {build} is not one {reader} was made for: it was read with the layouts "
         "of a build it knows. Check that the players and clubs look right; a later Kitshot "
         "update may add support for this build."
     )
+
+
+def is_unknown_build_warning(category: type[Warning], fmsave: Any) -> bool:
+    """Whether a caught warning is fmsave's notice that the build is unverified. Matched by
+    class, or by name for a version that does not export the class."""
+    known = getattr(fmsave, "UnknownBuildWarning", None)
+    if isinstance(known, type) and issubclass(category, known):
+        return True
+    return any(c.__name__ == "UnknownBuildWarning" for c in category.__mro__)
 
 
 @dataclass(frozen=True)
@@ -588,11 +603,19 @@ class FmsaveDataSource:
             snapshot = self._pass(
                 path, fmsave, reader, lambda save: self._read(save, fmsave, leagues)
             )
-        notes: tuple[str, ...] = ()
+        # An unverified build is a notice for the log, not a reader warning: fmsave warns on
+        # every such save, even one that reads cleanly (user, 2026-12-08). Every other warning
+        # still reaches the report and the Dashboard.
         if not snapshot.meta.known_build:
-            notes = (unknown_build_note(snapshot.meta.build, reader),)
-        messages = tuple(dict.fromkeys(str(w.message) for w in caught))
-        meta = replace(snapshot.meta, warnings=notes + snapshot.meta.warnings + messages)
+            logger.warning("%s", unknown_build_note(snapshot.meta.build, reader))
+        notices: dict[str, None] = {}
+        messages: dict[str, None] = {}
+        for w in caught:
+            unverified = is_unknown_build_warning(w.category, fmsave)
+            (notices if unverified else messages)[str(w.message)] = None
+        for notice in notices:
+            logger.warning("fmsave: %s", notice)
+        meta = replace(snapshot.meta, warnings=snapshot.meta.warnings + tuple(messages))
         return replace(snapshot, meta=meta, read_domestic=snapshot.domestic)
 
     def _pass[T](self, path: Path, fmsave: Any, reader: str, read: Callable[[Any], T]) -> T:

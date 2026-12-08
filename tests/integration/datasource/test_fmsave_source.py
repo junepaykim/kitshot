@@ -5,6 +5,7 @@ The real-save check lives in tests/opt_in/test_real_save.py.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -27,6 +28,7 @@ from kitshot.datasource.fmsave_source import (
     convert_player,
     convert_players,
     convert_staff,
+    is_unknown_build_warning,
     staff_job,
 )
 
@@ -621,14 +623,75 @@ def test_a_failing_staff_reader_leaves_the_staff_as_they_were(
     assert any("staff data unavailable" in w for w in snap.meta.warnings)
 
 
-def test_an_unknown_build_is_read_with_a_clear_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_unknown_build_that_reads_cleanly_is_only_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """BUG-018: an unverified build that reads cleanly shows no Dashboard warning; the notice,
+    and fmsave's own, go to the log for bug reports."""
+    import warnings
+
     import fmsave
 
-    _patch_open(monkeypatch, FakeSave(known_build=False))
-    snap = FmsaveDataSource().load(Path("Career.fm"))
-    assert snap.meta.warnings[0].startswith(
-        f"FM27 build 27.1.0+2600000 is not one fmsave {fmsave.__version__} was made for"
+    save = FakeSave(known_build=False, people=True)
+    players = save.players
+
+    def warn_then_read() -> list[NS]:
+        warnings.warn(fmsave.UnknownBuildWarning("Career.fm: FM27 build is unverified"))
+        return players()
+
+    monkeypatch.setattr(save, "players", warn_then_read)
+    _patch_open(monkeypatch, save)
+    with caplog.at_level(logging.WARNING, logger="kitshot"):
+        snap = FmsaveDataSource().load(Path("Career.fm"))
+    assert snap.meta.warnings == ()
+    assert not snap.meta.known_build and snap.players
+    logged = [r.getMessage() for r in caplog.records if r.name == "kitshot"]
+    assert any(
+        m.startswith(
+            f"FM27 build 27.1.0+2600000 is not one fmsave {fmsave.__version__} was made for"
+        )
+        for m in logged
     )
+    assert "fmsave: Career.fm: FM27 build is unverified" in logged
+
+
+def test_reader_warnings_on_an_unknown_build_still_reach_the_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the unverified-build notice is held back: fmsave's other warnings and the
+    adapter's own reader notes stay in the warnings the Dashboard shows."""
+    import warnings
+
+    import fmsave
+
+    save = FakeSave(known_build=False, nations_fail=fmsave.ReaderCheckError("nations: bad"))
+    players = save.players
+
+    def warn_then_read() -> list[NS]:
+        warnings.warn(fmsave.UnknownBuildWarning("build is unverified"))
+        warnings.warn(fmsave.ReaderCheckWarning("players: advisory check failed"))
+        warnings.warn("something else", UserWarning)
+        return players()
+
+    monkeypatch.setattr(save, "players", warn_then_read)
+    _patch_open(monkeypatch, save)
+    snap = FmsaveDataSource().load(Path("Career.fm"))
+    assert any(w.startswith("nations unavailable") for w in snap.meta.warnings)
+    assert "players: advisory check failed" in snap.meta.warnings
+    assert "something else" in snap.meta.warnings
+    assert not any("unverified" in w or "not one fmsave" in w for w in snap.meta.warnings)
+
+
+def test_unknown_build_warnings_are_matched_by_class_or_name() -> None:
+    import fmsave
+
+    class UnknownBuildWarning(UserWarning):  # a version that does not export the class
+        pass
+
+    assert is_unknown_build_warning(fmsave.UnknownBuildWarning, fmsave)
+    assert is_unknown_build_warning(UnknownBuildWarning, NS())
+    assert not is_unknown_build_warning(fmsave.ReaderCheckWarning, fmsave)
+    assert not is_unknown_build_warning(UserWarning, fmsave)
 
 
 def test_a_reader_refusing_the_build_makes_the_save_unsupported(
