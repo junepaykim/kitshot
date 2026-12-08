@@ -171,7 +171,7 @@ def test_womens_fm_shades_use_the_selected_models_colour_words() -> None:
             assert "She has medium warm brown skin, " in result.positive
             assert "russet auburn hair" in result.positive and "brown hair" not in result.positive
         else:
-            assert result.positive.startswith("1girl, solo, safe, ")
+            assert result.positive.startswith("1girl, safe, solo, ")
             assert "brown hair, russet auburn hair" in result.positive
             assert "dark-skinned female" not in result.positive
 
@@ -250,9 +250,13 @@ def test_v2_capability_dialects_preserve_every_wardrobe_role(model_key, gender):
         words = result.positive
         assert bool(result.negative) is spec.negative
         assert "looking at viewer" not in words and "Pose:" not in words
-        assert ("physiotherapist" if role == "medical" else role) in words
+        if spec.dialect == "tags" and not spec.photo:
+            # Role nouns are prose to Danbooru ("football", "staff"): the wear carries the role.
+            assert "football" not in words and "staff member" not in words
+        else:
+            assert ("physiotherapist" if role == "medical" else role) in words
         if spec.dialect == "tags":
-            assert words.startswith("1boy, solo" if gender == "man" else "1girl, solo")
+            assert words.startswith("1boy, safe, solo" if gender == "man" else "1girl, safe, solo")
             assert "safe" in words and ("teenage" if gender == "man" else "young girl") in words
             assert "looking to the side" in words and "chest up" in words
             assert (

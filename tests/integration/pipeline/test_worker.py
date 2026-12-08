@@ -485,7 +485,7 @@ def test_my_club_run_generates_publishes_and_a_rerun_changes_nothing(env: Env) -
             and img["model"] == IMAGE_MODELS["animagine"].repo
             and img["group_name"] == "a"
         )
-        assert img["prompt"].startswith("1girl, solo, safe, ")
+        assert img["prompt"].startswith("1girl, safe, solo, ")
         assert img["negative_prompt"].startswith(CONTENT_NEGATIVE)
         master = env.data / img["master_path"]
         assert master.is_file() and master.parent.name == str(uid)

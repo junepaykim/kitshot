@@ -216,11 +216,10 @@ def test_manager_face_prompt_keeps_legacy_order(monkeypatch, gender, model):
         expected = ", ".join(
             (
                 man_prompt.MAN_SUBJECT if male else prompt.SUBJECT,
-                prompt.RATING,
                 "small freckles",
                 "silver coat",
                 prompt.HEADSHOT,
-                "plain grey studio background",
+                "simple background, grey background",
                 prompt.STAFF_POSITIVE,
                 prompt.QUALITY,
             )
@@ -267,7 +266,9 @@ def test_manager_varied_prompt_uses_shot_and_independent_capabilities(
     result = manager_prompt.assemble(style, gender, "small freckles", "silver coat", shot=shot)
     words = result.positive
     assert words.count("small freckles") == words.count("silver coat") == 1
-    assert "football manager" in words and "fully clothed" in words
+    # The illustration tag dialect drops "football", which Danbooru reads as American football.
+    assert ("football manager" in words) == (dialect == "sentences" or photo)
+    assert "fully clothed" in words
     assert "looking at viewer" not in words and "Pose:" not in words
     assert bool(result.negative) == negative
     if dialect == "tags":

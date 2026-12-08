@@ -69,8 +69,9 @@ from kitshot.core.wardrobe import PROPS, Outfit, staff_shot_for
 if TYPE_CHECKING:
     from kitshot.core.settings_values import MyClubSettings
 
-SUBJECT = "1girl, solo"
 RATING = "safe"
+# Animagine XL 4.0 places the rating right after the subject count.
+SUBJECT = f"1girl, {RATING}, solo"
 HEADSHOT = "upper body, portrait, head and shoulders, centered composition, facing viewer, looking at viewer"
 VARIED_FRAMING = {
     "upper body": Option("upper body", 2),
@@ -209,13 +210,25 @@ def skin_tags(tone: int, mode: str, *, photo: bool = False) -> tuple[str, str]:
     tags = _join(*presentation.tags)
     if photo and not (mode == "stylized" and 2 <= tone <= 7):
         tags = f"{skin_shade(tone, mode=mode)} skin"
-    return tags, "pale skin, fair skin" if dark else ""
+    # Danbooru's tan co-occurs with bikini and one-piece tan lines (user, 2026-12-07).
+    tanned = bool({"tan", "tanned"}.intersection(tags.replace(",", " ").split()))
+    return tags, _join("pale skin, fair skin" if dark else "", "tanlines" if tanned else "")
 
 
 def fallback_skin_tags(sheet: CharacterSheet) -> str:
     if sheet.skin == "fair" and sheet.palette_mode == "stylized":
         return "light beige skin"
     return skin_words(sheet.skin)
+
+
+def legacy_family_tag(sheet: CharacterSheet) -> str:
+    """The Danbooru family tag that anchors a v1 woman's FM shade, as men's prompts already do.
+
+    The near-black brown-black shade keeps its tuned wording (swatch.anime_hair_words).
+    """
+    if sheet.hair_shade == "brown-black":
+        return ""
+    return "grey hair" if sheet.hair_colour == "silver" else HAIR_COLOUR[sheet.hair_colour].words
 
 
 def grounded_features(*, photo: bool, male: bool, mode: str) -> bool:
@@ -346,6 +359,14 @@ _GROUNDED_EFFECT_TAGS = {
     "gradient": "subtle iris gradient",
     "sanpaku": "sliver of white below the irises",
 }
+# On Animagine a grounded man's long effect phrases become the Danbooru tag, or nothing
+# where the default suffices. His short natural eye colours keep _GROUNDED_EYE_TAGS.
+_ANIME_GROUNDED_EFFECT_TAGS = {
+    "slit": "",
+    "ringed": "",
+    "gradient": "",
+    "sanpaku": "sanpaku",
+}
 
 
 def eye_feature_words(
@@ -358,6 +379,7 @@ def eye_feature_words(
 ) -> dict[str, str]:
     """Render only the visible axes; the keys identify which substitutes were applied."""
     grounded = grounded or photo
+    effect_substitutes = _GROUNDED_EFFECT_TAGS if photo else _ANIME_GROUNDED_EFFECT_TAGS
     words = {}
     for axis in ("eye_primary", "eye_secondary"):
         if name := getattr(appearance, axis):
@@ -367,9 +389,12 @@ def eye_feature_words(
             else:
                 words[axis] = colour.photo if grounded else colour.illustration
     outline = EYE_SHAPES_V2[shape]
-    words["eye_shape"] = (
-        outline.photo if grounded else outline.tag if tags else outline.illustration
-    )
+    if tags and not photo:
+        words["eye_shape"] = outline.tag
+    else:
+        words["eye_shape"] = (
+            outline.photo if grounded else outline.tag if tags else outline.illustration
+        )
     sanpaku = appearance.sanpaku and shape in ("jitome", "tsurime")
     for axis, name in (
         ("sanpaku", "sanpaku" if sanpaku else "plain"),
@@ -380,16 +405,18 @@ def eye_feature_words(
             continue
         effect = EYE_EFFECTS_V2[name]
         if tags:
-            words[axis] = _GROUNDED_EFFECT_TAGS.get(name, effect.tag) if grounded else effect.tag
+            words[axis] = effect_substitutes.get(name, effect.tag) if grounded else effect.tag
         else:
             words[axis] = effect.photo if grounded else effect.illustration
     return words
 
 
-def eye_tags(appearance: Appearance, *, shape: str, grounded: bool = False) -> str:
+def eye_tags(
+    appearance: Appearance, *, shape: str, grounded: bool = False, photo: bool = False
+) -> str:
     return _join(
         *eye_feature_words(
-            appearance, shape=shape, tags=True, photo=False, grounded=grounded
+            appearance, shape=shape, tags=True, photo=photo, grounded=grounded
         ).values()
     )
 
@@ -498,12 +525,12 @@ def build_prompt(
     if appearance is not None:
         shape = effective_eye_shape(appearance.eye_shape, sheet.base_seed, my_club)
         hair = hair_tags(appearance, grounded=photo, banned=banned, photo=photo)
-        eyes = eye_tags(appearance, shape=shape, grounded=photo)
+        eyes = eye_tags(appearance, shape=shape, grounded=photo, photo=photo)
         expression = EXPRESSION_V2[appearance.expression].tag
         accessory = "glasses" if visible_glasses(sheet, banned_traits=banned) else ""
     else:
         colour = (
-            anime_hair_words(sheet.hair_shade)
+            anime_hair_words(sheet.hair_shade, legacy_family_tag(sheet))
             if sheet.hair_shade
             else HAIR_COLOUR[sheet.hair_colour].words
         )
@@ -533,10 +560,10 @@ def build_prompt(
     content, wear_negative = content_terms(wear)
     positive = _join(
         SUBJECT,
-        RATING,
         age.text,
         frame_words,
-        role_words(wear) if shot else "",
+        # Role nouns name football/staff, which Danbooru tags read as other things.
+        role_words(wear) if shot and photo else "",
         look,
         clothing_tags(wear, shot, headshot=headshot),
         posture,

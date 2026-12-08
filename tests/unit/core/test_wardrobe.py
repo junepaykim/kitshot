@@ -365,7 +365,7 @@ def test_staff_prompts_keep_the_content_rule(wording: str) -> None:
         for prop in PROPS:
             outfit = dress(RED, "staff", name, prop)
             p = build_prompt(SHEET, wording, outfit, "crossed")
-            assert p.positive.startswith("1girl, solo, safe, ")
+            assert p.positive.startswith("1girl, safe, solo, ")
             assert p.positive.endswith(QUALITY)
             assert STAFF_POSITIVE in p.positive
             assert CONTENT_POSITIVE not in p.positive and "soccer" not in p.positive
@@ -392,7 +392,7 @@ def test_staff_prompt_order(framing: str, composition: str, props_and_pose: str)
     outfit = dress(RED, "director", "suit and tie", "wristwatch", tone="navy blue")
     p = build_prompt(SHEET, "W06", outfit, "crossed", framing=framing)
     assert p.positive == (
-        f"1girl, solo, safe, young adult woman, {composition}, black hair, long hair, straight hair, "
+        f"1girl, safe, solo, young adult woman, {composition}, black hair, long hair, straight hair, "
         "blunt bangs, brown eyes, tareme, navy blue suit, white collared shirt, red necktie, "
         f"{props_and_pose}serious, closed mouth, simple background, grey background, long sleeves, "
         "masterpiece, high score, great score, absurdres"
@@ -478,7 +478,7 @@ def test_media_prompts_keep_the_content_rule() -> None:
         outfit = outfit_for(RED, "journalist", 50, seed, 1)
         for wording in ("W04", "W05", "W09"):
             p = build_prompt(SHEET, wording, outfit, media_pose(outfit, seed, 1))
-            assert p.positive.startswith("1girl, solo, safe, ")
+            assert p.positive.startswith("1girl, safe, solo, ")
             assert STAFF_POSITIVE in p.positive and STAFF_NEGATIVE in p.negative
             assert p.negative.startswith(CONTENT_NEGATIVE)
             assert "soccer" not in p.positive and ", ," not in p.positive

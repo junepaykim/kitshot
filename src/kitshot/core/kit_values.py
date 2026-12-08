@@ -113,6 +113,11 @@ def join_and(words: list[str]) -> str:
     return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
 
 
+def colour_run(words: list[str]) -> str:
+    """ "a", "a and b", "a and b and c": several colours inside one comma-free tag."""
+    return " and ".join(words)
+
+
 KEEPER_COLOURS = ("green", "yellow", "orange", "purple")
 """A catalog club's goalkeeper wears the first of these unlike every home shirt colour."""
 
@@ -158,7 +163,7 @@ class Kit:
             case "plain":
                 parts = [f"{c[0]} shirt"]
             case "stripes":
-                parts = [f"{join_and(c)} vertical-striped shirt"]
+                parts = [f"{colour_run(c)} vertical-striped shirt"]
             case "hoops":
                 parts = [f"{c[0]} and {c[1]} horizontal-striped shirt"]
             case "sleeves":
@@ -176,9 +181,9 @@ class Kit:
             case "centre-stripe":
                 parts = [f"{c[0]} shirt", f"wide {c[1]} vertical stripe down the middle"]
             case "sash":
-                parts = [f"{c[0]} shirt", f"{join_and(c[1:])} diagonal sash"]
+                parts = [f"{c[0]} shirt", f"{colour_run(c[1:])} diagonal sash"]
             case "band":
-                parts = [f"{c[0]} shirt", f"{join_and(c[1:])} band across the chest"]
+                parts = [f"{c[0]} shirt", f"{colour_run(c[1:])} band across the chest"]
             case "chevron":
                 parts = [f"{c[0]} shirt", f"{c[1]} V-shaped band across the chest"]
             case "cross":
@@ -195,7 +200,7 @@ class Kit:
         if self.pattern == "sleeves":
             parts = [f"{c[0]} track jacket", f"{c[1]} sleeves"]
         else:  # stripes, hoops and the rest are not asked of a jacket: its colours are enough
-            parts = [f"{join_and(c)} track jacket"]
+            parts = [f"{colour_run(c)} track jacket"]
         if self.trim:
             parts.append(f"{COLOURS[self.trim].words} collar")
         return ", ".join(parts)

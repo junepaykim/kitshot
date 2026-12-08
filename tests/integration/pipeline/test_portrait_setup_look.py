@@ -321,7 +321,8 @@ def test_mode_comes_from_the_rendered_sheet(settings: Settings) -> None:
 @pytest.mark.parametrize(
     ("model", "eye", "pupils", "detail"),
     [
-        ("animagine", "grey eyes", "round pupils", "cowlick"),
+        # Danbooru has no round-pupils tag: the grounded slit pupil is dropped, not replaced.
+        ("animagine", "grey eyes", "", "cowlick"),
         (
             "realvis",
             "grey with a violet undertone",

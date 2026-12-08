@@ -46,7 +46,7 @@ MY_CLUB = MyClubSettings(banned_traits=frozenset({"freckles"}))
 def test_prompt_order_matches_the_recipe() -> None:
     p = build_prompt(SHEET, "W06", KIT, "crossed", framing="varied")
     assert p.positive == (
-        "1girl, solo, safe, young adult woman, upper body, looking at viewer, standing, "
+        "1girl, safe, solo, young adult woman, upper body, looking at viewer, standing, "
         "black hair, long hair, straight hair, "
         "blunt bangs, brown eyes, tareme, dark skin, dark-skinned female, hairband, freckles, "
         "blue and white vertical-striped shirt, short sleeves, blue shorts, crossed arms, "
@@ -64,7 +64,7 @@ def test_content_terms_are_always_there(wording: str, pose: str, framing: str) -
     for my_club in (None, MY_CLUB):
         for kit in (KIT, GK):
             p = build_prompt(SHEET, wording, kit, pose, my_club, framing=framing)
-            assert p.positive.startswith("1girl, solo, safe, ")
+            assert p.positive.startswith("1girl, safe, solo, ")
             assert CONTENT_POSITIVE in p.positive
             assert p.positive.endswith(QUALITY)
             assert p.negative.startswith(CONTENT_NEGATIVE)
@@ -258,8 +258,8 @@ def test_composed_tags_use_painted_swatch_and_all_semantic_axes_once() -> None:
         "gradient eyes",
         "ringed eyes",
         "light smile",
-        "football player",
     } <= set(tags)
+    assert "football player" not in tags
     assert set(shot.tag_words().split(", ")) <= set(tags)
     assert {
         "looking at viewer",
@@ -291,7 +291,8 @@ def test_resolved_shot_owns_every_held_prop_and_crops_the_wardrobe() -> None:
     mic = ResolvedShot("bust", "away", "below", prop="microphone", role="media")
     p = build_prompt(SHEET, "W08", outfit, "crossed", shot=mic)
     assert p.positive.count("holding microphone") == 1
-    assert {"looking away", "from below", "sports journalist"} <= set(p.positive.split(", "))
+    assert {"looking away", "from below"} <= set(p.positive.split(", "))
+    assert "sports journalist" not in p.positive
     assert "looking at viewer" not in p.positive and "crossed arms" not in p.positive
     relaxed = replace(mic, prop="none", gesture="none")
     wristwatch = dress(KIT, "manager", "suit and tie", "wristwatch")

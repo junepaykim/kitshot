@@ -317,7 +317,7 @@ def test_run_dry_run_prints_prompts_and_draws_nothing(env: dict[str, Path]) -> N
     code, text = run_gpu(env, "run", "--group", "a", "--my-club", "--dry-run")
     assert code == 0 and "DRY RUN: 1 jobs would run" in text
     assert "Old Hand" in text and "Young Star" not in text  # my club only
-    assert "+ 1girl, solo, safe, " in text and "- nsfw, explicit" in text
+    assert "+ 1girl, safe, solo, " in text and "- nsfw, explicit" in text
     _, status = run(env, "status")
     assert "jobs    queued 2" in status and "pictures 0 current" in status
 

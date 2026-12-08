@@ -115,7 +115,7 @@ def test_player_prompts_keep_the_content_terms(wording: str) -> None:
         for kit in (COLCHESTER, KEEPER):
             shoot = shoot_for(kit, "black", seed, 1, age=31, game_date=WINTER)
             p = build_prompt(SHEET, wording, shoot.wear, shoot.pose, backdrop=shoot.backdrop)
-            assert p.positive.startswith("1girl, solo, safe, ")
+            assert p.positive.startswith("1girl, safe, solo, ")
             assert CONTENT_POSITIVE in p.positive and p.positive.endswith(QUALITY)
             assert p.negative.startswith(CONTENT_NEGATIVE)
             assert "simple background" in p.positive
@@ -541,7 +541,7 @@ GESTURE_TAGS = {
     "chest": "hand on own chest", "chin": "hand on own chin", "cheek": "finger to cheek",
     "hair_tuck": "hair tucking", "adjust_glasses": "adjusting eyewear", "v": "v",
     "thumbs_up": "thumbs up", "salute": "salute", "crossed": "crossed arms",
-    "raised_fist": "raised fist", "behind_head": "arms behind head", "ball": "soccer ball",
+    "raised_fist": "raised fist", "behind_head": "", "ball": "soccer ball",
     "wave": "waving", "collar": "adjusting collar", "towel": "towel around neck",
     "gloves": "adjusting gloves", "hips": "hands on own hips", "pockets": "hands in pockets",
     "behind": "arms behind back",
@@ -628,8 +628,10 @@ def test_both_shot_dialects_describe_one_gaze_and_one_action(gaze: str, gaze_tag
             tags = shot.tag_words().split(", ")
             assert tags.count(gaze_tag) == 1
             assert ("looking at viewer" in tags) == (gaze == "viewer")
-            expected = {GESTURE_TAGS[gesture]} if gesture != "none" else set()
-            assert set(tags).intersection(GESTURE_TAGS.values()) == expected
+            # behind_head draws no tag: Danbooru's "arms behind head" is a pin-up pose.
+            expected = {GESTURE_TAGS[gesture]} - {""} if gesture != "none" else set()
+            assert set(tags).intersection(GESTURE_TAGS.values()) - {""} == expected
+            assert "arms behind head" not in tags
             prose = shot.sentence_words(pronoun="she").lower()
             assert prose and "{" not in prose and "}" not in prose
             assert all(

@@ -290,7 +290,8 @@ def assemble(
             portrait_tags = (appearance, outfit, prompt.HEADSHOT)
         else:
             portrait_tags = (
-                "football manager",
+                # Danbooru reads "football" as American football; a photo tag model keeps it.
+                "football manager" if model.photo else "",
                 shot.tag_words() if shot else "upper body",
                 appearance,
                 outfit,
@@ -299,9 +300,10 @@ def assemble(
             s
             for s in (
                 man_prompt.MAN_SUBJECT if man else prompt.SUBJECT,
-                prompt.RATING,
                 *portrait_tags,
-                "plain grey studio background",
+                "plain grey studio background"
+                if model.photo
+                else "simple background, grey background",
                 "" if headshot else "fully clothed",
                 prompt.STAFF_POSITIVE,
                 man_prompt.LIGHTING if model.photo else prompt.QUALITY,

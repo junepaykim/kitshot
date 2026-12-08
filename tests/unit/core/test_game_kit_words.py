@@ -114,7 +114,7 @@ def test_the_goalkeeper_wears_the_body_of_fm27s_keeper_shirt() -> None:
 
 NEW = {
     "stripes": (("navy", "claret", "blue"),
-                "navy blue, dark red and blue vertical-striped shirt",
+                "navy blue and dark red and blue vertical-striped shirt",
                 "a football shirt with navy blue, dark red and blue vertical stripes"),
     "pinstripes": (("blue", "white"), "blue and white pinstripe shirt",
                    "a blue football shirt with thin white pinstripes"),
@@ -147,7 +147,7 @@ def test_new_pattern_words(pattern: str) -> None:
 
 def test_three_colour_jackets_and_descriptions() -> None:
     kit = Kit(shirt=("navy", "claret", "blue"), pattern="stripes", trim="white")
-    assert kit.jacket_words() == "navy blue, dark red and blue track jacket, white collar"
+    assert kit.jacket_words() == "navy blue and dark red and blue track jacket, white collar"
     assert jacket_sentence(kit) == (
         "a navy blue, dark red and blue club track jacket with a white collar"
     )

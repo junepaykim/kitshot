@@ -158,7 +158,7 @@ LOOKS: dict[str, Look] = {
         lean="senior",
     ),
     "open-collar blazer": _look(
-        "{tone} blazer, white dress shirt, open collar",
+        "{tone} blazer, white dress shirt, collared shirt",
         ("blazer", "dress shirt"),
         sporty=False,
         has_pockets=True,

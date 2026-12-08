@@ -52,7 +52,7 @@ from kitshot.core.wardrobe import HELD_PROPS, Outfit, accent_colour
 
 # --- Animagine ---------------------------------------------------------------------------------
 
-MAN_SUBJECT = "1boy, solo, male focus"
+MAN_SUBJECT = f"1boy, {RATING}, solo, male focus"
 MAN_CONTENT_NEGATIVE = "shirtless, topless male, bare chest, pectorals, abs, bara"
 """Added to every term of prompt.CONTENT_NEGATIVE for a man (user, 2026-11-20)."""
 BOY_NEGATIVE = "adult, mature male, mature face"
@@ -152,6 +152,7 @@ def anime_prompt(
             appearance,
             shape=effective_eye_shape(appearance.eye_shape, sheet.base_seed, my_club),
             grounded=grounded,
+            photo=photo,
         )
         expression = EXPRESSION_V2[appearance.expression].tag
     else:
@@ -169,7 +170,7 @@ def anime_prompt(
         crop, posture = shot_tag_parts(shot)
         clauses = (
             crop,
-            role_words(wear),
+            role_words(wear) if photo else "",
             _join(skin, hair, eyes, facial, eyewear),
             expression,
             "centered composition" if headshot else "",
@@ -186,7 +187,6 @@ def anime_prompt(
         )
     positive = _join(
         MAN_SUBJECT,
-        RATING,
         anime_age_words(age),
         *clauses,
         backdrop.words(),

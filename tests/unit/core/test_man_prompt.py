@@ -31,7 +31,7 @@ from kitshot.core.man_prompt import (
 )
 from kitshot.core.man_traits import LOOKS as MAN_LOOKS
 from kitshot.core.man_traits import ManSheet, ManSheetV2, sample_man_sheet
-from kitshot.core.prompt import CONTENT_NEGATIVE, CONTENT_POSITIVE, QUALITY, RATING
+from kitshot.core.prompt import CONTENT_NEGATIVE, CONTENT_POSITIVE, QUALITY
 from kitshot.core.settings_values import MyClubSettings
 from kitshot.core.shoot import LOOKS as KIT_LOOKS
 from kitshot.core.shoot import Backdrop, KitLook, Pose, ResolvedShot
@@ -228,7 +228,7 @@ def test_anime_negative_keeps_every_content_term_and_adds_the_mens(age: int) -> 
             assert term in negative, term
         young = all(t in negative for t in terms(BOY_NEGATIVE))
         assert young is (age < ADULT_FROM_AGE)
-        assert p.positive.startswith(f"{MAN_SUBJECT}, {RATING}, {anime_age_words(age)}, ")
+        assert p.positive.startswith(f"{MAN_SUBJECT}, {anime_age_words(age)}, ")
         assert p.positive.endswith(QUALITY)
         assert not re.search(r"\b(1girl|girl|woman|female)\b", p.positive)
 
@@ -316,7 +316,7 @@ def test_subject_crop_and_identity_in_the_first_sdxl_chunk() -> None:
     sheet = v2_man()
     ani = anime_prompt(sheet, 32, COACH, OFF_CAMERA)
     first_tags = (
-        "1boy, solo, male focus, safe, mature male, adult, chest up, portrait, football coach, "
+        "1boy, safe, solo, male focus, mature male, adult, chest up, portrait, "
         "dark skin, medium-dark brown skin, aqua hair, clear aqua hair, split-color hair, "
         "violet on one side, taper fade, short hair, curly hair, forehead, ahoge, purple eyes"
     )
@@ -383,7 +383,9 @@ def test_mode_and_visual_treatment_control_male_art_accents(mode: str) -> None:
         art = mode == "free" and not photo
         tags = terms(anime_prompt(man, 32, HOME, OFF_CAMERA, photo=photo).positive)
         assert ("ahoge" in tags) is art and ("cowlick" in tags) is not art
-        assert ("slit pupils" in tags) is art and ("round pupils" in tags) is not art
+        assert ("slit pupils" in tags) is art
+        # Danbooru has no round-pupils tag: a grounded illustration keeps the default pupil.
+        assert ("round pupils" in tags) is photo
         assert ("purple eyes" in tags) is art and ("grey eyes" in tags) is not art
         if photo:
             assert ("natural roots" in tags) is (mode == "free")

@@ -308,7 +308,7 @@ def _rendered_eyes(
     if identity.sanpaku != sanpaku:
         changes["sanpaku"] = sanpaku
     words = (
-        eye_tags(identity, shape=shape, grounded=grounded)
+        eye_tags(identity, shape=shape, grounded=grounded, photo=model.photo)
         if tags
         else eye_sentences(
             identity,

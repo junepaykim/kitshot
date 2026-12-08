@@ -27,10 +27,12 @@ from kitshot.platform import procs
 SOURCE = ROOT / "src"
 CORE = SOURCE / "kitshot" / "core"
 
-GOLDEN_SHA256 = "18f4702b04136602d3c7943deffdd1fcfec07f720f58798cf650af225a790ba4"
+GOLDEN_SHA256 = "e6bc6e2877483593344bc383c9eee2c52ace306856444fa779ce1d0837a745b0"
 """The canonical JSON of the matrix, measured at 13e0b96 before any refactoring; updated with
 the user's approval on 2026-12-01 for the photo women's sentence prompt (woman_photo.py),
-which changed the 48 photo-women cases only."""
+which changed the 48 photo-women cases only, and on 2026-12-07 for Animagine tag hygiene
+phase 1, which changed the 48 Animagine positives and the open-collar outfit's tag summary
+(sheets, seeds, poses, negatives and photo prompts identical)."""
 GOLDEN_CASES = 144
 
 ONLY_CORE = """

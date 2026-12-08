@@ -259,9 +259,9 @@ _GESTURES = {
         "adjusting eyewear", "One hand adjusts the temple of the glasses.", 4, 4
     ),
     "hair_tuck": _Gesture("hair tucking", "One hand tucks a lock of hair behind the ear.", 2, 6),
-    "behind_head": _Gesture(
-        "arms behind head", "The hands rest behind the head, elbows out to either side.", 2, 2
-    ),
+    # Danbooru's "arms behind head" is a pin-up pose (armpits, raised hem): the tag
+    # dialect draws no gesture for it, while sentences keep the relaxed description.
+    "behind_head": _Gesture("", "The hands rest behind the head, elbows out to either side.", 2, 2),
     "v": _Gesture("v", "One hand makes a small peace sign at shoulder level.", 1, 6),
     "thumbs_up": _Gesture("thumbs up", "One hand gives a thumbs-up at shoulder level.", 1, 6),
     "salute": _Gesture("salute", "One hand gives a short salute clear of the eyes.", 0, 4),

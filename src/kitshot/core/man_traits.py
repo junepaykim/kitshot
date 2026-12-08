@@ -689,7 +689,7 @@ BASE_CUTS = {
         _SWEPT_BACK,
         "short",
         "swept back",
-        "slicked back hair",
+        "hair slicked back, short hair",
         "hair smoothed back off the forehead",
     ),
     "quiff": _cut(
@@ -733,7 +733,7 @@ BASE_CUTS = {
         _SHAG,
         "bob",
         "messy",
-        "wolf cut, layered hair",
+        "medium hair, messy hair, layered hair",
         "shaggy crown layers with a longer tapered nape",
     ),
     "mullet": _cut(

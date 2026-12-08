@@ -201,7 +201,11 @@ def test_ringed_sheet_projects_through_each_portrait_target(mode, gender, uid):
             art, grounded = "concentric iris rings", "subtle limbal rings around round pupils"
         uses_grounded = model.photo or (gender == "man" and mode == "stylized")
         assert (art in prompt.positive) == (not uses_grounded)
-        assert (grounded in prompt.positive) == uses_grounded
+        if model.dialect == "tags" and not model.photo:
+            # Danbooru has no subtle-rings tag; a grounded man keeps the default iris.
+            assert grounded not in prompt.positive
+        else:
+            assert (grounded in prompt.positive) == uses_grounded
 
 
 @pytest.mark.parametrize(
