@@ -17,7 +17,8 @@ Read the relevant sections before changing behavior (start with `docs/README.md`
 | `docs/architecture/` | System design, data flow, database and file formats. |
 | `docs/decisions/` | Active user decisions, proposals and open questions. |
 | `docs/research/` | Verified save-format, model and platform facts (`README.md` maps legacy section numbers). |
-| `docs/status/implementation-plan.md` | Current status, remaining tasks and unverified checks; keep status here. |
+| `docs/status/implementation-plan.md` | Phase status, remaining tasks and unverified checks; keep phase status here. |
+| `docs/tickets/` | Bugs, features and debt by lifecycle folder; a ticket's checklist is authoritative for its remaining checks. |
 
 `docs/plans/` holds active one-off plans only; `docs/archive/` is historical and excluded
 from default reading.
@@ -27,6 +28,27 @@ from default reading.
 - Record new decisions; mark proposals as decided only when the user confirms them.
   Update research when an unverified fact is checked, with how it was checked.
 - Do not commit unless asked.
+
+## Tickets
+
+Rules and template: `docs/tickets/README.md`; writing workflow: the `ticket` skill
+(`.agents/skills/ticket/SKILL.md`, also `.claude/skills/ticket/`). The helper is
+`uv run --no-sync python scripts/tickets.py next|list|where|move|release|fix-links`.
+
+- Folders are states: `backlog/` → `in-progress/` → `verify/` → `done/` → `docs/archive/tickets/`
+  at release; `wontfix` goes straight to the archive. Frontmatter `status` matches the folder.
+- Move tickets yourself with `tickets.py move`, without being asked: to `in-progress` when
+  implementation starts; to `verify` (with `--commit`) when code and Automated checks pass
+  but Manual checks remain; to `done` when all checks pass or the user waives the rest,
+  after folding durable outcomes into the living docs and `release-notes-next.md`.
+  `tickets.py release vX.Y.Z` archives `done/` when a release is tagged.
+- Tickets are always in English, even when the request is in Korean; quote fixed Korean
+  UI strings inline. Split acceptance criteria into Automated (Offline) and
+  Manual / Windows / GPU / In-game.
+- Before writing a ticket, look up what code and spec already answer. Ask only about
+  behavior that could go two ways, unclear scope boundaries or costly trade-offs: 2–4
+  questions at most, each with options, a `(Recommended)` choice and a one-line trade-off.
+  Record answers and assumed defaults under Decisions & Trade-offs.
 
 ## Repository map
 
