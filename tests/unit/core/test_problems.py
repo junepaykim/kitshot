@@ -21,6 +21,7 @@ from kitshot.core.problems import KINDS, UNKNOWN, diagnose
         ("No HIP GPUs are available", "no_gpu"),
         ("HIP error: illegal address", "gpu_fault"),
         ("MIOPEN_STATUS_INTERNAL_ERROR", "gpu_fault"),
+        ("RuntimeError: miopenStatusInternalError", "gpu_fault"),  # BUG-016
         ("rocblas_status_internal_error", "gpu_fault"),
         ("hipblas_status_not_initialized", "gpu_fault"),
         ("hipErrorLaunchFailure", "gpu_fault"),

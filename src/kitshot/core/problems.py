@@ -49,6 +49,7 @@ _KINDS: tuple[tuple[str, tuple[str | re.Pattern[str], ...]], ...] = (
             "cuda error",
             re.compile(r"\bhip ?error"),
             "miopen_status_",
+            "miopenstatus",  # miopenStatusInternalError, as torch reports it
             "rocblas_status_",
             "hipblas_status_",
             "device-side assert",

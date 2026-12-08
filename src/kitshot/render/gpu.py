@@ -10,26 +10,88 @@ from __future__ import annotations
 import os
 import re
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
+from functools import cache
+from importlib import metadata
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kitshot.locations import PROJECT_ROOT
 from kitshot.platform.memory import release_free_memory
 
 if TYPE_CHECKING:
     from kitshot.setup.hardware import Hardware
 
 _OFFLINE_FLAGS = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_DISABLE_TELEMETRY")
+MIOPEN_FOLDERS = ("MIOPEN_CUSTOM_CACHE_DIR", "MIOPEN_USER_DB_PATH")
+"""Where MIOpen keeps its compiled kernels and its tuning database (both SQLite files)."""
 
 
 def prepare_environment() -> None:
     for key in _OFFLINE_FLAGS:
         os.environ[key] = "1"
+    if windows_rocm():
+        # HIP's expandable segments are unverified on Windows (BUG-016): keep the default.
+        use_ascii_miopen_folder()
+        return
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     if "torch" in sys.modules and "expandable_segments" not in os.environ.get(
         "PYTORCH_CUDA_ALLOC_CONF", ""
     ):
         print("warning: torch was imported before the GPU environment was set", file=sys.stderr)
+
+
+@cache
+def windows_rocm(
+    platform: str = sys.platform, version: Callable[[str], str] = metadata.version
+) -> bool:
+    """Whether this is the experimental AMD setup: AMD's ROCm torch on Windows (FEAT-004).
+
+    Read from the installed torch's version (`2.15.0+rocm10.2.0`) without importing it: the
+    allocator and MIOpen take their settings from the environment before torch runs.
+    """
+    if platform != "win32":
+        return False
+    try:
+        installed = version("torch")
+    except (metadata.PackageNotFoundError, KeyError):  # KeyError: no METADATA (broken install)
+        return False
+    return "+rocm" in (installed or "")
+
+
+def miopen_folder_choices(data_dir: Path, environ: Mapping[str, str]) -> list[Path]:
+    """Folders for MIOpen's files, best first, keeping only paths written in ASCII.
+
+    MIOpen in ROCm 10.2 opens its SQLite files with the path in the Windows ANSI code page
+    where SQLite expects UTF-8 (ROCm/rocm-libraries#11903). Under a non-ASCII user name its
+    default folder in the user profile then fails to open and every convolution raises
+    `miopenStatusInternalError` (BUG-016). Kitshot's data folder comes first; the default
+    install sits in the user profile, so the shared ProgramData folder is the fallback.
+    """
+    program_data = Path(environ.get("ProgramData") or r"C:\ProgramData")
+    choices = (data_dir / "miopen", program_data / "Kitshot" / "miopen")
+    return [folder for folder in choices if str(folder).isascii()]
+
+
+def use_ascii_miopen_folder(data_dir: Path | None = None) -> Path | None:
+    """Point MIOpen at the first ASCII folder that can be created, unless the user already
+    chose its folders. `data_dir` defaults to the install's `data` folder, which also holds
+    `gpu-backend.txt`. Returns the folder set, or None when none was."""
+    if all(name in os.environ for name in MIOPEN_FOLDERS):
+        return None
+    if data_dir is None:
+        data_dir = PROJECT_ROOT / "data"
+    for folder in miopen_folder_choices(data_dir, os.environ):
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            continue
+        for name in MIOPEN_FOLDERS:
+            os.environ.setdefault(name, str(folder))
+        return folder
+    print("warning: no ASCII folder for MIOpen's kernel cache could be made", file=sys.stderr)
+    return None
 
 
 def select_amd_device(torch: Any, cards: Sequence[Hardware]) -> Hardware | None:
