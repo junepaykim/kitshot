@@ -136,7 +136,7 @@
   {% set pickable_any = cur.check.passed is sameas true and p.job_status != "running" and (cur.check.candidates or [])|selectattr("passed", "sameas", true)|list|length > 1 %}
   <h2>{{ t("player.current") }}{% if pickable_any %} {{ tip(t("player.pick_tip_detail" if cur.render.detail and cur.render.detail.used else "player.pick_tip")) }}{% endif %}</h2>
   <div class="pic-summary small">
-    <span>{{ t("player.kit", kit=cur.render.kit or tr("common.unknown")) }}{% if cur.render.kit_source == "catalog" %} <em>{{ t("player.kit_catalog") }}</em>{% elif cur.render.kit_source == "bundled" %} <em>{{ t("player.kit_bundled") }}</em>{% elif cur.render.kit_known == false %} <em>{{ t("player.kit_fallback") }}</em>{% endif %}</span>
+    <span>{{ t("player.kit", kit=cur.render.kit or tr("common.unknown")) }}{% if cur.render.kit_source == "custom" %} <em>{{ t("player.kit_custom") }}</em>{% elif cur.render.kit_source == "catalog" %} <em>{{ t("player.kit_catalog") }}</em>{% elif cur.render.kit_source == "bundled" %} <em>{{ t("player.kit_bundled") }}</em>{% elif cur.render.kit_known == false %} <em>{{ t("player.kit_fallback") }}</em>{% endif %}</span>
     {% if cur.check.auto %}<span class="badge">{{ t("player.picked_by_hand") }}</span>
     {% elif cur.render.detail is mapping and cur.render.detail.used is boolean %}<span class="badge {{ 'tone-ok' if cur.render.detail.used else 'tone-warn' }}">{{ t("player.detail_used" if cur.render.detail.used else "player.detail_rejected") }}</span>{% endif %}
     {% if cur.render.seconds is number and cur.render.seconds > 0 %}<span class="badge">{{ t("player.took", time=dur(cur.render.seconds)) }}</span>{% endif %}

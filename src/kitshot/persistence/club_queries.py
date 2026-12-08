@@ -30,6 +30,7 @@ from kitshot.persistence.player_queries import (
     _JOINS,
     _LATEST_JOB,
     _OLD_KIT,
+    KitRanks,
     _count_from,
     _decode_player,
     _kit_args,
@@ -275,7 +276,7 @@ def tab_counts(conn: sqlite3.Connection, career_id: int) -> dict[str, TabCount]:
 
 
 def club_summary(
-    conn: sqlite3.Connection, career_id: int, kit_ranks: dict[int, int] | None = None
+    conn: sqlite3.Connection, career_id: int, kit_ranks: KitRanks = None
 ) -> ClubSummary:
     """Applied, queued (or running), unapplied, in Review and old-kit members of my club."""
     managed = managed_club_id(conn, career_id)
@@ -292,9 +293,7 @@ def club_summary(
     return ClubSummary(*(int(v) for v in row))
 
 
-def _roster_where(
-    f: ClubFilter, managed: int | None, kit_ranks: dict[int, int] | None
-) -> tuple[str, list[Any]]:
+def _roster_where(f: ClubFilter, managed: int | None, kit_ranks: KitRanks) -> tuple[str, list[Any]]:
     clauses = [_BASE, _tab_conditions(managed)[f.tab]]
     args: list[Any] = []
     if f.q:
@@ -311,7 +310,7 @@ def _roster_where(
 
 
 def club_roster(
-    conn: sqlite3.Connection, career_id: int, f: ClubFilter, kit_ranks: dict[int, int] | None = None
+    conn: sqlite3.Connection, career_id: int, f: ClubFilter, kit_ranks: KitRanks = None
 ) -> list[dict[str, Any]]:
     """The tab's members matching the filter, sorted (the unique ID breaks ties)."""
     managed = managed_club_id(conn, career_id)
@@ -328,7 +327,7 @@ def roster_membership(
     career_id: int,
     f: ClubFilter,
     uid: int,
-    kit_ranks: dict[int, int] | None = None,
+    kit_ranks: KitRanks = None,
 ) -> tuple[int, bool]:
     """Return the filtered roster size and whether a changed row still belongs in it."""
     where, args = _roster_where(f, managed_club_id(conn, career_id), kit_ranks)
@@ -340,7 +339,7 @@ def roster_membership(
 
 
 def club_member(
-    conn: sqlite3.Connection, career_id: int, uid: int, kit_ranks: dict[int, int] | None = None
+    conn: sqlite3.Connection, career_id: int, uid: int, kit_ranks: KitRanks = None
 ) -> dict[str, Any] | None:
     """One person's row as the roster shows it (after a toggle); `tab` is None for someone
     who is not a present, in-scope member of any tab. None for an unknown person."""
@@ -365,9 +364,7 @@ def tab_uids(conn: sqlite3.Connection, career_id: int, tab: str) -> list[int]:
     return [r[0] for r in rows]
 
 
-def old_kit_uids(
-    conn: sqlite3.Connection, career_id: int, kit_ranks: dict[int, int] | None = None
-) -> list[int]:
+def old_kit_uids(conn: sqlite3.Connection, career_id: int, kit_ranks: KitRanks = None) -> list[int]:
     """My club's members whose current picture has older kit info and can be redrawn: the
     Old kit callout's Redraw (`redraw-old-kit`)."""
     managed = managed_club_id(conn, career_id)

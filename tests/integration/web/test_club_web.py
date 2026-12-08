@@ -1291,3 +1291,194 @@ def test_manual_policy_withdraws_pack_and_history_restores_it(env: Env) -> None:
             syncer.join(5)
             assert_published(expected)
     assert env.one("SELECT COUNT(*) FROM images WHERE unique_id = ?", uid) == initial_images
+
+
+# --- My Club kit editor (FEAT-019) -------------------------------------------------------------
+
+SASH_FORM = {
+    "home.pattern": "sash",
+    "home.shirt1": "purple",
+    "home.shirt2": "yellow",
+    "home.trim": "white",
+    "home.shorts": "black",
+    "gk.pattern": "plain",
+    "gk.shirt1": "orange",
+    "gk.gloves": "white",
+}
+
+
+def _save_kit(env: Env, fields: dict[str, str], action: str = "save"):
+    return env.client.post(
+        "/club/kit",
+        data={"career_id": str(env.career_id), "next": "/club", "action": action, **fields},
+        headers={"Accept": "application/json"},
+    )
+
+
+def _custom_kits(env: Env) -> Path:
+    return env.settings.paths.data_dir / "custom-kits.json"
+
+
+def test_club_page_renders_the_kit_editor_and_previews(env: Env) -> None:
+    page = env.client.get("/club").text
+    form = re.search(r"<form method=\"post\" action=\"/club/kit\".*?</form>", page, re.DOTALL)
+    assert form is not None
+    editor = form[0]
+    for part in ("home", "gk"):
+        assert f'data-kit-preview="{part}"' in editor
+        assert '<svg class="kit-preview"' in editor
+        assert f'name="{part}.pattern"' in editor
+        for n in (1, 2, 3):
+            assert f'name="{part}.shirt{n}"' in editor
+        assert f'name="{part}.trim"' in editor
+    assert 'name="home.shorts"' in editor and 'name="gk.gloves"' in editor
+    assert 'name="home.gloves"' not in editor and 'name="gk.shorts"' not in editor
+    counts = json.loads(unescape(re.search(r'data-kit-counts="([^"]*)"', editor)[1]))
+    assert counts["sash"] == [2, 3] and counts["plain"] == [1, 1] and counts["hoops"] == [2, 2]
+    assert (
+        'value="mixed"' not in re.search(r'name="home.pattern".*?</select>', editor, re.DOTALL)[0]
+    )
+    assert 'value="reset"' not in editor  # nothing to reset yet
+    assert 'data-kit-source="custom"' not in page
+
+
+def test_saving_and_resetting_the_kit_flags_old_portraits_without_queueing(env: Env) -> None:
+    install_club_kit(env)  # FM27's database gives My Club a plain white shirt
+    env.drain(limit=30)
+    drawn = env.one(
+        "SELECT COUNT(*) FROM images WHERE career_id = ? AND is_current = 1", env.career_id
+    )
+    assert drawn > 0
+    assert "data-old-kit-banner" not in env.client.get("/club").text
+    jobs = env.one("SELECT COUNT(*) FROM jobs")
+
+    reply = _save_kit(env, SASH_FORM)
+    assert reply.status_code == 200, reply.text
+    body = reply.json()
+    assert body["ok"] and body["reload"]
+    assert body["message"].startswith("Saved My Club's kit.")
+    assert body["kit"]["source"] == "custom" and body["kit"]["home_pattern"] == "sash"
+    assert env.one("SELECT COUNT(*) FROM jobs") == jobs  # nothing queued by itself
+    stored = json.loads(_custom_kits(env).read_text(encoding="utf-8"))
+    assert stored["clubs"][str(MY_CLUB)]["home"] == {
+        "shirt": ["purple", "yellow"],
+        "pattern": "sash",
+        "trim": "white",
+        "shorts": "black",
+    }
+    old = body["summary_counts"]["old_kit"]
+    assert old > 0
+    page = env.client.get("/club").text
+    assert 'data-kit-source="custom"' in page and "My Club kit" in page
+    assert 'value="reset"' in page
+    assert "data-old-kit-banner" in page
+    assert _save_kit(env, SASH_FORM).json()["message"] == "The kit is unchanged."
+
+    # Redraw: the new pictures wear the custom kit in their prompts and leave Old kit.
+    redraw = env.client.post(
+        "/club/action",
+        data={"career_id": str(env.career_id), "action": "redraw-old-kit"},
+        headers={"Accept": "application/json"},
+    )
+    assert redraw.json()["ok"]
+    env.drain(limit=60)
+    assert env.client.get("/club?status=old_kit").text.count("data-club-row ") == 0
+    assert "data-old-kit-banner" not in env.client.get("/club").text
+    prompt = env.one("SELECT prompt FROM images WHERE unique_id = ? AND is_current = 1", FT_APPLIED)
+    assert "purple" in prompt and "sash" in prompt
+    assert (
+        env.one(
+            "SELECT json_extract(render, '$.kit_source') || ' ' || json_extract(render, '$.kit_signature')"
+            " FROM images WHERE unique_id = ? AND is_current = 1",
+            FT_APPLIED,
+        )
+        == "custom home|purple+yellow|sash|trim=white|shorts=black"
+    )
+    assert "(My Club kit)" in env.client.get(f"/players/{FT_APPLIED}").text
+
+    # Editing the custom kit again flags them once more; still nothing is queued.
+    jobs = env.one("SELECT COUNT(*) FROM jobs")
+    edited = _save_kit(env, {**SASH_FORM, "home.trim": ""}).json()
+    assert edited["ok"] and edited["summary_counts"]["old_kit"] == old
+    assert env.one("SELECT COUNT(*) FROM jobs") == jobs
+
+    # Reset: back to FM27's kit; pictures drawn in the custom kit are old again.
+    reset = _save_kit(env, {}, action="reset").json()
+    assert reset["ok"] and reset["message"] == "My Club's kit is automatic again."
+    assert reset["kit"]["source"] == "game_db"
+    assert reset["summary_counts"]["old_kit"] == old
+    assert env.one("SELECT COUNT(*) FROM jobs") == jobs
+    assert not _custom_kits(env).exists()
+    assert _save_kit(env, {}, action="reset").json()["message"] == "The kit is unchanged."
+    page = env.client.get("/club").text
+    assert 'data-kit-source="game_db"' in page and 'value="reset"' not in page
+
+
+def test_only_the_changed_kit_marks_its_pictures_old(env: Env) -> None:
+    _save_kit(env, SASH_FORM)
+    env.drain(limit=30)
+    assert "data-old-kit-banner" not in env.client.get("/club").text
+    assert (
+        env.one(
+            "SELECT COUNT(*) FROM images WHERE is_current = 1"
+            " AND json_extract(render, '$.kit_source') = 'custom'"
+        )
+        > 0
+    )
+    # No goalkeeper in this squad: a goalkeeper-only change leaves every portrait current.
+    reply = _save_kit(env, {**SASH_FORM, "gk.shirt1": "green"}).json()
+    assert reply["ok"] and reply["summary_counts"]["old_kit"] == 0
+    reply = _save_kit(env, {**SASH_FORM, "home.shorts": ""}).json()
+    assert reply["summary_counts"]["old_kit"] > 0
+
+
+@pytest.mark.parametrize(
+    ("fields", "problem"),
+    [
+        ({"home.shirt2": ""}, "this pattern needs a different number of shirt colours."),
+        ({"home.shirt2": "purple"}, "each shirt colour can be chosen only once."),
+        ({"home.shirt1": "rainbow"}, "choose colours from the list."),
+        ({"home.pattern": "zigzag"}, "choose a pattern from the list."),
+        ({"gk.pattern": "hoops"}, "this pattern needs a different number of shirt colours."),
+    ],
+)
+def test_bad_kits_are_refused_and_keep_the_saved_kit(
+    env: Env, fields: dict[str, str], problem: str
+) -> None:
+    assert _save_kit(env, SASH_FORM).status_code == 200
+    before = _custom_kits(env).read_bytes()
+    jobs = env.one("SELECT COUNT(*) FROM jobs")
+    reply = _save_kit(env, {**SASH_FORM, **fields})
+    assert reply.status_code == 400
+    kit = "GK" if any(k.startswith("gk.") for k in fields) else "Home"
+    assert reply.json()["error"] == f"The {kit} kit was not saved: {problem}"
+    assert _custom_kits(env).read_bytes() == before
+    assert env.one("SELECT COUNT(*) FROM jobs") == jobs
+
+
+def test_kit_form_without_javascript_redirects_with_a_message(env: Env) -> None:
+    reply = env.client.post(
+        "/club/kit",
+        data={"career_id": str(env.career_id), "next": "/club", "action": "save", **SASH_FORM},
+        follow_redirects=False,
+    )
+    assert reply.status_code == 303
+    assert reply.headers["location"].startswith("/club?msg=")
+    bad = env.client.post(
+        "/club/kit",
+        data={"career_id": str(env.career_id), "next": "/club", **SASH_FORM, "home.shirt2": ""},
+        follow_redirects=False,
+    )
+    assert bad.status_code == 303 and bad.headers["location"].startswith("/club?err=")
+
+
+def test_the_kit_editor_is_translated(env: Env) -> None:
+    page = env.client.get("/club", headers=KOREAN_WINDOWS).text
+    assert "유니폼 편집" in page and "유니폼 저장" in page
+    reply = env.client.post(
+        "/club/kit",
+        data={"career_id": str(env.career_id), "next": "/club", **SASH_FORM, "home.shirt2": ""},
+        headers={**KOREAN_WINDOWS, "Accept": "application/json"},
+    )
+    assert reply.status_code == 400
+    assert reply.json()["error"].startswith("홈 유니폼을 저장하지 않았습니다")

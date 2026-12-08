@@ -1088,6 +1088,23 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .kit-c-grey { background: var(--kit-grey); }
 .kit-c-pink { background: var(--kit-pink); }
 .kit-sep { width: 1px; height: 14px; background: var(--line); }
+.club-kit-editor { padding: 6px 12px; margin-bottom: 8px; }
+.club-kit-editor > summary { margin: 0; }
+.club-kit-editor[open] > summary { margin-bottom: 8px; color: var(--fg); }
+.kit-editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+.kit-editor-part { display: flex; gap: 12px; align-items: flex-start; margin: 0;
+                   border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.kit-editor-part legend { padding: 0 4px; font-weight: 600; }
+.kit-preview { flex: none; width: 96px; height: 117px; }
+.kit-preview .kit-outline > * { fill: none; stroke: var(--muted); stroke-width: 1; stroke-linejoin: round; }
+.kit-preview .kit-collar { fill: none; stroke-width: 3.5; stroke-linecap: round; }
+.kit-preview [data-kit-extra] { stroke: var(--muted); stroke-width: 1; }
+.kit-preview .kit-unknown { fill: none; stroke-dasharray: 3 2; }
+.kit-editor-fields { display: grid; gap: 6px; min-width: 0; }
+.kit-editor-fields label, .kit-editor-shirt { display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+.kit-editor-shirt { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 4px; }
+.kit-editor-shirt > span { grid-column: 1 / -1; }
+.kit-editor-fields select { min-width: 0; }
 .club-summary-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .club-chip { text-decoration: none; border: 1px solid transparent; }
 .club-chip:hover, .club-filter-chip:hover { border-color: var(--accent); text-decoration: none; }

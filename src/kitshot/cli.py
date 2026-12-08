@@ -72,6 +72,7 @@ from kitshot.setup import operations as setup_operations
 
 _TIER_NAMES = {0: "manual", 1: "A, my club", 2: "A", 3: "B", 4: "C"}
 KIT_SOURCE_NOTES = {
+    "custom": " (My Club kit)",
     "table": "",
     "game": "",
     "catalog": " (colours from FM27's kit image)",

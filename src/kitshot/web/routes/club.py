@@ -15,7 +15,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, QueryParams
 
 from kitshot.core.job_records import Career
+from kitshot.core.kit_values import KIT_ERROR_CODES, ClubKits, KitError, parse_kit
 from kitshot.core.settings_values import MY_CLUB_TIER_CHOICES, Settings
+from kitshot.datasource import custom_kits
 from kitshot.i18n import Translator
 from kitshot.persistence import club_queries, photo_index, publication
 from kitshot.persistence.jobs import load_career
@@ -56,6 +58,54 @@ CLUB_POLICY_KEYS = frozenset(
 
 type _Reply = tuple[int, dict[str, Any]]
 
+KIT_PARTS = (("home", False), ("gk", True))
+"""The kit editor's field prefixes, and whether each is the goalkeeper's kit."""
+
+
+class KitFormError(Exception):
+    def __init__(self, part: str, error: KitError) -> None:
+        super().__init__(str(error))
+        self.part = part
+        self.error = error
+
+
+def _kit_part(form: FormData, prefix: str, goalkeeper: bool) -> dict[str, Any]:
+    """One kit's fields as parse_kit reads them; an empty choice leaves a colour out."""
+
+    def value(name: str) -> str:
+        return str(form.get(f"{prefix}.{name}") or "").strip().lower()
+
+    data: dict[str, Any] = {
+        "shirt": [c for c in (value(f"shirt{n}") for n in (1, 2, 3)) if c],
+        "pattern": value("pattern") or "plain",
+    }
+    for key in ("trim", "gloves" if goalkeeper else "shorts"):
+        if value(key):
+            data[key] = value(key)
+    return data
+
+
+def parse_kit_form(form: FormData) -> ClubKits:
+    """The kit editor's home and goalkeeper kits, checked against the kit vocabulary."""
+    kits = {}
+    for prefix, goalkeeper in KIT_PARTS:
+        try:
+            kits[prefix] = parse_kit(
+                f"{prefix} kit",
+                _kit_part(form, prefix, goalkeeper),
+                goalkeeper=goalkeeper,
+                shorts_required=False,
+            )
+        except KitError as exc:
+            raise KitFormError(prefix, exc) from exc
+    return ClubKits(home=kits["home"], goalkeeper=kits["gk"])
+
+
+def kit_error_text(exc: KitFormError, t: Translator) -> str:
+    code = exc.error.code if exc.error.code in KIT_ERROR_CODES else "invalid"
+    kit = t("club.kit_home" if exc.part == "home" else "club.kit_gk")
+    return t("msg.club.kit_invalid", kit=kit, problem=t(f"club.kit_error.{code}"))
+
 
 def _tab_counts_json(counts: dict[str, club_queries.TabCount]) -> dict[str, dict[str, int]]:
     return {tab: {"applied": tc.applied, "total": tc.total} for tab, tc in counts.items()}
@@ -72,7 +122,9 @@ def _summary_json(summary: club_queries.ClubSummary) -> dict[str, int]:
     }
 
 
-def _counts(conn: sqlite3.Connection, career_id: int, ranks: dict[int, int]) -> dict[str, Any]:
+def _counts(
+    conn: sqlite3.Connection, career_id: int, ranks: club_queries.KitRanks
+) -> dict[str, Any]:
     return {
         "tab_counts": _tab_counts_json(club_queries.tab_counts(conn, career_id)),
         "summary_counts": _summary_json(club_queries.club_summary(conn, career_id, ranks)),
@@ -143,7 +195,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         conn: sqlite3.Connection,
         career: Career,
         member: dict[str, Any],
-        ranks: dict[int, int],
+        ranks: club_queries.KitRanks,
         back: str,
         t: Translator,
     ) -> dict[str, Any]:
@@ -217,6 +269,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             f=f,
             club_name=club_name,
             kit=kit,
+            kit_editor=queries.kit_editor(),
             tabs=tabs,
             summary=summary,
             rows=rows,
@@ -426,5 +479,53 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             }
 
         return await _answer(request, form, save)
+
+    @router.post("/club/kit")
+    async def club_kit(request: Request) -> Response:
+        """Save or reset the managed club's kit (data/custom-kits.json). Nothing is queued:
+        portraits in another design show under Old kit until the user redraws them."""
+        form = await form_of(request)
+        action = str(form.get("action") or "save").strip().lower()
+
+        def edit(
+            conn: sqlite3.Connection, career: Career, t: Translator, _back: str | None
+        ) -> _Reply:
+            managed = club_queries.managed_club(conn, career.id)
+            if managed is None:
+                return 400, {"ok": False, "error": t("msg.club.kit_no_club")}
+            club_id = managed[0]
+            settings = settings_now(conn)
+            data_dir = settings.paths.data_dir
+            try:
+                if action == "reset":
+                    changed = custom_kits.remove_custom_kit(data_dir, club_id)
+                    message = t("msg.club.kit_reset" if changed else "msg.club.kit_unchanged")
+                elif action == "save":
+                    try:
+                        kits = parse_kit_form(form)
+                    except KitFormError as exc:
+                        return 400, {"ok": False, "error": kit_error_text(exc, t)}
+                    changed = custom_kits.save_custom_kit(data_dir, club_id, kits)
+                    message = t("msg.club.kit_saved" if changed else "msg.club.kit_unchanged")
+                else:
+                    raise ManualError(f"unknown action {action!r}")
+            except (OSError, KitError) as exc:
+                logger.exception("saving My Club's kit failed")
+                return 500, {
+                    "ok": False,
+                    "error": t("msg.club.kit_not_saved", error=problem_line(str(exc), t)),
+                }
+            if changed:
+                logger.info("My Club kit for club %s: %s", club_id, action)
+            return 200, {
+                "ok": True,
+                "changed": False,  # nothing is queued, so the worker need not wake
+                "reload": changed,
+                "message": message,
+                "kit": queries.managed_club_kit(club_id, settings),
+                **_counts(conn, career.id, queries.old_kit_ranks(conn, career.id, settings)),
+            }
+
+        return await _answer(request, form, edit)
 
     return router

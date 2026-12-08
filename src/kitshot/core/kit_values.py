@@ -7,9 +7,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-type KitSource = Literal["table", "game", "catalog", "bundled", "fallback"]
-"""Where a kit came from: config/kits.toml, FM27's own database (`game`), the kit catalog (a
-probe report on this PC), the bundled catalog, or the fallback kit."""
+type KitSource = Literal["custom", "table", "game", "catalog", "bundled", "fallback"]
+"""Where a kit came from: the user's My Club kit (`custom`, data/custom-kits.json),
+config/kits.toml, FM27's own database (`game`), the kit catalog (a probe report on this PC),
+the bundled catalog, or the fallback kit."""
 
 type RGB = tuple[int, int, int]
 
@@ -129,8 +130,25 @@ def families(colours: tuple[str, ...]) -> frozenset[str]:
     return frozenset(f for c in colours for f in COLOURS[c].families)
 
 
+KIT_ERROR_CODES = (
+    "invalid",
+    "keys",
+    "shirt",
+    "colour",
+    "pattern",
+    "count",
+    "duplicate",
+    "shorts",
+)
+"""Why a kit was refused, for the pages' wording (`club.kit_error.<code>`)."""
+
+
 class KitError(ValueError):
-    """config/kits.toml has an entry the vocabulary does not cover."""
+    """A kit entry the vocabulary does not cover; `code` is one of KIT_ERROR_CODES."""
+
+    def __init__(self, message: str, code: str = "invalid") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +250,25 @@ class Kit:
         """Ranking only: each shirt colour to the tags that show it was drawn."""
         return {f"shirt colour {i}": g for i, g in enumerate(self.shirt_tag_groups(), 1)}
 
+    def signature(self) -> str:
+        """Everything that changes how the kit is drawn, as stable text: stored with each
+        picture so a changed My Club kit can tell which pictures show an older design."""
+        role = "gk" if self.goalkeeper else "home"
+        extra = f"gloves={self.gloves or ''}" if self.goalkeeper else f"shorts={self.shorts or ''}"
+        return f"{role}|{'+'.join(self.shirt)}|{self.pattern}|trim={self.trim or ''}|{extra}"
+
+    def data(self) -> dict[str, Any]:
+        """The kit as parse_kit reads it back (data/custom-kits.json)."""
+        data: dict[str, Any] = {"shirt": list(self.shirt), "pattern": self.pattern}
+        if self.trim:
+            data["trim"] = self.trim
+        if self.goalkeeper:
+            if self.gloves:
+                data["gloves"] = self.gloves
+        elif self.shorts:
+            data["shorts"] = self.shorts
+        return data
+
     def describe(self) -> str:
         shirt = join_and(list(self.shirt))
         text = f"{shirt} {self.pattern}" if self.pattern not in ("plain", "mixed") else shirt
@@ -244,6 +281,13 @@ class Kit:
 class ClubKits:
     home: Kit
     goalkeeper: Kit
+
+    def signatures(self) -> tuple[str, str]:
+        """The home and goalkeeper kits' signatures (Kit.signature)."""
+        return self.home.signature(), self.goalkeeper.signature()
+
+    def data(self) -> dict[str, Any]:
+        return {"home": self.home.data(), "goalkeeper": self.goalkeeper.data()}
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,10 +302,12 @@ class KitTable:
     """Clubs whose colours the bundled catalog has, by unique club ID."""
     report_first: bool = False
     """The probe report is newer than the bundle, so its estimates come before the bundle's."""
+    custom: Mapping[int, ClubKits] = field(default_factory=dict)
+    """Clubs whose kits the user set on My Club (data/custom-kits.json): before all else."""
 
     def kit_for(self, club_id: int | None, goalkeeper: bool) -> tuple[Kit, KitSource]:
-        """The kit to draw and where it came from: the table, FM27's database, the catalog, the
-        bundle or the fallback.
+        """The kit to draw and where it came from: the user's custom kit, the table, FM27's
+        database, the catalog, the bundle or the fallback.
 
         Staff, goalkeeping coaches included, take the home kit: its colours dress them.
         """
@@ -274,43 +320,63 @@ class KitTable:
         if not self.report_first:
             estimates.reverse()
         if club_id is not None:
-            for found, where in ((self.clubs, "table"), (self.game, "game"), *estimates):
+            sources: list[tuple[Mapping[int, ClubKits], KitSource]] = [
+                (self.custom, "custom"),
+                (self.clubs, "table"),
+                (self.game, "game"),
+            ]
+            for found, where in (*sources, *estimates):
                 if club_id in found:
                     kits, source = found[club_id], where
                     break
         return (kits.goalkeeper if goalkeeper else kits.home), source
 
+    def signature_for(self, club_id: int | None, goalkeeper: bool) -> str:
+        """The signature of the kit kit_for gives."""
+        return self.kit_for(club_id, goalkeeper)[0].signature()
+
 
 def _colour(where: str, value: Any) -> str:
-    if value not in COLOURS:
-        raise KitError(f"{where}: unknown colour {value!r}; use one of {', '.join(COLOURS)}")
+    if not isinstance(value, str) or value not in COLOURS:
+        raise KitError(
+            f"{where}: unknown colour {value!r}; use one of {', '.join(COLOURS)}", "colour"
+        )
     return value
 
 
-def parse_kit(where: str, data: Mapping[str, Any], *, goalkeeper: bool) -> Kit:
+def parse_kit(
+    where: str, data: Mapping[str, Any], *, goalkeeper: bool, shorts_required: bool = True
+) -> Kit:
+    """One kit. config/kits.toml requires the home kit's shorts; a My Club kit
+    (`shorts_required=False`) may leave them unknown, as FM27's database does."""
+    if not isinstance(data, Mapping):
+        raise KitError(f"{where}: a kit is a table of keys", "keys")
     allowed = {"shirt", "pattern", "trim"} | ({"gloves"} if goalkeeper else {"shorts"})
     unknown = set(data) - allowed
     if unknown:
-        raise KitError(f"{where}: unknown keys {sorted(unknown)}")
+        raise KitError(f"{where}: unknown keys {sorted(unknown)}", "keys")
     shirt = data.get("shirt")
     if not isinstance(shirt, list) or not 1 <= len(shirt) <= 3:
-        raise KitError(f"{where}: 'shirt' must list one to three colours")
+        raise KitError(f"{where}: 'shirt' must list one to three colours", "shirt")
     shirt_t = tuple(_colour(f"{where}.shirt", x) for x in shirt)
     pattern = data.get("pattern", "plain")
-    if pattern not in PATTERNS:
-        raise KitError(f"{where}: unknown pattern {pattern!r}; use one of {', '.join(PATTERNS)}")
+    if not isinstance(pattern, str) or pattern not in PATTERNS:
+        raise KitError(
+            f"{where}: unknown pattern {pattern!r}; use one of {', '.join(PATTERNS)}", "pattern"
+        )
     fewest, most = PATTERNS[pattern]
     if not fewest <= len(shirt_t) <= most:
         counts = {1: "one", 2: "two", 3: "three"}
         need = counts[fewest] if fewest == most else f"{counts[fewest]} or {counts[most]}"
         raise KitError(
-            f"{where}: pattern {pattern!r} needs {need} shirt colour{'s' if most > 1 else ''}"
+            f"{where}: pattern {pattern!r} needs {need} shirt colour{'s' if most > 1 else ''}",
+            "count",
         )
     if len(set(shirt_t)) < len(shirt_t):
-        raise KitError(f"{where}: a shirt colour is listed twice")
+        raise KitError(f"{where}: a shirt colour is listed twice", "duplicate")
     shorts = data.get("shorts")
-    if not goalkeeper and shorts is None:
-        raise KitError(f"{where}: 'shorts' is required")
+    if not goalkeeper and shorts is None and shorts_required:
+        raise KitError(f"{where}: 'shorts' is required", "shorts")
     return Kit(
         shirt=shirt_t,
         pattern=pattern,
@@ -321,14 +387,23 @@ def parse_kit(where: str, data: Mapping[str, Any], *, goalkeeper: bool) -> Kit:
     )
 
 
-def _club_kits(where: str, data: Mapping[str, Any]) -> ClubKits:
+def _club_kits(where: str, data: Mapping[str, Any], *, shorts_required: bool = True) -> ClubKits:
+    if not isinstance(data, Mapping):
+        raise KitError(f"{where}: needs exactly 'home' and 'goalkeeper'", "keys")
     unknown = set(data) - {"home", "goalkeeper"}
     if unknown or "home" not in data or "goalkeeper" not in data:
-        raise KitError(f"{where}: needs exactly 'home' and 'goalkeeper'")
+        raise KitError(f"{where}: needs exactly 'home' and 'goalkeeper'", "keys")
     return ClubKits(
-        home=parse_kit(f"{where}.home", data["home"], goalkeeper=False),
+        home=parse_kit(
+            f"{where}.home", data["home"], goalkeeper=False, shorts_required=shorts_required
+        ),
         goalkeeper=parse_kit(f"{where}.goalkeeper", data["goalkeeper"], goalkeeper=True),
     )
+
+
+def parse_custom_kit(data: Mapping[str, Any]) -> ClubKits:
+    """One club's My Club kits: as config/kits.toml's, but the shorts may be unknown."""
+    return _club_kits("custom kit", data, shorts_required=False)
 
 
 def parse_kits(data: Mapping[str, Any]) -> KitTable:
@@ -340,6 +415,32 @@ def parse_kits(data: Mapping[str, Any]) -> KitTable:
             raise KitError(f"clubs.{key}: club keys are the game's unique club IDs")
         clubs[int(key)] = _club_kits(f"clubs.{key}", value)
     return KitTable(clubs=clubs, fallback=_club_kits("fallback", data["fallback"]))
+
+
+CUSTOM_KITS_FORMAT = 1
+
+
+def parse_custom_kits(data: Mapping[str, Any]) -> dict[int, ClubKits]:
+    """The user's My Club kits (data/custom-kits.json), by unique club ID."""
+    if data.get("format") != CUSTOM_KITS_FORMAT:
+        raise KitError(f"custom kits: format {data.get('format')!r}, not {CUSTOM_KITS_FORMAT}")
+    clubs_data = data.get("clubs", {})
+    if not isinstance(clubs_data, Mapping):
+        raise KitError("custom kits: 'clubs' is not a table")
+    clubs: dict[int, ClubKits] = {}
+    for key, value in clubs_data.items():
+        if not str(key).isdigit():
+            raise KitError(f"custom kits: club {key}: keys are the game's unique club IDs")
+        clubs[int(key)] = _club_kits(f"custom kits: club {key}", value, shorts_required=False)
+    return clubs
+
+
+def custom_kits_data(clubs: Mapping[int, ClubKits]) -> dict[str, Any]:
+    """What parse_custom_kits reads back."""
+    return {
+        "format": CUSTOM_KITS_FORMAT,
+        "clubs": {str(club): kits.data() for club, kits in sorted(clubs.items())},
+    }
 
 
 def keeper_colour(home: Kit) -> str:

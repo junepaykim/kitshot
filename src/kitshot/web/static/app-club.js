@@ -257,3 +257,313 @@ function initClubPolicy(page, { rowActions, onSaved, onError, reload = () => loc
     savePolicy(e.target);
   });
 }
+
+// My Club kit editor (/club): keep each kit's shirt colours within its pattern's counts without
+// repeats, redraw the inline SVG previews as choices change, and save or reset over fetch.
+(function clubKitEditor() {
+  const form = document.querySelector("[data-kit-form]");
+  if (!form) return;
+  const counts = JSON.parse(form.dataset.kitCounts || "{}");
+  const NS = "http://www.w3.org/2000/svg";
+  const paint = (c) => `var(--kit-${c})`;
+
+  const field = (part, name) => part.querySelector(`[name="${CSS.escape(part.dataset.kitPart + "." + name)}"]`);
+  const shirtSelects = (part) => [1, 2, 3].map((n) => field(part, "shirt" + n));
+
+  // Disable colours past the pattern's most, fill colours up to its fewest, and hide repeats.
+  function syncCounts(part) {
+    const pattern = field(part, "pattern").value;
+    const [fewest, most] = counts[pattern] || [1, 3];
+    const selects = shirtSelects(part);
+    selects.forEach((sel, i) => {
+      sel.disabled = i >= most;
+      if (sel.disabled) sel.value = "";
+    });
+    const taken = () => selects.filter((s) => !s.disabled && s.value).map((s) => s.value);
+    selects.forEach((sel, i) => {
+      if (i < fewest && !sel.value) {
+        const free = Array.from(sel.options).find((o) => o.value && !taken().includes(o.value));
+        if (free) sel.value = free.value;
+      }
+    });
+    selects.forEach((sel, i) => {
+      sel.required = i < fewest;
+      const others = selects.filter((s) => s !== sel && !s.disabled).map((s) => s.value);
+      for (const o of sel.options) o.disabled = Boolean(o.value) && others.includes(o.value);
+      const empty = Array.from(sel.options).find((o) => !o.value);
+      if (empty) empty.disabled = i < fewest;
+    });
+  }
+
+  function shape(tag, attrs, colour) {
+    const el = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    if (colour) el.style.fill = paint(colour);
+    return el;
+  }
+  const rect = (x, y, width, height, c) => shape("rect", { x, y, width, height }, c);
+  const poly = (points, c) => shape("polygon", { points }, c);
+
+  function patternShapes(pattern, cs, sleeves) {
+    const [c0, c1, c2] = cs;
+    const out = [rect(0, 0, 100, 100, c0)];
+    switch (pattern) {
+      case "stripes":  // centred on the body colour, cycling through every shirt colour
+        for (let i = 0, x = -2; x < 100; i++, x += 8) out.push(rect(x, 0, 8, 100, cs[i % cs.length]));
+        break;
+      case "hoops":
+        for (let i = 0, y = 0; y < 100; i++, y += 10) out.push(rect(0, y, 100, 10, cs[i % 2]));
+        break;
+      case "sleeves":
+        sleeves.forEach((points) => out.push(poly(points, c1)));
+        break;
+      case "two-tone":
+        out.push(rect(50, 0, 50, 100, c1));
+        break;
+      case "mixed":
+        out.push(rect(0, 58, 100, 42, c1));
+        break;
+      case "pinstripes":
+        for (let x = 4; x < 100; x += 6) out.push(rect(x, 0, 1.2, 100, c1));
+        break;
+      case "thin-hoops":
+        for (let y = 10; y < 100; y += 7) out.push(rect(0, y, 100, 1.4, c1));
+        break;
+      case "checks":
+        for (let x = 0; x < 100; x += 10) {
+          for (let y = 0; y < 100; y += 10) if ((x + y) % 20) out.push(rect(x, y, 10, 10, c1));
+        }
+        break;
+      case "centre-stripe":
+        out.push(rect(41, 0, 18, 100, c1));
+        break;
+      case "sash":
+        if (c2) out.push(poly("18,4 26,4 76,100 68,100", c1), poly("26,4 34,4 84,100 76,100", c2));
+        else out.push(poly("18,4 34,4 84,100 68,100", c1));
+        break;
+      case "band":
+        if (c2) out.push(rect(0, 34, 100, 7, c1), rect(0, 41, 100, 7, c2));
+        else out.push(rect(0, 34, 100, 14, c1));
+        break;
+      case "chevron":
+        out.push(poly("20,24 50,50 80,24 80,36 50,62 20,36", c1));
+        break;
+      case "cross":
+        out.push(rect(44, 8, 12, 88, c1), rect(0, 34, 100, 12, c1));
+        break;
+    }
+    return out;
+  }
+
+  function draw(part) {
+    const svg = part.querySelector("[data-kit-preview]");
+    if (!svg) return;
+    const cs = shirtSelects(part).filter((s) => !s.disabled && s.value).map((s) => s.value);
+    if (!cs.length) return;
+    const sleeves = Array.from(svg.querySelectorAll("clipPath polygon")).map((p) => p.getAttribute("points"));
+    const fill = svg.querySelector("[data-kit-fill]");
+    fill.replaceChildren(...patternShapes(field(part, "pattern").value, cs, sleeves));
+    const trim = field(part, "trim").value;
+    svg.querySelector("[data-kit-collar]").style.stroke = paint(trim || cs[0]);
+    const gloves = svg.querySelector('[data-kit-extra="gloves"]');
+    if (gloves) {
+      const c = field(part, "gloves").value || "black";
+      gloves.querySelectorAll("circle").forEach((el) => { el.style.fill = paint(c); });
+    }
+    const shorts = svg.querySelector('[data-kit-extra="shorts"]');
+    if (shorts) {
+      const c = field(part, "shorts").value;
+      shorts.classList.toggle("kit-unknown", !c);
+      shorts.style.fill = c ? paint(c) : "";
+    }
+  }
+
+  const parts = Array.from(form.querySelectorAll("[data-kit-part]"));
+  parts.forEach((part) => { syncCounts(part); draw(part); });
+  form.addEventListener("change", (e) => {
+    const part = e.target.closest("[data-kit-part]");
+    if (!part) return;
+    syncCounts(part);
+    draw(part);
+  });
+
+  const status = form.querySelector("[data-kit-status]");
+  const say = (message, tone = "") => {
+    if (!status) return;
+    status.textContent = message;
+    status.className = tone ? "save-status small " + tone : "save-status small";
+  };
+  let saving = false;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    saving = true;
+    const body = new FormData(form);
+    body.set("action", e.submitter?.value || "save");
+    say(text("js.saving"));
+    try {
+      const data = await submitJsonForm(form, body);
+      say(data.message, "ok");
+      if (data.reload) location.reload();
+    } catch (err) {
+      say(err.message, "bad");
+    } finally {
+      saving = false;
+    }
+  });
+})();
+
+// My Club kit editor (/club): keep each kit's shirt colours within its pattern's counts without
+// repeats, redraw the inline SVG previews as choices change, and save or reset over fetch.
+(function clubKitEditor() {
+  const form = document.querySelector("[data-kit-form]");
+  if (!form) return;
+  const counts = JSON.parse(form.dataset.kitCounts || "{}");
+  const NS = "http://www.w3.org/2000/svg";
+  const paint = (c) => `var(--kit-${c})`;
+
+  const field = (part, name) => part.querySelector(`[name="${CSS.escape(part.dataset.kitPart + "." + name)}"]`);
+  const shirtSelects = (part) => [1, 2, 3].map((n) => field(part, "shirt" + n));
+
+  // Disable colours past the pattern's most, fill colours up to its fewest, and hide repeats.
+  function syncCounts(part) {
+    const pattern = field(part, "pattern").value;
+    const [fewest, most] = counts[pattern] || [1, 3];
+    const selects = shirtSelects(part);
+    selects.forEach((sel, i) => {
+      sel.disabled = i >= most;
+      if (sel.disabled) sel.value = "";
+    });
+    const taken = () => selects.filter((s) => !s.disabled && s.value).map((s) => s.value);
+    selects.forEach((sel, i) => {
+      if (i < fewest && !sel.value) {
+        const free = Array.from(sel.options).find((o) => o.value && !taken().includes(o.value));
+        if (free) sel.value = free.value;
+      }
+    });
+    selects.forEach((sel, i) => {
+      sel.required = i < fewest;
+      const others = selects.filter((s) => s !== sel && !s.disabled).map((s) => s.value);
+      for (const o of sel.options) o.disabled = Boolean(o.value) && others.includes(o.value);
+      const empty = Array.from(sel.options).find((o) => !o.value);
+      if (empty) empty.disabled = i < fewest;
+    });
+  }
+
+  function shape(tag, attrs, colour) {
+    const el = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    if (colour) el.style.fill = paint(colour);
+    return el;
+  }
+  const rect = (x, y, width, height, c) => shape("rect", { x, y, width, height }, c);
+  const poly = (points, c) => shape("polygon", { points }, c);
+
+  function patternShapes(pattern, cs, sleeves) {
+    const [c0, c1, c2] = cs;
+    const out = [rect(0, 0, 100, 100, c0)];
+    switch (pattern) {
+      case "stripes":  // centred on the body colour, cycling through every shirt colour
+        for (let i = 0, x = -2; x < 100; i++, x += 8) out.push(rect(x, 0, 8, 100, cs[i % cs.length]));
+        break;
+      case "hoops":
+        for (let i = 0, y = 0; y < 100; i++, y += 10) out.push(rect(0, y, 100, 10, cs[i % 2]));
+        break;
+      case "sleeves":
+        sleeves.forEach((points) => out.push(poly(points, c1)));
+        break;
+      case "two-tone":
+        out.push(rect(50, 0, 50, 100, c1));
+        break;
+      case "mixed":
+        out.push(rect(0, 58, 100, 42, c1));
+        break;
+      case "pinstripes":
+        for (let x = 4; x < 100; x += 6) out.push(rect(x, 0, 1.2, 100, c1));
+        break;
+      case "thin-hoops":
+        for (let y = 10; y < 100; y += 7) out.push(rect(0, y, 100, 1.4, c1));
+        break;
+      case "checks":
+        for (let x = 0; x < 100; x += 10) {
+          for (let y = 0; y < 100; y += 10) if ((x + y) % 20) out.push(rect(x, y, 10, 10, c1));
+        }
+        break;
+      case "centre-stripe":
+        out.push(rect(41, 0, 18, 100, c1));
+        break;
+      case "sash":
+        if (c2) out.push(poly("18,4 26,4 76,100 68,100", c1), poly("26,4 34,4 84,100 76,100", c2));
+        else out.push(poly("18,4 34,4 84,100 68,100", c1));
+        break;
+      case "band":
+        if (c2) out.push(rect(0, 34, 100, 7, c1), rect(0, 41, 100, 7, c2));
+        else out.push(rect(0, 34, 100, 14, c1));
+        break;
+      case "chevron":
+        out.push(poly("20,24 50,50 80,24 80,36 50,62 20,36", c1));
+        break;
+      case "cross":
+        out.push(rect(44, 8, 12, 88, c1), rect(0, 34, 100, 12, c1));
+        break;
+    }
+    return out;
+  }
+
+  function draw(part) {
+    const svg = part.querySelector("[data-kit-preview]");
+    if (!svg) return;
+    const cs = shirtSelects(part).filter((s) => !s.disabled && s.value).map((s) => s.value);
+    if (!cs.length) return;
+    const sleeves = Array.from(svg.querySelectorAll("clipPath polygon")).map((p) => p.getAttribute("points"));
+    const fill = svg.querySelector("[data-kit-fill]");
+    fill.replaceChildren(...patternShapes(field(part, "pattern").value, cs, sleeves));
+    const trim = field(part, "trim").value;
+    svg.querySelector("[data-kit-collar]").style.stroke = paint(trim || cs[0]);
+    const gloves = svg.querySelector('[data-kit-extra="gloves"]');
+    if (gloves) {
+      const c = field(part, "gloves").value || "black";
+      gloves.querySelectorAll("circle").forEach((el) => { el.style.fill = paint(c); });
+    }
+    const shorts = svg.querySelector('[data-kit-extra="shorts"]');
+    if (shorts) {
+      const c = field(part, "shorts").value;
+      shorts.classList.toggle("kit-unknown", !c);
+      shorts.style.fill = c ? paint(c) : "";
+    }
+  }
+
+  const parts = Array.from(form.querySelectorAll("[data-kit-part]"));
+  parts.forEach((part) => { syncCounts(part); draw(part); });
+  form.addEventListener("change", (e) => {
+    const part = e.target.closest("[data-kit-part]");
+    if (!part) return;
+    syncCounts(part);
+    draw(part);
+  });
+
+  const status = form.querySelector("[data-kit-status]");
+  const say = (message, tone = "") => {
+    if (!status) return;
+    status.textContent = message;
+    status.className = tone ? "save-status small " + tone : "save-status small";
+  };
+  let saving = false;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    saving = true;
+    const body = new FormData(form);
+    body.set("action", e.submitter?.value || "save");
+    say(text("js.saving"));
+    try {
+      const data = await submitJsonForm(form, body);
+      say(data.message, "ok");
+      if (data.reload) location.reload();
+    } catch (err) {
+      say(err.message, "bad");
+    } finally {
+      saving = false;
+    }
+  });
+})();

@@ -1,0 +1,73 @@
+{# My Club kit editor: the managed club's home and goalkeeper kits (data/custom-kits.json).
+   app-club.js keeps the colour choices within each pattern's counts and redraws the previews. #}
+{% macro colour_select(name, value, label, empty="") %}
+  <select name="{{ name }}" aria-label="{{ label }}" data-kit-input>
+    {% if empty %}<option value="" {{ "selected" if not value }}>{{ empty }}</option>{% endif %}
+    {% for c in kit_editor.colours %}<option value="{{ c }}" {{ "selected" if value == c }}>{{ tr("club.kit_colour." ~ c) }}</option>{% endfor %}
+  </select>
+{% endmacro %}
+{% macro kit_part(prefix, label, pattern, colours, trim, extra_name, extra_value, extra_label) %}
+{% set gk = prefix == "gk" %}
+<fieldset class="kit-editor-part" data-kit-part="{{ prefix }}">
+  <legend>{{ label }}</legend>
+  <svg class="kit-preview" viewBox="0 0 100 122" role="img" aria-label="{{ tr('club.kit_preview', kit=label) }}" data-kit-preview="{{ prefix }}">
+    <defs>
+      <clipPath id="kit-clip-{{ prefix }}">
+        <path d="M30,12 L40,8 Q50,17 60,8 L70,12 L73,38 L73,96 L27,96 L27,38 Z"/>
+        {% if gk %}<polygon points="30,12 14,22 6,64 16,67 27,38"/><polygon points="70,12 86,22 94,64 84,67 73,38"/>
+        {% else %}<polygon points="30,12 12,24 20,42 27,38"/><polygon points="70,12 88,24 80,42 73,38"/>{% endif %}
+      </clipPath>
+    </defs>
+    <g clip-path="url(#kit-clip-{{ prefix }})" data-kit-fill>
+      <rect x="0" y="0" width="100" height="100" style="fill: var(--kit-{{ colours[0] }})"/>
+    </g>
+    <g class="kit-outline">
+      <path d="M30,12 L40,8 Q50,17 60,8 L70,12 L73,38 L73,96 L27,96 L27,38 Z"/>
+      {% if gk %}<polygon points="30,12 14,22 6,64 16,67 27,38"/><polygon points="70,12 86,22 94,64 84,67 73,38"/>
+      {% else %}<polygon points="30,12 12,24 20,42 27,38"/><polygon points="70,12 88,24 80,42 73,38"/>{% endif %}
+    </g>
+    <path class="kit-collar" d="M40,8 Q50,17 60,8" style="stroke: var(--kit-{{ trim or colours[0] }})" data-kit-collar/>
+    {% if gk %}
+    <g data-kit-extra="gloves">
+      <circle cx="11" cy="70" r="5.5" style="fill: var(--kit-{{ extra_value or 'black' }})"/>
+      <circle cx="89" cy="70" r="5.5" style="fill: var(--kit-{{ extra_value or 'black' }})"/>
+    </g>
+    {% else %}
+    <path data-kit-extra="shorts" class="{{ '' if extra_value else 'kit-unknown' }}" d="M28,99 L72,99 L74,120 L53,120 L50,110 L47,120 L26,120 Z"{% if extra_value %} style="fill: var(--kit-{{ extra_value }})"{% endif %}/>
+    {% endif %}
+  </svg>
+  <div class="kit-editor-fields">
+    <label>{{ t("club.kit_pattern_label") }}
+      <select name="{{ prefix }}.pattern" data-kit-input data-kit-pattern>
+        {% for p in kit_editor.patterns %}<option value="{{ p }}" {{ "selected" if pattern == p }}>{{ tr("club.kit_pattern." ~ p) }}</option>{% endfor %}
+        {% if pattern not in kit_editor.patterns %}<option value="{{ pattern }}" selected>{{ tr("club.kit_pattern." ~ pattern) }}</option>{% endif %}
+      </select>
+    </label>
+    <div class="kit-editor-shirt" role="group" aria-label="{{ tr('club.kit_shirt_colours') }}">
+      <span>{{ t("club.kit_shirt_colours") }}</span>
+      {% for n in (1, 2, 3) %}
+      {{ colour_select(prefix ~ ".shirt" ~ n, colours[n - 1] if colours|length >= n else "", tr("club.kit_shirt_colour", n=n), "" if n == 1 else tr("club.kit_none")) }}
+      {% endfor %}
+    </div>
+    <label>{{ t("club.kit_trim") }}{{ colour_select(prefix ~ ".trim", trim, tr("club.kit_trim"), tr("club.kit_none")) }}</label>
+    <label>{{ extra_label }}{{ colour_select(prefix ~ "." ~ extra_name, extra_value, extra_label, tr("club.kit_unset")) }}</label>
+  </div>
+</fieldset>
+{% endmacro %}
+<details class="card club-kit-editor" data-kit-editor>
+  <summary>{{ t("club.kit_edit") }}</summary>
+  <form method="post" action="/club/kit" data-kit-form data-kit-counts="{{ kit_editor.counts|tojson|forceescape }}" aria-label="{{ tr('club.kit_editor_label') }}">
+    {% include "_player_action_fields.html" %}
+    <input type="hidden" name="next" value="{{ here }}">
+    <div class="kit-editor-grid">
+      {{ kit_part("home", t("club.kit_home"), kit.home_pattern, kit.home_colours, kit.home_trim, "shorts", kit.home_shorts, tr("club.kit_shorts")) }}
+      {{ kit_part("gk", t("club.kit_gk"), kit.gk_pattern, kit.gk_colours, kit.gk_trim, "gloves", kit.gk_gloves, tr("club.kit_gloves")) }}
+    </div>
+    <p class="muted small">{{ t("club.kit_edit_note") }}</p>
+    <div class="buttons">
+      <button class="primary" name="action" value="save">{{ t("club.kit_save") }}</button>
+      {% if kit.custom %}<button name="action" value="reset" data-kit-reset>{{ t("club.kit_reset") }}</button>{% endif %}
+      <span class="save-status small" data-kit-status role="status"></span>
+    </div>
+  </form>
+</details>

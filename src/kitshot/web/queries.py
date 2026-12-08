@@ -14,7 +14,7 @@ from kitshot.core import man_traits
 from kitshot.core.domain import display_job_kind
 from kitshot.core.estimate import Drawn
 from kitshot.core.job_records import Career
-from kitshot.core.kit_values import ClubKits, Kit, KitSource
+from kitshot.core.kit_values import COLOURS, PATTERNS, ClubKits, Kit, KitSource
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.prompt import (
     effective_eye_shape,
@@ -34,7 +34,7 @@ from kitshot.core.traits import (
     personality_from_json,
     personality_leans,
 )
-from kitshot.datasource import kits
+from kitshot.datasource import custom_kits, kits
 from kitshot.persistence import club_queries, image_checks, photo_index, player_queries, review_seen
 from kitshot.persistence.jobs import QUEUE_ORDER
 from kitshot.persistence.retention import REVIEWABLE_FAILURE_SQL, current_job_sql
@@ -638,6 +638,7 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
 
 
 _KIT_SOURCE_MAP: dict[str, str] = {
+    "custom": "custom",
     "table": "table",
     "game": "game_db",
     "catalog": "probe",
@@ -648,11 +649,22 @@ KIT_SOURCES = tuple(dict.fromkeys(_KIT_SOURCE_MAP.values()))
 """Kit provenance labels for the My Club kit strip."""
 
 
-def old_kit_ranks(conn: sqlite3.Connection, career_id: int, settings: Settings) -> dict[int, int]:
-    return kits.club_kit_ranks(
-        player_queries.kit_candidate_clubs(conn, career_id),
-        data_dir=settings.paths.data_dir,
-        install_dir=settings.paths.fm_install_dir,
+def old_kit_ranks(
+    conn: sqlite3.Connection, career_id: int, settings: Settings
+) -> player_queries.KitCheck:
+    """What the Old kit filter compares stored pictures with: the clubs' kit ranks, and the
+    current kits of clubs with a My Club kit or with pictures drawn in one."""
+    data_dir, install_dir = settings.paths.data_dir, settings.paths.fm_install_dir
+    candidates, drawn_custom = player_queries.kit_check_clubs(conn, career_id)
+    custom = frozenset(custom_kits.load_custom_kits(data_dir))
+    signatures = {
+        club: club_kits_with_source(club, settings)[0].signatures()
+        for club in sorted(custom | drawn_custom)
+    }
+    return player_queries.KitCheck(
+        kits.club_kit_ranks(candidates, data_dir=data_dir, install_dir=install_dir),
+        custom,
+        signatures,
     )
 
 
@@ -669,15 +681,33 @@ def club_kits_with_source(club_id: int | None, settings: Settings) -> tuple[Club
 
 
 def managed_club_kit(club_id: int | None, settings: Settings) -> dict[str, Any]:
-    """Summarize the managed club's home and goalkeeper kits for display."""
+    """Summarize the managed club's home and goalkeeper kits for display and the editor."""
     shirts, source = club_kits_with_source(club_id, settings)
     home, gk = shirts.home, shirts.goalkeeper
     return {
+        "club_id": club_id,
         "home_colours": list(home.shirt),
         "home_pattern": home.pattern,
         "home_trim": home.trim,
         "home_shorts": home.shorts,
         "gk_colours": list(gk.shirt),
         "gk_pattern": gk.pattern,
+        "gk_trim": gk.trim,
+        "gk_gloves": gk.gloves,
         "source": _KIT_SOURCE_MAP.get(source, "fallback"),
+        "custom": source == "custom",
+    }
+
+
+KIT_EDITOR_PATTERNS = tuple(p for p in PATTERNS if p != "mixed")
+"""Patterns the My Club kit editor offers: "mixed" only says an estimate's layout is unknown,
+so a stored one is still shown and kept, but not offered for a new kit."""
+
+
+def kit_editor() -> dict[str, Any]:
+    """The vocabulary the My Club kit editor offers, with each pattern's colour counts."""
+    return {
+        "colours": list(COLOURS),
+        "patterns": list(KIT_EDITOR_PATTERNS),
+        "counts": {pattern: list(PATTERNS[pattern]) for pattern in PATTERNS},
     }

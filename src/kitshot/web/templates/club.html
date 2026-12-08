@@ -59,7 +59,7 @@
           <span class="kit-swatches">{% for c in kit.gk_colours %}<span class="kit-swatch kit-c-{{ c }}" title="{{ tr('club.kit_colour.' ~ c) }}"></span>{% endfor %}</span>
           <span class="small">{% for c in kit.gk_colours %}{{ t("club.kit_colour." ~ c) }}{% if not loop.last %} / {% endif %}{% endfor %}{% if kit.gk_pattern != "plain" %} · {{ t("club.kit_pattern." ~ kit.gk_pattern) }}{% endif %}</span>
         </span>
-        <span class="badge">{{ t("club.kit_source." ~ kit.source) }}</span>
+        <span class="badge{{ ' tone-ok' if kit.custom }}" data-kit-source="{{ kit.source }}">{{ t("club.kit_source." ~ kit.source) }}</span>
       </div>
       {% endif %}
     </div>
@@ -68,6 +68,8 @@
       <a class="club-policy-link small" href="/settings/advanced#cutoffs">{{ t("club.policy_more") }} →</a>
     {% endcall %}
   </section>
+
+  {% if kit and kit.club_id is not none %}{% include "_club_kit_editor.html" %}{% endif %}
 
   <div data-club-old-kit>{% include "_club_old_kit.html" %}</div>
 

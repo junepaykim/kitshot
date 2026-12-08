@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from kitshot.core.classify import whys_from_json
@@ -103,39 +104,76 @@ class PlayerFilter:
 
 
 _KIT_SOURCE = "json_extract(i.render, '$.kit_source')"
+_KIT_SIGNATURE = "json_extract(i.render, '$.kit_signature')"
 _STORED_KIT_RANK = (
     f"CASE WHEN {_KIT_SOURCE} IN ('catalog', 'bundled') THEN 1"
     f" WHEN {_KIT_SOURCE} = 'fallback' OR"
     f" ({_KIT_SOURCE} IS NULL AND json_extract(i.render, '$.kit_known') = 0) THEN 0 END"
 )
 # A current AI picture with no custom portrait qualifies when its stored kit ranks below
-# what the person's current club offers now (fallback 0, catalog/bundled 1, table/game 2).
-# The two ? placeholders take _kit_args(kit_ranks).
+# what the person's current club offers now (fallback 0, catalog/bundled 1, table/game/custom 2),
+# or when it shows another design than the club's current kit, for a club with a My Club kit
+# and for a picture drawn in one (its kit was changed or reset since).
+# The four ? placeholders take _kit_args(kit_ranks).
 _OLD_KIT = (
-    f"(i.id IS NOT NULL AND cp.unique_id IS NULL AND CASE {_STORED_KIT_RANK}"
+    f"(i.id IS NOT NULL AND cp.unique_id IS NULL AND (CASE {_STORED_KIT_RANK}"
     " WHEN 0 THEN p.club_id IN (SELECT value FROM json_each(?))"
-    " WHEN 1 THEN p.club_id IN (SELECT value FROM json_each(?)) ELSE 0 END)"
+    " WHEN 1 THEN p.club_id IN (SELECT value FROM json_each(?)) ELSE 0 END"
+    f" OR ((p.club_id IN (SELECT value FROM json_each(?)) OR {_KIT_SOURCE} = 'custom')"
+    f" AND p.club_id || ':' || COALESCE({_KIT_SIGNATURE}, '')"
+    " NOT IN (SELECT value FROM json_each(?)))))"
 )
+
+
+@dataclass(frozen=True, slots=True)
+class KitCheck:
+    """What the current kits say about the kits stored with pictures (the Old kit filter)."""
+
+    ranks: Mapping[int, int] = field(default_factory=dict)
+    """Club to its best non-fallback kit now: estimates 1; table, FM27 or My Club 2."""
+    custom: frozenset[int] = frozenset()
+    """Clubs with a My Club kit now: their pictures in any other design are old."""
+    signatures: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
+    """Club to its current kits' signatures (Kit.signature), for the clubs in `custom` and
+    clubs with pictures drawn in a My Club kit."""
+
+
+type KitRanks = KitCheck | Mapping[int, int] | None
+"""A KitCheck, or just the ranks (no My Club kits)."""
+
+
+def kit_check_clubs(conn: sqlite3.Connection, career_id: int) -> tuple[set[int], set[int]]:
+    """Current clubs with a portrait that might qualify for an improved kit, and current clubs
+    of people whose portrait was drawn in a My Club kit: one pass over the current pictures."""
+    rows = conn.execute(
+        f"SELECT DISTINCT p.club_id, ({_STORED_KIT_RANK}) IS NOT NULL, {_KIT_SOURCE} = 'custom'"
+        " FROM images i JOIN players p"
+        " ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
+        " WHERE i.career_id = ? AND i.is_current = 1 AND i.storage_state!='purged' AND p.club_id IS NOT NULL"
+        f" AND (({_STORED_KIT_RANK}) IS NOT NULL OR {_KIT_SOURCE} = 'custom')",
+        (career_id,),
+    ).fetchall()
+    ranked = {club for club, rank, _ in rows if rank}
+    return ranked, {club for club, _, custom in rows if custom}
 
 
 def kit_candidate_clubs(conn: sqlite3.Connection, career_id: int) -> set[int]:
     """Current clubs with a portrait that might qualify for an improved kit."""
-    rows = conn.execute(
-        "SELECT DISTINCT p.club_id FROM images i JOIN players p"
-        " ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
-        " WHERE i.career_id = ? AND i.is_current = 1 AND i.storage_state!='purged' AND p.club_id IS NOT NULL"
-        f" AND ({_STORED_KIT_RANK}) IS NOT NULL",
-        (career_id,),
-    )
-    return {row[0] for row in rows}
+    return kit_check_clubs(conn, career_id)[0]
 
 
-def _kit_args(kit_ranks: dict[int, int] | None) -> tuple[str, str]:
-    """Clubs that improve a fallback and clubs that improve an estimate, respectively."""
-    ranks = kit_ranks or {}
+def _kit_args(kit_ranks: KitRanks) -> tuple[str, str, str, str]:
+    """Clubs that improve a fallback, clubs that improve an estimate, clubs with a My Club
+    kit, and each watched club's current kits as `club:signature`, respectively."""
+    check = kit_ranks if isinstance(kit_ranks, KitCheck) else KitCheck(kit_ranks or {})
+    ranks = check.ranks
     return (
         json.dumps([club for club, rank in ranks.items() if rank >= 1]),
         json.dumps([club for club, rank in ranks.items() if rank == 2]),
+        json.dumps(sorted(check.custom)),
+        json.dumps(
+            [f"{club}:{sig}" for club, sigs in sorted(check.signatures.items()) for sig in sigs]
+        ),
     )
 
 
@@ -160,9 +198,7 @@ def name_or_id_match(
     return name_match, args
 
 
-def _where(
-    f: PlayerFilter, career_id: int, kit_ranks: dict[int, int] | None = None
-) -> tuple[str, list[Any]]:
+def _where(f: PlayerFilter, career_id: int, kit_ranks: KitRanks = None) -> tuple[str, list[Any]]:
     """The filter's condition and its arguments, the career's first."""
     clauses = ["p.career_id = ?", "p.present = 1"]
     args: list[Any] = [career_id]
@@ -298,7 +334,7 @@ def player_count(
     conn: sqlite3.Connection,
     career_id: int,
     f: PlayerFilter,
-    kit_ranks: dict[int, int] | None = None,
+    kit_ranks: KitRanks = None,
 ) -> int:
     """How many players match the filter."""
     if f.photo == "none":
@@ -316,7 +352,7 @@ def players_page(
     per_page: int = PER_PAGE,
     *,
     hide_abilities: bool = False,
-    kit_ranks: dict[int, int] | None = None,
+    kit_ranks: KitRanks = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """One page and the total number of matches. The unique ID breaks sort ties in both
     the page of IDs and the final result. `hide_abilities` sorts by PLAIN_SORTS."""

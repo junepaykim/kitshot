@@ -86,6 +86,7 @@ def test_http_surface_and_slash_redirects(config_file: Path) -> None:
         (("POST",), "/club/player/{uid}/toggle", "club_toggle", "JSONResponse"),
         (("POST",), "/club/action", "club_action", "JSONResponse"),
         (("POST",), "/club/policy", "club_policy", "JSONResponse"),
+        (("POST",), "/club/kit", "club_kit", "JSONResponse"),
         (("GET",), "/manager", "my_manager", "HTMLResponse"),
         (("GET",), "/manager/part", "manager_part", "HTMLResponse"),
         (("GET",), "/manager/presets", "presets", "JSONResponse"),

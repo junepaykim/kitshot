@@ -95,7 +95,7 @@ RENDER_KEYS = {
     "width", "height", "steps", "cfg", "sampler", "vae_tiling", "unet_cpu_offload",
     "sdxl_late_cfg_skip", "tagger_keep_on_gpu",
     # The picture's setup (worker context) and timing
-    "wording", "framing", "pose", "kit", "kit_known", "kit_source", "backdrop", "shoot",
+    "wording", "framing", "pose", "kit", "kit_known", "kit_source", "kit_signature", "backdrop", "shoot",
     "goalkeeper", "staff", "media", "outfit", "my_club", "sheet_version", "man_sheet",
     "reference", "aspect", "seconds", "qc_content_enforced",
     # Assigned identity, target-specific projection, and the resolved composition

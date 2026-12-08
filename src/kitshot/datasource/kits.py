@@ -1,6 +1,7 @@
 """Load fixed kit colours from configuration, FM27's database and local/bundled catalogs.
 
-config/kits.toml wins; then FM27's own kits, read from the game's database on this PC
+The user's My Club kits (data/custom-kits.json, custom_kits.py) win; then config/kits.toml;
+then FM27's own kits, read from the game's database on this PC
 (game_kits.py); then the newer catalog estimate, the older catalog for missing clubs, and the
 neutral fallback. Unknown report dates put the bundle first. Probe reports come from
 scripts/spikes/kit_colour_probe.py; scripts/build_kit_catalog.py bundles only club IDs and
@@ -42,6 +43,7 @@ from kitshot.core.kit_values import (  # noqa: F401 - compatibility exports
     parse_kit,
     parse_kits,
 )
+from kitshot.datasource.custom_kits import custom_club_kit, custom_stamp, load_custom_kits
 from kitshot.datasource.game_kits import (
     CACHE_NAME,
     Database,
@@ -240,15 +242,18 @@ def load_kits(
     install_dir: Path | None = None,
     bundled: bool = True,
 ) -> KitTable:
-    """config/kits.toml (or `path`), FM27's own kits when `install_dir` holds a database this
-    version reads (cached in `data_dir`), the kit catalog if the colour probe has written one
-    in `data_dir`, and the bundled catalog (unless `bundled` is false).
+    """The user's My Club kits in `data_dir`, config/kits.toml (or `path`), FM27's own kits
+    when `install_dir` holds a database this version reads (cached in `data_dir`), the kit
+    catalog if the colour probe has written one in `data_dir`, and the bundled catalog (unless
+    `bundled` is false).
 
     No probe report means the bundle alone; a club in none of them gets the fallback kit. An
     unreadable database is left out with a warning in the log, never an error: the other
     sources still apply.
     """
     table = _read_table(path or KITS_PATH)
+    if data_dir is not None:
+        table = replace(table, custom=load_custom_kits(data_dir))
     game = load_game_kits(install_dir, data_dir) if install_dir is not None else None
     if game is not None:
         table = replace(table, game=game.kits())
@@ -289,6 +294,8 @@ class KitInputs:
     table_path: Path
     table_stamp: tuple[int, int] | None
     catalog_stamp: tuple[int, int] | None
+    custom_stamp: tuple[int, int, int] | None = None
+    """data/custom-kits.json: a My Club kit saved or reset reloads the worker's kits."""
 
 
 def kit_inputs(data_dir: Path, install_dir: Path | None) -> KitInputs:
@@ -299,6 +306,7 @@ def kit_inputs(data_dir: Path, install_dir: Path | None) -> KitInputs:
         KITS_PATH,
         _file_stamp(KITS_PATH),
         _file_stamp(catalog_path(data_dir)),
+        custom_stamp(data_dir),
     )
 
 
@@ -326,6 +334,7 @@ def _source_ranks(inputs: KitInputs, _game_cache_stamp: tuple[int, int] | None) 
         ranks.update(dict.fromkeys(table.clubs, 2))
     except (KitError, tomllib.TOMLDecodeError, OSError):
         pass
+    ranks.update(dict.fromkeys(load_custom_kits(inputs.data_dir), 2))
     return ranks
 
 
@@ -377,6 +386,9 @@ def load_club_kit(
     club_id: int | None, *, data_dir: Path, install_dir: Path | None
 ) -> tuple[ClubKits, KitSource]:
     """Repeat roster requests reuse the colours until a local kit source changes."""
+    custom = custom_club_kit(data_dir, club_id)
+    if custom is not None:
+        return custom, "custom"
     table = _club_table(KITS_PATH, _file_stamp(KITS_PATH))
     if club_id is None:
         return table.fallback, "fallback"

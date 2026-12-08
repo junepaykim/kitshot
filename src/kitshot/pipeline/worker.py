@@ -778,6 +778,9 @@ class Worker:
             "kit": wear.describe(),
             "kit_known": setup.kit_source != "fallback",
             "kit_source": setup.kit_source,
+            "kit_signature": self.kits.signature_for(
+                job.target_club_id, job.goalkeeper and not job.staff and not job.media_role
+            ),
             "backdrop": setup.backdrop.describe(),
             "shoot": shoot,
             "goalkeeper": job.goalkeeper,

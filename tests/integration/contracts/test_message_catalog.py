@@ -335,6 +335,7 @@ def vocabulary_keys() -> list[str]:
     keys += [f"club.kit_source.{k}" for k in KIT_SOURCES]
     keys += [f"club.kit_colour.{k}" for k in kit_values.COLOURS]
     keys += [f"club.kit_pattern.{k}" for k in kit_values.PATTERNS]
+    keys += [f"club.kit_error.{k}" for k in kit_values.KIT_ERROR_CODES]
     return keys
 
 
