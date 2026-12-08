@@ -1184,6 +1184,13 @@ realvis = "Standard photo"
 zimage_turbo = "High-quality photo"
 animagine = "Anime"
 
+[settings.short_choice.background]
+studio = "Studio"
+cutout = "Cutout"
+
+[settings.short_choice.framing]
+face = "Headshot"
+
 [settings.portrait]
 palette_note = "All modes use the FM skin tone when available."
 option_help = "About {option}"
@@ -1234,6 +1241,8 @@ when = "Drawing on its own"
 when_tip = "Pictures you ask for on a player's page are always drawn."
 fm_running_tip = "FM27 and the drawing share the graphics card, so the game may slow down."
 preset = "{kind}: {option}"
+more_targets = "More target options"
+more_on = "{enabled} on"
 
 [settings.basic.reach_option]
 fewer = "Fewer"

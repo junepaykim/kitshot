@@ -1,6 +1,20 @@
 // Kitshot settings and form helpers: autosave, cutout status, history drawer, tabs, and filter/folder forms.
 "use strict";
 
+// A folded group of tick boxes (Basic, FEAT-018) says beside its summary how many are on.
+function showFolds() {
+  document.querySelectorAll("[data-fold]").forEach((fold) => {
+    const count = fold.querySelector("[data-fold-count]");
+    if (!count) return;
+    const on = fold.querySelectorAll('input[type="checkbox"][data-key]:checked').length;
+    count.textContent = count.dataset.format.split("{enabled}").join(String(on));
+    count.hidden = on === 0;
+  });
+}
+document.addEventListener("change", (e) => {
+  if (e.target.closest && e.target.closest("[data-fold]")) showFolds();
+});
+
 // Settings: each change is saved as it is made; there is no Apply button. The server keeps
 // what every change replaced, so Undo, Redo and the Recent changes list can put it back. The
 // Advanced page has one form per tab (Phase 16h); they save as one, one change at a time.
@@ -52,6 +66,9 @@
     if (!field) return;
     field.classList.toggle("error", Boolean(message));
     field.querySelector("[data-error]").textContent = message ? " · " + message : "";
+    // A folded group (Basic, FEAT-018) opens to show a field it holds is wrong.
+    const fold = message && field.closest("details");
+    if (fold) fold.open = true;
   };
   // The Basic page shows no default beside its fields.
   const showChanged = (el, changed) => {
@@ -172,6 +189,7 @@
       showSteps();
       showScope();
       showLegend();
+      showFolds();
       picked.forEach((value, name) => {
         if (chosen.get(name) === value) chosen.delete(name);
       });

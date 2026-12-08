@@ -63,12 +63,24 @@
         <span class="bad small" data-error></span>
       </div>
       {{ tick("staff.enabled", t("settings.basic.staff")) }}
-      {{ tick("staff.include_human_manager", t("settings.label_in.staff.include_human_manager"), t("settings.field_tip.include_human_manager")) }}
-      {{ tick("outfits.seasonal", t("settings.label_in.outfits.seasonal"), t("settings.field_tip.seasonal")) }}
       {{ tick("media.journalists", t("settings.basic.journalists")) }}
       {{ tick("media.press_officers", t("settings.basic.press_officers")) }}
       {{ tick("no_photo.enabled", t("settings.basic.no_photo"), t("settings.tip.no_photo")) }}
-      {{ tick("facepacks.ignore_at_my_club", t("settings.label_in.facepacks.ignore_at_my_club")) }}
+      {# Less used, and also on My club, My manager or Advanced (FEAT-018): folded, with how
+         many are on beside the summary. #}
+      {% set more = namespace(on=0) %}
+      {% for key in ("staff.include_human_manager", "outfits.seasonal", "facepacks.ignore_at_my_club") %}{% if values[key] is sameas true %}{% set more.on = more.on + 1 %}{% endif %}{% endfor %}
+      <details class="basic-more" data-fold>
+        <summary><span>{{ t("settings.basic.more_targets") }}</span> <span class="tag ok" data-fold-count data-format="{{ tr('settings.basic.more_on', enabled='{enabled}') }}" {{ "hidden" if not more.on }}>{{ t("settings.basic.more_on", enabled=more.on) }}</span></summary>
+        {{ tick("staff.include_human_manager", t("settings.label_in.staff.include_human_manager"), t("settings.field_tip.include_human_manager")) }}
+        {{ tick("outfits.seasonal", t("settings.label_in.outfits.seasonal"), t("settings.field_tip.seasonal")) }}
+        {{ tick("facepacks.ignore_at_my_club", t("settings.label_in.facepacks.ignore_at_my_club")) }}
+      </details>
+    </section>
+
+    <section class="card" id="style">
+      <h2>{{ t("settings.title.style") }} {{ tip(t("settings.tip.style")) }}</h2>
+      {% include "_portrait_style.html" %}
     </section>
 
     <section class="card" id="quality">
@@ -78,12 +90,6 @@
         <span class="bad small" data-error></span>
       </div>
       <p><a href="/hardware">{{ t("settings.basic.check_card") }}</a></p>
-    </section>
-
-    <section class="card" id="style">
-      <h2>{{ t("settings.title.style") }}</h2>
-      <p class="muted small">{{ t("settings.note.style") }}</p>
-      {% include "_portrait_style.html" %}
     </section>
 
     <section class="card" id="when">

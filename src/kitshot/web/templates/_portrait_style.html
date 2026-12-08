@@ -1,21 +1,26 @@
 {% from "_settings_field.html" import field with context %}
+{# Basic (FEAT-018) shows no per-field default, shorter button labels, the 10 GB note only with
+   Z-Image-Turbo, and the two genders side by side as drop-down lists. #}
+{% set basic = level == "basic" %}
+{% set errs = errors|default({}) %}
 <div class="portrait-style" data-basic-aspect="{{ values['picture.aspect'] }}">
-  {{ field(fields["style.model"], errors|default({})) }}
-  {{ field(fields["style.palette_mode"], errors|default({})) }}
+  {{ field(fields["style.model"], errs, compact=basic) }}
+  {% if basic %}<p class="portrait-help zimage-help muted small">{{ t("settings.note.style") }}</p>{% endif %}
+  {{ field(fields["style.palette_mode"], errs, compact=basic) }}
   <p class="portrait-help muted small" id="palette-note">{{ t("settings.portrait.palette_note") }}</p>
-  {{ field(fields["picture.background"], errors|default({})) }}
-  <p class="portrait-help muted small">{{ t("settings.portrait.background_help") }}</p>
+  {{ field(fields["picture.background"], errs, compact=basic) }}
+  <p class="portrait-help cutout-help muted small">{{ t("settings.portrait.background_help") }}</p>
   <p class="portrait-help gunzo-help muted small">{{ t("settings.portrait.gunzo_help") }}</p>
   <div class="cutout-only" data-cutout-status aria-live="polite">{% if values["picture.background"] in ("cutout", "gunzo") %}{% include "_cutout_status.html" %}{% endif %}</div>
-  {{ field(fields["style.framing"], errors|default({})) }}
+  {{ field(fields["style.framing"], errs, compact=basic) }}
   <p class="portrait-help face-hint muted small">{{ t("settings.portrait.face_help") }}</p>
   <p class="portrait-help varied-hint muted small">{{ t("settings.portrait.varied_help") }}</p>
-  {% if level == "advanced" %}{{ field(fields["picture.aspect"], errors|default({})) }}{% endif %}
+  {% if level == "advanced" %}{{ field(fields["picture.aspect"], errs) }}{% endif %}
   <p class="portrait-help cutout-hint muted small">{{ t("settings.portrait.combination_help") }}</p>
-  <div role="group" aria-labelledby="portrait-gender">
+  <div role="group" aria-labelledby="portrait-gender"{% if basic %} class="gender-pair"{% endif %}>
     <h3 class="portrait-group" id="portrait-gender">{{ t("settings.portrait.gender") }}</h3>
-    {{ field(fields["style.player_gender"], errors|default({})) }}
-    {{ field(fields["style.staff_gender"], errors|default({})) }}
+    {{ field(fields["style.player_gender"], errs, compact=basic, as_select=basic) }}
+    {{ field(fields["style.staff_gender"], errs, compact=basic, as_select=basic) }}
   </div>
-  <p class="portrait-help muted small">{{ t("settings.tip.style") }}</p>
+  {% if not basic %}<p class="portrait-help muted small">{{ t("settings.tip.style") }}</p>{% endif %}
 </div>

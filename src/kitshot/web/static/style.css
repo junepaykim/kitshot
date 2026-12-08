@@ -492,6 +492,8 @@ form.settings legend { font-weight: 600; padding: 0 6px; }
 .cutout-hint { display: none; }
 .portrait-style:not(:has([name="picture.background"]:is([value="cutout"], [value="gunzo"]):checked)) .cutout-only,
 .portrait-style:not(:has([name="picture.background"][value="gunzo"]:checked)) .gunzo-help,
+.portrait-style:not(:has([name="picture.background"][value="cutout"]:checked)) .cutout-help,
+.portrait-style:not(:has([name="style.model"][value="zimage_turbo"]:checked)) .zimage-help,
 .portrait-style:has([name="style.framing"][value="face"]:checked) .varied-hint,
 .portrait-style:has([name="style.framing"][value="varied"]:checked) .face-hint { display: none; }
 .portrait-style:has([name="picture.background"][value="cutout"]:checked):is(
@@ -1030,11 +1032,37 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 }
 
 /* Basic settings: My club tier selects in a compact responsive grid. */
-.basic-club-tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+.basic-club-tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
                     gap: 8px 10px; margin: 2px 0 6px; }
 .basic-club-tiers .field { padding: 0; gap: 4px; }
 .basic-club-tiers select { width: 100%; }
 .basic-settings .basic-club-link { margin: 0 0 6px; }
+/* Basic settings in a 2×2 grid (FEAT-018): who | style, then quality | when, FM27's folder across
+   the page; one column in a narrow window. A row of buttons keeps its own width, not the card's. */
+.cards.basic-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 820px) { .cards.basic-settings { grid-template-columns: minmax(0, 1fr); } }
+.basic-settings .seg-field { align-self: flex-start; max-width: 100%; }
+.basic-settings p.portrait-help { margin: 0 0 8px; }
+.basic-settings .portrait-style .field > .control { flex-wrap: wrap; }
+.basic-settings .gender-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+                               gap: 0 12px; }
+.basic-settings .gender-pair > .portrait-group { grid-column: 1 / -1; }
+.basic-settings .gender-pair .field { padding-bottom: 4px; }
+.basic-settings .gender-pair .name { font-weight: normal; }
+/* Less used target options, folded with how many are on beside the summary. */
+.basic-more { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.basic-more > summary { display: flex; align-items: center; gap: 6px; width: fit-content; margin: 0;
+                        padding: 2px 0; }
+.basic-more > summary { list-style: none; }
+.basic-more > summary::-webkit-details-marker { display: none; }
+.basic-more > summary::before { content: ""; width: 6px; height: 6px; margin: 0 3px 0 1px;
+                                border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+                                transform: rotate(-45deg); }
+.basic-more[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+.basic-more > summary:hover { color: var(--fg); }
+.basic-more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.basic-more[open] > summary { margin-bottom: 2px; }
+.basic-more .tag[hidden] { display: none; }
 
 /* My Club workspace (/club): header, kit strip, sub-tabs, inline policy bar and squad rows. */
 .club-header { padding: 0 12px; margin-bottom: 8px; }

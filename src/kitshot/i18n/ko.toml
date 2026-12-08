@@ -1184,6 +1184,13 @@ realvis = "실사·표준"
 zimage_turbo = "실사·고퀄"
 animagine = "애니"
 
+[settings.short_choice.background]
+studio = "스튜디오"
+cutout = "컷아웃"
+
+[settings.short_choice.framing]
+face = "얼굴 중심"
+
 [settings.portrait]
 palette_note = "FM 피부색 정보가 있으면 모든 모드에서 반영합니다."
 option_help = "{option} 설명"
@@ -1234,6 +1241,8 @@ when = "자동 생성"
 when_tip = "선수 페이지에서 요청한 그림은 언제나 그립니다."
 fm_running_tip = "FM27과 그래픽카드를 함께 쓰므로 게임이 느려질 수 있습니다."
 preset = "{kind}: {option}"
+more_targets = "세부 대상 옵션"
+more_on = "{enabled}개 켜짐"
 
 [settings.basic.reach_option]
 fewer = "적게"

@@ -273,6 +273,10 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
             page = client.get(path).text
             assert 'name="style.gender"' not in page
             for key, value in wanted.items():
+                if path.endswith("basic") and key.endswith("_gender"):  # drop-downs (FEAT-018)
+                    box = page.split(f'<select name="{key}"', 1)[1].split("</select>", 1)[0]
+                    assert re.findall(r'<option value="(\w+)" selected', box) == [value]
+                    continue
                 assert re.findall(rf'name="{re.escape(key)}" value="(\w+)"[^>]* checked', page) == [
                     value
                 ]
@@ -391,3 +395,91 @@ def test_the_settings_link_opens_the_level_shown_last_even_after_a_restart(
     finally:
         again.close()
     assert (load_settings(defaults_path=config_file).paths.data_dir / "settings-level").exists()
+
+
+FOLDED = ("staff.include_human_manager", "outfits.seasonal", "facepacks.ignore_at_my_club")
+PRIMARY = ("staff.enabled", "media.journalists", "media.press_officers", "no_photo.enabled")
+
+
+def test_basic_folds_the_secondary_targets_and_counts_those_on(
+    client: TestClient, config_file: Path
+) -> None:
+    """FEAT-018: four targets stay in sight; three also found elsewhere fold away, with how
+    many are on beside the summary, and still save and undo as before."""
+
+    def parts(page: str) -> tuple[str, str]:
+        who = page.split('id="who">', 1)[1].split("</section>", 1)[0]
+        before, fold = who.split('<details class="basic-more" data-fold>', 1)
+        return before, fold.split("</details>", 1)[0]
+
+    before, fold = parts(client.get("/settings").text)
+    for key in PRIMARY:
+        assert f'name="{key}" data-key' in before and key not in fold, key
+    for key in FOLDED:
+        assert f'name="{key}" data-key' in fold and key not in before, key
+    assert re.search(r"<summary><span>More target options</span>.*data-fold-count", fold)
+    assert 'data-format="{enabled} on" hidden>0 on</span>' in fold
+    assert client.post("/settings/save", data=dict.fromkeys(FOLDED[:2], "on")).json()["ok"]
+    _, fold = parts(client.get("/settings/basic").text)
+    assert 'data-format="{enabled} on" >2 on</span>' in fold
+    _, korean = parts(client.get("/settings/basic", headers=KOREAN_WINDOWS).text)
+    assert "세부 대상 옵션" in korean and ">2개 켜짐</span>" in korean
+    assert client.post("/settings", data={"action": "defaults"}).status_code == 303
+    assert not any(values(config_file)[key] for key in FOLDED)
+
+
+def test_basic_style_drops_defaults_and_shortens_labels_but_advanced_keeps_them(
+    client: TestClient,
+) -> None:
+    def style(path: str, headers: dict[str, str] | None = None) -> str:
+        page = unescape(client.get(path, headers=headers or {}).text)
+        return page.split('class="portrait-style"', 1)[1].split("</fieldset>", 1)[0]
+
+    basic, advanced = style("/settings"), style("/settings/advanced")
+    basic = basic.split("</section>", 1)[0]
+    # The dot keeps the default as its tooltip; no default row or ↺ beside the field.
+    assert ">Default:" not in basic and "field-note" not in basic
+    assert "data-use-default" not in basic
+    assert basic.count("data-error") == 6 and basic.count("data-dot") == 6
+    assert "Default: Studio background (default)" in advanced and "data-use-default" in advanced
+    # Short buttons on Basic, the whole label as their title; Advanced unchanged.
+    for full, short in (
+        ("Studio background (default)", "Studio"),
+        ("Cutout (transparent)", "Cutout"),
+        ("Face-centered headshot", "Headshot"),
+    ):
+        assert f'<span title="{full}">{short}</span>' in basic, short
+        assert f"<span>{full}</span>" in advanced, full
+    korean = style("/settings/basic", KOREAN_WINDOWS).split("</section>", 1)[0]
+    for full, short in (("스튜디오 배경 (기본)", "스튜디오"), ("얼굴 중심 (명함샷)", "얼굴 중심")):
+        assert f'<span title="{full}">{short}</span>' in korean, short
+    # Generated gender: two drop-downs side by side on Basic, button rows on Advanced.
+    assert 'class="gender-pair"' in basic and 'id="portrait-gender"' in basic
+    for key in ("style.player_gender", "style.staff_gender"):
+        assert f'<select name="{key}" data-key' in basic and f'name="{key}" value=' not in basic
+        assert f'<input type="radio" name="{key}"' in advanced
+
+
+def test_basic_style_help_follows_the_choice_and_the_tip_moves_to_the_title(
+    client: TestClient,
+) -> None:
+    page = unescape(client.get("/settings").text)
+    card = page.split('id="style">', 1)[1].split("</section>", 1)[0]
+    title = card.split("</h2>", 1)[0]
+    assert 'class="tip" aria-hidden="true">Style, framing and gender changes apply' in title
+    assert '<p class="portrait-help muted small">Style, framing' not in card
+    assert 'class="portrait-help zimage-help muted small">Z-Image-Turbo needs' in card
+    assert 'class="portrait-help cutout-help muted small">Remove the background' in card
+    advanced = unescape(client.get("/settings/advanced").text)
+    assert "zimage-help" not in advanced
+    assert '<p class="portrait-help muted small">Style, framing and gender changes' in advanced
+    css = (Path(create_app.__code__.co_filename).parent / "static" / "style.css").read_text(
+        encoding="utf-8"
+    )
+    for rule in (
+        '.portrait-style:not(:has([name="picture.background"][value="cutout"]:checked)) .cutout-help',
+        '.portrait-style:not(:has([name="picture.background"][value="gunzo"]:checked)) .gunzo-help',
+        '.portrait-style:not(:has([name="style.model"][value="zimage_turbo"]:checked)) .zimage-help',
+        ".cards.basic-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
+    ):
+        assert rule in css, rule

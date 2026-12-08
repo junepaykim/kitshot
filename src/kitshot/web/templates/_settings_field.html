@@ -6,7 +6,10 @@
   {%- if fd.text not in fd.choices|map("first") %}{{ t("settings.choice.custom", value=fd.text) }}{% endif -%}
 {%- endmacro %}
 
-{% macro input(fd, label=None, off=False) %}
+{# `compact` (Basic page, FEAT-018): a "settings.short_choice.<name>.<value>" label on a button,
+   with the full one as its title. `as_select`: a short list as a drop-down list instead. #}
+{% macro input(fd, label=None, off=False, compact=False, as_select=False) %}
+  {% set name = fd.key.rsplit(".", 1)[-1] %}
   {% if fd.kind == "bool" %}
     <input type="hidden" name="{{ fd.key }}" value="off"{{ " disabled" if off }}><input type="checkbox" name="{{ fd.key }}" data-key data-default="{{ fd.default_input }}" {{ "checked" if fd.value is sameas true }}{% if label %} aria-label="{{ label }}"{% endif %}{{ " disabled" if off }}>
   {% elif fd.control == "radio_tips" %}
@@ -18,11 +21,14 @@
       </span>
       {% endfor %}
     </span>
-  {% elif fd.control == "segmented" %}
+  {% elif fd.control == "segmented" and not as_select %}
     {# Buttons in a row: one radio each, all with the setting's name, so a change posts as before. #}
     {% set custom = custom_option(fd) %}
     <span class="seg-field" role="radiogroup" aria-label="{{ label or fd.label }}">
-      {% for value, text in fd.choices %}<label><input type="radio" name="{{ fd.key }}" value="{{ value }}" data-key data-default="{{ fd.default_input }}" {{ "checked" if fd.text == value }}{{ " disabled" if off }}><span{% if fd.key == "style.model" %} title="{{ text }}"{% endif %}>{{ t("settings.short_model." ~ value) if fd.key == "style.model" else text }}</span></label>{% endfor %}
+      {% for value, text in fd.choices %}
+      {%- set short = "settings.short_model." ~ value if fd.key == "style.model" else ("settings.short_choice." ~ name ~ "." ~ value if compact else "") -%}
+      {%- set short = short if short and tr.has(short) else "" -%}
+      <label><input type="radio" name="{{ fd.key }}" value="{{ value }}" data-key data-default="{{ fd.default_input }}" {{ "checked" if fd.text == value }}{{ " disabled" if off }}><span{% if short %} title="{{ text }}"{% endif %}>{{ t(short) if short else text }}</span></label>{% endfor %}
       {% if custom %}<label><input type="radio" name="{{ fd.key }}" value="{{ fd.text }}" data-key data-default="{{ fd.default_input }}" checked{{ " disabled" if off }}><span>{{ custom }}</span></label>{% endif %}
     </span>
   {% elif fd.control == "stepper" %}
@@ -32,7 +38,7 @@
       <input type="number" name="{{ fd.key }}" data-key data-default="{{ fd.default_input }}" value="{{ fd.text }}" step="1" min="{{ fd.limits[0] }}" max="{{ fd.limits[1] }}" aria-label="{{ label or fd.label }}">
       <button type="button" data-step-of="{{ fd.key }}" data-step="1" tabindex="-1" aria-label="{{ tr('settings.step_up') }}" title="{{ tr('settings.step_up') }}" hidden>+</button>
     </span>
-  {% elif fd.kind == "choice" or fd.control == "select" %}
+  {% elif fd.kind == "choice" or fd.control == "select" or as_select %}
     {% set custom = custom_option(fd) %}
     <select name="{{ fd.key }}" data-key data-default="{{ fd.default_input }}"{% if fd.key.startswith("display.") %} data-reload{% endif %}{% if label %} aria-label="{{ label }}"{% endif %}{{ " disabled" if off }}>
       {% for value, text in fd.choices %}<option value="{{ value }}" {{ "selected" if fd.text == value }}>{{ text }}</option>{% endfor %}
@@ -61,11 +67,17 @@
 {% endmacro %}
 
 {# The grid's third column (Phase 17j): the default, quiet, and ↺ to put it back once changed. #}
-{% macro note(fd, errors, off=False) -%}
+{# The Basic page (`compact`, FEAT-018) keeps only the error: the dot says a field is changed and
+   the bar's Undo and Reset all put it back. #}
+{% macro note(fd, errors, off=False, compact=False) -%}
+  {%- if compact %}
+  <span class="bad small" data-error>{% if fd.key in errors %} · {{ errors[fd.key] }}{% endif %}</span>
+  {%- else %}
   <span class="field-note">
     <span class="muted small">{{ t("settings.default", value=fd.default_text) }}</span>
     <button type="button" class="reset-one" data-use-default title="{{ tr('settings.use_default') }}" aria-label="{{ tr('settings.use_default') }}" {{ "hidden" if not fd.changed }}{{ " disabled" if off }}>↺</button>
     <span class="bad small" data-error>{% if fd.key in errors %} · {{ errors[fd.key] }}{% endif %}</span></span>
+  {%- endif %}
 {%- endmacro %}
 
 {# Label | control | default and ↺, on one grid in every card (Phase 17j). A row with several
@@ -77,17 +89,17 @@
   {%- if min_scope %} data-min-scope="{{ min_scope }}"{% if unavailable %} data-unavailable{% endif %}{% endif -%}
 {%- endmacro %}
 
-{% macro field(fd, errors, off=False, min_scope=None) %}
+{% macro field(fd, errors, off=False, min_scope=None, compact=False, as_select=False) %}
   {% set unavailable = off %}
   {% set off = off or (min_scope and values["cutoffs.scope"] not in (min_scope, "all")) %}
-  {% set box = "div" if fd.kind == "groups" or fd.control in ("segmented", "stepper", "radio_tips") else "label" %}
+  {% set box = "div" if fd.kind == "groups" or (fd.control in ("segmented", "stepper", "radio_tips") and not as_select) else "label" %}
   {% set wide = fd.kind == "groups" or fd.key == "cutoffs.scope" or fd.control == "radio_tips" %}
   {% set name = fd.key.rsplit(".", 1)[-1] %}
   <{{ box }} class="field {{ 'changed' if fd.changed }} {{ 'error' if fd.key in errors }} {{ 'off' if off }}{{ ' wide' if wide }}" data-field{{ scope_attrs(min_scope, unavailable) }}>
     {% set field_tip = "settings.field_tip." ~ name %}
     <span class="name">{% if fd.label_key %}{{ t(fd.label_key, **fd.label_values) }}{% else %}{{ fd.label }}{% endif %}{% if tr.has(field_tip) %} {{ tip(t(field_tip)) }}{% endif %} <span class="dot" data-dot title="{{ t('settings.default', value=fd.default_text) }}" {{ "hidden" if not fd.changed }}></span></span>
-    <span class="control">{{ input(fd, off=off) }}{% if wide %}{{ note(fd, errors, off) }}{% endif %}</span>
-    {% if not wide %}{{ note(fd, errors, off) }}{% endif %}
+    <span class="control">{{ input(fd, off=off, compact=compact, as_select=as_select) }}{% if wide %}{{ note(fd, errors, off, compact) }}{% endif %}</span>
+    {% if not wide %}{{ note(fd, errors, off, compact) }}{% endif %}
     {% if tr.has("settings.hint." ~ name) %}<span class="field-hint muted small">{{ t("settings.hint." ~ name) }}</span>{% endif %}
   </{{ box }}>
 {% endmacro %}
