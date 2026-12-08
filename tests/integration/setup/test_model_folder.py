@@ -12,7 +12,7 @@ import os
 import subprocess
 import sys
 import tomllib
-from pathlib import Path, PurePath, PureWindowsPath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -214,7 +214,8 @@ def test_the_windows_launch_offers_a_wsl_model_folder_in_windows_form(tmp_path: 
         "model_cache_dir": ("/mnt/d/KitshotModels", r"D:\KitshotModels")
     }
     assert (
-        folder_setup.value_to_write(PurePath("/mnt/d/KitshotModels"), "wsl") == r"D:\KitshotModels"
+        folder_setup.value_to_write(PurePosixPath("/mnt/d/KitshotModels"), "wsl")
+        == r"D:\KitshotModels"
     )
 
 

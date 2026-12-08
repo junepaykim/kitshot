@@ -286,7 +286,10 @@ def test_replacing_a_queued_reroll_cannot_select_its_abandoned_sheet(conn, world
 def test_allocation_accepts_the_previews_custom_defaults(conn, config_file, world):
     career, _, queued = world
     config_file.write_text(
-        config_file.read_text().replace('palette_mode = "faithful"', 'palette_mode = "free"')
+        config_file.read_text(encoding="utf-8").replace(
+            'palette_mode = "faithful"', 'palette_mode = "free"'
+        ),
+        encoding="utf-8",
     )
     custom = load_settings(conn, config_file)
     assert custom.style.palette_mode == "free"
