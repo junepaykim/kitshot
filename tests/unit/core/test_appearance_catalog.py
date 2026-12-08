@@ -122,7 +122,7 @@ def test_mens_short_shaped_and_natural_cuts_are_weighted_by_mode(mode, low, high
         assert low < sum(counts[f] for f in families) / counts.total() < high
         natural_counts[look_name] = counts["natural styles"]
     if mode != "free":
-        # The West African look has only coily hair. The East Asian look has none.
+        # The West African look's natural-texture prior favours them; the East Asian has none.
         assert natural_counts["west african"] > 1.5 * natural_counts["east asian"]
 
 
@@ -133,15 +133,16 @@ def test_look_applies_weights_within_each_compatible_male_cut(mode):
     east = LOOKS["east asian"]
     west = LOOKS["west african"]
     counts = Counter()
-    coily_cuts = set()
+    curly_cuts = set()
     for seed in range(4000):
         hair = sample_hair_structure(seed, mode, male=True, look=east)
-        if BASE_CUTS[hair.base_cut].textures[:4] == ("straight", "wavy", "curly", "coily"):
+        if BASE_CUTS[hair.base_cut].textures[:3] == ("straight", "wavy", "curly"):
             counts[hair.texture] += 1
-        coily = sample_hair_structure(seed, mode, male=True, look=west)
-        if coily.base_cut != "bald":
-            assert coily.texture == "coily"
-            coily_cuts.add(coily.base_cut)
+        # The look's "afro" prior is drawn as curly hair: coily is retired (FEAT-016).
+        curly = sample_hair_structure(seed, mode, male=True, look=west)
+        if curly.base_cut != "bald":
+            assert curly.texture == "curly"
+            curly_cuts.add(curly.base_cut)
     assert set(counts) == {"straight", "wavy"} and 0.87 < counts["straight"] / counts.total() < 0.93
     assert {
         "crew",
@@ -151,8 +152,9 @@ def test_look_applies_weights_within_each_compatible_male_cut(mode):
         "afro",
         "cornrows",
         "low ponytail",
-    } <= coily_cuts
+    } <= curly_cuts
     east_free = [sample_hair_structure(s, "free", male=True, look=east) for s in range(300)]
     west_free = [sample_hair_structure(s, "free", male=True, look=west) for s in range(300)]
     assert east_free == west_free
-    assert {"straight", "coily", "wavy", "curly"} <= {h.texture for h in east_free}
+    textures = {h.texture for h in east_free}
+    assert {"straight", "wavy", "curly"} <= textures and "coily" not in textures

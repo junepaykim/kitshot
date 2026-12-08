@@ -6,6 +6,7 @@ dialect. Legacy callers without a resolved shot retain their original prompt wor
 
 from __future__ import annotations
 
+from kitshot.core.face_structure import structure_sentence, structure_tags
 from kitshot.core.kit_values import COLOURS, Kit, join_and, prop_visible
 from kitshot.core.man_traits import (
     EXPRESSION,
@@ -31,6 +32,7 @@ from kitshot.core.prompt import (
     Wear,
     clothing_tags,
     content_terms,
+    drawn_appearance,
     effective_eye_shape,
     eye_sentences,
     eye_tags,
@@ -141,7 +143,7 @@ def anime_prompt(
     if appearance := sheet.appearance:
         grounded = grounded_features(photo=photo, male=True, mode=appearance.palette_mode)
         hair = hair_tags(
-            appearance,
+            drawn_appearance(appearance, photo=photo, male=True),
             photo=photo,
             grounded=grounded,
             banned=banned,
@@ -155,10 +157,12 @@ def anime_prompt(
             photo=photo,
         )
         expression = EXPRESSION_V2[appearance.expression].tag
+        brows = structure_tags(sheet.base_seed, male=True)
     else:
         hair = _legacy_hair_tags(sheet, now)
         eyes = EYE_COLOUR[sheet.eye_colour].anime
         expression = EXPRESSION[sheet.expression].anime
+        brows = ""
     glasses = visible_glasses(sheet, staff=isinstance(wear, Outfit), banned_traits=banned)
     facial = FACIAL_HAIR[now.facial_hair].anime
     eyewear = "glasses" if glasses else ""
@@ -171,7 +175,7 @@ def anime_prompt(
         clauses = (
             crop,
             role_words(wear) if photo else "",
-            _join(skin, hair, eyes, facial, eyewear),
+            _join(skin, hair, eyes, brows, facial, eyewear),
             expression,
             "centered composition" if headshot else "",
             posture,
@@ -228,8 +232,9 @@ ILLUSTRATION_LIGHTING = "soft studio lighting, clear contours and layered colour
 
 ROLE_WORDS = {role: f"male {noun}" for role, noun in ROLE_NOUNS.items()}
 """What a man on the staff or in the media is, by wardrobe role."""
-PLAYER_WORDS = "male football player"
-KEEPER_WORDS = "male football goalkeeper"
+PLAYER_WORDS = "male athlete"
+"""A player or keeper (FEAT-017): "male soccer player" drew famous players' faces on
+Z-Image-Turbo. A keeper is told apart by his jersey and gloves, not the subject noun."""
 
 
 def _a(phrase: str) -> str:
@@ -248,10 +253,13 @@ def _colour(name: str) -> str:
 
 
 def shirt_sentence(kit: Kit, sleeves: str = "") -> str:
-    """The shirt in words: "a football shirt with blue and white vertical stripes and a red
-    collar". `sleeves` ("long-sleeved", "short-sleeved", "collared") goes before the garment."""
+    """The shirt in words: "a sports jersey with blue and white vertical stripes and a red
+    collar". `sleeves` ("long-sleeved", "short-sleeved", "collared") goes before the garment.
+
+    Neither "football" (American football or rugby, FEAT-016) nor "soccer shirt" (famous
+    players' faces and clubs, FEAT-017): a jersey keeps the sportswear cut and fabric."""
     c = [_colour(x) for x in kit.shirt]
-    garment = _join_words(sleeves, "goalkeeper jersey" if kit.goalkeeper else "football shirt")
+    garment = _join_words(sleeves, "goalkeeper jersey" if kit.goalkeeper else "sports jersey")
     body = _a(f"{c[0]} {garment}")
     match kit.pattern:
         case "plain":
@@ -288,12 +296,13 @@ def shirt_sentence(kit: Kit, sleeves: str = "") -> str:
 
 
 def jacket_sentence(kit: Kit) -> str:
-    """The club track jacket in the kit's shirt colours: "a red and white club track jacket"."""
+    """The club track jacket in the kit's shirt colours: "a red and white athletic track
+    jacket" ("club" drew famous clubs' jackets, FEAT-017)."""
     c = [_colour(x) for x in kit.shirt]
     if kit.pattern == "sleeves":
-        text = _a(f"{c[0]} club track jacket with {c[1]} sleeves")
+        text = _a(f"{c[0]} athletic track jacket with {c[1]} sleeves")
     else:
-        text = _a(f"{join_and(c)} club track jacket")
+        text = _a(f"{join_and(c)} athletic track jacket")
     if kit.trim:
         text += f"{' and' if ' with ' in text else ' with'} {_a(_colour(kit.trim) + ' collar')}"
     return text
@@ -364,6 +373,11 @@ PROP_SENTENCES: dict[str, str] = {
     "notebook": "He is holding a notebook and a pen.",
     "microphone": "He is holding a microphone.",
     "clipboard": "He is holding a clipboard.",
+    "smartphone": "He is holding a smartphone.",
+    "earpiece": "a small earpiece in one ear",
+    "messenger bag": "a messenger bag on a strap across his body",
+    "shoulder bag": "a shoulder bag on one shoulder",
+    "satchel": "a leather satchel on a shoulder strap",
 }
 """Worn props join the clothes; held props (wardrobe.HELD_PROPS) are a sentence of their own."""
 
@@ -473,7 +487,7 @@ def photo_prompt(
             presentation = skin_presentation(appearance.skin_step, mode=appearance.palette_mode)
             skin = presentation.photo if photo else presentation.illustration
         hair_colour, hair_structure = hair_sentence_parts(
-            appearance,
+            drawn_appearance(appearance, photo=photo, male=True),
             pronoun="he",
             photo=photo,
             grounded=grounded,
@@ -494,6 +508,9 @@ def photo_prompt(
                 skin,
                 hair_colour,
                 eyes,
+                structure_sentence(
+                    sheet.base_seed, male=True, age=age, facial_hair=now.facial_hair
+                ),
                 hair_structure,
                 "His hair is going grey at the temples." if now.greying else "",
                 f"He has {FACIAL_HAIR[now.facial_hair].photo} and {expression_words}.",

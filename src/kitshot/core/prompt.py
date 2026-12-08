@@ -9,18 +9,25 @@ are fixed for every portrait.
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from kitshot.core.age import WORDINGS
+from kitshot.core.face_structure import structure_tags
 from kitshot.core.kit_values import HELD_PROPS, Kit, join_and
 from kitshot.core.man_traits import (
+    BARE_HAIRLINES,
     BASE_CUTS,
+    FULL_SILHOUETTE_CUTS,
     HAIR_DETAILS,
     HAIR_FRINGES,
-    HAIR_TEXTURES,
+    ILLUSTRATION_CUTS,
+    ILLUSTRATION_WOMAN_CUTS,
+    LEGACY_TEXTURES,
+    HairWords,
     ManSheet,
     hair_reaches_ear,
+    hair_texture,
     legacy_ornament,
 )
 from kitshot.core.shoot import (
@@ -59,6 +66,7 @@ from kitshot.core.traits import (
     Appearance,
     CharacterSheet,
     Option,
+    derive_seed,
     eyes_drawn_round,
     pick,
     skin_words,
@@ -93,14 +101,16 @@ STAFF_SMART_NEGATIVE = "sportswear"
 COMPOSITION_NEGATIVE = (
     "multiple girls, 2girls, multiple views, text, watermark, signature, username, artist name"
 )
+# Without "cropped" (FEAT-016): every portrait is a crop, and Animagine read it against the
+# chest-up and waist-up framings it was asked for. Photo models use their own negatives.
 QUALITY_NEGATIVE = (
     "lowres, bad anatomy, bad hands, error, missing finger, extra digits, fewer digits, "
-    "cropped, worst quality, low quality, low score, bad score, average score, blurry"
+    "worst quality, low quality, low score, bad score, average score, blurry"
 )
 
 HEADSHOT_QUALITY_NEGATIVE = QUALITY_NEGATIVE.replace(
-    "cropped",
-    "cropped, close-up, extreme close-up, head out of frame, full body, wide shot",
+    "fewer digits",
+    "fewer digits, close-up, extreme close-up, head out of frame, full body, wide shot",
 )
 
 
@@ -273,6 +283,29 @@ def hair_colour_words(
     return _join(*swatch.tags)
 
 
+def drawn_appearance(appearance: Appearance, *, photo: bool, male: bool) -> Appearance:
+    """The identity as the model draws it; the sheet keeps the one it was assigned.
+
+    An illustration draws an afro, and a woman's buzz cut, as very short hair (FEAT-016),
+    keeping a texture and fringe the drawn cut allows. A retired texture is drawn as its
+    replacement (man_traits.LEGACY_TEXTURES).
+    """
+    cut = appearance.base_cut
+    if not photo:
+        cut = (ILLUSTRATION_CUTS if male else ILLUSTRATION_WOMAN_CUTS).get(cut, cut)
+    texture = LEGACY_TEXTURES.get(appearance.texture, appearance.texture)
+    if cut == appearance.base_cut and texture == appearance.texture:
+        return appearance
+    drawn_cut = BASE_CUTS[cut]
+    if texture not in drawn_cut.textures:
+        texture = drawn_cut.textures[0]
+    fringes = drawn_cut.shape.fringes
+    fringe = appearance.fringe if appearance.fringe in fringes else fringes[0]
+    details = drawn_cut.shape.details
+    detail = appearance.hair_detail if appearance.hair_detail in details else "none"
+    return replace(appearance, base_cut=cut, texture=texture, fringe=fringe, hair_detail=detail)
+
+
 def hair_structure_words(
     appearance: Appearance,
     *,
@@ -281,15 +314,19 @@ def hair_structure_words(
     grounded: bool = False,
     banned: Collection[str] = (),
 ) -> tuple[str, str, str, str]:
-    """Project base, texture, fringe and the optional visible detail in that order."""
+    """Project base, texture, fringe and the optional visible detail in that order.
+
+    A bare hairline on a cut that shows the whole head adds no fringe words."""
     grounded = grounded or photo
     cut = BASE_CUTS[appearance.base_cut].words
     base = cut.tags if tags else cut.photo if grounded else cut.illustration
     if appearance.base_cut == "bald":
         return ("a shaved head" if photo and not tags else base), "", "", ""
     detail = effective_hair_detail(appearance, banned)
-    texture = HAIR_TEXTURES[appearance.texture]
-    fringe = HAIR_FRINGES[appearance.fringe]
+    texture = hair_texture(appearance.texture)
+    fringe: HairWords | None = HAIR_FRINGES[appearance.fringe]
+    if appearance.base_cut in FULL_SILHOUETTE_CUTS and appearance.fringe in BARE_HAIRLINES:
+        fringe = None
     ornament = HAIR_DETAILS[detail] if detail != "none" else None
     if tags:
         if grounded:
@@ -300,13 +337,18 @@ def hair_structure_words(
         detail_words = ornament.tags if ornament else ""
         if grounded and detail == "ahoge":
             detail_words = "cowlick"
-        return base, texture.tags, fringe.tags, detail_words
+        return base, texture.tags, fringe.tags if fringe else "", detail_words
     if grounded:
-        return base, texture.photo, fringe.photo, ornament.photo if ornament else ""
+        return (
+            base,
+            texture.photo,
+            fringe.photo if fringe else "",
+            ornament.photo if ornament else "",
+        )
     return (
         base,
         texture.illustration,
-        fringe.illustration,
+        fringe.illustration if fringe else "",
         ornament.illustration if ornament else "",
     )
 
@@ -434,26 +476,32 @@ def eye_sentences(
     return f"{appearance.iris_words(photo=photo or grounded)} The face has {join_and(features)}."
 
 
+# Staff and media: "soccer", not "football", which drew American football or rugby
+# (FEAT-016). Players and keepers are athletes (ATHLETE_NOUN).
 ROLE_NOUNS = {
-    "manager": "football manager",
-    "coach": "football coach",
-    "analyst": "football analyst",
-    "director": "football club director",
-    "scout": "football scout",
+    "manager": "soccer manager",
+    "coach": "soccer coach",
+    "analyst": "soccer analyst",
+    "director": "soccer club director",
+    "scout": "soccer scout",
     "doctor": "club doctor",
     "medical": "sports physiotherapist",
     "journalist": "sports journalist",
-    "press officer": "football club press officer",
-    "personal assistant": "personal assistant to a football club manager",
-    "staff": "football club staff member",
+    "press officer": "soccer club press officer",
+    "personal assistant": "personal assistant to a soccer club manager",
+    "staff": "soccer club staff member",
 }
+
+
+ATHLETE_NOUN = "athlete"
+"""A player's or keeper's role noun (FEAT-017): "soccer player" and "soccer goalkeeper"
+drew famous players' faces on Z-Image-Turbo. The clothes sentence says goalkeeper."""
 
 
 def role_words(wear: Wear) -> str:
     if isinstance(wear, Outfit):
         return ROLE_NOUNS[wear.role]
-    kit = wear.kit if isinstance(wear, KitLook) else wear
-    return "football goalkeeper" if kit.goalkeeper else "football player"
+    return ATHLETE_NOUN
 
 
 def shot_tag_parts(shot: ResolvedShot) -> tuple[str, str]:
@@ -524,10 +572,16 @@ def build_prompt(
     appearance = sheet.appearance
     if appearance is not None:
         shape = effective_eye_shape(appearance.eye_shape, sheet.base_seed, my_club)
-        hair = hair_tags(appearance, grounded=photo, banned=banned, photo=photo)
+        hair = hair_tags(
+            drawn_appearance(appearance, photo=photo, male=False),
+            grounded=photo,
+            banned=banned,
+            photo=photo,
+        )
         eyes = eye_tags(appearance, shape=shape, grounded=photo, photo=photo)
         expression = EXPRESSION_V2[appearance.expression].tag
         accessory = "glasses" if visible_glasses(sheet, banned_traits=banned) else ""
+        eyes = _join(eyes, structure_tags(sheet.base_seed, male=False))
     else:
         colour = (
             anime_hair_words(sheet.hair_shade, legacy_family_tag(sheet))
@@ -555,7 +609,7 @@ def build_prompt(
         "" if headshot or sheet.height in banned else HEIGHT[sheet.height].words,
         "" if headshot or sheet.build in banned else BUILD[sheet.build].words,
         accessory,
-        "" if sheet.mark in banned else MARK[sheet.mark].words,
+        MARK[drawn_mark(sheet, photo=photo, banned=banned)].words,
     )
     content, wear_negative = content_terms(wear)
     positive = _join(
@@ -593,7 +647,27 @@ def pose_words(pose: ShotPose) -> str:
     return POSE[pose].words if pose else ""
 
 
-def drawn_traits(sheet: CharacterSheet, my_club: MyClubSettings | None = None) -> dict[str, str]:
+ILLUSTRATION_FRECKLES_KEPT = 3
+"""An illustrated woman's freckles are drawn on one sheet in this many (FEAT-016)."""
+
+
+def drawn_mark(sheet: CharacterSheet, *, photo: bool, banned: Collection[str] = ()) -> str:
+    """The woman's mark as drawn: banned marks go, and most freckles in an illustration."""
+    mark = sheet.mark
+    if mark in banned:
+        return "none"
+    if (
+        mark == "freckles"
+        and not photo
+        and derive_seed("illustration freckles", sheet.base_seed) % ILLUSTRATION_FRECKLES_KEPT
+    ):
+        return "none"
+    return mark
+
+
+def drawn_traits(
+    sheet: CharacterSheet, my_club: MyClubSettings | None = None, *, photo: bool = False
+) -> dict[str, str]:
     """The sheet fields the prompt actually asks for, after my-club rules, by TRAIT_TABLES
     name. Used by qc.py."""
     banned = frozenset(my_club.banned_traits) if my_club else frozenset()
@@ -611,6 +685,6 @@ def drawn_traits(sheet: CharacterSheet, my_club: MyClubSettings | None = None) -
             drawn[name] = value
     if sheet.accessory != "none" and sheet.accessory not in banned:
         drawn["accessory"] = sheet.accessory
-    if sheet.mark != "none" and sheet.mark not in banned:
-        drawn["mark"] = sheet.mark
+    if (mark := drawn_mark(sheet, photo=photo, banned=banned)) != "none":
+        drawn["mark"] = mark
     return drawn

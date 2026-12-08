@@ -37,7 +37,7 @@ SHEET = CharacterSheet(
     expression="serious",
     height="tall",
     build="muscular",
-    base_seed=5,
+    base_seed=6,  # one of the anime sheets whose freckles are drawn (FEAT-016)
 )
 KIT = Kit(shirt=("red", "white"), pattern="stripes", shorts="black")
 EXPECT = expectation(SHEET, KIT)

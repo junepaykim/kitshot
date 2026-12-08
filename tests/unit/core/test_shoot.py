@@ -328,7 +328,7 @@ ROLES = ("player", "keeper", "manager", "staff", "media", "studio")
 def test_gesture_pools_and_mode_weights(mode: str, role: str) -> None:
     capabilities = dict.fromkeys(REQUIRES.values(), True)
     weights = {
-        "none": 8, "crossed": 8, "chest": 8, "hips": 8, "pockets": 8, "ball": 8, "gloves": 8,
+        "none": 8, "crossed": 8, "chest": 8, "hips": 8, "pockets": 8, "ball": 4, "gloves": 8,
         "chin": 4, "cheek": 4, "raised_fist": 4, "towel": 4, "collar": 4, "adjust_glasses": 4,
         "hair_tuck": 2, "behind_head": 2, "v": 1, "thumbs_up": 1,
     }  # fmt: skip
@@ -413,19 +413,17 @@ def test_varied_shot_frequencies_and_eligibility(mode: str, role: str) -> None:
         ("bust", 0.25, crops),
         ("upper", 0.50, crops),
         ("waist", 0.25, crops),
-        ("viewer", 0.83, gazes),
-        ("side", 0.12, gazes),
-        ("away", 0.05, gazes),
-        ("below", 0.06, elevations),
+        ("below", 0.02, elevations),
         ("above", 0.05 if mode == "faithful" else 0.07, elevations),
-        ("look_back", 0.83 * 0.19, orientations),
+        ("look_back", 0.16, orientations),
     ):
         error = sqrt(expected * (1 - expected) / n)
         assert counts[category] / n == pytest.approx(expected, abs=3 * error)
+    # Every shot looks at the viewer (FEAT-016).
+    assert gazes == {"viewer": n}
     assert set(orientations) == {"front", "three_quarter", "look_back"}
     assert look_back_crops == {"bust", "upper", "waist"}
     assert ordinary_postures == set(product(("none", "forward"), ("none", "head_tilt")))
-    assert 0.8 <= gazes["viewer"] / n <= 0.85
     assert 0.15 <= orientations["look_back"] / n <= 0.17
     assert 0.05 <= behind / waist_eligible <= 0.10
     assert behind / waist_eligible == pytest.approx(
@@ -609,7 +607,7 @@ def test_live_builders_describe_crop_gaze_and_held_prop_once(role: str, prop: st
             if prop != "none":
                 assert words.count(prop) == 1
             assert not any(term in words for term in BANNED_ACTIONS)
-    assert gazes == {"viewer", "side", "away"}
+    assert gazes == {"viewer"}  # No off-camera gaze since FEAT-016.
 
 
 @pytest.mark.parametrize(
@@ -803,6 +801,7 @@ def test_face_prompts_keep_the_default_grey_backdrop() -> None:
         assert "upper body, portrait, head and shoulders" in prompt.positive
         assert "close-up" not in prompt.positive
         assert "close-up, extreme close-up" in prompt.negative
-        assert "cropped," in prompt.negative
+        # Every portrait is a crop: Animagine drops "cropped" from its negative (FEAT-016).
+        assert "cropped" not in prompt.negative
         assert "crossed arms" not in prompt.positive and "standing" not in prompt.positive
         assert f"simple background, grey background, {clothing}, {QUALITY}" in prompt.positive

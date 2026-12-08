@@ -55,10 +55,10 @@ def terms(text: str) -> set[str]:
 def test_she_is_drawn_at_her_age_in_years_in_sentences() -> None:
     p = photo_prompt(SHEET, 22, HOME, backdrop=BACKDROP)
     assert p.positive == (
-        "Professional studio headshot photograph of a 22-year-old woman, a female football "
-        "player, head and shoulders, centred, facing the camera and looking into the lens. "
+        "Professional studio headshot photograph of a 22-year-old woman, a female athlete, "
+        "head and shoulders, centred, facing the camera and looking into the lens. "
         "She has light skin, short brown hair with side-swept bangs, droopy green eyes, light "
-        "freckles and a warm smile. She wears a football shirt with red and white vertical "
+        "freckles and a warm smile. She wears a sports jersey with red and white vertical "
         "stripes and a navy blue collar, fully clothed. A plain grey studio background, soft "
         "even lighting, sharp focus, natural skin texture, realistic photo. "
         f"{ONLY_PERSON}"
@@ -80,7 +80,7 @@ def test_every_negative_keeps_the_content_terms() -> None:
 
 def test_under_18_she_is_a_girl_with_the_young_negative() -> None:
     young = photo_prompt(SHEET, 17, HOME)
-    assert "of a 17-year-old girl, a female football player" in young.positive
+    assert "of a 17-year-old girl, a female athlete" in young.positive
     assert terms(YOUNG_NEGATIVE) <= terms(young.negative)
     adult = photo_prompt(SHEET, 18, HOME)
     assert "woman" in adult.positive and "girl" not in adult.positive
@@ -113,7 +113,7 @@ def test_dark_skin_is_said_twice_and_kept_from_fair() -> None:
 
 
 def test_who_she_is_follows_the_wear() -> None:
-    assert "a female football goalkeeper, head" in photo_prompt(SHEET, 30, KEEPER).positive
+    assert "a female athlete, head" in photo_prompt(SHEET, 30, KEEPER).positive
     for role in ROLES:
         look = next(iter(ROLES[role].looks))
         p = photo_prompt(SHEET, 40, dress(HOME, role, look))

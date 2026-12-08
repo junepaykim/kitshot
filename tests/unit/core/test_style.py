@@ -254,7 +254,9 @@ def test_v2_capability_dialects_preserve_every_wardrobe_role(model_key, gender):
             # Role nouns are prose to Danbooru ("football", "staff"): the wear carries the role.
             assert "football" not in words and "staff member" not in words
         else:
-            assert ("physiotherapist" if role == "medical" else role) in words
+            # A player is an athlete; a keeper's jersey says goalkeeper (FEAT-017).
+            expected = {"medical": "physiotherapist", "player": "athlete"}.get(role, role)
+            assert expected in words
         if spec.dialect == "tags":
             assert words.startswith("1boy, safe, solo" if gender == "man" else "1girl, safe, solo")
             assert "safe" in words and ("teenage" if gender == "man" else "young girl") in words

@@ -100,6 +100,8 @@ RENDER_KEYS = {
     "reference", "aspect", "seconds", "qc_content_enforced",
     # Assigned identity, target-specific projection, and the resolved composition
     "gender", "role", "requested", "capabilities", "appearance", "effective", "shot", "substitutions",
+    # Whether the chosen picture was flipped left to right (FEAT-016)
+    "mirrored",
 }  # fmt: skip
 
 

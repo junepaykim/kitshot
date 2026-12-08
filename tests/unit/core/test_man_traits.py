@@ -176,10 +176,10 @@ def test_describe_names_the_fm_shade_for_the_stored_mode(mode, shade):
 @pytest.mark.parametrize(
     ("uid", "cut", "texture"),
     [
-        (7, "medium", "wavy"),
-        (564, "medium", "curly"),
-        (490, "shoulder length", "wavy"),
-        (296, "shoulder length", "curly"),
+        (391, "medium", "wavy"),
+        (223, "medium", "curly"),
+        (152, "shoulder length", "wavy"),
+        (4, "shoulder length", "curly"),
     ],
 )
 def test_sampled_medium_male_styles_keep_the_stored_texture_in_legacy_prompts(uid, cut, texture):

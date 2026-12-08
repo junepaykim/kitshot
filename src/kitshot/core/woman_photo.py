@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kitshot.core.face_structure import structure_sentence
 from kitshot.core.man_prompt import (
     ADULT_FROM_AGE,
     FULLY_CLOTHED,
@@ -35,7 +36,9 @@ from kitshot.core.prompt import (
     ShotPose,
     Wear,
     content_terms,
+    drawn_appearance,
     drawn_eye_shape,
+    drawn_mark,
     effective_eye_shape,
     eye_sentences,
     framing_words,
@@ -104,8 +107,9 @@ def _face(
     my_club: MyClubSettings | None,
     *,
     photo: bool,
+    age: int,
 ) -> str:
-    mark = "" if sheet.mark in banned else MARK[sheet.mark]
+    mark = MARK[drawn_mark(sheet, photo=photo, banned=banned)]
     appearance = sheet.appearance
     if appearance is not None:
         if appearance.skin_step is not None:
@@ -113,14 +117,20 @@ def _face(
             skin = complexion.photo if photo else complexion.illustration
         else:
             skin = f"She has {SKIN[sheet.skin]} skin."
-        colour, cut = hair_sentence_parts(appearance, pronoun="she", photo=photo, banned=banned)
+        colour, cut = hair_sentence_parts(
+            drawn_appearance(appearance, photo=photo, male=False),
+            pronoun="she",
+            photo=photo,
+            banned=banned,
+        )
         shape = effective_eye_shape(appearance.eye_shape, sheet.base_seed, my_club)
         eyes = eye_sentences(appearance, shape=shape, photo=photo)
         expression = EXPRESSION_V2[appearance.expression]
         details = [mark, expression.photo if photo else expression.illustration]
         face = f"She has {' and '.join(filter(None, details))}."
         glasses = ACCESSORY["glasses"] if visible_glasses(sheet, banned_traits=banned) else ""
-        return " ".join(filter(None, (skin, colour, eyes, cut, face, glasses)))
+        structure = structure_sentence(sheet.base_seed, male=False, age=age)
+        return " ".join(filter(None, (skin, colour, eyes, structure, cut, face, glasses)))
 
     skin = skin_shade(sheet.skin_tone) if sheet.skin_tone is not None else SKIN[sheet.skin]
     colour = sheet.hair_shade or HAIR_COLOUR[sheet.hair_colour].words.removesuffix(" hair")
@@ -204,7 +214,7 @@ def photo_prompt(
         p
         for p in (
             subject,
-            _face(sheet, banned, my_club, photo=photo),
+            _face(sheet, banned, my_club, photo=photo, age=age),
             posture,
             f"She wears {clothes}, {FULLY_CLOTHED}.",
             held,

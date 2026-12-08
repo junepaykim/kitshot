@@ -27,12 +27,17 @@ from kitshot.platform import procs
 SOURCE = ROOT / "src"
 CORE = SOURCE / "kitshot" / "core"
 
-GOLDEN_SHA256 = "e6bc6e2877483593344bc383c9eee2c52ace306856444fa779ce1d0837a745b0"
+GOLDEN_SHA256 = "3713d8db8c59ddd78c5627557acd2abfc2c027e1f9c0c448e968ef87828da5d0"
 """The canonical JSON of the matrix, measured at 13e0b96 before any refactoring; updated with
 the user's approval on 2026-12-01 for the photo women's sentence prompt (woman_photo.py),
-which changed the 48 photo-women cases only, and on 2026-12-07 for Animagine tag hygiene
+which changed the 48 photo-women cases only, on 2026-12-07 for Animagine tag hygiene
 phase 1, which changed the 48 Animagine positives and the open-collar outfit's tag summary
-(sheets, seeds, poses, negatives and photo prompts identical)."""
+(sheets, seeds, poses, negatives and photo prompts identical), and again on 2026-12-07 for
+FEAT-016 portrait tuning: "soccer" wording, no "cropped" in the negatives, anime freckles and
+hair projection, the hair cut weights and texture set, and the journalist prop weights; and
+for FEAT-017 (ticket of 2026-12-07): "athlete" and garment wording, seed-derived face
+structure, Animagine's thick eyebrows, no ball for an illustrated keeper and a rarer V sign
+on Z-Image-Turbo."""
 GOLDEN_CASES = 144
 
 ONLY_CORE = """

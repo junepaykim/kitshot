@@ -6,7 +6,16 @@ import pytest
 from fakes import BACKDROPS, figure
 from PIL import Image
 
-from kitshot.render.picture import aspect_box, crop_to_aspect, face_box, published_size
+from kitshot.render.picture import aspect_box, crop_to_aspect, face_box, mirror, published_size
+
+
+def test_mirror_flips_left_to_right_and_keeps_the_size() -> None:
+    picture = Image.new("RGB", (4, 2), "black")
+    picture.putpixel((0, 0), (255, 0, 0))
+    flipped = mirror(picture)
+    assert flipped.size == picture.size
+    assert flipped.getpixel((3, 0)) == (255, 0, 0) and flipped.getpixel((0, 0)) == (0, 0, 0)
+    assert mirror(flipped).tobytes() == picture.tobytes()
 
 
 @pytest.mark.parametrize(

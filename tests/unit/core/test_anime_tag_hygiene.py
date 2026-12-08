@@ -45,7 +45,11 @@ def test_tag_prompts_name_no_football_role_and_put_the_rating_second() -> None:
     tags = anime_prompt(man, 30, HOME, SHOT).positive
     assert tags.startswith("1boy, safe, solo, male focus, ")
     assert "football" not in tags
-    assert "football" in photo_prompt(man, 30, HOME, shot=SHOT).positive
+    # Sentence models drew American football or rugby for "football" (FEAT-016) and famous
+    # players for "soccer player" (FEAT-017): a player is an athlete in a sports jersey.
+    sentences = photo_prompt(man, 30, HOME, shot=SHOT).positive
+    assert "football" not in sentences and "soccer player" not in sentences
+    assert "male athlete" in sentences and "sports jersey" in sentences
 
 
 def test_three_colour_kits_keep_every_colour_inside_one_tag() -> None:

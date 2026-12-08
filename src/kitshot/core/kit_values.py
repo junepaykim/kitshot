@@ -14,12 +14,14 @@ probe report on this PC), the bundled catalog, or the fallback kit."""
 type RGB = tuple[int, int, int]
 
 CROPS = ("face", "bust", "upper", "waist")
-HELD_PROPS = frozenset({"notebook", "microphone", "clipboard"})
+HELD_PROPS = frozenset({"notebook", "microphone", "clipboard", "smartphone"})
 """Handheld wardrobe props that occupy the hands for a shot."""
+BAG_PROPS = frozenset({"messenger bag", "shoulder bag", "satchel"})
+"""Carried on a strap: the bag shows from an upper-body crop down."""
 
 _HIDDEN_PROPS = {
-    "face": HELD_PROPS | {"wristwatch"},
-    "bust": frozenset({"notebook", "clipboard", "wristwatch"}),
+    "face": HELD_PROPS | BAG_PROPS | {"wristwatch"},
+    "bust": BAG_PROPS | {"notebook", "clipboard", "wristwatch"},
     "upper": frozenset({"wristwatch"}),
     "waist": frozenset(),
 }

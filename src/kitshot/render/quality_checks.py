@@ -82,7 +82,11 @@ _GESTURE_TAGS = {
     "wave": "waving",
 }
 _PROP_TAGS = {
-    prop: frozenset({f"holding {prop}", prop}) for prop in ("microphone", "notebook", "clipboard")
+    **{
+        prop: frozenset({f"holding {prop}", prop})
+        for prop in ("microphone", "notebook", "clipboard")
+    },
+    "smartphone": frozenset({"holding phone", "phone", "smartphone"}),
 }
 
 
@@ -217,7 +221,7 @@ def expectation(
     shot determine which optional tags can break a tie.
     """
     rank: dict[str, frozenset[str]] = {}
-    for name, value in drawn_traits(sheet, my_club).items():
+    for name, value in drawn_traits(sheet, my_club, photo=photo).items():
         tags = TRAIT_TABLES[name][value].tags
         if name == "hair_colour":
             tags = hair_tags(tags, sheet.hair_shade)

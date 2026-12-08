@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 
 from kitshot.core.age import WORDINGS
-from kitshot.core.kit_values import CROPS
+from kitshot.core.kit_values import BAG_PROPS, CROPS
 from kitshot.core.prompt import (
     CONTENT_NEGATIVE,
     CONTENT_POSITIVE,
@@ -178,8 +178,11 @@ def test_garment_capabilities_follow_each_ensemble_into_the_outfit() -> None:
 @pytest.mark.parametrize(
     ("crop", "hidden"),
     [
-        ("face", {"notebook", "clipboard", "microphone", "wristwatch"}),
-        ("bust", {"notebook", "clipboard", "wristwatch"}),
+        (
+            "face",
+            {"notebook", "clipboard", "microphone", "smartphone", "wristwatch"} | BAG_PROPS,
+        ),
+        ("bust", {"notebook", "clipboard", "wristwatch"} | BAG_PROPS),
         ("upper", {"wristwatch"}),
         ("waist", set()),
     ],

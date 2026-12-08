@@ -115,23 +115,23 @@ def test_the_goalkeeper_wears_the_body_of_fm27s_keeper_shirt() -> None:
 NEW = {
     "stripes": (("navy", "claret", "blue"),
                 "navy blue and dark red and blue vertical-striped shirt",
-                "a football shirt with navy blue, dark red and blue vertical stripes"),
+                "a sports jersey with navy blue, dark red and blue vertical stripes"),
     "pinstripes": (("blue", "white"), "blue and white pinstripe shirt",
-                   "a blue football shirt with thin white pinstripes"),
+                   "a blue sports jersey with thin white pinstripes"),
     "thin-hoops": (("white", "blue"), "white shirt, thin blue horizontal stripes",
-                   "a white football shirt with thin blue horizontal stripes"),
+                   "a white sports jersey with thin blue horizontal stripes"),
     "checks": (("red", "white"), "red and white checkered shirt",
-               "a football shirt with a red and white checkered pattern"),
+               "a sports jersey with a red and white checkered pattern"),
     "centre-stripe": (("white", "red"), "white shirt, wide red vertical stripe down the middle",
-                      "a white football shirt with a wide red vertical stripe down the middle"),
+                      "a white sports jersey with a wide red vertical stripe down the middle"),
     "sash": (("white", "blue", "red"), "white shirt, blue and red diagonal sash",
-             "a white football shirt with a blue and red diagonal sash"),
+             "a white sports jersey with a blue and red diagonal sash"),
     "band": (("white", "red"), "white shirt, red band across the chest",
-             "a white football shirt with a red band across the chest"),
+             "a white sports jersey with a red band across the chest"),
     "chevron": (("navy", "white"), "navy blue shirt, white V-shaped band across the chest",
-                "a navy blue football shirt with a white V-shaped band across the chest"),
+                "a navy blue sports jersey with a white V-shaped band across the chest"),
     "cross": (("white", "black"), "white shirt, black cross on the chest",
-              "a white football shirt with a black cross on the chest"),
+              "a white sports jersey with a black cross on the chest"),
 }  # fmt: skip
 
 
@@ -149,7 +149,7 @@ def test_three_colour_jackets_and_descriptions() -> None:
     kit = Kit(shirt=("navy", "claret", "blue"), pattern="stripes", trim="white")
     assert kit.jacket_words() == "navy blue and dark red and blue track jacket, white collar"
     assert jacket_sentence(kit) == (
-        "a navy blue, dark red and blue club track jacket with a white collar"
+        "a navy blue, dark red and blue athletic track jacket with a white collar"
     )
     assert kit.describe() == "navy, claret and blue stripes"
 

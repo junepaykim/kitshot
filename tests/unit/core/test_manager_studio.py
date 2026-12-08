@@ -155,7 +155,7 @@ def test_late_studio_man_matches_companion_for_selected_parent(legacy):
 
 @pytest.mark.parametrize("gender", ["woman", "man"])
 def test_stored_studio_glasses_follow_current_club_ban(gender):
-    key, uid = "club", 24
+    key, uid = "club", 123  # Her sampled cut wears a hairpin.
     facts = {"age": 33, "nation": None, "fm_skin_tone": None, "fm_hair_colour": None}
     if gender == "woman":
         selected = replace(
@@ -231,7 +231,7 @@ def test_manager_face_prompt_keeps_legacy_order(monkeypatch, gender, model):
         pronoun = "He" if male else "She"
         expected = " ".join(
             (
-                f"{medium} of a {subject} football manager, head and shoulders, centred and facing the camera.",
+                f"{medium} of a {subject} soccer manager, head and shoulders, centred and facing the camera.",
                 "small freckles.",
                 f"{pronoun} wears silver coat, fully clothed.",
                 f"A plain grey studio background, {man_prompt.LIGHTING}."
@@ -267,7 +267,7 @@ def test_manager_varied_prompt_uses_shot_and_independent_capabilities(
     words = result.positive
     assert words.count("small freckles") == words.count("silver coat") == 1
     # The illustration tag dialect drops "football", which Danbooru reads as American football.
-    assert ("football manager" in words) == (dialect == "sentences" or photo)
+    assert ("soccer manager" in words) == (dialect == "sentences" or photo)
     assert "fully clothed" in words
     assert "looking at viewer" not in words and "Pose:" not in words
     assert bool(result.negative) == negative

@@ -293,7 +293,7 @@ def player_detail(
 SHOT_FIELDS = {
     "crop": ("face", "bust", "upper", "waist"),
     "gaze": ("viewer", "side", "away"),
-    "orientation": ("front", "three_quarter", "look_back"),
+    "orientation": ("front", "three_quarter", "slight_left", "slight_right", "look_back"),
     "elevation": ("eye", "above", "below"),
 }
 

@@ -774,6 +774,8 @@ away = "먼 곳을 바라봄"
 [shot.orientation]
 front = "정면"
 three_quarter = "비스듬한 각도"
+slight_left = "살짝 왼쪽을 향함"
+slight_right = "살짝 오른쪽을 향함"
 look_back = "어깨 너머로 돌아보는 자세"
 
 [shot.elevation]

@@ -774,6 +774,8 @@ away = "Looking away"
 [shot.orientation]
 front = "Facing the camera"
 three_quarter = "Three-quarter view"
+slight_left = "Facing slightly left"
+slight_right = "Facing slightly right"
 look_back = "Looking back over the shoulder"
 
 [shot.elevation]

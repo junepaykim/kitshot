@@ -196,14 +196,16 @@ def _v2_appearance(
     if identity.iris_effect == "gradient":
         features.append(eye_words["iris_effect"])
     features.extend(eye_words[axis] for axis in ("pupil_shape", "sanpaku") if axis in eye_words)
-    details = [man_traits.BASE_CUTS[identity.base_cut].words]
-    if identity.base_cut != "bald":
-        ornament = prompt.effective_hair_detail(identity, banned_traits)
+    hair = prompt.drawn_appearance(identity, photo=photo, male=male)
+    details = [man_traits.BASE_CUTS[hair.base_cut].words]
+    if hair.base_cut != "bald":
+        ornament = prompt.effective_hair_detail(hair, banned_traits)
         if ornament != "none":
             details.append(man_traits.HAIR_DETAILS[ornament])
-        details.extend(
-            (man_traits.HAIR_TEXTURES[identity.texture], man_traits.HAIR_FRINGES[identity.fringe])
-        )
+        details.append(man_traits.hair_texture(hair.texture))
+        bare = hair.fringe in man_traits.BARE_HAIRLINES
+        if not (bare and hair.base_cut in man_traits.FULL_SILHOUETTE_CUTS):
+            details.append(man_traits.HAIR_FRINGES[hair.fringe])
     features.extend(detail.photo if grounded else detail.illustration for detail in details)
     features.append(eye_words["eye_shape"])
     lead = "He has " if male else "She has "
@@ -254,7 +256,7 @@ def assemble(
         subject = "male" if man else "female"
         medium = "Professional studio photograph" if model.photo else "Studio illustration"
         pronoun = "He" if man else "She"
-        subject_words = f"{medium} of a {subject} football manager"
+        subject_words = f"{medium} of a {subject} soccer manager"
         if headshot:
             introduction = f"{subject_words}, head and shoulders, centred and facing the camera."
         else:
@@ -290,8 +292,8 @@ def assemble(
             portrait_tags = (appearance, outfit, prompt.HEADSHOT)
         else:
             portrait_tags = (
-                # Danbooru reads "football" as American football; a photo tag model keeps it.
-                "football manager" if model.photo else "",
+                # Danbooru reads "football" as American football; a photo tag model says soccer.
+                "soccer manager" if model.photo else "",
                 shot.tag_words() if shot else "upper body",
                 appearance,
                 outfit,

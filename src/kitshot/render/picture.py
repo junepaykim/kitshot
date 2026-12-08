@@ -49,6 +49,13 @@ def crop_to_aspect(image: Image, aspect: tuple[int, int] = ASPECT) -> Image:
     return image.crop(box)
 
 
+def mirror(image: Image) -> Image:
+    """The picture flipped left to right (FEAT-016: a model's one-sided head turn)."""
+    from PIL.Image import Transpose
+
+    return image.transpose(Transpose.FLIP_LEFT_RIGHT)
+
+
 def published_size(long_edge: int, aspect: tuple[int, int] = ASPECT) -> tuple[int, int]:
     """(width, height) of a published picture whose long edge, its height, is `long_edge`."""
     aw, ah = aspect

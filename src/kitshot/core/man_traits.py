@@ -480,11 +480,19 @@ HAIR_TEXTURES = {
     "straight": _hair_words("straight hair", "smooth, straight strands"),
     "wavy": _hair_words("wavy hair", "loose S-shaped waves"),
     "curly": _hair_words("curly hair", "well-defined curls"),
-    "coily": _hair_words("coily hair", "tightly curled natural coils"),
     "messy": _hair_words("messy hair", "lightly tousled strands"),
     "fluffy": _hair_words("fluffy hair", "soft volume through the hair"),
     "layered": _hair_words("layered hair", "graduated layers of different lengths"),
 }
+LEGACY_TEXTURES = {"coily": "curly"}
+"""Textures no longer sampled (FEAT-016), drawn as their replacement on a stored sheet."""
+
+
+def hair_texture(name: str) -> HairWords:
+    """A texture's words, including a retired texture's replacement."""
+    return HAIR_TEXTURES[LEGACY_TEXTURES.get(name, name)]
+
+
 HAIR_FRINGES = {
     "none": _hair_words("forehead", "a clear hairline with no fringe"),
     "forehead": _hair_words("forehead", "hair swept clear of the forehead"),
@@ -575,9 +583,11 @@ _HALF_UP = CutShape(_SHOULDER, _SHOULDER, _NAPE, _LOOSE_FRINGES, ("ribbon", "hai
 _SCALP_BRAID = CutShape(_NAPE, _NAPE, _NAPE, ("forehead",), ())
 _NATURAL = CutShape(_EAR, _EAR, _EAR, ("none",), ())
 
-_NATURAL_TEXTURES = ("straight", "wavy", "curly", "coily")
+_NATURAL_TEXTURES = ("straight", "wavy", "curly")
 _ALL_TEXTURES = (*_NATURAL_TEXTURES, "messy", "fluffy", "layered")
 _SMOOTH = ("straight", "wavy")
+CUT_WEIGHT = 2
+"""A cut's usual share of its texture affinity within its family; a rarer cut has 1."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -588,6 +598,8 @@ class HairCut:
     textures: tuple[str, ...]  # first is the neutral result
     woman_style: str | None  # None means ineligible for this subject
     man_style: str | None
+    woman_weight: int = CUT_WEIGHT
+    man_weight: int = CUT_WEIGHT
 
 
 def _cut(
@@ -601,8 +613,11 @@ def _cut(
     textures: tuple[str, ...] = _ALL_TEXTURES,
     modes: tuple[str, ...] = PALETTE_MODES,
     photo: str | None = None,
+    woman_weight: int = CUT_WEIGHT,
+    man_weight: int = CUT_WEIGHT,
 ) -> HairCut:
-    return HairCut(family, shape, _hair_words(tags, phrase, photo, modes), textures, woman, man)
+    words = _hair_words(tags, phrase, photo, modes)
+    return HairCut(family, shape, words, textures, woman, man, woman_weight, man_weight)
 
 
 BASE_CUTS = {
@@ -617,6 +632,7 @@ BASE_CUTS = {
         "buzz cut, very short hair",
         "a uniformly clipped buzz cut",
         textures=_NATURAL_TEXTURES,
+        man_weight=1,
     ),
     "very short": _cut(
         "crop",
@@ -959,7 +975,9 @@ BASE_CUTS = {
         "dreadlocks",
         "dreadlocks",
         "rope-like locs tied back from the face",
-        textures=("coily", "curly"),
+        textures=("curly",),
+        woman_weight=1,
+        man_weight=1,
     ),
     "cornrows": _cut(
         "natural styles",
@@ -977,7 +995,7 @@ BASE_CUTS = {
         "short afro",
         "afro",
         "a rounded, full head of natural coils",
-        textures=("coily",),
+        textures=("curly",),
     ),
     "twists": _cut(
         "natural styles",
@@ -986,9 +1004,15 @@ BASE_CUTS = {
         "twists",
         "hair twists",
         "short sections styled into two-strand twists",
-        textures=("coily", "curly"),
+        textures=("curly",),
     ),
 }
+FULL_SILHOUETTE_CUTS = frozenset({"buzz", "locs", "cornrows", "afro", "twists"})
+"""Cuts that already show the whole head: a bare hairline gets no "forehead" words."""
+BARE_HAIRLINES = frozenset({"none", "forehead"})
+ILLUSTRATION_CUTS = {"afro": "very short"}
+"""Cuts an illustration model draws as another (FEAT-016); the sheet keeps its own."""
+ILLUSTRATION_WOMAN_CUTS = {**ILLUSTRATION_CUTS, "buzz": "very short"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -1034,27 +1058,33 @@ _MAN_FAMILY_BONUS = {"faithful": 4, "stylized": 1}
 
 @lru_cache(maxsize=128)
 def _cut_families(
-    mode: str, male: bool, texture_priors: tuple[tuple[str, int], ...]
+    mode: str, male: bool, texture_priors: tuple[tuple[str, int], ...], natural: int = 0
 ) -> tuple[dict[str, Option], dict[str, dict[str, Option]]]:
     """Avoid inflated family mass from large banks of substyles. Within a family,
-    favour cuts that can accommodate more of this subject's texture distribution."""
+    favour cuts that can accommodate more of this subject's texture distribution.
+
+    A family weighs as its most likely cut at the usual CUT_WEIGHT, so a rarer cut (buzz
+    for a man, locs) loses share within its family only. `natural` is the look's prior for
+    the natural-styles texture ("afro" in LOOKS), which favours that family for a man."""
     families: dict[str, dict[str, Option]] = {}
+    usual: dict[str, int] = {}
     for name, cut in BASE_CUTS.items():
         if mode not in cut.words.modes or (cut.man_style if male else cut.woman_style) is None:
             continue
         affinity = sum(w for t, w in texture_priors if t in cut.textures or cut.shape is _BALD)
         if affinity:
-            families.setdefault(cut.family, {})[name] = Option("", affinity)
+            weight = affinity * (cut.man_weight if male else cut.woman_weight)
+            families.setdefault(cut.family, {})[name] = Option("", weight)
+            usual[cut.family] = max(usual.get(cut.family, 0), affinity * CUT_WEIGHT)
 
     bonus = _MAN_FAMILY_BONUS.get(mode, 0) if male else 0
-    coily_weight = dict(texture_priors).get("coily", 0)
     family_weights = {}
-    for family, cuts in families.items():
-        weight = max(cut.weight for cut in cuts.values())
+    for family in families:
+        weight = usual[family]
         if family in _SHORT_SHAPED_FAMILIES:
             weight *= 1 + bonus
         elif family == "natural styles":
-            weight += coily_weight * bonus
+            weight += natural * bonus * CUT_WEIGHT
         family_weights[family] = Option("", weight)
     return family_weights, families
 
@@ -1070,13 +1100,19 @@ def sample_hair_structure(
 ) -> HairStructure:
     if mode not in PALETTE_MODES:
         raise ValueError(f"unknown palette mode {mode!r}")
-    priors = (
-        tuple(("coily" if t == "afro" else t, w) for t, w in look.texture.items())
-        if look is not None and mode != "free"
-        else tuple((t, 3 if t in _NATURAL_TEXTURES else 1) for t in _ALL_TEXTURES)
-    )
+    natural = 0
+    if look is not None and mode != "free":
+        # A look's "afro" prior is drawn as curly hair: coily textures are retired (FEAT-016).
+        merged: dict[str, int] = {}
+        for t, w in look.texture.items():
+            name = "curly" if t == "afro" else t
+            merged[name] = merged.get(name, 0) + w
+        priors = tuple(merged.items())
+        natural = look.texture.get("afro", 0)
+    else:
+        priors = tuple((t, 3 if t in _NATURAL_TEXTURES else 1) for t in _ALL_TEXTURES)
     namespace = ("hair structure", base_seed, mode, "man" if male else "woman")
-    weights, families = _cut_families(mode, male, priors)
+    weights, families = _cut_families(mode, male, priors, natural)
     family = pick(weights, *namespace, "family")
     name = pick(families[family], *namespace, "cut")
     cut = BASE_CUTS[name]

@@ -90,7 +90,7 @@ from kitshot.platform.memory import release_free_memory
 from kitshot.platform.pipes import wait_result
 from kitshot.render import quality_checks as qc
 from kitshot.render.gpu import is_cuda_oom, is_fatal
-from kitshot.render.picture import face_box
+from kitshot.render.picture import face_box, mirror
 from kitshot.render.renderer import Reference, Renderer, Tagger
 from kitshot.runtime.contracts import LogFn, print_line
 from kitshot.runtime.locks import fm_running, gpu_lock, worker_lock
@@ -814,6 +814,9 @@ class Worker:
         if detail_size is not None:
             self._require_running(job)
             final, detail_info = self._detail(winner, prompt, expect, reference, detail_size, job)
+        if context["mirrored"]:
+            # Once, on the chosen picture: the master, its cutout mask and the pack agree.
+            final = mirror(final)
         self._require_running(job)
         master = folder / f"v{version:03d}.png"
         check_result = {

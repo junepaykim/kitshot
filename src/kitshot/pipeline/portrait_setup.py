@@ -10,6 +10,7 @@ from typing import Any
 
 from kitshot.core import man_traits, manager_prompt, woman_photo
 from kitshot.core.age import age_wording
+from kitshot.core.face_structure import structure_cues, structure_tags
 from kitshot.core.job_records import Career, Job
 from kitshot.core.kit_values import HELD_PROPS, Kit, KitSource, KitTable, prop_visible
 from kitshot.core.man_prompt import grey_hair_override
@@ -18,6 +19,7 @@ from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.prompt import (
     Prompt,
     Wear,
+    drawn_appearance,
     effective_eye_shape,
     effective_hair_detail,
     eye_feature_words,
@@ -40,11 +42,13 @@ from kitshot.core.settings_values import (
 from kitshot.core.shoot import (
     DEFAULT_BACKDROP,
     Backdrop,
+    KitLook,
     Pose,
     ResolvedShot,
     Shoot,
     clothes_families,
     hair_avoid_families,
+    mirrored_picture,
     pick_backdrop,
     shoot_for,
     shot_crop,
@@ -135,6 +139,7 @@ class _PreparedPortrait:
         if self.setup.requested_prop != shot.prop:
             substitutions["prop"] = shot.prop
         return {
+            "mirrored": self.mirrored(style.model),
             "requested": {
                 "framing": style.framing,
                 "palette_mode": style.palette_mode,
@@ -160,6 +165,21 @@ class _PreparedPortrait:
             "effective": effective,
             "substitutions": substitutions,
         }
+
+    def mirrored(self, model: str) -> bool:
+        """Whether the final picture is flipped left to right (shoot.mirrored_picture).
+
+        Never a picture whose sides matter: two eye colours or a diagonal sash."""
+        subject = self.man if self.gender == "man" and self.man is not None else self.sheet
+        identity = subject.appearance
+        wear = self.setup.wear
+        kit = wear.kit if isinstance(wear, KitLook) else wear if isinstance(wear, Kit) else None
+        directional = (identity is not None and identity.iris_effect == "heterochromia") or (
+            kit is not None and kit.pattern == "sash"
+        )
+        return mirrored_picture(
+            self.sheet.base_seed, self.version, model=model, directional=directional
+        )
 
     def _appearance_context(
         self, model: ImageModel, job: Job
@@ -201,7 +221,7 @@ class _PreparedPortrait:
         grounded = grounded_features(photo=model.photo, male=male, mode=mode)
         shape = effective_eye_shape(identity.eye_shape, subject.base_seed, self.my_club)
         grey = grey_hair_override(subject, job.age) if male else None
-        hair, hair_changes = _rendered_hair(identity, model, grounded, banned, grey)
+        hair, hair_changes = _rendered_hair(identity, model, grounded, banned, grey, male=male)
         eyes, eye_changes = _rendered_eyes(identity, model, grounded, shape)
         expression = EXPRESSION_V2[identity.expression]
         effective.update(
@@ -228,6 +248,7 @@ class _PreparedPortrait:
         appearance["glasses"] = subject.glasses if male else subject.accessory == "glasses"
         if appearance["glasses"] != glasses:
             substitutions["glasses"] = glasses
+        effective["face_structure"] = _rendered_structure(subject, model, job.age, male=male)
         if male and job.age is not None:
             drawn = man_traits.drawn(subject, job.age)
             appearance["facial_hair"] = subject.facial_hair
@@ -260,19 +281,37 @@ def _rendered_skin(subject: CharacterSheet | ManSheet, model: ImageModel) -> str
     return f"{shade} skin"
 
 
+def _rendered_structure(
+    subject: CharacterSheet | ManSheet, model: ImageModel, age: int | None, *, male: bool
+) -> dict[str, str]:
+    """The face shape, eyebrow and nose keys the prompt wrote (face_structure.py)."""
+    if model.dialect == "tags":
+        return {"eyebrows": "thick"} if structure_tags(subject.base_seed, male=male) else {}
+    if age is None:
+        return {}
+    facial_hair = man_traits.drawn(subject, age).facial_hair if male else "none"
+    return structure_cues(subject.base_seed, male=male, age=age, facial_hair=facial_hair)
+
+
 def _rendered_hair(
     identity: Appearance,
     model: ImageModel,
     grounded: bool,
     banned: Collection[str],
     grey: str | None,
+    *,
+    male: bool,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     tags = model.dialect == "tags"
     colour = hair_colour_words(identity, tags=tags, photo=model.photo, colour=grey)
     axes = ("base_cut", "texture", "fringe", "hair_detail")
     requested = hair_structure_words(identity, tags=tags, photo=False)
     applied = hair_structure_words(
-        identity, tags=tags, photo=model.photo, grounded=grounded, banned=banned
+        drawn_appearance(identity, photo=model.photo, male=male),
+        tags=tags,
+        photo=model.photo,
+        grounded=grounded,
+        banned=banned,
     )
     changes = {
         axis: new or "none"
@@ -382,6 +421,7 @@ def _studio_setup(
             staff=True,
             banned_traits=settings.my_club.banned_traits if job.at_my_club else (),
         ),
+        model=settings.style.model,
     )
     pose = media_pose(wear, sheet.base_seed, version) if framing == "face" else shot.to_pose()
     return Setup(wear, pose, DEFAULT_BACKDROP, source, shot)
@@ -440,6 +480,7 @@ def setup_portrait(
             role="media" if job.media_role else "manager" if manager else "staff",
             hair_tuckable=hair_tuckable,
             wearing_glasses=glasses,
+            model=settings.style.model,
         )
         if framing == "face":
             pose = (
@@ -476,6 +517,7 @@ def setup_portrait(
             if framing == "varied"
             else None
         ),
+        model=settings.style.model,
     )
     assert shoot.shot is not None  # Explicit framing always selects a shot.
     return Setup(shoot.wear, shoot.pose, shoot.backdrop, source, shoot.shot, shoot)

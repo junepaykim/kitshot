@@ -596,7 +596,7 @@ def test_the_best_passing_candidate_is_chosen(env: Env) -> None:
     assert check["candidates"][0]["failures"][0].startswith("rated sensitive")
 
 
-@pytest.mark.parametrize(("gender", "uid"), [("female", 1322), ("male", 1269)])
+@pytest.mark.parametrize(("gender", "uid"), [("female", 1504), ("male", 1478)])
 @pytest.mark.parametrize(("model", "winner"), [("animagine", 2), ("realvis", 1)])
 def test_worker_breaks_score_ties_with_the_drawn_shot_and_model_treatment(
     env: Env, monkeypatch: pytest.MonkeyPatch, gender: str, uid: int, model: str, winner: int
@@ -1826,10 +1826,14 @@ def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env) ->
     ]
     career = load_career(env.conn)
     assert career is not None
-    for uid, band, age, who in ((OLD_HAND, "W08", 29, "player"), (KEEPER, "W02", 17, "goalkeeper")):
+    for uid, band, age, wears in (
+        (OLD_HAND, "W08", 29, "sports"),
+        (KEEPER, "W02", 17, "goalkeeper"),
+    ):
         image = env.current(uid)
         assert image is not None and image["gender"] == "man" and image["age_band"] == band
-        assert f"{age}-year-old" in image["prompt"] and f"football {who}" in image["prompt"]
+        assert f"{age}-year-old" in image["prompt"] and "male athlete" in image["prompt"]
+        assert f"{wears} jersey" in image["prompt"]  # FEAT-017: the keeper is in his jersey
         assert image["negative_prompt"] == PHOTO_NEGATIVE
         row = env.conn.execute(
             "SELECT base_seed, man_sheet FROM traits WHERE unique_id = ?", (uid,)
@@ -1969,7 +1973,7 @@ def test_photo_women_are_drawn_in_sentences_at_their_age(env: Env, photo_model: 
         image = env.current(uid)
         assert image is not None and image["gender"] == "woman"
         assert image["prompt"].startswith(f"Professional studio photograph of a {age}-year-old ")
-        assert f"{who}, a female football " in image["prompt"]
+        assert f"{who}, a female athlete" in image["prompt"]
         assert "fully clothed" in image["prompt"] and "1girl" not in image["prompt"]
         negative = image["negative_prompt"] or ""
         if IMAGE_MODELS[photo_model].negative:
@@ -2121,6 +2125,50 @@ def test_z_image_turbo_draws_without_a_reference_and_says_why(env: Env) -> None:
     assert render["prompt_tokens"] == len(image["prompt"].split())
     assert "prompt_chunks" not in render
     assert all(p.negative == "" for p in r2.prompts)
+
+
+@pytest.mark.parametrize("mirrored", [True, False])
+def test_z_image_turbo_mirrors_the_chosen_picture_once_and_records_it(
+    env: Env, monkeypatch: pytest.MonkeyPatch, mirrored: bool
+) -> None:
+    """FEAT-016: the flip follows the candidates and the detail pass, before the master is
+    saved, so the master, its cutout mask and the pack agree."""
+    from fakes import FakeZImageRenderer
+
+    from kitshot.pipeline import portrait_setup, worker
+
+    asked: list[str | None] = []
+
+    def decide(base_seed: int, version: int, *, model: str | None, directional: bool) -> bool:
+        asked.append(model)
+        return mirrored
+
+    flipped: list[Image.Image] = []
+
+    def flip(image: Image.Image) -> Image.Image:
+        out = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        flipped.append(out)
+        return out
+
+    monkeypatch.setattr(portrait_setup, "mirrored_picture", decide)
+    monkeypatch.setattr(worker, "mirror", flip)
+    turbo = _style(env.settings, "zimage_turbo", "woman")
+    w, _, _ = env.worker(renderer=FakeZImageRenderer(), settings=turbo)
+    done = w.run(MINE, limit=1).done
+    assert len(done) == 1
+    image = env.current(done[0].job.unique_id)
+    assert image is not None
+    render = json.loads(image["render"])
+    assert render["mirrored"] is mirrored
+    assert asked and set(asked) == {"zimage_turbo"}
+    assert len(flipped) == (1 if mirrored else 0)
+    if mirrored:
+        from kitshot.render.picture import crop_to_aspect
+
+        expected = crop_to_aspect(flipped[0]).convert("RGB")
+        with Image.open(env.data / image["master_path"]) as master:
+            assert master.size == expected.size
+            assert master.convert("RGB").tobytes() == expected.tobytes()
 
 
 # --- 1:1 pictures (Phase 16g) ------------------------------------------------------------------

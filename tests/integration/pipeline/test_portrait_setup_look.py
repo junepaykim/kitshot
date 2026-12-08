@@ -6,12 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from kitshot.core.face_structure import structure_cues, structure_tables, structure_tags
 from kitshot.core.job_records import Career, Job
 from kitshot.core.kit_values import ClubKits, Kit, KitTable
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.records import HUMAN_MANAGER_JOB
-from kitshot.core.settings_values import Settings
+from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.core.shoot import (
     DEFAULT_BACKDROP,
     Pose,
@@ -253,13 +254,13 @@ def test_legacy_staff_and_media_backdrops_follow_grey_and_shaved_hair(
         (90, "free.aqua.2.split", "woman", 30, {"blue", "green", "purple"}),
         (23, "free.green.2.split", "woman", 30, {"green", "grey", "white"}),
         (108, "free.purple.2.split", "woman", 30, {"purple", "pink"}),
-        (90, "free.aqua.2.split", "man", 30, {"blue", "green", "purple"}),
+        (1585, "free.aqua.2.split", "man", 30, {"blue", "green", "purple"}),
         (23, "free.green.2.split", "man", 30, {"green", "grey", "white"}),
         (108, "free.purple.2.split", "man", 30, {"purple", "pink"}),
-        # This man's legacy colour is grey even before his aqua hair ages to grey at 63.
-        (90, "free.aqua.2.split", "man", 63, {"grey", "white"}),
+        # This man's aqua hair ages to grey at 63.
+        (1585, "free.aqua.2.split", "man", 63, {"grey", "white"}),
         # This identity retains its assigned aqua swatch beneath a shaved cut.
-        (41, "free.aqua.1.solid", "man", 70, set()),
+        (241, "free.aqua.1.solid", "man", 70, set()),
     ],
 )
 def test_varied_backdrop_uses_only_visible_v2_hair_and_kit_families(
@@ -394,6 +395,15 @@ def test_render_context_records_applied_traits_and_replacements(
     assert record["shot"]["gesture"] != "adjust_glasses"
     for words in (effective["skin"], effective["swatch"], effective["eyes"], detail):
         assert words and words in prepared.prompt.positive
+    structure = effective["face_structure"]
+    if IMAGE_MODELS[model].dialect == "tags":
+        thick = structure_tags(man.base_seed, male=True)
+        assert structure == ({"eyebrows": "thick"} if thick else {})
+    else:
+        assert structure == structure_cues(man.base_seed, male=True, age=17)
+        tables = structure_tables(male=True)
+        for axis, key in structure.items():
+            assert tables[axis][key].words in prepared.prompt.positive
 
 
 @pytest.mark.parametrize("bald", [True, False])
@@ -432,20 +442,21 @@ def test_render_context_explains_grey_or_hidden_swatch(conn, settings, tmp_path,
 
 
 @pytest.mark.parametrize(
-    ("gender", "mode", "model", "grounded"),
+    ("gender", "mode", "model", "grounded", "uid"),
     [
-        ("woman", "stylized", "animagine", False),
-        ("man", "stylized", "animagine", True),
-        ("man", "free", "animagine", False),
-        ("woman", "free", "realvis", True),
+        ("woman", "stylized", "animagine", False, 7),
+        # uid 7's stylized man is bald, which leaves no hair to describe.
+        ("man", "stylized", "animagine", True, 8),
+        ("man", "free", "animagine", False, 7),
+        ("woman", "free", "realvis", True, 7),
     ],
 )
 def test_automatic_studio_projects_rare_eyes_and_current_club_rounding(
-    conn, settings, tmp_path, gender, mode, model, grounded
+    conn, settings, tmp_path, gender, mode, model, grounded, uid
 ):
     settings = replace(settings, style=replace(settings.style, model=model))
-    woman = sample_sheet("club", 7, 1, palette_mode=mode)
-    man = sample_man_sheet("club", 7, 1, palette_mode=mode)
+    woman = sample_sheet("club", uid, 1, palette_mode=mode)
+    man = sample_man_sheet("club", uid, 1, palette_mode=mode)
     selected = woman if gender == "woman" else man
     identity = replace(
         selected.appearance,
@@ -503,7 +514,7 @@ def test_render_records_the_prop_replaced_before_composing_a_media_shot(conn, se
     s = replace(settings, style=replace(settings.style, framing="varied"))
     job = replace(JOB, staff=False, staff_job=None, media_role="journalist")
     # The original outfit rolls a notebook. This bust shot can show a microphone.
-    sheet = replace(SHEET, base_seed=30)
+    sheet = replace(SHEET, base_seed=80)
     prepared = prepare_portrait(
         s, KITS, CAREER, ImageStore(conn, tmp_path, CAREER), job, sheet, None, "woman"
     )

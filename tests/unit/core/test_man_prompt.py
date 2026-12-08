@@ -72,10 +72,10 @@ def terms(text: str) -> list[str]:
 def test_photo_prompt_follows_the_measured_template() -> None:
     p = photo_prompt(SHEET, 27, KitLook(HOME, "short sleeves"))
     assert p.positive == (
-        "Professional studio headshot photograph of a 27-year-old West African male football "
-        "player, head and shoulders, centred, facing the camera and looking into the lens. "
+        "Professional studio headshot photograph of a 27-year-old West African male athlete, "
+        "head and shoulders, centred, facing the camera and looking into the lens. "
         "He has dark brown skin, a close-cropped black fade, a short trimmed beard, dark brown "
-        "eyes and a confident smile. He wears a football shirt with red and white vertical "
+        "eyes and a confident smile. He wears a sports jersey with red and white vertical "
         "stripes and a navy blue collar, fully clothed. A plain grey studio background, soft "
         "even lighting, sharp focus, natural skin texture, realistic photo. He is the only "
         "person in the picture."
@@ -124,7 +124,9 @@ def test_glasses_on_staff_and_media_only() -> None:
 
 
 def test_who_he_is_follows_the_wear() -> None:
-    assert "male football goalkeeper," in photo_prompt(SHEET, 30, KEEPER).positive
+    keeper = photo_prompt(SHEET, 30, KEEPER).positive
+    assert "male athlete," in keeper and "goalkeeper" not in keeper.split(". ")[0]
+    assert "He wears a green long-sleeved goalkeeper jersey" in keeper
     for role in ROLES:
         look = next(iter(ROLES[role].looks))
         p = photo_prompt(SHEET, 40, dress(HOME, role, look))
@@ -133,25 +135,25 @@ def test_who_he_is_follows_the_wear() -> None:
 
 def test_shirts_in_words() -> None:
     plain = Kit(shirt=("orange",), shorts="black")
-    assert shirt_sentence(plain) == "an orange football shirt"
+    assert shirt_sentence(plain) == "an orange sports jersey"
     assert (
         shirt_sentence(replace(plain, trim="white"))
-        == "an orange football shirt with a white collar"
+        == "an orange sports jersey with a white collar"
     )
     assert shirt_sentence(Kit(shirt=("blue", "white"), pattern="hoops")) == (
-        "a football shirt with blue and white horizontal hoops"
+        "a sports jersey with blue and white horizontal hoops"
     )
     assert shirt_sentence(Kit(shirt=("red", "white"), pattern="sleeves", trim="black")) == (
-        "a red football shirt with white sleeves and a black collar"
+        "a red sports jersey with white sleeves and a black collar"
     )
     assert shirt_sentence(Kit(shirt=("sky", "navy"), pattern="two-tone"), "long-sleeved") == (
-        "a light blue and navy blue two-tone long-sleeved football shirt"
+        "a light blue and navy blue two-tone long-sleeved sports jersey"
     )
     assert shirt_sentence(Kit(shirt=("yellow", "black"), pattern="mixed")) == (
-        "a yellow and black football shirt"
+        "a yellow and black sports jersey"
     )
     assert kit_sentence(KEEPER) == "a green long-sleeved goalkeeper jersey"
-    assert jacket_sentence(HOME) == "a red and white club track jacket with a navy blue collar"
+    assert jacket_sentence(HOME) == "a red and white athletic track jacket with a navy blue collar"
 
 
 def test_every_kit_look_has_words_that_cover_him() -> None:
@@ -162,7 +164,7 @@ def test_every_kit_look_has_words_that_cover_him() -> None:
             for word in ("sleeveless", "shirtless", "bare", "unzipped", "crop"):
                 assert word not in text
     assert kit_sentence(KitLook(HOME, "open jacket")) == (
-        "an open red and white club track jacket with a navy blue collar over a football shirt "
+        "an open red and white athletic track jacket with a navy blue collar over a sports jersey "
         "with red and white vertical stripes and a navy blue collar"
     )
 
@@ -324,7 +326,7 @@ def test_subject_crop_and_identity_in_the_first_sdxl_chunk() -> None:
     prose = photo_prompt(sheet, 32, COACH, shot=OFF_CAMERA)
     first_sentences = (
         "Professional studio photograph of a 32-year-old dark-skinned Central African male "
-        "football coach. The frame starts at mid-chest. The skin appears medium-dark brown "
+        "soccer coach. The frame starts at mid-chest. The skin appears medium-dark brown "
         "in neutral light. Beneath natural roots the hair is dyed clear aqua on the left and "
         "violet on the right. The irises are grey with a violet undertone."
     )

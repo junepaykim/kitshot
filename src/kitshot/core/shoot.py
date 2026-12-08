@@ -29,7 +29,7 @@ from kitshot.core.kit_values import (
     validate_crop,
 )
 from kitshot.core.man_traits import GREY_AFTER_YEARS, ManSheet
-from kitshot.core.settings_values import PALETTE_MODES
+from kitshot.core.settings_values import IMAGE_MODELS, PALETTE_MODES
 from kitshot.core.swatch import swatch_by_id
 from kitshot.core.traits import Option, SheetAppearance, derive_seed, pick
 
@@ -211,12 +211,47 @@ ANGLES: dict[str, Option] = {
 
 # These weights and seed preserve the established per-picture camera distance.
 _VARIED_CROPS = {"upper": _o("", 2), "bust": _o(""), "waist": _o("")}
-_GAZE = {"viewer": _o("", 83), "side": _o("", 12), "away": _o("", 5)}
+# Every varied shot looks at the viewer (FEAT-016): an off-camera gaze weakened the portrait.
+LOOK_BACK_PERCENT = 16
+"""Shots whose torso turns away while the face looks back over the near shoulder."""
+LEAN_PERCENT = 12
 _ORIENTATION = {"front": _o("", 55), "three_quarter": _o("", 45)}
-_ELEVATION = {
-    "faithful": {"above": _o("", 5), "below": _o("", 6), "eye": _o("", 89)},
-    "expressive": {"above": _o("", 7), "below": _o("", 6), "eye": _o("", 87)},
+_PLAIN_ORIENTATION = {
+    "front": _o("", 40),
+    "slight_left": _o("", 15),
+    "slight_right": _o("", 15),
+    "three_quarter": _o("", 30),
 }
+"""Z-Image-Turbo's plain profiles stay varied through a subtle turn either way."""
+# A mild low angle is kept on photo models; a steep one cost more proportion than it added.
+_ELEVATION = {
+    "faithful": {"above": _o("", 5), "below": _o("", 2), "eye": _o("", 93)},
+    "expressive": {"above": _o("", 7), "below": _o("", 2), "eye": _o("", 91)},
+}
+
+PLAIN_POSE_MODELS = frozenset({"zimage_turbo"})
+"""Models drawn with the pruned hand gestures and more plain upper-body profiles (FEAT-016)."""
+MIRROR_MODELS = frozenset({"zimage_turbo"})
+"""Models whose heads lean to one side, mirrored in MIRROR_PERCENT of pictures (FEAT-016)."""
+MIRROR_PERCENT = 30
+
+
+def illustration_model(model: str | None) -> bool:
+    """Whether the named image model draws illustrations; None (a direct call) does not."""
+    return model is not None and not IMAGE_MODELS[model].photo
+
+
+def mirrored_picture(
+    base_seed: int, image_version: int, *, model: str | None, directional: bool = False
+) -> bool:
+    """Whether the final picture is flipped left to right. Same inputs, same answer.
+
+    `directional` marks a picture whose sides matter (one eye's colour, a diagonal sash);
+    it is never mirrored.
+    """
+    if model not in MIRROR_MODELS or directional:
+        return False
+    return derive_seed("mirror", base_seed, image_version) % 100 < MIRROR_PERCENT
 
 
 def shot_crop(base_seed: int, image_version: int, *, framing: str) -> str:
@@ -244,7 +279,10 @@ _GESTURES = {
     "chest": _Gesture("hand on own chest", "One hand rests flat against the upper chest.", 8, 8),
     "hips": _Gesture("hands on own hips", "Both hands rest on the hips.", 8, 8),
     "pockets": _Gesture("hands in pockets", "The hands rest inside visible pockets.", 8, 8),
-    "ball": _Gesture("holding ball, soccer ball", "A football is cradled against the torso.", 8, 8),
+    # Only in a steady composition (see resolve_shot): a ball broke proportions in hard ones.
+    "ball": _Gesture(
+        "holding ball, soccer ball", "A soccer ball is cradled against the torso.", 4, 4
+    ),
     "gloves": _Gesture("adjusting gloves", "One hand adjusts the fit of a goalkeeper glove.", 8, 8),
     "chin": _Gesture("hand on own chin", "The knuckles rest lightly under the chin.", 4, 6),
     "cheek": _Gesture("finger to cheek", "One fingertip touches the cheek.", 4, 4),
@@ -288,6 +326,17 @@ _PLAYER_GESTURES = {
     "thumbs_up",
     "cheek",
 }
+_PLAIN_POSE_WEIGHTS = {
+    "none": 16,
+    "chest": 1,
+    "ball": 2,
+    "chin": 0,
+    "cheek": 0,
+    "behind_head": 0,
+    "v": 1,
+}
+"""PLAIN_POSE_MODELS' weights in every mode: Z-Image-Turbo drew these hands awkwardly, and
+drew the V sign too often in stylized and free shots (FEAT-017)."""
 
 
 def gesture_weights(
@@ -301,8 +350,15 @@ def gesture_weights(
     has_gloves: bool = False,
     hair_tuckable: bool = False,
     wearing_glasses: bool = False,
+    model: str | None = None,
+    steady: bool = True,
 ) -> dict[str, Option]:
-    """Eligible ordinary actions for a front or three-quarter shot with free hands."""
+    """Eligible ordinary actions for a front or three-quarter shot with free hands.
+
+    `steady` is a front-facing, eye-level, upright composition: only it may hold a ball.
+    An illustrated keeper never holds one: gloves and a ball broke Animagine's framing
+    (FEAT-017).
+    """
     allowed = {
         "pockets": has_pockets,
         "collar": has_collar,
@@ -310,7 +366,9 @@ def gesture_weights(
         "gloves": role == "keeper" and has_gloves,
         "hair_tuck": hair_tuckable,
         "adjust_glasses": wearing_glasses,
+        "ball": steady and not (role == "keeper" and illustration_model(model)),
     }
+    overrides = _PLAIN_POSE_WEIGHTS if model in PLAIN_POSE_MODELS else {}
     athlete = role in ("player", "keeper")
     options = {}
     for name in _CROP_GESTURES[crop]:
@@ -318,6 +376,7 @@ def gesture_weights(
             continue
         action = _GESTURES[name]
         weight = action.faithful if mode == "faithful" else action.expressive
+        weight = overrides.get(name, weight)
         if weight:
             options[name] = Option(action.tag, weight)
     return options
@@ -335,6 +394,14 @@ _ORIENTATION_WORDS = {
         "three-quarter view",
         "standing with shoulders at a shallow angle to the camera",
     ),
+    "slight_left": (
+        "facing slightly left",
+        "facing slightly left, shoulders almost square to the camera",
+    ),
+    "slight_right": (
+        "facing slightly right",
+        "facing slightly right, shoulders almost square to the camera",
+    ),
     "look_back": (
         "looking back, looking over shoulder",
         "turned away with the face looking back over the near shoulder",
@@ -342,19 +409,22 @@ _ORIENTATION_WORDS = {
 }
 _GAZE_WORDS = {
     "viewer": ("looking at viewer", "eyes meet the lens"),
+    # Never selected since FEAT-016; older pictures record them and a shot can still say them.
     "side": ("looking to the side", "eyes glance just off camera"),
     "away": ("looking away", "gaze turns toward a point beside the photographer"),
 }
 _ELEVATION_WORDS = {
     "eye": ("", "The lens is at eye level."),
     "above": ("from above", "The lens is slightly above eye level."),
-    "below": ("from below", "The lens is slightly below eye level."),
+    "below": ("from below", "The lens is a touch below eye level, almost level with the eyes."),
 }
 _HELD_WORDS = {
     "microphone": ("holding microphone", "A microphone is held at chest height."),
     "notebook": ("holding notebook", "A notebook is held in front of the torso."),
     "clipboard": ("holding clipboard", "A clipboard is held in front of the torso."),
+    "smartphone": ("holding phone, smartphone", "A smartphone is held at chest height."),
 }
+_STEADY_ORIENTATIONS = frozenset({"front", "slight_left", "slight_right"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -454,8 +524,14 @@ def resolve_shot(
     hair_tuckable: bool = False,
     wearing_glasses: bool = False,
     prop: str = "none",
+    model: str | None = None,
 ) -> ResolvedShot:
-    """Resolve one repeatable composition from the subject and the clothes actually worn."""
+    """Resolve one repeatable composition from the subject and the clothes actually worn.
+
+    `model` (a key of IMAGE_MODELS) applies that model's camera and gesture rules: an
+    illustration model keeps the lens at eye level and the body upright, and
+    PLAIN_POSE_MODELS prune hand gestures and add subtle left and right turns.
+    """
     if mode not in PALETTE_MODES:
         raise ValueError(f"unknown palette mode {mode!r}")
     crop = shot_crop(base_seed, image_version, framing=framing)
@@ -464,14 +540,21 @@ def resolve_shot(
         return ResolvedShot(crop, prop=prop, role=role, mode=mode)
 
     parts = ("shot", base_seed, image_version)
-    gaze = pick(_GAZE, *parts, "gaze")
-    elevation = pick(
-        _ELEVATION["faithful" if mode == "faithful" else "expressive"], *parts, "elevation"
+    illustration = illustration_model(model)
+    elevation = (
+        "eye"
+        if illustration
+        else pick(
+            _ELEVATION["faithful" if mode == "faithful" else "expressive"], *parts, "elevation"
+        )
     )
-    look_back = gaze == "viewer" and derive_seed(*parts, "look back") % 100 < 19
-    orientation = "look_back" if look_back else pick(_ORIENTATION, *parts, "orientation")
-    lean = "forward" if not look_back and derive_seed(*parts, "lean") % 100 < 12 else "none"
+    look_back = derive_seed(*parts, "look back") % 100 < LOOK_BACK_PERCENT
+    orientations = _PLAIN_ORIENTATION if model in PLAIN_POSE_MODELS else _ORIENTATION
+    orientation = "look_back" if look_back else pick(orientations, *parts, "orientation")
+    leans = not illustration and not look_back
+    lean = "forward" if leans and derive_seed(*parts, "lean") % 100 < LEAN_PERCENT else "none"
     tilt = "head_tilt" if not look_back and derive_seed(*parts, "tilt") % 100 < 15 else "none"
+    steady = orientation in _STEADY_ORIENTATIONS and elevation == "eye" and lean == "none"
 
     gesture = "none"
     if not look_back and prop not in HELD_PROPS:
@@ -488,12 +571,13 @@ def resolve_shot(
                 has_gloves=has_gloves,
                 hair_tuckable=hair_tuckable,
                 wearing_glasses=wearing_glasses,
+                model=model,
+                steady=steady,
             )
             if options:
                 gesture = pick(options, *parts, "gesture")
     return ResolvedShot(
         crop=crop,
-        gaze=gaze,
         elevation=elevation,
         orientation=orientation,
         lean=lean,
@@ -516,6 +600,7 @@ def studio_shot(
     training_attire: bool = False,
     hair_tuckable: bool = False,
     wearing_glasses: bool = False,
+    model: str | None = None,
 ) -> ResolvedShot:
     """Choose a Studio composition. Catalog outfits supply their known garment flags."""
     return resolve_shot(
@@ -529,6 +614,7 @@ def studio_shot(
         training_attire=training_attire,
         hair_tuckable=hair_tuckable,
         wearing_glasses=wearing_glasses,
+        model=model,
     )
 
 
@@ -835,13 +921,14 @@ def shoot_for(
     hair_tuckable: bool = False,
     wearing_glasses: bool = False,
     hair_families: frozenset[str] | None = None,
+    model: str | None = None,
 ) -> Shoot:
     """The shoot for one picture of a player. Same inputs, same shoot.
 
     `kit` is what the player wears (the goalkeeper kit for a goalkeeper); `home` the club's
     home kit, whose colours the backdrop favours where the picture does not wear them;
     `hair_colour` is the colour as drawn and `hair_families` can include a dyed accent.
-    Omitting `framing` replays the legacy pose selection.
+    Omitting `framing` replays the legacy pose selection; `model` is resolve_shot's.
     """
     style = favourite_style(base_seed)
     season = season_of(game_date)
@@ -866,6 +953,7 @@ def shoot_for(
             has_gloves=kit.goalkeeper,
             hair_tuckable=hair_tuckable,
             wearing_glasses=wearing_glasses,
+            model=model,
         )
         pose = shot.to_pose()
         if framing == "varied":

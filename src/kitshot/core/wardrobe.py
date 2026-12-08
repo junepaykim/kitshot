@@ -271,6 +271,13 @@ PROPS: dict[str, Option] = {
     ),
     "microphone": Option("holding microphone", 1, frozenset({"holding microphone", "microphone"})),
     "clipboard": Option("holding clipboard", 1, frozenset({"holding clipboard", "clipboard"})),
+    "smartphone": Option(
+        "holding phone, smartphone", 1, frozenset({"holding phone", "phone", "smartphone"})
+    ),
+    "earpiece": Option("earpiece", 1, frozenset({"earpiece"})),
+    "messenger bag": Option("messenger bag", 1, frozenset({"shoulder bag", "bag"})),
+    "shoulder bag": Option("shoulder bag", 1, frozenset({"shoulder bag", "bag"})),
+    "satchel": Option("satchel", 1, frozenset({"satchel", "bag"})),
 }
 MEDIA_POSES = {"crossed": 2, "behind": 2, "hips": 1}
 """Arm poses for media roles without a prop in hand (keys of traits.POSE)."""
@@ -363,7 +370,18 @@ ROLES: dict[str, Role] = {
             "field jacket": 1,
             "press trench coat": 1,
         },
-        {"notebook": 3, "lanyard": 2, "microphone": 1, "none": 2},
+        # A microphone was the bust crop's usual stand-in for the hidden notebook (FEAT-016).
+        {
+            "notebook": 6,
+            "lanyard": 4,
+            "smartphone": 2,
+            "messenger bag": 1,
+            "shoulder bag": 1,
+            "satchel": 1,
+            "earpiece": 1,
+            "microphone": 1,
+            "none": 4,
+        },
     ),
     "press officer": Role(
         {
@@ -592,11 +610,13 @@ def staff_shot_for(
     role: str = "staff",
     hair_tuckable: bool = False,
     wearing_glasses: bool = False,
+    model: str | None = None,
 ) -> ResolvedShot:
     """Compose a staff, manager or media shot around its crop-compatible outfit."""
     return resolve_shot(
         base_seed,
         image_version,
+        model=model,
         framing=framing,
         mode=mode,
         role=role,
