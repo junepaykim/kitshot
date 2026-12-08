@@ -1941,7 +1941,7 @@ def test_an_unsupported_build_is_reported_once_and_the_queue_is_kept(watch: Watc
     assert (run["unsupported"], run["build"], run["save_mtime"]) == (1, "27.2.0+999", 1.8e9)
     status = watch.syncer.status()
     assert status.unsupported and "27.2.0+999" in (status.error or "")
-    assert any("bump the pin" in line for line in watch.log.at("error"))
+    assert any("Kitshot update" in line for line in watch.log.at("error"))
     poller = watch.poller.status()
     assert (poller.state, poller.reason, poller.values) == (
         "error",

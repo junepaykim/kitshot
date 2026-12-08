@@ -196,8 +196,9 @@ def _read_game(paths: Paths) -> tuple[frozenset[int] | None, tuple[str, ...]]:
         if not game:
             game = None
             warnings.append(
-                f"FM27's photo list ({catalog}) names no photos: has a game update changed its "
-                "format? No pre-existing player counts as without a photo (docs/research.md)"
+                f"FM27's photo list ({catalog}) names no photos; a game update may have changed "
+                "its format. Until a Kitshot update can read it, no pre-existing player counts "
+                "as without a photo"
             )
     return game, tuple(warnings)
 

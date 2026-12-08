@@ -241,18 +241,18 @@ def test_unsupported_save_is_reported_and_recorded(env: dict[str, Path]) -> None
     code, text = run(env, "sync", source=source)
     assert code == 3
     assert "FM28 is not supported" in text and "unchanged" in text
-    assert "bump the pin" in text  # says what would fix it
+    assert "Kitshot update" in text  # says what would fix it
     code, status = run(env, "status")
     assert "No careers yet" in status
     assert "Last sync failed (Career.fm): FM28 is not supported" in status
-    assert "bump the pin" in status
+    assert "Kitshot update" in status
 
 
 def test_a_save_that_cannot_be_read_is_not_called_unsupported(env: dict[str, Path]) -> None:
     from kitshot.datasource.base import SaveReadError
 
     code, text = run(env, "sync", source=FakeSource(SaveReadError("damaged")))
-    assert code == 3 and "damaged" in text and "bump the pin" not in text
+    assert code == 3 and "damaged" in text and "Kitshot update" not in text
 
 
 def test_status_marks_the_active_career(env: dict[str, Path]) -> None:

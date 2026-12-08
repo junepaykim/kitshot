@@ -45,10 +45,9 @@ from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.runtime.report import describe_club_changes
 
 UNSUPPORTED_ADVICE = (
-    "The save reader (fmsave, pinned in pyproject.toml) cannot read this game build. Existing "
-    "pictures and the queue are unchanged, and nothing new is queued from this save. When an "
-    "fmsave release supports the build: bump the pin, re-run the Phase 0.1 checks and note the "
-    "result in docs/research.md (AGENTS.md rule 5)."
+    "Kitshot's save reader cannot read this game build yet. Existing pictures and the queue "
+    "are unchanged, and nothing new is queued from this save. A later Kitshot update may add "
+    "support for this build."
 )
 
 

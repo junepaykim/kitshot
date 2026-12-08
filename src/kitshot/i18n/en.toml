@@ -225,7 +225,7 @@ dialog_title = "Folder for Kitshot's model files"
 title = "The newest save cannot be read"
 build = "<strong>{file}</strong> was saved by FM27 build <strong>{build}</strong>, which the save reader does not support."
 unknown = "<strong>{file}</strong>: the save reader does not support its game or build."
-advice = "Existing pictures and the queue are kept, and nothing new is queued from this save. When an fmsave release supports the build: bump the pin, re-run the Phase 0.1 checks and note the result in docs/research.md (AGENTS.md rule 5)."
+advice = "Existing pictures and the queue are kept, and nothing new is queued from this save. A later Kitshot update may add support for this build."
 
 [dash.worker]
 title = "Status"

@@ -225,7 +225,7 @@ dialog_title = "Kitshot 모델 파일 폴더"
 title = "최신 세이브를 읽을 수 없습니다"
 build = "<strong>{file}</strong>은(는) FM27 빌드 <strong>{build}</strong>로 저장되어 세이브 리더가 읽지 못합니다."
 unknown = "<strong>{file}</strong>: 세이브 리더가 지원하지 않는 게임이나 빌드입니다."
-advice = "기존 그림과 대기열은 그대로이며, 이 세이브로는 대기열에 새로 넣지 않습니다. 이 빌드를 지원하는 fmsave가 나오면 고정 버전을 올리고 Phase 0.1 점검을 다시 한 뒤 docs/research.md에 결과를 적으세요(AGENTS.md 규칙 5)."
+advice = "기존 그림과 대기열은 그대로이며, 이 세이브로는 대기열에 새로 넣지 않습니다. 이후 Kitshot 업데이트에서 이 빌드를 지원할 수 있습니다."
 
 [dash.worker]
 title = "상태"

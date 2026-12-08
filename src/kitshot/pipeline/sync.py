@@ -203,8 +203,9 @@ def _store_career(
     boundary = existing.newgen_min_id
     if detected is not None and boundary is not None and detected < boundary:
         warnings.append(
-            f"IDs from {detected:,} look game-created but the stored newgen boundary is "
-            f"{boundary:,}; check docs/research.md"
+            f"IDs from {detected:,} look game-created, but this career keeps its newgen "
+            f"boundary of {boundary:,}: players below it who were in its first save do not "
+            "count as newgens"
         )
     # Refresh the fingerprint so it follows the career as created people retire.
     conn.execute(

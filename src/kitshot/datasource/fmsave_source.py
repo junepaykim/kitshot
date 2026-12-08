@@ -473,8 +473,8 @@ def unknown_build_note(build: str, reader: str) -> str:
     """The sync warning for a build the reader has no layouts of its own for."""
     return (
         f"FM27 build {build} is not one {reader} was made for: it was read with the layouts "
-        "of a build it knows. Check that the players and clubs look right; a newer fmsave "
-        "may support this build (AGENTS.md rule 5)."
+        "of a build it knows. Check that the players and clubs look right; a later Kitshot "
+        "update may add support for this build."
     )
 
 

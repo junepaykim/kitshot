@@ -1194,7 +1194,7 @@ def test_dashboard_reports_an_unsupported_build(env: Env) -> None:
     text = env.client.get("/status").text
     assert "The newest save cannot be read" in text
     assert "FM27 build <strong>27.2.0+999</strong>" in text
-    assert "bump the pin" in text
+    assert "A later Kitshot update may add support" in text
     assert "Started by</th><td>the save watcher" in env.client.get("/log").text
 
 

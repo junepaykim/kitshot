@@ -356,7 +356,7 @@ def test_an_unsupported_save_is_unreadable_and_waits_for_the_next_save(child: Ch
     status = syncer.status()
     assert status.unsupported and "27.9.0+1" in (status.error or "")
     # The child's error line reaches the Log page as an error (Phase 17i).
-    assert any("bump the pin" in line for line in child.log.at("error"))
+    assert any("Kitshot update" in line for line in child.log.at("error"))
     run = child.runs()[-1]
     assert (run["unsupported"], run["build"], run["save_mtime"]) == (1, "27.9.0+1", 1.8e9)
     poller.step()
