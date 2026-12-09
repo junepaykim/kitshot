@@ -4,6 +4,43 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "0.5.1"
+
+[release.en]
+summary = [
+  "Edit your club's kit",
+  "Steadier journalist and media portraits",
+  "AMD support and stability fixes",
+]
+new = [
+  "My Club kit editor — On My Club, Edit kit lets you change the kit's pattern, shirt colours, collar and more with a live preview. Portraits drawn after Save kit wear the new kit.",
+]
+improved = [
+  "Journalists, press officers and personal assistants now look more consistent.",
+]
+fixed = [
+  "Fixed the Dashboard showing \"2 warnings\" after every sync of a save from an unverified FM27 build.",
+  "(Experimental) Fixed drawing failing on Windows AMD Radeon when the user folder name contains non-English characters such as Korean.",
+]
+
+[release.ko]
+summary = [
+  "내 구단 유니폼 편집 기능",
+  "기자·미디어 초상화 안정화",
+  "AMD 지원 및 시스템 안정화",
+]
+new = [
+  "내 구단 유니폼 편집: 내 구단 페이지에서 ‘유니폼 편집’을 누르면 유니폼의 무늬, 셔츠 색, 칼라 등을 미리보기를 보면서 바꿀 수 있습니다. ‘유니폼 저장’ 후에 그리는 초상화부터 새 유니폼을 입습니다.",
+]
+improved = [
+  "기자·홍보 담당·개인 비서 초상화가 더 일관되게 나옵니다.",
+]
+fixed = [
+  "확인되지 않은 FM27 빌드의 세이브를 동기화할 때마다 대시보드에 ‘경고 2개’가 뜨던 문제를 고쳤습니다.",
+  "(실험 기능) Windows AMD Radeon에서 사용자 폴더 이름에 한글 등이 들어 있으면 그림 생성이 실패하던 문제를 고쳤습니다.",
+]
+
+[[release]]
 version = "0.5.0"
 date = "2026-12-08"
 
