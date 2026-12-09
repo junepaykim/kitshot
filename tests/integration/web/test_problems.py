@@ -82,6 +82,21 @@ def test_a_cuda_error_is_what_happened_and_what_to_do(
     assert "그래픽카드 메모리가 부족했습니다." in korean and "CUDA" not in korean
 
 
+def test_a_no_gpu_error_explains_how_to_switch_to_amd(
+    stub: tuple[TestClient, StubWorker],
+) -> None:
+    client, worker = stub
+    worker.current_status = paused_by("paused_error", "RuntimeError: No CUDA GPUs are available")
+    for headers, driver, reinstall in (
+        ({}, "Install or update the graphics driver", "reinstall Kitshot"),
+        (KOREAN_WINDOWS, "그래픽 드라이버", "Kitshot을 재설치"),
+    ):
+        seen = outside_details(client.get("/status", headers=headers).text)
+        assert driver in seen
+        assert "Radeon RX 9000" in seen and "RX 7000" in seen
+        assert "Start.bat --amd" in seen and reinstall in seen
+
+
 def test_an_attribute_error_is_unexpected_and_folded(
     stub: tuple[TestClient, StubWorker],
 ) -> None:

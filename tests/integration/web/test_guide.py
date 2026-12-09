@@ -368,6 +368,26 @@ def test_the_live_fingerprint_follows_the_card_and_the_close(tmp_path: Path, clo
     assert again != first  # the card answered: the guide's part changed
 
 
+@pytest.mark.parametrize(
+    ("card", "show_hint"),
+    [
+        (Hardware(reason="torch finds no CUDA device", torch="2.15.0+cu132", cuda="13.2"), True),
+        (Hardware("GTX 1650", 4 * GIB, problem=hardware.SMALL_CARD), True),
+        (Hardware("RTX 4080", 16 * GIB), False),
+        (Hardware("Radeon RX 9070", 16 * GIB, hip="7.2"), False),
+        (Hardware(hip="7.2", problem=hardware.AMD_RUNTIME), False),
+    ],
+    ids=["no-cuda-device", "blocked-cuda", "usable-cuda", "usable-rocm", "blocked-rocm"],
+)
+def test_hardware_shows_amd_setup_hint(tmp_path: Path, card: Hardware, show_hint: bool) -> None:
+    client, _, _ = make_client(tmp_path, lambda: card)
+    for lang, headers in (("en", {}), ("ko", KOREAN_WINDOWS)):
+        response = client.get("/hardware", headers=headers)
+        assert response.status_code == 200
+        hint = Translator(lang)("hardware.amd_setup_hint")
+        assert (hint in response.text) is show_hint
+
+
 @pytest.mark.parametrize("problem", [None, "amd_wrong_target", "amd_runtime", "unsupported_card"])
 def test_radeon_hardware_page_and_dashboard_guide(tmp_path, problem):
     from kitshot.setup.gpu_backend import COMPATIBILITY_URL

@@ -24,6 +24,9 @@
       {% endif %}
       {% if card.torch %}<tr><th>torch</th><td>{{ card.torch }}, {% if card.experimental %}ROCm {{ card.hip }}{% else %}CUDA {{ card.cuda or t("common.none") }}{% endif %}</td></tr>{% endif %}
     </table>
+    {% if not card.has_gpu and not card.experimental %}
+    <p class="small">{{ t("hardware.amd_setup_hint") }}</p>
+    {% endif %}
     <p class="small"><a href="/hardware?again=1">{{ t("hardware.ask_again") }}</a></p>
   {% endif %}
 </section>
