@@ -22,7 +22,7 @@ CARD_TEXT_KEY = "kitshot:card"
 """PNG text chunk that marks a published card, its value the card's published background:
 publication tells a card from a plain cutout by it, as both are RGBA (pipeline/pack_plan.py)."""
 
-CARD_VERSION = 1
+CARD_VERSION = 2
 """Raise when the drawing changes, so every published card is drawn again."""
 
 CARD_RGB: dict[str, RGB] = {

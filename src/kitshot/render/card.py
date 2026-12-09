@@ -3,8 +3,9 @@
 The card is the picture at its published size: with a mask, the cutout figure and a soft
 shadow on a dark gradient tinted by the shirt, crossed by two diagonal stripes in the club's
 colours; without one, the studio picture as drawn. Then the person's name in pale gold
-condensed capitals at the bottom, and a frame in the shirt's colour with a line in the second
-colour inside it and rounded, transparent corners. Lengths are pixels on a card 768 wide and
+condensed capitals at the bottom (each character the condensed font lacks, such as Hangul,
+from the next system font that has it: platform/fonts.py), and a frame in the shirt's colour
+with a line in the second colour inside it and rounded, transparent corners. Lengths are pixels on a card 768 wide and
 scale with its width, so both shapes and every group's size look alike.
 
 Pillow only, imported where it is used. The parts that depend only on the size and colours
@@ -15,12 +16,13 @@ from __future__ import annotations
 
 import io
 import itertools
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kitshot.core.card import CARD_TEXT_KEY, CardSpec
-from kitshot.platform.fonts import BAHNSCHRIFT, card_font
+from kitshot.platform.fonts import BAHNSCHRIFT, card_fonts, has_glyph
 from kitshot.render.picture import aspect_box
 
 if TYPE_CHECKING:
@@ -151,13 +153,15 @@ def _frame(img: Image, spec: CardSpec) -> Image:
     return out
 
 
-@lru_cache(maxsize=64)
-def _font(px: int) -> FreeTypeFont | ImageFont:
+@lru_cache(maxsize=128)
+def _font(index: int, px: int) -> FreeTypeFont | ImageFont:
+    """The `index`th of card_fonts at `px`, Pillow's own font when there is none."""
     from PIL import ImageFont
 
-    path = card_font()
-    if path is None:
+    fonts = card_fonts()
+    if not fonts:
         return ImageFont.load_default(size=px)
+    path = fonts[index]
     font = ImageFont.truetype(str(path), px)
     if path.name.lower() == BAHNSCHRIFT:
         try:
@@ -167,30 +171,57 @@ def _font(px: int) -> FreeTypeFont | ImageFont:
     return font
 
 
+@lru_cache(maxsize=1024)
+def _pick(ch: str) -> int:
+    """The index in card_fonts of the first font that draws `ch`; the name's own font for a
+    space and for a character no font has."""
+    if ch.isspace():
+        return 0
+    return next((i for i, path in enumerate(card_fonts()) if has_glyph(path, ch)), 0)
+
+
+@lru_cache(maxsize=16)
+def _cap(index: int) -> float:
+    """Height of a capital H in the `index`th font at 100 px; 0 when it has no H."""
+    fonts = card_fonts()
+    if fonts and not has_glyph(fonts[index], "H"):
+        return 0.0
+    box = _font(index, 100).getbbox("H", anchor="ls")
+    return float(box[3] - box[1])
+
+
+def _scale(index: int) -> float:
+    """Size of the `index`th font relative to the name's own, so their capitals match."""
+    cap = _cap(index)
+    return _cap(0) / cap if index and cap > 0 and _cap(0) > 0 else 1.0
+
+
 def _name(img: Image, name: str, baseline: float, k: float) -> Image:
-    """`name` in capitals centred on `baseline`, made smaller until it fits NAME_MAX_W."""
+    """`name` in capitals centred on `baseline`, made smaller until it fits NAME_MAX_W. Each
+    character comes from the first card font that has it, sized so capitals match."""
     from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-    text = name.upper()
-    cap_box = _font(100).getbbox("H", anchor="ls")
-    size = 100 * NAME_CAP * k / max(cap_box[3] - cap_box[1], 1)
+    text = unicodedata.normalize("NFC", name.upper())
+    picks = [_pick(ch) for ch in text]
+    size = 100 * NAME_CAP * k / max(_cap(0), 1)
     while True:
-        font = _font(max(round(size), 6))
+        fonts = [_font(i, max(round(size * _scale(i)), 6)) for i in picks]
         track = NAME_TRACK * size
-        width = sum(font.getlength(ch) for ch in text) + track * (len(text) - 1)
+        width = sum(f.getlength(ch) for f, ch in zip(fonts, text, strict=True))
+        width += track * (len(text) - 1)
         if width <= NAME_MAX_W * img.width or size < 12 * k:
             break
         size *= 0.95
     xs, x = [], (img.width - width) / 2
-    for ch in text:
+    for f, ch in zip(fonts, text, strict=True):
         xs.append(x)
-        x += font.getlength(ch) + track
+        x += f.getlength(ch) + track
 
     def letters(stroke: int) -> Image:
         layer = Image.new("L", img.size, 0)
         draw = ImageDraw.Draw(layer)
-        for ch, left in zip(text, xs, strict=True):
-            draw.text((left, baseline), ch, font=font, anchor="ls", fill=255,
+        for ch, f, left in zip(text, fonts, xs, strict=True):
+            draw.text((left, baseline), ch, font=f, anchor="ls", fill=255,
                       stroke_width=stroke, stroke_fill=255)  # fmt: skip
         return layer
 

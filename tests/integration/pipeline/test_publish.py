@@ -1758,6 +1758,41 @@ def test_cards_follow_the_name_club_and_mask_and_switch_back_without_redrawing(
     assert conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 1
 
 
+def test_a_new_card_drawing_replaces_published_cards_from_their_masters(
+    conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BUG-021: cards published by an older drawing, such as names drawn as boxes, are drawn
+    again from the same master and mask on the next publish."""
+    from kitshot.core import card
+    from kitshot.core.card import CARD_TEXT_KEY
+
+    _card_kits(monkeypatch)
+    fm, data = tmp_path / "fm", tmp_path / "data"
+    _career(conn)
+    _masters(data, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    _attach_mask(conn, data, 7)
+    conn.execute(
+        "INSERT INTO players (career_id, unique_id, name, ca, club_id, is_newgen, in_scope,"
+        " at_my_club, in_my_league, in_continental, academy)"
+        " VALUES (1, 7, '손흥민', 100, 5, 0, 1, 1, 1, 0, 0)"
+    )
+    master = (data / "masters" / "7.png").read_bytes()
+    current = card.CARD_VERSION
+    monkeypatch.setattr(card, "CARD_VERSION", current - 1)
+    assert publish_career(conn, 1, "k", fm, SIZES, data_dir=data, background="gunzo").written == 1
+    old = conn.execute("SELECT published_background FROM images").fetchone()[0]
+    monkeypatch.setattr(card, "CARD_VERSION", current)
+    report = publish_career(conn, 1, "k", fm, SIZES, data_dir=data, background="gunzo")
+    assert report.written == 1
+    new = conn.execute("SELECT published_background FROM images").fetchone()[0]
+    assert new != old and new.startswith("gunzo:")
+    with Image.open(fm / "graphics" / "kitshot" / "k" / "7.png") as im:
+        assert im.text[CARD_TEXT_KEY] == new
+    assert (data / "masters" / "7.png").read_bytes() == master
+    assert publish_career(conn, 1, "k", fm, SIZES, data_dir=data, background="gunzo").written == 0
+
+
 def test_a_card_left_by_an_interrupted_publish_is_replaced(
     conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

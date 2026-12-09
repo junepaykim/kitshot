@@ -56,6 +56,18 @@ def test_published_background_names_the_card() -> None:
     assert key not in others and len(others) == 4
 
 
+def test_a_new_drawing_version_names_every_card_anew(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kitshot.core import card
+
+    # 2: names in scripts the condensed font lacks drawn from a fallback font (BUG-021).
+    assert card.CARD_VERSION >= 2
+    spec = CardSpec("손흥민", CARD_RGB["red"], CARD_RGB["white"])
+    now = (spec.published_background(False), spec.published_background(True))
+    monkeypatch.setattr(card, "CARD_VERSION", card.CARD_VERSION - 1)
+    before = (spec.published_background(False), spec.published_background(True))
+    assert not set(now) & set(before)
+
+
 @pytest.mark.parametrize(
     ("recorded", "kind"),
     [("studio", "studio"), ("cutout", "cutout"), ("gunzo:0123456789abcdef", GUNZO)],
