@@ -140,6 +140,7 @@ def publication_state(
             settings.facepacks.ignore_at_my_club,
             selected=(uid,),
             data_dir=settings.paths.data_dir,
+            ignore_everywhere=settings.facepacks.ignore_everywhere,
         )
     ):
         state = "pending"
@@ -218,7 +219,12 @@ def _pin_explicit_choice(
     conn: sqlite3.Connection, career_id: int, uid: int, settings: Settings
 ) -> None:
     reason = publisher.withheld_reason(
-        conn, career_id, uid, settings.facepacks.ignore_at_my_club, settings.paths.data_dir
+        conn,
+        career_id,
+        uid,
+        settings.facepacks.ignore_at_my_club,
+        settings.paths.data_dir,
+        ignore_everywhere=settings.facepacks.ignore_everywhere,
     )
     if reason in {"game_photo", "facepack", "my_club_manual"}:
         group = _player(conn, career_id, uid)["image_group"]

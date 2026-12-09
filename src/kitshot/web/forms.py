@@ -98,6 +98,7 @@ LABELLED_IN_FULL = frozenset(
         "outfits.seasonal",
         "no_photo.enabled",
         "facepacks.ignore_at_my_club",
+        "facepacks.ignore_everywhere",
         "media.journalists",
         "media.press_officers",
         "reference.enabled",

@@ -223,6 +223,9 @@ def _load_defaults(
     values.setdefault("staff.include_human_manager", False)
     values.setdefault("outfits.seasonal", False)
     values.setdefault("facepacks.ignore_at_my_club", False)
+    # Older custom defaults predate the all-club override (BUG-020): it stays off, whatever
+    # ignore_at_my_club says.
+    values.setdefault("facepacks.ignore_everywhere", False)
     values.setdefault("render.unet_cpu_offload", False)
     explicit_tagger = _TAGGER in values
     values.setdefault(_TAGGER, _tagger_default(values))
@@ -552,7 +555,10 @@ def build_settings(
         ),
         outfits=OutfitSettings(seasonal=v["outfits.seasonal"]),
         no_photo=NoPhotoSettings(enabled=v["no_photo.enabled"]),
-        facepacks=FacepackSettings(ignore_at_my_club=v["facepacks.ignore_at_my_club"]),
+        facepacks=FacepackSettings(
+            ignore_at_my_club=v["facepacks.ignore_at_my_club"],
+            ignore_everywhere=v["facepacks.ignore_everywhere"],
+        ),
         media=MediaSettings(
             journalists=v["media.journalists"], press_officers=v["media.press_officers"]
         ),

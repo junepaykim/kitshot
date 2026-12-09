@@ -131,7 +131,10 @@ def _current_pictures(
 
 
 def _withheld_reason(
-    row: sqlite3.Row, ignore_at_my_club: bool, data_dir: Path | None
+    row: sqlite3.Row,
+    ignore_at_my_club: bool,
+    data_dir: Path | None,
+    ignore_everywhere: bool = False,
 ) -> str | None:
     if not image_checks.accepted_master_passed(row, data_dir):
         return "quality_check"
@@ -152,15 +155,24 @@ def _withheld_reason(
         ignore_at_my_club=ignore_at_my_club,
         facepack=bool(row["facepack"]),
         photo=bool(row["game"]),
+        ignore_everywhere=ignore_everywhere,
     )
 
 
 def withheld_reason(
-    conn: sqlite3.Connection, career_id: int, uid: int, ignore_at_my_club: bool, data_dir: Path
+    conn: sqlite3.Connection,
+    career_id: int,
+    uid: int,
+    ignore_at_my_club: bool,
+    data_dir: Path,
+    *,
+    ignore_everywhere: bool = False,
 ) -> str | None:
     """Return the publication restriction on this person's current AI picture, if any."""
     row = _current_pictures(conn, career_id, selected=(uid,)).fetchone()
-    return _withheld_reason(row, ignore_at_my_club, data_dir) if row is not None else None
+    if row is None:
+        return None
+    return _withheld_reason(row, ignore_at_my_club, data_dir, ignore_everywhere)
 
 
 def publication_needs_reconciliation(
@@ -170,13 +182,14 @@ def publication_needs_reconciliation(
     *,
     selected: Collection[int] | None = None,
     data_dir: Path | None = None,
+    ignore_everywhere: bool = False,
 ) -> bool:
     """On startup check already published copies for withdrawals. After a pin action,
     check the selected people for both withdrawals and restorations of their masters.
     """
     rows = _current_pictures(conn, career_id, published_only=selected is None, selected=selected)
     for row in rows:
-        reason = _withheld_reason(row, ignore_at_my_club, data_dir)
+        reason = _withheld_reason(row, ignore_at_my_club, data_dir, ignore_everywhere)
         if reason != "custom" and (row["published_path"] is not None) != (reason is None):
             return True
     return False
@@ -251,6 +264,7 @@ def _plan(
     ignore_at_my_club: bool,
     background: str,
     install_dir: Path | None = None,
+    ignore_everywhere: bool = False,
 ) -> _Plan:
     in_place: list[int] = []
     missing: list[int] = []
@@ -269,7 +283,7 @@ def _plan(
     pictures = tuple(_current_pictures(conn, career_id))
     for r in pictures:
         remaining.discard(str(r["unique_id"]))
-        if reason := _withheld_reason(r, ignore_at_my_club, data_dir):
+        if reason := _withheld_reason(r, ignore_at_my_club, data_dir, ignore_everywhere):
             if reason == "custom":
                 continue  # Keep a valid generated copy for when the user clears the override.
             kept.append((r["id"], r["unique_id"], r["published_path"]))

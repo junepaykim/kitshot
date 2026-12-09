@@ -214,6 +214,7 @@ def _pin_transaction(
             current.facepacks.ignore_at_my_club,
             selected=selected,
             data_dir=current.paths.data_dir,
+            ignore_everywhere=current.facepacks.ignore_everywhere,
         )
         if republish:
             publication.mark_pending(conn)

@@ -69,12 +69,13 @@
       {# Less used, and also on My club, My manager or Advanced (FEAT-018): folded, with how
          many are on beside the summary. #}
       {% set more = namespace(on=0) %}
-      {% for key in ("staff.include_human_manager", "outfits.seasonal", "facepacks.ignore_at_my_club") %}{% if values[key] is sameas true %}{% set more.on = more.on + 1 %}{% endif %}{% endfor %}
+      {% for key in ("staff.include_human_manager", "outfits.seasonal", "facepacks.ignore_at_my_club", "facepacks.ignore_everywhere") %}{% if values[key] is sameas true %}{% set more.on = more.on + 1 %}{% endif %}{% endfor %}
       <details class="basic-more" data-fold>
         <summary><span>{{ t("settings.basic.more_targets") }}</span> <span class="tag ok" data-fold-count data-format="{{ tr('settings.basic.more_on', enabled='{enabled}') }}" {{ "hidden" if not more.on }}>{{ t("settings.basic.more_on", enabled=more.on) }}</span></summary>
         {{ tick("staff.include_human_manager", t("settings.label_in.staff.include_human_manager"), t("settings.field_tip.include_human_manager")) }}
         {{ tick("outfits.seasonal", t("settings.label_in.outfits.seasonal"), t("settings.field_tip.seasonal")) }}
         {{ tick("facepacks.ignore_at_my_club", t("settings.label_in.facepacks.ignore_at_my_club")) }}
+        {{ tick("facepacks.ignore_everywhere", t("settings.label_in.facepacks.ignore_everywhere"), t("settings.field_tip.ignore_everywhere")) }}
       </details>
     </section>
 

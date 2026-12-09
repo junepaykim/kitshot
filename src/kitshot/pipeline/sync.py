@@ -336,9 +336,7 @@ def apply_photo_scan(
     if not rewritten and not first_failure:
         return False
     for (career_id,) in conn.execute("SELECT id FROM careers WHERE id IS NOT ?", (syncing_career,)):
-        league_stats.refresh_photo_candidates(
-            conn, career_id, ignore_at_my_club=settings.facepacks.ignore_at_my_club
-        )
+        league_stats.refresh_photo_candidates(conn, career_id, settings.facepacks)
         reclassification.classify_and_plan(conn, career_id, settings)
     return True
 
@@ -589,6 +587,7 @@ def run_sync(
                 career.id,
                 stats.scopes,
                 ignore_at_my_club=settings.facepacks.ignore_at_my_club,
+                ignore_everywhere=settings.facepacks.ignore_everywhere,
             ),
             snapshot.meta.game_date,
         )

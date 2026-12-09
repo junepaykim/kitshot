@@ -1482,3 +1482,37 @@ def test_the_kit_editor_is_translated(env: Env) -> None:
     )
     assert reply.status_code == 400
     assert reply.json()["error"].startswith("홈 유니폼을 저장하지 않았습니다")
+
+
+def test_club_policy_leaves_the_all_club_photo_override_alone(env: Env) -> None:
+    """BUG-020: My club keeps its own switch; the all-club one is noted and only set in
+    Settings, so a club policy save never changes it."""
+    from kitshot.persistence.settings import set_overrides
+
+    shared = "facepacks.ignore_at_my_club"
+    note = "Existing photos are ignored at every club"
+    assert note not in env.client.get("/club").text
+    conn = env.conn()
+    try:
+        set_overrides(conn, {"facepacks.ignore_everywhere": True}, env.config)
+    finally:
+        conn.close()
+    page = env.client.get("/club").text
+    assert note in page and f'name="{shared}"' in page
+    response = env.client.post(
+        "/club/policy",
+        data={
+            "career_id": str(env.career_id),
+            shared: "on",
+            f"original.{shared}": "off",
+            "facepacks.ignore_everywhere": "off",
+        },
+    )
+    assert response.status_code == 303
+    conn = env.conn()
+    try:
+        saved = load_settings(conn, env.config)
+        assert saved.facepacks.ignore_at_my_club is True
+        assert saved.facepacks.ignore_everywhere is True
+    finally:
+        conn.close()

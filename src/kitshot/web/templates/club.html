@@ -65,6 +65,7 @@
     </div>
     {% call policy_form("club-wide-settings", t("club.policy_club_wide"), "club-policy-wide") %}
       {{ policy_check("facepacks.ignore_at_my_club", t("club.policy_replace_photos")) }}
+      {% if values["facepacks.ignore_everywhere"] %}<span class="muted small" data-photos-ignored-everywhere>{{ t("club.policy_photos_everywhere") }}</span>{% endif %}
       <a class="club-policy-link small" href="/settings/advanced#cutoffs">{{ t("club.policy_more") }} →</a>
     {% endcall %}
   </section>

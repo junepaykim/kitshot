@@ -1107,3 +1107,21 @@ def test_a_style_change_is_one_transaction(conn: sqlite3.Connection) -> None:
         set_overrides(conn, {"style.model": "animagine", "style.player_gender": "other"})
     assert load_settings(conn).style.model == "realvis"
     assert conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0
+
+
+def test_older_configs_keep_the_my_club_photo_override_without_the_all_club_one(
+    config_file: Path, conn: sqlite3.Connection
+) -> None:
+    """BUG-020: an older custom defaults file has no `ignore_everywhere`; a saved
+    `ignore_at_my_club = true` keeps working at my club and does not reach other clubs."""
+    assert load_settings(conn, config_file).facepacks.ignore_everywhere is False
+    older = config_file.read_text(encoding="utf-8").replace("ignore_everywhere = false\n", "")
+    assert "ignore_everywhere" not in older
+    config_file.write_text(older, encoding="utf-8")
+    set_override(conn, "facepacks.ignore_at_my_club", True, config_file)
+    s = load_settings(conn, config_file)
+    assert s.facepacks.ignore_at_my_club is True and s.facepacks.ignore_everywhere is False
+    assert s.values["facepacks.ignore_everywhere"] is False
+    assert not s.existing_candidates  # `no_photo.enabled` is off by default
+    s = set_override(conn, "facepacks.ignore_everywhere", True, config_file)
+    assert s.facepacks.ignore_everywhere is True and s.existing_candidates

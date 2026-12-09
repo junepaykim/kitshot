@@ -1776,3 +1776,48 @@ def test_a_card_left_by_an_interrupted_publish_is_replaced(
     assert report.written == 1
     with Image.open(fm / "graphics" / "kitshot" / "k" / "7.png") as im:
         assert im.mode == "RGBA" and CARD_TEXT_KEY not in im.text
+
+
+# --- existing photos ignored at every club (BUG-020) ------------------------------------------
+
+
+@pytest.mark.parametrize("source", ["game", "facepack"])
+def test_all_club_photo_override_keeps_other_clubs_pictures_published(
+    conn: sqlite3.Connection, pack_settings: Settings, source: str
+) -> None:
+    from dataclasses import replace
+
+    from kitshot.pipeline.pack_plan import publication_needs_reconciliation, withheld_reason
+
+    data = pack_settings.paths.data_dir
+    _masters(data, [7])
+    _career(conn)
+    _image(conn, 7, "b", "masters/7.png")
+    conn.execute(
+        "INSERT INTO players (career_id, unique_id, name, ca, is_newgen, in_scope, at_my_club,"
+        " in_my_league, in_continental, academy, group_name, why)"
+        " VALUES (1, 7, 'P', 100, 0, 1, 0, 1, 0, 0, 'b', '[]')"
+    )
+    conn.execute("INSERT INTO photos VALUES (7, ?, ?)", (source == "game", source == "facepack"))
+    facepacks = pack_settings.facepacks
+    everywhere = replace(pack_settings, facepacks=replace(facepacks, ignore_everywhere=True))
+    protected = replace(pack_settings, facepacks=replace(facepacks, ignore_at_my_club=True))
+
+    report = publish_pack(conn, everywhere, 1, "k")
+    assert (report.mapped, report.withdrawn, report.facepack_kept) == (1, 0, 0)
+    assert (report.folder / "7.png").is_file()
+    assert withheld_reason(conn, 1, 7, False, data, ignore_everywhere=True) is None
+    assert not publication_needs_reconciliation(
+        conn, 1, False, data_dir=data, ignore_everywhere=True
+    )
+    # The my-club override alone does not reach another club's player.
+    assert withheld_reason(conn, 1, 7, True, data) == ("game_photo" if source == "game" else source)
+    assert publication_needs_reconciliation(conn, 1, True, data_dir=data)
+    report = publish_pack(conn, protected, 1, "k")
+    assert report.withdrawn == 1 and not (report.folder / "7.png").exists()
+    assert (data / "masters" / "7.png").is_file()
+    assert publish_pack(conn, everywhere, 1, "k").mapped == 1
+    # Never draw still withdraws the copy.
+    conn.execute("UPDATE players SET pin = 'never' WHERE unique_id = 7")
+    assert withheld_reason(conn, 1, 7, False, data, ignore_everywhere=True) == "pin_never"
+    assert publish_pack(conn, everywhere, 1, "k").withdrawn == 1

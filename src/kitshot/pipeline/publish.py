@@ -245,6 +245,8 @@ class _PackSettings:
     background: str
     install_dir: Path | None = None
     """FM27's install folder: its kits colour 건조폼 cards."""
+    ignore_everywhere: bool = False
+    """`facepacks.ignore_everywhere` (BUG-020): no photo withholds a picture at any club."""
 
     @classmethod
     def from_settings(cls, settings: Settings) -> _PackSettings:
@@ -258,6 +260,7 @@ class _PackSettings:
             settings.facepacks.ignore_at_my_club,
             settings.picture.background,
             settings.paths.fm_install_dir,
+            settings.facepacks.ignore_everywhere,
         )
 
 
@@ -391,6 +394,7 @@ def _stage_plan(
         options.ignore_at_my_club,
         options.background,
         options.install_dir,
+        options.ignore_everywhere,
     )
     if plan.outstanding:
         _guard(folder, options.fm_user_dir)
@@ -460,6 +464,7 @@ def stage_pictures(
     *,
     data_dir: Path,
     ignore_at_my_club: bool = False,
+    ignore_everywhere: bool = False,
     background: str = "studio",
     install_dir: Path | None = None,
     capture: Callable[[_Staged], None] | None = None,
@@ -471,7 +476,7 @@ def stage_pictures(
     The publisher can reuse the plan while its database snapshot is still current.
     """
     options = _PackSettings(
-        fm_user_dir, sizes, data_dir, ignore_at_my_club, background, install_dir
+        fm_user_dir, sizes, data_dir, ignore_at_my_club, background, install_dir, ignore_everywhere
     )
     staged = _stage_plan(conn, career_id, career_key, options, check_pending=check_pending)
     if capture is not None:
@@ -567,6 +572,7 @@ def _stage(
         background=options.background,
         install_dir=options.install_dir,
         ignore_at_my_club=options.ignore_at_my_club,
+        ignore_everywhere=options.ignore_everywhere,
         capture=captured.append,
         check_pending=check_pending,
     )
@@ -800,6 +806,7 @@ def publish_career(
     *,
     data_dir: Path,
     ignore_at_my_club: bool = False,
+    ignore_everywhere: bool = False,
     background: str = "studio",
     install_dir: Path | None = None,
     active: bool = True,
@@ -812,7 +819,7 @@ def publish_career(
     short transactions so SQLite writers can proceed during pack I/O.
     """
     options = _PackSettings(
-        fm_user_dir, sizes, data_dir, ignore_at_my_club, background, install_dir
+        fm_user_dir, sizes, data_dir, ignore_at_my_club, background, install_dir, ignore_everywhere
     )
     report = _publish_locked(
         conn,
@@ -907,6 +914,7 @@ def _finish_removal(
     ignore_at_my_club: bool,
     data_dir: Path | None,
     read_settings: Callable[[], Settings] | None = None,
+    ignore_everywhere: bool = False,
 ) -> bool:
     """Unlink the retired PNG and map the remaining published pictures under the pack lock."""
     assert not conn.in_transaction
@@ -921,13 +929,14 @@ def _finish_removal(
             if saved != metadata.settings:
                 continue
             ignore_at_my_club = current.facepacks.ignore_at_my_club
+            ignore_everywhere = current.facepacks.ignore_everywhere
             data_dir = current.paths.data_dir
         show = metadata.active_id == career_id if active is None else active
         if folder.exists():
             ids = (
                 r["unique_id"]
                 for r in pictures
-                if not _withheld_reason(r, ignore_at_my_club, data_dir)
+                if not _withheld_reason(r, ignore_at_my_club, data_dir, ignore_everywhere)
             )
             changed |= write_config(folder, ids if show else (), fm_user_dir)
         while True:
@@ -958,6 +967,7 @@ def unpublish(
     active: bool | None = None,
     ignore_at_my_club: bool = False,
     data_dir: Path | None = None,
+    ignore_everywhere: bool = False,
 ) -> bool:
     """Remove a player's published picture and mappings, retaining their master and history.
 
@@ -982,4 +992,5 @@ def unpublish(
         active=active,
         ignore_at_my_club=ignore_at_my_club,
         data_dir=data_dir,
+        ignore_everywhere=ignore_everywhere,
     )

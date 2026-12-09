@@ -342,6 +342,7 @@ def remove_picture(
             ignore_at_my_club=current.facepacks.ignore_at_my_club,
             data_dir=current.paths.data_dir,
             read_settings=read_settings,
+            ignore_everywhere=current.facepacks.ignore_everywhere,
         )
 
 

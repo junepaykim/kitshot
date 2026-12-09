@@ -3,11 +3,12 @@
 Every number means "at least" and CA/PA conditions use OR (Phase 16). Who each tier picks comes
 from the effective cutoffs (core/cutoffs.py): my club's tiers, shares of my league, the league
 above and below and the continental competitions my club plays in, and global numbers. The
-share rules pick only candidates: newgens and, when enabled, known photo-less players; academy
-rules stay newgens' own. Own-club youth coaches are group B and other staff at my club are
+share rules pick only candidates: newgens and, when enabled, known photo-less players (every
+pre-existing player while photos are ignored at all clubs, BUG-020); academy rules stay newgens'
+own. Own-club youth coaches are group B and other staff at my club are
 group A. Regular journalists and the personal assistant are tracked in group A; other eligible
 media are group B and untracked unless pinned to A. Players, staff and media keep existing
-FM or external portraits unless a group pin or the club override applies.
+FM or external portraits unless a group pin, the club override or the all-club override applies.
 """
 
 from __future__ import annotations
@@ -99,6 +100,10 @@ class Rules:
     include_human_manager: bool = False
     ignore_facepacks: bool = False
     """At my club the normal selection rules may override FM and external photos."""
+    ignore_photos_everywhere: bool = False
+    """Settings `facepacks.ignore_everywhere` (BUG-020): FM and external photos protect no one
+    at any club, and every pre-existing player is a candidate, photo or not. Serves FM27's
+    fake-player saves, whose players keep real UIDs (and so real photo entries) in game."""
 
     @classmethod
     def of(cls, settings: Settings) -> Rules:
@@ -106,6 +111,7 @@ class Rules:
             staff=settings.staff.enabled,
             include_human_manager=settings.staff.include_human_manager,
             ignore_facepacks=settings.facepacks.ignore_at_my_club,
+            ignore_photos_everywhere=settings.facepacks.ignore_everywhere,
             no_photo=settings.no_photo.enabled,
             journalists=settings.media.journalists,
             press_officers=settings.media.press_officers,
@@ -116,7 +122,7 @@ ALL_RULES = Rules()
 """The default selection rules."""
 
 
-WHO_TEXT = {"newgen": "newgen", "no_photo": "no photo"}
+WHO_TEXT = {"newgen": "newgen", "no_photo": "no photo", "existing": "pre-existing"}
 WHERE_TEXT = {
     "league": "in my league",
     "above": "in the league above",
@@ -137,6 +143,7 @@ _TEXT = {
     "staff": "on my club's staff",
     "youth_coach": "coaches my club's U23, U21 or U18 squad",
     "manager_no_photo": "manager in my league without a photo",
+    "manager_league": "manager in my league",
     "journalist": "journalist from my club's country",
     "regular_journalist": "a regular journalist at my club",
     "press_officer": "my club's press officer",
@@ -170,7 +177,8 @@ class Why:
     met: Met | None = None
     """The CA or PA condition that holds ("cut", "part_cut")."""
     who: str | None = None
-    """Whom a cut picked ("cut"): "newgen" or "no_photo"."""
+    """Whom a cut picked ("cut"): "newgen", "no_photo", or "existing" (any pre-existing
+    player while photos are ignored at every club, BUG-020)."""
     where: str | None = None
     """Where the cut applies ("cut"): a WHERE_TEXT key, None for everywhere."""
     part: str | None = None
@@ -293,10 +301,11 @@ def without_photo(f: PlayerFacts) -> bool:
 
 def is_candidate(f: PlayerFacts, rules: Rules = ALL_RULES) -> bool:
     """Someone the share and global rules can pick: a newgen, or (with `rules.no_photo`) a
-    pre-existing player without a photo. Staff and media never are."""
+    pre-existing player without a photo, or (with `rules.ignore_photos_everywhere`) any
+    pre-existing player. Staff and media never are."""
     if f.is_staff or f.media or _automatic_photo_protection(f, rules):
         return False
-    return f.is_newgen or (rules.no_photo and without_photo(f))
+    return f.is_newgen or rules.ignore_photos_everywhere or (rules.no_photo and without_photo(f))
 
 
 def portrait_protection(
@@ -306,15 +315,18 @@ def portrait_protection(
     ignore_at_my_club: bool,
     facepack: bool | None,
     photo: bool | None,
+    ignore_everywhere: bool = False,
 ) -> str | None:
     """Why a Kitshot portrait is suppressed, or a draw must wait for a complete scan.
 
     Publication supplies only confirmed coverage. An incomplete scan defers automatic
     selection but leaves existing pictures alone until the scan confirms a replacement.
+    `ignore_everywhere` (BUG-020) drops the photo and facepack checks at every club; a
+    "never" pin still wins.
     """
     if pin == "never":
         return "pin_never"
-    if pin is not None or (at_my_club and ignore_at_my_club):
+    if pin is not None or ignore_everywhere or (at_my_club and ignore_at_my_club):
         return None
     if facepack:
         return "facepack"
@@ -332,6 +344,7 @@ def _automatic_photo_protection(f: PlayerFacts, rules: Rules) -> str | None:
         ignore_at_my_club=rules.ignore_facepacks,
         facepack=f.facepack,
         photo=f.photo,
+        ignore_everywhere=rules.ignore_photos_everywhere,
     )
 
 
@@ -385,8 +398,12 @@ def rule_matches(
                 matches.append((Group.B, Why("youth_coach")))
             else:
                 matches.append((Group.A, Why("staff")))
-        elif f.in_my_league and is_first_team_manager(f.staff_job) and f.photo is False:
-            matches.append((Group.C, Why("manager_no_photo")))
+        elif f.in_my_league and is_first_team_manager(f.staff_job):
+            if f.photo is False:
+                matches.append((Group.C, Why("manager_no_photo")))
+            elif rules.ignore_photos_everywhere:
+                # BUG-020: with photos ignored everywhere, every rival manager in my league.
+                matches.append((Group.C, Why("manager_league")))
         return matches
     if f.media == "journalist":
         if f.regular_journalist and rules.journalists:
@@ -432,6 +449,8 @@ def rule_matches(
         who = "newgen"
     elif rules.no_photo and without_photo(f):
         who = "no_photo"
+    elif rules.ignore_photos_everywhere:
+        who = "existing"
     else:
         return matches
 
@@ -483,7 +502,8 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
       manager's personal assistant receive group A while `rules.staff` is on.
       My manager also needs `rules.include_human_manager`.
     - Players, staff and media keep FM photos and external facepack portraits. The club switch
-      bypasses protection at my club, and a positive pin bypasses it for that person.
+      bypasses protection at my club, the all-club switch (BUG-020) at every club, and a
+      positive pin bypasses it for that person.
     - Regular journalists are group A. Other local journalists and press officers get one
       group B portrait. Group A media are tracked for age changes.
     """

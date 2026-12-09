@@ -184,9 +184,7 @@ def _reclassify(
     if not reclassify:
         return None
     if any(k.startswith("facepacks.") for k in keys):
-        league_stats.refresh_photo_candidates(
-            conn, career.id, ignore_at_my_club=settings.facepacks.ignore_at_my_club
-        )
+        league_stats.refresh_photo_candidates(conn, career.id, settings.facepacks)
     # Enabling starts with the existing picture. Undoing a disable restores the pending look.
     start_outfits = "outfits.seasonal" in keys and settings.outfits.seasonal and not undo
     if "cutoffs.scope" in keys or "outfits.seasonal" in keys:
@@ -259,7 +257,7 @@ def mode_changes(
     if switching:
         career = load_career(conn)
         stats = league_stats.load_for_cutoffs(conn, career.id, basis) if career else {}
-        converted = convert_mode(basis.cutoffs, mode, stats, no_photo=basis.no_photo.enabled)
+        converted = convert_mode(basis.cutoffs, mode, stats, no_photo=basis.existing_candidates)
         out = converted | out
     for key in to_custom:
         table = key.split(".")[1]

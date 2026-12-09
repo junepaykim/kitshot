@@ -188,6 +188,12 @@ enabled = false
 # Enable this to allow replacements at the managed club. A group pin allows an
 # individual replacement anywhere. Never draw always withdraws the Kitshot copy.
 ignore_at_my_club = false
+# Enable this to allow replacements at every club, my club included (BUG-020, user
+# 2026-12-09). Every pre-existing player then counts as a candidate for the share and global
+# cuts, photo or not, and rival first-team managers in my league join group C. Needed for
+# FM27's "Use fake players and staff" saves: their players keep real UIDs, so FM27's photo
+# list (and facepacks) still name them. Pins, Never draw and Manual only (-) still apply.
+ignore_everywhere = false
 
 [age]
 # Real age (whole years) picks an age wording, W01 (youngest look) to W12 (oldest); the

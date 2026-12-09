@@ -426,3 +426,103 @@ def test_the_no_photo_setting_changes_the_candidates_without_a_new_save(
     world(conn)
     out = history.save(conn, {"no_photo.enabled": value})
     assert out.changed is value  # off by default
+
+
+# --- existing photos ignored at every club: FM27 fake-player saves (BUG-020) ------------------
+
+RIVAL_MANAGER = 990
+
+
+def fake_players() -> list:
+    """A fake-player save: everyone keeps a real (pre-existing) UID, CA 50-95 by 5 per league,
+    my club's own player included."""
+    return [
+        player(1000 + 100 * k + i, ca=50 + 5 * i, pa=100 + 5 * i, club_id=c)
+        for k, ids in enumerate((MINE, ABOVE, BELOW_N, BELOW_S))
+        for i, c in enumerate(ids)
+    ]
+
+
+def active_jobs(conn: sqlite3.Connection) -> set[int]:
+    return {
+        uid
+        for (uid,) in conn.execute(
+            "SELECT unique_id FROM jobs WHERE status IN ('queued', 'running')"
+        )
+    }
+
+
+@pytest.mark.parametrize("photos_known", [True, False])
+def test_all_club_photo_override_picks_photographed_pre_existing_players(
+    conn: sqlite3.Connection, photos_known: bool
+) -> None:
+    people = fake_players()
+    roster = snapshot(
+        people,
+        staff=[staff_member(RIVAL_MANAGER, club_id=101, job="manager")],
+        clubs=clubs(),
+        tables=(),
+        fixture_counts=fixtures(),
+        competition_rules=RULES,
+    )
+    shipped = frozenset({p.unique_id for p in people} | {RIVAL_MANAGER})
+    scan = PhotoScan({"configs": []}, PhotoIndex(shipped if photos_known else None, frozenset()))
+    # The defaults: both photo overrides and `no_photo.enabled` are off.
+    settings = load_settings(conn)
+    assert not settings.facepacks.ignore_everywhere and not settings.no_photo.enabled
+    run_sync(conn, roster, settings, save_file="career.fm", photos=scan)
+    best, mine = 1009, 1000  # CA 95 in my league; my club's own player
+    assert league_stats.load(conn, 1)["league"].no_photo_ca.total == 0
+    # An unread photo list protects nobody: only my club's player is drawn by its tier.
+    drawn = set() if photos_known else {mine}
+    assert group(conn, best) is None and group(conn, mine) == ("a" if drawn else None)
+    assert group(conn, RIVAL_MANAGER) is None and active_jobs(conn) == drawn
+
+    def picked() -> None:
+        stats = league_stats.load(conn, 1)
+        assert stats["league"].no_photo_ca.total == 10  # my club's player counts too
+        assert stats["above"].no_photo_ca.total == 10
+        assert group(conn, best) == "a" and group(conn, mine) == "a"
+        assert group(conn, RIVAL_MANAGER) == "c"
+        why = json.loads(
+            conn.execute("SELECT why FROM players WHERE unique_id = ?", (best,)).fetchone()[0]
+        )
+        assert why[0]["who"] == "existing"
+        assert {best, mine, RIVAL_MANAGER} <= active_jobs(conn)
+        current = load_settings(conn)
+        counts = scope_tier_counts(conn, 1, current)
+        for scope in ("my_club", "my_league", "all"):
+            scoped = replace(current, cutoffs=replace(current.cutoffs, scope=scope))
+            result = reclassify(conn, 1, scoped, dry_run=True)
+            found = Counter(c.group for c in result.classifications.values())
+            assert counts[scope] == {g: found[g] for g in ("a", "b", "c")}
+
+    def protected() -> None:
+        assert league_stats.load(conn, 1)["league"].no_photo_ca.total == 0
+        assert group(conn, best) is None and group(conn, RIVAL_MANAGER) is None
+        assert active_jobs(conn) == drawn
+
+    history.save(conn, {"facepacks.ignore_everywhere": True})
+    picked()
+    history.undo(conn)
+    protected()
+    history.redo(conn)
+    picked()
+    # `no_photo.enabled` on its own changes nothing for photographed players.
+    history.save(conn, {"facepacks.ignore_everywhere": False, "no_photo.enabled": True})
+    protected()
+
+
+def test_my_club_photo_override_does_not_reach_other_clubs(conn: sqlite3.Connection) -> None:
+    people = fake_players()
+    roster = snapshot(
+        people, clubs=clubs(), tables=(), fixture_counts=fixtures(), competition_rules=RULES
+    )
+    scan = PhotoScan(
+        {"configs": []}, PhotoIndex(frozenset(p.unique_id for p in people), frozenset())
+    )
+    settings = set_overrides(conn, {"facepacks.ignore_at_my_club": True})
+    assert settings.facepacks.ignore_everywhere is False
+    run_sync(conn, roster, settings, save_file="career.fm", photos=scan)
+    assert group(conn, 1000) == "a" and group(conn, 1009) is None
+    assert league_stats.load(conn, 1)["league"].no_photo_ca.total == 0

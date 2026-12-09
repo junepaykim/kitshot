@@ -3,7 +3,9 @@
 A sync writes them after storing the clubs and people and before classifying; a settings
 change, Undo and Redo read them, so new shares apply without a new save. Candidates are counted
 from the stored people: present players in the chosen football (not staff or media), newgens and
-pre-existing players without a photo apart (core/cutoffs.py `ScopeStats`).
+pre-existing players without a photo apart (core/cutoffs.py `ScopeStats`). While photos are
+ignored at every club (`facepacks.ignore_everywhere`, BUG-020) every pre-existing player counts
+in the second set, photo or not.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from datetime import date
 from kitshot.core.classify import portrait_protection
 from kitshot.core.cutoffs import SCOPES, Histogram, ScopeStats
 from kitshot.core.leagues import competition_name
-from kitshot.core.settings_values import Settings
+from kitshot.core.settings_values import FacepackSettings, Settings
 from kitshot.persistence import photo_index
 
 _OFFSET_SCOPES = {"above": 1, "below": -1}
@@ -29,6 +31,7 @@ def collect(
     competitions: Mapping[str, tuple[int, ...]],
     *,
     ignore_at_my_club: bool = False,
+    ignore_everywhere: bool = False,
     max_age: int | None = None,
 ) -> dict[str, ScopeStats]:
     """Count each found scope's candidates from the stored people and clubs.
@@ -36,7 +39,9 @@ def collect(
     `competitions` names the scopes the sync found ("league", "above", "below", "continental")
     and their competitions; a scope left out was not found and gets no stats. Clubs must already
     carry `in_my_league`, `continental` and `league_offset` for this sync. With a maximum age,
-    players need a known in-game age at or below it.
+    players need a known in-game age at or below it. With `ignore_everywhere` no photo protects
+    anyone and every pre-existing player is counted with those without a photo, even when
+    FM27's photo list could not be read.
     """
     status = photo_index.status(conn)
     photos_known = status is not None and status.coverage_known
@@ -68,11 +73,12 @@ def collect(
             ignore_at_my_club=ignore_at_my_club,
             facepack=facepack,
             photo=bool(r["game"]),
+            ignore_everywhere=ignore_everywhere,
         ):
             continue
         if r["is_newgen"]:
             kind = "newgen"
-        elif photos_known and not (r["game"] or r["facepack"]):
+        elif ignore_everywhere or (photos_known and not (r["game"] or r["facepack"])):
             kind = "no_photo"
         else:
             continue
@@ -152,6 +158,7 @@ def load_for_cutoffs(
                 career_id,
                 {"league": stats["league"].competitions},
                 ignore_at_my_club=settings.facepacks.ignore_at_my_club,
+                ignore_everywhere=settings.facepacks.ignore_everywhere,
                 max_age=max_age,
             )
         )
@@ -159,14 +166,21 @@ def load_for_cutoffs(
 
 
 def refresh_photo_candidates(
-    conn: sqlite3.Connection, career_id: int, *, ignore_at_my_club: bool
+    conn: sqlite3.Connection, career_id: int, facepacks: FacepackSettings
 ) -> bool:
-    """Recount known scopes without reading a save. Return whether the histograms changed."""
+    """Recount known scopes without reading a save, under the photo overrides in force (a
+    toggle, Undo or Redo of them included). Return whether the histograms changed."""
     previous = load(conn, career_id)
     if not previous:
         return False
     competitions = {scope: stats.competitions for scope, stats in previous.items()}
-    updated = collect(conn, career_id, competitions, ignore_at_my_club=ignore_at_my_club)
+    updated = collect(
+        conn,
+        career_id,
+        competitions,
+        ignore_at_my_club=facepacks.ignore_at_my_club,
+        ignore_everywhere=facepacks.ignore_everywhere,
+    )
     if updated == previous:
         return False
     game_date = conn.execute(

@@ -769,3 +769,139 @@ def test_my_club_manual_why_validation() -> None:
     assert whys_from_json('[{"code": "my_club_manual", "part": "loans"}]') == (
         Why("my_club_manual", part="loans"),
     )
+
+
+# --- existing photos ignored at every club (BUG-020) ------------------------------------------
+
+EVERYWHERE_OFF = Rules(ignore_photos_everywhere=True)
+"""All-club photo override, with `no_photo.enabled` off to show it does not depend on it."""
+EVERYWHERE_RULES = (EVERYWHERE_OFF, replace(EVERYWHERE_OFF, no_photo=True))
+
+
+@pytest.mark.parametrize("rules", EVERYWHERE_RULES)
+@pytest.mark.parametrize(
+    ("facepack", "photo", "reason"),
+    [(True, True, "facepack"), (False, True, "game_photo"), (None, None, "facepack_unknown")],
+)
+def test_all_club_override_bypasses_photo_protection_everywhere(
+    cuts: Cutoffs, rules: Rules, facepack: bool | None, photo: bool | None, reason: str
+) -> None:
+    for mine in (True, False):
+        people = (
+            facts(at_my_club=mine, ca=180, facepack=facepack, photo=photo),
+            facts(is_staff=True, at_my_club=mine, ca=180, facepack=facepack, photo=photo),
+            media("press officer", local_media=True, at_my_club=mine, facepack=facepack),
+        )
+        for person in people:
+            protected = replace(person, photo=photo)
+            assert classify(protected, cuts).why[-1:] == (Why(reason),)
+            assert not any(
+                w.code in ("facepack", "game_photo", "facepack_unknown")
+                for w in classify(protected, cuts, rules).why
+            )
+    newgen = facts(ca=180, facepack=facepack, photo=photo)
+    assert classify(newgen, cuts).group is None
+    assert classify(newgen, cuts, rules).group is Group.A
+    staff = facts(is_staff=True, at_my_club=True, facepack=facepack, photo=photo)
+    assert classify(staff, cuts, rules).group is Group.A
+
+
+@pytest.mark.parametrize("rules", EVERYWHERE_RULES)
+@pytest.mark.parametrize("photo", [True, None])
+@pytest.mark.parametrize(
+    ("kw", "group", "where"),
+    [
+        ({"ca": 160}, Group.A, None),
+        ({"pa": 150, "in_my_league": True}, Group.A, "league"),
+        ({"pa": 135, "in_my_league": True}, Group.B, "league"),
+        ({"ca": 111, "league_offset": 1}, Group.B, "above"),
+        ({"ca": 71, "league_offset": 1}, Group.C, "above"),
+        ({"ca": 41, "league_offset": -1}, Group.C, "below"),
+        ({"ca": 121, "in_continental": True}, Group.B, "continental"),
+        ({"ca": 141}, Group.B, None),
+        ({"ca": 60, "in_my_league": True}, Group.C, "league"),
+    ],
+)
+def test_all_club_override_makes_photographed_pre_existing_players_candidates(
+    cuts: Cutoffs,
+    rules: Rules,
+    photo: bool | None,
+    kw: dict[str, object],
+    group: Group,
+    where: str | None,
+) -> None:
+    person = facts(is_newgen=False, photo=photo, **kw)
+    assert classify(person, cuts).group is None
+    c = classify(person, cuts, rules)
+    assert c.group is group
+    assert c.tracked is (group is Group.A)
+    assert c.why[0].code == "cut" and c.why[0].who == "existing" and c.why[0].where == where
+    assert c.why[0].complete and "pre-existing" in c.reasons[0]
+    # Without a photo, `no_photo.enabled` still names them by that rule first.
+    if rules.no_photo:
+        bare = classify(replace(person, photo=False), cuts, rules)
+        assert bare.why[0].who == "no_photo"
+
+
+def test_all_club_override_keeps_the_academy_rule_for_newgens(cuts: Cutoffs) -> None:
+    alumni = facts(is_newgen=False, academy=True, photo=True)
+    assert classify(alumni, cuts, EVERYWHERE_OFF).group is None
+
+
+def test_all_club_override_picks_rival_managers_in_my_league(cuts: Cutoffs) -> None:
+    rival = facts(is_staff=True, is_newgen=False, in_my_league=True, staff_job="manager")
+    for photo in (True, None):
+        protected = replace(rival, photo=photo, facepack=photo)
+        assert classify(protected, cuts).group is None
+        c = classify(protected, cuts, EVERYWHERE_OFF)
+        assert (c.group, c.why) == (Group.C, (Why("manager_league"),))
+    assert classify(replace(rival, photo=False), cuts, EVERYWHERE_OFF).why == (
+        Why("manager_no_photo"),
+    )
+    # Assistants and managers outside my league are still left out.
+    assistant = replace(rival, staff_job="assistant manager", photo=True)
+    assert classify(assistant, cuts, EVERYWHERE_OFF).group is None
+    away = replace(rival, in_my_league=False, photo=True)
+    assert classify(away, cuts, EVERYWHERE_OFF).group is None
+    assert (
+        classify(replace(rival, photo=True), cuts, replace(EVERYWHERE_OFF, staff=False)).group
+        is None
+    )
+
+
+def test_all_club_override_still_honours_never_and_manual_only(cuts: Cutoffs) -> None:
+    star = facts(is_newgen=False, ca=190, photo=True, facepack=True)
+    never = classify(replace(star, pin="never"), cuts, EVERYWHERE_OFF)
+    assert (never.group, never.why) == (None, (Why("pin_never"),))
+    manual = replace(cuts, first_team="-")
+    mine = classify(replace(star, at_my_club=True), manual, EVERYWHERE_OFF)
+    assert (mine.group, mine.why) == (None, (Why("my_club_manual", part="first_team"),))
+    pinned = classify(replace(star, at_my_club=True, pin="b"), manual, EVERYWHERE_OFF)
+    assert pinned.group is Group.B
+
+
+def test_all_club_override_follows_the_setting(cuts: Cutoffs) -> None:
+    from kitshot.core.classify import is_candidate, portrait_protection
+
+    star = facts(is_newgen=False, ca=190, photo=True)
+    assert not is_candidate(star, Rules())
+    assert is_candidate(star, EVERYWHERE_OFF)
+    assert not is_candidate(replace(star, is_staff=True), EVERYWHERE_OFF)
+    common = {"pin": None, "at_my_club": False, "ignore_at_my_club": False}
+    for facepack, photo in ((True, True), (False, True), (None, None)):
+        assert portrait_protection(**common, facepack=facepack, photo=photo) is not None
+        assert (
+            portrait_protection(**common, facepack=facepack, photo=photo, ignore_everywhere=True)
+            is None
+        )
+    assert (
+        portrait_protection(
+            pin="never",
+            at_my_club=True,
+            ignore_at_my_club=True,
+            facepack=False,
+            photo=False,
+            ignore_everywhere=True,
+        )
+        == "pin_never"
+    )

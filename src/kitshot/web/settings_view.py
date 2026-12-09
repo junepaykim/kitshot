@@ -176,7 +176,7 @@ def effective_texts(
     """Every cutoff cell's live value as text, by setting key. A cell switched off shows NONE;
     one whose scope has no candidates in the latest save says so. A share's cut is a CA or PA:
     while they are hidden (display.hide_abilities) the cell says they are hidden instead."""
-    no_photo = settings.no_photo.enabled
+    no_photo = settings.existing_candidates
     hide = settings.display.hide_abilities
     out: dict[str, str] = {}
 

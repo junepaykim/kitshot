@@ -364,11 +364,16 @@ class NoPhotoSettings:
 
 @dataclass(frozen=True, slots=True)
 class FacepackSettings:
-    """Whether existing FM27 and facepack portraits may be replaced at the managed club."""
+    """Whether existing FM27 and facepack portraits may be replaced at the managed club, or at
+    every club."""
 
     ignore_at_my_club: bool = False
     """Allow automatic portraits over existing photos for current managed-club players and staff.
     An explicit group pin overrides photo protection at any club."""
+    ignore_everywhere: bool = False
+    """Allow automatic portraits over existing photos at every club (BUG-020), which also
+    makes every pre-existing player a candidate: FM27's fake-player saves keep real UIDs, so
+    their players look photographed. Implies `ignore_at_my_club`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -514,3 +519,10 @@ class Settings:
     defaults_path: Path | None = field(default=None, compare=False, repr=False)
     """The configuration to reopen on another connection or process."""
     outfits: OutfitSettings = OutfitSettings()
+
+    @property
+    def existing_candidates(self) -> bool:
+        """Whether the cutoffs' share histograms count pre-existing players (`ScopeStats`
+        no_photo_*): those without a photo (`no_photo.enabled`), or all of them while photos
+        are ignored at every club (`facepacks.ignore_everywhere`, BUG-020)."""
+        return self.no_photo.enabled or self.facepacks.ignore_everywhere

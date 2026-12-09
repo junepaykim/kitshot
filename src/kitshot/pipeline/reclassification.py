@@ -94,7 +94,7 @@ def cutoffs_for(conn: sqlite3.Connection, career_id: int | None, settings: Setti
     stats = (
         league_stats.load_for_cutoffs(conn, career_id, settings) if career_id is not None else {}
     )
-    return effective_cutoffs(settings.cutoffs, stats, no_photo=settings.no_photo.enabled)
+    return effective_cutoffs(settings.cutoffs, stats, no_photo=settings.existing_candidates)
 
 
 def _selection(only: Collection[int] | None, column: str) -> tuple[str, tuple[Any, ...]]:
@@ -210,10 +210,16 @@ def scope_tier_counts(
         where = (
             " AND p.present = 1 AND (p.group_name IS NOT NULL OR p.pin IN ('a','b','c')"
             " OR p.at_my_club OR p.local_media OR (p.in_my_league AND p.is_staff)"
-            " OR ((p.is_newgen OR (? AND ph.unique_id IS NULL)) AND (p.academy OR p.in_my_league"
-            " OR p.in_continental OR c.league_offset IN (-1,1) OR p.ca >= ? OR p.pa >= ?)))"
+            " OR ((p.is_newgen OR ? OR (? AND ph.unique_id IS NULL)) AND (p.academy"
+            " OR p.in_my_league OR p.in_continental OR c.league_offset IN (-1,1) OR p.ca >= ?"
+            " OR p.pa >= ?)))"
         )
-        args = (rules.no_photo, lowest_global("ca"), lowest_global("pa"))
+        args = (
+            rules.ignore_photos_everywhere,
+            rules.no_photo,
+            lowest_global("ca"),
+            lowest_global("pa"),
+        )
     for row, facts in _stored_people(conn, career_id, where, args):
         if group := row["group_name"]:
             counts[current][group] += 1
@@ -372,6 +378,7 @@ def _classify(
                     ignore_at_my_club=rules.ignore_facepacks,
                     facepack=facts.facepack,
                     photo=bool(r["has_photo"]),
+                    ignore_everywhere=rules.ignore_photos_everywhere,
                 )
                 is not None,
             )
@@ -485,11 +492,9 @@ def reconcile_facepacks(conn: sqlite3.Connection, settings: Settings) -> bool:
     status = photo_index.status(conn)
     incomplete = status is not None and not status.facepack_complete
     active = active_career_id(conn)
-    ignore = settings.facepacks.ignore_at_my_club
+    facepacks = settings.facepacks
     for (career_id,) in conn.execute("SELECT id FROM careers").fetchall():
-        stats_changed = league_stats.refresh_photo_candidates(
-            conn, career_id, ignore_at_my_club=ignore
-        )
+        stats_changed = league_stats.refresh_photo_candidates(conn, career_id, facepacks)
         if incomplete or stats_changed:
             classify_and_plan(conn, career_id, settings)
             continue
@@ -507,7 +512,13 @@ def reconcile_facepacks(conn: sqlite3.Connection, settings: Settings) -> bool:
             classify_and_plan(conn, career_id, settings, only=ids)
     if active is not None and (
         publication.first_portrait_policy_check(conn, active)
-        or publication_needs_reconciliation(conn, active, ignore, data_dir=settings.paths.data_dir)
+        or publication_needs_reconciliation(
+            conn,
+            active,
+            facepacks.ignore_at_my_club,
+            data_dir=settings.paths.data_dir,
+            ignore_everywhere=facepacks.ignore_everywhere,
+        )
     ):
         publication.mark_pending(conn)
         return True

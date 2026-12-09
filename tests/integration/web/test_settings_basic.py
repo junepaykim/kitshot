@@ -397,14 +397,19 @@ def test_the_settings_link_opens_the_level_shown_last_even_after_a_restart(
     assert (load_settings(defaults_path=config_file).paths.data_dir / "settings-level").exists()
 
 
-FOLDED = ("staff.include_human_manager", "outfits.seasonal", "facepacks.ignore_at_my_club")
+FOLDED = (
+    "staff.include_human_manager",
+    "outfits.seasonal",
+    "facepacks.ignore_at_my_club",
+    "facepacks.ignore_everywhere",
+)
 PRIMARY = ("staff.enabled", "media.journalists", "media.press_officers", "no_photo.enabled")
 
 
 def test_basic_folds_the_secondary_targets_and_counts_those_on(
     client: TestClient, config_file: Path
 ) -> None:
-    """FEAT-018: four targets stay in sight; three also found elsewhere fold away, with how
+    """FEAT-018: four targets stay in sight; the others fold away (BUG-020 adds one), with how
     many are on beside the summary, and still save and undo as before."""
 
     def parts(page: str) -> tuple[str, str]:
@@ -483,3 +488,28 @@ def test_basic_style_help_follows_the_choice_and_the_tip_moves_to_the_title(
         ".cards.basic-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
     ):
         assert rule in css, rule
+
+
+def test_the_all_club_photo_override_saves_from_basic_and_advanced_in_both_languages(
+    client: TestClient, config_file: Path
+) -> None:
+    """BUG-020: one switch on both pages, labelled and explained in English and Korean."""
+    key = "facepacks.ignore_everywhere"
+    box = re.compile(rf'<input type="checkbox" name="{re.escape(key)}"[^>]*\bchecked\b')
+    pages = ("/settings/basic", "/settings/advanced")
+    words = (
+        ({}, "Ignore existing photos at every club", "Use fake players and staff"),
+        (KOREAN_WINDOWS, "모든 구단의 기존 사진 무시하기", "가상 선수 및 스태프 사용"),
+    )
+    for path in pages:
+        for headers, label, tip in words:
+            page = unescape(client.get(path, headers=headers).text)
+            assert f'name="{key}"' in page and label in page and tip in page, (path, label)
+            assert not box.search(page)
+    assert client.post("/settings/save", data={key: "on"}).json()["ok"]
+    saved = values(config_file)
+    assert saved[key] is True and saved["facepacks.ignore_at_my_club"] is False
+    for path in pages:
+        assert box.search(client.get(path).text), path
+    assert client.post("/settings/save", data={key: "off"}).json()["ok"]
+    assert values(config_file)[key] is False
