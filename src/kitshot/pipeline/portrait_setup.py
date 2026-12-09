@@ -41,6 +41,7 @@ from kitshot.core.settings_values import (
 )
 from kitshot.core.shoot import (
     DEFAULT_BACKDROP,
+    MEDIA_ROLE,
     Backdrop,
     KitLook,
     Pose,
@@ -66,7 +67,14 @@ from kitshot.core.traits import (
     pick_pose,
     visible_glasses,
 )
-from kitshot.core.wardrobe import Outfit, PreviousOutfit, media_pose, outfit_for, staff_shot_for
+from kitshot.core.wardrobe import (
+    Outfit,
+    PreviousOutfit,
+    media_pose,
+    outfit_for,
+    shot_role,
+    staff_shot_for,
+)
 from kitshot.persistence import jobs, sheet_store
 from kitshot.persistence.image_store import ImageStore
 from kitshot.pipeline.draw_files import ImageRecord
@@ -468,7 +476,9 @@ def setup_portrait(
         outfit_args = (home, job.media_role or job.staff_job, job.age, sheet.base_seed, version)
         outfit = outfit_for(*outfit_args, previous=previous)
         requested_prop = outfit.prop
-        crop = shot_crop(sheet.base_seed, version, framing=framing)
+        # Every media role, a club's press officer or assistant included, shares one shot.
+        role = shot_role(outfit.role, manager=manager)
+        crop = shot_crop(sheet.base_seed, version, framing=framing, role=role)
         if framing == "varied" and not prop_visible(requested_prop, crop):
             outfit = outfit_for(*outfit_args, previous=previous, crop=crop)
         shot = staff_shot_for(
@@ -477,7 +487,7 @@ def setup_portrait(
             version,
             framing=framing,
             mode=mode,
-            role="media" if job.media_role else "manager" if manager else "staff",
+            role=role,
             hair_tuckable=hair_tuckable,
             wearing_glasses=glasses,
             model=settings.style.model,
@@ -492,8 +502,11 @@ def setup_portrait(
                 outfit, pose, DEFAULT_BACKDROP, source, shot, requested_prop=requested_prop
             )
         hair_colour = shoot_hair(sheet, man, job.age)
-        avoid = clothes_families(home) | hair_avoid_families(hair_colour, sheet, man, age=job.age)
-        backdrop = pick_backdrop(sheet.base_seed, version, avoid)
+        media = role == MEDIA_ROLE
+        # Media avoid only the colours their clothes show: a journalist wears no club colour.
+        clothes = outfit.backdrop_families() if media else clothes_families(home)
+        avoid = clothes | hair_avoid_families(hair_colour, sheet, man, age=job.age)
+        backdrop = pick_backdrop(sheet.base_seed, version, avoid, media=media)
         return Setup(outfit, shot.to_pose(), backdrop, source, shot, requested_prop=requested_prop)
     kit, source = kits.kit_for(job.target_club_id, job.goalkeeper)
     home: Kit = kit

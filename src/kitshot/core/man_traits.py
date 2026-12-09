@@ -579,6 +579,17 @@ _LOOSE = CutShape(_LONG, _LONG, _LONG, _LOOSE_FRINGES, _LOOSE_DETAILS, True)
 _HIME = CutShape(_LONG, _LONG, _LONG, ("blunt",), _LOOSE_DETAILS, True)
 _TIED = CutShape(_SHOULDER, _SHOULDER, _NAPE, ("forehead", "pinned back"), ("ribbon", "hairband"))
 _SHORT_TIED = CutShape(_NAPE, _NAPE, _NAPE, ("forehead", "pinned back"), ("ribbon",))
+WOMAN_TIED_FRINGES = {
+    "forehead": 5,
+    "blunt": 5,
+    "swept": 5,
+    "parted": 5,
+    "curtain": 5,
+    "wispy": 5,
+    "pinned back": 1,
+}
+"""A woman's tied cut (not locs) wears an ordinary fringe; pinned back is a fifth as likely
+(FEAT-020 follow-up, user, 2026-12-08). Men and locs keep the shape's fringes."""
 _HALF_UP = CutShape(_SHOULDER, _SHOULDER, _NAPE, _LOOSE_FRINGES, ("ribbon", "hairpin"), True)
 _SCALP_BRAID = CutShape(_NAPE, _NAPE, _NAPE, ("forehead",), ())
 _NATURAL = CutShape(_EAR, _EAR, _EAR, ("none",), ())
@@ -987,6 +998,7 @@ BASE_CUTS = {
         "cornrows",
         "narrow rows braided tightly along the scalp",
         textures=_NATURAL_TEXTURES,
+        woman_weight=0,  # never assigned to a woman (user, 2026-12-08); stored sheets keep it
     ),
     "afro": _cut(
         "natural styles",
@@ -1072,7 +1084,7 @@ def _cut_families(
         if mode not in cut.words.modes or (cut.man_style if male else cut.woman_style) is None:
             continue
         affinity = sum(w for t, w in texture_priors if t in cut.textures or cut.shape is _BALD)
-        if affinity:
+        if affinity and (cut.man_weight if male else cut.woman_weight):
             weight = affinity * (cut.man_weight if male else cut.woman_weight)
             families.setdefault(cut.family, {})[name] = Option("", weight)
             usual[cut.family] = max(usual.get(cut.family, 0), affinity * CUT_WEIGHT)
@@ -1087,6 +1099,18 @@ def _cut_families(
             weight += natural * bonus * CUT_WEIGHT
         family_weights[family] = Option("", weight)
     return family_weights, families
+
+
+def woman_tied_cut(name: str, *, male: bool) -> bool:
+    """A woman's ponytail, bun, braid or twintails, which take WOMAN_TIED_FRINGES."""
+    return not male and name != "locs" and BASE_CUTS[name].shape in (_TIED, _SHORT_TIED)
+
+
+def cut_fringe_weights(name: str, *, male: bool) -> dict[str, int]:
+    """The fringes a cut can be sampled with, by weight; the first is the neutral one."""
+    if woman_tied_cut(name, male=male):
+        return dict(WOMAN_TIED_FRINGES)
+    return dict.fromkeys(BASE_CUTS[name].shape.fringes, 1)
 
 
 def sample_hair_structure(
@@ -1119,8 +1143,8 @@ def sample_hair_structure(
     textures = {t: Option("", w) for t, w in priors if t in cut.textures}
     texture = pick(textures, *namespace, "texture") if textures else cut.textures[0]
     fringes = {
-        f: Option("", 1)
-        for f in cut.shape.fringes
+        f: Option("", w)
+        for f, w in cut_fringe_weights(name, male=male).items()
         if mode in HAIR_FRINGES[f].modes and not (both_eyes and f == "hair over one eye")
     }
     fringe = pick(fringes, *namespace, "fringe") if fringes else cut.shape.fringes[0]

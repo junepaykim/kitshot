@@ -15,11 +15,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
-from kitshot.core.kit_values import COLOURS, HELD_PROPS, Kit, prop_visible
+from kitshot.core.kit_values import COLOURS, HELD_PROPS, Kit, families, prop_visible
 from kitshot.core.manager_studio import fill_colours
 from kitshot.core.records import is_first_team_manager
-from kitshot.core.shoot import ResolvedShot, resolve_shot
-from kitshot.core.traits import POSE, Option, pick
+from kitshot.core.shoot import MEDIA_ROLE, ResolvedShot, resolve_shot
+from kitshot.core.traits import POSE, Option, derive_seed, pick
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,6 +289,8 @@ class Role:
     """Look name to weight."""
     props: Mapping[str, int]
     """Prop name to weight."""
+    press_pass: int = 0
+    """Percent of pictures with a press pass (lanyard) worn besides the prop (FEAT-020)."""
 
 
 ROLES: dict[str, Role] = {
@@ -370,18 +372,19 @@ ROLES: dict[str, Role] = {
             "field jacket": 1,
             "press trench coat": 1,
         },
-        # A microphone was the bust crop's usual stand-in for the hidden notebook (FEAT-016).
+        # Notebook and microphone are the press cues in hand; the three bags together stay
+        # at 5% as an occasional accent. The press pass is drawn on its own (FEAT-020).
         {
-            "notebook": 6,
-            "lanyard": 4,
-            "smartphone": 2,
+            "notebook": 24,
+            "microphone": 10,
+            "smartphone": 4,
+            "earpiece": 2,
             "messenger bag": 1,
             "shoulder bag": 1,
             "satchel": 1,
-            "earpiece": 1,
-            "microphone": 1,
-            "none": 4,
+            "none": 17,
         },
+        press_pass=40,
     ),
     "press officer": Role(
         {
@@ -408,6 +411,9 @@ ROLES: dict[str, Role] = {
         {"none": 3, "lanyard": 1},
     ),
 }
+
+MEDIA_ROLES = frozenset({"journalist", "press officer", "personal assistant"})
+"""Wardrobe roles drawn with the media shot and backdrop (shoot.MEDIA_ROLE, FEAT-020)."""
 
 # First matching word in a lower-case job label wins: specific jobs must precede broad
 # titles ("loan manager" is a director, "head of youth development" a coach).
@@ -447,6 +453,13 @@ def role_for(job: str | None) -> str:
     return "staff"
 
 
+def shot_role(wardrobe_role: str, *, manager: bool = False) -> str:
+    """The shot role (resolve_shot's `role`) for a staff or media wardrobe role."""
+    if wardrobe_role in MEDIA_ROLES:
+        return MEDIA_ROLE
+    return "manager" if manager else "staff"
+
+
 def seniority(job: str | None, age: int | None) -> str | None:
     """ "senior", "young" or None, from the job title and the real age."""
     if job and any(word in job for word in SENIOR_TITLE_WORDS):
@@ -456,6 +469,13 @@ def seniority(job: str | None, age: int | None) -> str | None:
     if age is not None and age < YOUNG_BELOW_AGE:
         return "young"
     return None
+
+
+_TONE_FAMILIES = {
+    tone: families((colour,)) for tone, colour in (("black", "black"), ("grey", "grey"))
+}
+"""Look tones (`{tone}`) that a cool backdrop could blend with, as backdrop families. A navy
+tone is dark enough to stand apart from grey and blue-grey (FEAT-020)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -474,6 +494,8 @@ class Outfit:
     """The home kit whose colours dress it; the photo prompt words the same clothes."""
 
     custom: str = ""
+    press_pass: bool = False
+    """A press pass on a lanyard, worn besides `prop` (FEAT-020)."""
     has_pockets: bool = False
     has_collar: bool = False
     training_attire: bool = False
@@ -492,6 +514,19 @@ class Outfit:
         if not prop_visible(self.prop, crop):
             text = text.removesuffix(", " + PROPS[self.prop].words)
         return text.replace(", knee-length dress", "") if crop == "face" else text
+
+    def backdrop_families(self) -> frozenset[str]:
+        """Colour families the clothes show beside the head, for a media backdrop to avoid:
+        the club's colours where the look wears them, and its neutral tone."""
+        if self.home is None:
+            return frozenset()
+        look = LOOKS[self.look]
+        club = self.custom or look.colour_on or "{jacket}" in look.words
+        tone = _TONE_FAMILIES.get(self.tone or "", frozenset())
+        shown = (*self.home.shirt, *((self.home.trim,) if self.home.trim else ()))
+        # Dark navy stands apart from a light grey or blue-grey backdrop.
+        worn = families(tuple(c for c in shown if c != "navy")) if club else frozenset()
+        return worn | tone
 
     def describe(self) -> str:
         if self.custom:
@@ -580,7 +615,11 @@ def outfit_for(
         last_tone = previous.tone or pick(tones, "outfit", base_seed, previous.version, "tone")
         tones.pop(last_tone, None)
     tone = pick(tones, "outfit", base_seed, image_version, "tone") if tones else None
-    outfit = dress(home, role_name, look_name, prop_name, tone)
+    press_pass = (
+        prop_name != "lanyard"
+        and derive_seed("outfit", base_seed, image_version, "press pass") % 100 < role.press_pass
+    )
+    outfit = dress(home, role_name, look_name, prop_name, tone, press_pass=press_pass)
     if custom:
         words = fill_colours(
             custom, COLOURS[home.shirt[0]].words, COLOURS[accent_colour(home)].words
@@ -630,9 +669,18 @@ def staff_shot_for(
 
 
 def dress(
-    home: Kit, role: str, look_name: str, prop_name: str = "none", tone: str | None = None
+    home: Kit,
+    role: str,
+    look_name: str,
+    prop_name: str = "none",
+    tone: str | None = None,
+    *,
+    press_pass: bool = False,
 ) -> Outfit:
-    """One look and prop in the home kit's colours; `tone` defaults to the look's first."""
+    """One look and prop in the home kit's colours; `tone` defaults to the look's first.
+
+    `press_pass` adds a lanyard before the prop, whose words stay last (a hidden or held
+    prop's words are removed from the end)."""
     look, prop = LOOKS[look_name], PROPS[prop_name]
     if look.tones and tone not in look.tones:
         if tone is not None:
@@ -654,13 +702,18 @@ def dress(
     elif look.colour_on:
         colour = accent if "{accent}" in look.words else club
         rank.append(("club colour", colour_tags(colour, look.colour_on)))
+    press_pass = press_pass and prop_name != "lanyard"
+    badge = PROPS["lanyard"]
+    if press_pass:
+        rank.append(("press pass", badge.tags))
     if prop.tags:
         rank.append(("prop", prop.tags))
     return Outfit(
         role=role,
         look=look_name,
         prop=prop_name,
-        text=", ".join(p for p in (text, prop.words) if p),
+        text=", ".join(p for p in (text, badge.words if press_pass else "", prop.words) if p),
+        press_pass=press_pass,
         sporty=look.sporty,
         rank=tuple(rank),
         tone=tone if look.tones else None,

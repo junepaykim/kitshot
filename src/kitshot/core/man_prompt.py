@@ -404,12 +404,13 @@ def outfit_sentence(
         accent=_colour(accent_colour(home)),
         jacket=jacket_sentence(home),
     )
-    if outfit.prop in HELD_PROPS or not prop_visible(
+    worn = [prop_sentence("lanyard", woman=woman)] if outfit.press_pass else []
+    if outfit.prop not in HELD_PROPS and prop_visible(
         outfit.prop, crop or ("face" if headshot else "waist")
     ):
-        return text
-    worn = prop_sentence(outfit.prop, woman=woman)
-    return f"{text}, with {worn}" if worn else text
+        worn.append(prop_sentence(outfit.prop, woman=woman))
+    worn = [w for w in worn if w]
+    return f"{text}, with {join_and(worn)}" if worn else text
 
 
 def backdrop_sentence(backdrop: Backdrop) -> str:

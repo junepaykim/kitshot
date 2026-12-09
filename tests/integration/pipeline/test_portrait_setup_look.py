@@ -15,6 +15,9 @@ from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.core.shoot import (
     DEFAULT_BACKDROP,
+    MEDIA_BACKDROP_WEIGHTS,
+    MEDIA_ROLE,
+    Backdrop,
     Pose,
     clothes_families,
     pick_backdrop,
@@ -161,7 +164,7 @@ def test_prepare_reuses_each_roles_resolved_shot(
     [
         (
             replace(JOB, staff=False, staff_job=None, media_role="journalist"),
-            {"microphone", "notebook", "lanyard"},
+            {"microphone", "notebook", "none"},
         ),
         (replace(JOB, staff_job="director"), {"wristwatch", "none"}),
     ],
@@ -218,6 +221,17 @@ def test_face_keeps_the_legacy_player_backdrop_and_fixed_staff_backdrop(settings
         )
 
 
+def _expected_backdrop(setup, sheet, version: int, hair: set[str]) -> Backdrop:
+    """Staff avoid the home kit; media avoid what their clothes show, in the cool palette."""
+    if setup.shot.role == MEDIA_ROLE:
+        avoid = setup.wear.backdrop_families() | hair
+        backdrop = pick_backdrop(sheet.base_seed, version, avoid, media=True)
+        assert set(backdrop.colours) <= set(MEDIA_BACKDROP_WEIGHTS)
+        assert backdrop.kind != "two-tone"
+        return backdrop
+    return pick_backdrop(sheet.base_seed, version, clothes_families(HOME) | hair)
+
+
 @pytest.mark.parametrize(
     "job",
     [
@@ -235,8 +249,7 @@ def test_legacy_staff_and_media_backdrops_follow_grey_and_shaved_hair(
     ):
         for version in range(1, 33):
             setup = setup_portrait(settings, KITS, CAREER, job, SHEET, version, man)
-            expected = pick_backdrop(SHEET.base_seed, version, clothes_families(HOME) | avoided)
-            assert setup.backdrop == expected
+            assert setup.backdrop == _expected_backdrop(setup, SHEET, version, avoided)
 
 
 @pytest.mark.parametrize(
@@ -252,7 +265,7 @@ def test_legacy_staff_and_media_backdrops_follow_grey_and_shaved_hair(
     ("uid", "swatch", "gender", "age", "hair_families"),
     [
         (90, "free.aqua.2.split", "woman", 30, {"blue", "green", "purple"}),
-        (23, "free.green.2.split", "woman", 30, {"green", "grey", "white"}),
+        (38, "free.green.2.split", "woman", 30, {"green", "grey", "white"}),
         (108, "free.purple.2.split", "woman", 30, {"purple", "pink"}),
         (1585, "free.aqua.2.split", "man", 30, {"blue", "green", "purple"}),
         (23, "free.green.2.split", "man", 30, {"green", "grey", "white"}),
@@ -278,10 +291,9 @@ def test_varied_backdrop_uses_only_visible_v2_hair_and_kit_families(
     sheet = sample_sheet("club", uid, 1, palette_mode="free")
     man = sample_man_sheet("club", uid, 1, palette_mode="free") if gender == "man" else None
     assert (man or sheet).swatch_id == swatch
-    avoid = clothes_families(HOME) | hair_families
     for version in range(1, 33):
         setup = setup_portrait(settings, KITS, CAREER, job, sheet, version, man)
-        assert setup.backdrop == pick_backdrop(sheet.base_seed, version, avoid)
+        assert setup.backdrop == _expected_backdrop(setup, sheet, version, hair_families)
 
 
 def test_gestures_use_the_rendered_sheet_and_current_club_bans(settings: Settings) -> None:
@@ -510,17 +522,36 @@ def test_v2_studio_render_context_records_only_the_authored_appearance_and_wardr
     assert record["substitutions"] == {}
 
 
-def test_render_records_the_prop_replaced_before_composing_a_media_shot(conn, settings, tmp_path):
-    s = replace(settings, style=replace(settings.style, framing="varied"))
+def test_a_media_shot_keeps_the_rolled_notebook_and_pen(conn, settings, tmp_path):
+    """FEAT-020: the upper-body media shot frames the notebook, so nothing is replaced."""
+    s = replace(settings, style=replace(settings.style, framing="varied", model="animagine"))
     job = replace(JOB, staff=False, staff_job=None, media_role="journalist")
-    # The original outfit rolls a notebook. This bust shot can show a microphone.
-    sheet = replace(SHEET, base_seed=80)
+    seed = next(
+        n for n in range(1, 500) if outfit_for(HOME, "journalist", JOB.age, n, 1).prop == "notebook"
+    )
+    sheet = replace(SHEET, base_seed=seed)
     prepared = prepare_portrait(
         s, KITS, CAREER, ImageStore(conn, tmp_path, CAREER), job, sheet, None, "woman"
     )
     record = prepared.render_context(s, job)
     assert record["requested"]["prop"] == "notebook"
-    assert record["shot"]["crop"] == "bust" and record["shot"]["gesture"] == "none"
-    assert record["substitutions"]["prop"] == record["shot"]["held_prop"] == "microphone"
-    assert prepared.prompt.positive.count("microphone") == 1
-    assert "notebook" not in prepared.prompt.positive
+    assert record["shot"]["crop"] == "upper" and record["shot"]["gesture"] == "none"
+    assert record["shot"]["held_prop"] == "notebook"
+    assert "prop" not in record["substitutions"]
+    positive = prepared.prompt.positive
+    assert "upper body" in positive and "looking at viewer, standing" in positive
+    assert positive.count("holding notebook, holding pen") == 1
+
+
+@pytest.mark.parametrize("staff_job", ["press officer", "personal assistant"])
+def test_a_club_press_officer_or_assistant_takes_the_media_shot(
+    settings: Settings, staff_job: str
+) -> None:
+    settings = replace(settings, style=replace(settings.style, framing="varied"))
+    job = replace(JOB, staff_job=staff_job)
+    shaved = replace(MAN, hair_style="shaved")  # no hair colour to avoid
+    for version in range(1, 33):
+        setup = setup_portrait(settings, KITS, CAREER, job, SHEET, version, shaved)
+        assert setup.shot.role == MEDIA_ROLE and setup.shot.crop == "upper"
+        assert setup.shot.orientation != "look_back"
+        assert setup.backdrop == _expected_backdrop(setup, SHEET, version, set())

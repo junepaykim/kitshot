@@ -294,16 +294,22 @@ def _props(crop: str | None) -> Counter[str]:
     return Counter(outfit_for(HOME, "journalist", 40, s, 1, crop=crop).prop for s in range(N))
 
 
-def test_journalists_carry_more_than_a_microphone() -> None:
-    weights = ROLES["journalist"].props
-    assert weights["microphone"] / sum(weights.values()) < 0.06
-    anywhere, bust = _props(None), _props("bust")
+def test_journalists_carry_press_props_and_bags_only_as_an_accent() -> None:
+    """FEAT-020: notebook and microphone lead the props in hand, a press pass is worn in
+    about 40% of pictures besides them, and the three bags stay at or under 5%."""
+    role = ROLES["journalist"]
+    weights = role.props
+    total = sum(weights.values())
+    assert role.press_pass == 40 and "lanyard" not in weights
+    assert all(weights[bag] > 0 for bag in BAG_PROPS)
+    assert sum(weights[bag] for bag in BAG_PROPS) / total <= 0.05
+    others = {p for p in weights if p not in {"notebook", "microphone", "none"}}
+    assert min(weights["notebook"], weights["microphone"]) > max(weights[p] for p in others)
+    anywhere = _props(None)
     assert {"earpiece", "smartphone", *BAG_PROPS} <= set(anywhere)
-    assert anywhere["microphone"] < anywhere["smartphone"] < anywhere["notebook"]
-    # The bust crop hides the notebook and bags; its stand-ins no longer favour the microphone.
-    assert not {"notebook", *BAG_PROPS} & set(bust)
-    assert bust["microphone"] / N < 0.12
-    assert bust["earpiece"] and bust["smartphone"]
+    assert anywhere["notebook"] > anywhere["microphone"] > anywhere["smartphone"]
+    # A varied media shot is always the upper body, which frames every journalist prop.
+    assert _props("upper") == anywhere
 
 
 def test_new_props_follow_the_crop_and_have_words() -> None:
@@ -318,7 +324,7 @@ def test_new_props_follow_the_crop_and_have_words() -> None:
     phone = dress(HOME, "journalist", "press cardigan", "smartphone")
     shot = ResolvedShot("bust", prop="smartphone", role="media")
     assert "holding phone" in build_prompt(sheet, "W07", phone, shot).positive
-    assert "A smartphone is held at chest height." in shot.sentence_words("she")
+    assert "She holds a smartphone in one hand at chest height." in shot.sentence_words("she")
     satchel = dress(HOME, "journalist", "press cardigan", "satchel")
     assert "satchel" in satchel.words(crop="upper") and "satchel" not in satchel.words(crop="bust")
     man = sample_man_sheet("feat16", 9, 1, palette_mode="faithful")

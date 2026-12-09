@@ -10,7 +10,9 @@ from kitshot.core.man_traits import (
     HAIR_FRINGES,
     HAIR_TEXTURES,
     LOOKS,
+    WOMAN_TIED_FRINGES,
     HairLength,
+    cut_fringe_weights,
     legacy_hair_style,
     legacy_ornament,
     sample_hair_structure,
@@ -68,7 +70,9 @@ def test_seeded_structure_reaches_every_eligible_base_and_respects_its_mask(mode
     eligible = {
         name
         for name, cut in BASE_CUTS.items()
-        if mode in cut.words.modes and (cut.man_style if male else cut.woman_style)
+        if mode in cut.words.modes
+        and (cut.man_style if male else cut.woman_style)
+        and (cut.man_weight if male else cut.woman_weight)  # cornrows: no woman (FEAT-020)
     }
     sampled = set()
     both_eyes_fringe = set()
@@ -76,7 +80,8 @@ def test_seeded_structure_reaches_every_eligible_base_and_respects_its_mask(mode
         hair = sample_hair_structure(seed, mode, male=male)
         cut = BASE_CUTS[hair.base_cut]
         sampled.add(hair.base_cut)
-        assert hair.texture in cut.textures and hair.fringe in cut.shape.fringes
+        assert hair.texture in cut.textures
+        assert hair.fringe in cut_fringe_weights(hair.base_cut, male=male)
         assert hair.hair_detail == "none" or hair.hair_detail in cut.shape.details
         assert (
             mode in HAIR_FRINGES[hair.fringe].modes and mode in HAIR_DETAILS[hair.hair_detail].modes
@@ -158,3 +163,38 @@ def test_look_applies_weights_within_each_compatible_male_cut(mode):
     assert east_free == west_free
     textures = {h.texture for h in east_free}
     assert {"straight", "wavy", "curly"} <= textures and "coily" not in textures
+
+
+TIED_CUTS = {
+    name
+    for name, cut in BASE_CUTS.items()
+    if cut.shape.fringes == ("forehead", "pinned back") and name != "locs"
+}
+
+
+@pytest.mark.parametrize("mode", PALETTE_MODES)
+def test_a_womans_tied_cut_wears_an_ordinary_fringe(mode):
+    """FEAT-020 follow-up (user, 2026-12-08): ponytails, buns, braids and twintails take
+    swept, parted, curtain, wispy or blunt bangs; pinned back is a fifth as likely."""
+    assert TIED_CUTS >= {"high ponytail", "short ponytail", "single bun", "twin braids"}
+    fringes: Counter[str] = Counter()
+    for seed in range(12_000):
+        hair = sample_hair_structure(seed, mode)
+        if hair.base_cut in TIED_CUTS:
+            fringes[hair.fringe] += 1
+        elif hair.base_cut == "locs":
+            assert hair.fringe in ("forehead", "pinned back")
+    assert set(fringes) == set(WOMAN_TIED_FRINGES)
+    ordinary = sum(n for f, n in fringes.items() if f != "pinned back") / 6
+    assert 0.12 <= fringes["pinned back"] / ordinary <= 0.3
+
+
+@pytest.mark.parametrize("mode", PALETTE_MODES)
+def test_men_keep_the_tied_fringes_and_women_never_get_cornrows(mode):
+    for seed in range(6_000):
+        man = sample_hair_structure(seed, mode, male=True)
+        if man.base_cut in TIED_CUTS or man.base_cut == "locs":
+            assert man.fringe in ("forehead", "pinned back")
+        assert sample_hair_structure(seed, mode).base_cut != "cornrows"
+    # A stored woman's sheet with cornrows still has its legacy style.
+    assert legacy_hair_style("cornrows", male=False) == "braid"

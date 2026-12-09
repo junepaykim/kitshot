@@ -254,11 +254,22 @@ def mirrored_picture(
     return derive_seed("mirror", base_seed, image_version) % 100 < MIRROR_PERCENT
 
 
-def shot_crop(base_seed: int, image_version: int, *, framing: str) -> str:
-    """Select the picture's crop, also used to frame props before dressing staff."""
+MEDIA_ROLE = "media"
+"""The shot role of journalists, press officers and personal assistants (FEAT-020): one
+steady upper-body standing composition, recognisable press props and cool backdrops."""
+
+
+def shot_crop(base_seed: int, image_version: int, *, framing: str, role: str = "player") -> str:
+    """Select the picture's crop, also used to frame props before dressing staff.
+
+    Media are recurring contacts rather than a rotating squad, so a varied media shot is
+    always the upper body (FEAT-020): bust crops pulled them into tight close-ups.
+    """
     if framing == "face":
         return "face"
     if framing == "varied":
+        if role == MEDIA_ROLE:
+            return "upper"
         return pick(_VARIED_CROPS, "portrait framing", base_seed, image_version)
     raise ValueError(f"unknown portrait framing {framing!r}")
 
@@ -326,6 +337,9 @@ _PLAYER_GESTURES = {
     "thumbs_up",
     "cheek",
 }
+_MEDIA_GESTURES = ("none", "crossed", "chest", "collar", "adjust_glasses")
+"""A media figure's free hands (FEAT-020): a hand on the chin or tucking hair broke the
+professional press posture."""
 _PLAIN_POSE_WEIGHTS = {
     "none": 16,
     "chest": 1,
@@ -371,7 +385,8 @@ def gesture_weights(
     overrides = _PLAIN_POSE_WEIGHTS if model in PLAIN_POSE_MODELS else {}
     athlete = role in ("player", "keeper")
     options = {}
-    for name in _CROP_GESTURES[crop]:
+    names = _MEDIA_GESTURES if role == MEDIA_ROLE else _CROP_GESTURES[crop]
+    for name in names:
         if not allowed.get(name, True) or (not athlete and name in _PLAYER_GESTURES):
             continue
         action = _GESTURES[name]
@@ -419,12 +434,30 @@ _ELEVATION_WORDS = {
     "below": ("from below", "The lens is a touch below eye level, almost level with the eyes."),
 }
 _HELD_WORDS = {
-    "microphone": ("holding microphone", "A microphone is held at chest height."),
-    "notebook": ("holding notebook", "A notebook is held in front of the torso."),
-    "clipboard": ("holding clipboard", "A clipboard is held in front of the torso."),
-    "smartphone": ("holding phone, smartphone", "A smartphone is held at chest height."),
+    "microphone": (
+        "holding microphone",
+        "{subject} {holds} a handheld microphone in one hand at chest height.",
+    ),
+    "notebook": (
+        "holding notebook, holding pen",
+        (
+            "{subject} {holds} an open notebook in one hand in front of {possessive} chest"
+            " and a pen in the other."
+        ),
+    ),
+    "clipboard": (
+        "holding clipboard",
+        "{subject} {holds} a clipboard in one hand in front of {possessive} chest.",
+    ),
+    "smartphone": (
+        "holding phone, smartphone",
+        "{subject} {holds} a smartphone in one hand at chest height.",
+    ),
 }
+"""Tags, and an active sentence (FEAT-020: passive "is held" sentences drew loose props)."""
 _STEADY_ORIENTATIONS = frozenset({"front", "slight_left", "slight_right"})
+_MEDIA_FRAME_SENTENCE = "The frame includes the standing upper body down to the waist."
+"""A media shot's upper-body crop in words: one sentence, as the sentence prompts split it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -461,12 +494,18 @@ class ResolvedShot:
         orientation = _ORIENTATION_WORDS[self.orientation][0] if self.orientation != "front" else ""
         return ", ".join(filter(None, (orientation, *self._posture_tags())))
 
+    @property
+    def standing(self) -> bool:
+        """A media shot says the figure stands, which keeps the waist-line framing."""
+        return self.role == MEDIA_ROLE and self.crop == "upper"
+
     def tag_words(self) -> str:
         """Compose illustration tags from the effective choices in camera-to-action order."""
         words = (
             _CROP_WORDS[self.crop][0],
             _ORIENTATION_WORDS[self.orientation][0],
             _GAZE_WORDS[self.gaze][0],
+            "standing" if self.standing else "",
             *self._posture_tags(),
             _HELD_WORDS.get(self.prop, ("", ""))[0],
         )
@@ -478,14 +517,18 @@ class ResolvedShot:
         possessive = {"he": "His", "she": "Her", "they": "Their"}[subject]
         verb = "are" if subject == "they" else "is"
         sentences = (
-            _CROP_WORDS[self.crop][1],
+            _MEDIA_FRAME_SENTENCE if self.standing else _CROP_WORDS[self.crop][1],
             _ELEVATION_WORDS[self.elevation][1],
             f"{subject.capitalize()} {verb} {_ORIENTATION_WORDS[self.orientation][1]}.",
             f"{possessive} {_GAZE_WORDS[self.gaze][1]}.",
             "The upper body leans a little toward the camera." if self.lean == "forward" else "",
             "The head tips slightly to one side." if self.tilt == "head_tilt" else "",
             _GESTURES[self.gesture].sentence,
-            _HELD_WORDS.get(self.prop, ("", ""))[1],
+            _HELD_WORDS.get(self.prop, ("", ""))[1].format(
+                subject=subject.capitalize(),
+                holds="hold" if subject == "they" else "holds",
+                possessive=possessive.lower(),
+            ),
         )
         return " ".join(filter(None, sentences))
 
@@ -530,28 +573,30 @@ def resolve_shot(
 
     `model` (a key of IMAGE_MODELS) applies that model's camera and gesture rules: an
     illustration model keeps the lens at eye level and the body upright, and
-    PLAIN_POSE_MODELS prune hand gestures and add subtle left and right turns.
+    PLAIN_POSE_MODELS prune hand gestures and add subtle left and right turns. A media
+    shot (MEDIA_ROLE) is always eye level and upright and never looks back (FEAT-020).
     """
     if mode not in PALETTE_MODES:
         raise ValueError(f"unknown palette mode {mode!r}")
-    crop = shot_crop(base_seed, image_version, framing=framing)
+    crop = shot_crop(base_seed, image_version, framing=framing, role=role)
     prop = prop if prop and prop_visible(prop, crop) else "none"
     if crop == "face":
         return ResolvedShot(crop, prop=prop, role=role, mode=mode)
 
     parts = ("shot", base_seed, image_version)
     illustration = illustration_model(model)
+    media = role == MEDIA_ROLE
     elevation = (
         "eye"
-        if illustration
+        if illustration or media
         else pick(
             _ELEVATION["faithful" if mode == "faithful" else "expressive"], *parts, "elevation"
         )
     )
-    look_back = derive_seed(*parts, "look back") % 100 < LOOK_BACK_PERCENT
+    look_back = not media and derive_seed(*parts, "look back") % 100 < LOOK_BACK_PERCENT
     orientations = _PLAIN_ORIENTATION if model in PLAIN_POSE_MODELS else _ORIENTATION
     orientation = "look_back" if look_back else pick(orientations, *parts, "orientation")
-    leans = not illustration and not look_back
+    leans = not illustration and not media and not look_back
     lean = "forward" if leans and derive_seed(*parts, "lean") % 100 < LEAN_PERCENT else "none"
     tilt = "head_tilt" if not look_back and derive_seed(*parts, "tilt") % 100 < 15 else "none"
     steady = orientation in _STEADY_ORIENTATIONS and elevation == "eye" and lean == "none"
@@ -661,12 +706,24 @@ BACKDROP_COLOURS: dict[str, BackdropColour] = {
     # Reserved for multi-colour kits and two-tone hair that exhaust the usual palette.
     "white": _bg("white", 0),
     "black": _bg("black", 0),
+    # Media only (MEDIA_BACKDROP_WEIGHTS). Blue-grey is the cool alternative where grey
+    # hair rules out grey; charcoal and off-white are neutral reserves.
+    "blue-grey": _bg("blue-grey", 0, "blue"),
+    "charcoal": _bg("charcoal", 0, "black"),
+    "off-white": _bg("off-white", 0, "white"),
 }
+_MEDIA_ONLY_COLOURS = frozenset({"blue-grey", "charcoal", "off-white"})
+MEDIA_BACKDROP_WEIGHTS = {"grey": 4, "blue-grey": 2, "charcoal": 0, "off-white": 0}
+"""A media backdrop's cool, understated press-room palette (FEAT-020). Steel blue drew a
+saturated sky blue on Animagine and was dropped; black read as a dramatic void, so charcoal
+then off-white are the reserves when hair and clothes rule out grey and blue-grey."""
 BACKDROP_KINDS: dict[str, Option] = {
     "plain": _o("", 6),
     "gradient": _o("gradient background", 3, "gradient background"),
     "two-tone": _o("two-tone background", 1, "two-tone background"),
 }
+MEDIA_BACKDROP_KINDS = ("plain", "gradient")
+"""No two-tone media backdrop: a hard split clashed with the press-room tone (FEAT-020)."""
 CLUB_FACTOR = 3
 """A backdrop colour of the club's home kit, not worn in the picture, is this much likelier."""
 
@@ -774,19 +831,31 @@ def pick_backdrop(
     image_version: int,
     avoid: frozenset[str],
     favour: frozenset[str] = frozenset(),
+    *,
+    media: bool = False,
 ) -> Backdrop:
-    """A backdrop with no colour in the `avoid` families; colours in `favour` are likelier."""
+    """A backdrop with no colour in the `avoid` families; colours in `favour` are likelier.
+
+    `media` draws from the cool press palette (MEDIA_BACKDROP_WEIGHTS), plain or gradient.
+    """
+    weights = (
+        MEDIA_BACKDROP_WEIGHTS
+        if media
+        else {n: c.weight for n, c in BACKDROP_COLOURS.items() if n not in _MEDIA_ONLY_COLOURS}
+    )
     allowed = {
-        name: Option("", c.weight * (CLUB_FACTOR if c.families & favour else 1))
-        for name, c in BACKDROP_COLOURS.items()
-        if c.weight and not c.families & avoid
+        name: Option("", weight * (CLUB_FACTOR if colour.families & favour else 1))
+        for name, weight in weights.items()
+        if weight and not (colour := BACKDROP_COLOURS[name]).families & avoid
     }
     if not allowed:
-        for name, colour in BACKDROP_COLOURS.items():
-            if not colour.families & avoid:
+        for name in weights:
+            if not BACKDROP_COLOURS[name].families & avoid:
                 return Backdrop("plain", (name,))
         return DEFAULT_BACKDROP
-    kinds = BACKDROP_KINDS if len(allowed) > 1 else {"plain": BACKDROP_KINDS["plain"]}
+    kinds = {k: BACKDROP_KINDS[k] for k in MEDIA_BACKDROP_KINDS} if media else BACKDROP_KINDS
+    if len(allowed) == 1:
+        kinds = {"plain": BACKDROP_KINDS["plain"]}
     kind = pick(kinds, "shoot", base_seed, image_version, "backdrop")
     first = pick(allowed, "shoot", base_seed, image_version, "backdrop colour")
     if kind != "two-tone":

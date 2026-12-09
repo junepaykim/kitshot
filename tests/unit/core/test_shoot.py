@@ -29,6 +29,8 @@ from kitshot.core.shoot import (
     JACKET_ARMS,
     KEEPER_ARMS,
     LOOKS,
+    MEDIA_BACKDROP_WEIGHTS,
+    MEDIA_ROLE,
     STYLES,
     Backdrop,
     KitLook,
@@ -41,6 +43,7 @@ from kitshot.core.shoot import (
     resolve_shot,
     season_of,
     shoot_for,
+    shot_crop,
     studio_shot,
 )
 from kitshot.core.swatch import _FREE_BANK, STYLIZED_SWATCHES, swatch_by_id
@@ -320,7 +323,9 @@ REQUIRES = {
     "hair_tuck": "hair_tuckable",
 }
 MODES = ("faithful", "stylized", "free")
-ROLES = ("player", "keeper", "manager", "staff", "media", "studio")
+ROLES = ("player", "keeper", "manager", "staff", "studio")
+"""Roles sharing the crop matrix; media have their own steady shot (FEAT-020, below)."""
+MEDIA_FREE_HANDS = {"none", "crossed", "chest", "collar", "adjust_glasses"}
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -429,6 +434,123 @@ def test_varied_shot_frequencies_and_eligibility(mode: str, role: str) -> None:
     assert behind / waist_eligible == pytest.approx(
         0.07, abs=3 * sqrt(0.07 * 0.93 / waist_eligible)
     )
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_media_free_hands_keep_a_professional_press_posture(mode: str) -> None:
+    """FEAT-020: no hand on the chin or hair tuck; glasses and collar only when worn."""
+    for flags in product((False, True), repeat=len(REQUIRES)):
+        capabilities = dict(zip(REQUIRES.values(), flags, strict=True))
+        expected = {"none", "crossed", "chest"}
+        expected |= {"collar"} if capabilities["has_collar"] else set()
+        expected |= {"adjust_glasses"} if capabilities["wearing_glasses"] else set()
+        for crop in ("bust", "upper", "waist"):
+            pool = gesture_weights(crop, mode=mode, role=MEDIA_ROLE, **capabilities)
+            assert set(pool) == expected
+
+
+@pytest.mark.parametrize("model", [None, "animagine", "realvis", "zimage_turbo"])
+@pytest.mark.parametrize("mode", MODES)
+def test_varied_media_shots_are_steady_upper_body_standing(mode: str, model: str | None) -> None:
+    """FEAT-020: always upper body at eye level, upright, never looking back; mild turns and
+    a head tilt in about 15% of pictures."""
+    n = 6_000
+    orientations: Counter[str] = Counter()
+    tilts = 0
+    for seed in range(n):
+        cap = {name: bool(seed & (1 << i)) for i, name in enumerate(REQUIRES.values())}
+        prop = ("none", "notebook", "lanyard", "microphone")[seed % 4]
+        assert shot_crop(seed, 1, framing="varied", role=MEDIA_ROLE) == "upper"
+        shot = resolve_shot(
+            seed, 1, framing="varied", role=MEDIA_ROLE, mode=mode, prop=prop, model=model, **cap
+        )
+        assert (shot.crop, shot.elevation, shot.lean, shot.gaze) == (
+            "upper",
+            "eye",
+            "none",
+            "viewer",
+        )
+        assert shot.prop == prop
+        orientations[shot.orientation] += 1
+        tilts += shot.tilt == "head_tilt"
+        assert shot.gesture in MEDIA_FREE_HANDS
+        if shot.gesture in REQUIRES:
+            assert cap[REQUIRES[shot.gesture]]
+        if prop in ("notebook", "microphone"):
+            assert shot.gesture == "none"
+        tags = shot.tag_words()
+        assert tags.startswith("upper body, ")
+        assert "looking at viewer, standing" in tags and "looking back" not in tags
+        sentence = shot.sentence_words("she")
+        assert sentence.startswith("The frame includes the standing upper body down to the waist.")
+    turns = {"front", "three_quarter"}
+    if model == "zimage_turbo":
+        turns |= {"slight_left", "slight_right"}
+    assert set(orientations) == turns
+    assert tilts / n == pytest.approx(0.15, abs=3 * sqrt(0.15 * 0.85 / n))
+
+
+def test_media_face_framing_is_unchanged() -> None:
+    for seed in range(200):
+        staff = resolve_shot(seed, 1, framing="face", role="staff", prop="lanyard")
+        media = resolve_shot(seed, 1, framing="face", role=MEDIA_ROLE, prop="lanyard")
+        assert media == replace(staff, role=MEDIA_ROLE) and not media.standing
+
+
+def test_a_held_notebook_comes_with_a_pen() -> None:
+    shot = resolve_shot(5, 1, framing="varied", role=MEDIA_ROLE, prop="notebook")
+    assert "holding notebook, holding pen" in shot.tag_words()
+    assert (
+        "They hold an open notebook in one hand in front of their chest and a pen in the other."
+        in shot.sentence_words()
+    )
+    assert "She holds an open notebook in one hand in front of her chest" in shot.sentence_words(
+        "she"
+    )
+
+
+def test_held_props_are_described_in_the_active_voice() -> None:
+    for prop, words in (
+        ("microphone", "He holds a handheld microphone in one hand at chest height."),
+        ("smartphone", "He holds a smartphone in one hand at chest height."),
+        ("clipboard", "He holds a clipboard in one hand in front of his chest."),
+    ):
+        sentence = resolve_shot(5, 1, framing="varied", role=MEDIA_ROLE, prop=prop).sentence_words(
+            "he"
+        )
+        assert words in sentence and " is held" not in sentence
+
+
+def test_media_backdrops_are_cool_and_plain_or_gradient() -> None:
+    warm = {"red", "orange", "yellow", "pink", "purple", "green"}
+    kinds: Counter[str] = Counter()
+    colours: Counter[str] = Counter()
+    for avoid in (frozenset(), frozenset({"grey", "white"}), frozenset({"blue"})):
+        for seed in range(3_000):
+            backdrop = pick_backdrop(seed, 1, avoid, media=True)
+            assert backdrop.kind in ("plain", "gradient") and len(backdrop.colours) == 1
+            assert set(backdrop.colours) <= set(MEDIA_BACKDROP_WEIGHTS)
+            assert not BACKDROP_COLOURS[backdrop.colours[0]].families & (avoid | warm)
+            kinds[backdrop.kind] += 1
+            colours[backdrop.colours[0]] += 1
+            assert "two-tone" not in backdrop.words()
+    assert {"plain", "gradient"} <= set(kinds)
+    assert set(colours) == {"grey", "blue-grey"}
+    assert colours["grey"] > colours["blue-grey"]
+    # Grey and blue ruled out leave the neutral reserves: charcoal, then off-white.
+    assert pick_backdrop(1, 1, frozenset({"grey", "blue"}), media=True) == Backdrop(
+        "plain", ("charcoal",)
+    )
+    assert pick_backdrop(1, 1, frozenset({"grey", "blue", "black"}), media=True) == Backdrop(
+        "plain", ("off-white",)
+    )
+    assert "steel blue" not in BACKDROP_COLOURS
+
+
+def test_players_never_draw_the_media_only_backdrops() -> None:
+    for seed in range(3_000):
+        backdrop = pick_backdrop(seed, 1, frozenset())
+        assert not {"blue-grey", "charcoal", "off-white"} & set(backdrop.colours)
 
 
 def test_resolved_face_and_per_picture_determinism() -> None:

@@ -72,7 +72,7 @@ from kitshot.core.traits import (
     skin_words,
     visible_glasses,
 )
-from kitshot.core.wardrobe import PROPS, Outfit, staff_shot_for
+from kitshot.core.wardrobe import PROPS, Outfit, shot_role, staff_shot_for
 
 if TYPE_CHECKING:
     from kitshot.core.settings_values import MyClubSettings
@@ -170,18 +170,13 @@ def resolved_pose(
         banned_traits=my_club.banned_traits if my_club else (),
     )
     if isinstance(wear, Outfit):
-        role = (
-            "media"
-            if wear.role in ("journalist", "press officer", "personal assistant")
-            else ("manager" if wear.role == "manager" else "staff")
-        )
         return staff_shot_for(
             wear,
             sheet.base_seed,
             image_version,
             framing=framing,
             mode=mode,
-            role=role,
+            role=shot_role(wear.role, manager=wear.role == "manager"),
             wearing_glasses=glasses,
             hair_tuckable=tuck,
         )

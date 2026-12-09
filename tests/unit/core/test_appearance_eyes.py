@@ -219,7 +219,7 @@ def test_ringed_sheet_projects_through_each_portrait_target(mode, gender, uid):
     ],
 )
 def test_each_two_eye_effect_replaces_an_otherwise_occluding_fringe(monkeypatch, overlay):
-    before = traits.sample_sheet("one-eye", 8, 1, palette_mode="free").appearance
+    before = traits.sample_sheet("one-eye", 23, 1, palette_mode="free").appearance
     assert before.fringe == "hair over one eye" and not before.both_eyes_visible
     original = traits.sample_eyes
 
@@ -227,7 +227,7 @@ def test_each_two_eye_effect_replaces_an_otherwise_occluding_fringe(monkeypatch,
         return replace(original(*args, **kwargs), **overlay)
 
     monkeypatch.setattr(traits, "sample_eyes", force_overlay)
-    after = traits.sample_sheet("one-eye", 8, 1, palette_mode="free").appearance
+    after = traits.sample_sheet("one-eye", 23, 1, palette_mode="free").appearance
     assert after.both_eyes_visible and after.fringe != "hair over one eye"
     assert (after.base_cut, after.texture) == (before.base_cut, before.texture)
 

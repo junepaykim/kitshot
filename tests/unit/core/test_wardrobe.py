@@ -25,6 +25,7 @@ from kitshot.core.wardrobe import (
     HELD_PROPS,
     LOOKS,
     MEDIA_POSES,
+    MEDIA_ROLES,
     PROPS,
     ROLES,
     Outfit,
@@ -36,6 +37,7 @@ from kitshot.core.wardrobe import (
     outfit_for,
     role_for,
     seniority,
+    shot_role,
     staff_shot_for,
     track_jacket_words,
 )
@@ -453,27 +455,36 @@ def test_a_prop_in_hand_means_no_arm_pose() -> None:
         else:
             assert pose in MEDIA_POSES and pose in POSE
     props = {outfit_for(RED, "journalist", 50, seed, 1).prop for seed in range(300)}
-    assert {"notebook", "microphone", "lanyard", "none"} <= props
+    assert {"notebook", "microphone", "none"} <= props
 
 
-@pytest.mark.parametrize("job", ["journalist", "press officer"])
+@pytest.mark.parametrize("job", ["journalist", "press officer", "personal assistant"])
 def test_resolved_shot_uses_the_same_frameable_prop_as_the_outfit(job: str) -> None:
+    """FEAT-020: every media shot is the upper body, which frames each media prop as rolled."""
     observed = set()
     for seed in range(250):
-        crop = shot_crop(seed, 1, framing="varied")
+        crop = shot_crop(seed, 1, framing="varied", role=shot_role(role_for(job)))
+        assert crop == "upper"
+        rolled = outfit_for(RED, job, 40, seed, 1)
         outfit = outfit_for(RED, job, 40, seed, 1, crop=crop)
+        assert outfit.prop == rolled.prop
         shot = staff_shot_for(outfit, seed, 1, role="media", framing="varied")
         assert shot.crop == crop and shot.prop == outfit.prop
         if shot.prop in HELD_PROPS:
             assert shot.gesture == "none"
-            observed.add((crop, shot.prop))
+        observed.add(shot.prop)
     if job == "journalist":
-        assert ("bust", "microphone") in observed
-        assert ("bust", "notebook") not in observed
-        assert ("waist", "notebook") in observed
-    else:
-        assert ("bust", "clipboard") not in observed
-        assert ("waist", "clipboard") in observed
+        assert {"notebook", "microphone"} <= observed
+    elif job == "press officer":
+        assert "clipboard" in observed
+
+
+def test_every_media_role_takes_the_media_shot() -> None:
+    assert MEDIA_ROLES == {"journalist", "press officer", "personal assistant"}
+    for job in ("journalist", "press officer", "personal assistant"):
+        assert shot_role(role_for(job)) == "media"
+    assert shot_role("manager", manager=True) == "manager"
+    assert shot_role("coach") == shot_role("manager") == "staff"
 
 
 def test_media_prompts_keep_the_content_rule() -> None:
@@ -485,3 +496,46 @@ def test_media_prompts_keep_the_content_rule() -> None:
             assert STAFF_POSITIVE in p.positive and STAFF_NEGATIVE in p.negative
             assert p.negative.startswith(CONTENT_NEGATIVE)
             assert "soccer" not in p.positive and ", ," not in p.positive
+
+
+def test_media_backdrops_avoid_only_the_colours_the_clothes_show() -> None:
+    """FEAT-020: a journalist's neutral clothes leave the club colours free; a press officer
+    in club colours keeps clear of them; a grey or navy tone near the head is avoided."""
+    blue = Kit(shirt=("blue", "white"))
+    assert dress(blue, "journalist", "press cardigan", tone="beige").backdrop_families() == set()
+    assert dress(blue, "journalist", "open-collar blazer", tone="grey").backdrop_families() == {
+        "grey"
+    }
+    # Dark navy stands apart from grey and blue-grey (FEAT-020 follow-up).
+    assert (
+        dress(blue, "journalist", "turtleneck and blazer", tone="navy blue").backdrop_families()
+        == set()
+    )
+    navy = Kit(shirt=("navy", "white"))
+    assert dress(navy, "press officer", "polo shirt").backdrop_families() == {"white"}
+    assert dress(blue, "press officer", "polo shirt").backdrop_families() == {"blue", "white"}
+    assert dress(
+        blue, "personal assistant", "blazer and shirt", tone="black"
+    ).backdrop_families() == {
+        "blue",
+        "white",
+        "black",
+    }
+
+
+def test_a_journalist_wears_a_press_pass_in_about_two_fifths_of_pictures() -> None:
+    """FEAT-020 follow-up: the press pass is worn besides the prop, notebook or microphone
+    included, so it is not one prop among the others."""
+    outfits = [outfit_for(RED, "journalist", 40, seed, 1) for seed in range(4_000)]
+    worn = [o for o in outfits if o.press_pass]
+    assert 0.37 <= len(worn) / len(outfits) <= 0.43
+    assert all(o.prop != "lanyard" for o in outfits)
+    assert {"notebook", "microphone"} <= {o.prop for o in worn}
+    for o in worn[:50]:
+        assert "lanyard, id card" in o.words(crop="upper")
+        assert dict(o.rank_tags())["press pass"] == PROPS["lanyard"].tags
+    held = next(o for o in worn if o.prop == "notebook")
+    assert held.text.endswith("lanyard, id card, holding notebook, holding pen")
+    assert not any(
+        o.press_pass for s in range(300) for o in [outfit_for(RED, "press officer", 40, s, 1)]
+    )

@@ -155,7 +155,7 @@ def test_late_studio_man_matches_companion_for_selected_parent(legacy):
 
 @pytest.mark.parametrize("gender", ["woman", "man"])
 def test_stored_studio_glasses_follow_current_club_ban(gender):
-    key, uid = "club", 123  # Her sampled cut wears a hairpin.
+    key, uid = "club", 198  # Her sampled cut wears a hairpin.
     facts = {"age": 33, "nation": None, "fm_skin_tone": None, "fm_hair_colour": None}
     if gender == "woman":
         selected = replace(
