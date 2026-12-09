@@ -10,6 +10,7 @@ import pytest
 
 from kitshot.core.job_records import Job
 from kitshot.core.settings_values import Settings
+from kitshot.persistence.photo_index import PhotoStatus
 from kitshot.runtime.contracts import LogLine, PollerStatus, SyncStatus, WorkerStatus
 from kitshot.runtime.report import ReportFacts, build, log_line, redact
 from kitshot.setup.hardware import Hardware
@@ -228,6 +229,69 @@ def test_the_report_without_a_worker_card_or_sync(settings: Settings) -> None:
 )
 def test_redaction(text: str, expected: str) -> None:
     assert redact(text, ["/home/joon", "/", "C:"]) == expected
+
+
+def photo_status(**kw: object) -> PhotoStatus:
+    base: dict[str, object] = {
+        "game_known": True,
+        "facepack_complete": True,
+        "game": 41234,
+        "facepack": 1500,
+        "facepack_files": 3,
+        "scanned_at": "2026-12-09T10:00:00+00:00",
+        "changed_at": "2026-12-09T10:00:00+00:00",
+        "warnings": (),
+    }
+    base.update(kw)
+    return PhotoStatus(**base)  # type: ignore[arg-type]
+
+
+def test_the_report_names_the_install_folder_and_the_photo_scan(settings: Settings) -> None:
+    """BUG-019: a missing install folder and a failed photo scan show in a pasted report."""
+    report = facts(settings, photos=photo_status())
+    install = HOME + r"\XboxGames\Football Manager 27\Content"
+    paths = replace(report.settings.paths, fm_install_dir=PureWindowsPath(install))
+    lines = build(replace(report, settings=replace(report.settings, paths=paths))).splitlines()
+    assert r"FM27 install folder: %USERPROFILE%\XboxGames\Football Manager 27\Content" in lines
+    assert (
+        "Photo scan: 41,234 FM27 photo(s); 1,500 facepack photo(s) in 3 file(s);"
+        " scanned 2026-12-09T10:00:00+00:00"
+    ) in lines
+    assert "  People without a photo known: yes" in lines
+
+    not_found = (
+        "FM27's install folder was not found: no player counts as without a photo;"
+        " set paths.fm_install_dir in config/local.toml"
+    )
+    missing = facts(
+        settings,
+        photos=photo_status(
+            game_known=False,
+            facepack_complete=False,
+            game=0,
+            warnings=(not_found, rf"Could not scan external facepacks: {FM}\graphics\faces"),
+        ),
+    )
+    paths = replace(missing.settings.paths, fm_install_dir=None)
+    text = build(replace(missing, settings=replace(missing.settings, paths=paths)))
+    lines = text.splitlines()
+    assert "FM27 install folder: not set / not found" in lines
+    start = lines.index(
+        "Photo scan: FM27's photo list not read; 1,500 facepack photo(s) in 3 file(s),"
+        " incomplete; scanned 2026-12-09T10:00:00+00:00"
+    )
+    facepacks = r"%USERPROFILE%\Documents\Sports Interactive\Football Manager 27\graphics\faces"
+    assert lines[start + 1 : start + 4] == [
+        "  People without a photo known: no",
+        f"  Warning: {not_found}",
+        f"  Warning: Could not scan external facepacks: {facepacks}",
+    ]
+    assert "Users" not in text
+
+
+def test_the_report_before_any_photo_scan(settings: Settings) -> None:
+    lines = build(facts(settings)).splitlines()
+    assert "Photo scan: none yet" in lines
 
 
 def test_a_log_line_in_the_report() -> None:

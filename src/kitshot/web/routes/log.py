@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Res
 from starlette.concurrency import run_in_threadpool
 
 import kitshot
+from kitshot.persistence import photo_index
 from kitshot.persistence.jobs import load_career
 from kitshot.pipeline.publish import packs_root
 from kitshot.platform import platform_info
@@ -80,6 +81,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             settings = deps.settings_now(conn)
             career = load_career(conn)
             last_sync = queries.last_sync(conn)
+            photos = photo_index.status(conn)
         finally:
             conn.close()
         card = deps.card.known()
@@ -106,6 +108,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             last_sync=last_sync,
             sync=ctx.syncer.status() if ctx.syncer else None,
             homes=[str(Path.home())],
+            photos=photos,
         )
 
     @router.get("/log/report", response_class=PlainTextResponse)

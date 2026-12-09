@@ -70,6 +70,10 @@ class FakeDisk:
         hit = self.files.get(self._path(path).lower())
         return hit[1] if hit else None
 
+    def read_bytes(self, path: PurePath, limit: int) -> bytes | None:
+        hit = self.files.get(self._path(path).lower())
+        return hit[1].encode("utf-8")[:limit] if hit else None
+
     def list_dir(self, path: PurePath) -> list[str]:
         return sorted({rest.split(self.sep)[0] for rest in self._below(path)})
 

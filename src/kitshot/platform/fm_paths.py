@@ -11,8 +11,10 @@ Two folders are looked for:
   one with the newest save.
 - the **install folder**, read only for the list of photos FM27 ships (photos.py): Steam's
   libraries (every one in `libraryfolders.vdf`, not only C:), then Epic's install manifests,
-  then the Xbox app's `XboxGames` folders (Game Pass). Not finding it is not fatal: no one
-  then counts as without a photo.
+  then the Xbox app's (PC Game Pass): the package folder Windows registered for FM27
+  (`PackageRootFolder`), then each drive's library folder that its `.GamingRoot` names
+  (`F:\\게임` as well as `XboxGames`), then each drive's `XboxGames` (BUG-019). Not finding it
+  is not fatal: no one then counts as without a photo.
 
 The candidates and the choice between them are pure: they take the platform's kind, what
 Windows says about the user's folders (`WindowsInfo`) and a `Disk` to look at, so the tests
@@ -171,7 +173,11 @@ class WindowsInfo:
     steam_path: str | None = None
     """Steam's folder from the registry (HKCU\\Software\\Valve\\Steam, SteamPath)."""
     drives: tuple[str, ...] = ()
-    """Drive roots such as `C:\\`, for the Xbox app's XboxGames folders."""
+    """Drive roots such as `C:\\`, for the Xbox app's library folders."""
+    packages: tuple[tuple[str, str], ...] = ()
+    """Installed app packages that may be FM27, as (package full name, PackageRootFolder),
+    from the AppModel registry (`XBOX_PACKAGES_KEY`); the Xbox app installs Game Pass games
+    as such packages."""
 
 
 def _env(info: WindowsInfo, name: str) -> str | None:
@@ -181,6 +187,14 @@ def _env(info: WindowsInfo, name: str) -> str | None:
     return None
 
 
+XBOX_PACKAGES_KEY = (
+    r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion"
+    r"\AppModel\Repository\Packages"
+)
+"""Under HKEY_CURRENT_USER: one key per installed app package (its full name), whose
+`PackageRootFolder` is where the package is. For a PC Game Pass game that is the game's
+`Content` folder, wherever the user put the Xbox app's library."""
+
 POWERSHELL_QUERY = (
     "$ErrorActionPreference='SilentlyContinue';"
     "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
@@ -188,7 +202,11 @@ POWERSHELL_QUERY = (
     "foreach($n in 'USERPROFILE','OneDrive','OneDriveConsumer','OneDriveCommercial',"
     "'ProgramFiles','ProgramFiles(x86)','ProgramData'){"
     "'env:'+$n+'='+[Environment]::GetEnvironmentVariable($n)};"
-    "'steam='+(Get-ItemProperty 'HKCU:\\Software\\Valve\\Steam').SteamPath"
+    "'steam='+(Get-ItemProperty 'HKCU:\\Software\\Valve\\Steam').SteamPath;"
+    "foreach($k in Get-ChildItem 'HKCU:\\" + XBOX_PACKAGES_KEY + "'){"
+    "$r=$k.GetValue('PackageRootFolder');"
+    "if($r -and ($k.PSChildName+'|'+$r) -match 'football.?manager'){"
+    "'package='+$k.PSChildName+'|'+$r}}"
 )
 """Asked of Windows's PowerShell from WSL: one `key=value` line each, in UTF-8 whatever the
 console's code page, so a user name in Korean arrives intact."""
@@ -198,6 +216,7 @@ def parse_powershell_info(text: str, drives: Sequence[str] = ()) -> WindowsInfo:
     """`POWERSHELL_QUERY`'s output as a WindowsInfo; empty values are left out."""
     documents = steam = None
     env: dict[str, str] = {}
+    packages: list[tuple[str, str]] = []
     for raw in text.splitlines():
         line = raw.strip().lstrip("\ufeff")
         key, sep, value = line.partition("=")
@@ -210,7 +229,11 @@ def parse_powershell_info(text: str, drives: Sequence[str] = ()) -> WindowsInfo:
             steam = value
         elif key.startswith("env:"):
             env[key.removeprefix("env:")] = value
-    return WindowsInfo(documents, env, steam, tuple(drives))
+        elif key == "package":
+            name, bar, root = value.partition("|")
+            if bar and name.strip() and root.strip():
+                packages.append((name.strip(), root.strip()))
+    return WindowsInfo(documents, env, steam, tuple(drives), tuple(packages))
 
 
 class Disk(Protocol):
@@ -220,6 +243,10 @@ class Disk(Protocol):
 
     def read_text(self, path: PurePath) -> str | None:
         """The file's text, or None if it cannot be read."""
+        ...
+
+    def read_bytes(self, path: PurePath, limit: int) -> bytes | None:
+        """At most `limit` bytes of the file, or None if it cannot be read."""
         ...
 
     def list_dir(self, path: PurePath) -> list[str]:
@@ -241,6 +268,13 @@ class RealDisk:
     def read_text(self, path: PurePath) -> str | None:
         try:
             return Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
+    def read_bytes(self, path: PurePath, limit: int) -> bytes | None:
+        try:
+            with Path(path).open("rb") as stream:
+                return stream.read(limit)
         except OSError:
             return None
 
@@ -453,19 +487,88 @@ def epic_candidates(kind: Kind, info: WindowsInfo, disk: Disk) -> list[PurePath]
     return _unique(out)
 
 
-def xbox_candidates(kind: Kind, info: WindowsInfo, disk: Disk) -> list[PurePath]:
-    """FM27's folder as the Xbox app installs PC Game Pass games: `<drive>:\\XboxGames\\<title>`,
-    with the game in `Content` or, as reported for FM26, directly in it. Not seen with FM27 yet
-    (docs/research.md)."""
-    out: list[PurePath | None] = []
-    for drive in info.drives:
-        root = _native(kind, drive)
-        if root is None:
+GAMING_ROOT = ".GamingRoot"
+"""The Xbox app's file at a drive's root that names its library folder on that drive."""
+_GAMING_ROOT_MAGIC = b"RGBX"
+_GAMING_ROOT_LIMIT = 64 * 1024
+_NOT_IN_A_FOLDER_NAME = re.compile(r'[\x00-\x1f<>:"|?*\ufffd]')
+_CAMEL_CASE = re.compile(r"(?<=[a-z])(?=[A-Z0-9])")
+
+
+def parse_gaming_root(data: bytes | None) -> list[str]:
+    """The library folders a drive's `.GamingRoot` names, relative to that drive, as Windows
+    writes them (`XboxGames`, `게임`); [] when the file is missing or is not one.
+
+    The file is `RGBX`, a 32-bit number, then each folder in UTF-16LE ending with a NUL. A
+    folder may come with leading or trailing backslashes, or with its drive."""
+    if not data or len(data) < 8 or data[:4] != _GAMING_ROOT_MAGIC:
+        return []
+    body = data[8:]
+    text = body[: len(body) - len(body) % 2].decode("utf-16-le", errors="replace")
+    out: list[str] = []
+    for raw in text.split("\x00"):
+        folder = raw.strip().replace("/", "\\")
+        drive = _DRIVE_PATH.match(folder)
+        if drive:
+            folder = drive.group(2) or ""
+        folder = folder.strip("\\ ")
+        if not folder or _NOT_IN_A_FOLDER_NAME.search(folder):
             continue
-        games = root / "XboxGames"
-        for name in disk.list_dir(games):
+        parts = PureWindowsPath(folder).parts
+        if any(p in (".", "..") for p in parts):
+            continue
+        folder = "\\".join(parts)
+        if folder.lower() not in (f.lower() for f in out):
+            out.append(folder)
+    return out
+
+
+def is_fm27_package(name: str, root: str) -> bool:
+    """Whether an app package (full name, PackageRootFolder) is FM27: by its folder's title
+    (`…\\Football Manager 27\\Content`, as seen on a Game Pass install) or by its name
+    (`SportsInteractive.FootballManager27_…`, as the earlier editions' are named)."""
+    if any(is_fm27_title(part) for part in PureWindowsPath(root).parts):
+        return True
+    identity = name.split("_", 1)[0]
+    return any(is_fm27_title(_CAMEL_CASE.sub(" ", piece)) for piece in identity.split("."))
+
+
+def xbox_package_candidates(kind: Kind, info: WindowsInfo) -> list[PurePath]:
+    """FM27's folder from the package Windows registered for it (`WindowsInfo.packages`):
+    its `PackageRootFolder`, which is the game's `Content`, or the `Content` inside it."""
+    out: list[PurePath | None] = []
+    for name, root in info.packages:
+        if not is_fm27_package(name, root):
+            continue
+        folder = _native(kind, root)
+        if folder is None:
+            continue
+        out += [folder] if folder.name.lower() == "content" else [folder / "Content", folder]
+    return _unique(out)
+
+
+def xbox_library_folders(kind: Kind, info: WindowsInfo, disk: Disk) -> list[PurePath]:
+    """The Xbox app's library folders: on each drive the one its `.GamingRoot` names, then
+    each drive's `XboxGames` (the app's default, kept when `.GamingRoot` is gone)."""
+    roots = [r for r in (_native(kind, d) for d in info.drives) if r is not None]
+    named = [
+        root.joinpath(*PureWindowsPath(folder).parts)
+        for root in roots
+        for folder in parse_gaming_root(disk.read_bytes(root / GAMING_ROOT, _GAMING_ROOT_LIMIT))
+    ]
+    return _unique([*named, *(root / "XboxGames" for root in roots)])
+
+
+def xbox_candidates(kind: Kind, info: WindowsInfo, disk: Disk) -> list[PurePath]:
+    """FM27's folder as the Xbox app installs PC Game Pass games: the registered package's
+    folder first, then `<library>\\<title>` in each library folder, with the game in
+    `Content` (as seen with FM27: `F:\\게임\\Football Manager 27\\Content`) or, as reported for
+    FM26, directly in it."""
+    out: list[PurePath | None] = list(xbox_package_candidates(kind, info))
+    for library in xbox_library_folders(kind, info, disk):
+        for name in disk.list_dir(library):
             if is_fm27_title(name):
-                out += [games / name / "Content", games / name]
+                out += [library / name / "Content", library / name]
     return _unique(out)
 
 
@@ -546,6 +649,28 @@ def _steam_path_from_registry() -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _packages_from_registry() -> tuple[tuple[str, str], ...]:
+    """The installed app packages that are FM27, as (full name, PackageRootFolder)."""
+    import winreg  # type: ignore[import-not-found,unused-ignore]
+
+    found: list[tuple[str, str]] = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, XBOX_PACKAGES_KEY) as key:  # type: ignore[attr-defined,unused-ignore]
+            count = winreg.QueryInfoKey(key)[0]  # type: ignore[attr-defined,unused-ignore]
+            for i in range(count):
+                try:
+                    name = winreg.EnumKey(key, i)  # type: ignore[attr-defined,unused-ignore]
+                    with winreg.OpenKey(key, name) as package:  # type: ignore[attr-defined,unused-ignore]
+                        root, _ = winreg.QueryValueEx(package, "PackageRootFolder")  # type: ignore[attr-defined,unused-ignore]
+                except OSError:
+                    continue
+                if isinstance(root, str) and root and is_fm27_package(name, root):
+                    found.append((name, root))
+    except OSError:
+        return ()
+    return tuple(found)
+
+
 def _info_from_windows() -> WindowsInfo:
     names = (
         "USERPROFILE",
@@ -562,7 +687,9 @@ def _info_from_windows() -> WindowsInfo:
     except (OSError, AttributeError):
         documents = None
     drives = tuple(getattr(os, "listdrives", list)())
-    return WindowsInfo(documents, env, _steam_path_from_registry(), drives)
+    return WindowsInfo(
+        documents, env, _steam_path_from_registry(), drives, _packages_from_registry()
+    )
 
 
 def _info_from_wsl(disk: Disk) -> WindowsInfo:

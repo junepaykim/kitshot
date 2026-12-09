@@ -3,8 +3,8 @@ ask for help.
 
 It holds the app's version, the system, the graphics card, the image model and how its weights
 are held, the picture settings that matter (shape, sizes, candidates, detail pass, VAE tiling),
-the worker's state, the save watcher, the last sync and the last LOG_LINES worker log lines,
-oldest first, with their levels. No pictures. Player and career names stay; the user's home
+the worker's state, the save watcher, the last sync, FM27's folders, the last photo scan with its
+warnings (BUG-019) and the last LOG_LINES worker log lines, oldest first, with their levels. No pictures. Player and career names stay; the user's home
 folder in every path becomes %USERPROFILE% (Windows) or ~ (Linux). The words are English, like
 the log file: the report is read by whoever helps.
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kitshot.core.settings_values import (
     IMAGE_MODELS,
@@ -33,6 +33,9 @@ from kitshot.runtime.contracts import (
     WorkerStatus,
 )
 from kitshot.setup.hardware import Hardware
+
+if TYPE_CHECKING:
+    from kitshot.persistence.photo_index import PhotoStatus
 
 GROUP_NAMES = {"a": "Detailed", "b": "Standard", "c": "Light"}
 WINDOWS_HOME = "%USERPROFILE%"
@@ -88,6 +91,8 @@ class ReportFacts:
     """This run's last sync, with its warnings."""
     homes: Sequence[str] = ()
     """Home folders to hide, besides any C:\\Users\\<name>: this process's, as found."""
+    photos: PhotoStatus | None = None
+    """The last stored photo scan; None before the first."""
 
 
 def redact(text: str, homes: Iterable[str] = ()) -> str:
@@ -251,6 +256,21 @@ def _sync(facts: ReportFacts) -> list[str]:
     return lines
 
 
+def _photos(status: PhotoStatus | None) -> list[str]:
+    if status is None:
+        return ["Photo scan: none yet"]
+    game = f"{status.game:,} FM27 photo(s)" if status.game_known else "FM27's photo list not read"
+    facepacks = f"{status.facepack:,} facepack photo(s) in {status.facepack_files:,} file(s)"
+    if not status.facepack_complete:
+        facepacks += ", incomplete"
+    lines = [
+        f"Photo scan: {game}; {facepacks}; scanned {status.scanned_at}",
+        f"  People without a photo known: {'yes' if status.coverage_known else 'no'}",
+    ]
+    lines.extend(f"  Warning: {w}" for w in status.warnings)
+    return lines
+
+
 def log_line(line: LogLine) -> str:
     """One worker log line for the report: time, level, text."""
     return f"{line.time} {line.level.upper():<7} {line.text}"
@@ -274,6 +294,8 @@ def build(facts: ReportFacts) -> str:
         "",
         f"Data folder: {s.paths.data_dir}",
         f"FM27 folder: {s.paths.fm_user_dir or 'not set'}",
+        f"FM27 install folder: {s.paths.fm_install_dir or 'not set / not found'}",
+        *_photos(facts.photos),
         "",
     ]
     log = facts.worker.log if facts.worker is not None else ()
