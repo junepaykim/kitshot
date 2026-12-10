@@ -50,7 +50,7 @@ class WatchDecision:
 
 
 class SaveWatcher:
-    """Decides when the newest save in FM27's games folder is due for a sync.
+    """Decides when the newest save in FM27's games and cloud folders is due for a sync.
 
     Pure apart from the clock time passed in; the caller finds the newest save and asks the
     database whether that version is already synced.
@@ -66,7 +66,7 @@ class SaveWatcher:
         if newest is None:
             self._pending = None
             return WatchDecision(
-                None, interval, "no save", "no save in FM27's games folder yet", "no_save"
+                None, interval, "no save", "no save in FM27's games or cloud folders yet", "no_save"
             )
         name = newest.path.name
         if already_synced:

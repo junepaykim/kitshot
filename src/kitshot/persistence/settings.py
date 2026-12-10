@@ -101,7 +101,9 @@ _LEGACY_QUALITY_KEYS = (
 CELL_PREFIXES = ("cutoffs.share.", "cutoffs.manual.", "cutoffs.everywhere.")
 """Cutoff cells: a share or a number, or OFF ("-") to switch the cell off (Phase 16)."""
 
-DETECTED_KEYS = ("paths.fm_user_dir", "paths.fm_install_dir")
+CLOUD_DIR_KEY = "paths.fm_cloud_dir"
+"""FM27's folder in Local AppData, for cloud saves (FEAT-023)."""
+DETECTED_KEYS = ("paths.fm_user_dir", "paths.fm_install_dir", CLOUD_DIR_KEY)
 """Folders that are looked for on this PC (fm_paths.py) when no file sets them."""
 MODEL_CACHE_KEY = "paths.model_cache_dir"
 """The folder for downloaded model files (FEAT-015): set by the user or empty, never looked
@@ -155,6 +157,8 @@ def detect_folder(key: str) -> Path | None:
     replace it."""
     if key == "paths.fm_user_dir":
         return fm_paths.detect_user_dir()
+    if key == CLOUD_DIR_KEY:
+        return fm_paths.detect_cloud_dir()
     return fm_paths.detect_install_dir()
 
 
@@ -204,6 +208,8 @@ def _load_defaults(
     values = _toml_values(source)
     # Older custom defaults files have no model folder (FEAT-015); local.toml may still set it.
     values.setdefault(MODEL_CACHE_KEY, "")
+    # Older custom defaults files have no cloud folder either (FEAT-023): it is looked for.
+    values.setdefault(CLOUD_DIR_KEY, "")
     # Older custom defaults used a single forced gender.
     legacy_gender = values.pop("style.gender", None)
     if legacy_gender not in (None, "man", "woman"):
@@ -379,6 +385,7 @@ def _build_paths(v: Mapping[str, Any], origins: Mapping[str, str] | None) -> Pat
         fm_install_dir=Path(v["paths.fm_install_dir"]) if v["paths.fm_install_dir"] else None,
         origins=dict(origins or {}),
         model_cache_dir=_model_cache_dir(v),
+        fm_cloud_dir=Path(v[CLOUD_DIR_KEY]) if v.get(CLOUD_DIR_KEY) else None,
     )
     try:
         check_database_path(paths.db_path, paths.fm_user_dir, paths.snapshots_dir)

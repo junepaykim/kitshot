@@ -9,6 +9,12 @@ Two folders are looked for:
   under `/mnt/<drive>/`; if none holds FM27's folder, every Windows user's under
   `/mnt/c/Users/` is tried. The first with a `games` folder wins; if several hold saves, the
   one with the newest save.
+- the **cloud folder**, `<Local AppData>/Sports Interactive/Football Manager 27`, only read:
+  with cloud saves on, the Steam store keeps the saves in its `cloud/games/` and the Epic store
+  in its `epic_cloud/games/` (FEAT-023). Local AppData is `%LOCALAPPDATA%`, then
+  `%USERPROFILE%\\AppData\\Local`; from WSL every Windows user's under `/mnt/c/Users/` when
+  neither holds FM27's. The Xbox app (PC Game Pass) keeps its cloud saves in containers of its
+  own instead, which are not read: `xbox_save_names` only says they are there.
 - the **install folder**, read only for the list of photos FM27 ships (photos.py): Steam's
   libraries (every one in `libraryfolders.vdf`, not only C:), then Epic's install manifests,
   then the Xbox app's (PC Game Pass): the package folder Windows registered for FM27
@@ -35,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Protocol
 
+from kitshot.core.settings_values import CLOUD_SAVE_FOLDERS
 from kitshot.platform import platform_info
 from kitshot.platform.platform_info import Kind
 
@@ -52,6 +59,15 @@ _FM27_TITLE = re.compile(r"\bfootball manager (?:20)?27\b", re.IGNORECASE)
 _NOT_THE_GAME = re.compile(r"\b(?:editor|touch|console|demo|beta)\b", re.IGNORECASE)
 _WINDOWS_ACCOUNTS = frozenset({"all users", "default", "default user", "public", "defaultapppool"})
 _SAVE_BACKUP_PREFIX = "last save overwrite backup"
+_XBOX_PACKAGE = re.compile(r"football_?manager_?(?:20)?27(?![0-9])", re.IGNORECASE)
+"""An Xbox app package folder's name for FM27 (`SportsInteractive.FootballManager27_<id>`, as
+the earlier editions' are named; not seen with FM27 yet)."""
+_XBOX_INDEX = "containers.index"
+_XBOX_INDEX_LIMIT = 4 * 1024 * 1024
+_UTF16_SAVE_NAME = re.compile(
+    r'([^\x00-\x1f"*/:<>?\\|\ufffd]{1,200}?\.fm)(?![0-9A-Za-z_])', re.IGNORECASE
+)
+"""A save's name among the bytes of a `containers.index`, decoded as UTF-16."""
 
 
 _DRIVE_PATH = re.compile(r"^([A-Za-z]):(?:[\\/](.*))?$")
@@ -168,8 +184,8 @@ class WindowsInfo:
     documents: str | None = None
     """The Known Folder "Documents" (SHGetKnownFolderPath), wherever it was moved."""
     env: Mapping[str, str] = field(default_factory=dict)
-    """USERPROFILE, OneDrive, OneDriveConsumer, OneDriveCommercial, ProgramFiles,
-    ProgramFiles(x86) and ProgramData, as far as they are set."""
+    """USERPROFILE, LOCALAPPDATA, OneDrive, OneDriveConsumer, OneDriveCommercial,
+    ProgramFiles, ProgramFiles(x86) and ProgramData, as far as they are set."""
     steam_path: str | None = None
     """Steam's folder from the registry (HKCU\\Software\\Valve\\Steam, SteamPath)."""
     drives: tuple[str, ...] = ()
@@ -199,7 +215,7 @@ POWERSHELL_QUERY = (
     "$ErrorActionPreference='SilentlyContinue';"
     "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
     "'documents='+[Environment]::GetFolderPath('MyDocuments');"
-    "foreach($n in 'USERPROFILE','OneDrive','OneDriveConsumer','OneDriveCommercial',"
+    "foreach($n in 'USERPROFILE','LOCALAPPDATA','OneDrive','OneDriveConsumer','OneDriveCommercial',"
     "'ProgramFiles','ProgramFiles(x86)','ProgramData'){"
     "'env:'+$n+'='+[Environment]::GetEnvironmentVariable($n)};"
     "'steam='+(Get-ItemProperty 'HKCU:\\Software\\Valve\\Steam').SteamPath;"
@@ -397,6 +413,116 @@ def find_user_dir(kind: Kind, info: WindowsInfo, disk: Disk) -> PurePath | None:
     if found is None and kind == "wsl":
         found = choose_user_dir(wsl_scan_candidates(disk), disk)
     return found
+
+
+def local_app_data_folders(info: WindowsInfo) -> list[str]:
+    """The folders that may be the user's Local AppData, best first, as Windows writes them."""
+    found = [_env(info, "LOCALAPPDATA")]
+    home = _env(info, "USERPROFILE")
+    if home:
+        found.append(str(PureWindowsPath(home, "AppData", "Local")))
+    seen: set[str] = set()
+    out = []
+    for f in found:
+        if f and f.lower() not in seen:
+            seen.add(f.lower())
+            out.append(f)
+    return out
+
+
+def cloud_dir_candidates(kind: Kind, info: WindowsInfo) -> list[PurePath]:
+    """FM27's folder in each Local AppData folder Windows names, best first."""
+    if kind == "linux":
+        return []
+    return _unique(
+        (d.joinpath(*FM_SUBPATH) if d else None)
+        for d in (_native(kind, f) for f in local_app_data_folders(info))
+    )
+
+
+def wsl_scan_cloud_candidates(disk: Disk, mount_root: str = WSL_MOUNT_ROOT) -> list[PurePath]:
+    """From WSL, when Windows named no Local AppData with FM27's folder: every Windows user's."""
+    users = PurePosixPath(mount_root, "c", "Users")
+    return _unique(
+        users / name / "AppData" / "Local" / PurePosixPath(*FM_SUBPATH)
+        for name in disk.list_dir(users)
+        if name.lower() not in _WINDOWS_ACCOUNTS
+    )
+
+
+def choose_cloud_dir(candidates: Sequence[PurePath], disk: Disk) -> PurePath | None:
+    """The candidate with the newest cloud save (the first of them if two are as new); else
+    the first that exists; else the first whose Local AppData exists, where the Xbox app's
+    containers may still be (`xbox_save_names`); else None."""
+    newest: tuple[PurePath, float] | None = None
+    for c in candidates:
+        for name in CLOUD_SAVE_FOLDERS:
+            t = disk.newest_save(c / name / "games")
+            if t is not None and (newest is None or t > newest[1]):
+                newest = (c, t)
+    if newest is not None:
+        return newest[0]
+    existing = next((c for c in candidates if disk.is_dir(c)), None)
+    if existing is not None:
+        return existing
+    return next((c for c in candidates if disk.is_dir(c.parent.parent)), None)
+
+
+def find_cloud_dir(kind: Kind, info: WindowsInfo, disk: Disk) -> PurePath | None:
+    """FM27's folder in Local AppData, or None if no Local AppData was found."""
+    found = choose_cloud_dir(cloud_dir_candidates(kind, info), disk)
+    if kind == "wsl" and (found is None or not disk.is_dir(found)):
+        scanned = choose_cloud_dir(wsl_scan_cloud_candidates(disk), disk)
+        if scanned is not None and (found is None or disk.is_dir(scanned)):
+            found = scanned
+    return found
+
+
+def _utf16_save_names(data: bytes) -> list[str]:
+    """Save names (`*.fm`) written as UTF-16 anywhere in `data`, as the Xbox app writes the
+    names of a game's containers in its `containers.index`."""
+    names: list[str] = []
+    for start in (0, 1):
+        chunk = data[start:]
+        text = chunk[: len(chunk) - len(chunk) % 2].decode("utf-16-le", errors="replace")
+        names += [m.strip() for m in _UTF16_SAVE_NAME.findall(text)]
+    return [n for n in names if n and not n.lower().startswith(_SAVE_BACKUP_PREFIX)]
+
+
+def xbox_save_names(cloud_dir: Path) -> list[str]:
+    """The FM27 saves the Xbox app (PC Game Pass) keeps in its own cloud-synced containers,
+    by name, sorted; [] when there are none or they cannot be read.
+
+    Kitshot does not read these (FEAT-023): it names them so the user can be told to save
+    the game locally. `cloud_dir` is FM27's folder in Local AppData, as
+    `paths.fm_cloud_dir`; the containers are in `<Local AppData>/Packages/<FM27's
+    package>/SystemAppData/wgs/<user>/`. Only looked at, never written.
+    """
+    if len(cloud_dir.parts) < 3 or cloud_dir.parent.name.casefold() != FM_SUBPATH[0].casefold():
+        return []
+    packages = cloud_dir.parent.parent / "Packages"
+    names: set[str] = set()
+    try:
+        package_names = os.listdir(packages)
+    except OSError:
+        return []
+    for package in package_names:
+        if not _XBOX_PACKAGE.search(package):
+            continue
+        wgs = packages / package / "SystemAppData" / "wgs"
+        try:
+            users = os.listdir(wgs)
+        except OSError:
+            continue
+        for user in users:
+            index = wgs / user / _XBOX_INDEX
+            try:
+                with index.open("rb") as stream:
+                    data = stream.read(_XBOX_INDEX_LIMIT)
+            except OSError:
+                continue
+            names.update(_utf16_save_names(data))
+    return sorted(names, key=str.casefold)
 
 
 _VDF_PATH = re.compile(r'"path"\s+"((?:[^"\\]|\\.)*)"', re.IGNORECASE)
@@ -674,6 +800,7 @@ def _packages_from_registry() -> tuple[tuple[str, str], ...]:
 def _info_from_windows() -> WindowsInfo:
     names = (
         "USERPROFILE",
+        "LOCALAPPDATA",
         "OneDrive",
         "OneDriveConsumer",
         "OneDriveCommercial",
@@ -761,6 +888,12 @@ def detect_user_dir(clock: Callable[[], float] = time.monotonic) -> Path | None:
     """This PC's FM27 user folder, or None. Windows is asked once per process; the disk is
     looked at again only while the folder is missing (`RETRY_SECONDS`)."""
     return _detect("user", find_user_dir, clock)
+
+
+def detect_cloud_dir(clock: Callable[[], float] = time.monotonic) -> Path | None:
+    """This PC's FM27 folder in Local AppData (cloud saves), or None; cached as
+    `detect_user_dir`."""
+    return _detect("cloud", find_cloud_dir, clock)
 
 
 def detect_install_dir(clock: Callable[[], float] = time.monotonic) -> Path | None:

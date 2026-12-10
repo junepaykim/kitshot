@@ -1731,6 +1731,30 @@ def mapped(env: Env, key: str) -> set[int]:
     )
 
 
+def test_the_watcher_syncs_the_newest_cloud_save_and_names_an_xbox_one(
+    watch: Watch, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FEAT-023: Steam's cloud save is read like a local one; the Xbox app's is only named."""
+    cloud = tmp_path / "fm-cloud"  # where the test defaults put FM27's cloud folder
+    monkeypatch.setattr(
+        "kitshot.runtime.poller_service.xbox_save_names", lambda folder: ["Career.fm"]
+    )
+    assert watch.poller.step() == 60.0
+    status = watch.poller.status()
+    assert (status.state, status.reason, status.values) == (
+        "no save",
+        "cloud_save",
+        {"name": "Career.fm"},
+    )
+    steam = cloud / "cloud" / "games"
+    steam.mkdir(parents=True)
+    (steam / "steam.fm").write_bytes(b"cloud save")
+    os.utime(steam / "steam.fm", (1_800_000_000, 1_800_000_000))
+    watch.poll_until_synced()
+    assert watch.poller.status().values["name"] == "steam.fm"
+    assert [Path(r["save_file"]).name for r in watch.runs()][-1:] == ["steam.fm"]
+
+
 def test_the_watcher_syncs_a_new_save_once_and_only_once(watch: Watch) -> None:
     assert watch.poller.step() == 60.0  # no save yet
     assert (watch.poller.status().state, watch.poller.status().reason) == ("no save", "no_save")

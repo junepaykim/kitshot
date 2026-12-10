@@ -47,8 +47,11 @@ def run_quiet(
     args: Sequence[str], *, timeout: float, os_name: str = os.name, **kwargs: Any
 ) -> subprocess.CompletedProcess[Any]:
     """`subprocess.run` with no console window on Windows. A timeout is required: nothing
-    Kitshot asks of another program may hang it."""
+    Kitshot asks of another program may hang it. Stdin is closed unless the caller gives
+    input: a child must never read its parent's own stdin (a companion's command pipe)."""
     kwargs.setdefault("check", False)
+    if "input" not in kwargs:
+        kwargs.setdefault("stdin", subprocess.DEVNULL)
     return subprocess.run(list(args), timeout=timeout, **_quiet(kwargs, os_name))  # noqa: PLW1510
 
 

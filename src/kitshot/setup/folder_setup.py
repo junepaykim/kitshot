@@ -3,6 +3,8 @@
 Accept an existing folder with `games/`, or `Football Manager 27` inside `Sports
 Interactive`. Correct saves, games/graphics subfolders and recognized parent folders to
 that folder. Validation uses an injectable Disk; refusals explain what is missing.
+FM27's cloud saves folder in Local AppData is refused: it is found and read by itself
+(FEAT-023), and the pictures belong in the Documents folder.
 
 Write only `[paths] fm_user_dir` atomically, preserving the local file's other text.
 The browser's Browse action runs Tk in a child so it never uses server threads; it is
@@ -24,6 +26,7 @@ from importlib.util import find_spec
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Protocol
 
+from kitshot.core.settings_values import CLOUD_SAVE_FOLDERS
 from kitshot.platform import fm_paths, platform_info, procs
 from kitshot.platform.platform_info import Kind
 
@@ -121,7 +124,32 @@ def _named(path: PurePath, name: str) -> bool:
     return path.name.casefold() == name.casefold()
 
 
+def _is_cloud_folder(path: PurePath, disk: Disk) -> bool:
+    """FM27's folder in Local AppData, or its `cloud`/`epic_cloud` folder (FEAT-023): the
+    first holds a cloud folder and no `games/`."""
+    if any(_named(path, name) for name in CLOUD_SAVE_FOLDERS) and _named(path.parent, FM_FOLDER):
+        return True
+    return (
+        _named(path, FM_FOLDER)
+        and not disk.is_dir(path / "games")
+        and any(disk.is_dir(path / name) for name in CLOUD_SAVE_FOLDERS)
+    )
+
+
+def _in_cloud_folder(path: PurePath, disk: Disk) -> bool:
+    return any(_is_cloud_folder(p, disk) for p in (path, *list(path.parents)[:3]))
+
+
+def _cloud_refusal(path: PurePath, kind: Kind) -> FolderCheck:
+    return _refused(
+        f"{path} is in FM27's cloud saves folder, which Kitshot finds and reads by itself."
+        f" Pick FM27's folder that holds its graphics folder, usually {WHERE_IT_USUALLY_IS[kind]}."
+    )
+
+
 def _is_fm_folder(path: PurePath, disk: Disk) -> bool:
+    if _is_cloud_folder(path, disk):
+        return False
     return disk.is_dir(path / "games") or (
         _named(path, FM_FOLDER) and _named(path.parent, SI_FOLDER) and disk.is_dir(path)
     )
@@ -144,6 +172,8 @@ def check_folder(text: str, kind: Kind, disk: Disk) -> FolderCheck:
     if not path.is_absolute():
         start = "a drive, as C:\\" if kind != "linux" else "/"
         return _refused(f"{given} is not a full path: it starts with {start}…")
+    if _in_cloud_folder(path, disk):
+        return _cloud_refusal(path, kind)
     if disk.is_file(path):
         if path.suffix.lower() != SAVE_SUFFIX:
             return _refused(

@@ -246,6 +246,6 @@ spaces as underscores)."""
 WATCHER_REASONS = (
     "starting", "not_set", "no_save", "synced", "settling", "reading", "publishing", "by_hand",
     "cannot_look", "unreadable", "unsupported", "sync_failed", "publish_failed", "failed",
-    "stopped",
+    "stopped", "cloud_save",
 )  # fmt: skip
 """Every PollerStatus.reason: the Log page words each one ("log.watcher.<reason>")."""

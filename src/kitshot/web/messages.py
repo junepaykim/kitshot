@@ -15,7 +15,7 @@ from typing import Any
 
 from kitshot.core.classify import Why
 from kitshot.core.cutoffs import Met, share_text
-from kitshot.core.problems import UNKNOWN, diagnose
+from kitshot.core.problems import UNKNOWN, diagnose, problem_values
 from kitshot.i18n import Translator
 from kitshot.pipeline.manual import REFUSAL_CODES, REFUSALS, ActionResult, ManualError
 from kitshot.pipeline.reclassification import GROUP_COUNT_KEYS, ChangeReport
@@ -270,7 +270,7 @@ def problem(
     return Problem(
         id=id,
         title=title,
-        cause=t(f"problem.cause.{kind}"),
+        cause=t(f"problem.cause.{kind}", **problem_values(kind, raw)),
         todo=t(f"problem.do.{kind}"),
         detail=raw,
         more=t("problem.details"),
@@ -283,7 +283,8 @@ def problem_line(raw: str, t: Translator) -> str:
     details away: what happened and what to do; the error's text only when its kind is
     unknown."""
     kind = diagnose(raw)
-    line = f"{t(f'problem.cause.{kind}')} {t(f'problem.do.{kind}')}"
+    cause = t(f"problem.cause.{kind}", **problem_values(kind, raw))
+    line = f"{cause} {t(f'problem.do.{kind}')}"
     return f"{line} ({raw})" if kind == UNKNOWN else line
 
 

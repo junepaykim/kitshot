@@ -427,7 +427,8 @@ def test_no_local_file_and_nothing_found_leaves_the_folders_not_set(pc: dict[str
     assert s.paths.origins["paths.fm_user_dir"] == NOT_SET
     assert s.paths.describe("paths.fm_user_dir") == "not set, and not found on this PC"
     assert s.values["paths.fm_user_dir"] == ""
-    assert pc["asked"] == ["paths.fm_user_dir", "paths.fm_install_dir"]
+    assert pc["asked"] == ["paths.fm_user_dir", "paths.fm_install_dir", "paths.fm_cloud_dir"]
+    assert s.paths.fm_cloud_dir is None and s.paths.save_dirs == ()
 
 
 def test_folders_found_on_this_pc(pc: dict[str, Any]) -> None:
@@ -448,7 +449,26 @@ def test_a_folder_in_local_toml_is_not_looked_for(pc: dict[str, Any]) -> None:
     s = load_settings()
     assert s.paths.fm_user_dir == Path("D:\\FM27")
     assert s.paths.origins["paths.fm_user_dir"] == "config/local.toml"
-    assert pc["asked"] == ["paths.fm_install_dir"]
+    assert pc["asked"] == ["paths.fm_install_dir", "paths.fm_cloud_dir"]
+
+
+def test_the_cloud_folder_is_looked_for_unless_local_toml_sets_it(pc: dict[str, Any]) -> None:
+    """FEAT-023: Steam's and Epic's cloud saves count beside the user folder's."""
+    pc["found"].update(
+        {"paths.fm_user_dir": Path("/docs/FM27"), "paths.fm_cloud_dir": Path("/local/FM27")}
+    )
+    s = load_settings()
+    assert s.paths.save_dirs == (
+        Path("/docs/FM27/games"),
+        Path("/local/FM27/cloud/games"),
+        Path("/local/FM27/epic_cloud/games"),
+    )
+    assert s.paths.origins["paths.fm_cloud_dir"] == FOUND
+    pc["local"].write_text("[paths]\nfm_cloud_dir = 'E:\\Cloud'\n", encoding="utf-8")
+    pc["asked"].clear()
+    s = load_settings()
+    assert s.paths.fm_cloud_dir == Path("E:\\Cloud")
+    assert "paths.fm_cloud_dir" not in pc["asked"]
 
 
 def test_a_windows_path_in_local_toml_works_from_wsl(pc: dict[str, Any]) -> None:

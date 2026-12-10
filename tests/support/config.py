@@ -6,6 +6,7 @@ from kitshot.persistence.settings import DEFAULTS_PATH
 
 FM_USER_LINE = 'fm_user_dir = ""'
 FM_INSTALL_LINE = 'fm_install_dir = ""'
+FM_CLOUD_LINE = 'fm_cloud_dir = ""'
 STYLE_LINES = {
     'model = "realvis"': 'model = "animagine"',
     'player_gender = "in_game"': 'player_gender = "female"',
@@ -30,18 +31,20 @@ HIDE_ABILITIES_LINE = "hide_abilities = true"
 
 
 def write_config(tmp_path: Path, *, style: bool = False, hide_abilities: bool = False) -> Path:
-    """A defaults file whose FM27 user, FM27 install and data folders are under tmp_path. It
+    """A defaults file whose FM27 user, install and cloud folders and data folder are under
+    tmp_path, so no test process (a companion child included) looks for the real ones. It
     draws Animagine women (`old_style`); `style=True` keeps the real picture style. It shows
     CA and PA unless `hide_abilities` keeps the real default."""
     text = DEFAULTS_PATH.read_text(encoding="utf-8")
     assert text.count(HIDE_ABILITIES_LINE) == 1
     if not hide_abilities:
         text = text.replace(HIDE_ABILITIES_LINE, "hide_abilities = false")
-    assert FM_USER_LINE in text and FM_INSTALL_LINE in text
+    assert FM_USER_LINE in text and FM_INSTALL_LINE in text and FM_CLOUD_LINE in text
     text = text.replace(FM_USER_LINE, f'fm_user_dir = "{(tmp_path / "fm").as_posix()}"')
     text = text.replace(
         FM_INSTALL_LINE, f'fm_install_dir = "{(tmp_path / "fm-install").as_posix()}"'
     )
+    text = text.replace(FM_CLOUD_LINE, f'fm_cloud_dir = "{(tmp_path / "fm-cloud").as_posix()}"')
     text = text.replace('data_dir = "data"', f'data_dir = "{(tmp_path / "data").as_posix()}"')
     if not style:
         text = old_style(text)

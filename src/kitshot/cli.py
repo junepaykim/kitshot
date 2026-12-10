@@ -220,6 +220,7 @@ def cmd_sync(
 def cmd_status(settings: Settings, conn: sqlite3.Connection, out: TextIO) -> int:
     print(f"FM27 folder   {settings.paths.describe('paths.fm_user_dir')}", file=out)
     print(f"FM27 install  {settings.paths.describe('paths.fm_install_dir')}", file=out)
+    print(f"FM27 cloud    {settings.paths.describe('paths.fm_cloud_dir')}", file=out)
     print(f"Model folder  {settings.paths.describe('paths.model_cache_dir')}", file=out)
     print(f"Rust code     {native.status().describe()}", file=out)
     try:
@@ -564,7 +565,8 @@ def cmd_serve(
         if settings.paths.games_dir is None:
             print(folder_not_set_message(), file=out, flush=True)
         else:
-            print(f"Watching {settings.paths.games_dir} for new saves.", file=out, flush=True)
+            folders = ", ".join(str(d) for d in settings.paths.save_dirs)
+            print(f"Watching {folders} for new saves.", file=out, flush=True)
     rt.start()
     try:
         if run_server is None:
@@ -728,7 +730,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, help="defaults file (default: config/default.toml)")
     sub = parser.add_subparsers(dest="command", required=True)
     s = sub.add_parser("sync", help="read a save and update the player list and queue")
-    s.add_argument("--save", type=Path, help="save file (default: the newest in FM27's games)")
+    s.add_argument(
+        "--save",
+        type=Path,
+        help="save file (default: the newest in FM27's games and cloud folders)",
+    )
     s.add_argument("--dry-run", action="store_true", help="show what would change; store nothing")
     s.add_argument("--show", type=int, default=20, metavar="N", help="queue entries to list")
     s.add_argument("--csv", type=Path, metavar="PATH", help="write the per-player table here")

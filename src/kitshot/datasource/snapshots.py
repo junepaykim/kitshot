@@ -9,7 +9,7 @@ import shutil
 import stat
 import tempfile
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -22,20 +22,25 @@ from kitshot.platform.fm_paths import UnsafeOutputPath, require_outside_fm
 _BACKUP_PREFIX = "last save overwrite backup"
 
 
-def list_saves(games_dir: Path) -> list[Path]:
-    """Career saves in the game's saves folder, newest first."""
-    if not games_dir.is_dir():
-        return []
+def list_saves(games_dirs: Path | Iterable[Path]) -> list[Path]:
+    """Career saves in the game's saves folder, or in several (the local one and the cloud
+    ones, FEAT-023), newest first; of two as new, the one in the earlier folder first. A
+    folder that does not exist has none."""
+    folders = (games_dirs,) if isinstance(games_dirs, Path) else tuple(games_dirs)
     saves = [
         p
-        for p in games_dir.glob("*.fm")
+        for folder in folders
+        if folder.is_dir()
+        for p in folder.glob("*.fm")
         if p.is_file() and not p.name.lower().startswith(_BACKUP_PREFIX)
     ]
+    # A stable sort, also in reverse: equally new saves keep the folders' order.
     return sorted(saves, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
-def find_latest_save(games_dir: Path) -> Path | None:
-    saves = list_saves(games_dir)
+def find_latest_save(games_dirs: Path | Iterable[Path]) -> Path | None:
+    """The newest save in one folder or several (`list_saves`); None if there is none."""
+    saves = list_saves(games_dirs)
     return saves[0] if saves else None
 
 

@@ -12,7 +12,9 @@ from kitshot.platform.fm_paths import (
     PathStyleError,
     WindowsInfo,
     choose_user_dir,
+    cloud_dir_candidates,
     documents_folders,
+    find_cloud_dir,
     find_install_dir,
     find_user_dir,
     install_dir_candidates,
@@ -300,6 +302,52 @@ def test_wsl_prefers_the_windows_users_own_folder_to_another_users_newer_save() 
 def test_choose_takes_the_first_of_two_equally_new_saves() -> None:
     disk = FakeDisk(PurePosixPath).add_save("/a", mtime=5).add_save("/b", mtime=5)
     assert choose_user_dir([PurePosixPath("/b"), PurePosixPath("/a")], disk) == PurePosixPath("/b")
+
+
+# --- the cloud folder (FEAT-023) --------------------------------------------------------------
+
+LOCAL = r"C:\Users\me\AppData\Local"
+
+
+def test_powershell_is_asked_for_local_app_data() -> None:
+    assert "'LOCALAPPDATA'" in fm_paths.POWERSHELL_QUERY
+
+
+def test_cloud_folder_candidates_are_in_local_app_data() -> None:
+    info = WindowsInfo(env={"USERPROFILE": r"C:\Users\me", "LOCALAPPDATA": r"D:\Local"})
+    assert cloud_dir_candidates("windows", info) == [win(r"D:\Local" + WIN_FM), win(LOCAL + WIN_FM)]
+    assert cloud_dir_candidates("linux", info) == []
+
+
+def test_the_cloud_folder_with_the_newest_steam_or_epic_save_wins() -> None:
+    info = WindowsInfo(env={"USERPROFILE": r"C:\Users\me", "LOCALAPPDATA": r"D:\Local"})
+    disk = (
+        FakeDisk(PureWindowsPath)
+        .add_file(r"D:\Local" + WIN_FM + r"\cloud\games\A.fm", mtime=100)
+        .add_file(LOCAL + WIN_FM + r"\epic_cloud\games\B.fm", mtime=200)
+    )
+    assert find_cloud_dir("windows", info, disk) == win(LOCAL + WIN_FM)
+
+
+def test_without_cloud_saves_the_folder_or_its_local_app_data_is_taken() -> None:
+    """The Xbox app's containers are looked for beside it, even before FM27 made its folder."""
+    info = WindowsInfo(env={"USERPROFILE": r"C:\Users\me"})
+    disk = FakeDisk(PureWindowsPath).add_dir(LOCAL + WIN_FM + r"\Preferences")
+    assert find_cloud_dir("windows", info, disk) == win(LOCAL + WIN_FM)
+    disk = FakeDisk(PureWindowsPath).add_dir(LOCAL + r"\Packages")
+    assert find_cloud_dir("windows", info, disk) == win(LOCAL + WIN_FM)
+    assert find_cloud_dir("windows", info, FakeDisk(PureWindowsPath)) is None
+
+
+def test_wsl_scans_every_windows_users_local_app_data() -> None:
+    disk = (
+        FakeDisk(PurePosixPath)
+        .add_dir("/mnt/c/Users/Public/AppData/Local")
+        .add_file("/mnt/c/Users/ann/AppData/Local/" + "/".join(FM) + "/cloud/games/A.fm", mtime=5)
+    )
+    assert find_cloud_dir("wsl", WindowsInfo(), disk) == PurePosixPath(
+        "/mnt/c/Users/ann/AppData/Local", *FM
+    )
 
 
 # --- the install folder -----------------------------------------------------------------------

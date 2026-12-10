@@ -18,6 +18,12 @@ fm_user_dir = ""
 # section 4). Looked for in every Steam library, then Epic's and the Xbox app's installs. Not
 # found: no pre-existing player counts as without a photo.
 fm_install_dir = ""
+# FM27's folder in Local AppData (%LOCALAPPDATA%\Sports Interactive\Football Manager 27),
+# only read: with cloud saves on, Steam keeps the saves in its cloud\games folder and Epic in
+# epic_cloud\games. Their newest save and the one in fm_user_dir's games folder: the newer is
+# read (FEAT-023). Looked for in %LOCALAPPDATA%, then %USERPROFILE%\AppData\Local. The Xbox
+# app's cloud saves are not read: save the game locally in FM27 instead.
+fm_cloud_dir = ""
 data_dir = "data"
 # The folder for downloaded model files (Hugging Face's HF_HOME: hub/, xet/ and assets/ go in
 # it). Empty: Hugging Face's own cache (HF_HOME or %USERPROFILE%\.cache\huggingface). Set it

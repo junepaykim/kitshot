@@ -9,12 +9,12 @@ after that point leaves the pack eligible for publication again when Kitshot res
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
-from kitshot.core.settings_values import Settings
+from kitshot.core.settings_values import Paths, Settings
 from kitshot.datasource import photos
 from kitshot.datasource import snapshots as snapshots_io
 from kitshot.datasource.base import DataSource, SaveBusyError, SaveReadError, UnsupportedSaveError
@@ -29,7 +29,7 @@ from kitshot.pipeline.sync import (
     run_sync,
     sync_of_save,
 )
-from kitshot.platform.fm_paths import UnsafeOutputPath, require_outside_fm
+from kitshot.platform.fm_paths import UnsafeOutputPath, require_outside_fm, xbox_save_names
 from kitshot.platform.locking import file_lock
 from kitshot.runtime.contracts import (
     FAILED,
@@ -60,6 +60,23 @@ class FolderNotSetError(NoSaveError):
 
     def __init__(self) -> None:
         super().__init__(folder_not_set_message())
+
+
+def no_save_message(paths: Paths) -> str:
+    """Why there is no save to read: none in the user folder's `games/` or the Steam and Epic
+    cloud folders. When the Xbox app keeps FM27 cloud saves that Kitshot cannot read, it names
+    them and says to save locally (FEAT-023): core.problems knows this as `cloud_save`."""
+    # The local folder always; a cloud folder only once FM27 made it (most PCs have
+    # Steam's or Epic's, not both).
+    folders = paths.save_dirs[:1] + tuple(d for d in paths.save_dirs[1:] if d.is_dir())
+    text = "No save found in " + ", ".join(str(d) for d in folders)
+    names = xbox_save_names(paths.fm_cloud_dir) if paths.fm_cloud_dir is not None else []
+    if names:
+        text += (
+            f". The Xbox app's cloud save ({', '.join(names)}) was found, which Kitshot"
+            " cannot read: save the game in FM27 as Local, and Kitshot reads it by itself."
+        )
+    return text
 
 
 class SaveUnreadableError(RuntimeError):
@@ -108,7 +125,8 @@ def sync_save(
     on_committed: Callable[[], None] | None = None,
     checkpoint: bool = True,
 ) -> SyncReport:
-    """Copy a save (default: the newest in FM27's games folder), parse the copy and sync it.
+    """Copy a save (default: the newest in FM27's games and cloud folders, `Paths.save_dirs`),
+    parse the copy and sync it.
 
     A save already inside data/snapshots/ is read in place. After a successful external
     sync, older Kitshot-managed copies are pruned. A save that cannot be read is
@@ -122,12 +140,11 @@ def sync_save(
     """
     snapshots = settings.paths.snapshots_dir
     if save is None:
-        games = settings.paths.games_dir
-        if games is None:
+        if settings.paths.games_dir is None:
             raise FolderNotSetError()
-        save = find_latest_save(games)
+        save = find_latest_save(settings.paths.save_dirs)
         if save is None:
-            raise NoSaveError(f"No save found in {games}")
+            raise NoSaveError(no_save_message(settings.paths))
     if not save.is_file():
         raise NoSaveError(f"No such save: {save}")
     # fmsave reopens the copy across passes. Another sync may replace or prune it only
@@ -257,13 +274,13 @@ def describe_sync(report: SyncReport) -> str:
     return text
 
 
-def unchanged_save_notice(conn: sqlite3.Connection, games_dir: Path | None) -> str | None:
+def unchanged_save_notice(conn: sqlite3.Connection, save_dirs: Iterable[Path]) -> str | None:
     """What to tell the user when the newest save is one that is already synced, else None.
 
     Kitshot reads the save file, not the running game: a signing or a new member of staff is
     in it only once FM27 has saved (spec section 6).
     """
-    newest = find_latest_save(games_dir) if games_dir is not None else None
+    newest = find_latest_save(save_dirs)
     if newest is None:
         return None
     version = SaveVersion.of(newest)
@@ -332,7 +349,7 @@ def execute_sync(
             on_committed()
         else:
             if save is None and trigger == "sync now":
-                notice = unchanged_save_notice(conn, settings.paths.games_dir)
+                notice = unchanged_save_notice(conn, settings.paths.save_dirs)
             report = sync_save(
                 conn,
                 settings,

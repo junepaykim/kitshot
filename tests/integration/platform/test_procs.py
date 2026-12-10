@@ -96,6 +96,40 @@ def test_run_quiet_adds_nothing_elsewhere(monkeypatch: pytest.MonkeyPatch) -> No
     assert "creationflags" not in seen[0]
 
 
+def test_run_quiet_never_lets_a_child_read_its_parents_stdin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A companion's commands arrive on its stdin; PowerShell started from it to look for
+    # FM27's folders once swallowed them and the companion never answered (FEAT-023).
+    seen = capture_run(monkeypatch)
+    procs.run_quiet(["x"], timeout=5)
+    procs.run_quiet(["x"], timeout=5, input=b"png")
+    procs.run_quiet(["x"], timeout=5, stdin=subprocess.PIPE)
+    assert seen[0]["stdin"] == subprocess.DEVNULL
+    assert "stdin" not in seen[1] and seen[1]["input"] == b"png"
+    assert seen[2]["stdin"] == subprocess.PIPE
+
+
+GRANDCHILD = "import sys; print(len(sys.stdin.read()))"
+PARENT = (
+    "import sys\n"
+    "from kitshot.platform import procs\n"
+    f"r = procs.run_quiet([sys.executable, '-c', {GRANDCHILD!r}], timeout=30, capture_output=True)\n"
+    "print(r.stdout.decode().strip())"
+)
+
+
+def test_a_program_run_quietly_reads_nothing_of_its_parents_stdin() -> None:
+    child = subprocess.run(
+        [sys.executable, "-c", PARENT],
+        input=b"the parent's own commands",
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+    assert child.stdout.decode().strip() == "0"
+
+
 def test_popen_quiet_hides_the_console_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[dict[str, Any]] = []
     monkeypatch.setattr(subprocess, "Popen", lambda args, **kw: seen.append(kw) or "child")

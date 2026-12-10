@@ -105,6 +105,22 @@ def test_a_save_outside_fm27s_games_folder_is_refused(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "picked",
+    ["", "cloud", "cloud/games", "cloud/games/Career.fm", "epic_cloud/games/Career.fm"],
+)
+def test_fm27s_cloud_saves_folder_is_refused(tmp_path: Path, picked: str) -> None:
+    """FEAT-023: Local AppData's FM27 folder holds cloud saves, which are found by themselves;
+    the pictures go to the Documents folder."""
+    local = tmp_path / "AppData" / "Local" / "Sports Interactive" / "Football Manager 27"
+    for folder in ("cloud", "epic_cloud"):
+        (local / folder / "games").mkdir(parents=True)
+        (local / folder / "games" / "Career.fm").write_bytes(b"save")
+    check = check_folder(str(local / picked), NATIVE, DISK)
+    assert not check.ok and "cloud saves folder" in check.message
+    assert not check_folder(str(local.parents[1]), NATIVE, DISK).ok  # AppData\Local
+
+
 class WindowsDisk:
     """A Windows PC's folders, by their lower-cased paths."""
 

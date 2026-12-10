@@ -152,6 +152,10 @@ over an age span (Auto): my club's staff since Phase 16f, every table since Phas
 FOUND = "found on this PC"
 NOT_SET = "not set"
 
+CLOUD_SAVE_FOLDERS = ("cloud", "epic_cloud")
+"""The folders inside FM27's Local AppData folder (`paths.fm_cloud_dir`) that hold its
+cloud-synced saves, each in its own `games/`: Steam Cloud's, then the Epic store's."""
+
 
 @dataclass(frozen=True, slots=True)
 class Paths:
@@ -166,10 +170,30 @@ class Paths:
     model_cache_dir: Path | None = None
     """The folder chosen for downloaded model files, used as Hugging Face's HF_HOME
     (FEAT-015); None: Hugging Face's own cache, as its environment variables say."""
+    fm_cloud_dir: Path | None = None
+    """FM27's folder in Windows's Local AppData (`%LOCALAPPDATA%\\Sports Interactive\\Football
+    Manager 27`), where the Steam and Epic stores keep cloud-synced saves (FEAT-023). Only
+    read; None when it is neither set nor found: then only the user folder's saves count."""
 
     @property
     def games_dir(self) -> Path | None:
         return self.fm_user_dir / "games" if self.fm_user_dir is not None else None
+
+    @property
+    def cloud_games_dirs(self) -> tuple[Path, ...]:
+        """The cloud save folders (`CLOUD_SAVE_FOLDERS`), whether they exist or not."""
+        if self.fm_cloud_dir is None:
+            return ()
+        return tuple(self.fm_cloud_dir / name / "games" for name in CLOUD_SAVE_FOLDERS)
+
+    @property
+    def save_dirs(self) -> tuple[Path, ...]:
+        """Every folder whose saves count, the user folder's `games/` first: the newest save
+        in any of them is the one read (FEAT-023). Empty while FM27's user folder is unknown,
+        as the pictures could not be published anywhere."""
+        if self.games_dir is None:
+            return ()
+        return (self.games_dir, *self.cloud_games_dirs)
 
     @property
     def graphics_dir(self) -> Path | None:
@@ -181,6 +205,7 @@ class Paths:
         value = {
             "paths.fm_user_dir": self.fm_user_dir,
             "paths.fm_install_dir": self.fm_install_dir,
+            "paths.fm_cloud_dir": self.fm_cloud_dir,
             "paths.model_cache_dir": self.model_cache_dir,
         }
         path = value.get(key)

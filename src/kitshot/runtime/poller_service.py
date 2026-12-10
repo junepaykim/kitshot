@@ -14,6 +14,7 @@ from kitshot.persistence import db, publication
 from kitshot.persistence.settings import folder_not_set_message, load_settings
 from kitshot.pipeline.sync import sync_of_save
 from kitshot.pipeline.sync_operation import refresh_photos
+from kitshot.platform.fm_paths import xbox_save_names
 from kitshot.runtime.contracts import FAILED, SYNCED, PollerStatus, SyncControl
 from kitshot.runtime.logging import stamp
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS, FM_POLL_SECONDS
@@ -78,16 +79,17 @@ class PollerService:
             if recovered == FAILED:
                 recovery_error = self._syncer.status().error or "could not publish the pack"
                 self._set("error", recovery_error, "publish_failed", error=recovery_error)
-        games = settings.paths.games_dir
-        if games is None:
+        if settings.paths.games_dir is None:
             if recovery_error is None:
                 self._set("not set", folder_not_set_message(), "not_set")
             return interval
+        folders = settings.paths.save_dirs
         try:
-            newest_path = find_latest_save(games)
+            newest_path = find_latest_save(folders)
             newest = SaveVersion.of(newest_path) if newest_path is not None else None
         except OSError as exc:  # the save vanished between listing and stat, or /mnt/c is gone
-            self._set("error", f"cannot look at {games}: {exc}", "cannot_look", error=str(exc))
+            where = ", ".join(str(d) for d in folders)
+            self._set("error", f"cannot look at {where}: {exc}", "cannot_look", error=str(exc))
             return interval
         done = sync_of_save(conn, newest.path.name, newest.mtime) if newest else None
         decision = self._watcher.look(newest, done is not None, self._clock(), interval)
@@ -102,6 +104,12 @@ class PollerService:
                     self._set("error", detail, "unsupported", name=name)
                 else:
                     self._set("error", detail, "unreadable", name=name, error=done["error"])
+            elif newest is None and (xbox := self._xbox_saves(settings.paths.fm_cloud_dir)):
+                detail = (
+                    f"no save Kitshot can read; the Xbox app's cloud save ({xbox}) was found:"
+                    " save the game in FM27 as Local"
+                )
+                self._set(decision.state, detail, "cloud_save", name=xbox)
             else:
                 self._set(decision.state, decision.detail, decision.reason, **decision.values)
             return decision.wait
@@ -126,6 +134,11 @@ class PollerService:
             else:
                 self._set("error", detail, "unreadable", name=name, error=status.error or "")
         return interval
+
+    @staticmethod
+    def _xbox_saves(cloud_dir: Path | None) -> str:
+        """The Xbox app's FM27 cloud saves by name, which Kitshot cannot read (FEAT-023)."""
+        return ", ".join(xbox_save_names(cloud_dir)) if cloud_dir is not None else ""
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._main, name="kitshot-poller", daemon=True)
