@@ -475,16 +475,17 @@ _SHAPES_BY_MODE = {
     "free": _weights({"round": 2, "tareme": 3, "tsurime": 3, "half-closed": 2, "jitome": 3}),
 }
 # Units are parts per thousand of all sheets. Heterochromia takes its
-# full share before the remaining sheets are split by pupil shape.
+# full share before the remaining sheets are split by pupil shape, so each pupil table
+# totals 1000 less heterochromia. Heterochromia was cut to a rare accent (FEAT-022).
 _IRIS_OPTIONS = {
     "faithful": _weights({"plain": 1000}),
-    "stylized": _weights({"plain": 870, "gradient": 120, "heterochromia": 10}),
-    "free": _weights({"plain": 735, "gradient": 200, "heterochromia": 65}),
+    "stylized": _weights({"plain": 878, "gradient": 120, "heterochromia": 2}),
+    "free": _weights({"plain": 792, "gradient": 200, "heterochromia": 8}),
 }
 _PUPIL_OPTIONS = {
     "faithful": _weights({"plain": 1000}),
-    "stylized": _weights({"plain": 980, "slit": 5, "ringed": 5}),
-    "free": _weights({"plain": 875, "slit": 30, "ringed": 30}),
+    "stylized": _weights({"plain": 988, "slit": 5, "ringed": 5}),
+    "free": _weights({"plain": 932, "slit": 30, "ringed": 30}),
 }
 _SANPAKU_PERCENT = {"faithful": 0, "stylized": 2, "free": 4}
 

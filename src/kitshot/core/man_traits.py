@@ -599,6 +599,10 @@ _ALL_TEXTURES = (*_NATURAL_TEXTURES, "messy", "fluffy", "layered")
 _SMOOTH = ("straight", "wavy")
 CUT_WEIGHT = 2
 """A cut's usual share of its texture affinity within its family; a rarer cut has 1."""
+_WOMAN_BRAID_WEIGHT = 7
+"""A woman's braid-family weight on a finer scale, so French braid at CUT_WEIGHT gets about
+a third of an even share (2/37 against 1/6; FEAT-022). The family's own weight still comes
+from CUT_WEIGHT, so braids as a whole keep their share."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -923,7 +927,13 @@ BASE_CUTS = {
         modes=_FREE,
     ),
     "single braid": _cut(
-        "braid", _TIED, "braid", "swept back", "single braid", "one braid falling from the nape"
+        "braid",
+        _TIED,
+        "braid",
+        "swept back",
+        "single braid",
+        "one braid falling from the nape",
+        woman_weight=_WOMAN_BRAID_WEIGHT,
     ),
     "side braid": _cut(
         "braid",
@@ -932,6 +942,7 @@ BASE_CUTS = {
         "swept back",
         "side braid",
         "a single braid brought forward over one shoulder",
+        woman_weight=_WOMAN_BRAID_WEIGHT,
     ),
     "twin braids": _cut(
         "braid",
@@ -940,6 +951,7 @@ BASE_CUTS = {
         "swept back",
         "twin braids",
         "two separate braids descending behind the ears",
+        woman_weight=_WOMAN_BRAID_WEIGHT,
     ),
     "french braid": _cut(
         "braid",
@@ -948,6 +960,7 @@ BASE_CUTS = {
         "swept back",
         "french braid",
         "one braid woven close to the scalp from crown to nape",
+        woman_weight=CUT_WEIGHT,  # about a third of its old share (user, 2026-12-08)
     ),
     "crown braid": _cut(
         "braid",
@@ -956,6 +969,7 @@ BASE_CUTS = {
         None,
         "crown braid",
         "one braid wrapped around the hairline like a crown",
+        woman_weight=_WOMAN_BRAID_WEIGHT,
     ),
     "braided ponytail": _cut(
         "braid",
@@ -964,6 +978,7 @@ BASE_CUTS = {
         "swept back",
         "braided ponytail",
         "one gathered tail braided from its tie to the ends",
+        woman_weight=_WOMAN_BRAID_WEIGHT,
     ),
     "twintails": _cut(
         "twintails", _TIED, "twintails", None, "twintails", "two tails secured high on either side"
@@ -1024,7 +1039,8 @@ FULL_SILHOUETTE_CUTS = frozenset({"buzz", "locs", "cornrows", "afro", "twists"})
 BARE_HAIRLINES = frozenset({"none", "forehead"})
 ILLUSTRATION_CUTS = {"afro": "very short"}
 """Cuts an illustration model draws as another (FEAT-016); the sheet keeps its own."""
-ILLUSTRATION_WOMAN_CUTS = {**ILLUSTRATION_CUTS, "buzz": "very short"}
+ILLUSTRATION_WOMAN_CUTS = {**ILLUSTRATION_CUTS, "buzz": "very short", "crew": "pixie"}
+"""An illustrated woman also gets no buzz (FEAT-016) or crew cut (FEAT-022)."""
 
 
 @dataclass(frozen=True, slots=True)

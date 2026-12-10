@@ -214,7 +214,7 @@ def test_expanded_woman_shares_identity_shot_content_and_wardrobe(photo: bool) -
 
 
 def test_slit_pupils_and_cowlick_use_the_targets_wording() -> None:
-    sheet = traits.sample_sheet("expressive", 1, 1, palette_mode="free")
+    sheet = traits.sample_sheet("expressive", 3, 1, palette_mode="free")  # a cut that takes ahoge
     appearance = replace(
         sheet.appearance,
         hair_detail="ahoge",

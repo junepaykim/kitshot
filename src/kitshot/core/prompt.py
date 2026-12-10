@@ -282,7 +282,8 @@ def drawn_appearance(appearance: Appearance, *, photo: bool, male: bool) -> Appe
     """The identity as the model draws it; the sheet keeps the one it was assigned.
 
     An illustration draws an afro, and a woman's buzz cut, as very short hair (FEAT-016),
-    keeping a texture and fringe the drawn cut allows. A retired texture is drawn as its
+    and a woman's crew cut as a pixie (FEAT-022), keeping a texture and fringe the drawn
+    cut allows. A retired texture is drawn as its
     replacement (man_traits.LEGACY_TEXTURES).
     """
     cut = appearance.base_cut

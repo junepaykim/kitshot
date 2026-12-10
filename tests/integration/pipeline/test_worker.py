@@ -596,7 +596,7 @@ def test_the_best_passing_candidate_is_chosen(env: Env) -> None:
     assert check["candidates"][0]["failures"][0].startswith("rated sensitive")
 
 
-@pytest.mark.parametrize(("gender", "uid"), [("female", 1504), ("male", 1478)])
+@pytest.mark.parametrize(("gender", "uid"), [("female", 1871), ("male", 1038)])
 @pytest.mark.parametrize(("model", "winner"), [("animagine", 2), ("realvis", 1)])
 def test_worker_breaks_score_ties_with_the_drawn_shot_and_model_treatment(
     env: Env, monkeypatch: pytest.MonkeyPatch, gender: str, uid: int, model: str, winner: int
