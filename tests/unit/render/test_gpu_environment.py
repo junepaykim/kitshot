@@ -1,4 +1,4 @@
-"""The environment set before torch loads: the allocator and MIOpen's folders (BUG-016).
+"""The environment set before torch loads: the allocator, MIOpen's folders and the ROCm SDPA flag.
 
 No torch needed: the AMD setup is told from a stand-in for the installed torch's version.
 """
@@ -20,7 +20,7 @@ ALLOC = "PYTORCH_CUDA_ALLOC_CONF"
 def clean_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     if not str(tmp_path).isascii():
         pytest.skip("the temporary folder itself is not written in ASCII")
-    for name in (ALLOC, *gpu.MIOPEN_FOLDERS, *gpu._OFFLINE_FLAGS):
+    for name in (ALLOC, gpu.ROCM_SDPA_EXPERIMENTAL, *gpu.MIOPEN_FOLDERS, *gpu._OFFLINE_FLAGS):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("ProgramData", str(tmp_path / "ProgramData"))
 
@@ -39,6 +39,7 @@ def test_cuda_keeps_expandable_segments(monkeypatch: pytest.MonkeyPatch) -> None
     gpu.prepare_environment()
     assert os.environ[ALLOC] == "expandable_segments:True"
     assert miopen() == [None, None]
+    assert gpu.ROCM_SDPA_EXPERIMENTAL not in os.environ
 
 
 def test_windows_rocm_uses_the_data_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -48,6 +49,7 @@ def test_windows_rocm_uses_the_data_folder(monkeypatch: pytest.MonkeyPatch, tmp_
     assert miopen() == [str(folder), str(folder)] and folder.is_dir()
     assert ALLOC not in os.environ  # HIP's expandable segments are unverified on Windows
     assert os.environ["HF_HUB_OFFLINE"] == "1"
+    assert os.environ[gpu.ROCM_SDPA_EXPERIMENTAL] == "1"
 
 
 def test_a_non_ascii_user_folder_falls_back(

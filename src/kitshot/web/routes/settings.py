@@ -41,6 +41,7 @@ from kitshot.web.forms import (
     value_text,
 )
 from kitshot.web.messages import report_summary, sentence, settings_error_text
+from kitshot.web.portrait_plugin import configured_root
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to
 from kitshot.web.settings_view import (
@@ -301,6 +302,14 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         sections = settings_sections(shown, defaults, t)
         fields = {f.key: f for _, _, _, fs in sections for f in fs}
         career = load_career(conn)
+        selected = deps.portrait_plugin_root
+        plugin_status = (
+            ctx.portrait_plugin.status(
+                manual_root=selected, configured_root=configured_root(current)
+            )
+            if ctx.portrait_plugin is not None
+            else None
+        )
         return page(
             request,
             "settings.html",
@@ -330,6 +339,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             # Queue, counter and index aggregates only: no picture is stat'ed (FEAT-013).
             portrait_storage=cleanup_status(conn, int(time.time())),
             folders=folders_of(request, current, t),
+            plugin_status=plugin_status,
+            plugin_checked_at=time.strftime("%H:%M:%S"),
+            plugin_selection=selected or "",
+            plugin_browse=ctx.browse is not None,
             sections=sections,
             errors=errors or {},
             error=error,

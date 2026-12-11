@@ -1234,30 +1234,35 @@ def test_my_clubs_staff_are_group_a_tracked_and_aged_by_the_staff_table(
     assert coach["tracked"] and coach["at_my_club"] and coach["present"]
     assert coach["reasons"] == '["on my club\'s staff"]'  # not "newgen, CA 180 > 155"
     assert (me["staff_job"], me["ca"], me["height_cm"]) == ("manager (you)", 0, None)
-    assert me["group_name"] is None and not me["tracked"]
-    assert json.loads(me["why"]) == [{"code": "human_manager_off"}]
+    # My manager is drawn by default (user, 2026-12-09).
+    assert me["group_name"] == "a" and me["tracked"]
     assert jobs_of(conn)[COACH] == ("initial", "a", "W06")
-    assert ME not in jobs_of(conn)
+    assert jobs_of(conn)[ME] == ("initial", "a", "W07")
 
 
-def test_my_manager_can_be_included_automatically_or_picked_by_hand(
+def test_my_manager_can_be_left_out_automatically_or_picked_by_hand(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:
     career = sync(conn, snapshot(world(), staff=staff_world()), settings).career
-    settings_history.save(conn, {"staff.include_human_manager": True})
-    assert player_row(conn, ME)["tracked"]
-
     assert jobs_of(conn)[ME] == ("initial", "a", "W07")
 
     settings_history.save(conn, {"staff.enabled": False})
     assert ME not in jobs_of(conn)
     settings_history.undo(conn)
     assert ME in jobs_of(conn)
-    settings_history.undo(conn)
-    assert ME not in jobs_of(conn) and COACH in jobs_of(conn)
 
-    assert manual.generate(conn, career.id, [ME], settings, "b").queued == [ME]
-    sync(conn, snapshot(world(), staff=staff_world()), settings)
+    settings_history.save(conn, {"staff.include_human_manager": False})
+    me = player_row(conn, ME)
+    assert me["group_name"] is None and not me["tracked"]
+    assert json.loads(me["why"]) == [{"code": "human_manager_off"}]
+    assert ME not in jobs_of(conn) and COACH in jobs_of(conn)
+    settings_history.undo(conn)
+    assert player_row(conn, ME)["tracked"]
+    settings_history.save(conn, {"staff.include_human_manager": False})
+
+    off = replace(settings, staff=replace(settings.staff, include_human_manager=False))
+    assert manual.generate(conn, career.id, [ME], off, "b").queued == [ME]
+    sync(conn, snapshot(world(), staff=staff_world()), off)
     assert jobs_of(conn)[ME] == ("initial", "b", "W07")
 
 
@@ -1296,7 +1301,7 @@ def test_staff_who_leave_keep_their_picture_and_are_no_longer_drawn(
     assert not coach["present"] and coach["group_name"] is None and not coach["tracked"]
     assert coach["reasons"] == '["no longer on my club\'s staff"]'
     assert COACH not in jobs_of(conn)
-    assert player_row(conn, ME)["present"] and ME not in jobs_of(conn)
+    assert player_row(conn, ME)["present"] and ME in jobs_of(conn)  # still my manager
 
 
 def test_staff_stay_as_they_were_when_the_staff_reader_failed(
@@ -1577,7 +1582,7 @@ def test_new_staff_are_not_counted_as_arrivals(
     report = sync(conn, snapshot(world(), staff=staff_world()), settings)
     assert report.new_at_my_club == 0
     assert report.new_staff == 2  # counted on their own line
-    assert report.counts["a"] == 2 + 1 + 1  # my two players, the coach, ABROAD_A
+    assert report.counts["a"] == 2 + 2 + 1  # my two players, the coach, me, ABROAD_A
     again = sync(conn, snapshot(world(), staff=staff_world()), settings)
     assert again.new_staff == 0
 

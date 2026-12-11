@@ -127,8 +127,11 @@ Windows GUI acceptance. Do not synchronize dependencies just to run a check.
 
 1. **Never modify saves.** Do not write, move or delete anything in FM27's `games/`.
    Copy a save to `data/snapshots/` and parse the copy.
-2. **Stay in our graphics folder.** Under the FM27 user folder, write only inside
-   `graphics/kitshot/`; never edit/delete other packs.
+2. **Keep FM writes scoped to their purpose.** Under the FM27 user folder write only inside
+   `graphics/kitshot/`. In a validated FM27 install, only a user's confirmed Install, Update
+   or Uninstall may add, replace or remove Kitshot's own `BepInEx/plugins/Kitshot.ManagerPortrait.dll`.
+   Disclose all Kitshot-owned temporary siblings in the confirmation and remove them on completion.
+   The user manages BepInEx and all other plugins. Status and preview are read-only.
 3. **Content is fixed.** Fully clothed, non-sexual sports portraits only. No setting,
    prompt, wardrobe or pose may weaken this; never publish an image that failed QC.
 4. **Ask before large downloads.** Get approval before model weights or GPU libraries.

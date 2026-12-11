@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kitshot.core.job_records import Career
 from kitshot.core.settings_values import Settings
@@ -14,6 +15,9 @@ from kitshot.runtime.poller_service import PollerService
 from kitshot.runtime.update_service import UpdateService
 from kitshot.setup import folder_setup, hardware
 from kitshot.setup.models import DownloadStatus, HubCache, ModelDownload, ModelsStatus
+
+if TYPE_CHECKING:
+    from kitshot.setup.portrait_plugin import PortraitPluginService
 
 
 @dataclass
@@ -45,8 +49,11 @@ class AppContext:
     Linux and the tests unless they give one."""
     model_cache: Callable[[], HubCache] | None = None
     """The Hugging Face cache the model files are in, for Settings' Storage card (user,
-    2026-11-29; last, so the positions above stay); None, as `models`, where no real GPU
+    2026-11-29); None, as `models`, where no real GPU
     worker runs."""
+
+    portrait_plugin: PortraitPluginService | None = field(default=None, kw_only=True)
+    """Read-only detection and confirmed action service for the optional FM plugin."""
 
     def worker_status_for(self, career: Career | None) -> WorkerStatus | None:
         """Reflect a sync's career switch even before the worker reads the next queue."""

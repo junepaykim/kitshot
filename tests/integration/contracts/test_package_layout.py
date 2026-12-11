@@ -142,8 +142,10 @@ def test_app_context_reexport_preserves_positional_constructor() -> None:
         "model_cache",
     )
     parameters = inspect.signature(AppContext).parameters
-    assert tuple(parameters) == names
-    assert all(p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD for p in parameters.values())
+    assert tuple(parameters) == (*names, "portrait_plugin")
+    assert all(parameters[n].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD for n in names)
+    assert parameters["portrait_plugin"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["portrait_plugin"].default is None
     assert parameters["db_path"].default is inspect.Parameter.empty
     assert all(parameters[name].default is None for name in names[1:])
     values = (Path("temporary.sqlite"), *(object() for _ in names[1:]))
@@ -152,7 +154,9 @@ def test_app_context_reexport_preserves_positional_constructor() -> None:
         getattr(positional, name) is value for name, value in zip(names, values, strict=True)
     )
     minimal = AppContext(values[0])
-    assert all(getattr(minimal, name) is None for name in names[1:])
+    assert all(getattr(minimal, name) is None for name in (*names[1:], "portrait_plugin"))
+    service = object()
+    assert AppContext(*values, portrait_plugin=service).portrait_plugin is service
 
 
 WEB = ROOT / "src" / "kitshot" / "web"

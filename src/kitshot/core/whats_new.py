@@ -12,7 +12,18 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-CATEGORIES = ("summary", "new", "improved", "changed", "fixed", "notes")
+CATEGORIES = (
+    "summary",
+    "new",
+    "improved",
+    "changed",
+    "fixed",
+    "notes",
+    "save_compatibility",
+    "cloud_saves",
+    "portraits",
+    "amd_support",
+)
 """The groups a release's notes are shown in, in this order."""
 SHOWN = 3
 """Releases the window lists at most: the newest open, the others folded."""

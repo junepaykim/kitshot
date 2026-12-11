@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from functools import partial
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
@@ -32,8 +32,12 @@ from kitshot.web import live, queries
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.forms import form_of
 from kitshot.web.messages import manual_error_text, problem_line
+from kitshot.web.portrait_plugin import manager_plugin_view
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to, wants_json
+
+if TYPE_CHECKING:
+    from kitshot.setup.portrait_plugin import PortraitPluginService
 
 type Action = Literal[
     "generate",
@@ -203,6 +207,8 @@ def _card_context(
     t: Translator,
     *,
     show_studio: bool = False,
+    plugin: PortraitPluginService | None = None,
+    plugin_root: str | None = None,
 ) -> dict:
     uid = m["unique_id"]
     kit = _kit_with_source(m["club_id"], settings)
@@ -236,6 +242,7 @@ def _card_context(
             ).prompt
     presets = _presets(conn, t, home, manager_prompt.auto_outfit(home, career.key, uid, m["age"]))
     return {
+        **manager_plugin_view(plugin, settings, m["publication"].state, plugin_root),
         "career": career,
         "settings": settings,
         "m": m,
@@ -282,7 +289,14 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "my_manager.html",
             conn,
             **_card_context(
-                conn, career, settings, m, translator_for(request, settings), show_studio=True
+                conn,
+                career,
+                settings,
+                m,
+                translator_for(request, settings),
+                show_studio=True,
+                plugin=deps.ctx.portrait_plugin,
+                plugin_root=deps.portrait_plugin_root,
             ),
             managers=cards,
             manager_rev=live.manager_revision(conn, career.id),
@@ -304,7 +318,15 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             request,
             "_my_manager_cards.html",
             conn,
-            **_card_context(conn, career, settings, cards[0], translator_for(request, settings)),
+            **_card_context(
+                conn,
+                career,
+                settings,
+                cards[0],
+                translator_for(request, settings),
+                plugin=deps.ctx.portrait_plugin,
+                plugin_root=deps.portrait_plugin_root,
+            ),
         )
 
     @router.get("/manager/presets")
@@ -484,7 +506,15 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                                 ).render(
                                     **presentation.texts(request, settings),
                                     request=request,
-                                    **_card_context(conn, active, settings, cards[0], t),
+                                    **_card_context(
+                                        conn,
+                                        active,
+                                        settings,
+                                        cards[0],
+                                        t,
+                                        plugin=deps.ctx.portrait_plugin,
+                                        plugin_root=deps.portrait_plugin_root,
+                                    ),
                                 )
                             else:
                                 status, code, message = (

@@ -26,6 +26,7 @@ from kitshot.core.kit_values import KitError
 from kitshot.core.settings_values import Settings
 from kitshot.datasource.kits import load_kits
 from kitshot.setup import hardware, models
+from kitshot.setup.portrait_plugin import PortraitPluginService
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -223,6 +224,7 @@ def build_runtime(
         browse=browse,
         open_folder=explorer.open_folder if explorer.available() else None,
         updates=updates,
+        portrait_plugin=PortraitPluginService(settings.paths.data_dir),
     )
     return Runtime(
         create_app(context),

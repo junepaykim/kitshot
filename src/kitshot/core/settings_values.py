@@ -361,7 +361,7 @@ class StaffSettings:
 
     enabled: bool
     """False: staff are in no group unless pinned; their pictures are kept."""
-    include_human_manager: bool = False
+    include_human_manager: bool = True
 
 
 @dataclass(frozen=True, slots=True)

@@ -46,6 +46,8 @@ def test_checkpoint_and_text_encoder_loads_are_offline(
     monkeypatch.setattr(builtins, "__import__", import_after_prepare)
     renderer = SdxlRenderer(spec, int8_weights=False)
     assert load.call_count == 1
+    pipe.unet.set_attn_processor.assert_not_called()
+    pipe.enable_attention_slicing.assert_not_called()
     renderer._load_text_encoders()
     assert load.call_count == 2
     for request in load.call_args_list:
@@ -73,6 +75,7 @@ def test_adapter_load_restores_unet_before_retry(fail_at: str) -> None:
     renderer = object.__new__(SdxlRenderer)
     renderer.pipe = pipe
     renderer._adapter = None
+    renderer._rocm_attention = None
     renderer._adapter_on = False
     renderer._plain_processors = {}
     adapter_processors = {"block": object(), "projection.block": object()}

@@ -234,10 +234,10 @@ def test_basic_switches_and_quality_save_like_advanced_fields(
 ) -> None:
     key = "staff.include_human_manager"
     control = f'name="{key}" data-key'
+    assert control + " checked" in client.get("/settings/basic").text  # on by default
+    assert client.post("/settings/save", data={key: ""}).json()["ok"]
+    assert values(config_file)[key] is False
     assert control + " checked" not in client.get("/settings/basic").text
-    assert client.post("/settings/save", data={key: "on"}).json()["ok"]
-    assert values(config_file)[key] is True
-    assert control + " checked" in client.get("/settings/basic").text
     data = client.post("/settings/save", data={"staff.enabled": ""}).json()
     assert data["ok"] and data["fields"]["staff.enabled"]["changed"]
     data = client.post("/settings/save", data={"notifications.new_pictures": ""}).json()
@@ -423,14 +423,17 @@ def test_basic_folds_the_secondary_targets_and_counts_those_on(
     for key in FOLDED:
         assert f'name="{key}" data-key' in fold and key not in before, key
     assert re.search(r"<summary><span>More target options</span>.*data-fold-count", fold)
-    assert 'data-format="{enabled} on" hidden>0 on</span>' in fold
-    assert client.post("/settings/save", data=dict.fromkeys(FOLDED[:2], "on")).json()["ok"]
+    assert 'data-format="{enabled} on" >1 on</span>' in fold  # my manager, on by default
+    assert client.post("/settings/save", data=dict.fromkeys(FOLDED[1:3], "on")).json()["ok"]
     _, fold = parts(client.get("/settings/basic").text)
-    assert 'data-format="{enabled} on" >2 on</span>' in fold
+    assert 'data-format="{enabled} on" >3 on</span>' in fold
     _, korean = parts(client.get("/settings/basic", headers=KOREAN_WINDOWS).text)
-    assert "세부 대상 옵션" in korean and ">2개 켜짐</span>" in korean
+    assert "세부 대상 옵션" in korean and ">3개 켜짐</span>" in korean
+    assert client.post("/settings/save", data=dict.fromkeys(FOLDED, "")).json()["ok"]
+    _, fold = parts(client.get("/settings/basic").text)
+    assert 'data-format="{enabled} on" hidden>0 on</span>' in fold
     assert client.post("/settings", data={"action": "defaults"}).status_code == 303
-    assert not any(values(config_file)[key] for key in FOLDED)
+    assert [values(config_file)[key] for key in FOLDED] == [True, False, False, False]
 
 
 def test_basic_style_drops_defaults_and_shortens_labels_but_advanced_keeps_them(

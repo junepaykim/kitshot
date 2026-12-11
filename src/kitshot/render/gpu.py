@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from kitshot.setup.hardware import Hardware
 
 _OFFLINE_FLAGS = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_DISABLE_TELEMETRY")
+ROCM_SDPA_EXPERIMENTAL = "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
 MIOPEN_FOLDERS = ("MIOPEN_CUSTOM_CACHE_DIR", "MIOPEN_USER_DB_PATH")
 """Where MIOpen keeps its compiled kernels and its tuning database (both SQLite files)."""
 
@@ -33,6 +34,7 @@ def prepare_environment() -> None:
         os.environ[key] = "1"
     if windows_rocm():
         # HIP's expandable segments are unverified on Windows (BUG-016): keep the default.
+        os.environ.setdefault(ROCM_SDPA_EXPERIMENTAL, "1")
         use_ascii_miopen_folder()
         return
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -112,7 +114,8 @@ def use_amd_device() -> None:
 
     The current device belongs to a thread, so the worker calls this where it builds the
     renderer and the tagger: in its drawing thread, before a model reaches the GPU. Nothing
-    changes on a CUDA build or with one device.
+    changes on a CUDA build. The first Windows ROCm drawing factory also establishes
+    the attention policy, after selection and before building either GPU model.
     """
     prepare_environment()
     import torch
@@ -121,7 +124,11 @@ def use_amd_device() -> None:
         return
     from kitshot.setup.hardware import hip_devices
 
-    select_amd_device(torch, hip_devices(torch))
+    card = select_amd_device(torch, hip_devices(torch))
+    if windows_rocm():
+        from kitshot.render.rocm_attention import initialize
+
+        initialize(torch, card.device if card is not None else None)
 
 
 def is_cuda_oom(exc: RuntimeError) -> bool:

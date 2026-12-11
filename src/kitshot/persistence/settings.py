@@ -226,7 +226,7 @@ def _load_defaults(
     values.setdefault("cutoffs.scope", "all")
     legacy_mens_only = values.pop("eligibility.mens_football_only", True)
     values.setdefault("eligibility.football", "men" if legacy_mens_only is not False else "all")
-    values.setdefault("staff.include_human_manager", False)
+    values.setdefault("staff.include_human_manager", True)
     values.setdefault("outfits.seasonal", False)
     values.setdefault("facepacks.ignore_at_my_club", False)
     # Older custom defaults predate the all-club override (BUG-020): it stays off, whatever

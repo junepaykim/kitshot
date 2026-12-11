@@ -17,6 +17,7 @@ from kitshot.datasource.kits import KitInputs, kit_inputs, load_kits
 from kitshot.platform.pipes import PipeLink, decode
 from kitshot.render.gpu import prepare_environment
 from kitshot.render.renderer import Renderer, Tagger
+from kitshot.render.rocm_probe import ProbeSession
 from kitshot.runtime.companion_process import SESSION_ENV
 from kitshot.runtime.companion_rpc import RemoteCompanion, Requests
 from kitshot.runtime.contracts import Exit, LogLine, WorkerStatus
@@ -188,6 +189,14 @@ def serve_child(
     """`kitshot worker`: run the worker loop, talking to the parent, until it ends. Returns
     why it ended, as told to the parent. Pause and Quit while a job is drawn call `exit_now`."""
     prepare_environment()
+    probes = ProbeSession()
+
+    def reap_then_exit(code: int) -> Any:
+        try:
+            probes.cancel()
+        finally:
+            exit_now(code)
+
     link = ChildLink(out)
     handler = _ForwardHandler(link)
     saved = logger.level, logger.propagate
@@ -235,12 +244,13 @@ def serve_child(
         )
         reader = threading.Thread(
             target=_read_commands,
-            args=(commands, svc, exit_now, link),
+            args=(commands, svc, reap_then_exit, link),
             name="kitshot-commands",
             daemon=True,
         )
-        reader.start()
-        svc.run()
+        with probes.activate():
+            reader.start()
+            svc.run()
         ex = svc.exit or Exit("stopped")
         link.exit(ex)
         return ex

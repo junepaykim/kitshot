@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import IMAGE_MODELS
 from kitshot.platform.memory import release_free_memory
+from kitshot.render import gpu
 from kitshot.render import quality_checks as qc
 from kitshot.render.gpu import DenoiserOffload, is_fatal, on_gpu
 from kitshot.render.prompt_cache import EmbeddingCache
@@ -19,6 +20,8 @@ from kitshot.render.prompt_cache import prepare as prepare_texts
 
 if TYPE_CHECKING:
     from PIL.Image import Image
+
+    from kitshot.render.sdxl_attention import SdxlRocmAttention
 
 MODEL_REPO = IMAGE_MODELS["animagine"].repo
 WIDTH, HEIGHT = 896, 1152
@@ -255,11 +258,11 @@ class SdxlRenderer:
         offload_text_encoders: bool = True,
         release_text_encoders: bool = True,
     ) -> None:
-        from kitshot.render.gpu import prepare_environment
-
-        prepare_environment()
+        gpu.prepare_environment()
         import torch
         from diffusers import StableDiffusionXLImg2ImgPipeline, StableDiffusionXLPipeline
+
+        from kitshot.render.rocm_attention import current_policy
 
         self._torch = torch
         self.spec = spec
@@ -303,6 +306,12 @@ class SdxlRenderer:
             pipe.to("cuda")
         pipe.set_progress_bar_config(disable=True)
         self.pipe = pipe
+        self._rocm_attention: SdxlRocmAttention | None = None
+        policy = current_policy()
+        if policy is not None:
+            from kitshot.render.sdxl_attention import SdxlRocmAttention
+
+            self._rocm_attention = SdxlRocmAttention(pipe, policy)
         # diffusers 0.42's from_pipe casts the shared UNet to float32 without an explicit
         # dtype, doubling its weights and spilling into system RAM. Reuse fp16 components,
         # with a scheduler of its own: a multistep scheduler keeps state between steps.
@@ -314,6 +323,7 @@ class SdxlRenderer:
             raise RuntimeError(f"model not in float16: unet {pipe.unet.dtype}")
         self.detail_strength = spec.detail_strength if detail_strength is None else detail_strength
         self.vae_tiling = False
+        self._detail_vae_tiling = gpu.windows_rocm()
         self.unet_cpu_offload = False
         self._denoiser_offload = DenoiserOffload()
         self.sdxl_late_cfg_skip = True
@@ -423,6 +433,8 @@ class SdxlRenderer:
         image_encoder = self.pipe.image_encoder
         feature_extractor = self.pipe.feature_extractor
         try:
+            if self._rocm_attention is not None:
+                self._rocm_attention.prepare_adapter_load(unet)
             self.pipe.load_ip_adapter(
                 IPA_REPO,
                 subfolder=IPA_SUBFOLDER,
@@ -431,6 +443,8 @@ class SdxlRenderer:
                 local_files_only=True,
             )
             self.pipe.image_encoder.to("cpu")
+            if self._rocm_attention is not None:
+                self._rocm_attention.install_adapter(unet, plain_processors)
             adapter = (dict(unet.attn_processors), unet.encoder_hid_proj)
         except Exception:
             # The projection contributes its own processors. Restore it first so the
@@ -493,7 +507,7 @@ class SdxlRenderer:
         self.sdxl_late_cfg_skip = on
 
     def set_vae_tiling(self, on: bool) -> None:
-        """Decode in tiles and one picture at a time (`render.vae_tiling`): less
+        """Encode and decode in tiles and one picture at a time (`render.vae_tiling`): less
         graphics memory on a small card, a little slower. The worker sets it before each job
         from the settings, so a change applies to the next picture."""
         if on == self.vae_tiling:
@@ -506,6 +520,19 @@ class SdxlRenderer:
             vae.disable_tiling()
             vae.disable_slicing()
         self.vae_tiling = on
+
+    def _effective_detail_vae_tiling(self) -> bool:
+        return self.vae_tiling or self._detail_vae_tiling
+
+    @contextmanager
+    def _detail_tiling(self) -> Iterator[None]:
+        """Bound VAE encode and decode memory during the Windows ROCm detail pass."""
+        before = self.vae_tiling
+        self.set_vae_tiling(self._effective_detail_vae_tiling())
+        try:
+            yield
+        finally:
+            self.set_vae_tiling(before)
 
     @contextmanager
     def _fp16_accumulation(self) -> Iterator[None]:
@@ -628,9 +655,10 @@ class SdxlRenderer:
         if width % 64 or height % 64:
             raise ValueError(f"the detail size must be multiples of 64, got {width}x{height}")
         big = image.resize((width, height), PILImage.Resampling.LANCZOS)
-        return self._draw(
-            self.img2img, prompt, seed, reference, image=big, strength=self.detail_strength
-        )
+        with self._detail_tiling():
+            return self._draw(
+                self.img2img, prompt, seed, reference, image=big, strength=self.detail_strength
+            )
 
     def settings(self) -> dict[str, Any]:
         spec = self.spec
@@ -659,7 +687,11 @@ class SdxlRenderer:
         }
 
     def detail_settings(self) -> dict[str, Any]:
-        return {"strength": self.detail_strength, "steps": self.spec.steps}
+        return {
+            "strength": self.detail_strength,
+            "steps": self.spec.steps,
+            "vae_tiling": self._effective_detail_vae_tiling(),
+        }
 
     def reference_settings(self) -> dict[str, Any]:
         return {
@@ -673,7 +705,7 @@ class SdxlRenderer:
         self.pipe = self.img2img = self._denoiser_offload = None
         self._texts.clear()
         self._embeds = {}
-        self._adapter = None
+        self._adapter = self._rocm_attention = None
         self._plain_processors = {}
         self._reference_embeds = {}
         gc.collect()

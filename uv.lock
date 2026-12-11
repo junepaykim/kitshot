@@ -909,7 +909,7 @@ wheels = [
 
 [[package]]
 name = "kitshot"
-version = "0.5.1"
+version = "0.5.2"
 source = { editable = "." }
 dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14' or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1101') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1102') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1102') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1200' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1200' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1201' and extra == 'group-7-kitshot-gpu')" },

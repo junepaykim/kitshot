@@ -97,7 +97,7 @@ class Rules:
     press_officers: bool = True
     """Settings `media.press_officers`: my club's press officers are in group B."""
 
-    include_human_manager: bool = False
+    include_human_manager: bool = True
     ignore_facepacks: bool = False
     """At my club the normal selection rules may override FM and external photos."""
     ignore_photos_everywhere: bool = False

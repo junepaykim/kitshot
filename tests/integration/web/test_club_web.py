@@ -115,10 +115,15 @@ def env(config_file: Path) -> Iterator[Env]:
     settings = load_settings(defaults_path=config_file)
     conn = db.connect(settings.paths.db_path)
     try:
-        # Keep FT_PHOTO protected by FM27 photo (facepacks.ignore_at_my_club=False) and use manual mode.
+        # Keep FT_PHOTO protected by FM27 photo (facepacks.ignore_at_my_club=False) and use manual
+        # mode. The human manager stays out of automatic selection, so the counts are the staff's.
         updated = set_overrides(
             conn,
-            {**MANUAL_MODE, "facepacks.ignore_at_my_club": False},
+            {
+                **MANUAL_MODE,
+                "facepacks.ignore_at_my_club": False,
+                "staff.include_human_manager": False,
+            },
             config_file,
         )
         scan = PhotoScan(

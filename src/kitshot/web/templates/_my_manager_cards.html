@@ -58,10 +58,19 @@
       <span class="badge {{ 'tone-ok' if m.state == 'published' else 'tone-warn' if m.state in ('repair', 'pending') }}">
         {%- if m.state == "running" %}{{ t("status.drawing") }}
         {%- elif m.state == "queued" %}{{ t("status.queued", kind=t("kind." ~ m.job_display_kind)) }}
+        {%- elif manager_plugin_notice and m.state == "published" %}{{ t("manager.plugin.published") }}
         {%- else %}{{ t("manager.status." ~ m.state) }}{% endif -%}
       </span>
-      {{ info(t("manager.guidance") ~ " " ~ t("manager.places")) }}
+      {% if not manager_plugin_notice %}{{ info(t("manager.guidance") ~ " " ~ t("manager.places")) }}{% endif %}
     </header>
+    {% if manager_plugin_notice %}
+    <p class="small muted">
+      {% if m.state != "published" %}{{ t("manager.plugin.published") }} · {% endif %}
+      {{ t("manager.plugin." ~ manager_plugin_notice) }}
+      {% if manager_plugin_installed %}{{ t("manager.plugin.installed") }}{% endif %}
+      <a href="{{ manager_plugin_url }}">{{ t("portrait_plugin.title") }}</a>
+    </p>
+    {% endif %}
     <form class="club-policy" method="post" action="/club/policy" data-club-policy>
       {% include "_player_action_fields.html" %}
       <input type="hidden" name="next" value="{{ here }}">

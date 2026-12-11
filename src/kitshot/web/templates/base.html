@@ -86,7 +86,15 @@
     {% if not loop.first %}<details class="wn-older"><summary>{{ t("whats_new.version", version=r.version) }}{% if r.date %} <span class="muted small">{{ r.date }}</span>{% endif %}</summary>{% endif %}
     {% for kind, lines in r.groups %}
     <h3>{{ t("whats_new.kind." ~ kind) }}</h3>
-    <ul>{% for line in lines %}<li>{{ line }}</li>{% endfor %}</ul>
+    <ul>{% for line in lines %}<li>
+      {%- for part in line.split('**') -%}
+        {% if loop.index is even %}<strong>{% endif %}
+        {%- for span in part.split('`') -%}
+          {% if loop.index is even %}<code>{{ span }}</code>{% else %}{{ span }}{% endif %}
+        {%- endfor -%}
+        {% if loop.index is even %}</strong>{% endif %}
+      {%- endfor -%}
+    </li>{% endfor %}</ul>
     {% endfor %}
     {% if not loop.first %}</details>{% endif %}
     {% endfor %}

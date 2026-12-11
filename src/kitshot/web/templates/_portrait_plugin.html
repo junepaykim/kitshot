@@ -1,0 +1,59 @@
+<div class="card" id="portrait-plugin">
+  <h2>{{ t("portrait_plugin.title") }}</h2>
+  {% if plugin_status is none %}
+  <p class="muted">{{ t("portrait_plugin.reason.unavailable") }}</p>
+  {% else %}
+  <div role="status" class="flash {{ 'ok' if plugin_status.actions else 'setup' }}">
+    <strong>{{ t("portrait_plugin.checked_at", time=plugin_checked_at) }}</strong>
+    {% if plugin_status.actions %}
+    <p>{{ t("portrait_plugin.available_actions") }}
+      {% for action in plugin_status.actions %}{{ t("portrait_plugin.action." ~ action) }}{% if not loop.last %} · {% endif %}{% endfor %}
+    </p>
+    {% else %}
+    <p>{{ t("portrait_plugin.no_actions") }}</p>
+    {% endif %}
+    {% if plugin_status.reasons %}
+    <ul>
+      {% for reason in plugin_status.reasons %}
+      {% set key = "portrait_plugin.reason." ~ reason %}
+      <li>{{ t(key if tr.has(key) else "portrait_plugin.reason.unavailable") }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  <table class="kv">
+    <tr>
+      <th>{{ t("portrait_plugin.folder") }}</th>
+      <td>{% if plugin_status.root %}<code>{{ plugin_status.root }}</code>{% else %}{{ t("portrait_plugin.unknown") }}{% endif %}
+        <span class="muted small">{{ t("portrait_plugin.source." ~ plugin_status.source) }}</span></td>
+    </tr>
+    <tr><th>{{ t("portrait_plugin.build") }}</th><td>{{ plugin_status.build or t("portrait_plugin.unknown") }}{% if plugin_status.storefront == 'steam' %} · {{ t('portrait_plugin.steam') }}{% endif %}</td></tr>
+    <tr><th>{{ t("portrait_plugin.loader_label") }}</th><td>{{ t("portrait_plugin.loader." ~ plugin_status.loader) }}{% if plugin_status.loader_version %} · {{ plugin_status.loader_version }}{% endif %}</td></tr>
+    <tr><th>{{ t("portrait_plugin.plugin_label") }}</th><td>{{ t("portrait_plugin.plugin." ~ plugin_status.plugin) }}{% if plugin_status.installed_version %} · {{ plugin_status.installed_version }}{% endif %}</td></tr>
+    <tr><th>{{ t("portrait_plugin.offered_version") }}</th><td>{{ plugin_status.offered_version or t("portrait_plugin.not_bundled") }}</td></tr>
+  </table>
+  <form method="post" action="/settings/portrait-plugin/select" class="folder-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="text" name="fm_install" value="{{ plugin_selection }}" placeholder="{{ tr('portrait_plugin.automatic') }}" aria-label="{{ tr('portrait_plugin.folder') }}">
+    <button>{{ t("portrait_plugin.recheck") }}</button>
+    {% if plugin_browse %}<button formaction="/settings/portrait-plugin/browse">{{ t("setup.folder.browse") }}</button>{% endif %}
+  </form>
+  {% if plugin_status.show_loader_guide %}
+  <p class="small">
+    <a href="https://docs.bepinex.dev/master/articles/user_guide/installation/unity_il2cpp.html" target="_blank" rel="noopener noreferrer">{{ t("portrait_plugin.loader_guide") }}</a>
+    {{ t("portrait_plugin.loader_setup") }}
+  </p>
+  {% endif %}
+  {% if plugin_status.actions %}
+  <div class="buttons">
+    {% for action in plugin_status.actions %}
+    <form method="post" action="/settings/portrait-plugin/preview">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="fm_install" value="{{ plugin_selection }}">
+      <button name="action" value="{{ action }}">{{ t("portrait_plugin.action." ~ action) }}</button>
+    </form>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% endif %}
+</div>

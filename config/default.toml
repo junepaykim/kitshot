@@ -163,8 +163,9 @@ c_pa = "-"
 # read. Pin a person to "never" on their page to leave them out. Requested by the user,
 # 2026-11-12 (docs/spec.md section 2). Their portrait gender follows [style] staff_gender.
 enabled = true
-# Include the human manager when staff portraits are enabled.
-include_human_manager = false
+# Include the human manager when staff portraits are enabled. On by default (user,
+# 2026-12-09: users kept asking why their manager was never drawn); was off from 2026-11-25.
+include_human_manager = true
 
 [outfits]
 seasonal = false

@@ -79,6 +79,40 @@ jobs:
           uv run --no-sync python installer/stage.py "${args[@]}" | tee build/stage.out
           # Python on Windows ends its lines with CR LF: keep the CR out of the version.
           grep '^version=' build/stage.out | tr -d '\r' >> "$GITHUB_OUTPUT"
+      - name: Verify manager portrait release resources
+        shell: pwsh
+        run: |
+          uv build --wheel --out-dir build/wheels
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $wheel = @(Get-ChildItem build/wheels/*.whl)
+          if ($wheel.Count -ne 1) { throw "Expected one Kitshot wheel" }
+          $checkArgs = @('--source', '.', '--stage', 'build/stage', '--wheel', $wheel[0].FullName)
+          $record = Get-Content installer/plugin/manager-portrait/distribution.json -Raw | ConvertFrom-Json
+          if ($null -ne $record.qualified_version) {
+            $refs = "$env:RUNNER_TEMP/portrait-refs"
+            $compiler = "$env:RUNNER_TEMP/portrait-compiler"
+            function Get-BuildInput($Url, $Directory, $Expected) {
+              $zip = "$Directory.zip"
+              Invoke-WebRequest -Uri $Url -OutFile $zip
+              if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $Expected) {
+                throw "Build input checksum mismatch for $Url"
+              }
+              Expand-Archive -LiteralPath $zip -DestinationPath $Directory
+            }
+            Get-BuildInput 'https://builds.bepinex.dev/projects/bepinex_be/793/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.793%2Bdbc82f0.zip' $refs '5b63d7d0e92a2448ccd13b738ff95ff1cc1026c6d718555d4df8e6c824953ac4'
+            Get-BuildInput 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip' $compiler '7c74e03b20a75b59715847439d046a6214b1863ee79b187872980f139bb4a05f'
+            & "$compiler/pwsh.exe" -NoProfile -File ./installer/plugin/manager-portrait/test.ps1
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            & "$compiler/pwsh.exe" -NoProfile -File ./installer/plugin/manager-portrait/build.ps1 -BepInExDirectory $refs -OutputDirectory build/portrait-rebuild
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $dll = 'build/portrait-rebuild/Kitshot.ManagerPortrait.dll'
+            $identity = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path $dll))
+            if ($identity.Name -cne 'Kitshot.ManagerPortrait' -or $identity.Version.ToString(3) -cne $record.qualified_version) {
+              throw "Rebuilt assembly identity differs from the qualification record"
+            }
+            $checkArgs += @('--rebuilt', $dll)
+          }
+          uv run --no-sync python installer/check_manager_portrait.py @checkArgs
       - name: Inno Setup
         shell: pwsh
         run: |
@@ -113,9 +147,13 @@ jobs:
 
           lines = []
           for lang, heading in (("en", "English"), ("ko", "한국어")):
-              bullets = [f"- {note}" for group in release.get(lang, {}).values() for note in group]
-              if bullets:
-                  lines.extend([f"## {heading}", "", *bullets, ""])
+              groups = release.get(lang, {})
+              if groups:
+                  catalog = notes_path.parents[1] / "i18n" / f"{lang}.toml"
+                  titles = tomllib.loads(catalog.read_text(encoding="utf-8"))["whats_new"]["kind"]
+                  lines.extend([f"## {heading}", ""])
+                  for kind, notes in groups.items():
+                      lines.extend([f"### {titles[kind]}", "", *(f"- {note}" for note in notes), ""])
 
           lines.extend([
               "## Installation",

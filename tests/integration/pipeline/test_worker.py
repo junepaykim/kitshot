@@ -9,6 +9,7 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -28,8 +29,9 @@ from factories import (
     snapshot,
     staff_member,
 )
-from fakes import VERDICTS, FakeRenderer, FakeTagger
+from fakes import VERDICTS, FakeRenderer, FakeTagger, figure
 from PIL import Image
+from support.sdxl import fake_sdxl
 from support.tagger import TaggerBackend
 
 from kitshot.core.job_records import JobFilter
@@ -51,6 +53,7 @@ from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline import manual, settings_history
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import MAX_ATTEMPTS, Preview, Worker
+from kitshot.render.renderer import ANIMAGINE
 from kitshot.runtime.locks import WorkerBusy, worker_lock
 from kitshot.web import queries
 
@@ -794,13 +797,17 @@ def test_a_new_model_setting_unloads_the_old_model_before_the_next_job(env: Env)
     assert [r.key for r in built] == ["animagine", "realvis", "realvis"]
 
 
+@pytest.mark.parametrize("include", [False, True])
 @pytest.mark.parametrize("status", ["queued", "running"])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_starting_work_reconciles_manager_jobs_from_an_older_version(
-    env: Env, status: str, explicit: bool
+    env: Env, status: str, explicit: bool, include: bool
 ) -> None:
     from kitshot.core.records import HUMAN_MANAGER_JOB
 
+    settings = replace(
+        env.settings, staff=replace(env.settings.staff, include_human_manager=include)
+    )
     # An old sync put the human manager in group A and tracked them as ordinary staff.
     env.conn.execute(
         "UPDATE players SET is_staff = 1, staff_job = ? WHERE unique_id = ?",
@@ -810,13 +817,17 @@ def test_starting_work_reconciles_manager_jobs_from_an_older_version(
         "UPDATE jobs SET status = ?, manual = ? WHERE unique_id = ?",
         (status, explicit, OLD_HAND),
     )
-    worker, renderer, _ = env.worker()
+    worker, renderer, _ = env.worker(settings=settings)
     worker.run(MINE, limit=0, publish=False)
     row = env.conn.execute(
         "SELECT group_name, tracked FROM players WHERE unique_id = ?", (OLD_HAND,)
     ).fetchone()
-    assert tuple(row) == (None, 0)
-    assert env.jobs()[OLD_HAND] == ("queued" if explicit else "cancelled")
+    if include:  # on by default since 2026-12-09: my manager stays a tracked staff pick
+        assert tuple(row) == ("a", 1)
+        assert env.jobs()[OLD_HAND] == "queued"
+    else:
+        assert tuple(row) == (None, 0)
+        assert env.jobs()[OLD_HAND] == ("queued" if explicit else "cancelled")
     assert env.jobs()[KEEPER] == "queued"
     assert renderer.calls == []
 
@@ -1613,6 +1624,53 @@ def test_vae_tiling_follows_the_setting_for_each_job(env: Env) -> None:
     w.settings = env.settings  # changed in the UI: the next job draws without tiling
     w.run(MINE, limit=1)
     assert r.vae_tiling is False
+
+
+@pytest.mark.parametrize(
+    "platform,torch_version,configured,detail_tiles",
+    [
+        ("win32", "2.15.0+rocm10.2.0", False, True),
+        ("win32", "2.15.0+rocm10.2.0", True, True),
+        ("win32", "2.11.0+cu132", False, False),
+        ("win32", "2.11.0+cpu", False, False),
+        ("linux", "2.11.0+rocm7.2", False, False),
+        ("linux", "2.11.0+cpu", True, True),
+    ],
+)
+def test_sdxl_detail_metadata_is_persisted_after_tiling_is_restored(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    torch_version: str,
+    configured: bool,
+    detail_tiles: bool,
+) -> None:
+    renderer, vae = fake_sdxl(
+        monkeypatch, ANIMAGINE, platform=platform, torch_version=torch_version
+    )
+
+    def base(width: int, height: int, **kwargs: object) -> SimpleNamespace:
+        assert vae.use_tiling is vae.use_slicing is configured
+        return SimpleNamespace(images=[figure(width // 16, height // 16)])
+
+    def detail(image: Image.Image, **kwargs: object) -> SimpleNamespace:
+        assert vae.use_tiling is vae.use_slicing is detail_tiles
+        return SimpleNamespace(images=[figure(image.width // 16, image.height // 16)])
+
+    renderer.pipe.side_effect = base
+    renderer.img2img.side_effect = detail
+    settings = replace(env.settings, render=replace(env.settings.render, vae_tiling=configured))
+    worker, _, _ = env.worker(settings=settings)
+    monkeypatch.setattr(worker, "_renderer_factory", lambda _model: renderer)
+    (outcome,) = worker.run(MINE, limit=1, publish=False).done
+
+    assert vae.use_tiling is vae.use_slicing is configured
+    row = env.current(outcome.job.unique_id)
+    assert row is not None
+    recorded = json.loads(row["render"])
+    assert recorded["vae_tiling"] is configured
+    assert recorded["detail"]["used"] is True
+    assert recorded["detail"]["vae_tiling"] is detail_tiles
 
 
 def test_unet_offloading_follows_the_setting_before_batch_encoding(env: Env) -> None:

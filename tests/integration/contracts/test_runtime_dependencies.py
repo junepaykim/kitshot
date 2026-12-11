@@ -80,3 +80,31 @@ def test_the_default_tagger_picks_the_device_first(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(gpu, "use_amd_device", lambda: order.append("device"))
     monkeypatch.setattr(tagger, "Eva02Tagger", lambda: order.append("tagger") or "tagger")
     assert default_tagger() == "tagger" and order == ["device", "tagger"]
+
+
+def test_worker_supervisor_does_not_import_the_rocm_probe(tmp_path: Path) -> None:
+    script = """
+import importlib.abc
+from pathlib import Path
+import sys
+
+class NoDrawingProbe(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in {'torch', 'kitshot.render.rocm_attention', 'kitshot.render.rocm_probe'}:
+            raise AssertionError('supervisor imported drawing GPU support: ' + fullname)
+
+sys.meta_path.insert(0, NoDrawingProbe())
+from kitshot.runtime.worker_process import WorkerProxy, worker_command
+
+supervisor = WorkerProxy(worker_command(), db_path=Path('queue.sqlite3'), start_paused=True)
+assert supervisor.starts == 0
+"""
+    result = procs.run_quiet(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr

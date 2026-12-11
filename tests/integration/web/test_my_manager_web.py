@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from html import unescape
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
@@ -1062,3 +1063,100 @@ def test_manager_preview_is_the_exact_renderer_input(
         assert recorded["outfit_prompt"] == ""
     assert (recorded["shot"]["crop"] != "face") == allocated
     assert saved["traits_version"] == (2 if allocated and face == "new" else 1)
+
+
+@pytest.mark.parametrize("language", ["en", "ko"])
+@pytest.mark.parametrize(
+    ("build", "plugin_state", "expected"),
+    [
+        ("27.1.0.2520000", "current", "legacy"),
+        (None, "current", "legacy"),
+        ("unreadable", "current", "legacy"),
+        ("27.2.0.2531741", "absent", "affected"),
+        ("27.2.0.2531741", "current", "affected"),
+        ("27.2.0.2531741", "update_available", "affected"),
+        ("27.3.0.2540000", "owned", "unverified"),
+    ],
+)
+def test_manager_distinguishes_published_pack_and_installed_dll(
+    world, language, build, plugin_state, expected
+):
+    class Plugin:
+        def status(self, *, manual_root, configured_root):
+            return SimpleNamespace(build=build, plugin=plugin_state)
+
+    t = Translator(language)
+    headers = KOREAN_WINDOWS if language == "ko" else {}
+    image = world.image(1, current=True)
+    world.publish(image)
+    fragment = f"/manager/part?uid={UID}&career_id={world.career.id}"
+    with client_for(world.config, world.settings.paths.db_path, portrait_plugin=Plugin()) as client:
+        for endpoint in (PAGE, fragment):
+            html = client.get(endpoint, headers=headers).text
+            assert f"/manager/{UID}/portrait.png" in html
+            if expected == "legacy":
+                assert t("manager.status.published") in html
+                assert "/settings/advanced#portrait-plugin" not in html
+            else:
+                assert t("manager.status.published") not in html
+                assert t("manager.plugin.published") in html
+                assert t(f"manager.plugin.{expected}") in html
+                assert t("manager.places") not in html
+                assert "/settings/advanced#portrait-plugin" in html
+                assert (t("manager.plugin.installed") in html) == (plugin_state != "absent")
+        world.conn.execute("UPDATE images SET published_path='old.png' WHERE id=?", (image,))
+        assert (
+            manager.publication_state(world.conn, world.settings, world.career, UID).state
+            == "stale"
+        )
+        html = client.get(PAGE, headers=headers).text
+        assert t("manager.status.repair") in html
+        assert t("manager.plugin.published") not in html
+        assert t("manager.plugin.installed") not in html
+
+
+def test_manager_unpublished_selection_does_not_probe_the_plugin(world):
+    class NoProbe:
+        def status(self, **kwargs):
+            pytest.fail("a manager portrait must be published before inspecting the plugin")
+
+    with client_for(
+        world.config, world.settings.paths.db_path, portrait_plugin=NoProbe()
+    ) as client:
+        assert Translator("en")("manager.status.empty") in client.get(PAGE).text
+        world.image(1, current=True)
+        assert Translator("en")("manager.status.pending") in client.get(PAGE).text
+
+
+def test_manager_uses_the_manually_selected_installation(world, tmp_path):
+    selected = tmp_path / "Another FM27"
+
+    class Plugin:
+        def status(self, *, manual_root, configured_root):
+            build = "27.1.0.2520000" if manual_root == str(selected) else "27.2.0.2531741"
+            return SimpleNamespace(build=build, plugin="absent")
+
+    world.publish(world.image(1, current=True))
+    with client_for(world.config, world.settings.paths.db_path, portrait_plugin=Plugin()) as client:
+        assert Translator("en")("manager.plugin.affected") in client.get(PAGE).text
+        select = client.post("/settings/portrait-plugin/select", data={"fm_install": str(selected)})
+        assert select.status_code == 303
+        assert Translator("en")("manager.status.published") in client.get(PAGE).text
+        part = f"/manager/part?uid={UID}&career_id={world.career.id}"
+        assert Translator("en")("manager.status.published") in client.get(part).text
+        client.post("/settings/portrait-plugin/select", data={"fm_install": ""})
+        assert Translator("en")("manager.plugin.affected") in client.get(PAGE).text
+
+
+def test_manager_keeps_queued_status_while_explaining_published_pack(world):
+    class Plugin:
+        def status(self, **kwargs):
+            return SimpleNamespace(build="27.2.0.2531741", plugin="absent")
+
+    world.publish(world.image(1, current=True))
+    manager.draw_drafts(world.conn, world.career.id, UID, StudioSettings("man"), 2, world.settings)
+    with client_for(world.config, world.settings.paths.db_path, portrait_plugin=Plugin()) as client:
+        html = client.get(PAGE).text
+        assert "queued:" in html
+        assert Translator("en")("manager.plugin.published") in html
+        assert Translator("en")("manager.plugin.affected") in html

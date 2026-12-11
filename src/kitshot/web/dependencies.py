@@ -104,6 +104,7 @@ class AppDependencies:
 
     def __init__(self, ctx: AppContext) -> None:
         self.ctx = ctx
+        self.portrait_plugin_root: str | None = None
         self.data_dir = load_settings(defaults_path=ctx.defaults_path).paths.data_dir
         self.masters_dir = self.data_dir / "masters"
         # Bounded two-generation cache; the pre-upgrade flat folder retires on first use.

@@ -332,12 +332,13 @@ def test_automatic_youth_coach_is_standard_and_tracked_while_at_club(cuts: Cutof
 
 def test_only_my_manager_needs_the_extra_staff_opt_in(cuts: Cutoffs) -> None:
     me = facts(is_staff=True, at_my_club=True, staff_job="manager (you)")
-    excluded = classify(me, cuts)
+    assert classify(me, cuts).group is Group.A  # on by default (user, 2026-12-09)
+    excluded = classify(me, cuts, Rules(include_human_manager=False))
     assert (excluded.group, excluded.tracked) == (None, False)
     assert excluded.why[0].code == "human_manager_off"
-    assert classify(me, cuts, Rules(include_human_manager=True)).group is Group.A
-    assert classify(me, cuts, Rules(staff=False, include_human_manager=True)).group is None
-    assert classify(replace(me, pin="b"), cuts).group is Group.B
+    assert classify(me, cuts, Rules(staff=False)).group is None
+    off = Rules(include_human_manager=False)
+    assert classify(replace(me, pin="b"), cuts, off).group is Group.B
     assert classify(replace(me, staff_job="manager"), cuts).group is Group.A
     rival = replace(me, at_my_club=False, in_my_league=True, photo=False)
     assert classify(rival, cuts).group is Group.C

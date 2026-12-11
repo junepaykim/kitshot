@@ -43,9 +43,10 @@ def default_renderer(model: str = "realvis") -> Renderer:
 
 def default_tagger() -> Tagger:
     from kitshot.render.gpu import use_amd_device
-    from kitshot.render.tagger import Eva02Tagger
 
     use_amd_device()
+    from kitshot.render.tagger import Eva02Tagger
+
     return Eva02Tagger()
 
 

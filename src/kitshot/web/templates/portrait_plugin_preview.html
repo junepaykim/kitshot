@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "_page.html" import page_head %}
+{% block title %}{{ t("portrait_plugin.preview_title") }}{% endblock %}
+{% block head %}{{ page_head(t("portrait_plugin.preview_title")) }}{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>{{ t("portrait_plugin.action." ~ plan.action) }}</h2>
+  <p>{{ t("portrait_plugin.purpose") }}</p>
+  {% if plan.mode == "resume" and plan.action == "update" and plan.rollback_sha256 %}
+    {% set effect = "resume.update_backup_present" %}
+  {% elif plan.mode == "finish_records" and plan.rollback_sha256 %}
+    {% set effect = "finish_records_with_backup" %}
+  {% elif plan.mode in ("normal", "resume") %}
+    {% set effect = plan.mode ~ "." ~ plan.action %}
+  {% else %}
+    {% set effect = plan.mode %}
+  {% endif %}
+  <p>{{ t("portrait_plugin.effect." ~ effect) }}</p>
+  {% if plan.mode == "discard_update" %}
+  <ul>
+    <li>{{ t("portrait_plugin.effect.discard_remove_current" if plan.current_sha256 else "portrait_plugin.effect.discard_target_empty") }}</li>
+    {% if plan.staging %}<li>{{ t("portrait_plugin.effect.discard_remove_staged") }}</li>{% endif %}
+    {% if plan.rollback %}<li>{{ t("portrait_plugin.effect.discard_remove_backup") }}</li>{% endif %}
+  </ul>
+  {% endif %}
+  <table class="kv">
+    <tr><th>{{ t("portrait_plugin.folder") }}</th><td><code>{{ plan.root }}</code></td></tr>
+    <tr><th>{{ t("portrait_plugin.target") }}</th><td><code>{{ plan.target }}</code></td></tr>
+    {% if plan.staging %}<tr><th>{{ t("portrait_plugin.staging") }}</th><td><code>{{ plan.staging }}</code></td></tr>{% endif %}
+    {% if plan.preserved_staging %}
+    <tr><th>{{ t("portrait_plugin.preserved_staging") }}</th><td>
+      <code>{{ plan.preserved_staging }}</code><br><span class="muted small">{{ t("portrait_plugin.effect.discard_keep_staged") }}</span>
+    </td></tr>
+    {% endif %}
+    {% if plan.rollback %}<tr><th>{{ t("portrait_plugin.rollback") }}</th><td><code>{{ plan.rollback }}</code></td></tr>{% endif %}
+    <tr><th>{{ t("portrait_plugin.receipt") }}</th><td><code>{{ plan.receipt }}</code></td></tr>
+    <tr><th>{{ t("portrait_plugin.journal") }}</th><td><code>{{ plan.journal }}</code></td></tr>
+    <tr><th>{{ t("portrait_plugin.lock") }}</th><td><code>{{ plan.lock }}</code></td></tr>
+    <tr><th>{{ t("portrait_plugin.installed_file") }}</th><td>
+      {% if plan.current_sha256 %}
+      {{ t("portrait_plugin.file_identity", version=plan.current_version, size=plan.current_size) }}<br><code>{{ t("portrait_plugin.file_digest", sha256=plan.current_sha256) }}</code>
+      {% else %}{{ t("portrait_plugin.no_file") }}{% endif %}
+    </td></tr>
+    {% if plan.mode != "discard_update" or plan.offered_sha256 %}
+    <tr><th>{{ t("portrait_plugin.staged_file" if plan.mode == "discard_update" else "portrait_plugin.offered_file") }}</th><td>
+      {% if plan.offered_sha256 %}
+      {{ t("portrait_plugin.file_identity", version=plan.offered_version, size=plan.offered_size) }}<br><code>{{ t("portrait_plugin.file_digest", sha256=plan.offered_sha256) }}</code>
+      {% else %}{{ t("portrait_plugin.no_file") }}{% endif %}
+    </td></tr>
+    {% endif %}
+    {% if plan.rollback_sha256 %}
+    <tr><th>{{ t("portrait_plugin.backup_file") }}</th><td>
+      {{ t("portrait_plugin.file_identity", version=plan.rollback_version, size=plan.rollback_size) }}<br><code>{{ t("portrait_plugin.file_digest", sha256=plan.rollback_sha256) }}</code>
+    </td></tr>
+    {% endif %}
+  </table>
+  {% if plan.action != "uninstall" %}<p>{{ t("portrait_plugin.removal_scope") }}</p>{% endif %}
+  <p>{{ t("portrait_plugin.close_game") }}{% if plan.restart_required %} {{ t("portrait_plugin.restart") }}{% endif %}</p>
+  {% if plan.mode in ("normal", "resume") and plan.action in ("install", "update") %}
+  <p class="muted small">{{ t("portrait_plugin.antivirus") }}</p>
+  {% endif %}
+  <form method="post" action="/settings/portrait-plugin/confirm" class="buttons">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="preview_id" value="{{ plan.id }}">
+    <a class="button" href="/settings/advanced#portrait-plugin">{{ t("dash.queue.cancel") }}</a>
+    <button class="primary">{{ t("portrait_plugin.confirm." ~ plan.action) }}</button>
+  </form>
+</div>
+{% endblock %}

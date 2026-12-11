@@ -200,10 +200,17 @@ def test_only_outside_pages_open_in_the_web_browser() -> None:
     """Phase 17b: in the app's window a target="_blank" link opens the web browser; only the
     update's "What's new" and the What's new window's release notes (both on GitHub) may,
     Microsoft's Visual C++ runtime download where the card check misses it (BUG-012), and
-    AMD's compatibility list for the experimental AMD setup (FEAT-004)."""
+    AMD's compatibility list for the experimental AMD setup (FEAT-004), and the BepInEx
+    setup guide for the optional manager portrait plugin (BUG-022.6)."""
     templates = ROOT / "src" / "kitshot" / "web" / "templates"
     blank = {p.name for p in templates.glob("*.html") if "_blank" in p.read_text(encoding="utf-8")}
-    assert blank == {"_update.html", "base.html", "_guide.html", "hardware.html"}
+    assert blank == {
+        "_update.html",
+        "base.html",
+        "_guide.html",
+        "hardware.html",
+        "_portrait_plugin.html",
+    }
     for name, urls in (
         ("_guide.html", ["s.data.url"]),
         ("hardware.html", ["vc_runtime_url", "amd_url"]),

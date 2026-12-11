@@ -35,7 +35,7 @@ def test_defaults_load_into_typed_settings() -> None:
     assert s.cutoffs.scope == "all"
     assert s.cutoffs.everywhere["a_ca"] == 165
     assert s.cutoffs.my_club.academy_alumni is True
-    assert s.staff.include_human_manager is False
+    assert s.staff.include_human_manager is True
     assert s.facepacks.ignore_at_my_club is False
     assert s.groups.c.published_long_edge == 512
     assert s.age.b == ((15, "W02"), (19, "W04"), (25, "W07"), (29, "W09"))
@@ -75,14 +75,15 @@ def test_relative_data_dir_resolves_against_the_project() -> None:
     assert games is None or games.name == "games"
 
 
-def test_older_defaults_can_opt_in_to_manager_portraits(
+def test_older_defaults_draw_my_manager_and_can_opt_out(
     config_file: Path, conn: sqlite3.Connection
 ) -> None:
-    older = config_file.read_text(encoding="utf-8").replace("include_human_manager = false\n", "")
+    older = config_file.read_text(encoding="utf-8").replace("include_human_manager = true\n", "")
+    assert "include_human_manager" not in older
     config_file.write_text(older, encoding="utf-8")
-    assert load_settings(conn, config_file).staff.include_human_manager is False
-    set_override(conn, "staff.include_human_manager", True, config_file)
     assert load_settings(conn, config_file).staff.include_human_manager is True
+    set_override(conn, "staff.include_human_manager", False, config_file)
+    assert load_settings(conn, config_file).staff.include_human_manager is False
 
 
 def test_older_defaults_can_opt_in_to_unet_offload(
