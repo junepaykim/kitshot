@@ -215,6 +215,7 @@ def fixture(
         away_club_uid=away,
         home_team_slot=slots[0],
         away_team_slot=slots[1],
+        is_neutral_venue=None,
     )
 
 
@@ -443,16 +444,37 @@ def test_squad_reader_failure_preserves_staff_and_marks_team_type_unknown(
 def test_load_keeps_independent_appearance_fields_by_local_uid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from contextlib import nullcontext
+    from struct import pack
+
     from kitshot.datasource import fmsave_source
 
-    save = FakeSave()
+    birth_date = date(2008, 2, 29)
+    personality = Personality(*range(1, 9))
+
+    def person(uid: int, ordinal: int, hair: int, skin: int) -> bytes:
+        body = bytearray(30)
+        body[:4] = pack("<HH", 60, 2008)
+        body[6], body[8], body[14] = hair, skin, 7
+        body[22:30] = bytes(range(1, 9))
+        return body + pack("<III", ordinal, uid, uid)
+
+    first = person(4001, 12, 17, 4)
+    second = person(4002, 13, 255, 0)
+    records = NS(position_by_uid={1: 0, 2: 1}, pindexes=[11, 12], record_offsets=[0, len(first)])
+    save = FakeSave(people=True)
+    save.info.build = "27.2.0+2531741"
+    save.info.section_schemas = {"game_db": 4000}
+    save._context.player_records = lambda: records
+    monkeypatch.setattr(save._context, "section", lambda _: nullcontext(first + second))
+    monkeypatch.setattr(fmsave_source, "with_stadium_layout", lambda save, _: save)
     _patch_open(monkeypatch, save)
+    fields = {"birth_date": birth_date, "nation_id": 7, "personality": personality}
     monkeypatch.setattr(
         save,
         "players",
-        lambda: [fm_player(4002, uid=2), fm_player(4001, uid=1)],
+        lambda: [fm_player(4002, uid=2, **fields), fm_player(4001, uid=1, **fields)],
     )
-    monkeypatch.setattr(fmsave_source, "read_player_colours", lambda *_: {1: (17, 4), 2: (None, 0)})
     players = FmsaveDataSource().load(Path("Career.fm")).players
     assert [(p.unique_id, p.fm_hair_colour, p.fm_skin_tone) for p in players] == [
         (4002, None, 0),
@@ -888,29 +910,42 @@ def test_without_the_gender_table_the_people_stay_as_they_were(
 
 
 @pytest.mark.parametrize(
-    ("static_count", "human_count", "expect_news"),
-    [(1, 1, True), (0, 1, False), (2, 1, False), (1, 2, False)],
+    ("static_count", "human_count", "build", "news_schema", "expect_news", "pending"),
+    [
+        (1, 1, "27.1.0+2505117", 2964, True, False),
+        (1, 1, "27.1.1+2511875", 2964, True, False),
+        (0, 1, "27.1.1+2511875", 2964, False, False),
+        (2, 1, "27.1.1+2511875", 2964, False, False),
+        (1, 2, "27.1.1+2511875", 2964, False, False),
+        (1, 1, "27.1.1+2511875", 2976, False, False),
+        (1, 1, "27.2.0+2531741", 2976, True, True),
+        (1, 1, "27.2.0+2531741", 2964, False, False),
+        (1, 1, "27.2.0+2531742", 2976, False, False),
+    ],
 )
 def test_match_conference_snapshot_reads_news_only_for_a_vacancy_under_one_manager(
     monkeypatch: pytest.MonkeyPatch,
     static_count: int,
     human_count: int,
+    build: str,
+    news_schema: int,
     expect_news: bool,
+    pending: bool,
 ) -> None:
     import struct
 
     from support.people import db, outlet
 
     from kitshot.core.records import MatchConference
-    from kitshot.datasource import conference_recaps
+    from kitshot.datasource import conference_recaps, fmsave_source
 
     day = date(2026, 7, 13)
     save = FakeSave(people=True)
-    save.info.build = "27.1.1+2511875"
+    save.info.build = build
     save.info.time_slot = 12
     save.info.section_schemas = {
         "humans": 24,
-        "news": 2964,
+        "news": news_schema,
         "press_conference_manager": 10,
         "game_db": 4000,
     }
@@ -958,15 +993,16 @@ def test_match_conference_snapshot_reads_news_only_for_a_vacancy_under_one_manag
         finally:
             active.pop()
 
-    def decode(news, links, human, team, pcm):
+    def decode(news, links, human, team, pcm, *, allow_pending):
+        assert allow_pending is pending
         assert (news, links, human, team, pcm) == (b"news", {280913: 1, 280940: 2}, 135, 21, b"pcm")
         record = conference_recaps.Recap(
             0,
-            100,
+            None if pending else 100,
             day,
             9,
             day,
-            11,
+            13 if pending else 11,
             human,
             team,
             2,
@@ -983,6 +1019,7 @@ def test_match_conference_snapshot_reads_news_only_for_a_vacancy_under_one_manag
         return [record], []
 
     monkeypatch.setattr(conference_recaps, "read_recaps", decode)
+    monkeypatch.setattr(fmsave_source, "with_stadium_layout", lambda save, _: save)
     monkeypatch.setattr(save._context, "section", section)
     _patch_open(monkeypatch, save)
     snap = FmsaveDataSource().load(Path("Career.fm"))

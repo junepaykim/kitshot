@@ -25,7 +25,7 @@ _NO_ID = 0xFFFFFFFF
 @dataclass(frozen=True, slots=True)
 class Recap:
     offset: int
-    item_id: int
+    item_id: int | None
     date: date
     slot: int
     article_date: date
@@ -42,6 +42,11 @@ class Recap:
     reporters: tuple[int, ...]
     outlets: tuple[int, ...]
     fixture_descriptor: bytes
+    question_block: bytes = b""
+
+    @property
+    def publication_pending(self) -> bool:
+        return self.item_id is None
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +190,7 @@ def _questions(
 
 
 def _fixture(
-    news: bytes, context: int, block: int, team_id: int
+    news: bytes, context: int, block: int, team_id: int, *, allow_neutral: bool
 ) -> tuple[date | None, int | None, int, int | None, bytes]:
     fixture_date, _ = _stamp(news, context + 19)
     # The item context carries a first-team fixture descriptor or its empty form.
@@ -204,7 +209,7 @@ def _fixture(
     ):
         fixture_date = None
     elif (
-        side not in (1, 2)
+        side not in ((1, 2, 3) if allow_neutral else (1, 2))
         or fixture_date == date(1900, 1, 1)
         or fixture_team != team_id
         or stage == _NO_ID
@@ -237,6 +242,8 @@ def _at_trailer(
     team_id: int,
     press_manager: bytes,
     tail: int,
+    *,
+    allow_pending: bool,
 ) -> Recap | UnreadableRecap:
     # The human/first-team trailer ends this candidate. The typed article prefix must
     # lead to the same complete question block in the conference history section.
@@ -250,21 +257,27 @@ def _at_trailer(
             day, slot = _stamp(news, block + 38)
         except _Unverified:
             continue
-        item_id = _u32(news, head + 6)
-        if not item_id or day != article_date or article_slot < slot:
+        item_id = _u32(news, head + 6) or None
+        if (item_id is None and not allow_pending) or day != article_date or article_slot < slot:
             continue
-        if press_manager.find(news[block : tail + 34]) < 0:
+        question_block = news[block : tail + 34]
+        if press_manager.find(question_block) < 0:
             continue
         kind = news[tail + 31]
+        serial = _u32(news, tail + 23)
         try:
+            # Without an article ID, the history serial must identify the saved event.
+            if item_id is None and serial in (0, _NO_ID):
+                raise _Unverified("pending conference has no verified history serial")
             reporters, spoken_outlets = _questions(news, block, tail, reporter_outlets)
             if spoken_outlets != outlet_list:
                 raise _Unverified("outlet list differs from speakers")
             fixture_date, stage, side, opponent, descriptor = _fixture(
-                news, context, block, team_id
+                news, context, block, team_id, allow_neutral=allow_pending
             )
         except _Unverified as err:
-            candidates.append(UnreadableRecap(kind, day, slot, f"item {item_id}: {err}"))
+            label = "pending article" if item_id is None else f"item {item_id}"
+            candidates.append(UnreadableRecap(kind, day, slot, f"{label}: {err}"))
             continue
         candidates.append(
             Recap(
@@ -278,7 +291,7 @@ def _at_trailer(
                 team_id,
                 kind,
                 _u32(news, tail + 8),
-                _u32(news, tail + 23),
+                serial,
                 fixture_date,
                 stage,
                 side,
@@ -286,6 +299,7 @@ def _at_trailer(
                 reporters,
                 outlet_list,
                 descriptor,
+                question_block,
             )
         )
     if len(candidates) == 1:
@@ -299,6 +313,8 @@ def _damaged_ownership(
     press_manager: bytes,
     human: bytes,
     team_id: int,
+    *,
+    allow_pending: bool,
 ) -> list[UnreadableRecap]:
     """Check surviving article bodies when corruption hides the usual news trailer.
 
@@ -328,7 +344,7 @@ def _damaged_ownership(
     at = 0
     while (head := news.find(b"\xdc\x00", at)) >= 0:
         at = head + 2
-        if head + 10 > len(news) or not _u32(news, head + 6):
+        if head + 10 > len(news) or (not allow_pending and not _u32(news, head + 6)):
             continue
         try:
             article_date, article_slot = _stamp(news, head + 2)
@@ -368,9 +384,12 @@ def read_recaps(
     human_ref: int,
     team_id: int,
     press_manager: bytes,
+    *,
+    allow_pending: bool = False,
 ) -> tuple[list[Recap], list[UnreadableRecap]]:
     """Read owned completed items and report uncertain evidence for the same team.
 
+    Enable pending articles and neutral descriptors only for the verified 27.2 profile.
     When an attributed copy lacks a valid clock, header or matching history block,
     callers cannot determine whether it was among the latest eligible conferences.
     """
@@ -387,10 +406,20 @@ def read_recaps(
         if tail + 34 > len(news) or news[tail + 12]:
             failures.append(UnreadableRecap(None, None, None, "invalid recap trailer"))
             continue
-        result = _at_trailer(news, reporter_outlets, human_ref, team_id, press_manager, tail)
+        result = _at_trailer(
+            news,
+            reporter_outlets,
+            human_ref,
+            team_id,
+            press_manager,
+            tail,
+            allow_pending=allow_pending,
+        )
         if isinstance(result, UnreadableRecap):
             failures.append(result)
         else:
             rows.append(result)
-    failures.extend(_damaged_ownership(news, press_manager, human, team_id))
+    failures.extend(
+        _damaged_ownership(news, press_manager, human, team_id, allow_pending=allow_pending)
+    )
     return rows, failures

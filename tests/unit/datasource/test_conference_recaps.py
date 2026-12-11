@@ -9,7 +9,7 @@ from kitshot.datasource.conference_recaps import read_recaps
 
 _HUMAN = 23175
 _TEAM = 884
-_OUTLETS = {6751: 22, 6895: 36}
+_OUTLETS = {6751: 22, 6895: 36, 6732: 11}
 _DAY = date(2028, 2, 15)
 
 
@@ -23,14 +23,17 @@ def _recap(
     count: int | None = None,
     fixture_team: int = _TEAM,
     kind: int = 1,
+    item_id: int = 973,
+    side: int = 2,
+    serial: int = 173,
 ) -> tuple[bytes, bytes]:
     outlets = tuple(dict.fromkeys(outlet for outlet, _ in reporters))
     header = bytearray(27)
     header[:2] = b"\xdc\x00"
     header[2:6] = _stamp(14)
-    struct.pack_into("<I", header, 6, 973)
+    struct.pack_into("<I", header, 6, item_id)
     context = bytearray(72)
-    context[18:38] = struct.pack("<B4sIHIBI", 1, _stamp(22), 78, 2, fixture_team, 0, 391)
+    context[18:38] = struct.pack("<B4sIHIBI", 1, _stamp(22), 78, side, fixture_team, 0, 391)
     media = (
         bytes([0, 0, 16])
         + struct.pack("<I", len(outlets))
@@ -49,7 +52,7 @@ def _recap(
     tail = bytearray(34)
     struct.pack_into("<III", tail, 0, _HUMAN, _HUMAN, 3)
     struct.pack_into("<I", tail, 13, _TEAM)
-    struct.pack_into("<I", tail, 23, 173)
+    struct.pack_into("<I", tail, 23, serial)
     tail[31] = kind
     shared = bytes(block + tail)
     return bytes(header + context + media) + shared, shared
@@ -63,6 +66,8 @@ def test_preserves_counted_questions_and_feed_copies() -> None:
     for row in rows:
         assert (row.date, row.slot, row.article_date, row.article_slot) == (_DAY, 13, _DAY, 14)
         assert (row.item_id, row.kind, row.serial) == (973, 1, 173)
+        assert not row.publication_pending
+        assert row.question_block == history
         assert (row.stage_id, row.side, row.opponent_id) == (78, 2, 391)
         assert row.reporters == (6751, 6895, 6751)
         assert row.outlets == (22, 36)
@@ -114,3 +119,62 @@ def test_retained_body_with_damaged_ownership_interrupts_its_window(field) -> No
     # A block found only in history, or a matching body without an article heading,
     # does not indicate a surviving news recap.
     assert read_recaps(history[:-34], _OUTLETS, _HUMAN, _TEAM, history) == ([], [])
+
+
+def test_pending_completed_recap_preserves_event_and_article_fields() -> None:
+    news, history = _recap(item_id=0, side=3, reporters=((22, 6751), (36, 6895), (11, 6732)))
+    assert not read_recaps(news, _OUTLETS, _HUMAN, _TEAM, history)[0]
+    rows, failures = read_recaps(news, _OUTLETS, _HUMAN, _TEAM, history, allow_pending=True)
+    assert not failures
+    (row,) = rows
+    assert row.item_id is None and row.publication_pending
+    assert (row.date, row.slot, row.article_date, row.article_slot) == (_DAY, 13, _DAY, 14)
+    assert (row.human_ref, row.team_id, row.kind, row.serial) == (_HUMAN, _TEAM, 1, 173)
+    assert (row.fixture_date, row.stage_id, row.side, row.opponent_id) == (_DAY, 78, 3, 391)
+    assert row.reporters == (6751, 6895, 6732)
+    assert row.outlets == (22, 36, 11)
+    assert row.question_block == history
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"count": 2},
+        {"reporters": ((36, 6751),)},
+        {"count": 0},  # An invitation without recorded answers.
+    ],
+)
+def test_pending_item_requires_answered_questions_and_reciprocal_employers(changes) -> None:
+    news, history = _recap(item_id=0, side=3, **changes)
+    rows, failures = read_recaps(news, _OUTLETS, _HUMAN, _TEAM, history, allow_pending=True)
+    assert not rows
+    assert [(f.date, f.slot, f.kind) for f in failures] == [(_DAY, 13, 1)]
+
+
+def test_pending_item_requires_exact_pcm_and_owner() -> None:
+    news, history = _recap(item_id=0, side=3)
+    for human, team in ((_HUMAN + 1, _TEAM), (_HUMAN, _TEAM + 1)):
+        assert read_recaps(news, _OUTLETS, human, team, history, allow_pending=True) == ([], [])
+    invitation = b"\xdd" + news[1:]
+    assert not read_recaps(invitation, _OUTLETS, _HUMAN, _TEAM, history, allow_pending=True)[0]
+    for changed in (b"", history[:-1], history[:-1] + b"\x01"):
+        rows, failures = read_recaps(news, _OUTLETS, _HUMAN, _TEAM, changed, allow_pending=True)
+        assert not rows
+        assert [(f.date, f.slot, f.kind) for f in failures] == [(None, None, None)]
+    rows, failures = read_recaps(news[:-34], _OUTLETS, _HUMAN, _TEAM, history, allow_pending=True)
+    assert not rows
+    assert [(f.date, f.slot, f.kind) for f in failures] == [(_DAY, 13, 1)]
+
+
+@pytest.mark.parametrize("serial", [0, 0xFFFFFFFF])
+def test_pending_item_requires_a_verified_history_serial(serial: int) -> None:
+    news, history = _recap(item_id=0, serial=serial)
+    rows, failures = read_recaps(news, _OUTLETS, _HUMAN, _TEAM, history, allow_pending=True)
+    assert not rows
+    assert [(f.date, f.slot, f.kind) for f in failures] == [(_DAY, 13, 1)]
+    assert "no verified history serial" in failures[0].reason
+
+    news, history = _recap(serial=serial)
+    rows, failures = read_recaps(news, _OUTLETS, _HUMAN, _TEAM, history)
+    assert not failures
+    assert [r.serial for r in rows] == [serial]

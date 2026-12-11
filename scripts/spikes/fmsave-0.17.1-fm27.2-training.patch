@@ -1,0 +1,47 @@
+diff --git a/src/fmsave/_layouts/__init__.py b/src/fmsave/_layouts/__init__.py
+--- a/src/fmsave/_layouts/__init__.py
++++ b/src/fmsave/_layouts/__init__.py
+@@ -2637,8 +2637,15 @@
+ def _build_modules() -> tuple[_BuildModule, ...]:
+-    from fmsave._layouts import fm26_26_1_0, fm26_26_3_2, fm27_27_0_0, fm27_27_1_0, fm27_27_1_1
+-
+-    return (fm26_26_3_2, fm26_26_1_0, fm27_27_0_0, fm27_27_1_0, fm27_27_1_1)
++    from fmsave._layouts import (
++        fm26_26_1_0,
++        fm26_26_3_2,
++        fm27_27_0_0,
++        fm27_27_1_0,
++        fm27_27_1_1,
++        fm27_27_2_0,
++    )
++
++    return (fm26_26_3_2, fm26_26_1_0, fm27_27_0_0, fm27_27_1_0, fm27_27_1_1, fm27_27_2_0)
+-
+-
++
++
+ def registered_layouts() -> tuple[LayoutEntry, ...]:
+     return tuple(entry for module in _build_modules() for entry in module.LAYOUTS)
+diff --git a/src/fmsave/_layouts/fm27_27_2_0.py b/src/fmsave/_layouts/fm27_27_2_0.py
+new file mode 100644
+--- /dev/null
++++ b/src/fmsave/_layouts/fm27_27_2_0.py
+@@ -0,0 +1,18 @@
++"""Training and mentoring layout for FM27 27.2.0+2531741."""
++
++from dataclasses import replace
++
++from fmsave._layouts import LayoutEntry, fm27_27_0_0
++
++BUILD = "27.2.0+2531741"
++KNOWN_BUILDS: tuple[str, ...] = ()
++
++# The weekly record grows by one byte. Each team's post-week tail also grows
++# by one byte immediately before the mentoring-group count.
++TRAINING = replace(
++    fm27_27_0_0.TRAINING,
++    week_lead_byte=0x0C,
++    week_record_fixed_bytes=81,
++    block_tail_bytes=33,
++)
++LAYOUTS = (LayoutEntry("training_man", 32, BUILD, TRAINING),)

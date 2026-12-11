@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 import pytest
 from support.fmsave import UID_MAP, coded, fm_staff
 
+from kitshot.core.outfits import youth_coach_only
 from kitshot.core.records import Appointment
 from kitshot.datasource.fmsave_source import convert_staff
 from kitshot.datasource.staff_squads import own_team_types, read_team_types
@@ -53,8 +54,9 @@ def test_ambiguous_wrong_owner_unframed_and_malformed_teams_stay_unresolved():
     assert own_team_types(db, 25, set(range(704, 711))) == {}
 
 
-def test_public_adapter_validates_game_schema_build_and_own_team_index():
-    info = NS(game="FM27", build="27.1.1+2511875", section_schemas={"game_db": 4000})
+@pytest.mark.parametrize("build", ["27.1.1+2511875", "27.2.0+2531741"])
+def test_public_adapter_validates_game_schema_build_and_own_team_index(build):
+    info = NS(game="FM27", build=build, section_schemas={"game_db": 4000})
     teams = [
         NS(team_id=100, club_uid=5, slot=0, is_affiliate=False),
         NS(team_id=101, club_uid=5, slot=1, is_affiliate=False),
@@ -71,7 +73,25 @@ def test_public_adapter_validates_game_schema_build_and_own_team_index():
     )
     ctx = NS(club_index=lambda: index, section=lambda name: nullcontext(db))
     save = NS(info=info, _context=ctx)
-    assert read_team_types(save, 5) == {100: 0, 101: 12}
+    team_types = read_team_types(save, 5)
+    assert team_types == {100: 0, 101: 12}
+    first, junior = convert_staff(
+        [
+            fm_staff(123, job=coded("COACH"), team_id=100, team_slot=0),
+            fm_staff(124, job=coded("COACH"), team_id=101, team_slot=1),
+        ],
+        UID_MAP,
+        10,
+        None,
+        team_types=team_types,
+    )
+    assert first.appointments == (Appointment("coach", 0, 0),)
+    assert junior.appointments == (Appointment("coach", 1, 12),)
+    assert youth_coach_only(first, 1010) is False
+    assert youth_coach_only(junior, 1010) is True
+    index.uid_by_club_index[27] = 5
+    assert read_team_types(save, 5) == {}
+    del index.uid_by_club_index[27]
     assert read_team_types(save, 13) == {}
     info.section_schemas["game_db"] = 4001
     assert read_team_types(save, 5) == {}

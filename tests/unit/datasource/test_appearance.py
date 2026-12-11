@@ -40,9 +40,15 @@ def test_player_colours(db: bytes, expected: tuple[int | None, int | None]) -> N
     assert player_colours(db, 0, len(db), 30, 5678, BIRTHDAY, 7, PERSONALITY) == expected
 
 
-def test_read_selected_players_in_unrelated_order_with_partial_or_ambiguous_records() -> None:
+@pytest.mark.parametrize(
+    "build",
+    ["27.0.0+2486695", "27.0.1+2503222", "27.1.0+2505117", "27.1.1+2511875", "27.2.0+2531741"],
+)
+def test_read_selected_players_in_unrelated_order_with_partial_or_ambiguous_records(
+    build: str,
+) -> None:
     first = person(18, 19) + pack("<III", 21, 4567, 4567)
-    second = person(15, 7) + HEADER
+    second = person(15, 0) + HEADER
     db = first + second
     records = NS(
         position_by_uid={6001: 0, 7500: 1},
@@ -50,21 +56,31 @@ def test_read_selected_players_in_unrelated_order_with_partial_or_ambiguous_reco
         record_offsets=[0, len(first)],
     )
     source = NS(
-        info=NS(game="FM27", build="27.1.0+2505117", section_schemas={"game_db": 4000}),
+        info=NS(game="FM27", build=build, section_schemas={"game_db": 4000}),
         _context=NS(section=lambda name: nullcontext(db), player_records=lambda: records),
     )
     fields = {"birth_date": BIRTHDAY, "nation_id": 7, "personality": Personality(*PERSONALITY)}
     a = NS(uid=6001, unique_id=4567, **fields)
     b = NS(uid=7500, unique_id=5678, **fields)
-    assert read_player_colours(source, [b, a]) == {6001: (18, 19), 7500: (15, 7)}
-    assert read_player_colours(source, [b]) == {7500: (15, 7)}
+    assert read_player_colours(source, [b, a]) == {6001: (18, 19), 7500: (15, 0)}
+    assert read_player_colours(source, [b]) == {7500: (15, 0)}
     # The reader omits ambiguous UIDs from its lookup, but retains their record offsets.
     del records.position_by_uid[7500]
     assert read_player_colours(source, [a, b]) == {6001: (18, 19)}
+    a.unique_id = 4568
+    assert read_player_colours(source, [a]) == {}
+    a.unique_id = 4567
+    a.birth_date = None
+    assert read_player_colours(source, [a]) == {}
+    a.birth_date = BIRTHDAY
     a.nation_id = 6
     assert read_player_colours(source, [a]) == {}
     a.nation_id = 7
     a.personality = Personality(*reversed(PERSONALITY))
     assert read_player_colours(source, [a]) == {}
+    a.personality = Personality(*PERSONALITY)
+    source.info.section_schemas["game_db"] = 4001
+    assert read_player_colours(source, [a]) == {}
+    source.info.section_schemas["game_db"] = 4000
     source.info.build = "27.2.0+unknown"
     assert read_player_colours(source, [a, b]) == {}

@@ -7,7 +7,13 @@ import struct
 from collections.abc import Mapping
 from typing import Any
 
-_BUILDS = {"27.0.0+2486695", "27.0.1+2503222", "27.1.0+2505117", "27.1.1+2511875"}
+_BUILDS = {
+    "27.0.0+2486695",
+    "27.0.1+2503222",
+    "27.1.0+2505117",
+    "27.1.1+2511875",
+    "27.2.0+2531741",
+}
 # Team types named in the installed Editor's db enums.xml (tmty).
 _EDITOR_TYPES = frozenset({0, 1, 3, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 30, 33, 36, 37})
 _FOOTER = struct.Struct("<III")

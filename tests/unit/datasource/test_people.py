@@ -5,6 +5,7 @@ Made-up bytes laid out as docs/research.md section 9 found them in real saves.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -23,6 +24,8 @@ from support.people import (
     u32,
 )
 
+from kitshot.datasource.conference_source import reporter_links
+from kitshot.datasource.fmsave_source import convert_outlets
 from kitshot.datasource.people import (
     MISSING,
     PERSONAL_ASSISTANT_ROLE,
@@ -85,14 +88,12 @@ def test_press_officers_of_my_club_only() -> None:
     assert press_officers(db(), [], **SIZES) == []
 
 
-def test_media_table_walks_both_ways_from_largest_linked_index() -> None:
-    rows = (
-        outlet(0, (280102,), clubs=(9, 10), mapc=0)
-        + outlet(1)
-        + outlet(2, (280105,), competitions=(12,))
-        + outlet(3)
-        + u32(4)
-    )
+@pytest.mark.parametrize("unequal_club_pair", [False, True])
+def test_media_table_walks_both_ways_from_largest_linked_index(unequal_club_pair) -> None:
+    first = outlet(0, (280102,), clubs=(9, 10, 11), competitions=(14,), mapc=0)
+    if unequal_club_pair:
+        first = first.replace(u32(11) * 2, u32(11) + u32(15))
+    rows = first + outlet(1) + outlet(2, (280105,), competitions=(12,)) + outlet(3) + u32(4)
     records = journalist(101, 0, 0, outlet_ref=1) + journalist(104, 1, 1, outlet_ref=3)
     # A copy of the anchor ref in the prefix is unrelated. The unlinked person is valid.
     db = u32(280105) + rows + records + journalist(105, 1, 0) + bytes(300)
@@ -108,17 +109,39 @@ def test_media_table_walks_both_ways_from_largest_linked_index() -> None:
 
     table = media_sources(AnchorCheck(db), found)
     assert table is not None and [r.index for r in table] == [0, 1, 2, 3]
-    assert (table[0].clubs, table[0].attends_press_conferences) == ((9, 10), False)
+    expected_clubs = (9, 10) if unequal_club_pair else (9, 10, 11)
+    assert (table[0].clubs, table[0].attends_press_conferences) == (expected_clubs, False)
+    assert (table[0].competitions, table[0].reporter_refs) == ((14,), (280102,))
     assert (table[2].competitions, table[2].reporter_refs, table[2].attends_press_conferences) == (
         (12,),
         (280105,),
         True,
     )
 
+    links = reporter_links(found, table)
+    assert links == (
+        {280102: 1, 280105: 3},
+        {j.local_id + 1: j.game_unique_id for j in found},
+    )
+    converted = convert_outlets(table, found, {12: 120, 14: 140}, frozenset({9, 10, 11, 15}))
+    assert converted is not None
+    assert converted[0].clubs == expected_clubs
+    assert converted[0].competitions == (140,)
+    assert converted[0].reporters == (found[0].game_unique_id,)
+    assert not converted[0].attends_press_conferences
+    assert reporter_links(found, [replace(table[0], reporter_refs=()), *table[1:]]) is None
+    duplicate = replace(table[0], reporter_refs=(280102, 280102))
+    assert reporter_links(found, [duplicate, *table[1:]]) is None
+    assert reporter_links([*found, found[0]], table) is None
+
 
 @pytest.mark.parametrize(
     "rows",
     [
+        outlet(0, (280102,), clubs=(9,)).replace(u32(1) + u32(9) * 2, u32(2001) + u32(9) * 2)
+        + outlet(1)
+        + outlet(2, (280105,))
+        + u32(3),  # malformed club-pair count
         outlet(0, (280102,)) + outlet(2, (280105,)) + u32(3),  # missing predecessor
         outlet(0) + outlet(1) + outlet(2, (280105,)) + u32(3),  # non-reciprocal lower link
         outlet(0, (280102,)) + outlet(1, mapc=2) + outlet(2, (280105,)) + u32(3),

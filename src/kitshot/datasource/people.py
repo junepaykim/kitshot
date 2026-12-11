@@ -308,9 +308,9 @@ def _outlet_at(db: bytes, start: int, limit: int) -> _OutletRow | None:
         n2 = count(500)
         at += 4 * n2 + 4
         pairs = ids(2 * count(2000))
-        clubs = pairs[::2]
-        if clubs != pairs[1::2]:
-            return None
+        # Both fields must agree to establish coverage. The counted pair still
+        # occupies the same space when its club association is unresolved.
+        clubs = tuple(a for a, b in zip(pairs[::2], pairs[1::2]) if a == b)
         at += 6
         reporters = db[at]
         at += 1
