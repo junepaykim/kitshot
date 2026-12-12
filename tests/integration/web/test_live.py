@@ -6,11 +6,15 @@ Starlette's test client reads a response to its end, so these streams are made s
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import sqlite3
+import threading
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing
+from contextvars import ContextVar
 from itertools import chain, repeat
 from pathlib import Path
 from unittest.mock import Mock
@@ -18,12 +22,15 @@ from unittest.mock import Mock
 import pytest
 from factories import NEWGEN, RIVAL, player, snapshot, staff_member
 from fastapi.testclient import TestClient
+from support.paths import ROOT, TESTS
 from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
 
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import settings_history
 from kitshot.pipeline.sync import run_sync
+from kitshot.platform.procs import run_quiet
+from kitshot.runtime.composition import ServerThread
 from kitshot.runtime.contracts import SyncControl, SyncStatus
 from kitshot.runtime.worker_service import WorkerService
 from kitshot.web import live
@@ -230,9 +237,103 @@ def test_the_clocks_tick_in_the_page(setup: tuple[TestClient, WorkerService]) ->
     home = client.get("/").text
     core = client.get(re.search(r'src="(/static/app-core\.js[^"]*)"', home)[1]).text
     live_js = client.get(re.search(r'src="(/static/app-live\.js[^"]*)"', home)[1]).text
-    assert 'new EventSource("/events")' in live_js
+    assert 'new EventSource("/events?view=1")' in live_js
     assert '"[data-since] [data-elapsed]"' in core and '"[data-done-in]"' in core
     assert 'querySelectorAll("[data-elapsed], [data-done-in]")' in live_js  # key() blanks them
     assert "new Intl.DateTimeFormat(LANG, shown)" in core
     assert "progress[data-since]" not in core + live_js
-    assert "setInterval(refresh, 3000)" in live_js  # only without EventSource
+
+
+def test_live_and_cutout_scripts_in_a_view() -> None:
+    # Mandatory: a missing Node executable must fail the gate.
+    run_quiet(
+        ["node", str(TESTS / "integration/web/live_visibility.js")],
+        cwd=ROOT,
+        check=True,
+        timeout=30,
+    )
+
+
+def test_view_snapshot_matches_the_page_and_stream(setup: tuple[TestClient, WorkerService]) -> None:
+    client, _ = setup
+    page = client.get("/settings").text
+    state = client.get("/events?view=1&once=1").json()
+    assert f'data-view-career="{state["status"]["career"]}"' in page
+    assert state == dict(events(client.get("/events?view=1").text))
+    assert "career" not in dict(events(client.get("/events").text))["status"]
+
+
+def test_loopback_disconnect_stops_only_its_own_snapshots(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = synced(config_file, [player(1001)])
+    worker = fake_worker(config_file, db_path)
+    app = create_app(AppContext(db_path, config_file, worker))
+    consumer = ContextVar("consumer")
+    counts: Counter[str] = Counter()
+    settled = threading.Event()
+    changed = threading.Condition()
+    read_snapshot = live.snapshot
+
+    class IdentifyStream:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            label = dict(scope.get("headers", [])).get(b"x-test-view", b"").decode()
+            consumer.set(label)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                if label == "hidden":
+                    settled.set()
+
+    def counted(ctx, conn, extra):
+        parts = read_snapshot(ctx, conn, extra)
+        with changed:
+            counts[consumer.get()] += 1
+            changed.notify_all()
+        return parts
+
+    app.add_middleware(IdentifyStream)
+    monkeypatch.setattr(live, "snapshot", counted)
+    monkeypatch.setattr(live, "STREAM_SECONDS", 60)
+    server = ServerThread(app, "127.0.0.1", 0)
+    server.start()
+    port = server.server.servers[0].sockets[0].getsockname()[1]
+
+    def open_view(label):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        connection.request("GET", "/events?view=1", headers={"X-Test-View": label})
+        stream = connection.getresponse()
+        assert stream.status == 200
+        return connection, stream
+
+    try:
+        hidden, hidden_stream = open_view("hidden")
+        visible, visible_stream = open_view("visible")
+        with closing(visible), closing(visible_stream):
+            with closing(hidden), closing(hidden_stream):
+                assert hidden_stream.readline().startswith(b"retry:")
+                with changed:
+                    assert changed.wait_for(
+                        lambda: min(counts["hidden"], counts["visible"]) >= 2, 5
+                    )
+            assert settled.wait(5)
+            with changed:
+                stopped, active = counts["hidden"], counts["visible"]
+                assert changed.wait_for(lambda: counts["visible"] >= active + 4, 5)
+                assert counts["hidden"] == stopped
+            worker.step()
+            saw_change = False
+            while line := visible_stream.readline():
+                if line.startswith(b"data:") and json.loads(line[5:]).get("state") == "running":
+                    saw_change = True
+                    break
+            assert saw_change
+            server.stop()
+            visible_stream.read()  # EOF from Quit, without waiting for the socket timeout.
+            assert not server.running
+    finally:
+        if server.running:
+            server.stop()

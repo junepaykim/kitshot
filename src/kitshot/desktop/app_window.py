@@ -108,6 +108,9 @@ class AppWindow:
         self._on_hide = on_hide
         self._icon = icon
         self._closing_for_good = False
+        self._visible = not hidden
+        self._loaded = False
+        self._visibility_lock = threading.Lock()
         self.window = webview.create_window(
             TITLE,
             url,
@@ -120,8 +123,28 @@ class AppWindow:
             zoomable=True,
         )
         self.window.events.closing += self._on_closing
+        self.window.events.loaded += self._page_loaded
         if os.name == "nt" and not hidden:
             self.window.events.before_show += startup_screen.cover_until_loaded
+
+    def _page_loaded(self) -> None:
+        """Replay the current native state on each navigation, including hidden startup."""
+        with self._visibility_lock:
+            self._loaded = True
+            self._notify_visibility()
+
+    def _notify_visibility(self) -> None:
+        """A new hosted document waits for its first boolean; repeated signals are safe."""
+        if self._loaded:
+            value = "true" if self._visible else "false"
+            try:
+                self.window.run_js(
+                    f"window.kitshotNativeVisible = {value};"
+                    "window.dispatchEvent(new CustomEvent('kitshot:native-visibility', "
+                    "{detail: window.kitshotNativeVisible}));"
+                )
+            except Exception as exc:  # noqa: BLE001 - navigation may discard the old document
+                logger.warning("window: could not deliver visibility: %s", exc)
 
     def _on_closing(self) -> bool:
         """The window's close button: hide it (False keeps it), unless quitting."""
@@ -139,14 +162,20 @@ class AppWindow:
 
     def show(self) -> None:
         try:
-            self.window.show()
-            self.window.restore()
+            with self._visibility_lock:
+                self.window.show()
+                self._visible = True
+                self._notify_visibility()
+                self.window.restore()
         except Exception as exc:  # noqa: BLE001 - the window may be going away
             logger.warning("window: could not show it: %s", exc)
 
     def hide(self) -> None:
         try:
-            self.window.hide()
+            with self._visibility_lock:
+                self.window.hide()
+                self._visible = False
+                self._notify_visibility()
         except Exception as exc:  # noqa: BLE001 - the window may be going away
             logger.warning("window: could not hide it: %s", exc)
 

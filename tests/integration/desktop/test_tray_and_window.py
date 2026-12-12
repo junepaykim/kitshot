@@ -195,8 +195,11 @@ class FakeEvent:
 class FakeWindow:
     def __init__(self, **kw: Any) -> None:
         self.kw = kw
-        self.events = SimpleNamespace(closing=FakeEvent(), before_show=FakeEvent())
+        self.events = SimpleNamespace(
+            closing=FakeEvent(), before_show=FakeEvent(), loaded=FakeEvent()
+        )
         self.calls: list[str] = []
+        self.scripts: list[str] = []
         self.dialog_answer: Any = None
         self.closed = threading.Event()
 
@@ -213,6 +216,9 @@ class FakeWindow:
         self.calls.append("destroy")
         if self.events.closing.fire():
             self.closed.set()
+
+    def run_js(self, script: str) -> None:
+        self.scripts.append(script)
 
     def create_file_dialog(self, kind: Any, directory: str = "") -> Any:
         self.calls.append(f"dialog {kind} {directory!r}")
@@ -305,3 +311,32 @@ def test_an_older_pywebview_names_the_folder_dialog_differently() -> None:
     assert webview.window is not None
     webview.window.dialog_answer = "/home/me/fm"
     assert win.browse(None) == "/home/me/fm"
+
+
+def test_native_visibility_replays_on_load_and_follows_the_window() -> None:
+    for hidden in (True, False):
+        win = AppWindow("http://127.0.0.1:8765/", hidden=hidden, webview=FakeWebview())
+        fake = win.window
+        fake.events.loaded.fire()
+        assert fake.scripts == [visibility_signal(not hidden)]
+        win.hide()
+        fake.events.loaded.fire()  # navigation while hidden, before the page can subscribe
+        win.show()
+        win.show()
+        assert fake.scripts[1:] == [visibility_signal(v) for v in (False, False, True, True)]
+        win.destroy()
+        assert fake.closed.is_set()
+
+    win = AppWindow("http://127.0.0.1:8765/", webview=FakeWebview())
+    win.hide()  # first hide precedes even the first document
+    assert win.window.scripts == []
+    win.window.events.loaded.fire()
+    assert win.window.scripts == [visibility_signal(False)]
+
+
+def visibility_signal(visible: bool) -> str:
+    return (
+        f"window.kitshotNativeVisible = {'true' if visible else 'false'};"
+        "window.dispatchEvent(new CustomEvent('kitshot:native-visibility', "
+        "{detail: window.kitshotNativeVisible}));"
+    )

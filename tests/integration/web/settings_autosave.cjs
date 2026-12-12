@@ -211,6 +211,10 @@ function page({ storage = new Map(), hash = "", club = null, models = null } = {
   const requests = [];
   const window = { addEventListener() {}, confirm: () => true };
   const fetch = (url, options) => new Promise((resolve, reject) => {
+    if (url === "/events?view=1&once=1") {
+      resolve({ ok: true, json: async () => ({}) });
+      return;
+    }
     const values = Object.fromEntries(options.body);
     requests.push({
       values, reject,
@@ -223,7 +227,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null } = {
   class FormData extends Map { append(key, value) { this.set(key, value); } }
   const sessionStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => { storage.set(k, v); } };
   const context = vm.createContext({
-    window, document, fetch, FormData, CSS: { escape: (s) => s }, setInterval() {}, setTimeout(fn) { timers.push(fn); }, sessionStorage,
+    window, document, fetch, FormData, AbortController, CSS: { escape: (s) => s }, setInterval() {}, setTimeout(fn) { timers.push(fn); }, sessionStorage,
     location: { pathname: "/settings/advanced", hash, reload() { reloads++; } },
   });
   for (const scriptPath of process.argv.slice(2)) {

@@ -1,6 +1,30 @@
 // Kitshot live updates: SSE stream, section diffing, sidebar sync, and initial clock/time pass.
 "use strict";
 
+// WebView2 can report a visible document even after its native window hides. Wait for the
+// host's loaded signal on each new document. A normal browser only needs its own lifecycle.
+const kitshotView = (() => {
+  let nativeVisible = window.kitshotNativeVisible ?? !window.chrome?.webview;
+  let away = false;
+  const visible = () => nativeVisible && !document.hidden && !away;
+  let last = visible();
+  const listeners = [];
+  function changed() {
+    if (last === visible()) return;
+    last = visible();
+    listeners.forEach((listen) => listen(last));
+  }
+  window.addEventListener("kitshot:native-visibility", (event) => {
+    if (typeof event.detail !== "boolean") return;
+    nativeVisible = event.detail;
+    changed();
+  });
+  document.addEventListener("visibilitychange", changed);
+  window.addEventListener("pagehide", () => { away = true; changed(); });
+  window.addEventListener("pageshow", () => { away = false; changed(); });
+  return { visible, observe(listen) { listeners.push(listen); listen(last); } };
+})();
+
 // Live pages (Phase 12d). The server says when a part of the page has changed (server-sent
 // events from /events, one topic per part: "status" on the dashboard, "log" on the Log page);
 // the page then fetches that part again. The sidebar's card, dots and review count follow on
@@ -13,9 +37,9 @@
     const mark = box && box.querySelector("[data-career]");
     return mark ? mark.dataset.career : null;
   };
-  let busy = false;
-  let again = false;
-  let stale = false;
+  let session = null;
+  let applied = box?.dataset.rev;
+  let reloading = false;
 
   // A part comes back as sections with ids. A section the server sends as it did last time
   // keeps its elements, so no picture in it is drawn again; the latest pictures keep theirs
@@ -28,25 +52,35 @@
   const sent = new Map();
   if (box) Array.from(box.children).forEach((el) => { if (el.id) sent.set(el.id, key(el)); });
 
-  async function refresh() {
-    if (!box) return;
-    if (document.hidden) { stale = true; return; }
-    if (busy) { again = true; return; }
-    busy = true;
+  async function refresh(owner, revision) {
+    if (!box || session !== owner || reloading) return;
+    if (owner.busy) {
+      if (revision === undefined || revision !== owner.requested) owner.again = true;
+      owner.requested = revision;
+      return;
+    }
+    owner.busy = true;
+    owner.requested = revision;
     try {
-      const res = await fetch(box.dataset.refresh, { headers: { "Accept": "text/html" } });
+      const res = await fetch(box.dataset.refresh, {
+        headers: { "Accept": "text/html" }, signal: owner.abort.signal,
+      });
       if (res.ok) {
         const before = career();
-        const parts = document.createRange().createContextualFragment(await res.text());
+        const text = await res.text();
+        if (session !== owner || reloading) return;
+        const parts = document.createRange().createContextualFragment(text);
+        const keys = new Map();
         const wanted = [];
         const fresh = [];
         const after = [];
+        const inputsToKeep = [];
         let refocus = null;
         for (const el of Array.from(parts.children)) {
           const old = el.id ? box.querySelector(":scope > #" + CSS.escape(el.id)) : null;
           const html = el.id ? key(el) : null;
           if (old && sent.get(el.id) === html) { wanted.push(old); continue; }
-          if (el.id) sent.set(el.id, html);
+          if (el.id) keys.set(el.id, html);
           if (old && old.hasAttribute("data-pictures")) {
             const merged = mergePictures(old, el);
             if (merged) { wanted.push(old); fresh.push(...merged.fresh); after.push(merged.done); continue; }
@@ -60,15 +94,20 @@
           if (old) old.querySelectorAll("input[name]:not([type=hidden])").forEach((input) => {
             const twin = el.querySelector(`input[name="${CSS.escape(input.name)}"]`);
             if (!twin || twin.type !== input.type) return;
-            if (input.value !== input.defaultValue) twin.value = input.value;
-            if (document.activeElement === input) {
-              refocus = [twin, input.selectionStart, input.selectionEnd];
-            }
+            inputsToKeep.push([input, twin]);
           });
           wanted.push(el);
           fresh.push(...el.querySelectorAll("img"));
         }
-        await decoded(fresh);
+        if (fresh.length) await decoded(fresh, owner.abort.signal);
+        if (session !== owner || reloading) return;
+        for (const [input, twin] of inputsToKeep) {
+          if (input.value !== input.defaultValue) twin.value = input.value;
+          if (document.activeElement === input) {
+            refocus = [twin, input.selectionStart, input.selectionEnd];
+          }
+        }
+        keys.forEach((html, id) => sent.set(id, html));
         // A page's own script keeps what the part's elements held (the Log's scroll, Phase 17i).
         document.dispatchEvent(new CustomEvent("live:before"));
         place(box, wanted);
@@ -81,12 +120,16 @@
         }
         localTimes(box);
         clocks();
-        if (before !== null && career() !== before) location.reload();
+        applied = revision;
+        if (before !== null && career() !== before) reload();
       }
     } catch (e) { /* the server may be restarting */ }
     finally {
-      busy = false;
-      if (again) { again = false; refresh(); }
+      owner.busy = false;
+      if (session === owner && owner.again) {
+        owner.again = false;
+        refresh(owner, owner.requested);
+      }
     }
   }
 
@@ -100,12 +143,22 @@
   }
 
   // Images loaded and decoded before they show, so none flashes in (at most 1.5 s).
-  function decoded(images) {
+  async function decoded(images, signal) {
     const all = images.map((img) => {
       img.loading = "eager";
       return img.decode().catch(() => {});
     });
-    return Promise.race([Promise.all(all), new Promise((ok) => setTimeout(ok, 1500))]);
+    let timer, stop;
+    const timeout = new Promise((resolve) => {
+      stop = resolve;
+      timer = setTimeout(stop, 1500);
+      signal.addEventListener("abort", stop, { once: true });
+    });
+    try { await Promise.race([Promise.all(all), timeout]); }
+    finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+    }
   }
 
   // The latest pictures: keep the cards shown, add a new one at the front, and let the others
@@ -162,9 +215,6 @@
       },
     };
   }
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && stale) { stale = false; refresh(); }
-  });
 
   // The sidebar on every page (Phase 17d): the state dots, the card's words and its Pause or
   // Resume, Review's count and Log's dot when the last sync went wrong.
@@ -200,35 +250,78 @@
     }
   }
 
-  // A button of the page's own (the worker's) changed something: fetch the part at once.
-  document.addEventListener("live:refresh", () => refresh());
-
-  if (!window.EventSource) {
-    if (box) setInterval(refresh, 3000);
-    return;
+  function reload() {
+    if (!reloading) {
+      reloading = true;
+      location.reload();
+    }
   }
-  // The part as the page was drawn: its fingerprint, so the first event only fetches it again
-  // if something changed between drawing the page and the stream opening.
-  const seen = {};
-  if (box && topic) seen[topic] = box.dataset.rev;
-  const source = new EventSource("/events");
-  ["status", "log", "pictures", "manager"].forEach((name) => {
-    source.addEventListener(name, (e) => {
-      let data;
-      try { data = JSON.parse(e.data); } catch (err) { return; }
-      if (name === "status") {
-        sidebar(data);
-        if (data.selection_rev) document.dispatchEvent(new CustomEvent("selection:revision", { detail: data.selection_rev }));
+
+  function receive(owner, name, data) {
+    if (session !== owner || reloading) return;
+    if (name === "status") {
+      if (String(data.career ?? "") !== document.body.dataset.viewCareer) {
+        reload();
+        return;
       }
-      if (name === topic && seen[name] !== data.rev) refresh();
-      seen[name] = data.rev;
-    });
+      if (owner.statusRev !== data.rev) {
+        owner.statusRev = data.rev;
+        sidebar(data);
+        if (data.selection_rev) {
+          document.dispatchEvent(new CustomEvent("selection:revision", { detail: data.selection_rev }));
+        }
+      }
+    }
+    if (name === topic && (applied !== data.rev || owner.busy)) refresh(owner, data.rev);
+  }
+
+  const topics = ["status", "log", "pictures", "manager"];
+  async function poll(owner) {
+    if (session !== owner || owner.polling || reloading) return;
+    owner.polling = true;
+    try {
+      const res = await fetch("/events?view=1&once=1", { signal: owner.abort.signal });
+      if (res.ok) {
+        const parts = await res.json();
+        for (const name of topics) if (parts[name]) receive(owner, name, parts[name]);
+      }
+    } catch { /* The next poll retries. */ } finally {
+      owner.polling = false;
+    }
+  }
+
+  document.addEventListener("live:refresh", () => { if (session) refresh(session); });
+  kitshotView.observe((visible) => {
+    if (!visible) {
+      if (session) {
+        const old = session;
+        session = null;
+        if (old.busy) applied = undefined;
+        old.source?.close();
+        old.abort.abort();
+        clearInterval(old.fallback);
+        clearInterval(old.clock);
+      }
+      return;
+    }
+    const owner = { abort: new AbortController() };
+    session = owner;
+    clocks();
+    owner.clock = setInterval(() => { if (session === owner) clocks(); }, 1000);
+    if (window.EventSource) {
+      const source = new EventSource("/events?view=1");
+      owner.source = source;
+      for (const name of topics) source.addEventListener(name, (event) => {
+        if (session !== owner) return;
+        let data;
+        try { data = JSON.parse(event.data); } catch { return; }
+        receive(owner, name, data);
+      });
+    } else {
+      poll(owner);
+      owner.fallback = setInterval(() => poll(owner), 3000);
+    }
   });
 })();
 
-// Run initial clocks and local times after live() snapshots the server-rendered DOM.
-setInterval(clocks, 1000);
-clocks();
-
-// Times on every page (the settings history, the dashboard's pictures) in this PC's local time.
 localTimes(document);

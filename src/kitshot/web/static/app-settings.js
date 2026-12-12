@@ -385,30 +385,33 @@ document.addEventListener("change", (e) => {
   const control = box.closest(".portrait-style");
   const selected = () => ["cutout", "gunzo"].includes(control.querySelector('[name="picture.background"]:checked')?.value);
   let timer;
-  let busy = false;
+  let request = null;
   let displayed = box.innerHTML.trim();
-  function schedule() {
+  function schedule(delay) {
     clearTimeout(timer);
-    if (selected() && !document.hidden) {
-      timer = setTimeout(refresh, box.querySelector("[data-cutout-progress]") ? 3000 : 30000);
+    if (kitshotView.visible() && selected()) {
+      timer = setTimeout(refresh, delay ?? (box.querySelector("[data-cutout-progress]") ? 3000 : 30000));
     }
   }
   async function refresh() {
     clearTimeout(timer);
-    if (busy || !selected() || document.hidden) return;
-    busy = true;
+    if (request || !kitshotView.visible() || !selected()) return;
+    const current = new AbortController();
+    request = current;
     try {
-      const res = await fetch("/settings/cutout/status", { cache: "no-store" });
+      const res = await fetch("/settings/cutout/status", { cache: "no-store", signal: current.signal });
       if (res.ok) {
         const html = await res.text();
-        if (selected() && html.trim() !== displayed) {
+        if (request === current && selected() && html.trim() !== displayed) {
           displayed = html.trim();
           box.innerHTML = html;
         }
       }
     } catch { /* Keep the last status if the app is restarting. */ } finally {
-      busy = false;
-      schedule();
+      if (request === current) {
+        request = null;
+        schedule();
+      }
     }
   }
   control.addEventListener("change", (e) => {
@@ -417,11 +420,24 @@ document.addEventListener("change", (e) => {
   control.addEventListener("click", (e) => {
     const reset = e.target.closest("[data-use-default]");
     if (reset?.closest("[data-field]")?.querySelector('[name="picture.background"]')) {
-      setTimeout(refresh, 0);
+      // The reset handler may update the radio after this listener.
+      clearTimeout(timer);
+      if (kitshotView.visible()) timer = setTimeout(refresh, 0);
     }
   });
-  document.addEventListener("visibilitychange", refresh);
-  schedule();
+  let initialized = false;
+  kitshotView.observe((visible) => {
+    if (!visible) {
+      clearTimeout(timer);
+      request?.abort();
+      request = null;
+    } else if (initialized) {
+      refresh();
+    } else {
+      schedule();
+    }
+    initialized = true;
+  });
 })();
 
 // Recent changes in a drawer at the right of the Advanced page (Phase 17j). History (N) in the bar
