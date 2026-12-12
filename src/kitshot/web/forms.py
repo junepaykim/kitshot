@@ -79,6 +79,9 @@ its key, its history line and its label stay."""
 TAB_ANCHORS = {
     "ages": "appearance",
     "about": "system",
+    "portrait-plugin": "system",
+    "portrait-storage": "system",
+    "update-state": "system",
     "folders": "system",
     "graphics-card": "quality",
     "notifications": "system",
@@ -448,13 +451,20 @@ def setting_field(
 
 
 def settings_sections(
-    values: dict[str, Any], defaults: dict[str, Any], t: Translator = ENGLISH
+    values: dict[str, Any],
+    defaults: dict[str, Any],
+    t: Translator = ENGLISH,
+    *,
+    panel: str | None = None,
 ) -> list[tuple[str, str, str, list[Field]]]:
     """(section key, title, note, fields) in the order of the defaults file; each setting in
     the section it is shown in (`section_of`)."""
     sections: dict[str, list[Field]] = {}
     for key in editable_keys(defaults):
-        fields = sections.setdefault(section_of(key), [])
+        section = section_of(key)
+        if panel is not None and tab_of(section) != panel:
+            continue
+        fields = sections.setdefault(section, [])
         fields.append(
             setting_field(
                 key, values[key], defaults[key], t, primary_model=values.get("style.model")

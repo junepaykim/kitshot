@@ -14,7 +14,7 @@
    last save did and, while a setting differs from its default, what its dot means. #}
 <div class="settings-bar">
   <div class="settings-bar-row">
-    <nav class="pills" aria-label="{{ t('settings.tabs') }}" data-tab-pills data-anchors="{{ tab_anchors|tojson|forceescape }}">
+    <nav class="pills" aria-label="{{ t('settings.tabs') }}" data-tab-pills {% if panel %}data-panel-url="/settings/advanced/panels/" data-selection-rev="{{ selection_rev }}" data-history-rev="{{ history_rev }}" {% endif %}data-anchors="{{ tab_anchors|tojson|forceescape }}">
       {% for tab in tabs %}<a href="#tab-{{ tab }}" data-tab="{{ tab }}">{{ t("settings.tab." ~ tab) }}</a>{% endfor %}
     </nav>
     <div class="settings-bar-acts">

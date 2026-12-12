@@ -170,6 +170,7 @@ def test_http_surface_and_slash_redirects(config_file: Path) -> None:
         (("GET",), "/review", "review", "HTMLResponse"),
         (("GET",), "/settings/cutout/status", "cutout_status", "HTMLResponse"),
         (("POST",), "/settings/cutout/{action}", "cutout_action", "JSONResponse"),
+        (("GET",), "/settings/advanced/panels/{panel}", "settings_panel", "HTMLResponse"),
         (("GET",), "/settings", "settings_get", "HTMLResponse"),
         (("GET",), "/settings/basic", "settings_basic", "HTMLResponse"),
         (("GET",), "/settings/advanced", "settings_advanced", "HTMLResponse"),

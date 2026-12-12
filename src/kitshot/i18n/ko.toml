@@ -820,6 +820,9 @@ figure = "배경에서 인물을 찾지 못함"
 head = "머리가 너무 아래에 있음({share})"
 
 [settings]
+all_sections = "모든 설정 보기"
+panel_failed = "설정 항목을 불러오지 못했습니다."
+panel_retry = "다시 시도"
 intro_tip = "설정은 자동 저장되고 바로 적용됩니다. ‘실행 취소’나 ‘최근 변경’에서 이전 값으로 되돌릴 수 있고, 이미 생성한 그림은 지워지지 않습니다."
 undo = "실행 취소"
 undo_title = "마지막 변경을 되돌립니다"

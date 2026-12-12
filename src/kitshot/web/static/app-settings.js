@@ -18,9 +18,12 @@ document.addEventListener("change", (e) => {
 // Settings: each change is saved as it is made; there is no Apply button. The server keeps
 // what every change replaced, so Undo, Redo and the Recent changes list can put it back. The
 // Advanced page has one form per tab (Phase 16h); they save as one, one change at a time.
-(function autosave() {
-  const forms = Array.from(document.querySelectorAll("form[data-autosave]"));
+let settingsPanelSaved;
+let revealSettingsError;
+const settingsEdits = (function autosave() {
+  let forms = Array.from(document.querySelectorAll("form[data-autosave]"));
   if (!forms.length) return;
+  const panelNav = document.querySelector("[data-tab-pills]");
   const token = forms[0].querySelector('input[name="csrf_token"]').value;
   const status = document.querySelector("[data-save-status]");
   const history = document.getElementById("history");
@@ -31,10 +34,6 @@ document.addEventListener("change", (e) => {
   const inputs = new Map();
   // A segmented control (Phase 17j) is a radio group: one setting, its first button stands for it.
   const segments = new Map();
-  forms.forEach((form) => form.querySelectorAll("[data-key]").forEach((el) => {
-    if (el.type === "radio") segments.set(el.name, (segments.get(el.name) || []).concat(el));
-    if (el.type !== "radio" || !inputs.has(el.name)) inputs.set(el.name, el);
-  }));
   const within = (selector) => forms.flatMap((form) => Array.from(form.querySelectorAll(selector)));
   const read = (el) => {
     if (el.type === "radio") {
@@ -49,7 +48,7 @@ document.addEventListener("change", (e) => {
     else el.value = value;
   };
   // What the server holds for each field, as the field would show it.
-  const saved = new Map(Array.from(inputs, ([name, el]) => [name, read(el)]));
+  const saved = new Map();
   const dirty = () => Array.from(inputs.values()).filter((el) => read(el) !== saved.get(el.name));
   let saving = null;
   let queued = false;
@@ -78,23 +77,21 @@ document.addEventListener("change", (e) => {
     field.querySelectorAll("[data-dot], [data-use-default]").forEach((x) => { x.hidden = !changed; });
   };
   // The bar says what the dot means only while a setting differs from its default.
-  const showLegend = () => {
-    if (legend) legend.hidden = !document.querySelector("[data-field].changed");
+  const showLegend = (changed) => {
+    if (legend) legend.hidden = !(changed ?? document.querySelector("[data-field].changed"));
   };
   // A stepper's − and + (Phase 17j), each turned off at its end.
-  const steps = within("[data-step-of]");
+  let steps = [];
   const showSteps = () => steps.forEach((button) => {
     const el = inputs.get(button.dataset.stepOf);
     const n = Number(el.value);
     button.disabled = Number(button.dataset.step) < 0 ? n <= Number(el.min) : n >= Number(el.max);
   });
-  steps.forEach((button) => { button.hidden = false; });
   // A preset (Basic page) is a radio group: the choice sent, then the one the values match.
   const chosen = new Map();
   // All −1 / All +1 on a custom age table (Phase 17l): years to move it by, sent with the next
   // save as "shift.age.<table>"; the server moves every used age, as one change to undo.
   const shifts = new Map();
-  within("[data-age-shift]").forEach((group) => { group.hidden = false; });
   const unsaved = () => dirty().length > 0 || chosen.size > 0 || shifts.size > 0;
   const radios = (kind) => within(`[data-preset][name="preset.${kind}"]`);
   const showPreset = (kind, name) => {
@@ -102,11 +99,11 @@ document.addEventListener("change", (e) => {
     within(`[data-custom="${kind}"]`).forEach((custom) => { custom.hidden = name !== null; });
   };
 
-  const scope = inputs.get("cutoffs.scope");
-  const scopedFields = within("[data-min-scope]");
-  const tierSummary = document.querySelector('[data-part="tier-summary"]');
+  let scope;
+  let scopedFields;
+  let tierSummary;
   const numbers = () => tierSummary && tierSummary.querySelector("[data-tier-numbers]");
-  let committedCounts = numbers()?.innerHTML;
+  let committedCounts;
   let estimatesValid = true;
   const affectsEstimates = (el) => el !== scope && el.name !== "style.palette_mode";
   const showEstimate = () => {
@@ -136,15 +133,15 @@ document.addEventListener("change", (e) => {
   };
 
   // Derive role controls from the live values, including edits waiting behind a save.
-  const roleModels = document.querySelector("[data-role-models]");
-  const modelOverrides = ["style.staff_model", "style.journalist_model"]
-    .map((key) => inputs.get(key)).filter(Boolean);
-  const inheritedOptions = modelOverrides.map((el) => Array.from(el.options).find((o) => o.value === "same"));
-  const customModelCount = roleModels?.querySelector("[data-role-model-count]");
-  const vramNote = roleModels?.querySelector("[data-role-model-vram]");
-  const modelTargetHints = Array.from(roleModels?.querySelectorAll("[data-role-model-target]") || []);
-  const modelTargetNote = roleModels?.querySelector("[data-role-model-target-note]");
   const showRoleModels = () => {
+    const roleModels = document.querySelector("[data-role-models]");
+    const modelOverrides = ["style.staff_model", "style.journalist_model"]
+      .map((key) => inputs.get(key)).filter(Boolean);
+    const inheritedOptions = modelOverrides.map((el) => Array.from(el.options).find((o) => o.value === "same"));
+    const customModelCount = roleModels?.querySelector("[data-role-model-count]");
+    const vramNote = roleModels?.querySelector("[data-role-model-vram]");
+    const modelTargetHints = Array.from(roleModels?.querySelectorAll("[data-role-model-target]") || []);
+    const modelTargetNote = roleModels?.querySelector("[data-role-model-target-note]");
     if (!roleModels) return;
     const primary = segments.get("style.model")?.find((el) => el.checked);
     const modelLabel = primary?.dataset.modelLabel;
@@ -209,10 +206,12 @@ document.addEventListener("change", (e) => {
       if (left) shifts.set(table, left); else shifts.delete(table);
     });
     try {
+      const headers = { "X-CSRF-Token": token, "Accept": "application/json" };
+      if (panelNav?.dataset.historyRev) headers["X-Settings-History"] = panelNav.dataset.historyRev;
       const res = await fetch("/settings/save", {
         method: "POST",
         body,
-        headers: { "X-CSRF-Token": token, "Accept": "application/json" },
+        headers,
       });
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
@@ -226,6 +225,8 @@ document.addEventListener("change", (e) => {
       if (!data.ok) {
         invalidateEstimate();
         say(data.error, "bad");
+        const invalid = fields.find((el) => data.errors?.[el.name] && read(el) === posted.get(el.name));
+        if (invalid) revealSettingsError?.(invalid);
         return false;
       }
       for (const [name, f] of Object.entries(data.fields)) {
@@ -241,7 +242,7 @@ document.addEventListener("change", (e) => {
       showSteps();
       showScope();
       showRoleModels();
-      showLegend();
+      showLegend(data.changed_any);
       showFolds();
       picked.forEach((value, name) => {
         if (chosen.get(name) === value) chosen.delete(name);
@@ -268,6 +269,7 @@ document.addEventListener("change", (e) => {
       if (historyOpener && typeof data.history_count === "number") {
         historyOpener.textContent = text("settings.history", { count: data.history_count });
       }
+      if (!reloading) settingsPanelSaved?.(data);
       undoButton.disabled = !data.can_undo;
       redoButton.disabled = !data.can_redo;
       return true;
@@ -300,7 +302,7 @@ document.addEventListener("change", (e) => {
       if (field) box.checked = field.value.split(/[,\s]+/).includes(box.value);
     });
   };
-  forms.forEach((form) => {
+  function bind(form) {
     form.addEventListener("change", (e) => {
       const box = e.target.closest("[data-group-of]");
       if (!box) return;
@@ -351,9 +353,39 @@ document.addEventListener("change", (e) => {
       save();
     });
     form.addEventListener("input", showSteps);
-  });
-  showSteps();
-  showRoleModels();
+  }
+
+  const bound = new WeakSet();
+  function register() {
+    forms = Array.from(document.querySelectorAll("form[data-autosave]"));
+    const previous = new Map(inputs);
+    inputs.clear();
+    segments.clear();
+    forms.forEach((form) => form.querySelectorAll("[data-key]").forEach((el) => {
+      if (el.type === "radio") segments.set(el.name, (segments.get(el.name) || []).concat(el));
+      if (el.type !== "radio" || !inputs.has(el.name)) inputs.set(el.name, el);
+    }));
+    inputs.forEach((el, name) => {
+      if (el !== previous.get(name)) saved.set(name, read(el));
+    });
+    forms.forEach((form) => {
+      if (!bound.has(form)) { bind(form); bound.add(form); }
+    });
+    steps = within("[data-step-of]");
+    steps.forEach((button) => { button.hidden = false; });
+    within("[data-age-shift]").forEach((group) => { group.hidden = false; });
+    scope = inputs.get("cutoffs.scope");
+    scopedFields = within("[data-min-scope]");
+    const summary = document.querySelector('[data-part="tier-summary"]');
+    if (tierSummary !== summary) {
+      tierSummary = summary;
+      committedCounts = numbers()?.innerHTML;
+      estimatesValid = true;
+    }
+    showSteps();
+    showRoleModels();
+  }
+  register();
 
   // Undo, Redo, Reset and "undo back to here" wait for a save on its way, so they act on it.
   document.addEventListener("submit", async (e) => {
@@ -365,8 +397,8 @@ document.addEventListener("change", (e) => {
     if (unsaved() && !window.confirm(text("js.unsaved_confirm"))) return;
     // Come back to the same tab.
     const next = target.querySelector('input[name="next"]');
-    if (next && location.hash && next.value.startsWith(location.pathname)) {
-      next.value = location.pathname + location.hash;
+    if (next && (location.hash || location.search) && next.value.startsWith(location.pathname)) {
+      next.value = location.pathname + (location.search || "") + (location.hash || "");
     }
     leaving = true;
     // In a task of its own: after a real click the browser is still sending this submit event
@@ -376,14 +408,20 @@ document.addEventListener("change", (e) => {
   window.addEventListener("beforeunload", (e) => {
     if (!leaving && (saving || unsaved())) { e.preventDefault(); e.returnValue = ""; }
   });
+  return { register, busy: () => Boolean(saving || unsaved()), showLegend };
 })();
 
 // Model availability and the active career's queue can change while Settings is open.
-(function cutoutStatus() {
+let cutoutOwner;
+let cutoutWatching = false;
+function registerCutout() {
   const box = document.querySelector("[data-cutout-status]");
+  if (cutoutOwner && cutoutOwner.box === box) { cutoutOwner.update(); return; }
+  cutoutOwner?.stop();
+  cutoutOwner = null;
   if (!box) return;
   const control = box.closest(".portrait-style");
-  const selected = () => ["cutout", "gunzo"].includes(control.querySelector('[name="picture.background"]:checked')?.value);
+  const selected = () => !box.closest("[data-tab-panel]")?.hidden && ["cutout", "gunzo"].includes(control.querySelector('[name="picture.background"]:checked')?.value);
   let timer;
   let request = null;
   let displayed = box.innerHTML.trim();
@@ -425,20 +463,32 @@ document.addEventListener("change", (e) => {
       if (kitshotView.visible()) timer = setTimeout(refresh, 0);
     }
   });
-  let initialized = false;
-  kitshotView.observe((visible) => {
-    if (!visible) {
-      clearTimeout(timer);
-      request?.abort();
-      request = null;
-    } else if (initialized) {
-      refresh();
-    } else {
-      schedule();
+  const stop = () => {
+    clearTimeout(timer);
+    request?.abort();
+    request = null;
+  };
+  let active = false;
+  const update = (resume = false) => {
+    const visible = kitshotView.visible() && selected();
+    if (!visible) stop();
+    else if (!active) {
+      if (resume) refresh(); else schedule();
     }
-    initialized = true;
-  });
-})();
+    active = visible;
+  };
+  cutoutOwner = { box, stop, update };
+  if (!cutoutWatching) {
+    cutoutWatching = true;
+    let initialized = false;
+    kitshotView.observe(() => {
+      cutoutOwner?.update(initialized);
+      initialized = true;
+    });
+  }
+  update();
+}
+registerCutout();
 
 // Recent changes in a drawer at the right of the Advanced page (Phase 17j). History (N) in the bar
 // opens and closes it; × and Esc close it. "Undo" on an entry works from inside it (the settings
@@ -471,58 +521,189 @@ document.addEventListener("change", (e) => {
     if (e.key !== "Escape" || drawer.hidden || document.querySelector("dialog[open]")) return;
     set(false, drawer.contains(document.activeElement));
   });
+  window.addEventListener("hashchange", () => { if (location.hash === "#history") set(true, false); });
   set(remembered || location.hash === "#history", false);
 })();
 
-// The Advanced settings page's tabs (Phase 16h): one shows at a time and the address keeps it
-// (#tab-quality). An anchor from before the tabs (#about, #section-age-b) opens its tab. Without
-// the script every tab shows, one under the other.
+// Only a script-enabled entry opts into the smaller response. Ordinary links, including
+// the recovery link after a failed fetch, still reach the complete server-rendered forms.
+document.querySelectorAll('.side a[href="/settings"], nav.tabs a[href="/settings/advanced"]').forEach((link) => {
+  link.setAttribute("href", link.getAttribute("href") + "?panels=1");
+});
+
 (function settingsTabs() {
   const nav = document.querySelector("[data-tab-pills]");
   if (!nav) return;
-  const panels = Array.from(document.querySelectorAll("[data-tab-panel]"));
-  if (!panels.length) return;
-  let anchors = {};
-  try { anchors = JSON.parse(nav.dataset.anchors || "{}"); } catch (e) { /* none */ }
+  const links = Array.from(nav.querySelectorAll("[data-tab]"));
+  const names = links.map((link) => link.dataset.tab);
+  const panels = new Map(Array.from(document.querySelectorAll("[data-tab-panel]"), (panel) => [panel.dataset.tabPanel, panel]));
+  const endpoint = nav.dataset.panelUrl;
+  const feedback = document.querySelector("[data-panel-feedback]");
+  const stale = new Set();
+  let revision = nav.dataset.selectionRev;
+  let historyRevision = nav.dataset.historyRev;
+  let deferredRead = false;
+  let wanted = names[0];
+  let scrollId = "";
+  let request;
+  let suspended = false;
+  const anchors = JSON.parse(nav.dataset.anchors || "{}");
   document.documentElement.classList.add("tabs-on");
-  const names = panels.map((p) => p.dataset.tabPanel);
-  const show = (name) => {
-    if (!names.includes(name)) name = names[0];
-    panels.forEach((p) => { p.hidden = p.dataset.tabPanel !== name; });
-    nav.querySelectorAll("[data-tab]").forEach((a) => {
-      const on = a.dataset.tab === name;
-      a.classList.toggle("on", on);
-      if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+
+  function display(name) {
+    panels.forEach((panel, tab) => { panel.hidden = tab !== name; });
+    links.forEach((link) => {
+      const on = link.dataset.tab === name;
+      link.classList.toggle("on", on);
+      if (on) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
     });
-  };
-  // The tab an address names, and the element to scroll to.
-  const target = () => {
-    const id = decodeURIComponent(location.hash.slice(1));
-    if (!id || id === "history") return null;
-    // An old tab's name opens the tab that holds it now (#tab-ages: Appearance, Phase 17l).
-    if (id.startsWith("tab-")) {
-      const tab = id.slice(4);
-      return { tab: names.includes(tab) ? tab : (anchors[tab] || tab), el: null };
+    registerCutout();
+  }
+
+  function cancel() {
+    request?.abort();
+    request = null;
+    nav.removeAttribute("aria-busy");
+  }
+
+  function editing(panel) {
+    if (!panel) return false;
+    return settingsEdits.busy() || panel.contains(document.activeElement)
+      || Array.from(panel.querySelectorAll('input[name="folder"], input[name="model_folder"]'))
+        .some((input) => input.value !== input.defaultValue);
+  }
+
+  function scroll() {
+    if (scrollId) document.getElementById(scrollId)?.scrollIntoView({ block: "start" });
+  }
+
+  async function activate() {
+    const name = wanted;
+    const old = panels.get(name);
+    if (feedback) feedback.hidden = true;
+    display(name);
+    if (old && (!stale.has(name) || editing(old))) { scroll(); return; }
+    if (!endpoint || suspended || request) return;
+    const owner = new AbortController();
+    request = owner;
+    nav.setAttribute("aria-busy", "true");
+    try {
+      const response = await fetch(endpoint + name, { cache: "no-store", signal: owner.signal });
+      if (!response.ok) throw new Error();
+      const html = await response.text();
+      if (request !== owner) return;
+      if (response.headers.get("X-Settings-Career") !== document.body.dataset.viewCareer) {
+        suspended = true;
+        location.reload();
+        return;
+      }
+      // A different settings history may also change the language, validation rules
+      // or controls of the visible page. Reload its shared bar and the bookmarked tab.
+      if (response.headers.get("X-Settings-History") !== historyRevision) {
+        if (settingsEdits.busy()) deferredRead = true;
+        else { suspended = true; location.reload(); }
+        return;
+      }
+      if (editing(old)) return;
+      const fragment = document.createRange().createContextualFragment(html);
+      const panel = fragment.firstElementChild;
+      if (fragment.childElementCount !== 1 || panel?.dataset.tabPanel !== name) throw new Error();
+      if (old) old.replaceWith(panel);
+      else document.querySelector(".tab-panels").append(panel);
+      panels.set(name, panel);
+      stale.delete(name);
+      const fresh = response.headers.get("X-Settings-Revision");
+      if (fresh !== revision) {
+        panels.forEach((_, other) => { if (other !== name) stale.add(other); });
+        revision = fresh;
+      }
+      settingsEdits.register();
+      settingsEdits.showLegend(response.headers.get("X-Settings-Changed") === "1");
+      registerFolders(panel);
+      localTimes(panel);
+      display(name);
+      scroll();
+    } catch {
+      if (request === owner && feedback) feedback.hidden = false;
+    } finally {
+      if (request === owner) cancel();
     }
-    const el = document.getElementById(id);
-    const panel = el && el.closest("[data-tab-panel]");
-    if (panel) return { tab: panel.dataset.tabPanel, el };
-    const top = id.startsWith("section-") ? id.slice(8).split("-")[0] : id;
-    return anchors[top] ? { tab: anchors[top], el: null } : null;
-  };
-  const apply = () => {
-    const found = target();
-    show(found ? found.tab : names[0]);
-    if (found && found.el) found.el.scrollIntoView({ block: "start" });
-  };
+  }
+
+  function apply() {
+    let id;
+    try { id = decodeURIComponent(location.hash.slice(1)); } catch { id = ""; }
+    const legacy = id.startsWith("section-") ? id.slice(8).split("-")[0] : id;
+    const tab = id.startsWith("tab-") ? id.slice(4) : "";
+    const mounted = id && document.getElementById(id)?.closest("[data-tab-panel]");
+    const name = names.includes(tab) ? tab : (anchors[tab] || mounted?.dataset.tabPanel || anchors[legacy]);
+    scrollId = tab || !name ? "" : id;
+    const next = names.includes(name) ? name : (id === "history" ? wanted : names[0]);
+    if (next !== wanted) cancel();
+    wanted = next;
+    activate();
+  }
+
+  function navigate(link) {
+    const hash = "#tab-" + link.dataset.tab;
+    if (location.hash !== hash) history.pushState(null, "", hash);
+    apply();
+  }
   nav.addEventListener("click", (e) => {
     const link = e.target.closest("[data-tab]");
-    if (!link) return;
+    if (!link || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    history.replaceState(null, "", "#tab-" + link.dataset.tab);
-    show(link.dataset.tab);
+    navigate(link);
   });
+  nav.addEventListener("keydown", (e) => {
+    const index = links.indexOf(e.target);
+    if (index < 0) return;
+    const keys = { ArrowLeft: (index + links.length - 1) % links.length,
+      ArrowRight: (index + 1) % links.length, Home: 0, End: links.length - 1 };
+    if (!(e.key in keys)) return;
+    e.preventDefault();
+    const link = links[keys[e.key]];
+    link.focus();
+    navigate(link);
+  });
+  revealSettingsError = (input) => {
+    const panel = input.closest("[data-tab-panel]");
+    if (panel?.hidden) {
+      navigate(links.find((link) => link.dataset.tab === panel.dataset.tabPanel));
+      input.focus();
+    }
+  };
   window.addEventListener("hashchange", apply);
+  if (endpoint) {
+    feedback.querySelector("[data-panel-retry]").addEventListener("click", activate);
+    settingsPanelSaved = (data) => {
+      historyRevision = data.history_rev;
+      nav.dataset.historyRev = historyRevision;
+      // A save already reconciled every mounted form in place. A read started before
+      // that save, however, must be issued again to avoid resurrecting earlier values.
+      if (deferredRead || (data.changed && request)) {
+        deferredRead = false;
+        cancel();
+        activate();
+      }
+    };
+    document.addEventListener("selection:revision", (e) => {
+      if (revision === e.detail) return;
+      revision = e.detail;
+      // A local save updated the counts, fields and roles together in place.
+      if (document.querySelector("[data-tier-numbers]")?.dataset.selectionRev === revision) return;
+      panels.forEach((_, tab) => stale.add(tab));
+      cancel();
+      activate();
+    });
+    suspended = !kitshotView.visible();
+    kitshotView.observe((visible) => {
+      if (suspended === !visible) return;
+      suspended = !visible;
+      if (suspended) cancel(); else activate();
+    });
+  }
   apply();
 })();
 
@@ -554,21 +735,24 @@ document.addEventListener("submit", async (e) => {
 
 // FM27's folder (Phase 17k): no Change button. A typed folder applies on Enter, or when the box
 // is left for something else on the page; Browse sends the box as where its window starts.
-document.querySelectorAll("form[data-folder-apply]").forEach((form) => {
-  const box = form.querySelector('input[name="folder"]');
-  if (!box) return;
-  box.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || e.isComposing) return;
-    e.preventDefault();  // not Browse, the form's first button
-    form.requestSubmit();
+function registerFolders(root) {
+  root.querySelectorAll("form[data-folder-apply]").forEach((form) => {
+    const box = form.querySelector('input[name="folder"]');
+    if (!box) return;
+    box.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault();  // not Browse, the form's first button
+      form.requestSubmit();
+    });
+    box.addEventListener("blur", (e) => {
+      if (!document.hasFocus()) return;  // another window: the box is not left yet
+      if (e.relatedTarget && form.contains(e.relatedTarget)) return;  // Browse
+      if (!box.value.trim() || box.value === box.defaultValue) return;
+      form.requestSubmit();
+    });
   });
-  box.addEventListener("blur", (e) => {
-    if (!document.hasFocus()) return;  // another window: the box is not left yet
-    if (e.relatedTarget && form.contains(e.relatedTarget)) return;  // Browse
-    if (!box.value.trim() || box.value === box.defaultValue) return;
-    form.requestSubmit();
-  });
-});
+}
+registerFolders(document);
 
 // A filter form that applies itself: a list choice at once, the search box on Enter (Gallery).
 // Fields left at their default (an empty box, a list's first choice) stay out of the address.

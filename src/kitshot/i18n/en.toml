@@ -820,6 +820,9 @@ figure = "No person found against the background"
 head = "Head too low ({share} down)"
 
 [settings]
+all_sections = "Show all settings"
+panel_failed = "This settings section could not be loaded."
+panel_retry = "Try again"
 intro_tip = "Settings save automatically and apply at once. Undo, or an entry in Recent changes, puts earlier values back. Pictures already made are never deleted."
 undo = "Undo"
 undo_title = "Put back what the last change replaced"

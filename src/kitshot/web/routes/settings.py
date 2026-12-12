@@ -26,9 +26,11 @@ from kitshot.setup.gpu_backend import COMPATIBILITY_URL
 from kitshot.setup.models import gigabytes
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import (
+    TABS,
     blamed_keys,
     change_lines,
     describe_key,
+    editable_keys,
     form_of,
     input_text,
     look_words,
@@ -40,6 +42,7 @@ from kitshot.web.forms import (
     tab_anchors,
     value_text,
 )
+from kitshot.web.live import selection_revision
 from kitshot.web.messages import report_summary, sentence, settings_error_text
 from kitshot.web.portrait_plugin import configured_root
 from kitshot.web.presentation import Presentation
@@ -305,6 +308,74 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             can_redo=settings_history.can_redo(conn),
         )
 
+    def history_revision(conn: sqlite3.Connection) -> str:
+        # Entries are append-only apart from Undo/Redo and dropping the redo branch.
+        latest, done = conn.execute(
+            "SELECT MAX(id), MAX(CASE WHEN undone=0 THEN id END) FROM settings_history"
+        ).fetchone()
+        return f"{latest or 0}-{done or 0}"
+
+    def advanced_context(
+        request: Request,
+        conn: sqlite3.Connection,
+        panel: str | None,
+        values: dict[str, Any] | None = None,
+        errors: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        defaults = load_defaults(ctx.defaults_path)
+        current = settings_now(conn)
+        t = deps.translator(request, conn)
+        shown = dict(current.values) | (values or {})
+        sections = settings_sections(shown, defaults, t, panel=panel)
+        career = load_career(conn)
+        data = dict(
+            settings=current,
+            career=career,
+            level="advanced",
+            panel=panel,
+            tabs=settings_tabs(sections),
+            fields={f.key: f for _, _, _, fs in sections for f in fs},
+            changed_any=any(shown[k] != defaults[k] for k in editable_keys(defaults)),
+            values=shown,
+            errors=errors or {},
+            **live_parts(conn, current, career.id if career else None, t, panel=panel),
+        )
+        if panel is not None:
+            data["history_rev"] = history_revision(conn)
+        if panel in (None, "quality", "system"):
+            data["card"] = _settings_card(deps.card.known(), t)
+        if panel in (None, "quality"):
+            data.update(role_model_context(current))
+            if shown["picture.background"] in MASKED_BACKGROUNDS:
+                data.update(cutout_context(conn))
+        if panel in (None, "appearance"):
+            data.update(
+                look_words=look_words(), player_tables=PLAYER_TABLES, other_tables=OTHER_TABLES
+            )
+        if panel in (None, "system"):
+            selected = deps.portrait_plugin_root
+            data.update(
+                info={
+                    "worker": ctx.worker.status() if ctx.worker else None,
+                    "watching": ctx.poller is not None,
+                    "photos": photo_index.status(conn),
+                },
+                storage=storage_view(
+                    ctx, current.style, current.picture.background, current.paths, t=t
+                ),
+                portrait_storage=cleanup_status(conn, int(time.time())),
+                folders=folders_of(request, current, t),
+                plugin_status=ctx.portrait_plugin.status(
+                    manual_root=selected, configured_root=configured_root(current)
+                )
+                if ctx.portrait_plugin is not None
+                else None,
+                plugin_checked_at=time.strftime("%H:%M:%S"),
+                plugin_selection=selected or "",
+                plugin_browse=ctx.browse is not None,
+            )
+        return data
+
     def settings_page(
         request: Request,
         conn: sqlite3.Connection,
@@ -313,60 +384,48 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         errors: dict[str, str] | None = None,
         error: str | None = None,
     ) -> Response:
-        defaults = load_defaults(ctx.defaults_path)
-        current = settings_now(conn)
-        t = deps.translator(request, conn)
-        shown = dict(current.values) | (values or {})
-        sections = settings_sections(shown, defaults, t)
-        fields = {f.key: f for _, _, _, fs in sections for f in fs}
-        career = load_career(conn)
-        selected = deps.portrait_plugin_root
-        plugin_status = (
-            ctx.portrait_plugin.status(
-                manual_root=selected, configured_root=configured_root(current)
-            )
-            if ctx.portrait_plugin is not None
+        # Ordinary links and validation responses keep every form available without scripts.
+        panel = (
+            "cutoffs"
+            if request.method == "GET" and request.query_params.get("panels") == "1"
             else None
         )
+        if not conn.in_transaction:
+            conn.execute("BEGIN")
+        data = advanced_context(request, conn, panel, values, errors)
         return page(
             request,
             "settings.html",
             conn,
-            settings=current,
-            tabs=settings_tabs(sections),
+            **data,
             tab_anchors=tab_anchors(),
-            look_words=look_words(),
-            player_tables=PLAYER_TABLES,
-            other_tables=OTHER_TABLES,
-            fields=fields,
-            # The bar's legend for the dot shows only while a setting differs (Phase 17j).
-            changed_any=any(f.changed for f in fields.values()),
-            values=shown,
-            **(cutout_context(conn) if shown["picture.background"] in MASKED_BACKGROUNDS else {}),
-            **role_model_context(current),
-            card=_settings_card(deps.card.known(), t),
-            **live_parts(conn, current, career.id if career else None, t),
-            info={
-                # Moved here from the dashboard (Phase 12): about this run, not the pictures.
-                "worker": ctx.worker.status() if ctx.worker else None,
-                "watching": ctx.poller is not None,
-                "photos": photo_index.status(conn),
-            },
-            storage=storage_view(
-                ctx, current.style, current.picture.background, current.paths, t=t
-            ),
-            # Queue, counter and index aggregates only: no picture is stat'ed (FEAT-013).
-            portrait_storage=cleanup_status(conn, int(time.time())),
-            folders=folders_of(request, current, t),
-            plugin_status=plugin_status,
-            plugin_checked_at=time.strftime("%H:%M:%S"),
-            plugin_selection=selected or "",
-            plugin_browse=ctx.browse is not None,
-            sections=sections,
-            errors=errors or {},
             error=error,
-            **history_context(conn, t),
+            **history_context(conn, deps.translator(request, conn)),
         )
+
+    @router.get("/settings/advanced/panels/{panel}", response_class=HTMLResponse)
+    def settings_panel(request: Request, panel: str, conn: sqlite3.Connection = Conn) -> Response:
+        if panel not in TABS:
+            raise HTTPException(status_code=404)
+        conn.execute("BEGIN")
+        data = advanced_context(request, conn, panel)
+        if panel == "system":
+            current = data["settings"]
+            data.update(
+                setup=ctx.setup(current), update=deps.update_offer(enabled=current.updates.check)
+            )
+        career = data["career"]
+        response = presentation.fragment(
+            request, "_settings_panels.html", conn, **data, path=ADVANCED
+        )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Settings-Career"] = str(career.id) if career else ""
+        response.headers["X-Settings-Revision"] = data.get("selection_rev") or selection_revision(
+            conn, career.id if career else None
+        )
+        response.headers["X-Settings-History"] = data["history_rev"]
+        response.headers["X-Settings-Changed"] = "1" if data["changed_any"] else "0"
+        return response
 
     @router.get("/settings", response_class=HTMLResponse)
     def settings_get(request: Request, conn: sqlite3.Connection = Conn) -> Response:
@@ -574,6 +633,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 # A preset alone is named in the history; with other fields it is an edit.
                 label = labels[0] if len(labels) == 1 and not values else "edit"
                 values = chosen | values
+                client_history = request.headers.get("X-Settings-History")
+                refresh_shell = client_history is not None and client_history != history_revision(
+                    conn
+                )
                 try:
                     outcome = settings_history.save(
                         conn,
@@ -668,7 +731,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     {
                         "ok": True,
                         "changed": outcome.changed,
-                        "reload": any(reloads(k) for k in values) and outcome.changed,
+                        "changed_any": any(
+                            current[k] != defaults[k] for k in editable_keys(defaults)
+                        ),
+                        "reload": refresh_shell
+                        or (any(reloads(k) for k in values) and outcome.changed),
                         "message": outcome_message("saved", outcome, t)
                         if outcome.changed
                         else t("msg.settings.nothing"),
@@ -678,6 +745,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         "presets": chosen_now,
                         "history_html": history_html,
                         "history_count": len(history["history"]),
+                        "history_rev": history_revision(conn),
                         "can_undo": history["can_undo"],
                         "can_redo": history["can_redo"],
                     }

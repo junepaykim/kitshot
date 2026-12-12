@@ -354,14 +354,18 @@ def live_parts(
     career_id: int | None,
     t: Translator,
     before: dict[str, int] | None = None,
+    *,
+    panel: str | None = None,
 ) -> dict[str, Any]:
-    """What the page's live parts show: the cutoff view, the counts before the change (None:
-    unchanged), and the age tables with their live texts."""
-    ages = age_columns(conn, settings, career_id)
-    return {
-        "cutoffs": cutoff_view(conn, settings, career_id, t),
-        **tier_summary(conn, career_id, settings),
-        "counts_before": {g: before[g] for g in ("a", "b", "c")} if before else None,
-        "ages": ages,
-        "age_texts": age_texts(ages, t),
-    }
+    """Build only the live views used by this panel. Full pages and saves use both."""
+    data: dict[str, Any] = {}
+    if panel in (None, "cutoffs"):
+        data.update(
+            cutoffs=cutoff_view(conn, settings, career_id, t),
+            **tier_summary(conn, career_id, settings),
+            counts_before={g: before[g] for g in ("a", "b", "c")} if before else None,
+        )
+    if panel in (None, "appearance"):
+        ages = age_columns(conn, settings, career_id)
+        data.update(ages=ages, age_texts=age_texts(ages, t))
+    return data

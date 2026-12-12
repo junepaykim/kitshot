@@ -45,13 +45,13 @@ APP_SCRIPTS = (
 )
 
 
-def run_browser_script(case: str, *scripts: str) -> None:
+def run_browser_script(case: str, *scripts: str, args: tuple[str, ...] = ()) -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node.js is needed to exercise browser JavaScript")
     static = ROOT / "src/kitshot/web/static"
     run_quiet(
-        [node, Path(__file__).with_name(case), *(static / name for name in scripts)],
+        [node, Path(__file__).with_name(case), *(static / name for name in scripts), *args],
         check=True,
         timeout=15,
     )
@@ -59,6 +59,15 @@ def run_browser_script(case: str, *scripts: str) -> None:
 
 def test_autosave_waits_for_edits_before_reload() -> None:
     run_browser_script("settings_autosave.cjs", *APP_SCRIPTS)
+
+
+def test_lazy_settings_panels_share_one_autosave_owner() -> None:
+    run_browser_script("settings_lazy_panels.cjs", "app-settings.js")
+
+
+@pytest.mark.parametrize("action", ["undo", "redo", "defaults"])
+def test_enhanced_history_action_waits_for_cross_tab_edits(action: str) -> None:
+    run_browser_script("settings_lazy_panels.cjs", "app-settings.js", args=(action,))
 
 
 def test_tooltips_on_hover_focus_click_tap_and_escape() -> None:
@@ -408,3 +417,77 @@ def test_my_club_tiers_and_the_shape_are_choices(client: TestClient) -> None:
     data = autosave(client, **{"cutoffs.my_club.youth": "c", "picture.aspect": "3:4"})
     assert data["ok"] and "My club · Youth and reserve teams Standard → Light" in data["message"]
     assert MY_CLUB == 100
+
+
+def test_enhanced_history_actions_keep_tab_and_counts(client: TestClient) -> None:
+    entry = "/settings/advanced?panels=1"
+    next_tab = entry + "#tab-targets"
+
+    def cutoffs() -> str:
+        part = client.get("/settings/advanced/panels/cutoffs")
+        assert part.status_code == 200
+        return unescape(part.text)
+
+    def count(html: str) -> str:
+        return re.search(r"Light</span>\s*<strong>(\d+)</strong>", html)[1]
+
+    def action(name: str, expected: str) -> None:
+        response = client.post("/settings", data={"action": name, "next": next_tab})
+        assert response.status_code == 303
+        redirect = response.headers["location"]
+        assert redirect.startswith(entry + "&msg=") and redirect.endswith("#tab-targets")
+        assert client.get(redirect).text.count("data-autosave") == 1
+        assert count(cutoffs()) == expected
+
+    assert count(unescape(client.get(entry).text)) == "2"
+    data = autosave(client, **{"cutoffs.share.c_ca": "40"})
+    assert re.search(
+        r'Light</span>\s*<span class="muted">2</span> → <strong>0</strong>',
+        data["parts"]["tier-summary"],
+    )
+    assert count(cutoffs()) == "0"
+    action("undo", "2")
+    action("redo", "0")
+    action("defaults", "2")
+    action("undo", "0")
+
+
+def test_enhanced_cutoffs_mask_known_career_values(client: TestClient) -> None:
+    entry = "/settings/advanced?panels=1"
+    changed = autosave(client, **{"cutoffs.share.c_ca": "40"})
+    assert changed["effective"]["cutoffs.share.c_ca"] == "≈ CA 120+"
+    shown = unescape(client.get(entry).text)
+    assert 'data-effective="cutoffs.share.c_ca">≈ CA 120+' in shown
+    assert '<th class="num">PA</th>' in shown
+    moved_pa = re.findall(r'<td class="num">(\d+)</td>', shown[shown.index('id="history"') :])
+    assert sorted(moved_pa) == ["140", "150"]
+    assert autosave(client, **{"display.hide_abilities": "on"})["ok"]
+    for path in (entry, "/settings/advanced/panels/cutoffs"):
+        hidden = unescape(client.get(path).text)
+        assert 'data-effective="cutoffs.share.c_ca">CA/PA hidden</span>' in hidden
+        assert "≈ CA 120+" not in hidden and '<th class="num">PA</th>' not in hidden
+        for pa in moved_pa:
+            assert f'<td class="num">{pa}</td>' not in hidden
+
+
+def test_fragment_uses_new_career_after_sync(client: TestClient, config_file: Path) -> None:
+    endpoint = "/settings/advanced/panels/cutoffs"
+    initial = client.get(endpoint)
+    assert 'data-effective="cutoffs.share.c_ca">≈ CA 100+' in unescape(initial.text)
+    conn = db.connect(load_settings(defaults_path=config_file).paths.db_path)
+    try:
+        other = snapshot(
+            [player(NEWGEN + 900, ca=86, pa=111, club_id=RIVAL)], career="two", file_name="other.fm"
+        )
+        run_sync(conn, other, load_settings(conn, config_file), save_file="other.fm")
+    finally:
+        conn.close()
+    fragment = client.get(endpoint)
+    assert fragment.headers["X-Settings-Career"] != initial.headers["X-Settings-Career"]
+    assert fragment.headers["X-Settings-Revision"] != initial.headers["X-Settings-Revision"]
+    assert "≈ CA 100+" not in unescape(fragment.text)
+    pattern = r'<section class="tab-panel" id="tab-cutoffs".*?</section>'
+    for path in ("/settings/advanced", "/settings/advanced?panels=1"):
+        fresh = client.get(path)
+        assert f'data-view-career="{fragment.headers["X-Settings-Career"]}"' in fresh.text
+        assert re.search(pattern, fresh.text, re.DOTALL)[0] == fragment.text.strip()
