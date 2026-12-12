@@ -2,7 +2,7 @@
 
 ## Verification Commands
 
-Run from the repository root in the prepared environment:
+Run from the repository root in the prepared environment.
 
 ```bash
 uv run --no-sync pytest tests/unit/core/test_classify.py -q
@@ -11,59 +11,46 @@ uv run --no-sync pytest tests/integration/contracts/test_di.py -q
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run --no-sync pytest tests/integration/contracts tests/parity -q
 ```
 
-Use the changed test file or case for the fast loop; the final default gate is in the
-root guide. Preserve cases, parameter sets, content checks, deterministic outputs and
-parity tolerances. Never weaken/bypass contract, DI or parity assertions to make a change
-pass without explicit user approval; fix the implementation or raise the conflict.
+Use focused cases while editing and the [root guide](../AGENTS.md) for the final gate.
+Preserve cases, parameters, content checks, deterministic outputs and parity tolerances.
+Never weaken or bypass contract, DI or parity assertions without explicit user approval.
+Fix the implementation or raise the conflict.
 
 ## Placement and imports
 
-| Tier | What belongs here |
-|---|---|
-| `unit/<domain>/` | Plain records, synthetic bytes, image geometry and restart policy. |
-| `integration/<domain>/` | SQLite (including in-memory), files, process/HTTP/application wiring. |
-| `integration/contracts/` | Import boundaries, dependency injection, entry points and compatibility. |
-| `parity/` | Native/Python equivalence and CPU tensor reference comparisons. |
-| `opt_in/` | Real GPU/models, real save copy or native OS behavior. |
-
-- Mirror the canonical source domain; CLI cases are in `integration/test_cli.py`.
-  Keep mixed storage/wiring files in integration; a GPU/Windows name alone is not a tier.
-- `conftest.py` assigns one directory tier marker and adds `di` to contracts.
-  Markers do not enable/skip tests: preserve the actual environment and OS gates.
-- Pytest uses importlib collection with `tests/` on its path. Import `factories`, `fakes`
-  or `support.*`, never other `test_*.py` files or `conftest.py`.
-  Use `support.paths.ROOT` / `TESTS`, not parent-counting from relocated files.
+- Mirror the source domain except for CLI cases in `integration/test_cli.py`. Use
+  `unit/` for pure synthetic cases and `integration/` for SQLite (even in memory),
+  files, processes, HTTP or application wiring. Put boundary and compatibility checks
+  in `integration/contracts/`, implementation comparisons in `parity/` and real
+  hardware, save or OS cases in `opt_in/`.
+- Pytest derives a single tier marker from the directory and adds `di` to contracts.
+  A GPU or Windows name does not determine placement. Markers cannot replace explicit
+  environment and OS gates.
+- With importlib collection, `tests/` is on the import path. Use `factories`, `fakes`,
+  `support.*` and `support.paths.ROOT` / `TESTS`. Never import other test modules or
+  `conftest.py`, or count parents from a test file.
 
 ## Fixtures and doubles
 
-- Root fixtures: `conn` is in-memory SQLite, `config_file` writes under `tmp_path`,
-  `settings` loads defaults; autouse `no_folder_detection` blocks real FM discovery.
-  `config_file` draws Animagine women and shows CA/PA (`support/config.py`); tests of the
-  real defaults opt in (`style=True`, `hide_abilities=True`) or save the setting.
-- `factories.py`: plain people/club/snapshot records, stable IDs and career/newgen filler.
-- `fakes.py`: `FakeRenderer`, `FakeTagger`, synthetic figures/backdrops and failure injection.
-- Check preview prompts against `FakeRenderer` in `integration/pipeline/test_worker.py`.
-  Exercise pack writes through `publish_pack` in `integration/pipeline/test_publish.py`.
-  Pixel comparisons for the native and Pillow encoders live in `parity/test_native.py`.
-- `fake_child.py`: worker protocol/fault/crash/hang scenarios. `gpu_child.py` runs the
-  real worker loop with fake rendering and fault injection; it requires no GPU.
-- `fake_window_child.py`: real window protocol with a fake GUI.
-- `sync_child.py`: real `kitshot sync-process` with a fake reader by plan (synced,
-  unsupported, crash, slow read/transaction/publication for Quit).
-- `support/config.py`, `desktop.py`, `fmsave.py`, `people.py`, `photos.py`: temporary
-  settings, controller doubles, reader-shaped records, byte fixtures and photo catalogs.
-- Reuse/extend these doubles and injection seams before ad-hoc patch stacks. Focused
-  monkeypatches belong at platform/import boundaries. Keep helpers at the test root
-  for diagnostic consumers; `encoding_reference.py` stays independent of optimized code.
+- `no_folder_detection` blocks real FM discovery. `settings` uses defaults, but the
+  temporary `config_file` selects Animagine women and shows CA/PA. For actual defaults
+  use `support.config.write_config(tmp_path, style=True, hide_abilities=True)`
+  or save the setting.
+- Extend existing doubles and injection points first. Reserve focused monkeypatches
+  for platform/import boundaries. Keep shared helpers at the test root for diagnostics
+  and `encoding_reference.py` independent of optimized code.
+- Compare previews with `FakeRenderer` prompts and exercise pack writes through
+  `publish_pack`. Use child doubles for protocol failures and Quit timing.
+  `gpu_child.py` runs the real worker loop with fakes and needs no GPU.
 
 ## Isolation and opt-ins
 
-- Tests must not download, sync dependencies, install wheels, open the real app or mutate
-  real user state/caches. Use `tmp_path`, fake disks/fetchers and installed packages;
-  loopback HTTP servers are allowed. Never configure real FM folders or runtime databases.
-- Real GPU/save tests require separate authorization and explicit selection:
-  `KITSHOT_TEST_GPU=1` uses cached models; `KITSHOT_TEST_SAVE` names a snapshot copy.
-- The Windows pipe test runs on native Windows and skips on Linux/WSL. There is no real
-  GUI pytest case; future GUI cases need an explicit opt-in gate plus `windows_only`.
-- CPU encoding/quantization parity uses tiny random models and installed tensor libraries,
-  never weights. Optional-library skips do not establish equivalence; report them.
+- Use `tmp_path`, fake disks/fetchers, installed packages and loopback HTTP. Never
+  download, sync dependencies, install wheels, open the real app, configure real FM
+  folders or runtime databases, or mutate user state or caches.
+- Real GPU/save tests require separate authorization and explicit selection.
+  `KITSHOT_TEST_GPU=1` uses cached models. `KITSHOT_TEST_SAVE` names a snapshot copy.
+- The Windows pipe test skips on Linux/WSL. Future GUI tests require explicit opt-in
+  plus `windows_only`.
+- CPU encoding/quantization parity uses tiny random models and installed tensor
+  libraries without pretrained weights. Report optional-library skips as unverified parity.

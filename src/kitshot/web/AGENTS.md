@@ -2,7 +2,7 @@
 
 ## Verification Commands
 
-Run from the repository root:
+Run from the repository root.
 
 ```bash
 uv run --no-sync pytest tests/integration/web -q
@@ -11,60 +11,52 @@ uv run --no-sync pytest tests/integration/web/test_web.py -k 'csrf or origin or 
 uv run --no-sync ruff check src/kitshot/web
 ```
 
-## Boundaries
+## Requests and data
 
-- FastAPI/Jinja pages, query read models, form parsing and plain JS/CSS; no Node build.
-- `app.py` composes fresh router factories and shared dependencies/presentation per app.
-  Routers never import `app.py`; shared helpers never import routers.
-- `AppContext` injects worker, sync, model status, download, hardware and folder browsing.
-  Routes delegate to these services and pipeline operations; do not load models, import
-  torch/fmsave, or render/parse saves in request handlers.
-- Each request or blocking work function owns and closes its SQLite connection.
-  Put blocking operations behind `run_in_threadpool`; never share a request connection
-  with long-lived services.
-- `queries.py` builds page read models; `filters.py` owns URL filters and pagination for
-  Players, Gallery and My Club; `settings_view.py` owns the settings pages' live parts and
-  view helpers, keeping `routes/settings.py` to request handling. Import each from its owner
-  (no re-export shims). `persistence/player_queries.py` owns roster filtering, ordering and pagination in SQLite.
-  Read photo counts and scan status from `persistence/photo_index.py`.
-  Mutations use pipeline/settings-history APIs. Wake the worker after changes that affect its queue.
+- Compose fresh routers, dependencies and presentation per app. Routers must never
+  import `app.py`, and shared helpers must never import routers. Delegate work through
+  `AppContext` and pipeline operations. Keep torch, fmsave, model loading, rendering and
+  save parsing out of handlers.
+- Each request or blocking function owns and closes its SQLite connection. Offload
+  blocking work via `run_in_threadpool`. Never share connections with long-lived services.
+- Import read models, URL filters and settings view helpers directly from their owners.
+  Keep settings routes focused on request handling. Apply roster filtering, ordering and
+  pagination in SQLite. Read photo counts and scan state via `persistence.photo_index`.
+- Mutate via pipeline/settings-history APIs and wake the worker after queue changes.
+  Pass the queried career ID from player forms to manual operations with
+  `active_only=True` so concurrent syncs cannot retarget edits.
 
-## Gotchas
+## Security and live updates
 
-- Keep loopback-host checks, exact-origin checks and per-app CSRF tokens in `security.py`.
-  Every POST form needs `csrf_token`; fetch requests use `X-CSRF-Token`.
-- HTTP tests need a loopback `base_url` and a token obtained from the app's HTML.
-  The default TestClient host is rejected; do not disable middleware to make tests pass.
-- Player action forms carry the career ID used to query their rows. Pass that career to
-  manual operations with `active_only=True` so a concurrent sync cannot retarget the edit.
-- Picture routes resolve paths beneath masters; thumbnails go in the thumb cache.
-  Redirect targets must pass `_safe_next`.
-- Settings autosaves are serialized and send only dirty fields. Preserve edits made while
-  a save is in flight; undo/redo/reset wait for pending saves. Basic (`/settings`) and
-  Advanced (`/settings/advanced`) share one history; presets live in `core/presets.py`.
-- `base.html` loads six flat scripts under `static/` in order with `defer`:
-  `app-core.js` (texts, shared helpers; load first), `app-live.js`, `app-ui.js`,
-  `app-lightbox.js`, `app-settings.js`, `app-club.js`; `_custom_portraits.html` loads
-  `custom-portraits.js` and `custom-portraits.css`. Put new code in the file that owns its
-  feature; no bundler or modules. `style.css` stays one file.
-- Keep template `data-*` attributes aligned with the `static/app-*.js` scripts; a live part has
-  `data-refresh`, `data-topic` and `data-rev` (`web/live.py`), and the career marker reloads
-  the page after the first sync. A `data-pictures` section's cards are merged by `data-id`.
-  Asset URLs include `static_version`.
-- `/events` never ends by itself: the test client reads to the end, so tests shorten
-  `live.STREAM_SECONDS`; a server must call `close_streams` before stopping.
-- Tests cover HTML/HTTP contracts, not browser behavior; inspect JS/CSS interactions
-  when those change.
-- No words in templates or routes: use catalog keys (`t("…")` in templates, `tr("…")` for
-  attributes, a request `Translator` in routes) and add each key to both
-  `kitshot/i18n/en.toml` and `ko.toml`. Keep English wording stable; tests match it.
-- Keys built from values (`"kind." ~ job.kind`) are listed in `test_message_catalog.py`;
-  add new vocabularies there. Catalog text may hold markup; values are always escaped.
-- Name groups as {a}/{b}/{c} in catalog text (chips on pages, names elsewhere). Keep page text
-  minimal: no notes for obvious features; longer help goes in `_icons.html`'s `info` tip.
-- Errors never reach a page raw: show `messages.problem` with `_problem.html` (raw text folded)
-  or `problem_line`; a new error kind goes in `core/problems.py` and both catalogs.
-- The worker's state reaches pages as `WorkerStatus.reason` + `values`; word it with
-  `messages.worker_sentence`. A new reason goes in `contracts.WORKER_REASONS` and both catalogs.
-- Colours are `:root` custom properties with dark overrides for both `prefers-color-scheme`
-  and `html[data-theme=dark]`; add new colours to all three blocks.
+- Enforce loopback hosts, exact origins and per-app CSRF tokens in `security.py`.
+  POST forms need `csrf_token` and fetch requests use `X-CSRF-Token`. HTTP tests need
+  a loopback `base_url` and a token from the app's HTML. The default TestClient host
+  is rejected. Never bypass middleware.
+- Resolve pictures beneath masters, keep thumbnails in the thumb cache and validate
+  redirects with `_safe_next`.
+- Serialize autosaves, send only dirty fields and preserve edits made in flight.
+  Undo, redo and reset wait for pending saves. Basic and Advanced share one history.
+- Use plain deferred scripts with `app-core.js` first. Edit the script that owns the
+  feature. Keep shared CSS in one `style.css` and version assets via `static_version`.
+  No Node build, bundler or JS modules.
+- Keep template and JS `data-*` contracts aligned. Live parts require `data-refresh`,
+  `data-topic` and `data-rev`. Preserve the career marker for first-sync reloads and
+  merge `data-pictures` cards by `data-id`.
+- The test client waits for EOF on `/events`. Shorten `live.STREAM_SECONDS` in tests
+  and call `close_streams` before server shutdown. Inspect JS/CSS interactions separately
+  because HTTP tests cannot verify browser behavior.
+
+## Presentation
+
+- Use catalog keys for all copy. Use `t("…")` in templates, `tr("…")` for attributes and
+  the request `Translator` in routes. Add keys to both `en.toml` and `ko.toml`. Tests rely
+  on stable English wording. Register dynamic vocabularies in `test_message_catalog.py`.
+  Catalog text may contain markup. `t` escapes interpolated text automatically.
+- Write group names as `{a}/{b}/{c}` for chips on pages and names elsewhere. Omit obvious
+  notes and put longer help in the `_icons.html` info tip.
+- Show errors via `messages.problem` with `_problem.html` (raw details folded) or
+  `problem_line`. Format `WorkerStatus.reason` and `values` via `messages.worker_sentence`.
+  Register new error kinds in `core/problems.py` and worker reasons in
+  `contracts.WORKER_REASONS`. Translate each in both catalogs.
+- Define colours in `:root` with dark overrides for both `prefers-color-scheme` and
+  `html[data-theme=dark]`.
