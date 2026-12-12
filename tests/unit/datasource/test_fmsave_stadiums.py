@@ -1,4 +1,4 @@
-"""Synthetic stadium records for the exact-build fmsave compatibility adapter."""
+"""Synthetic stadium tables for the pinned fmsave calendar reader."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -8,15 +8,13 @@ from types import SimpleNamespace
 import fmsave
 import pytest
 from fmsave._context import SaveContext
-from fmsave.readers.stadiums import find_stadium_layout
-
-from kitshot.datasource.fmsave_source import with_stadium_layout
+from fmsave.readers.stadiums import find_stadium_layout, read_stadium_index
 
 BUILD = "27.2.0+2531741"
 OLDER_BUILD = "27.1.1+2511875"
 
 
-def _stadium_bytes(row_bytes: int, *, duplicate: bool = False) -> bytes:
+def _stadium_bytes(row_bytes: int, *, duplicate: bool = False, terminated: bool = True) -> bytes:
     shift = {181: 0, 184: 3}[row_bytes]
     name = b"Club Ground"
     rows = []
@@ -32,12 +30,15 @@ def _stadium_bytes(row_bytes: int, *, duplicate: bool = False) -> bytes:
             pack_into("<I", row, 158 + shift, len(name))
             row[162 + shift : 162 + shift + len(name)] = name
         rows.append(row)
+    table = b"header" + b"".join(rows)
+    if not terminated:
+        return table
     # The closing header is metadata and its allocation UID is not a stadium.
     end = bytearray(21)
     pack_into("<III", end, 0, len(rows), 500, 500)
     end[16] = 1
     pack_into("<I", end, 17, 500)
-    return b"header" + b"".join(rows) + end + b"next table"
+    return table + end + b"next table"
 
 
 def _save(build: str, schema: int = 4000) -> fmsave.Save:
@@ -61,11 +62,8 @@ def test_layout_reads_named_and_unnamed_rows_to_the_terminator(
         yield _stadium_bytes(row_bytes)
 
     monkeypatch.setattr(SaveContext, "section", borrowed)
-    original = _save(build)
-    with with_stadium_layout(original, fmsave) as save:
-        assert (save is original) == (build == OLDER_BUILD)
-        layout = save._stadium_layout()
-        assert layout.row_bytes == row_bytes
+    with _save(build) as save:
+        assert save._stadium_layout().row_bytes == row_bytes
         assert save.info.known_build == (build == OLDER_BUILD)
         assert save._strict
         index = save._context.stadium_index()
@@ -78,38 +76,43 @@ def test_layout_reads_named_and_unnamed_rows_to_the_terminator(
         assert (named.pitch_length, named.pitch_width) == (1050, 680)
         assert (named.pitch_min_length, named.pitch_min_width) == (1000, 640)
         assert (named.pitch_max_length, named.pitch_max_width) == (1150, 750)
-    assert original.closed
-    # The compatibility layout never becomes a schema fallback for other saves.
-    assert find_stadium_layout(4000, BUILD).row_bytes == 181
+    assert save.closed
 
 
-@pytest.mark.parametrize("db", [_stadium_bytes(184, duplicate=True), b"truncated"])
+@pytest.mark.parametrize(
+    ("db", "error"),
+    [
+        pytest.param(_stadium_bytes(184, duplicate=True), "stadium uid", id="duplicate"),
+        pytest.param(_stadium_bytes(184)[: 12 * 184], "no stadium table", id="truncated"),
+    ],
+)
 def test_malformed_stadium_data_remains_an_error(
-    db: bytes, monkeypatch: pytest.MonkeyPatch
+    db: bytes, error: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     @contextmanager
     def borrowed(_context: SaveContext, _section: str) -> Iterator[bytes]:
         yield db
 
     monkeypatch.setattr(SaveContext, "section", borrowed)
-    with (
-        with_stadium_layout(_save(BUILD), fmsave) as save,
-        pytest.raises(fmsave.ReaderCheckError, match="stadium uid|no stadium table"),
-    ):
+    with _save(BUILD) as save, pytest.raises(fmsave.ReaderCheckError, match=error):
         save._context.stadium_index()
 
 
-@pytest.mark.parametrize(("build", "schema"), [(BUILD, 3999), ("27.2.0+2531742", 4000)])
-def test_another_schema_or_build_is_left_to_fmsave(build: str, schema: int) -> None:
-    with _save(build, schema) as original:
-        assert with_stadium_layout(original, fmsave) is original
+def test_missing_closing_header_leaves_the_stadium_table_incomplete() -> None:
+    db = _stadium_bytes(184, terminated=False)
+    index = read_stadium_index(db, find_stadium_layout(4000, BUILD), "synthetic.fm")
+    assert len(index.rows) == 14
+    assert not index.reached_table_end
 
 
-def test_a_partial_upstream_layout_takes_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
-    import fmsave._layouts
+def test_new_stadium_layout_does_not_change_the_shared_schema_fallback() -> None:
+    assert find_stadium_layout(4000, BUILD).row_bytes == 184
+    assert find_stadium_layout(4000, "27.2.0+2531742").row_bytes == 181
 
-    upstream = SimpleNamespace(exact=True, source_build=BUILD)
-    monkeypatch.setattr(fmsave._layouts, "find_layout", lambda *_args: upstream)
-    with _save(BUILD) as original:
-        assert with_stadium_layout(original, fmsave) is original
-        assert not original.info.known_build
+
+def test_another_schema_still_raises_the_unverified_layout_notice() -> None:
+    with _save(BUILD, 3999) as save:
+        with pytest.warns(fmsave.UnknownBuildWarning, match="3999"):
+            layout = save._stadium_layout()
+        assert layout.row_bytes == 184
+        assert not save.info.known_build

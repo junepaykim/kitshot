@@ -447,8 +447,6 @@ def test_load_keeps_independent_appearance_fields_by_local_uid(
     from contextlib import nullcontext
     from struct import pack
 
-    from kitshot.datasource import fmsave_source
-
     birth_date = date(2008, 2, 29)
     personality = Personality(*range(1, 9))
 
@@ -467,7 +465,6 @@ def test_load_keeps_independent_appearance_fields_by_local_uid(
     save.info.section_schemas = {"game_db": 4000}
     save._context.player_records = lambda: records
     monkeypatch.setattr(save._context, "section", lambda _: nullcontext(first + second))
-    monkeypatch.setattr(fmsave_source, "with_stadium_layout", lambda save, _: save)
     _patch_open(monkeypatch, save)
     fields = {"birth_date": birth_date, "nation_id": 7, "personality": personality}
     monkeypatch.setattr(
@@ -937,7 +934,7 @@ def test_match_conference_snapshot_reads_news_only_for_a_vacancy_under_one_manag
     from support.people import db, outlet
 
     from kitshot.core.records import MatchConference
-    from kitshot.datasource import conference_recaps, fmsave_source
+    from kitshot.datasource import conference_recaps
 
     day = date(2026, 7, 13)
     save = FakeSave(people=True)
@@ -1019,7 +1016,6 @@ def test_match_conference_snapshot_reads_news_only_for_a_vacancy_under_one_manag
         return [record], []
 
     monkeypatch.setattr(conference_recaps, "read_recaps", decode)
-    monkeypatch.setattr(fmsave_source, "with_stadium_layout", lambda save, _: save)
     monkeypatch.setattr(save._context, "section", section)
     _patch_open(monkeypatch, save)
     snap = FmsaveDataSource().load(Path("Career.fm"))

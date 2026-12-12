@@ -596,65 +596,6 @@ def read_leagues(save: Any, fmsave: Any) -> Leagues:
     )
 
 
-def with_stadium_layout(save: Any, fmsave: Any) -> Any:
-    """Use the verified 27.2 stadium layout for this save only.
-
-    On a pin update, run Phase 0.1 and the 27.2 calendar, 27.1.1 control and malformed
-    calendar checks with the upstream reader before removing this hook. Keep independent
-    Kitshot readers where the dependency does not replace them.
-    """
-    build = "27.2.0+2531741"
-    region = "game_db"
-    schema = 4000
-    info = save.info
-    if (
-        info.game != "FM27"
-        or info.build != build
-        or getattr(info, "section_schemas", {}).get(region) != schema
-        or fmsave.__version__ != "0.17.1"
-    ):
-        return save
-
-    from fmsave._context import SaveContext
-    from fmsave._layouts import StadiumTableLayout, find_layout, fm27_27_0_0
-    from fmsave.readers.stadiums import StadiumIndex, read_stadium_index
-
-    match = find_layout(StadiumTableLayout, region, schema, build)
-    if match.exact and match.source_build == build:
-        return save
-
-    layout = replace(
-        fm27_27_0_0.STADIUM_TABLE,
-        row_bytes=184,
-        pitch_min_length_offset=70,
-        pitch_min_width_offset=72,
-        pitch_max_length_offset=74,
-        pitch_max_width_offset=76,
-        flags_offset=159,
-        name_length_offset=161,
-        name_offset=165,
-    )
-
-    class StadiumContext(SaveContext):
-        def _build_stadium_index(self) -> StadiumIndex:
-            with self.section(region) as db:
-                return read_stadium_index(db, layout, self.info.file_name)
-
-    class StadiumSave(fmsave.Save):
-        def _stadium_layout(self) -> StadiumTableLayout:
-            return layout
-
-    # The ordinary open has only read metadata so far. Carry its exact index and metadata
-    # into a per-save context, retaining strictness, names, checks, and error handling.
-    names = save._context.competition_names
-    candidate = StadiumSave(
-        save._container_index, info, strict=save._strict, competition_names=names
-    )
-    candidate._context = StadiumContext(save._container_index, info, competition_names=names)
-    save.close()
-    return candidate
-
-
 class FmsaveDataSource:
     """Reads a save copy with fmsave. Never point it at the game's own saves folder.
 
@@ -670,9 +611,7 @@ class FmsaveDataSource:
         reader = f"fmsave {fmsave.__version__}"
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            leagues = self._pass(
-                path, fmsave, reader, lambda save: read_leagues(save, fmsave), calendar=True
-            )
+            leagues = self._pass(path, fmsave, reader, lambda save: read_leagues(save, fmsave))
             snapshot = self._pass(
                 path, fmsave, reader, lambda save: self._read(save, fmsave, leagues)
             )
@@ -697,8 +636,6 @@ class FmsaveDataSource:
         fmsave: Any,
         reader: str,
         read: Callable[[Any], T],
-        *,
-        calendar: bool = False,
     ) -> T:
         """Open the save, read it with `read`, and close it, which drops all fmsave holds of it.
         fmsave's errors become the DataSource's."""
@@ -717,8 +654,6 @@ class FmsaveDataSource:
         try:
             info = save.info
             try:
-                if calendar:
-                    save = with_stadium_layout(save, fmsave)
                 return read(save)
             except (fmsave.UnsupportedGameError, fmsave.ReaderCheckError) as exc:
                 if isinstance(exc, fmsave.ReaderCheckError) and info.known_build:
