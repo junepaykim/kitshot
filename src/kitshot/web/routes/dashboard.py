@@ -21,6 +21,7 @@ from kitshot.persistence.jobs import load_career
 from kitshot.pipeline.manual import CareerChanged
 from kitshot.runtime.contracts import ERROR_REASONS, SYNC_NUMBERS, SyncStatus, WorkerStatus
 from kitshot.runtime.policy import SKIP_TIMEOUT
+from kitshot.setup.models import CUTOUT_MODEL, download_token
 from kitshot.web import guide, live, queries
 from kitshot.web.context import SetupState
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
@@ -68,7 +69,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         t: Translator,
     ) -> dict[str, Any]:
         """What the worker is doing and when the queue will be done (Phase 12c)."""
-        model = IMAGE_MODELS[settings.style.model].repo  # the model drawing from now on
+        model = IMAGE_MODELS[
+            settings.style.model
+        ].repo  # approximate the queue by the Players model
         per_picture = seconds_per_picture(queries.drawn_times(conn), model)
         estimate = None
         if career:
@@ -171,7 +174,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             last_sync["error"] if last_sync and not last_sync.get("unsupported") else None
         )
         setup = ctx.setup(settings)
-        download_error = setup.download.error if setup.download else None
+        download = setup.download
+        download_error = (
+            download.error if download is not None and download.model != CUTOUT_MODEL else None
+        )
         return {
             **now_context(conn, career, settings, worker, t),
             "career": career,
@@ -186,6 +192,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "club_changes": queries.club_change_counts(club_change_numbers),
             "sync_problem": problem("sync", t("problem.sync"), sync_raw, t),
             "download_problem": problem("download", t("problem.download"), download_error, t),
+            "download_token": download_token(settings.style, setup.models)
+            if setup.models is not None and not setup.models.ready
+            else None,
             "settings": settings,
             "photo_status": photo_index.status(conn),
             "setup": setup,

@@ -135,6 +135,56 @@ document.addEventListener("change", (e) => {
     });
   };
 
+  // Derive role controls from the live values, including edits waiting behind a save.
+  const roleModels = document.querySelector("[data-role-models]");
+  const modelOverrides = ["style.staff_model", "style.journalist_model"]
+    .map((key) => inputs.get(key)).filter(Boolean);
+  const inheritedOptions = modelOverrides.map((el) => Array.from(el.options).find((o) => o.value === "same"));
+  const customModelCount = roleModels?.querySelector("[data-role-model-count]");
+  const vramNote = roleModels?.querySelector("[data-role-model-vram]");
+  const modelTargetHints = Array.from(roleModels?.querySelectorAll("[data-role-model-target]") || []);
+  const modelTargetNote = roleModels?.querySelector("[data-role-model-target-note]");
+  const showRoleModels = () => {
+    if (!roleModels) return;
+    const primary = segments.get("style.model")?.find((el) => el.checked);
+    const modelLabel = primary?.dataset.modelLabel;
+    const inherited = modelLabel
+      ? roleModels.dataset.inheritedLabel.replace("{model}", modelLabel)
+      : roleModels.dataset.neutralLabel;
+    inheritedOptions.forEach((option) => { if (option) option.textContent = inherited; });
+    if (customModelCount) {
+      const count = modelOverrides.filter((el) => read(el) !== "same").length;
+      customModelCount.textContent = count === 2 ? customModelCount.dataset.double
+        : count === 1 ? customModelCount.dataset.single : "";
+      customModelCount.hidden = count === 0;
+    }
+    vramNote.hidden = primary?.value !== "zimage_turbo"
+      && !modelOverrides.some((el) => read(el) === "zimage_turbo");
+    modelTargetHints.forEach((hint) => {
+      const input = inputs.get(hint.dataset.roleModelTarget);
+      if (input) hint.hidden = read(input) === "on";
+    });
+    modelTargetNote.hidden = modelTargetHints.every((hint) => hint.hidden);
+  };
+
+  function applySettingsParts(parts) {
+    // Storage refreshes after model edits. Carry over a cache folder entered while saving.
+    const folderSelector = '[data-part="storage"] input[name="model_folder"]';
+    const oldFolder = parts && "storage" in parts && document.querySelector(folderSelector);
+    const changed = oldFolder && oldFolder.value !== oldFolder.defaultValue;
+    const focused = oldFolder && oldFolder === document.activeElement;
+    applyParts(parts);
+    if (changed || focused) {
+      const folder = document.querySelector(folderSelector);
+      if (!folder) return;
+      if (changed) folder.value = oldFolder.value;
+      if (focused) {
+        folder.focus({ preventScroll: true });
+        folder.setSelectionRange(oldFolder.selectionStart, oldFolder.selectionEnd);
+      }
+    }
+  }
+
   document.addEventListener("selection:revision", (event) => {
     // A sync or an edit in another window can change the population behind the preview.
     const node = numbers();
@@ -166,7 +216,9 @@ document.addEventListener("change", (e) => {
       });
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
-      fields.forEach((el) => showError(el, data.errors && data.errors[el.name]));
+      fields.forEach((el) => {
+        showError(el, read(el) === posted.get(el.name) && data.errors?.[el.name]);
+      });
       picked.forEach((_, name) => {
         const radio = within(`[data-preset][name="${name}"]`)[0];
         if (radio) showError(radio, data.errors && data.errors[name]);
@@ -188,6 +240,7 @@ document.addEventListener("change", (e) => {
       syncTicks();
       showSteps();
       showScope();
+      showRoleModels();
       showLegend();
       showFolds();
       picked.forEach((value, name) => {
@@ -202,7 +255,7 @@ document.addEventListener("change", (e) => {
       Object.entries(data.effective || {}).forEach(([key, value]) => {
         document.querySelectorAll(`[data-effective="${CSS.escape(key)}"]`).forEach((el) => { el.textContent = value; });
       });
-      applyParts(data.parts);
+      applySettingsParts(data.parts);
       if (data.parts && "tier-summary" in data.parts) {
         committedCounts = numbers()?.innerHTML;
         estimatesValid = true;
@@ -258,6 +311,7 @@ document.addEventListener("change", (e) => {
     }, true);
     form.addEventListener("change", (e) => {
       if (e.target.name === "cutoffs.scope") showScope();
+      showRoleModels();
       if (e.target.matches("[data-preset]")) chosen.set(e.target.name, e.target.value);
     }, true);
     form.addEventListener("change", save);
@@ -291,6 +345,7 @@ document.addEventListener("change", (e) => {
       const el = fieldOf(button).querySelector("[data-key]");
       write(el, el.dataset.default);
       if (el === scope) showScope();
+      showRoleModels();
       syncTicks();
       showSteps();
       save();
@@ -298,6 +353,7 @@ document.addEventListener("change", (e) => {
     form.addEventListener("input", showSteps);
   });
   showSteps();
+  showRoleModels();
 
   // Undo, Redo, Reset and "undo back to here" wait for a save on its way, so they act on it.
   document.addEventListener("submit", async (e) => {

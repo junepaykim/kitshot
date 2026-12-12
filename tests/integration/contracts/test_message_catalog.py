@@ -205,6 +205,8 @@ def vocabulary_keys() -> list[str]:
     keys += [f"settings.choice.language.{k}" for k in LANGUAGE_CHOICES]
     keys += [f"settings.choice.theme.{k}" for k in THEME_CHOICES]
     keys += [f"settings.choice.model.{k}" for k in MODEL_CHOICES]
+    keys += ["settings.choice.model_override.same", "settings.field_tip.staff_model"]
+    keys += [f"model_role.{role}" for role in ("players", "staff", "journalists")]
     keys += [f"settings.choice.gender.{k}" for k in GENDER_CHOICES]
     keys += [f"settings.choice.generation_gender.{k}" for k in GENERATION_GENDERS]
     keys += [f"settings.choice.framing.{k}" for k in PORTRAIT_FRAMINGS]
@@ -356,3 +358,69 @@ def test_every_setting_has_a_title_and_a_label(lang: str, tmp_path: Path) -> Non
         assert title != section, f"no title for {section}"
         for f in fs:
             assert "_" not in f.label or f.key.startswith("age."), f"no label for {f.key}"
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_role_model_messages_keep_their_placeholder_contract(lang: str) -> None:
+    templates = base_keys(lang)
+    expected_fields = {
+        "manager.staff_model": {"model"},
+        "msg.models.stale": set(),
+        "msg.storage.in_use_roles": {"name", "roles"},
+        "settings.role_model.title": set(),
+        "settings.role_model.customized": {"count"},
+        "settings.role_model.inherit": {"model"},
+        "settings.role_model.staff_disabled": set(),
+        "settings.role_model.press_officers_disabled": set(),
+        "settings.role_model.journalists_disabled": set(),
+        "settings.role_model.disabled_targets": set(),
+        "settings.role_model.missing": {"models", "size"},
+        "settings.role_model.dashboard": set(),
+        "settings.storage.in_use_roles": {"roles"},
+        "setup.banner.models_missing": {"models", "size"},
+        "setup.models.missing": {"models", "size"},
+        "setup.models.confirm_batch": {"size"},
+    }
+    for key, wanted in expected_fields.items():
+        assert all(fields(text) == wanted for text in templates[key]), key
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_role_model_details_escape_values_and_keep_the_setup_link(lang: str) -> None:
+    t = presentation.HtmlText(Translator(lang))
+    unsafe = "<img src=x>"
+    checks = {
+        "manager.staff_model": {"model": unsafe},
+        "msg.storage.in_use_roles": {"name": unsafe, "roles": unsafe},
+        "settings.role_model.inherit": {"model": unsafe},
+        "settings.role_model.missing": {"models": unsafe, "size": "6.9 GB"},
+        "setup.banner.models_missing": {"models": unsafe, "size": "6.9 GB"},
+    }
+    for key, values in checks.items():
+        result = t(key, **values)
+        assert unsafe not in result, key
+        assert "&lt;img src=x&gt;" in result, key
+    assert '<a href="/#setup">' in t(
+        "setup.banner.models_missing", **checks["setup.banner.models_missing"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("lang", "role_labels", "summary"),
+    [
+        ("en", ("Players", "Staff", "Journalists"), ("1 custom choice", "2 custom choices")),
+        ("ko", ("선수", "스태프", "기자"), ("직접 선택 1개", "직접 선택 2개")),
+    ],
+)
+def test_role_model_names_and_customized_summary(lang, role_labels, summary) -> None:
+    t = Translator(lang)
+    assert (
+        tuple(t(f"model_role.{role}") for role in ("players", "staff", "journalists"))
+        == role_labels
+    )
+    assert tuple(t("settings.role_model.customized", count=count) for count in (1, 2)) == summary
+    tooltip = t("settings.field_tip.staff_model")
+    for role in (
+        ("personal assistants", "press officers") if lang == "en" else ("비서", "홍보 담당자")
+    ):
+        assert role in tooltip

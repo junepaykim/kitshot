@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
+from kitshot.core.settings_values import StyleSettings
 from kitshot.platform import native
 from kitshot.setup import models, native_wheel
 
@@ -61,22 +62,33 @@ def prepare_native(
 
 def prepare_models(
     *,
-    model: str,
+    model: str | StyleSettings,
     download: bool,
     confirmed: bool,
     report: Report,
     ask: Callable[[str], str],
     interactive: Callable[[], bool],
-    run_download: Callable[[str], models.DownloadStatus],
+    run_download: Callable[
+        [models.ModelsStatus | models.ConfiguredModelsStatus], models.DownloadStatus
+    ],
     cache: models.HubCache | None = None,
     folder_tip: bool = False,
 ) -> int:
-    """Check the files of `model` (the selected `style.model`) and run their download, only
-    theirs, after consent and a free-space check. `folder_tip`: before asking, say that another
-    drive can be chosen on the dashboard (the first-run console, FEAT-015)."""
-    now = models.status(model, cache)
-    label = "Background removal model" if model == models.CUTOUT_MODEL else "Image model"
-    report(f"{label}  {model}")
+    """Show an explicit model or the configured models and confirm their missing file plan."""
+    cache = cache or models.HubCache(models.hub_cache_root())
+
+    def read_status() -> models.ModelsStatus | models.ConfiguredModelsStatus:
+        if isinstance(model, str):
+            return models.status(model, cache)
+        return models.status_for_style(model, cache)
+
+    now = read_status()
+    keys = (now.model,) if isinstance(now, models.ModelsStatus) else now.active_models
+    if model == models.CUTOUT_MODEL:
+        label = "Background removal model"
+    else:
+        label = "Image model" if len(keys) == 1 else "Image models"
+    report(f"{label}  {', '.join(keys)}")
     for repo in dict.fromkeys(f.repo for f in now.files):
         left = [f for f in now.missing if f.repo == repo]
         size = models.total_size(f for f in now.files if f.repo == repo)
@@ -90,11 +102,16 @@ def prepare_models(
         return 0
     size = models.gigabytes(now.missing_bytes)
     if not download:
-        choice = f" --model {model}" if model == models.CUTOUT_MODEL else ""
-        report(f"To download ({size}): kitshot models{choice} --download")
+        command = "kitshot models --download"
+        if model == models.CUTOUT_MODEL:
+            command = f"kitshot models --model {model} --download"
+        elif isinstance(model, str):
+            command = f"{command} --model {model}"
+        report(f"To download ({size}): {command}")
         return 1
+    space_error = f"Not enough free space for {size} (and 1 GB to spare) in {now.cache}."
     if not now.enough_space:
-        report(f"Not enough free space for {size} (and 1 GB to spare) in {now.cache}.")
+        report(space_error)
         return 3
     if not confirmed:
         if not interactive():
@@ -106,8 +123,15 @@ def prepare_models(
         if answer.strip().lower() not in ("y", "yes"):
             report("Not downloaded.")
             return 3
+    fresh = read_status()
+    if fresh.cache != now.cache or fresh.missing != now.missing:
+        report("The model files or cache changed. Check the download again.")
+        return 3
+    if not fresh.enough_space:
+        report(space_error)
+        return 3
     report(f"Downloading {size}; it can be stopped and started again.", flush=True)
-    result = run_download(model)
+    result = run_download(fresh)
     if result.error or not result.finished:
         report(f"The download did not finish: {result.error or 'stopped'}")
         report("Run the same command again. Completed files are kept.")

@@ -186,6 +186,7 @@ folder_gone = "FM27 폴더({folder})를 찾을 수 없습니다."
 folder_missing = "FM27 폴더를 찾지 못했습니다."
 choose = "<a href=\"/#setup\">대시보드에서 지정하세요</a>."
 models = "아직 모델을 내려받지 않았습니다({size}). <a href=\"/#setup\">대시보드에서 내려받으세요</a>."
+models_missing = "{models}에 필요한 모델 파일이 없습니다({size}). <a href=\"/#setup\">대시보드에서 내려받으세요</a>."
 
 [setup.folder]
 gone = "FM27 폴더(<code>{folder}</code>)가 없어졌습니다. 지금 위치를 지정하세요."
@@ -207,6 +208,8 @@ saved_in = "저장 위치"
 free = "남은 공간"
 no_space = "공간이 부족합니다. {size}에 여유 1 GB가 더 필요합니다."
 download = "{size} 내려받기"
+missing = "{models}에 필요한 모델 파일 {size}를 Hugging Face에서 내려받습니다."
+confirm_batch = "누락된 파일 모두 내려받기 ({size})"
 
 [setup.model_folder]
 aria = "모델 파일 폴더"
@@ -891,6 +894,7 @@ uninstall = "Kitshot을 제거할 때 Python, 모델, 그림도 함께 지울지
 folder = "모델 폴더"
 folder_default = "Hugging Face 기본 위치"
 open = "모델 폴더 열기"
+in_use_roles = "{roles}에 사용"
 
 [settings.storage.button]
 remove = "지우기"
@@ -1027,6 +1031,7 @@ fallback_min_unique_id = "커리어를 처음 동기화할 때, ID로 생성 선
 banned_traits = "금지어에 추가된 키워드를 포함하는 이미지가 생성될 가능성이 대폭 줄어듭니다."
 continental_competition_ids = "비워 두면 UEFA 대회를 포함해 내 구단 경기 일정에서 찾습니다."
 hide_abilities = "CA·PA와 이를 짐작할 수 있는 열, 필터, 정렬, 기준 수치를 모두 숨깁니다."
+staff_model = "감독, 비서, 홍보 담당자도 이 모델로 그립니다."
 
 [settings.hint]
 football = "다음 동기화부터 적용됩니다."
@@ -1051,7 +1056,9 @@ vae_tiling = "VAE 타일링"
 unet_cpu_offload = "UNet ↔ CPU 교대 오프로딩"
 tagger_keep_on_gpu = "품질 검사 모델을 GPU에 유지"
 sdxl_late_cfg_skip = "마지막 단계의 가이던스 생략 (SDXL)"
-model = "화풍"
+model = "선수 모델"
+staff_model = "스태프 모델"
+journalist_model = "기자 모델"
 gender = "성별"
 first_team = "1군"
 youth = "유스·리저브 팀"
@@ -1156,6 +1163,8 @@ realvis = "실사·표준 (RealVisXL)"
 zimage_turbo = "실사·고퀄 (Z-Image-Turbo)"
 animagine = "애니 (Animagine XL)"
 
+[settings.choice.model_override]
+same = "선수 모델과 동일"
 
 [settings.choice.generation_gender]
 in_game = "인게임 성별"
@@ -1202,6 +1211,17 @@ gunzo_help = "배경을 지운 그림을 구단색 테두리와 이름이 들어
 face_help = "얼굴과 어깨를 중심으로 담아 인게임에서 얼굴이 잘 보입니다."
 varied_help = "상반신까지 담을 수 있어 배경과 포즈가 다채롭게 생성됩니다."
 combination_help = "💡 기존 FM 컷아웃 페이스팩과 통일하려면 얼굴 중심 (명함샷) 구도를 추천합니다."
+
+[settings.role_model]
+title = "스태프·기자 모델"
+customized = "직접 선택 {count:,}개"
+inherit = "선수 모델과 동일 ({model})"
+staff_disabled = "스태프와 비서 자동 생성이 꺼져 있습니다."
+press_officers_disabled = "홍보 담당자 자동 생성이 꺼져 있습니다."
+journalists_disabled = "기자 자동 생성이 꺼져 있습니다."
+disabled_targets = "자동 생성을 꺼도 선택한 모델 파일이 필요합니다."
+missing = "{models}에 필요한 모델 파일을 내려받아야 합니다(합계 {size})."
+dashboard = "대시보드에서 내려받기"
 
 [settings.cutout]
 download = "다운로드"
@@ -1437,6 +1457,7 @@ space = "공간이 부족합니다. {folder}에 {size}와 여유 1 GB가 필요�
 running = "이미 내려받는 중입니다."
 started = "모델을 내려받는 중입니다({size})."
 changed = "설정에서 모델이 바뀌었습니다. 내려받기를 다시 확인하세요."
+stale = "대시보드에서 현재 다운로드 내용을 확인하고 다시 승인하세요."
 
 [msg.storage]
 absent = "이 프로세스에서는 모델 파일을 관리하지 않습니다."
@@ -1445,6 +1466,7 @@ in_use = "지금 고른 그림 스타일이 쓰는 파일입니다: {name}"
 removed = "지웠습니다: {name}, {size} 확보"
 partial_removed = "미완료 다운로드를 지웠습니다: {name}, {size} 확보"
 failed = "다 지우지 못했습니다: {name}. Kitshot이 아직 열어 두었을 수 있습니다. Kitshot을 종료하고 다시 시작한 뒤 한 번 더 지우세요."
+in_use_roles = "{name} 파일은 {roles}에 사용 중입니다."
 
 [msg.portrait_storage]
 started = "정리 대상 {n}개를 지금 정리합니다."
@@ -1830,6 +1852,11 @@ held = "기다리는 그림이 자동으로 그리지 않는 그룹에 있습니
 paused = "일시 정지했습니다."
 nobody = "이 세이브에는 아직 그림을 받을 사람이 없습니다. 설정에서 그룹 기준을 확인하세요."
 
+[model_role]
+players = "선수"
+staff = "스태프"
+journalists = "기자"
+
 [models.repo]
 "ZhengPeng7/BiRefNet_lite-matting" = "BiRefNet Lite Matting · 초상화 투명 배경"
 "cagliostrolab/animagine-xl-4.0" = "Animagine XL 4.0: 그림 모델"
@@ -2021,6 +2048,7 @@ kit_not_saved = "유니폼을 저장하지 못했습니다: {error}"
 [manager]
 revert = "↺ 이전 그림으로"
 studio = "스튜디오"
+staff_model = "새 시안은 스태프 모델({model})로 그립니다."
 gender = "성별"
 man = "남성"
 woman = "여성"

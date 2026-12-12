@@ -13,9 +13,12 @@ from typing import Any
 import pytest
 from factories import (
     MANUAL_MODE,
+    MY_CLUB,
     NEWGEN,
+    media_person,
     player,
     snapshot,
+    staff_member,
 )
 from fakes import FakeRenderer, FakeTagger
 from support.paths import ROOT
@@ -747,6 +750,134 @@ def test_reference_badges_follow_current_picture_model_gender_and_file(env: Env)
         (env.settings.paths.data_dir / master).unlink()
     assert ">reference picture</span>" not in env.client.get("/").text
     assert "with the current face as a reference" not in env.client.get(f"/players/{MINE}").text
+
+
+@pytest.mark.parametrize(
+    ("role", "role_key"),
+    [
+        ("coach", "style.staff_model"),
+        ("press officer", "style.staff_model"),
+        ("journalist", "style.journalist_model"),
+        ("manager (you)", "style.staff_model"),
+    ],
+)
+def test_role_reference_badges_agree_with_worker_preview_and_draw(env, role, role_key):
+    import json
+
+    from kitshot.pipeline import manager_portrait
+
+    uid = NEWGEN + 50
+    studio = role == "manager (you)"
+    people = (
+        {"staff": [staff_member(uid, human=studio)]}
+        if role in ("coach", "manager (you)")
+        else {
+            "media": [
+                media_person(uid, role=role, club_id=MY_CLUB if role == "press officer" else None)
+            ]
+        }
+    )
+    with closing(env.conn()) as conn:
+        settings = set_overrides(
+            conn,
+            {
+                "style.model": "zimage_turbo",
+                role_key: "realvis",
+                "style.staff_gender": "female",
+                "reference.other_clubs": True,
+            },
+            env.config,
+        )
+        run_sync(conn, snapshot(players_world(), **people), settings, save_file="career.fm")
+        career = load_career(conn)
+        assert career is not None
+        worker = Worker(
+            conn,
+            settings,
+            load_kits(),
+            career,
+            renderer_factory=FakeRenderer,
+            tagger_factory=FakeTagger,
+            fm_check=lambda: False,
+        )
+
+        def job():
+            return next(j for j in worker.runnable(JobFilter()) if j.unique_id == uid)
+
+        if studio:
+            manager_portrait.generate(conn, career.id, uid, settings)
+        assert worker.run_job(job(), publish=False).status == "done"
+        settings.paths.fm_user_dir.mkdir(parents=True, exist_ok=True)
+
+        def parity(expected):
+            worker.settings = load_settings(conn, env.config)
+            preview = next(p for p in worker.preview(JobFilter()) if p.job.unique_id == uid)
+            assert (preview.reference_scale is not None) is expected
+            dashboard = env.client.get("/").text
+            rows = re.findall(r"<tr[^>]*>.*?</tr>", dashboard, re.DOTALL)
+            row = next(row for row in rows if f'href="/players/{uid}"' in row)
+            assert (">reference picture</span>" in row) is expected
+            detail = env.client.get(f"/players/{uid}").text
+            assert ("with the current face as a reference" in detail) is expected
+            return preview
+
+        if studio:
+            reply = env.client.post(
+                f"/manager/{uid}/draw",
+                data={"career_id": career.id, "gender": "woman", "drafts": "2", "face": "keep"},
+                headers={"Accept": "application/json"},
+            )
+            assert reply.status_code == 200, reply.text
+            preview = parity(False)
+            assert (preview.job.kind, preview.job.drafts, preview.model_key) == (
+                "redraw",
+                2,
+                "realvis",
+            )
+            outcome = worker.run_job(preview.job, publish=False)
+            saved = conn.execute(
+                "SELECT render, held FROM images WHERE id=?", (outcome.image_id,)
+            ).fetchone()
+            assert saved["held"] == "studio" and json.loads(saved["render"])["reference"] is None
+            return
+
+        def request_redraw():
+            response = post_player_action(env.client, f"/players/{uid}/new-picture")
+            assert response.status_code == 303 and "err=" not in response.headers["location"]
+
+        request_redraw()
+        assert parity(True).model_key == "realvis"
+        if role == "journalist":
+            set_overrides(conn, {"reference.other_clubs": False}, env.config)
+            assert parity(False).model_key == "realvis"
+            set_overrides(conn, {"reference.other_clubs": True}, env.config)
+
+        for primary, target, gender in (
+            ("realvis", "zimage_turbo", "female"),
+            ("realvis", "animagine", "female"),
+            ("zimage_turbo", "realvis", "male"),
+        ):
+            set_overrides(
+                conn,
+                {"style.model": primary, role_key: target, "style.staff_gender": gender},
+                env.config,
+            )
+            assert parity(False).model_key == target
+        set_overrides(conn, {"style.staff_gender": "female"}, env.config)
+        outcome = worker.run_job(parity(True).job, publish=False)
+        master, render = conn.execute(
+            "SELECT master_path, render FROM images WHERE id=?", (outcome.image_id,)
+        ).fetchone()
+        assert json.loads(render)["reference"]["used"]
+
+        request_redraw()
+        (settings.paths.data_dir / master).unlink()
+        outcome = worker.run_job(parity(False).job, publish=False)
+        stored = conn.execute(
+            "SELECT render FROM images WHERE id=?", (outcome.image_id,)
+        ).fetchone()
+        reference = json.loads(stored["render"])["reference"]
+        assert not reference["used"] and reference["why"] == f"picture file missing: {master}"
 
 
 def test_review_page_and_retry(env: Env) -> None:

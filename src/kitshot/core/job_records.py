@@ -63,6 +63,9 @@ class Job:
     def display_kind(self) -> str:
         return "season_outfit" if self.season_outfit else self.kind
 
+    def portrait_model(self, style: StyleSettings) -> str:
+        return style.model_for(staff=self.staff, media_role=self.media_role)
+
     def portrait_gender(self, style: StyleSettings) -> str:
         return style.portrait_gender(
             staff_or_media=self.staff or self.media_role is not None,

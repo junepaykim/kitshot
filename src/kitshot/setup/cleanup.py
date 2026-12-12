@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from kitshot.core.settings_values import MASKED_BACKGROUNDS, Paths
+from kitshot.core.settings_values import MASKED_BACKGROUNDS, Paths, StyleSettings
 from kitshot.locations import PROJECT_ROOT
 from kitshot.platform import fm_paths, procs
 from kitshot.setup import models
@@ -93,7 +93,9 @@ class StoredModel:
     partial: int
     """Bytes of unfinished downloads in it (a download cut short leaves them behind)."""
     in_use: bool
-    """The selected picture style needs it."""
+    """A configured portrait model or the published background needs it."""
+    roles: tuple[str, ...] = ()
+    """Role labels for the repository, empty for background matting or a legacy key lookup."""
 
 
 def folder_size(path: Path) -> int:
@@ -160,19 +162,30 @@ def model_folders(cache: HubCache) -> list[Path]:
     return [cache.repo_dir(r) for r in models.REPOS if _present(cache.repo_dir(r))]
 
 
-def used_repos(model: str, background: str = "studio") -> set[str]:
-    """The repositories needed for the selected picture style and background."""
-    used = {f.repo for f in models.files_for(model)}
+def _repo_usage(model: str | StyleSettings, background: str) -> dict[str, tuple[str, ...]]:
+    if isinstance(model, str):
+        usage = {f.repo: () for f in models.files_for(model)}
+    else:
+        usage = models.repo_roles(model)
     if background in MASKED_BACKGROUNDS:
-        used.add(models.CUTOUT_FILE.repo)
-    return used
+        usage.setdefault(models.CUTOUT_FILE.repo, ())
+    return usage
 
 
-def stored_models(cache: HubCache, model: str, background: str = "studio") -> list[StoredModel]:
+def used_repos(model: str | StyleSettings, background: str = "studio") -> set[str]:
+    """The repositories needed for the configured portrait models and background."""
+    return set(_repo_usage(model, background))
+
+
+def stored_models(
+    cache: HubCache, model: str | StyleSettings, background: str = "studio"
+) -> list[StoredModel]:
     """Kitshot's cached repositories with their sizes and current use."""
-    used = used_repos(model, background)
+    usage = _repo_usage(model, background)
     return [
-        StoredModel(repo, folder_size(folder), cache.partial_bytes(repo), repo in used)
+        StoredModel(
+            repo, folder_size(folder), cache.partial_bytes(repo), repo in usage, usage.get(repo, ())
+        )
         for repo in models.REPOS
         if _present(folder := cache.repo_dir(repo))
     ]

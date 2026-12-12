@@ -53,8 +53,9 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
                j.traits_version, ms.updated_at,
                (SELECT value FROM settings WHERE key='style.staff_gender'),
                (SELECT json_group_object(key, value) FROM (SELECT key, value FROM settings
-                WHERE key IN ('style.model', 'style.framing', 'style.palette_mode',
-                              'my_club.round_eyes', 'my_club.banned_traits', 'personality.weight')
+                WHERE key IN ('style.model', 'style.staff_model', 'style.framing',
+                              'style.palette_mode', 'my_club.round_eyes', 'my_club.banned_traits',
+                              'personality.weight')
                 ORDER BY key)),
                (SELECT MAX(im.version) FROM images im
                 WHERE im.career_id=p.career_id AND im.unique_id=p.unique_id AND im.storage_state!='purged'),

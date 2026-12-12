@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import closing, nullcontext
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
@@ -44,14 +45,6 @@ def create_router(deps: AppDependencies) -> APIRouter:
     router = APIRouter()
     ctx = deps.ctx
 
-    def used_repos() -> set[str]:
-        conn = deps.connect()
-        try:
-            current = deps.settings_now(conn)
-            return cleanup.used_repos(current.style.model, current.picture.background)
-        finally:
-            conn.close()
-
     @router.post("/storage/models")
     async def storage_models(request: Request) -> Response:
         form = await form_of(request)
@@ -60,34 +53,38 @@ def create_router(deps: AppDependencies) -> APIRouter:
         if repo not in models.REPOS or action not in ACTIONS:
             raise HTTPException(404)
         back = back_to(form, STORAGE)
-        t = await run_in_threadpool(deps.translator, request)
-        if ctx.model_cache is None:
-            return _redirect(back, err=t("msg.storage.absent"))
-        if ctx.download is not None and ctx.download.status().running:
-            return _redirect(back, err=t("msg.storage.downloading"))
-        name = t(f"models.repo.{repo}")
-        cache = ctx.model_cache()
 
-        def delete() -> int | None:
-            """Bytes freed; None when the selected style uses the repository."""
-            if action == "partial":
-                return cleanup.remove_partials(cache, repo)
-            if repo in used_repos():
-                return None
-            size = cleanup.folder_size(cache.repo_dir(repo))
-            cleanup.remove_model(cache, repo)
-            return size
+        def delete() -> Response:
+            t = deps.translator(request)
+            if ctx.model_cache is None:
+                return _redirect(back, err=t("msg.storage.absent"))
+            name = t(f"models.repo.{repo}")
+            guard = ctx.download.idle_guard() if ctx.download is not None else nullcontext(True)
+            with guard as idle:
+                if not idle:
+                    return _redirect(back, err=t("msg.storage.downloading"))
+                cache = ctx.model_cache()
+                try:
+                    if action == "partial":
+                        freed = cleanup.remove_partials(cache, repo)
+                    else:
+                        # Hold settings writes until the checked repository has been removed.
+                        with closing(deps.connect()) as conn, db.transaction(conn):
+                            current = deps.settings_now(conn)
+                            if repo in cleanup.used_repos(
+                                current.style, current.picture.background
+                            ):
+                                return _redirect(back, err=t("msg.storage.in_use", name=name))
+                            freed = cleanup.folder_size(cache.repo_dir(repo))
+                            cleanup.remove_model(cache, repo)
+                except OSError as exc:
+                    logger.warning("could not delete %s (%s): %s", repo, action, exc)
+                    return _redirect(back, err=t("msg.storage.failed", name=name))
+            key = "msg.storage.partial_removed" if action == "partial" else "msg.storage.removed"
+            logger.info("deleted %s (%s): %s freed", repo, action, gigabytes(freed))
+            return _redirect(back, msg=t(key, name=name, size=gigabytes(freed)))
 
-        try:
-            freed = await run_in_threadpool(delete)
-        except OSError as exc:
-            logger.warning("could not delete %s (%s): %s", repo, action, exc)
-            return _redirect(back, err=t("msg.storage.failed", name=name))
-        if freed is None:
-            return _redirect(back, err=t("msg.storage.in_use", name=name))
-        key = "msg.storage.partial_removed" if action == "partial" else "msg.storage.removed"
-        logger.info("deleted %s (%s): %s freed", repo, action, gigabytes(freed))
-        return _redirect(back, msg=t(key, name=name, size=gigabytes(freed)))
+        return await run_in_threadpool(delete)
 
     @router.post("/storage/portraits/cleanup")
     async def storage_cleanup(request: Request) -> Response:

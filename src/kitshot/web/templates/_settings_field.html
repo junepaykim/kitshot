@@ -28,7 +28,7 @@
       {% for value, text in fd.choices %}
       {%- set short = "settings.short_model." ~ value if fd.key == "style.model" else ("settings.short_choice." ~ name ~ "." ~ value if compact else "") -%}
       {%- set short = short if short and tr.has(short) else "" -%}
-      <label><input type="radio" name="{{ fd.key }}" value="{{ value }}" data-key data-default="{{ fd.default_input }}" {{ "checked" if fd.text == value }}{{ " disabled" if off }}><span{% if short %} title="{{ text }}"{% endif %}>{{ t(short) if short else text }}</span></label>{% endfor %}
+      <label><input type="radio" name="{{ fd.key }}" value="{{ value }}" data-key data-default="{{ fd.default_input }}"{% if fd.key == "style.model" %} data-model-label="{{ tr(short) }}"{% endif %} {{ "checked" if fd.text == value }}{{ " disabled" if off }}><span{% if short %} title="{{ text }}"{% endif %}>{{ t(short) if short else text }}</span></label>{% endfor %}
       {% if custom %}<label><input type="radio" name="{{ fd.key }}" value="{{ fd.text }}" data-key data-default="{{ fd.default_input }}" checked{{ " disabled" if off }}><span>{{ custom }}</span></label>{% endif %}
     </span>
   {% elif fd.control == "stepper" %}

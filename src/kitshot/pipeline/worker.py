@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -36,7 +37,6 @@ from kitshot.core.settings_values import (
     MAN,
     MASKED_BACKGROUNDS,
     GroupSpec,
-    ImageModel,
     Settings,
 )
 from kitshot.core.shoot import ResolvedShot
@@ -138,6 +138,7 @@ class Preview:
     kit_source: KitSource
     pose: str
     prompt: Prompt | None
+    model_key: str
     reference_scale: float | None = None
     """The strength of the reference picture this job would use, None for none."""
     man: ManSheet | None = None
@@ -173,6 +174,7 @@ class Worker:
         log: LogFn = print_line,
         clock: Callable[[], float] = time.perf_counter,
         read_settings: Callable[[], Settings] | None = None,
+        models_ready: Callable[[str], bool] | None = None,
         mask_processor: MaskProcessor | None = None,
         content_check_for: Callable[[Settings, Job], bool] = _default_content_check,
     ) -> None:
@@ -181,6 +183,7 @@ class Worker:
         self.cutouts = mask_processor if mask_processor is not None else MaskProcessor()
         self.settings = settings
         self._read_settings = read_settings
+        self._models_ready = models_ready
         self._content_check_for = content_check_for
         self.kits = kits
         self.career = career
@@ -188,7 +191,7 @@ class Worker:
         self._tagger_factory = tagger_factory
         self._renderer: Renderer | None = None
         self._renderer_model: str | None = None
-        """The `style.model` the loaded renderer was built for."""
+        """The registry key the resident renderer was built for."""
         self._tagger: Tagger | None = None
         # After a render OOM, park the tagger between checks until the renderer reloads.
         self._tagger_residency_oom = False
@@ -212,21 +215,29 @@ class Worker:
         return relative
 
     @property
+    def resident_model(self) -> str | None:
+        """Registry key of the loaded renderer, without loading a model."""
+        return self._renderer_model
+
+    @property
     def renderer(self) -> Renderer:
-        """The selected model's renderer, loaded on first use. After `style.model` changes
-        (settings are read again before each job), the old model is unloaded first."""
-        model = self.settings.style.model
-        if self._renderer is not None and self._renderer_model != model:
-            self.set_tagger_residency(False)
+        """Explicit access to the Players renderer for callers outside a draw."""
+        return self.renderer_for(self.settings.style.model)
+
+    def renderer_for(self, model_key: str) -> Renderer:
+        """Reuse this draw's renderer or free the old model before constructing its replacement."""
+        if self._renderer is not None and self._renderer_model != model_key:
+            self.offload_tagger()
             old, self._renderer, self._renderer_model = self._renderer, None, None
-            self.log(f"The image model is now {model}: unloading {old.model}.")
-            self._close(old)
+            self.log(f"The image model is now {model_key}: unloading {old.model}.")
+            self._close(old, propagate_fatal=True)
+            del old
             release_free_memory()
         if self._renderer is None:
             t0 = self.clock()
             self.log("Loading the image model...")
-            self._renderer = self._renderer_factory(model)
-            self._renderer_model = model
+            self._renderer = self._renderer_factory(model_key)
+            self._renderer_model = model_key
             self._tagger_residency_oom = False
             self.log(f"  loaded in {self.clock() - t0:.0f} s")
         return self._renderer
@@ -287,32 +298,59 @@ class Worker:
         release_free_memory()
         return any(m is not None for m in models)
 
-    def _close(self, model: object, *, original: BaseException | None = None) -> None:
+    def _close(
+        self,
+        model: object,
+        *,
+        original: BaseException | None = None,
+        propagate_fatal: bool = False,
+    ) -> None:
         """Free a discarded model. During error recovery, propagate a new fatal GPU fault."""
         close = getattr(model, "close", None)
         if close is None:
             return
         try:
             close()
-        except Exception as exc:  # noqa: BLE001 - report it; the model is gone either way
+        except Exception as exc:
             self.log(f"  could not free the GPU cleanly: {type(exc).__name__}: {exc}", "warning")
             if original is not None:
                 handle_cleanup_error(original, exc)
+            if propagate_fatal and is_fatal(exc):
+                raise
 
     def runnable(self, f: JobFilter, *, limit: int | None = None) -> list[Job]:
         """Queued jobs that match the filter, in queue order."""
-        return queued_jobs(self.conn, self.career.id, f, limit=limit)
+        return queued_jobs(
+            self.conn,
+            self.career.id,
+            f,
+            limit=limit,
+            role_models=self.settings.style.role_models(),
+            resident_model=self.resident_model,
+        )
+
+    def runnable_companion(self, companion: RemoteCompanion, f: JobFilter, limit: int) -> list[Job]:
+        """Ask the claim owner for the same selection, excluding people it still holds."""
+        return companion.runnable(
+            self.career.id,
+            f,
+            limit,
+            role_models=self.settings.style.role_models(),
+            resident_model=self.resident_model,
+        )
+
+    def missing_models(self) -> tuple[str, ...]:
+        """Check each distinct configured model once, including roles with disabled targets."""
+        check = self._models_ready
+        if check is None:
+            return ()
+        return tuple(key for key in self.settings.style.active_models() if not check(key))
 
     def reference_scale(self, job: Job) -> float | None:
         """The reference strength for a job, judged where the player is now (spec section 5)."""
         if job.drafts is not None:
             return None
         return reference_scale(job.kind, job.at_my_club, self.settings.reference)
-
-    @property
-    def image_model(self) -> ImageModel:
-        """What the selected model (`style.model`) draws and takes."""
-        return IMAGE_MODELS[self.settings.style.model]
 
     def preview(self, f: JobFilter, limit: int | None = None) -> list[Preview]:
         """What the next jobs would draw, without a GPU and without storing anything.
@@ -332,13 +370,18 @@ class Worker:
         )
         portrait = self._prepare_portrait(replace(job, traits_version=version), sheet, man, gender)
         setup = portrait.setup
-        scale = (
-            self.reference_scale(job) if check_reference and self.image_model.reference else None
-        )
-        if scale is not None and reference_problem(
-            self.settings, self.images.current_reference(job.unique_id), gender=gender
-        ):
-            scale = None
+        scale = self.reference_scale(job) if check_reference else None
+        if scale is not None:
+            renderer = self._renderer if self.resident_model == portrait.model_key else None
+            if reference_problem(
+                self.settings,
+                self.images.current_reference(job.unique_id),
+                gender=gender,
+                model_key=portrait.model_key,
+                renderer_model=renderer.model if renderer is not None else None,
+                adapter=getattr(renderer, "reference_adapter", True),
+            ):
+                scale = None
         return Preview(
             job,
             portrait.sheet,
@@ -347,6 +390,7 @@ class Worker:
             setup.kit_source,
             f"{setup.pose_text()}, {setup.backdrop.describe()} backdrop",
             portrait.prompt,
+            portrait.model_key,
             scale,
             portrait.man,
             setup.shot,
@@ -432,7 +476,7 @@ class Worker:
                     ready = (
                         self.runnable(f, limit=batch)
                         if cpu is None
-                        else cpu.runnable(self.career.id, f, batch)
+                        else self.runnable_companion(cpu, f, batch)
                     )
                     if not ready:
                         if pending and cpu is not None:
@@ -440,6 +484,13 @@ class Worker:
                             # A finalizing master may enqueue a new kit job before its mask is done.
                             wait_result(cpu.ticket_released())
                             continue
+                        break
+                    if missing := self.missing_models():
+                        self.unload()
+                        summary.stopped = (
+                            f"Models {', '.join(missing)} are not downloaded yet. "
+                            "Use the Dashboard or run `kitshot models --download`."
+                        )
                         break
                     if not generate_now and not self.settings.schedule.generate_while_fm_running:
                         running = self.fm_check()
@@ -691,6 +742,8 @@ class Worker:
         setup = portrait.setup
         sheet, man = portrait.sheet, portrait.man
         wear = setup.wear
+        model_key = portrait.model_key
+        model = IMAGE_MODELS[model_key]
         enforce_content = self._content_check_for(self.settings, job)
         if portrait.appearance_prompt is not None:
             # The studio owns the face. Scoring against the old sheet would still
@@ -698,7 +751,7 @@ class Worker:
             expect = qc.Expectation(
                 rank=wear.rank_tags(),
                 man=gender == MAN,
-                one_boy_counts=gender != MAN and self.image_model.photo,
+                one_boy_counts=gender != MAN and model.photo,
                 enforce_content=enforce_content,
             )
         elif man is not None and job.age is not None:  # a man has a prompt only with his age
@@ -707,7 +760,7 @@ class Worker:
                 job.age,
                 wear,
                 shot=setup.shot,
-                photo=self.image_model.photo,
+                photo=model.photo,
                 enforce_content=enforce_content,
             )
         else:
@@ -716,13 +769,14 @@ class Worker:
                 wear,
                 portrait.my_club,
                 framing=self.settings.style.framing,
-                photo=self.image_model.photo,
+                photo=model.photo,
                 shot=setup.shot,
                 enforce_content=enforce_content,
             )
-        self._configure_renderer()
+        renderer = self.renderer_for(model_key)
+        self._configure_renderer(renderer)
         self._require_running(job)
-        self._pre_encode(prompt, upcoming)
+        self._pre_encode(renderer, model_key, prompt, upcoming)
 
         folder = master_dir(self.data_dir, self.career.key, job.unique_id)
         reference, reference_info = None, None
@@ -730,7 +784,15 @@ class Worker:
         if scale is not None:
             self._require_running(job)
             reference, reference_info = self._retry_after_tagger_offload(
-                "Reference preparation", self._reference, job, scale, folder, version, gender
+                "Reference preparation",
+                self._reference,
+                job,
+                scale,
+                folder,
+                version,
+                gender,
+                renderer=renderer,
+                model_key=model_key,
             )
         cand_dir = folder / f"v{version:03d}-candidates"
         first_seed = None
@@ -758,7 +820,7 @@ class Worker:
             max_attempts=MAX_ATTEMPTS,
             require_running=self._require_running,
             render_candidate=lambda p, seed, ref, size: self._retry_after_tagger_offload(
-                "Candidate render", self.renderer.render, p, seed, ref, size=size
+                "Candidate render", renderer.render, p, seed, ref, size=size
             ),
             output_name=self._output_name,
             get_tagger=lambda: self.tagger,
@@ -807,7 +869,15 @@ class Worker:
         if winner is None:
             self._require_running(job)
             self._finish_failed(
-                files, publish, job, version, context, candidates, t0, portrait.gender
+                files,
+                publish,
+                job,
+                version,
+                context,
+                candidates,
+                t0,
+                portrait.gender,
+                renderer=renderer,
             )
             return
 
@@ -815,7 +885,9 @@ class Worker:
         detail_size = group.detail_size(aspect)
         if detail_size is not None:
             self._require_running(job)
-            final, detail_info = self._detail(winner, prompt, expect, reference, detail_size, job)
+            final, detail_info = self._detail(
+                renderer, winner, prompt, expect, reference, detail_size, job
+            )
         if context["mirrored"]:
             # Once, on the chosen picture: the master, its cutout mask and the pack agree.
             final = mirror(final)
@@ -845,7 +917,9 @@ class Worker:
             f"chose seed {winner.seed} (score {winner.result.score:.2f}){detail_note}"
             f"{reference_note}"
         )
-        meta = self._image_record(winner.seed, {"detail": detail_info, **context}, check_result, t0)
+        meta = self._image_record(
+            renderer, winner.seed, {"detail": detail_info, **context}, check_result, t0
+        )
         files.master(
             MasterRecord(
                 job=job,
@@ -889,7 +963,9 @@ class Worker:
     ) -> Setup:
         return setup_portrait(self.settings, self.kits, self.career, job, sheet, version, man)
 
-    def _pre_encode(self, prompt: Prompt, upcoming: Sequence[Job]) -> None:
+    def _pre_encode(
+        self, renderer: Renderer, model_key: str, prompt: Prompt, upcoming: Sequence[Job]
+    ) -> None:
         """Encode this job's prompt and the next jobs' in one trip of the text encoders.
 
         Only when this job's prompt is not encoded yet: so once per PRE_ENCODE_JOBS jobs, or
@@ -897,13 +973,14 @@ class Worker:
         shows, which the jobs draw unless something changes first; a prompt that changed is
         encoded when its job draws it. A renderer without `prepare` encodes as it draws.
         """
-        renderer = self.renderer
         prepare = getattr(renderer, "prepare", None)
         encoded = getattr(renderer, "encoded", None)
         if prepare is None or encoded is None or encoded(prompt):
             return
         prompts = [prompt]
-        for job in upcoming[: PRE_ENCODE_JOBS - 1]:
+        style = self.settings.style
+        compatible = (job for job in upcoming if job.portrait_model(style) == model_key)
+        for job in islice(compatible, PRE_ENCODE_JOBS - 1):
             try:
                 p = self._preview(job, check_reference=False).prompt
             except Exception as exc:  # noqa: BLE001 - the job reports it again when it runs
@@ -918,26 +995,32 @@ class Worker:
             self.log(f"  encoded the prompts of the next {len(prompts)} jobs ({texts} texts)")
 
     def _image_record(
-        self, seed: int, context: dict[str, Any], check_result: dict[str, Any], t0: float
+        self,
+        renderer: Renderer,
+        seed: int,
+        context: dict[str, Any],
+        check_result: dict[str, Any],
+        t0: float,
     ) -> ImageRecord:
         return build_image_record(
-            self.renderer, self.settings, seed, context, check_result, self.clock() - t0
+            renderer, self.settings, seed, context, check_result, self.clock() - t0
         )
 
-    def _configure_renderer(self) -> None:
+    def _configure_renderer(self, renderer: Renderer) -> None:
         """Apply this job's render settings before it prepares any prompts."""
-        set_tiling = getattr(self.renderer, "set_vae_tiling", None)
+        set_tiling = getattr(renderer, "set_vae_tiling", None)
         if set_tiling is not None:
             set_tiling(self.settings.render.vae_tiling)
-        set_offload = getattr(self.renderer, "set_unet_cpu_offload", None)
+        set_offload = getattr(renderer, "set_unet_cpu_offload", None)
         if set_offload is not None:
             set_offload(self.settings.render.unet_cpu_offload)
-        set_cfg_skip = getattr(self.renderer, "set_sdxl_late_cfg_skip", None)
+        set_cfg_skip = getattr(renderer, "set_sdxl_late_cfg_skip", None)
         if set_cfg_skip is not None:
             set_cfg_skip(self.settings.render.sdxl_late_cfg_skip)
 
     def _detail(
         self,
+        renderer: Renderer,
         winner: Candidate,
         prompt: Prompt,
         expect: qc.Expectation,
@@ -952,9 +1035,9 @@ class Worker:
             reference=reference,
             size=size,
             job=job,
-            renderer=self.renderer,
+            renderer=renderer,
             render_detail=lambda im, p, seed, ref, sz: self._retry_after_tagger_offload(
-                "Detail pass", self.renderer.detail, im, p, seed, ref, size=sz
+                "Detail pass", renderer.detail, im, p, seed, ref, size=sz
             ),
             require_running=self._require_running,
             get_tagger=lambda: self.tagger,
@@ -972,6 +1055,8 @@ class Worker:
         t0: float,
         gender: str,
         why: str | None = None,
+        *,
+        renderer: Renderer | None = None,
     ) -> None:
         """Nothing passed: keep the best try for the review list; publish nothing."""
         best = max(candidates, key=lambda c: c.result.score, default=None)
@@ -979,9 +1064,11 @@ class Worker:
         error = f"failed the quality check {MAX_ATTEMPTS} times: {reasons}" if not why else why
         meta, path = None, None
         if best is not None and context is not None:
+            assert renderer is not None
             folder = master_dir(self.data_dir, self.career.key, job.unique_id)
             path = self._output_name(folder / f"v{version:03d}-rejected.png")
             meta = self._image_record(
+                renderer,
                 best.seed,
                 context,
                 {
@@ -1013,7 +1100,15 @@ class Worker:
         )
 
     def _reference(
-        self, job: Job, scale: float, folder: Path, version: int, gender: str
+        self,
+        job: Job,
+        scale: float,
+        folder: Path,
+        version: int,
+        gender: str,
+        *,
+        renderer: Renderer,
+        model_key: str,
     ) -> tuple[Reference | None, dict[str, Any]]:
         """The player's current picture as a reference, and what to record about it.
 
@@ -1023,15 +1118,19 @@ class Worker:
         or its file gone, or when the current picture shows another gender or was drawn by
         another model.
         """
-        renderer = self.renderer
-        adapter = self.image_model.reference and getattr(renderer, "reference_adapter", True)
+        adapter = IMAGE_MODELS[model_key].reference and getattr(renderer, "reference_adapter", True)
         info: dict[str, Any] = {"scale": scale}
         row = None
         if adapter:
             info.update(_reference_settings(renderer))
             row = self.images.current_reference(job.unique_id)
         why = reference_problem(
-            self.settings, row, gender=gender, renderer_model=renderer.model, adapter=adapter
+            self.settings,
+            row,
+            gender=gender,
+            model_key=model_key,
+            renderer_model=renderer.model,
+            adapter=adapter,
         )
         if why is not None:
             self.log(f"  drawn without a reference: {why}")

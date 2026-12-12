@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import json
 import os
 import shutil
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from kitshot.core.settings_values import CUTOUT_MODEL
+from kitshot.core.settings_values import CUTOUT_MODEL, StyleSettings
 from kitshot.setup.model_catalog import (
     ANIMAGINE,
     CUTOUT_FILE,
@@ -28,9 +29,11 @@ from kitshot.setup.model_catalog import (
     ZIMAGE_TURBO,
     ModelFile,
     files_for,
+    files_for_models,
     gigabytes,
     missing,
     total_size,
+    unique_files,
 )
 from kitshot.setup.model_download import (
     DownloadStatus,
@@ -52,6 +55,7 @@ __all__ = [
     "SPACE_MARGIN",
     "TAGGER",
     "ZIMAGE_TURBO",
+    "ConfiguredModelsStatus",
     "DownloadStatus",
     "HubCache",
     "ModelDownload",
@@ -59,14 +63,18 @@ __all__ = [
     "ModelsStatus",
     "apply_cache_env",
     "cache_env",
+    "download_token",
     "files_for",
+    "files_for_models",
     "free_space",
     "gigabytes",
     "hub_cache_root",
     "missing",
     "ready_now",
+    "repo_roles",
     "run_child",
     "status",
+    "status_for_style",
     "total_size",
     "wait_and_print",
 ]
@@ -174,10 +182,12 @@ class HubCache:
         return self.repo_dir(f.repo) / "snapshots" / f.revision / f.filename
 
     def has(self, f: ModelFile) -> bool:
-        if f.sha256 is None:
+        if f.revision == REVISION and f.sha256 is None:
             return _snapshot_has(self.snapshot(f.repo), f.filename)
         path = self.pinned_path(f)
         try:
+            if f.sha256 is None:
+                return path.is_file()
             st = path.stat()
             key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
             return st.st_size == f.size and _file_digest(path, key) == f.sha256
@@ -189,7 +199,11 @@ class HubCache:
         snapshot = functools.cache(self.snapshot)
         return missing(
             files,
-            lambda f: self.has(f) if f.sha256 else _snapshot_has(snapshot(f.repo), f.filename),
+            lambda f: (
+                _snapshot_has(snapshot(f.repo), f.filename)
+                if f.revision == REVISION and f.sha256 is None
+                else self.has(f)
+            ),
         )
 
     def partial_bytes(self, repo: str) -> int:
@@ -219,13 +233,11 @@ def free_space(path: Path) -> int | None:
     return None
 
 
-@dataclass(frozen=True, slots=True)
-class ModelsStatus:
-    model: str
-    """The `style.model` key whose files these are."""
+class _CacheStatus:
+    __slots__ = ()
+
     cache: Path
     files: tuple[ModelFile, ...]
-    """All the model's files, missing or not."""
     missing: tuple[ModelFile, ...]
     free_bytes: int | None
 
@@ -249,14 +261,51 @@ class ModelsStatus:
         """The repositories with a file missing, in the list's order."""
         return list(dict.fromkeys(f.repo for f in self.missing))
 
-    def describe(self) -> str:
+    def _describe(self, label: str) -> str:
         n = len(self.files)
         if self.ready:
-            return f"{self.model}: all {n} files are in {self.cache}"
+            return f"{label}: all {n} files are in {self.cache}"
         return (
-            f"{self.model}: {len(self.missing)} of {n} files missing"
+            f"{label}: {len(self.missing)} of {n} files missing"
             f" ({gigabytes(self.missing_bytes)}), to go into {self.cache}"
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ModelsStatus(_CacheStatus):
+    model: str
+    """The model key whose files these are."""
+    cache: Path
+    files: tuple[ModelFile, ...]
+    """All the model's files, missing or not."""
+    missing: tuple[ModelFile, ...]
+    free_bytes: int | None
+
+    def describe(self) -> str:
+        return self._describe(self.model)
+
+
+@dataclass(frozen=True, slots=True)
+class ConfiguredModelsStatus(_CacheStatus):
+    """A single cache check of all role models and their unique required files."""
+
+    cache: Path
+    files: tuple[ModelFile, ...]
+    missing: tuple[ModelFile, ...]
+    free_bytes: int | None
+    by_model: tuple[ModelsStatus, ...]
+    """One status per distinct model key in role order."""
+
+    @property
+    def active_models(self) -> tuple[str, ...]:
+        return tuple(s.model for s in self.by_model)
+
+    @property
+    def missing_models(self) -> tuple[str, ...]:
+        return tuple(s.model for s in self.by_model if not s.ready)
+
+    def describe(self) -> str:
+        return self._describe(", ".join(self.active_models))
 
 
 def status(
@@ -273,6 +322,77 @@ def status(
         missing=tuple(cache.missing_files(files)),
         free_bytes=free_space(cache.root),
     )
+
+
+def status_for_style(
+    style: StyleSettings,
+    cache: HubCache | None = None,
+    *,
+    model_cache_dir: Path | None = None,
+    status_provider: Callable[[str], ModelsStatus] | None = None,
+) -> ConfiguredModelsStatus:
+    """Check the configured role models at one destination, regardless of target switches.
+
+    A per-key provider can supply statuses for an injected app. The disk path checks the
+    union once, then derives per-model readiness from that same result.
+    """
+    active = style.active_models()
+    if status_provider is not None:
+        by_model = tuple(status_provider(key) for key in active)
+        root = by_model[0].cache
+        if any(s.cache != root for s in by_model):
+            raise ValueError("model status was checked in different cache folders")
+        files = unique_files(f for s in by_model for f in s.files)
+        absent = {f for s in by_model for f in s.missing}
+        # A shared file reported missing by any check affects all models that need it.
+        by_model = tuple(
+            replace(s, missing=tuple(f for f in s.files if f in absent)) for s in by_model
+        )
+        free = min((s.free_bytes for s in by_model if s.free_bytes is not None), default=None)
+        return ConfiguredModelsStatus(
+            root, files, tuple(f for f in files if f in absent), free, by_model
+        )
+
+    cache = cache or HubCache(hub_cache_root(model_cache_dir=model_cache_dir))
+    required = tuple((key, files_for(key)) for key in active)
+    files = unique_files(f for _, model_files in required for f in model_files)
+    absent_files = tuple(cache.missing_files(files))
+    absent = set(absent_files)
+    free = free_space(cache.root)
+    by_model = tuple(
+        ModelsStatus(
+            key, cache.root, model_files, tuple(f for f in model_files if f in absent), free
+        )
+        for key, model_files in required
+    )
+    return ConfiguredModelsStatus(cache.root, files, absent_files, free, by_model)
+
+
+def download_token(style: StyleSettings, snapshot: ConfiguredModelsStatus) -> str:
+    """Identify the shown download plan. Consent and fresh space checks are separate."""
+    identity = {
+        "version": 1,
+        "settings": {
+            "style.model": style.model,
+            "style.staff_model": style.staff_model,
+            "style.journalist_model": style.journalist_model,
+        },
+        "models": snapshot.active_models,
+        "cache": str(snapshot.cache),
+        "missing": [asdict(f) for f in snapshot.missing],
+    }
+    payload = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def repo_roles(style: StyleSettings) -> dict[str, tuple[str, ...]]:
+    """The roles served by each required repository, in Players, Staff, Journalists order."""
+    usage: dict[str, list[str]] = {}
+    roles = ("players", "staff", "journalists")
+    for role, key in zip(roles, style.role_models(), strict=True):
+        for repo in dict.fromkeys(f.repo for f in files_for(key)):
+            usage.setdefault(repo, []).append(role)
+    return {repo: tuple(roles) for repo, roles in usage.items()}
 
 
 def ready_now(model: str, *, model_cache_dir: Path | None = None) -> bool:

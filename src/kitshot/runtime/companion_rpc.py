@@ -217,7 +217,15 @@ class RemoteCompanion:
     def files(self, job: Job, *, on_backpressure: Callable[[], None] | None = None) -> RemoteFiles:
         return RemoteFiles(self, job, on_backpressure)
 
-    def runnable(self, career_id: int, selection: JobFilter, limit: int) -> list[Job]:
+    def runnable(
+        self,
+        career_id: int,
+        selection: JobFilter,
+        limit: int,
+        *,
+        role_models: tuple[str, str, str] | None = None,
+        resident_model: str | None = None,
+    ) -> list[Job]:
         from kitshot.pipeline.draw_files import job_from_wire
 
         rows = self.call(
@@ -227,6 +235,8 @@ class RemoteCompanion:
             groups=sorted(selection.groups) if selection.groups is not None else None,
             my_club_only=selection.my_club_only,
             manual_always=selection.manual_always,
+            role_models=role_models,
+            resident_model=resident_model,
         )
         return [job_from_wire(row) for row in rows]
 

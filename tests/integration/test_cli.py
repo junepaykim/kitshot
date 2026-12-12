@@ -648,6 +648,38 @@ def test_run_without_the_models_says_how_to_get_them(
     assert calls == []
 
 
+def test_status_and_real_preflight_include_missing_model_of_disabled_role(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.hub import put
+
+    from kitshot.persistence.settings import set_override
+    from kitshot.setup import hardware, models
+
+    run(env, "sync")
+    conn = db.connect(env["data"] / "facegen.db")
+    try:
+        set_override(conn, "style.staff_model", "realvis", env["config"])
+        set_override(conn, "staff.enabled", False, env["config"])
+    finally:
+        conn.close()
+    cache = env["data"] / "test hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    monkeypatch.setattr("kitshot.render.gpu.prepare_environment", lambda: None)
+    monkeypatch.setattr(hardware, "detect", lambda: hardware.Hardware("Fake 10 GB", 10 * 2**30))
+    for f in models.files_for("animagine"):
+        put(cache, f)
+
+    out = io.StringIO()
+    params = ["--config", str(env["config"])]
+    assert main([*params, "status"], out=out) == 0
+    assert "animagine, realvis: 18 of 42 files missing (6.9 GB)" in out.getvalue()
+    out = io.StringIO()
+    assert main([*params, "run"], out=out) == 2
+    assert "The realvis model is not downloaded yet" in out.getvalue()
+    assert "about 6.9 GB" in out.getvalue()
+
+
 def test_only_the_real_renderer_checks_the_card_and_model_files() -> None:
     from fakes import FakeRenderer
 

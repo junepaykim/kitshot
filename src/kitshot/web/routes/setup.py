@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+from contextlib import closing, nullcontext
 from functools import partial
+from hmac import compare_digest
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -22,7 +24,8 @@ from kitshot.persistence.settings import (
 )
 from kitshot.platform import platform_info
 from kitshot.setup import cleanup, folder_setup
-from kitshot.setup.models import HubCache, gigabytes, hub_cache_root
+from kitshot.setup.model_download import DownloadPlanChanged
+from kitshot.setup.models import HubCache, ModelDownload, download_token, gigabytes, hub_cache_root
 from kitshot.web import guide
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import form_of
@@ -148,6 +151,15 @@ def create_router(deps: AppDependencies) -> APIRouter:
         return " " + t("msg.model_folder.old_files", folder=old, size=gigabytes(size))
 
     def use_model_folder(text: str | None, back: str, t: Translator) -> Response:
+        guard = ctx.download.idle_guard() if ctx.download is not None else nullcontext(True)
+        with guard as idle:
+            if not idle:
+                return folder_back(
+                    back, text or "", t("msg.model_folder.downloading"), "model_folder"
+                )
+            return apply_model_folder(text, back, t)
+
+    def apply_model_folder(text: str | None, back: str, t: Translator) -> Response:
         """Check the model folder, make it, write it to the local file, and start the worker's
         processes again so they use it (FEAT-015). `text` None: back to the default."""
         field = "model_folder"
@@ -242,27 +254,17 @@ def create_router(deps: AppDependencies) -> APIRouter:
         await run_in_threadpool(guide.close, deps.data_dir)
         return _redirect("/")
 
-    def selected_model() -> str:
-        conn = deps.connect()
+    def approve_models(token: str, download: ModelDownload, t: Translator) -> Response:
         try:
-            return deps.settings_now(conn).style.model
-        finally:
-            conn.close()
-
-    @router.post("/setup/models")
-    async def setup_models(request: Request) -> Response:
-        """The one confirmation before the model download (AGENTS.md hard rule 4). It names
-        the model whose files were shown; the selected model's files alone are downloaded."""
-        form = await form_of(request)
-        t = await run_in_threadpool(deps.translator, request)
-        if ctx.download is None or ctx.models is None:
+            with closing(deps.connect()) as conn:
+                current = deps.settings_now(conn)
+            now = ctx.models_for(current)
+        except (OSError, ValueError):
+            return _redirect("/", err=t("msg.models.stale"))
+        if now is None:
             return _redirect("/", err=t("msg.models.absent"))
-        if form.get("confirm") != "download":
-            return _redirect("/", err=t("msg.models.confirm"))
-        model = await run_in_threadpool(selected_model)
-        if form.get("model") != model:  # changed in Settings since the page was shown
-            return _redirect("/", err=t("msg.models.changed"))
-        now = await run_in_threadpool(ctx.models, model)
+        if not compare_digest(token, download_token(current.style, now)):
+            return _redirect("/", err=t("msg.models.stale"))
         if now.ready:
             return _redirect("/", msg=t("msg.models.here"))
         if not now.enough_space:
@@ -270,8 +272,26 @@ def create_router(deps: AppDependencies) -> APIRouter:
                 "/",
                 err=t("msg.models.space", size=gigabytes(now.missing_bytes), folder=now.cache),
             )
-        if not ctx.download.start(model):
-            return _redirect("/", err=t("msg.models.running"))
+        try:
+            if not download.start_approved(now):
+                return _redirect("/", err=t("msg.models.running"))
+        except DownloadPlanChanged:
+            return _redirect("/", err=t("msg.models.stale"))
         return _redirect("/", msg=t("msg.models.started", size=gigabytes(now.missing_bytes)))
+
+    @router.post("/setup/models")
+    async def setup_models(request: Request) -> Response:
+        """One explicit confirmation covering the shown missing role-model files."""
+        form = await form_of(request)
+        t = await run_in_threadpool(deps.translator, request)
+        download = ctx.download
+        if download is None or ctx.models is None:
+            return _redirect("/", err=t("msg.models.absent"))
+        if form.get("confirm") != "download":
+            return _redirect("/", err=t("msg.models.confirm"))
+        token = form.get("download_token")
+        if not isinstance(token, str) or len(token) != 64 or not token.isascii():
+            return _redirect("/", err=t("msg.models.stale"))
+        return await run_in_threadpool(approve_models, token, download, t)
 
     return router

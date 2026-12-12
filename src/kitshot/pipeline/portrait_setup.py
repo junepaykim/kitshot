@@ -120,6 +120,7 @@ class StudioPreview:
     appearance_prompt: str
     outfit_prompt: str
     prompt: Prompt
+    model_key: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,11 +136,12 @@ class _PreparedPortrait:
     man: ManSheet | None
     appearance_prompt: str | None
     outfit_prompt: str
+    model_key: str
 
     def render_context(self, settings: Settings, job: Job) -> dict[str, Any]:
         """Record the assigned identity separately from this picture's actual directions."""
         style = settings.style
-        model = IMAGE_MODELS[style.model]
+        model = IMAGE_MODELS[self.model_key]
         shot = self.setup.shot
         appearance, effective, substitutions = self._appearance_context(model, job)
         held_prop = shot.prop if shot.prop in HELD_PROPS else None
@@ -148,7 +150,7 @@ class _PreparedPortrait:
         if self.setup.requested_prop != shot.prop:
             substitutions["prop"] = shot.prop
         return {
-            "mirrored": self.mirrored(style.model),
+            "mirrored": self.mirrored(),
             "requested": {
                 "framing": style.framing,
                 "palette_mode": style.palette_mode,
@@ -159,7 +161,7 @@ class _PreparedPortrait:
             "role": self.setup.wear.role if isinstance(self.setup.wear, Outfit) else shot.role,
             "gender": self.gender,
             "capabilities": {
-                "model": style.model,
+                "model": self.model_key,
                 "dialect": model.dialect,
                 "photo": model.photo,
                 "reference": model.reference,
@@ -175,7 +177,7 @@ class _PreparedPortrait:
             "substitutions": substitutions,
         }
 
-    def mirrored(self, model: str) -> bool:
+    def mirrored(self) -> bool:
         """Whether the final picture is flipped left to right (shoot.mirrored_picture).
 
         Never a picture whose sides matter: two eye colours or a diagonal sash."""
@@ -187,7 +189,7 @@ class _PreparedPortrait:
             kit is not None and kit.pattern == "sash"
         )
         return mirrored_picture(
-            self.sheet.base_seed, self.version, model=model, directional=directional
+            self.sheet.base_seed, self.version, model=self.model_key, directional=directional
         )
 
     def _appearance_context(
@@ -407,6 +409,8 @@ def _studio_setup(
     version: int,
     man: ManSheet | None,
     studio: StudioSettings,
+    *,
+    model_key: str,
 ) -> Setup:
     home, source = kit
     wear = _studio_wear(
@@ -430,7 +434,7 @@ def _studio_setup(
             staff=True,
             banned_traits=settings.my_club.banned_traits if job.at_my_club else (),
         ),
-        model=settings.style.model,
+        model=model_key,
     )
     pose = media_pose(wear, sheet.base_seed, version) if framing == "face" else shot.to_pose()
     return Setup(wear, pose, DEFAULT_BACKDROP, source, shot)
@@ -448,8 +452,11 @@ def setup_portrait(
     *,
     studio_prompt: str = "",
     studio: StudioSettings | None = None,
+    model_key: str | None = None,
 ) -> Setup:
     """Resolve the shot with the outfit, worn accessories and hair visible in this picture."""
+    if model_key is None:
+        model_key = job.portrait_model(settings.style)
     if job.staff and job.staff_job == HUMAN_MANAGER_JOB:
         return _studio_setup(
             settings,
@@ -460,6 +467,7 @@ def setup_portrait(
             version,
             man,
             studio or StudioSettings(outfit_prompt=studio_prompt),
+            model_key=model_key,
         )
     framing = settings.style.framing
     subject = man or sheet
@@ -491,7 +499,7 @@ def setup_portrait(
             role=role,
             hair_tuckable=hair_tuckable,
             wearing_glasses=glasses,
-            model=settings.style.model,
+            model=model_key,
         )
         if framing == "face":
             pose = (
@@ -531,7 +539,7 @@ def setup_portrait(
             if framing == "varied"
             else None
         ),
-        model=settings.style.model,
+        model=model_key,
     )
     assert shoot.shot is not None  # Explicit framing always selects a shot.
     return Setup(shoot.wear, shoot.pose, shoot.backdrop, source, shoot.shot, shoot)
@@ -565,11 +573,20 @@ def _prepare_studio(
     gender: str,
     studio: StudioSettings,
     *,
+    model_key: str,
     include_defaults: bool = False,
 ) -> StudioPreview:
     version = job.reserved_portrait_version or images.next_version(job.unique_id)
     setup = _studio_setup(
-        settings, kit, images.career, job, sheet, version, man if gender == "man" else None, studio
+        settings,
+        kit,
+        images.career,
+        job,
+        sheet,
+        version,
+        man if gender == "man" else None,
+        studio,
+        model_key=model_key,
     )
     if settings.style.framing == "face":
         setup = replace(setup, pose="")
@@ -588,15 +605,17 @@ def _prepare_studio(
             man=man,
             version=job.traits_version or 1,
             palette_mode=settings.style.palette_mode,
-            photo=IMAGE_MODELS[settings.style.model].photo,
+            photo=IMAGE_MODELS[model_key].photo,
             banned_traits=settings.my_club.banned_traits if job.at_my_club else (),
             round_eyes=settings.my_club.round_eyes if job.at_my_club else 0.0,
         )
         if appearance is None:
             appearance = defaults[gender]
     outfit = setup.wear.words(crop=setup.shot.crop)
-    prompt = manager_prompt.assemble(settings.style, gender, appearance, outfit, shot=setup.shot)
-    return StudioPreview(version, setup, gender, defaults, appearance, outfit, prompt)
+    prompt = manager_prompt.assemble(
+        settings.style, gender, appearance, outfit, shot=setup.shot, model_key=model_key
+    )
+    return StudioPreview(version, setup, gender, defaults, appearance, outfit, prompt, model_key)
 
 
 def studio_preview(
@@ -645,6 +664,7 @@ def studio_preview(
         man,
         job.portrait_gender(settings.style),
         studio,
+        model_key=job.portrait_model(settings.style),
         include_defaults=True,
     )
 
@@ -666,6 +686,7 @@ def prepare_portrait(
     The age wording is the picture's age band for everyone: a man is re-drawn when it
     changes too, and his prompt states his age in years (user, 2026-11-20)."""
     style = settings.style
+    model_key = job.portrait_model(style)
     wording = job.target_band or age_wording(
         job.age,
         job.group,
@@ -685,6 +706,7 @@ def prepare_portrait(
             man,
             gender,
             studio or StudioSettings(),
+            model_key=model_key,
         )
         return _PreparedPortrait(
             result.version,
@@ -697,6 +719,7 @@ def prepare_portrait(
             man,
             result.appearance_prompt,
             result.outfit_prompt,
+            model_key,
         )
 
     version = job.reserved_portrait_version or images.next_version(job.unique_id)
@@ -710,13 +733,14 @@ def prepare_portrait(
         version,
         man if gender == "man" else None,
         previous,
+        model_key=model_key,
     )
     if style.framing == "face":
         setup = replace(setup, pose="")
     prompt = None
     if wording is not None:
         prompt = portrait_prompt(
-            style.model,
+            model_key,
             gender,
             sheet=sheet,
             man=man,
@@ -730,7 +754,9 @@ def prepare_portrait(
             framing=style.framing,
             image_version=version,
         )
-    return _PreparedPortrait(version, wording, setup, my_club, prompt, gender, sheet, man, None, "")
+    return _PreparedPortrait(
+        version, wording, setup, my_club, prompt, gender, sheet, man, None, "", model_key
+    )
 
 
 def build_image_record(

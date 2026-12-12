@@ -12,7 +12,7 @@ from support.hub import put, run_with_fresh_hub
 
 from kitshot.core.kit_values import KitError
 from kitshot.persistence import db
-from kitshot.persistence.settings import load_settings
+from kitshot.persistence.settings import load_settings, set_overrides
 from kitshot.pipeline.sync import run_sync
 from kitshot.runtime import worker_child, worker_process
 from kitshot.setup import models
@@ -103,10 +103,14 @@ def test_worker_checks_cache_before_model_factories_import_hub(
     pytest.importorskip("huggingface_hub")
     settings = load_settings(defaults_path=config_file)
     with closing(db.connect(settings.paths.db_path)) as conn:
+        settings = set_overrides(
+            conn, {"style.staff_model": "realvis", "style.journalist_model": "realvis"}, config_file
+        )
         run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
 
     cache = tmp_path / "hub"
-    for item in models.files_for(settings.style.model):
+    files = {item for key in settings.style.active_models() for item in models.files_for(key)}
+    for item in files:
         put(cache, item)
 
     run_with_fresh_hub(
@@ -118,7 +122,7 @@ def test_worker_checks_cache_before_model_factories_import_hub(
         from queue import Queue
 
         from fakes import FakeRenderer, FakeTagger
-        from kitshot.persistence.settings import load_settings
+        from kitshot.persistence.settings import load_settings, set_overrides
         from kitshot.runtime import worker_child, worker_service
         from kitshot.setup import models
 
@@ -130,7 +134,7 @@ def test_worker_checks_cache_before_model_factories_import_hub(
             assert "huggingface_hub" not in sys.modules
             assert models.ready_now(model)
             assert "huggingface_hub" not in sys.modules
-            calls.append("ready")
+            calls.append(f"ready:{model}")
             return True
 
         def check_hub():
@@ -157,7 +161,7 @@ def test_worker_checks_cache_before_model_factories_import_hub(
             fm_check=lambda: False, commands=iter(Queue().get, None), out=sys.stdout,
         )
         assert ended.reason == "freed", ended
-        assert calls[0] == "ready" and set(calls) == {"ready", "renderer", "tagger"}, calls
+        assert calls == ["ready:animagine", "ready:realvis", "renderer", "tagger"], calls
         """,
         str(config_file),
     )

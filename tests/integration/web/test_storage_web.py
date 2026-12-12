@@ -6,7 +6,9 @@ for one it uses, and nothing while a download runs. The tests' picture style is 
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,7 +18,9 @@ import pytest
 from fastapi.testclient import TestClient
 from support.web import KOREAN_WINDOWS, settings_client
 
-from kitshot.setup import models
+from kitshot.persistence import db
+from kitshot.persistence.settings import load_paths
+from kitshot.setup import cleanup, models
 from kitshot.setup.models import DownloadStatus, HubCache
 
 
@@ -38,6 +42,10 @@ class FakeDownload:
 
     def status(self) -> DownloadStatus:
         return DownloadStatus(running=self.running)
+
+    @contextmanager
+    def idle_guard(self) -> Iterator[bool]:
+        yield not self.running
 
 
 @pytest.fixture
@@ -96,9 +104,9 @@ def test_the_system_tab_lists_kitshots_model_files_with_their_sizes(client: Test
     assert "6 MB" in found["RealVisXL V5.0"]
     # The tests draw with Animagine: it, IP-Adapter and the tagger are in use; RealVisXL can go.
     for name in ("Animagine XL 4.0", "IP-Adapter plus-face", "WD EVA02 tagger"):
-        assert "In use" in found[name]
+        assert "Used for Players · Staff · Journalists" in found[name]
         assert 'value="remove"' not in found[name]
-    assert "In use" not in found["RealVisXL V5.0"]
+    assert "Used for" not in found["RealVisXL V5.0"]
     assert 'value="remove"' in found["RealVisXL V5.0"]
     assert "data-confirm=" in found["RealVisXL V5.0"]
     assert 'value="partial"' in found["Animagine XL 4.0"]
@@ -107,7 +115,7 @@ def test_the_system_tab_lists_kitshots_model_files_with_their_sizes(client: Test
 
 def test_the_card_is_in_korean_on_korean_windows(client: TestClient) -> None:
     part = card(client.get("/settings/advanced", headers=KOREAN_WINDOWS).text)
-    assert "저장 공간" in part and "사용 중" in part and "지우기" in part
+    assert "저장 공간" in part and "선수 · 스태프 · 기자에 사용" in part and "지우기" in part
 
 
 def test_no_card_where_this_process_has_no_model_files(config_file: Path) -> None:
@@ -144,7 +152,7 @@ def test_cutout_protects_its_model_and_updates_the_open_storage_card(
     name = "BiRefNet Lite Matting · transparent portrait backgrounds"
     assert 'value="remove"' in rows(card(client.get("/settings/advanced").text))[name]
 
-    for background, removable in (("cutout", False), ("studio", True)):
+    for background, removable in (("cutout", False), ("gunzo", False), ("studio", True)):
         saved = client.post("/settings/save", data={"picture.background": background}).json()
         assert saved["ok"]
         row = rows(card(saved["parts"]["storage"]))[name]
@@ -213,3 +221,113 @@ def test_a_file_that_cannot_be_deleted_says_to_restart(
     kind, text = message(r)
     assert kind == "err" and "Quit Kitshot, start it again" in text
     assert "cannot access" not in text  # the error itself goes to the log
+
+
+def test_storage_uses_roles_on_initial_render_and_after_both_override_autosaves(
+    client: TestClient, hub: Path
+) -> None:
+    make_repo(hub, models.ZIMAGE_TURBO, 1_000)
+    saved = client.post(
+        "/settings/save",
+        data={
+            "style.model": "realvis",
+            "style.staff_model": "animagine",
+            "style.journalist_model": "animagine",
+        },
+    ).json()
+    assert saved["ok"]
+    for html in (saved["parts"]["storage"], client.get("/settings/advanced").text):
+        current = rows(card(html))
+        assert ">Used for Players</span>" in current["RealVisXL V5.0"]
+        assert "Used for Staff · Journalists" in current["Animagine XL 4.0"]
+        assert "Used for Players · Staff · Journalists" in current["IP-Adapter plus-face"]
+        assert "Used for Players · Staff · Journalists" in current["WD EVA02 tagger"]
+        assert "Used for" not in current["Z-Image-Turbo"]
+        assert 'value="remove"' in current["Z-Image-Turbo"]
+
+    saved = client.post("/settings/save", data={"style.journalist_model": "zimage_turbo"}).json()
+    assert saved["ok"]
+    current = rows(card(saved["parts"]["storage"]))
+    assert ">Used for Staff</span>" in current["Animagine XL 4.0"]
+    assert "Staff · Journalists" not in current["Animagine XL 4.0"]
+    assert ">Used for Journalists</span>" in current["Z-Image-Turbo"]
+    assert "Used for Players · Staff" in current["IP-Adapter plus-face"]
+    assert "Journalists" not in current["IP-Adapter plus-face"]
+    assert "Used for Players · Staff · Journalists" in current["WD EVA02 tagger"]
+
+    saved = client.post(
+        "/settings/save",
+        data={"style.staff_model": "same"},
+        headers=KOREAN_WINDOWS,
+    ).json()
+    assert saved["ok"]
+    current = card(saved["parts"]["storage"])
+    assert "선수 · 스태프에 사용" in current and "기자에 사용" in current
+    assert 'value="partial"' not in current  # Animagine is now removable as a whole.
+
+
+def test_stale_storage_remove_is_refused_for_disabled_target_and_shared_dependencies(
+    client: TestClient, hub: Path
+) -> None:
+    make_repo(hub, models.ZIMAGE_TURBO, 1_000)
+    saved = client.post("/settings/save", data={"style.model": "zimage_turbo"}).json()
+    assert saved["ok"]
+    initial = rows(card(saved["parts"]["storage"]))
+    # Save the old delete form fields before another Settings request assigns RealVisXL again.
+    stale_forms = []
+    for name in ("RealVisXL V5.0", "IP-Adapter plus-face"):
+        form = initial[name]
+        assert 'value="remove"' in form and "data-confirm=" in form
+        stale_forms.append(dict(re.findall(r'name="(csrf_token|repo|next)" value="([^"]+)"', form)))
+
+    saved = client.post(
+        "/settings/save",
+        data={"style.staff_model": "realvis", "staff.enabled": "", "media.press_officers": ""},
+    ).json()
+    assert saved["ok"]
+    current = rows(card(saved["parts"]["storage"]))
+    for name in ("RealVisXL V5.0", "IP-Adapter plus-face"):
+        assert ">Used for Staff</span>" in current[name]
+        assert 'value="remove"' not in current[name]
+
+    for form in stale_forms:
+        assert set(form) == {"csrf_token", "repo", "next"}
+        response = client.post("/storage/models", data={**form, "action": "remove"})
+        assert response.status_code == 303 and message(response)[0] == "err"
+        assert HubCache(hub).repo_dir(form["repo"]).is_dir()
+
+    saved = client.post("/settings/save", data={"style.staff_model": "same"}).json()
+    assert saved["ok"]
+    current = rows(card(saved["parts"]["storage"]))
+    assert "Used for Players · Staff · Journalists" in current["Z-Image-Turbo"]
+    assert 'value="remove"' in current["IP-Adapter plus-face"]
+    assert 'value="remove"' not in current["WD EVA02 tagger"]
+    for form in stale_forms:
+        assert (
+            message(client.post("/storage/models", data={**form, "action": "remove"}))[0] == "msg"
+        )
+        assert not HubCache(hub).repo_dir(form["repo"]).exists()
+
+
+def test_full_storage_delete_excludes_settings_writes_until_the_files_are_removed(
+    client: TestClient, config_file: Path, hub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remove_model = cleanup.remove_model
+    seen = []
+
+    def remove_with_competing_write(cache: HubCache, repo: str) -> None:
+        with (
+            closing(db.connect(load_paths(config_file).db_path, busy_timeout_ms=0)) as other,
+            pytest.raises(sqlite3.OperationalError, match="locked"),
+            db.transaction(other),
+        ):
+            pytest.fail("Settings acquired a write lock during model deletion")
+        seen.append(repo)
+        remove_model(cache, repo)
+
+    monkeypatch.setattr(cleanup, "remove_model", remove_with_competing_write)
+    response = client.post("/storage/models", data={"repo": models.REALVIS, "action": "remove"})
+    assert message(response)[0] == "msg" and seen == [models.REALVIS]
+    assert not HubCache(hub).repo_dir(models.REALVIS).exists()
+    saved = client.post("/settings/save", data={"style.staff_model": "realvis"}).json()
+    assert saved["ok"]

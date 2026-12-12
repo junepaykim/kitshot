@@ -1,0 +1,3 @@
+{%- if missing_role_models %}
+<p class="role-model-notice small">{{ t("settings.role_model.missing", models=missing_role_models, size=missing_role_model_size) }} <a href="/#setup">{{ t("settings.role_model.dashboard") }}</a></p>
+{%- endif -%}

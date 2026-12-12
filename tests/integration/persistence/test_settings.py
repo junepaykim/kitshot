@@ -1048,7 +1048,7 @@ def test_a_table_needs_one_wording(conn: sqlite3.Connection) -> None:
         set_overrides(conn, {"age.c.W03": "-", "age.c.W06": "-", "age.c.W08": "-"})
 
 
-# --- Phase 15: one model and one gender for everyone (user, 2026-11-20) -------------------------
+# --- Portrait settings ---------------------------------------------------------------------
 
 
 def test_default_portraits_follow_the_save_and_use_a_studio_headshot() -> None:
@@ -1059,7 +1059,79 @@ def test_default_portraits_follow_the_save_and_use_a_studio_headshot() -> None:
         "in_game",
     )
     assert (s.style.framing, s.picture.background) == ("face", "studio")
+    assert (s.style.staff_model, s.style.journalist_model) == ("same", "same")
+    assert s.style.role_models() == ("realvis", "realvis", "realvis")
+    assert s.style.active_models() == ("realvis",)
     assert "style.gender" not in s.values
+
+
+def test_old_custom_portrait_defaults_inherit_the_primary_model(
+    config_file: Path, conn: sqlite3.Connection
+) -> None:
+    text = config_file.read_text(encoding="utf-8")
+    text = (
+        text.replace('staff_model = "same"\n', "")
+        .replace('journalist_model = "same"\n', "")
+        .replace('player_gender = "female"\n', 'gender = "woman"\n')
+        .replace('staff_gender = "female"\n', "")
+    )
+    config_file.write_text(text, encoding="utf-8")
+    settings = load_settings(conn, config_file)
+    assert (settings.style.staff_model, settings.style.journalist_model) == ("same", "same")
+    assert settings.style.role_models() == ("animagine", "animagine", "animagine")
+    assert (settings.style.player_gender, settings.style.staff_gender) == ("female", "female")
+    assert read_overrides(conn) == {}
+
+    changed = set_override(conn, "style.model", "zimage_turbo", config_file)
+    assert changed.style.role_models() == ("zimage_turbo", "zimage_turbo", "zimage_turbo")
+    assert load_settings(conn, config_file).style == changed.style
+    assert read_overrides(conn) == {"style.model": "zimage_turbo"}
+
+
+def test_disabled_targets_keep_models_configured_in_toml_and_db(
+    config_file: Path, conn: sqlite3.Connection
+) -> None:
+    text = config_file.read_text(encoding="utf-8")
+    config_file.write_text(
+        text.replace('staff_model = "same"', 'staff_model = "realvis"'), encoding="utf-8"
+    )
+    s = set_overrides(
+        conn,
+        {
+            "staff.enabled": False,
+            "media.press_officers": False,
+            "media.journalists": False,
+            "style.journalist_model": "zimage_turbo",
+        },
+        config_file,
+    )
+    assert not s.staff.enabled
+    assert not s.media.press_officers and not s.media.journalists
+    assert s.style.active_models() == ("animagine", "realvis", "zimage_turbo")
+    assert load_settings(conn, config_file).style.role_models() == s.style.active_models()
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("style.model", "same"),
+        ("style.staff_model", "unknown"),
+        ("style.staff_model", "Same"),
+        ("style.staff_model", None),
+        ("style.journalist_model", "unknown"),
+        ("style.journalist_model", "birefnet_lite_matting"),
+        ("style.journalist_model", False),
+    ],
+)
+def test_role_model_settings_reject_invalid_edits_atomically(
+    conn: sqlite3.Connection, key: str, value: object
+) -> None:
+    before = {"style.staff_model": "animagine"}
+    set_overrides(conn, before)
+    with pytest.raises(SettingsError, match=key):
+        set_overrides(conn, {"style.model": "zimage_turbo", key: value, "display.theme": "light"})
+    assert read_overrides(conn) == before
+    assert load_settings(conn).style.role_models() == ("realvis", "animagine", "realvis")
 
 
 @pytest.mark.parametrize(

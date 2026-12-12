@@ -7,8 +7,10 @@ are named, never moved or deleted (Decision 1-A).
 
 from __future__ import annotations
 
+import re
 import tomllib
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,6 +32,18 @@ from kitshot.setup.models import DownloadStatus, HubCache
 @dataclass
 class FakeDownload:
     running: bool = False
+    plans: list[models.ConfiguredModelsStatus] = field(default_factory=list)
+
+    @contextmanager
+    def idle_guard(self) -> Iterator[bool]:
+        yield not self.running
+
+    def start_approved(self, plan: models.ConfiguredModelsStatus) -> bool:
+        if self.running:
+            return False
+        self.plans.append(plan)
+        self.running = True
+        return True
 
     def status(self) -> DownloadStatus:
         return DownloadStatus(running=self.running)
@@ -126,6 +140,38 @@ def test_a_folder_is_checked_made_saved_and_used_at_once(world: World) -> None:
     # The same folder again restarts nothing.
     w.client.post("/setup/model-folder", data={"model_folder": str(folder), "next": "/"})
     assert w.worker.reloads == 1
+
+
+def test_new_model_folder_rejects_the_old_download_confirmation(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    old = re.search(
+        r'name="download_token" value="([0-9a-f]{64})"', world.client.get("/status").text
+    )
+    assert old is not None
+    folder = world.config.parent / "another drive" / "models"
+    response = world.client.post("/setup/model-folder", data={"model_folder": str(folder)})
+    assert said(response)[0] == "msg"
+    response = world.client.post(
+        "/setup/models", data={"confirm": "download", "download_token": old[1]}
+    )
+    assert said(response) == (
+        "err",
+        "Review the current download details on the dashboard and confirm again.",
+    )
+    assert not world.download.plans
+
+    new = re.search(
+        r'name="download_token" value="([0-9a-f]{64})"', world.client.get("/status").text
+    )
+    assert new is not None and new[1] != old[1]
+    response = world.client.post(
+        "/setup/models", data={"confirm": "download", "download_token": new[1]}
+    )
+    assert said(response)[0] == "msg"
+    [plan] = world.download.plans
+    assert plan.cache == folder / "hub" and plan.missing == models.files_for("animagine")
 
 
 def test_refusals_keep_the_text_and_the_file(world: World) -> None:

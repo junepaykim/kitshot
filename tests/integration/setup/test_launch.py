@@ -183,6 +183,39 @@ def test_kitshot_launch_offers_the_model_chosen_in_settings(config_file: Path, m
     assert chosen == ["realvis"]
 
 
+def test_first_run_offers_the_missing_secondary_and_opens_after_decline(
+    config_file: Path, tmp_path: Path, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    from support.hub import put
+
+    from kitshot.persistence import db
+    from kitshot.persistence.settings import load_settings, set_override
+    from kitshot.setup import models, operations
+
+    conn = db.connect(load_settings(defaults_path=config_file).paths.db_path)
+    set_override(conn, "style.journalist_model", "realvis", config_file)
+    conn.close()
+    for f in models.files_for("animagine"):
+        put(tmp_path, f)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    monkeypatch.setattr(operations, "prepare_native", lambda **kwargs: 0)
+    monkeypatch.setattr(launch, "refresh_shortcuts", lambda *args: None)
+    monkeypatch.setattr(launch.sys, "stdin", Console())
+    asked: list[str] = []
+    monkeypatch.setattr(launch, "asker", lambda _: lambda question: asked.append(question) or "n")
+
+    downloads: list[object] = []
+    monkeypatch.setattr(models, "wait_and_print", lambda *args: downloads.append(args))
+    out = io.StringIO()
+    assert main(["--config", str(config_file), "launch"], out=out) == 0
+    assert len(asked) == 1 and "6.9 GB" in asked[0] and str(tmp_path) in asked[0]
+    assert downloads == []
+    assert "Image models  animagine, realvis" in out.getvalue()
+    assert "The models are not downloaded yet" in out.getvalue()
+    assert operations.FOLDER_TIP in out.getvalue()
+
+
 # -- a local file copied from WSL onto Windows ---------------------------------------------------
 
 WSL_LOCAL = """# This PC's own folders.

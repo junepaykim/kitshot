@@ -19,6 +19,7 @@ from support.config import old_style
 from support.web import KOREAN_WINDOWS, client_for, fake_worker
 
 from kitshot.core.records import Snapshot
+from kitshot.core.settings_values import StyleSettings
 from kitshot.i18n import Translator
 from kitshot.persistence.settings import DEFAULTS_PATH, load_defaults, load_settings
 from kitshot.runtime.contracts import WorkerStatus
@@ -26,7 +27,13 @@ from kitshot.runtime.sync_service import SyncService
 from kitshot.runtime.worker_service import WorkerService
 from kitshot.setup import hardware
 from kitshot.setup.hardware import Hardware
-from kitshot.setup.models import ModelsStatus, files_for
+from kitshot.setup.models import (
+    CUTOUT_MODEL,
+    DownloadStatus,
+    ModelsStatus,
+    files_for,
+    status_for_style,
+)
 from kitshot.web import guide
 from kitshot.web.messages import worker_sentence
 
@@ -46,8 +53,11 @@ def facts(**changes: object) -> guide.Facts:
         folder_ok=False,
         folder=None,
         folder_gone=False,
-        models=ModelsStatus(
-            "animagine", Path("hub"), files_for("animagine"), files_for("animagine"), 100 * GIB
+        models=status_for_style(
+            StyleSettings("animagine"),
+            status_provider=lambda key: ModelsStatus(
+                key, Path("hub"), files_for(key), files_for(key), 100 * GIB
+            ),
         ),
         download=None,
         card_available=True,
@@ -78,6 +88,19 @@ def test_a_fresh_install_asks_only_what_it_cannot_work_out() -> None:
         "folder": "ask", "gpu": "working", "models": "ask", "sync": "wait", "pictures": "wait",
     }  # fmt: skip
     assert g is not None and g.current == "folder" and not g.complete
+
+
+def test_role_model_progress_and_optional_cutout_are_separate() -> None:
+    download = DownloadStatus(running=True, model_keys=("animagine", "realvis"))
+    f = facts(download=download)
+    assert f.models is not None
+    assert states(guide.build(f))["models"] == "working"
+    ready = replace(f.models, missing=())  # files can appear before the transfer exits
+    assert states(guide.build(replace(f, models=ready)))["models"] == "working"
+    cutout = DownloadStatus(running=True, model=CUTOUT_MODEL, model_keys=(CUTOUT_MODEL,))
+    assert states(guide.build(replace(f, download=cutout)))["models"] == "ask"
+    assert states(guide.build(replace(f, download=cutout, models=ready)))["models"] == "done"
+    assert "models" not in states(guide.build(replace(f, models=None)))
 
 
 def test_the_card_is_fine_needs_a_change_or_cannot_draw() -> None:

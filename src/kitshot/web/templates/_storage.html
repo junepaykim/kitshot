@@ -1,6 +1,6 @@
 {# Storage (user, 2026-11-29): Kitshot's model files in the Hugging Face cache, each with its size.
-   One the selected picture style does not use can be deleted, and a used one's unfinished
-   downloads; nothing while a download runs. Python and the pictures go with the uninstaller. #}
+   Show each repository's roles. Unused repositories and unfinished downloads can be
+   deleted when no download is running. Python and the pictures go with the uninstaller. #}
 {% if storage %}
 <div class="card" id="storage">
   <h2>{{ t("settings.storage.title") }}</h2>
@@ -11,7 +11,11 @@
       <th>{{ name }}</th>
       <td>{{ m.size }}{% if m.partial %} <span class="muted small">{{ t("settings.storage.unfinished", size=m.partial) }}</span>{% endif %}</td>
       <td class="storage-action">
-        {% if m.in_use %}<span class="muted small">{{ t("settings.storage.in_use") }}</span>{% endif %}
+        {% if m.role_labels %}
+        <span class="muted small">{{ t("settings.storage.in_use_roles", roles=m.role_labels|join(" · ")) }}</span>
+        {% elif m.in_use %}
+        <span class="muted small">{{ t("settings.storage.in_use") }}</span>
+        {% endif %}
         {% if not storage.downloading and (not m.in_use or m.partial) %}
         {% set action = "partial" if m.in_use else "remove" %}
         <form method="post" action="/storage/models"{% if action == "remove" %} data-confirm="{{ tr('settings.storage.remove_confirm', name=name, size=m.size) }}"{% endif %}><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="repo" value="{{ m.repo }}"><input type="hidden" name="next" value="/settings/advanced#storage"><button name="action" value="{{ action }}"{% if action == "remove" %} class="danger"{% endif %}>{{ t("settings.storage.button." ~ action) }}</button></form>

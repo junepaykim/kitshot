@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from kitshot.core import presets
 from kitshot.core.age import PLAYER_TABLES, TABLES
-from kitshot.core.settings_values import FOUND, MASKED_BACKGROUNDS
+from kitshot.core.settings_values import FOUND, IMAGE_MODELS, MASKED_BACKGROUNDS, Settings
 from kitshot.i18n import Translator
 from kitshot.persistence import db, masks, photo_index
 from kitshot.persistence.jobs import load_career
@@ -62,6 +62,8 @@ LIVE_PARTS = {
 }
 """The Advanced page's parts drawn again after each save (Phase 16e), by `data-part` name. The
 age tables hold fields, so only their texts change in place (`age_texts`, Phase 17l)."""
+ROLE_MODEL_SETTINGS = frozenset({"style.model", "style.staff_model", "style.journalist_model"})
+ROLE_MODEL_TARGETS = frozenset({"staff.enabled", "media.press_officers", "media.journalists"})
 OTHER_TABLES = tuple(name for name in TABLES if name not in PLAYER_TABLES)
 """Staff and media: the second age table, below the players' (Phase 17l)."""
 BASIC = "/settings/basic"
@@ -234,6 +236,17 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
         return await run_in_threadpool(apply)
 
+    def role_model_context(settings: Settings) -> dict[str, str]:
+        status = ctx.models_for(settings)
+        if status is None or status.ready:
+            return {}
+        return {
+            "missing_role_models": ", ".join(
+                IMAGE_MODELS[key].name for key in status.missing_models
+            ),
+            "missing_role_model_size": gigabytes(status.missing_bytes),
+        }
+
     def basic_page(
         request: Request,
         conn: sqlite3.Connection,
@@ -269,9 +282,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             recommended=recommended,
             card=_settings_card(card, t),
             fields={
-                key: setting_field(key, values[key], defaults[key], t)
+                key: setting_field(
+                    key, values[key], defaults[key], t, primary_model=values["style.model"]
+                )
                 for key in (
                     "style.model",
+                    "style.staff_model",
+                    "style.journalist_model",
                     "style.palette_mode",
                     "picture.background",
                     "style.framing",
@@ -280,6 +297,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 )
             },
             **(cutout_context(conn) if values["picture.background"] in MASKED_BACKGROUNDS else {}),
+            **role_model_context(current),
             values=values,
             errors=errors or {},
             err=t("msg.settings.check_field") if errors else request.query_params.get("err"),
@@ -325,6 +343,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             changed_any=any(f.changed for f in fields.values()),
             values=shown,
             **(cutout_context(conn) if shown["picture.background"] in MASKED_BACKGROUNDS else {}),
+            **role_model_context(current),
             card=_settings_card(deps.card.known(), t),
             **live_parts(conn, current, career.id if career else None, t),
             info={
@@ -334,7 +353,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "photos": photo_index.status(conn),
             },
             storage=storage_view(
-                ctx, current.style.model, current.picture.background, current.paths
+                ctx, current.style, current.picture.background, current.paths, t=t
             ),
             # Queue, counter and index aggregates only: no picture is stat'ed (FEAT-013).
             portrait_storage=cleanup_status(conn, int(time.time())),
@@ -586,13 +605,17 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 # those posted, and those a mode switch or a shift changed with them.
                 current = outcome.settings.values
                 touched = set(values) | {k for e in outcome.entries for k in e.after}
+                model_controls = ROLE_MODEL_SETTINGS | ROLE_MODEL_TARGETS
+                # Bring the coupled controls up to date after an edit in another tab.
+                # The client reconciles these with edits made while the request was in flight.
+                returned = touched | model_controls if touched & model_controls else touched
                 fields = {
                     key: {
                         "value": current[key],
                         "text": input_text(current[key], key),
                         "changed": current[key] != defaults[key],
                     }
-                    for key in sorted(touched)
+                    for key in sorted(returned)
                     if key in current
                 }
                 texts = presentation.texts(request, outcome.settings)
@@ -617,12 +640,19 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         name: templates.get_template(file).render(**texts, **live, values=current)
                         for name, file in LIVE_PARTS.items()
                     }
-                if touched & {"style.model", "picture.background"} and ctx.model_cache is not None:
+                    parts["role-model-status"] = templates.get_template(
+                        "_role_model_status.html"
+                    ).render(**texts, **role_model_context(outcome.settings))
+                if (
+                    touched & (ROLE_MODEL_SETTINGS | {"picture.background"})
+                    and ctx.model_cache is not None
+                ):
                     storage = storage_view(
                         ctx,
-                        outcome.settings.style.model,
+                        outcome.settings.style,
                         outcome.settings.picture.background,
                         outcome.settings.paths,
+                        t=t,
                     )
                     parts["storage"] = templates.get_template("_storage.html").render(
                         **texts, storage=storage

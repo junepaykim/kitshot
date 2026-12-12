@@ -16,7 +16,7 @@ from threading import Event
 from unittest.mock import Mock
 
 import pytest
-from factories import ABROAD, MANUAL, MY_CLUB, NEWGEN, RIVAL, player, snapshot
+from factories import ABROAD, MANUAL, MY_CLUB, NEWGEN, RIVAL, player, snapshot, staff_member
 from fakes import FakeRenderer, FakeTagger
 from support import game_db
 from support.clock import Clock
@@ -305,8 +305,9 @@ def test_draws_my_club_first_publishes_and_goes_idle(env: Env) -> None:
     assert {line.level for line in status.log} == {"info"}
 
 
+@pytest.mark.parametrize("second_model", ["animagine", "realvis"], ids=["reuse", "switch"])
 def test_companion_logs_two_completions_after_the_second_header(
-    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_model: str
 ) -> None:
     import logging
     import sys
@@ -332,16 +333,32 @@ def test_companion_logs_two_completions_after_the_second_header(
         try:
             assert svc.step() == 0
             # The first master stays in the encoder until the next player's draw starts.
-            renderer = env.gpu.renderers[0]
-            render = renderer.render
+            first = env.gpu.renderers[0]
 
-            def render_second(*args: Any, **kwargs: Any) -> Image.Image:
-                hold_first_master.unlink(missing_ok=True)
-                return render(*args, **kwargs)
+            def release_during_render(renderer: FakeRenderer) -> None:
+                render = renderer.render
 
-            monkeypatch.setattr(renderer, "render", render_second)
-            env.gpu.taggers[0].default = "two"
+                def render_second(*args: Any, **kwargs: Any) -> Image.Image:
+                    hold_first_master.unlink(missing_ok=True)
+                    return render(*args, **kwargs)
+
+                monkeypatch.setattr(renderer, "render", render_second)
+
             assert svc._worker is not None
+            if second_model == first.key:
+                release_during_render(first)
+            else:
+                set_overrides(env.conn, {"style.model": second_model}, env.config)
+
+                def build_after_close(key: str) -> FakeRenderer:
+                    assert first.closed == 1 and hold_first_master.is_file()
+                    assert env.drawn() == []
+                    renderer = env.gpu.renderer(key)
+                    release_during_render(renderer)
+                    return renderer
+
+                monkeypatch.setattr(svc._worker, "_renderer_factory", build_after_close)
+            env.gpu.taggers[0].default = "two"
             svc._worker.clock = env.clock  # model a QC failure that takes 0.0 s
             assert svc.step() == 0
             before = svc.status()
@@ -369,6 +386,25 @@ def test_companion_logs_two_completions_after_the_second_header(
             logger.removeHandler(handler)
             logger.setLevel(previous_level)
             handler.close()
+        rows = env.conn.execute(
+            "SELECT unique_id, model, prompt, negative_prompt, seed, render, is_current "
+            "FROM images ORDER BY id"
+        ).fetchall()
+        first_renderer, second_renderer = env.gpu.renderers[0], env.gpu.renderers[-1]
+        assert [row["unique_id"] for row in rows] == [MINE_2, MINE]
+        assert first_renderer.key == "animagine" and second_renderer.key == second_model
+        for row, renderer, current in zip(
+            rows, (first_renderer, second_renderer), (True, False), strict=True
+        ):
+            evidence = json.loads(row["render"])
+            assert (
+                evidence["capabilities"]["model"] == renderer.key and row["model"] == renderer.model
+            )
+            assert row["is_current"] == current
+            assert (row["prompt"], row["negative_prompt"]) in {
+                (prompt.positive, prompt.negative) for prompt in renderer.prompts
+            }
+            assert row["seed"] in {seed for _, seed in renderer.calls}
         after = svc.status()
         assert (after.done, after.failed) == (1, 1)
         done, failed = after.log[len(before.log) : len(before.log) + 2]
@@ -585,8 +621,8 @@ def test_release_during_ticket_filtered_selection_wakes_the_redraw(
         manual.new_picture(env.conn, env.cid, MINE_2, env.settings)
         runnable = cpu.runnable
 
-        def finish_pack_after_selection(*args):
-            ready = runnable(*args)
+        def finish_pack_after_selection(*args, **kwargs):
+            ready = runnable(*args, **kwargs)
             assert not ready
             pack.close()
             cpu.ticket_released().result(timeout=5)
@@ -2290,6 +2326,53 @@ def test_other_card_check_failures_allow_drawing(env: Env, problem: str | None) 
     assert svc.step() == 0.0 and env.drawn() == [(MINE_2, "initial")]
 
 
+@pytest.mark.parametrize("remote", [False, True], ids=["inline", "companion"])
+def test_service_prefers_the_resident_role_beyond_the_old_window(env, remote):
+    from kitshot.pipeline.worker import PRE_ENCODE_JOBS
+
+    staff = [NEWGEN + 100 + i for i in range(3)]
+    players = list(range(5000, 5000 + PRE_ENCODE_JOBS + 1))
+    run_sync(
+        env.conn,
+        snapshot([player(uid) for uid in players], staff=[staff_member(uid) for uid in staff]),
+        env.settings,
+        save_file="career.fm",
+    )
+    env.conn.executemany(
+        "UPDATE jobs SET rank=? WHERE unique_id=?",
+        [(rank, uid) for rank, uid in enumerate([staff[0], *players, *staff[1:]])],
+    )
+    remote_context = (
+        companion_client(env.settings.paths.db_path, env.config) if remote else nullcontext()
+    )
+    with remote_context as companion:
+        service = env.service(companion=companion)
+        assert service.step() == 0
+        if companion is not None:
+            companion.drain()
+        assert env.drawn() == [(staff[0], "initial")]
+        warm = env.gpu.renderers[0]
+        assert warm.key == "animagine"
+        set_overrides(
+            env.conn, {"style.model": "realvis", "style.staff_model": "animagine"}, env.config
+        )
+
+        assert service.step() == 0
+        if companion is not None:
+            companion.drain()
+        assert env.drawn() == [(staff[0], "initial"), (staff[1], "initial")]
+        assert env.gpu.renderers == [warm]
+
+        updated = load_settings(env.conn, env.config)
+        manual.generate(env.conn, env.cid, [players[0]], updated, "a")
+        assert service.step() == 0
+        if companion is not None:
+            companion.drain()
+        assert env.drawn()[-1] == (players[0], "initial")
+        assert [r.key for r in env.gpu.renderers] == ["animagine", "realvis"]
+        assert warm.closed == 1
+
+
 def test_missing_models_are_a_setup_state_not_an_error(env: Env) -> None:
     """Phase 10b: with the models not downloaded the worker waits and loads nothing; once the
     download has finished it draws."""
@@ -2338,6 +2421,49 @@ def test_switching_to_a_model_not_downloaded_frees_the_one_loaded(env: Env) -> N
     assert status.reason == "models_missing" and not status.models_loaded
     (renderer,) = env.gpu.renderers
     assert renderer.closed
+
+
+@pytest.mark.parametrize("resolve", ["download", "revert"])
+def test_unready_model_for_disabled_roles_blocks_all_claims(env, resolve):
+    present = {"animagine"}
+    checked = []
+    svc = env.service(models_ready=lambda key: checked.append(key) or key in present)
+    assert svc.step() == 0.0
+    previous = env.gpu.renderers[-1]
+    assert svc.status().models_loaded
+    queued_before = [tuple(row) for row in env.conn.execute("SELECT * FROM jobs ORDER BY id")]
+    checked.clear()
+    set_overrides(
+        env.conn,
+        {
+            "staff.enabled": False,
+            "media.journalists": False,
+            "media.press_officers": False,
+            "style.staff_model": "realvis",
+            "style.journalist_model": "realvis",
+        },
+        env.config,
+    )
+
+    assert svc.step() == FM_POLL_SECONDS
+    assert checked == ["animagine", "realvis"]
+    assert svc.status().reason == "models_missing" and not svc.status().models_loaded
+    assert previous.closed == 1 and env.gpu.renderers == [previous]
+    assert [
+        tuple(row) for row in env.conn.execute("SELECT * FROM jobs ORDER BY id")
+    ] == queued_before
+    assert env.drawn() == [(MINE_2, "initial")]
+
+    if resolve == "download":
+        present.add("realvis")
+    else:
+        set_overrides(
+            env.conn, {"style.staff_model": "same", "style.journalist_model": "same"}, env.config
+        )
+    checked.clear()
+    assert svc.step() == 0.0
+    assert checked == (["animagine", "realvis"] if resolve == "download" else ["animagine"])
+    assert svc.status().models_loaded and svc.status().done == 2
 
 
 def test_an_empty_queue_does_not_ask_for_the_models(env: Env) -> None:

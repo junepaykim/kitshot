@@ -22,6 +22,7 @@ from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
 
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings
+from kitshot.pipeline import settings_history
 from kitshot.pipeline.sync import run_sync
 from kitshot.runtime.contracts import SyncControl, SyncStatus
 from kitshot.runtime.worker_service import WorkerService
@@ -115,6 +116,49 @@ def test_a_change_sends_the_part_again(events_during_draw: list[tuple[str, dict]
     assert len(statuses) >= 2 and statuses[0]["rev"] != statuses[-1]["rev"]
     assert statuses[-1]["state"] == "running"
     assert len(logs) >= 2  # the worker's log grew
+
+
+def test_manager_sse_tracks_staff_and_inherited_players_and_ignores_journalists(
+    setup: tuple[TestClient, WorkerService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, worker = setup
+    read_snapshot = live.snapshot
+    original = client.get("/manager").text
+    initial_rev = re.search(r'data-topic="manager" data-rev="([^"]+)"', original)[1]
+    actions = iter(
+        [
+            lambda conn: settings_history.save(
+                conn, {"style.journalist_model": "realvis"}, defaults_path=worker.defaults_path
+            ),
+            lambda conn: settings_history.save(
+                conn, {"style.model": "realvis"}, defaults_path=worker.defaults_path
+            ),
+            lambda conn: settings_history.save(
+                conn, {"style.staff_model": "zimage_turbo"}, defaults_path=worker.defaults_path
+            ),
+            lambda conn: settings_history.undo(conn, defaults_path=worker.defaults_path),
+            lambda conn: settings_history.redo(conn, defaults_path=worker.defaults_path),
+        ]
+    )
+
+    def edit_after_snapshot(ctx, conn, extra):
+        parts = read_snapshot(ctx, conn, extra)
+        action = next(actions, None)
+        if action is None:
+            close_streams(client.app)
+        else:
+            assert action(conn).changed
+        return parts
+
+    monkeypatch.setattr(live, "snapshot", edit_after_snapshot)
+    monkeypatch.setattr(live, "STREAM_SECONDS", 6)
+    revisions = [
+        data["rev"] for topic, data in events(client.get("/events").text) if topic == "manager"
+    ]
+    assert len(revisions) == 5
+    initial, players, staff, undone, redone = revisions
+    assert initial == initial_rev and len({initial, players, staff}) == 3
+    assert (undone, redone) == (players, staff)
 
 
 def test_the_status_event_carries_the_sidebar(events_during_draw: list[tuple[str, dict]]) -> None:

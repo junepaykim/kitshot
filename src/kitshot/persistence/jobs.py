@@ -66,8 +66,7 @@ def _date(text: str | None) -> date | None:
 
 
 QUEUE_ORDER = "j.skipped, j.tier, j.rank, j.id"
-"""The order the worker draws queued jobs in (`jobs` as `j`): skipped jobs last, in the order
-they were skipped (Phase 17m), then by tier and rank. The `jobs_queue` index has these columns."""
+"""The indexed queue order, used without model grouping and for shared queue reads."""
 
 _WITHOUT_CUSTOM_PORTRAIT = (
     "NOT EXISTS (SELECT 1 FROM custom_portraits cp WHERE cp.career_id = {job}.career_id"
@@ -75,13 +74,19 @@ _WITHOUT_CUSTOM_PORTRAIT = (
 )
 
 
+_PEOPLE_JOINS = (
+    " JOIN players p ON p.career_id = j.career_id AND p.unique_id = j.unique_id"
+    " LEFT JOIN manager_studio ms ON ms.career_id = p.career_id AND ms.unique_id = p.unique_id"
+)
+
+
 def _queue_query(career_id: int, f: JobFilter) -> tuple[str, list[str | int]]:
     """The queue and its selection predicates, shared by the job and count queries."""
     query = (
-        " FROM jobs j JOIN players p ON p.career_id = j.career_id AND p.unique_id = j.unique_id"
-        " LEFT JOIN manager_studio ms ON ms.career_id=p.career_id AND ms.unique_id=p.unique_id"
-        " WHERE j.career_id = ? AND j.status = 'queued'"
-        " AND " + _WITHOUT_CUSTOM_PORTRAIT.format(job="j")
+        " FROM jobs j"
+        + _PEOPLE_JOINS
+        + " WHERE j.career_id = ? AND j.status = 'queued' AND "
+        + _WITHOUT_CUSTOM_PORTRAIT.format(job="j")
     )
     params: list[str | int] = [career_id]
     conditions = []
@@ -115,8 +120,10 @@ def queued_jobs(
     job_id: int | None = None,
     limit: int | None = None,
     exclude_people: tuple[int, ...] = (),
+    role_models: tuple[str, str, str] | None = None,
+    resident_model: str | None = None,
 ) -> list[Job]:
-    """Queued jobs that match the filter, in queue order."""
+    """Queue order, optionally grouping effective Players, Staff and Journalists model keys."""
     query, params = _queue_query(career_id, f)
     if job_id is not None:
         query += " AND j.id = ?"
@@ -125,20 +132,51 @@ def queued_jobs(
         placeholders = ",".join("?" for _ in exclude_people)
         query += f" AND j.unique_id NOT IN ({placeholders})"
         params.extend(exclude_people)
-    query += f" ORDER BY {QUEUE_ORDER}"
-    if limit is not None:
-        query += " LIMIT ?"
-        params.append(limit)
-    rows = conn.execute(
+    fields = (
         "SELECT j.id, j.unique_id, j.kind, j.group_name, j.target_club_id, j.target_band,"
         " j.target_outfit, j.drafts, j.manual, j.traits_version, j.revision, j.reserved_portrait_version,"
         " p.name, p.at_my_club, p.is_goalkeeper,"
         " p.height_cm, p.strength, p.age, p.personality, p.is_staff,"
         " p.staff_job, p.media_role, p.nation, p.female, p.fm_skin_tone, p.fm_hair_colour,"
         " (SELECT c.gender FROM clubs c WHERE c.career_id = p.career_id AND c.club_id = p.club_id)"
-        " AS club_gender, ms.gender AS gender_override" + query,
-        params,
+        " AS club_gender, ms.gender AS gender_override"
     )
+    if job_id is None and role_models is not None and len(set(role_models)) > 1:
+        players, staff, journalists = role_models
+        order = "q.skipped, q.tier, q.resident DESC, q.head_rank, q.head_id, q.rank, q.id"
+        # Rank only the filtered IDs and fetch portrait fields for the selected window.
+        # Staff flags and the two internal media roles follow StyleSettings.model_for.
+        rows = conn.execute(
+            f"""
+            WITH eligible AS (
+                SELECT j.id, j.skipped, j.tier, j.rank,
+                    CASE
+                        WHEN p.is_staff <> 0 OR p.media_role IN ('personal assistant', 'press officer')
+                            THEN ?
+                        WHEN p.media_role IS NOT NULL THEN ?
+                        ELSE ?
+                    END AS model_key
+                {query}
+            ), ordered AS (
+                SELECT id, skipped, tier, rank, model_key IS ? AS resident,
+                    FIRST_VALUE(rank) OVER model_group AS head_rank,
+                    FIRST_VALUE(id) OVER model_group AS head_id
+                FROM eligible
+                WINDOW model_group AS (PARTITION BY skipped, tier, model_key ORDER BY rank, id)
+            ), picked AS (
+                SELECT * FROM ordered q ORDER BY {order} LIMIT ?
+            )
+            {fields} FROM picked q JOIN jobs j ON j.id = q.id {_PEOPLE_JOINS}
+            ORDER BY {order}
+            """,
+            (staff, journalists, players, *params, resident_model, -1 if limit is None else limit),
+        )
+    else:
+        query += f" ORDER BY {QUEUE_ORDER}"
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(limit)
+        rows = conn.execute(fields + query, params)
     return [
         Job(
             id=r["id"],

@@ -19,7 +19,7 @@ from kitshot.core import presets
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_defaults, load_settings
 from kitshot.pipeline import settings_history
-from kitshot.setup import hardware
+from kitshot.setup import hardware, models
 from kitshot.setup.hardware import Hardware
 from kitshot.web.app import AppContext, create_app
 
@@ -262,6 +262,8 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
     client = client_for(config_file, db_path, fake_worker(config_file, db_path))
     base = {
         "style.model": "realvis",
+        "style.staff_model": "same",
+        "style.journalist_model": "same",
         "style.player_gender": "in_game",
         "style.staff_gender": "in_game",
         "picture.background": "studio",
@@ -273,7 +275,8 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
             page = client.get(path).text
             assert 'name="style.gender"' not in page
             for key, value in wanted.items():
-                if path.endswith("basic") and key.endswith("_gender"):  # drop-downs (FEAT-018)
+                if key.endswith("_model") or (path.endswith("basic") and key.endswith("_gender")):
+                    assert page.count(f'<select name="{key}"') == 1
                     box = page.split(f'<select name="{key}"', 1)[1].split("</select>", 1)[0]
                     assert re.findall(r'<option value="(\w+)" selected', box) == [value]
                     continue
@@ -285,6 +288,8 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
     check(base)
     changes = {
         "style.model": "animagine",
+        "style.staff_model": "animagine",
+        "style.journalist_model": "zimage_turbo",
         "style.player_gender": "female",
         "style.staff_gender": "male",
         "style.framing": "varied",
@@ -301,6 +306,8 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
     for key in base:
         bad = client.post("/settings/save", data={key: "unknown"}).json()
         assert not bad["ok"] and key in bad["errors"]
+    assert client.post("/settings", data={"action": "defaults"}).status_code == 303
+    check(base)
     korean = unescape(client.get("/settings/basic", headers=KOREAN_WINDOWS).text)
     for label in (
         "화풍",
@@ -327,15 +334,36 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
         assert label in korean
 
 
-def test_the_picture_style_says_z_image_turbo_needs_10_gb(client: TestClient) -> None:
-    """Its render needs about 6 GiB in every preset (Phase 15i): too much for an 8 GB card
-    beside Windows. Said on Basic and Advanced alike (user, 2026-11-21)."""
-    note = "Z-Image-Turbo needs a graphics card with 10 GB or more."
-    for path in ("/settings", "/settings/advanced"):
-        page = unescape(client.get(path).text)
-        assert page.count(note) == 1, path
-        korean = unescape(client.get(path, headers=KOREAN_WINDOWS).text)
-        assert korean.count("Z-Image-Turbo는 그래픽카드 메모리가 10 GB 이상 필요합니다.") == 1, path
+def test_the_picture_style_says_z_image_turbo_needs_10_gb_for_any_role(client: TestClient) -> None:
+    cases = (
+        ("realvis", "same", "same", False),
+        ("zimage_turbo", "same", "same", True),
+        ("realvis", "zimage_turbo", "same", True),
+        ("zimage_turbo", "animagine", "realvis", True),
+        ("realvis", "zimage_turbo", "zimage_turbo", True),
+        ("realvis", "same", "zimage_turbo", True),
+        ("realvis", "animagine", "realvis", False),
+    )
+    notes = (
+        ({}, "Z-Image-Turbo needs a graphics card with 10 GB or more."),
+        (KOREAN_WINDOWS, "Z-Image-Turbo는 그래픽카드 메모리가 10 GB 이상 필요합니다."),
+    )
+    for primary, staff, journalist, visible in cases:
+        saved = client.post(
+            "/settings/save",
+            data={
+                "style.model": primary,
+                "style.staff_model": staff,
+                "style.journalist_model": journalist,
+            },
+        ).json()
+        assert saved["ok"]
+        for path in ("/settings/basic", "/settings/advanced"):
+            for headers, note in notes:
+                page = unescape(client.get(path, headers=headers).text)
+                assert page.count(note) == 1, path
+                hidden = "" if visible else " hidden"
+                assert f"data-role-model-vram{hidden}>{note}" in page
     advanced = unescape(client.get("/settings/advanced").text)
     assert "Regular journalists at my club get" in advanced
     assert "drawn as women" not in advanced
@@ -448,7 +476,7 @@ def test_basic_style_drops_defaults_and_shortens_labels_but_advanced_keeps_them(
     # The dot keeps the default as its tooltip; no default row or ↺ beside the field.
     assert ">Default:" not in basic and "field-note" not in basic
     assert "data-use-default" not in basic
-    assert basic.count("data-error") == 6 and basic.count("data-dot") == 6
+    assert basic.count("data-error") == 8 and basic.count("data-dot") == 8
     assert "Default: Studio background (default)" in advanced and "data-use-default" in advanced
     # Short buttons on Basic, the whole label as their title; Advanced unchanged.
     for full, short in (
@@ -476,10 +504,10 @@ def test_basic_style_help_follows_the_choice_and_the_tip_moves_to_the_title(
     title = card.split("</h2>", 1)[0]
     assert 'class="tip" aria-hidden="true">Style, framing and gender changes apply' in title
     assert '<p class="portrait-help muted small">Style, framing' not in card
-    assert 'class="portrait-help zimage-help muted small">Z-Image-Turbo needs' in card
+    assert "data-role-model-vram hidden>Z-Image-Turbo needs" in card
     assert 'class="portrait-help cutout-help muted small">Remove the background' in card
     advanced = unescape(client.get("/settings/advanced").text)
-    assert "zimage-help" not in advanced
+    assert "data-role-model-vram hidden>Z-Image-Turbo needs" in advanced
     assert '<p class="portrait-help muted small">Style, framing and gender changes' in advanced
     css = (Path(create_app.__code__.co_filename).parent / "static" / "style.css").read_text(
         encoding="utf-8"
@@ -487,10 +515,23 @@ def test_basic_style_help_follows_the_choice_and_the_tip_moves_to_the_title(
     for rule in (
         '.portrait-style:not(:has([name="picture.background"][value="cutout"]:checked)) .cutout-help',
         '.portrait-style:not(:has([name="picture.background"][value="gunzo"]:checked)) .gunzo-help',
-        '.portrait-style:not(:has([name="style.model"][value="zimage_turbo"]:checked)) .zimage-help',
         ".cards.basic-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
     ):
         assert rule in css, rule
+
+
+def test_settings_validation_marks_input_and_select_borders_without_dimming_them() -> None:
+    css = (Path(create_app.__code__.co_filename).parent / "static" / "style.css").read_text(
+        encoding="utf-8"
+    )
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    error_rule = re.search(
+        r"^\.field\.error input,\s*\.field\.error select\s*\{([^}]+)\}", css, re.MULTILINE
+    )
+    assert error_rule is not None
+    assert "border-color: var(--bad);" in error_rule[1]
+    assert "opacity" not in error_rule[1]
+    assert re.search(r"^\.field\.off,\s*\.cell-field\.off\s*\{\s*opacity: \.5;", css, re.MULTILINE)
 
 
 def test_the_all_club_photo_override_saves_from_basic_and_advanced_in_both_languages(
@@ -516,3 +557,156 @@ def test_the_all_club_photo_override_saves_from_basic_and_advanced_in_both_langu
         assert box.search(client.get(path).text), path
     assert client.post("/settings/save", data={key: "off"}).json()["ok"]
     assert values(config_file)[key] is False
+
+
+def test_model_role_fold_counts_pins_and_reveals_validation_errors(client: TestClient) -> None:
+    def fold(page: str) -> tuple[str, str]:
+        found = re.search(
+            r'(<details class="basic-more role-model-fold"[^>]*>)(.*?)</details>', page, re.DOTALL
+        )
+        assert found is not None
+        return found[1], found[2]
+
+    tag, body = fold(client.get("/settings/basic").text)
+    assert " open" not in tag
+    assert "Staff and journalist models" in body
+    assert re.search(r"<span[^>]*data-role-model-count[^>]* hidden></span>", body)
+    assert 'tabindex="0" role="button"' in body and "personal assistants and press officers" in body
+    assert '<option value="same" selected>Same as players (Anime)</option>' in body
+
+    saved = client.post(
+        "/settings/save",
+        data={"style.staff_model": "animagine", "style.journalist_model": "realvis"},
+    ).json()
+    assert saved["ok"]
+    tag, body = fold(client.get("/settings/basic").text)
+    assert " open" not in tag and ">2 custom choices</span>" in body
+    _, ko = fold(client.get("/settings/basic", headers=KOREAN_WINDOWS).text)
+    assert ">직접 선택 2개</span>" in ko and "비서, 홍보 담당자" in ko
+    assert "선수 모델과 동일 (애니)" in ko
+
+    rejected = client.post(
+        "/settings",
+        data={"action": "apply-some", "next": "/settings/basic", "style.staff_model": "unknown"},
+    )
+    assert rejected.status_code == 200
+    tag, body = fold(rejected.text)
+    assert " open" in tag and "must be one of same" in body
+    assert '<option value="animagine" selected>' in body
+
+
+def test_model_targets_show_hints_without_disabling_overrides(client: TestClient) -> None:
+    targets = ("staff.enabled", "media.press_officers", "media.journalists")
+    saved = client.post("/settings/save", data=dict.fromkeys(targets, "")).json()
+    assert saved["ok"]
+
+    for path in ("/settings/basic", "/settings/advanced"):
+        page = client.get(path).text
+        for key in targets:
+            assert f'data-role-model-target="{key}">' in page
+        assert "data-role-model-target-note>" in page
+        for name in ("style.staff_model", "style.journalist_model"):
+            select = re.search(rf'<select name="{re.escape(name)}"[^>]*>', page)
+            assert select is not None and " disabled" not in select[0]
+        korean = client.get(path, headers=KOREAN_WINDOWS).text
+        assert "기자 자동 생성이 꺼져 있습니다." in korean
+        assert "홍보 담당자 자동 생성이 꺼져 있습니다." in korean
+
+    saved = client.post("/settings/save", data=dict.fromkeys(targets, "on")).json()
+    assert saved["ok"]
+    page = client.get("/settings/advanced").text
+    for key in targets:
+        assert f'data-role-model-target="{key}" hidden>' in page
+    assert "data-role-model-target-note hidden>" in page
+
+
+def test_role_model_availability_without_storage_lists_and_clears_missing_models(
+    config_file: Path,
+    tmp_path: Path,
+) -> None:
+    db_path = synced(config_file, [player(1001)])
+    absent = {
+        "animagine": models.ModelFile(models.ANIMAGINE, "test-weights", 2_000_000_000),
+        "zimage_turbo": models.ModelFile(models.ZIMAGE_TURBO, "test-weights", 3_000_000_000),
+    }
+
+    def readiness(key: str) -> models.ModelsStatus:
+        missing = (absent[key],) if key in absent else ()
+        return models.ModelsStatus(key, tmp_path / "model-cache", missing, missing, None)
+
+    def notice(page: str) -> str:
+        found = re.findall(r'<div data-part="role-model-status"[^>]*>(.*?)</div>', page, re.DOTALL)
+        assert len(found) == 1
+        return found[0].strip()
+
+    with client_for(config_file, db_path, models=readiness) as c:
+        saved = c.post(
+            "/settings/save",
+            data={
+                "style.model": "realvis",
+                "style.staff_model": "animagine",
+                "staff.enabled": "",
+                "media.press_officers": "",
+            },
+        ).json()
+        assert saved["ok"] and "storage" not in saved["parts"]
+        part = saved["parts"]["role-model-status"]
+        assert f"Animagine XL 4.0 ({models.gigabytes(2_000_000_000)} total)" in part
+        assert "Z-Image-Turbo" not in part
+        for path in ("/settings/basic", "/settings/advanced"):
+            page = c.get(path).text
+            assert notice(page) == part.strip()
+            assert 'href="/#setup">Download on the Dashboard</a>' in part
+            if path.endswith("basic"):
+                assert page.index('data-part="role-model-status"') > page.index(
+                    "</details>", page.index('class="basic-more role-model-fold"')
+                )
+
+        saved = c.post(
+            "/settings/save",
+            data={"style.journalist_model": "zimage_turbo"},
+            headers=KOREAN_WINDOWS,
+        ).json()
+        assert saved["ok"]
+        part = saved["parts"]["role-model-status"]
+        assert "Animagine XL 4.0, Z-Image-Turbo에 필요한" in part
+        assert f"합계 {models.gigabytes(5_000_000_000)}" in part
+        assert 'href="/#setup">대시보드에서 내려받기</a>' in part
+
+        absent.clear()
+        saved = c.post("/settings/save", data={"style.journalist_model": "same"}).json()
+        assert saved["parts"]["role-model-status"] == ""
+        for path in ("/settings/basic", "/settings/advanced"):
+            assert notice(c.get(path).text) == ""
+
+
+def test_model_only_saves_merge_independent_tabs_and_reconcile_the_coupled_controls(
+    config_file: Path,
+) -> None:
+    db_path = synced(config_file, [player(1001, name="Mine")])
+    with (
+        client_for(config_file, db_path) as first,
+        client_for(config_file, db_path) as second,
+    ):
+        assert "Same as players (Anime)" in second.get("/settings/basic").text
+        saved = first.post(
+            "/settings/save", data={"style.model": "realvis", "media.press_officers": ""}
+        ).json()
+        assert saved["ok"]
+        later = second.post(
+            "/settings/save",
+            data={"style.staff_model": "realvis", "style.journalist_model": "zimage_turbo"},
+        ).json()
+        assert later["ok"] and not later["reload"]
+        assert later["fields"]["style.model"]["value"] == "realvis"
+        assert later["fields"]["style.staff_model"]["value"] == "realvis"
+        assert later["fields"]["style.journalist_model"]["value"] == "zimage_turbo"
+        assert later["fields"]["media.press_officers"]["value"] is False
+
+    stored = values(config_file)
+    assert (
+        stored["style.model"],
+        stored["style.staff_model"],
+        stored["style.journalist_model"],
+    ) == ("realvis", "realvis", "zimage_turbo")
+    assert stored["media.press_officers"] is False

@@ -8,16 +8,37 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kitshot.core.job_records import Career
-from kitshot.core.settings_values import Settings
+from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.platform import platform_info
 from kitshot.runtime.contracts import SyncControl, WorkerControl, WorkerStatus
 from kitshot.runtime.poller_service import PollerService
 from kitshot.runtime.update_service import UpdateService
 from kitshot.setup import folder_setup, hardware
-from kitshot.setup.models import DownloadStatus, HubCache, ModelDownload, ModelsStatus
+from kitshot.setup.models import (
+    ConfiguredModelsStatus,
+    DownloadStatus,
+    HubCache,
+    ModelDownload,
+    ModelsStatus,
+    status,
+    status_for_style,
+)
 
 if TYPE_CHECKING:
     from kitshot.setup.portrait_plugin import PortraitPluginService
+
+
+@dataclass(frozen=True, slots=True)
+class ModelStatusProvider:
+    """Check a single model or one catalog union for the configured portrait models."""
+
+    cache_dir: Callable[[], Path | None]
+
+    def __call__(self, key: str) -> ModelsStatus:
+        return status(key, model_cache_dir=self.cache_dir())
+
+    def for_style(self, settings: Settings) -> ConfiguredModelsStatus:
+        return status_for_style(settings.style, model_cache_dir=settings.paths.model_cache_dir)
 
 
 @dataclass
@@ -29,8 +50,7 @@ class AppContext:
     syncer: SyncControl | None = None
     poller: PollerService | None = None
     models: Callable[[str], ModelsStatus] | None = None
-    """The status of a model's files, by `style.model` key (models.status); None where no real
-    GPU worker runs (fakes, --no-worker): then the models are not part of the setup."""
+    """Per-key status for the separate cutout flow and injected setup providers."""
     download: ModelDownload | None = None
     hardware: Callable[[], hardware.Hardware] | None = None
     """Asks for the graphics card (hardware.probe, in a child process); asked once."""
@@ -55,6 +75,14 @@ class AppContext:
     portrait_plugin: PortraitPluginService | None = field(default=None, kw_only=True)
     """Read-only detection and confirmed action service for the optional FM plugin."""
 
+    def models_for(self, settings: Settings) -> ConfiguredModelsStatus | None:
+        """The configured portrait models' files, or None when setup is unavailable."""
+        if isinstance(self.models, ModelStatusProvider):
+            return self.models.for_style(settings)
+        if self.models is not None:
+            return status_for_style(settings.style, status_provider=self.models)
+        return None
+
     def worker_status_for(self, career: Career | None) -> WorkerStatus | None:
         """Reflect a sync's career switch even before the worker reads the next queue."""
         status = self.worker.status() if self.worker else None
@@ -68,13 +96,12 @@ class AppContext:
         return status
 
     def setup(self, settings: Settings) -> SetupState:
-        """What first-run setup still needs (Phase 10): FM27's folder, the selected model's
-        files."""
+        """What first-run setup still needs, including files for every configured role."""
         folder = settings.paths.fm_user_dir
         return SetupState(
             folder_missing=folder is None,
             folder_gone=folder is not None and not folder_setup.RealDisk().is_dir(folder),
-            models=self.models(settings.style.model) if self.models is not None else None,
+            models=self.models_for(settings),
             download=self.download.status() if self.download is not None else None,
             browse=self.browse is not None,
         )
@@ -86,7 +113,7 @@ class SetupState:
     """FM27's folder is neither set nor found on this PC."""
     folder_gone: bool
     """It is set, but no such folder is there (moved, or a drive not connected)."""
-    models: ModelsStatus | None
+    models: ConfiguredModelsStatus | None
     download: DownloadStatus | None
     browse: bool
     """Browse can open a folder dialog here."""
@@ -98,6 +125,14 @@ class SetupState:
     @property
     def needs_models(self) -> bool:
         return self.models is not None and not self.models.ready
+
+    @property
+    def missing_model_names(self) -> str:
+        return (
+            ", ".join(IMAGE_MODELS[key].name for key in self.models.missing_models)
+            if self.models
+            else ""
+        )
 
     @property
     def state(self) -> str:

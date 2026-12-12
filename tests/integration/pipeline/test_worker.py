@@ -797,6 +797,331 @@ def test_a_new_model_setting_unloads_the_old_model_before_the_next_job(env: Env)
     assert [r.key for r in built] == ["animagine", "realvis", "realvis"]
 
 
+def test_mixed_batch_binds_one_renderer_and_encodes_only_its_keys(env, monkeypatch):
+    from fakes import FakeZImageRenderer
+
+    coach, scout, journalist = NEWGEN + 50, NEWGEN + 51, NEWGEN + 52
+    s = _style(env.settings, "animagine", "woman")
+    s = replace(s, style=replace(s.style, staff_model="realvis", journalist_model="zimage_turbo"))
+    people = (OLD_HAND, coach, KEEPER, scout, journalist)
+    run_sync(
+        env.conn,
+        snapshot(
+            world()[:2],
+            staff=[staff_member(coach), staff_member(scout, job="scout")],
+            media=[media_person(journalist)],
+        ),
+        s,
+        save_file="career.fm",
+    )
+    env.conn.executemany(
+        "UPDATE jobs SET rank=? WHERE unique_id=?", [(rank, uid) for rank, uid in enumerate(people)]
+    )
+    career = load_career(env.conn)
+    assert career is not None
+    tagger = FakeTagger()
+    built: list[FakeRenderer] = []
+    trace: list[tuple[str, str]] = []
+
+    def tagger_placement(keep):
+        trace.append(("tagger", "gpu" if keep else "cpu"))
+
+    monkeypatch.setattr(tagger, "set_keep_on_gpu", tagger_placement, raising=False)
+    monkeypatch.setattr(
+        "kitshot.pipeline.worker.release_free_memory", lambda: trace.append(("free", "memory"))
+    )
+
+    def build(key):
+        assert all(renderer.closed == 1 for renderer in built)
+        if built:
+            assert trace[-1] == ("free", "memory")
+        trace.append(("load", key))
+        renderer = FakeZImageRenderer() if key == "zimage_turbo" else FakeRenderer(key)
+        tagger.default = {"realvis": "boy", "animagine": "pass", "zimage_turbo": "sensitive"}[key]
+        close = renderer.close
+
+        def released():
+            assert trace[-1] == ("tagger", "cpu")
+            trace.append(("close", key))
+            close()
+
+        renderer.close = released
+        built.append(renderer)
+        return renderer
+
+    worker = Worker(
+        env.conn,
+        s,
+        load_kits(),
+        career,
+        renderer_factory=build,
+        tagger_factory=lambda: tagger,
+        fm_check=lambda: False,
+        log=lambda *_: None,
+    )
+    preview = {portrait.job.unique_id: portrait for portrait in worker.preview(JobFilter())}
+    targets = {
+        OLD_HAND: "animagine",
+        KEEPER: "animagine",
+        coach: "realvis",
+        scout: "realvis",
+        journalist: "zimage_turbo",
+    }
+    assert {uid: portrait.model_key for uid, portrait in preview.items()} == targets
+    assert worker.resident_model is None and not trace
+
+    preview_one = worker._preview
+    encoded_jobs = []
+
+    def check_lookahead(job, *, check_reference=True):
+        if not check_reference:
+            assert targets[job.unique_id] == worker.resident_model
+            encoded_jobs.append(job.unique_id)
+        return preview_one(job, check_reference=check_reference)
+
+    monkeypatch.setattr(worker, "_preview", check_lookahead)
+    result = worker.run(JobFilter(), unload=True)
+    assert [outcome.job.unique_id for outcome in result.done] == [OLD_HAND, KEEPER, coach, scout]
+    assert [outcome.job.unique_id for outcome in result.failed] == [journalist]
+    assert encoded_jobs == [KEEPER, scout]
+    assert [event for event in trace if event[0] in ("load", "close")] == [
+        ("load", "animagine"),
+        ("close", "animagine"),
+        ("load", "realvis"),
+        ("close", "realvis"),
+        ("load", "zimage_turbo"),
+        ("close", "zimage_turbo"),
+    ]
+    for renderer, expected in zip(
+        built, ((OLD_HAND, KEEPER), (coach, scout), (journalist,)), strict=True
+    ):
+        assert renderer.trips == [[preview[uid].prompt for uid in expected]]
+    assert worker.resident_model is None
+    assert built[0].details and built[1].details and not built[2].details
+
+    for row in env.conn.execute("SELECT * FROM images ORDER BY id"):
+        uid = row["unique_id"]
+        key = targets[uid]
+        render = json.loads(row["render"])
+        assert row["model"] == IMAGE_MODELS[key].repo and render["capabilities"]["model"] == key
+        assert (row["prompt"], row["negative_prompt"]) == (
+            preview[uid].prompt.positive,
+            preview[uid].prompt.negative,
+        )
+        assert (
+            row["gender"] == "woman"
+            and render["shot"].items() >= preview[uid].shot.context().items()
+        )
+        assert row["is_current"] == (uid != journalist)
+        assert json.loads(row["check_result"])["passed"] == (uid != journalist)
+    assert result.publish is not None and result.publish.written == 4
+    assert env.current(journalist) is None
+
+
+def test_failed_role_renderer_switch_keeps_an_allocated_job_for_retry(env):
+    coach = NEWGEN + 50
+    s = _style(env.settings, "animagine", "woman")
+    s = replace(s, style=replace(s.style, staff_model="realvis"))
+    run_sync(env.conn, snapshot(world(), staff=[staff_member(coach)]), s, save_file="career.fm")
+    career = load_career(env.conn)
+    assert career is not None
+    loads = []
+
+    def build(key):
+        loads.append(key)
+        if loads == ["animagine", "realvis"]:
+            raise RuntimeError("renderer load interrupted")
+        return FakeRenderer(key)
+
+    worker = Worker(
+        env.conn,
+        s,
+        load_kits(),
+        career,
+        renderer_factory=build,
+        tagger_factory=FakeTagger,
+        fm_check=lambda: False,
+        log=lambda *_: None,
+    )
+    old = worker.renderer
+    queued = next(job for job in worker.runnable(JobFilter()) if job.unique_id == coach)
+    with pytest.raises(RuntimeError, match="renderer load interrupted"):
+        worker.run_job(queued, publish=False)
+
+    assert worker.resident_model is None and old.closed == 1
+    retry = next(job for job in worker.runnable(JobFilter()) if job.unique_id == coach)
+    assert retry.id == queued.id and retry.traits_version is not None
+    assert retry.reserved_portrait_version is not None
+    identity = load_sheet(env.conn, career.id, coach, retry.traits_version)
+    assert identity is not None
+    assert worker.run_job(retry, publish=False).status == "done"
+    assert worker.resident_model == "realvis"
+    assert loads == ["animagine", "realvis", "realvis"]
+    current = env.current(coach)
+    assert (current["traits_version"], current["version"]) == (
+        retry.traits_version,
+        retry.reserved_portrait_version,
+    )
+    assert load_sheet(env.conn, career.id, coach) == identity
+
+
+def test_batch_waits_for_secondary_model_before_claim(env):
+    s = _style(env.settings, "animagine", "woman")
+    s = replace(
+        s,
+        style=replace(s.style, staff_model="realvis", journalist_model="realvis"),
+        staff=replace(s.staff, enabled=False),
+        media=replace(s.media, journalists=False, press_officers=False),
+    )
+    career = load_career(env.conn)
+    assert career is not None
+    present = {"animagine"}
+    checked = []
+    builds = Mock(side_effect=FakeRenderer)
+    worker = Worker(
+        env.conn,
+        s,
+        load_kits(),
+        career,
+        renderer_factory=builds,
+        tagger_factory=FakeTagger,
+        models_ready=lambda key: checked.append(key) or key in present,
+        fm_check=lambda: False,
+        log=lambda *_: None,
+    )
+    queued = worker.runnable(MINE)
+    assert worker.preview(MINE) and not checked
+    builds.assert_not_called()
+    stopped = worker.run(MINE, publish=False)
+    assert stopped.stopped and "realvis" in stopped.stopped
+    assert checked == ["animagine", "realvis"]
+    assert worker.runnable(MINE) == queued
+    assert not env.conn.execute("SELECT 1 FROM traits").fetchone()
+    builds.assert_not_called()
+
+    checked.clear()
+    present.add("realvis")
+    assert len(worker.run(MINE, publish=False).done) == len(queued)
+    assert checked == ["animagine", "realvis"] * len(queued)
+    builds.assert_called_once_with("animagine")
+    checked.clear()
+    assert not worker.run(MINE, publish=False).done and not checked
+
+
+def test_mixed_staff_redraw_reference_follows_target_model(env):
+    from fakes import FakeZImageRenderer
+
+    coach = NEWGEN + 50
+    s = _style(env.settings, "zimage_turbo", "woman")
+    s = replace(s, style=replace(s.style, staff_model="realvis"))
+    run_sync(env.conn, snapshot(world(), staff=[staff_member(coach)]), s, save_file="career.fm")
+    career = load_career(env.conn)
+    assert career is not None
+    renderers = []
+
+    def build(key):
+        renderer = FakeZImageRenderer() if key == "zimage_turbo" else FakeRenderer(key)
+        renderers.append(renderer)
+        return renderer
+
+    worker = Worker(
+        env.conn,
+        s,
+        load_kits(),
+        career,
+        renderer_factory=build,
+        tagger_factory=FakeTagger,
+        fm_check=lambda: False,
+        log=lambda *_: None,
+    )
+    queued = next(job for job in worker.runnable(JobFilter()) if job.unique_id == coach)
+    assert worker._preview(queued).reference_scale is None
+    assert worker.run_job(queued, publish=False).status == "done"
+    assert set(renderers[-1].references) == {None}
+    original = env.current(coach)
+
+    def redraw(model_key, scale, reason):
+        assert manual.new_picture(env.conn, career.id, coach, worker.settings).queued == [coach]
+        queued = next(job for job in worker.runnable(JobFilter()) if job.unique_id == coach)
+        preview = worker._preview(queued)
+        assert (preview.model_key, preview.reference_scale) == (model_key, scale)
+        result = worker.run_job(queued, publish=False)
+        assert result.status == "done"
+        assert renderers[-1].key == model_key
+        row = env.current(coach)
+        assert row["traits_version"] == original["traits_version"]
+        assert (row["prompt"], row["negative_prompt"]) == (
+            preview.prompt.positive,
+            preview.prompt.negative,
+        )
+        info = json.loads(row["render"])["reference"]
+        assert (info["used"], info.get("why")) == (scale is not None, reason)
+        assert (renderers[-1].references[-1] is not None) == (scale is not None)
+
+    redraw("realvis", 0.1, None)
+    worker.settings = replace(s, style=replace(s.style, staff_model="animagine"))
+    redraw("animagine", None, f"the current picture was drawn by {IMAGE_MODELS['realvis'].repo}")
+    worker.settings = replace(
+        s, style=replace(s.style, model="realvis", staff_model="zimage_turbo")
+    )
+    redraw("zimage_turbo", None, "Z-Image-Turbo takes no reference picture")
+    assert [renderer.key for renderer in renderers] == ["realvis", "animagine", "zimage_turbo"]
+
+
+def test_studio_drafts_draw_and_save_the_staff_model(env):
+    from kitshot.core.manager_studio import StudioSettings
+    from kitshot.pipeline import manager_portrait
+    from kitshot.pipeline.portrait_setup import studio_preview
+
+    manager = NEWGEN + 50
+    s = _style(env.settings, "animagine", "woman")
+    s = replace(s, style=replace(s.style, staff_model="realvis"))
+    run_sync(
+        env.conn,
+        snapshot(world(), staff=[staff_member(manager, human=True)]),
+        s,
+        save_file="career.fm",
+    )
+    career = load_career(env.conn)
+    assert career is not None
+    builds = Mock(side_effect=FakeRenderer)
+    kits = load_kits()
+    worker = Worker(
+        env.conn,
+        s,
+        kits,
+        career,
+        renderer_factory=builds,
+        tagger_factory=lambda: FakeTagger(default="boy"),
+        fm_check=lambda: False,
+        log=lambda *_: None,
+    )
+    studio = StudioSettings(gender="woman", outfit_prompt="a silver raincoat")
+    proposed = studio_preview(
+        env.conn, career, manager, studio, s, kit=kits.kit_for(MY_CLUB, False)
+    )
+    manager_portrait.draw_drafts(env.conn, career.id, manager, studio, 2, s)
+    queued = worker.preview(JobFilter(), limit=1)[0]
+    assert queued.model_key == proposed.model_key == "realvis"
+    assert queued.prompt == proposed.prompt and queued.shot == proposed.setup.shot
+    assert queued.reference_scale is None
+    builds.assert_not_called()
+
+    result = worker.run_job(queued.job)
+    assert result.held == "studio" and result.status == "done"
+    builds.assert_called_once_with("realvis")
+    row = env.conn.execute("SELECT * FROM images WHERE id=?", (result.image_id,)).fetchone()
+    context = json.loads(row["render"])
+    assert row["model"] == IMAGE_MODELS["realvis"].repo
+    assert context["capabilities"]["model"] == "realvis" and context["reference"] is None
+    assert (
+        row["prompt"] == proposed.prompt.positive
+        and row["negative_prompt"] == proposed.prompt.negative
+    )
+    assert json.loads(row["check_result"])["passed"]
+    assert row["held"] == "studio" and not row["is_current"]
+
+
 @pytest.mark.parametrize("include", [False, True])
 @pytest.mark.parametrize("status", ["queued", "running"])
 @pytest.mark.parametrize("explicit", [False, True])

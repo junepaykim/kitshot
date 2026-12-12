@@ -54,7 +54,7 @@
 {% if setup and setup.state != "ready" and path != "/" %}
 <div class="flash setup">
   {% if setup.needs_folder %}<strong>{{ t("setup.banner.title") }}</strong> {% if setup.folder_gone %}{{ t("setup.banner.folder_gone", folder=folder_now) }}{% else %}{{ t("setup.banner.folder_missing") }}{% endif %} {{ t("setup.banner.choose") }}
-  {% else %}<strong>{{ t("setup.banner.title") }}</strong> {{ t("setup.banner.models", size=gigabytes(setup.models.missing_bytes)) }}{% endif %}
+  {% else %}<strong>{{ t("setup.banner.title") }}</strong> {{ t("setup.banner.models_missing", models=setup.missing_model_names, size=gigabytes(setup.models.missing_bytes)) }}{% endif %}
 </div>
 {% endif %}
 {% if msg %}<div class="flash ok" role="status">{{ msg }}</div>{% endif %}

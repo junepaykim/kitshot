@@ -21,6 +21,7 @@
   </div>
   <section class="card" id="manager-studio">
     <h2>{{ t("manager.studio") }}</h2>
+    <p class="muted" data-studio-model>{{ staff_model_text }}</p>
     {% macro chip(name, prompt, id, builtin=false) -%}
     <span class="manager-chip">
       <button type="button" data-preset-prompt="{{ prompt }}" data-preset-id="{{ id }}"{{ " data-builtin" if builtin }} aria-pressed="{{ 'true' if prompt == outfit_prompt else 'false' }}">{{ name }}</button>

@@ -157,7 +157,15 @@ class Companion:
                 uid for c, uid in self._tickets.values() if c == career_id and uid is not None
             )
 
-    def runnable(self, career_id: int, selection: JobFilter, limit: int) -> list[Job]:
+    def runnable(
+        self,
+        career_id: int,
+        selection: JobFilter,
+        limit: int,
+        *,
+        role_models: tuple[str, str, str] | None = None,
+        resident_model: str | None = None,
+    ) -> list[Job]:
         self._flush_previous_careers(career_id, reserved_tickets=0)
         return jobs.queued_jobs(
             self.conn,
@@ -165,6 +173,8 @@ class Companion:
             selection,
             limit=limit,
             exclude_people=self._ticketed_people(career_id),
+            role_models=role_models,
+            resident_model=resident_model,
         )
 
     def try_claim(

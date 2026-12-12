@@ -13,7 +13,9 @@ import io
 import json
 import sys
 import textwrap
+import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -22,7 +24,7 @@ from support.hub import COMMIT, put, run_with_fresh_hub
 from support.paths import ROOT
 
 from kitshot.cli import cmd_models
-from kitshot.core.settings_values import IMAGE_MODELS, MODEL_CHOICES
+from kitshot.core.settings_values import IMAGE_MODELS, MODEL_CHOICES, StyleSettings
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings, set_override
 from kitshot.setup import model_catalog, model_download, models
@@ -178,6 +180,74 @@ def test_the_downloads_sizes() -> None:
         total_size(model_catalog.ZIMAGE_TURBO_FILES) == 32_848_305_294
     )  # "about 33 GB" (decisions)
     assert gigabytes(640_000_000) == "640 MB"
+
+
+@pytest.mark.parametrize(
+    ("style", "active", "n_files", "n_bytes"),
+    [
+        (StyleSettings("realvis"), ("realvis",), 24, 11_578_381_504),
+        (
+            StyleSettings("realvis", staff_model="animagine"),
+            ("realvis", "animagine"),
+            42,
+            18_519_569_555,
+        ),
+        (
+            StyleSettings("realvis", staff_model="animagine", journalist_model="zimage_turbo"),
+            ("realvis", "animagine", "zimage_turbo"),
+            60,
+            51_367_874_849,
+        ),
+    ],
+)
+def test_configured_manifest_counts_shared_files_once(
+    tmp_path: Path, style: StyleSettings, active: tuple[str, ...], n_files: int, n_bytes: int
+) -> None:
+    snapshot = models.status_for_style(style, HubCache(tmp_path))
+    assert snapshot.active_models == snapshot.missing_models == active
+    assert snapshot.files == snapshot.missing == model_catalog.files_for_models(active)
+    union = {f for key in active for f in files_for(key)}
+    assert set(snapshot.files) == union
+    assert len({(f.repo, f.revision, f.filename) for f in snapshot.files}) == n_files
+    assert (
+        len(snapshot.files) == n_files and snapshot.total_bytes == snapshot.missing_bytes == n_bytes
+    )
+    assert model_catalog.CUTOUT_FILE not in snapshot.files and not snapshot.ready
+    assert snapshot.files[: len(files_for(active[0]))] == files_for(active[0])
+    assert snapshot.missing_repos() == list(dict.fromkeys(f.repo for f in snapshot.missing))
+
+
+@pytest.mark.parametrize("changed", [{"size": 12}, {"sha256": "x"}])
+def test_duplicate_descriptors_must_agree_on_size_and_digest(
+    monkeypatch: pytest.MonkeyPatch, changed: dict[str, int | str], small: str
+) -> None:
+    copy = replace(SMALL[0], **changed)
+    monkeypatch.setitem(model_catalog.MODELS, "conflicting", (copy,))
+    with pytest.raises(ValueError, match="conflicting descriptors for org/one/config.json"):
+        model_catalog.files_for_models((small, "conflicting"))
+
+
+def test_manifest_keeps_identical_filenames_at_distinct_revisions(tmp_path: Path) -> None:
+    main = SMALL[0]
+    pinned = replace(main, revision="frozen-commit")
+    cache = HubCache(tmp_path)
+    assert model_catalog.unique_files((main, pinned, main)) == (main, pinned)
+    put(tmp_path, main)
+    assert cache.missing_files((main, pinned)) == [pinned]
+    path = cache.pinned_path(pinned)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"x")
+    assert cache.has(pinned) and not cache.missing_files((main, pinned))
+
+
+def test_cache_never_treats_an_unpinned_digest_as_a_main_file(tmp_path: Path) -> None:
+    cache = HubCache(tmp_path)
+    put(cache.root, SMALL[0])
+    invalid = replace(SMALL[0], sha256="digest-requires-a-pinned-revision")
+    with pytest.raises(ValueError, match="no pinned revision"):
+        cache.has(invalid)
+    with pytest.raises(ValueError, match="no pinned revision"):
+        cache.missing_files((invalid,))
 
 
 # --- the cache --------------------------------------------------------------------------------
@@ -357,6 +427,130 @@ def test_only_the_selected_models_files_are_asked_for(tmp_path: Path) -> None:
     assert gigabytes(zimage.missing_bytes) == "32.8 GB"
     with pytest.raises(ValueError):
         status("flux", cache)
+
+
+def test_role_status_reuses_one_cache_scan_and_combined_space_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen = tmp_path / "chosen cache"
+    cache = HubCache(chosen / "hub")
+    elsewhere = tmp_path / "default"
+    monkeypatch.setenv("HF_HUB_CACHE", str(elsewhere))
+    selected = StyleSettings("realvis", staff_model="animagine", journalist_model="zimage_turbo")
+    for f in files_for("realvis"):
+        put(cache.root, f)
+
+    enough = 39_789_493_345 + models.SPACE_MARGIN
+    space = Mock(side_effect=[enough, enough - 1, None, 0])
+    snapshots = Mock(wraps=HubCache.snapshot)
+    monkeypatch.setattr(models, "free_space", space)
+    monkeypatch.setattr(HubCache, "snapshot", lambda cache, repo: snapshots(cache, repo))
+
+    first = models.status_for_style(selected, model_cache_dir=chosen)
+    assert first.cache == cache.root
+    assert first.missing_models == ("animagine", "zimage_turbo")
+    assert first.missing_repos() == [models.ANIMAGINE, models.ZIMAGE_TURBO]
+    assert first.missing == model_catalog.ANIMAGINE_FILES + model_catalog.ZIMAGE_TURBO_FILES
+    assert len(first.missing) == 36 and first.missing_bytes == 39_789_493_345
+    assert first.enough_space and first.free_bytes == enough
+    assert [(s.model, s.ready) for s in first.by_model] == [
+        ("realvis", True),
+        ("animagine", False),
+        ("zimage_turbo", False),
+    ]
+    space.assert_called_once_with(cache.root)
+    assert len(snapshots.call_args_list) == 5
+    assert {call.args[1] for call in snapshots.call_args_list} == {
+        models.REALVIS,
+        models.IP_ADAPTER,
+        models.TAGGER,
+        models.ANIMAGINE,
+        models.ZIMAGE_TURBO,
+    }
+    assert not models.status_for_style(selected, cache).enough_space
+    unknown = models.status_for_style(selected, cache)
+    assert unknown.free_bytes is None and unknown.enough_space
+    for f in first.missing:
+        put(cache.root, f)
+    complete = models.status_for_style(selected, cache)
+    assert complete.ready and complete.missing_models == () and complete.missing_bytes == 0
+    assert not cache.has(models.CUTOUT_FILE)
+
+
+def test_missing_shared_files_mark_all_dependent_models(tmp_path: Path) -> None:
+    style = StyleSettings("realvis", staff_model="zimage_turbo", journalist_model="animagine")
+    cache = HubCache(tmp_path)
+    adapter = model_catalog.IP_ADAPTER_FILES[0]
+    tagger = model_catalog.TAGGER_FILES[0]
+    for f in model_catalog.files_for_models(style.active_models()):
+        if f not in (adapter, tagger):
+            put(cache.root, f)
+    both = models.status_for_style(style, cache)
+    assert both.missing == (adapter, tagger)
+    assert both.missing_models == ("realvis", "zimage_turbo", "animagine")
+    assert {s.model: s.missing for s in both.by_model} == {
+        "realvis": (adapter, tagger),
+        "zimage_turbo": (tagger,),
+        "animagine": (adapter, tagger),
+    }
+    put(cache.root, tagger)
+    only_adapter = models.status_for_style(style, cache)
+    assert only_adapter.missing == (adapter,)
+    assert only_adapter.missing_models == ("realvis", "animagine")
+
+
+def test_role_status_accepts_a_per_key_provider(tmp_path: Path) -> None:
+    style = StyleSettings("realvis", staff_model="animagine", journalist_model="animagine")
+    first = models.ModelsStatus("realvis", tmp_path, SMALL[:2], (), None)
+    second = models.ModelsStatus("animagine", tmp_path, (SMALL[0], SMALL[2]), (SMALL[0],), 100)
+    provider = Mock(side_effect=[first, second])
+    result = models.status_for_style(style, status_provider=provider)
+    assert [call.args for call in provider.call_args_list] == [("realvis",), ("animagine",)]
+    assert result.by_model == (replace(first, missing=(SMALL[0],)), second)
+    assert result.files == SMALL and result.missing == (SMALL[0],) and result.free_bytes == 100
+    with pytest.raises(ValueError, match="different cache folders"):
+        models.status_for_style(
+            style,
+            status_provider=Mock(
+                side_effect=[
+                    first,
+                    replace(second, cache=tmp_path / "different"),
+                ]
+            ),
+        )
+
+
+def test_download_confirmation_tracks_raw_roles_manifest_and_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = HubCache(tmp_path)
+    style = StyleSettings("realvis", journalist_model="animagine")
+    monkeypatch.setattr(models, "free_space", lambda _: None)
+    shown = models.status_for_style(style, cache)
+    token = models.download_token(style, shown)
+    assert len(token) == 64
+    assert token == models.download_token(style, models.status_for_style(style, cache))
+    assert token == models.download_token(style, replace(shown, free_bytes=99))
+    for new_style in (
+        replace(style, staff_model="realvis"),  # same → an explicit pin
+        replace(style, staff_model="animagine", journalist_model="realvis"),  # swap
+    ):
+        now = models.status_for_style(new_style, cache)
+        assert now == shown  # identical active order, descriptors and destination
+        assert models.download_token(new_style, now) != token
+    assert models.download_token(style, replace(shown, cache=tmp_path / "new")) != token
+    first, *rest = shown.missing
+    for changes in (
+        {"size": first.size + 1},
+        {"sha256": "new"},
+        {"revision": "other"},
+        {"repo": "new/repo"},
+        {"filename": "other"},
+    ):
+        altered = replace(shown, missing=(replace(first, **changes), *rest))
+        assert models.download_token(style, altered) != token
+    put(cache.root, first)
+    assert models.download_token(style, models.status_for_style(style, cache)) != token
 
 
 def test_ready_now_asks_about_the_model_it_is_given(
@@ -556,6 +750,119 @@ def test_the_child_reports_an_error_and_a_second_run_resumes(tmp_path: Path) -> 
     assert messages(out)[0] == {"type": "plan", "files": 1, "bytes": 500}
 
 
+@pytest.mark.parametrize("drift", ["gained file", "lost file", "destination", "space"])
+def test_approved_child_refuses_drift_before_any_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drift: str
+) -> None:
+    cache = HubCache(tmp_path / "approved")
+    put(cache.root, SMALL[0])
+    shown = model_download.manifest_id(cache.root, SMALL[1:])
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    if drift == "gained file":
+        put(cache.root, SMALL[1])
+    elif drift == "lost file":
+        (cache.repo_dir(SMALL[0].repo) / "snapshots" / COMMIT / SMALL[0].filename).unlink()
+    elif drift == "destination":
+        cache = HubCache(tmp_path / "other")
+        put(cache.root, SMALL[0])
+    else:
+        monkeypatch.setattr(models, "free_space", lambda _: models.SPACE_MARGIN + 1499)
+    out = io.StringIO()
+    fetch = Mock()
+    assert run_child(out, cache=cache, files=SMALL, fetch=fetch, approved_manifest=shown) == 1
+    fetch.assert_not_called()
+    [error] = messages(out)
+    assert error["type"] == "error"
+    assert ("not enough free space" if drift == "space" else "check the download again") in error[
+        "message"
+    ]
+
+
+def test_approved_child_retries_the_frozen_union_and_keeps_completed_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = HubCache(tmp_path)
+    cached, first, second = SMALL
+    shared = ModelFile("org/shared", "tags.json", 61)
+    monkeypatch.setitem(model_catalog.MODELS, "realvis", (cached, first, shared))
+    monkeypatch.setitem(model_catalog.MODELS, "animagine", (second, shared))
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    monkeypatch.setattr(model_download.time, "sleep", Mock())
+    style = StyleSettings("realvis", staff_model="animagine")
+    put(cache.root, cached)
+    plan = models.status_for_style(style, cache)
+    assert plan.files == (cached, first, shared, second)
+    calls: list[ModelFile] = []
+
+    def interrupt(f: ModelFile) -> None:
+        calls.append(f)
+        if f == shared:
+            raise ConnectionError("middle file failed")
+        put(cache.root, f)
+
+    out = io.StringIO()
+    assert (
+        run_child(
+            out,
+            cache=cache,
+            files=plan.files,
+            fetch=interrupt,
+            approved_manifest=model_download.manifest_id(plan.cache, plan.missing),
+        )
+        == 1
+    )
+    assert calls == [first, shared]
+    assert messages(out)[0] == {"type": "plan", "files": 3, "bytes": 1561}
+    assert messages(out)[-1] == {"type": "error", "message": "ConnectionError: middle file failed"}
+
+    retry = models.status_for_style(style, cache)
+    assert retry.missing == (shared, second)
+    calls.clear()
+
+    def cache_changes_during_run(f: ModelFile) -> None:
+        calls.append(f)
+        put(cache.root, f)
+        if f == second:
+            (cache.repo_dir(cached.repo) / "snapshots" / COMMIT / cached.filename).unlink()
+
+    out = io.StringIO()
+    assert (
+        run_child(
+            out,
+            cache=cache,
+            files=retry.files,
+            fetch=cache_changes_during_run,
+            approved_manifest=model_download.manifest_id(retry.cache, retry.missing),
+        )
+        == 1
+    )
+    assert calls == [shared, second]  # the newly missing cached file needs separate approval
+    sent = messages(out)
+    assert sent[0] == {"type": "plan", "files": 2, "bytes": 561}
+    assert [m["done"] for m in sent if m["type"] == "progress"] == [61, 561]
+    assert sent[-1] == {
+        "type": "error",
+        "message": f"still missing after the download: {cached.label}",
+    }
+
+    retry = models.status_for_style(style, cache)
+    assert retry.missing == (cached,)
+    fetch = Mock(side_effect=fake_fetch(cache.root))
+    out = io.StringIO()
+    assert (
+        run_child(
+            out,
+            cache=cache,
+            files=retry.files,
+            fetch=fetch,
+            approved_manifest=model_download.manifest_id(retry.cache, retry.missing),
+        )
+        == 0
+    )
+    fetch.assert_called_once_with(cached)
+    assert models.status_for_style(style, cache).ready
+
+
 def test_download_reports_only_current_file_bytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -668,6 +975,68 @@ def test_a_child_that_cannot_be_started(tmp_path: Path) -> None:
     download.start("animagine")
     download.join(30)
     assert "could not be started" in (download.status().error or "")
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_only_an_approved_transfer_requires_an_explicit_done_message(
+    tmp_path: Path, approved: bool
+) -> None:
+    cache = HubCache(tmp_path / "hub")
+    woke = threading.Event()
+    download = ModelDownload(
+        script(tmp_path, "pass\n"), cache_dir=lambda: tmp_path, on_done=woke.set
+    )
+    if approved:
+        assert download.start_approved(status("animagine", cache))
+    else:
+        assert download.start("animagine")
+    download.join(5)
+    assert woke.is_set()
+    result = download.status()
+    assert not result.running and not result.finished
+    assert result.error == (
+        "the download exited without reporting completion" if approved else None
+    )
+
+
+def test_approved_batch_and_idle_cache_operation_exclude_each_other(tmp_path: Path) -> None:
+    cache = HubCache(tmp_path / "approved" / "hub")
+    selected = [cache.root.parent]
+    style = StyleSettings("realvis", staff_model="animagine")
+    snapshot = models.status_for_style(style, cache)
+    ready = threading.Event()
+    done = threading.Event()
+    started: list[bool] = []
+    command = script(tmp_path, "import time\ntime.sleep(20)\n")
+    controller = ModelDownload(command, cache_dir=lambda: selected[0], on_done=done.set)
+    selected[0] = tmp_path / "wrong"
+    with pytest.raises(model_download.DownloadPlanChanged, match="cache changed"):
+        controller.start_approved(snapshot)
+    assert not controller.status().running
+    selected[0] = cache.root.parent
+
+    def start() -> None:
+        ready.set()
+        started.append(controller.start_approved(snapshot))
+
+    with controller.idle_guard() as idle:
+        assert idle
+        starter = threading.Thread(target=start)
+        starter.start()
+        assert ready.wait(5)
+        starter.join(0.05)
+        assert starter.is_alive() and not controller.status().running
+    starter.join(5)
+    assert started == [True]
+    assert controller.status().model_keys == ("realvis", "animagine")
+    assert controller.status().model is None  # distinct from a single cutout transfer
+    with controller.idle_guard() as idle:
+        assert not idle
+    assert not controller.start_approved(snapshot)
+    controller.stop()
+    controller.join(5)
+    assert done.wait(5)
+    assert not controller.status().running and not controller.status().finished
 
 
 # --- kitshot models ---------------------------------------------------------------------------
@@ -811,6 +1180,116 @@ def test_a_confirmed_download_is_for_the_model_shown(tmp_path: Path) -> None:
         command=command, interactive=lambda: True, ask=lambda q: asked.append(q) or "y",
     )  # fmt: skip
     assert code == 0 and "11.6 GB" in asked[0]
+
+
+def test_default_cli_approves_one_frozen_batch_and_explicit_model_stays_single(
+    tmp_path: Path, config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = HubCache(tmp_path / "approved cache")
+    with db.connect(load_settings(defaults_path=config_file).paths.db_path) as conn:
+        set_override(conn, "style.staff_model", "realvis", config_file)
+    all_files(cache.root)  # only the secondary RealVis files are missing
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    seen = tmp_path / "child.jsonl"
+    command = script(
+        tmp_path,
+        f"""
+        import json, os, sys
+        with open({str(seen)!r}, 'a', encoding='utf-8') as stream:
+            print(json.dumps([sys.argv[1:], os.environ['HF_HUB_CACHE']]), file=stream)
+        print(json.dumps({{'type': 'done', 'bytes': 6941188051}}), flush=True)
+        """,
+    )
+    asked: list[str] = []
+
+    def confirm(question: str) -> str:
+        asked.append(question)
+        with db.connect(load_settings(defaults_path=config_file).paths.db_path) as conn:
+            set_override(conn, "style.journalist_model", "zimage_turbo", config_file)
+        return "y"
+
+    out = io.StringIO()
+    code = cmd_models(
+        args(model=None, config=config_file, download=True),
+        out,
+        cache=cache,
+        command=command,
+        ask=confirm,
+        interactive=lambda: True,
+    )
+    assert code == 0 and len(asked) == 1 and "6.9 GB" in asked[0]
+    assert "Image models  animagine, realvis" in out.getvalue()
+    [entry] = [json.loads(line) for line in seen.read_text(encoding="utf-8").splitlines()]
+    argv, destination = entry
+    assert destination == str(cache.root)
+    assert argv[-3:] == ["--child-models", "animagine", "realvis"]
+    shown = models.status_for_style(StyleSettings("animagine", staff_model="realvis"), cache)
+    assert argv[:2] == [
+        "--approved-manifest",
+        model_download.manifest_id(cache.root, shown.missing),
+    ]
+
+    out = io.StringIO()
+    assert cmd_models(args(model="realvis", config=config_file), out, cache=cache) == 1
+    assert "Image model  realvis" in out.getvalue() and "zimage_turbo" not in out.getvalue()
+    assert "IP-Adapter" in out.getvalue() and "Tongyi-MAI" not in out.getvalue()
+
+
+@pytest.mark.parametrize("drift", ["files", "space"])
+def test_cli_rechecks_approval_when_files_or_space_change_during_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drift: str
+) -> None:
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    cache = HubCache(tmp_path)
+    child = Mock(side_effect=AssertionError("must not start a child"))
+    monkeypatch.setattr(model_download.procs, "popen_json", child)
+
+    def confirm(_: str) -> str:
+        if drift == "files":
+            put(cache.root, files_for("animagine")[0])
+        else:
+            monkeypatch.setattr(models, "free_space", lambda _: 0)
+        return "y"
+
+    out = io.StringIO()
+    assert (
+        cmd_models(args(download=True), out, cache=cache, ask=confirm, interactive=lambda: True)
+        == 3
+    )
+    assert (
+        "files or cache changed" if drift == "files" else "Not enough free space"
+    ) in out.getvalue()
+    child.assert_not_called()
+
+
+def test_approved_cli_child_uses_only_private_keys_and_the_frozen_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = HubCache(tmp_path / "fixed hub")
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache.root))
+    files = model_catalog.files_for_models(("animagine", "realvis"))
+    token = model_download.manifest_id(cache.root, files)
+    load = Mock(side_effect=AssertionError("approved children do not reload settings"))
+    monkeypatch.setattr("kitshot.cli.load_saved_settings", load)
+    monkeypatch.setattr("kitshot.cli.load_model_cache_dir", load)
+    seen = Mock(return_value=0)
+    monkeypatch.setattr(models, "run_child", seen)
+    child_args = args(
+        child=True, model=None, child_models=["animagine", "realvis"], approved_manifest=token
+    )
+    out = io.StringIO()
+    assert cmd_models(child_args, out) == 0
+    seen.assert_called_once_with(out, files=files, approved_manifest=token)
+    seen.reset_mock()
+    child_args.child_models = ["animagine", "animagine"]
+    assert cmd_models(child_args, out) == 2
+    child_args.child_models = ["animagine", models.CUTOUT_MODEL]
+    assert cmd_models(child_args, out) == 2
+    child_args.child_models = ["animagine", "realvis"]
+    child_args.approved_manifest = None
+    assert cmd_models(child_args, out) == 2
+    seen.assert_not_called()
+    load.assert_not_called()
 
 
 def test_optional_cutout_only_downloads_after_specific_consent(tmp_path: Path) -> None:

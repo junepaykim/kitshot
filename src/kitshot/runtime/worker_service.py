@@ -120,8 +120,7 @@ class WorkerService:
         self._release_wait: Future[None] | None = None
         self._next_pack_retry = 0.0
         self._models_ready = models_ready
-        """Whether the selected model's files are on this PC (models.ready_now), asked with
-        `style.model` before each job; None: not asked, as with the tests' fake renderers."""
+        """Optional check for the files of a configured model, before drawing."""
         self.defaults_path = defaults_path
         self._kits = kits
         self._fixed_kits = kits is not None and kit_inputs is None
@@ -615,6 +614,7 @@ class WorkerService:
                 tagger_factory=self._tagger_factory,
                 fm_check=self._fm_check,
                 read_settings=lambda: load_settings(conn, self.defaults_path),
+                models_ready=self._models_ready,
                 log=self.log,
             )
         else:
@@ -674,11 +674,11 @@ class WorkerService:
         ready = (
             worker.runnable(f, limit=PRE_ENCODE_JOBS)
             if companion is None
-            else companion.runnable(worker.career.id, f, PRE_ENCODE_JOBS)
+            else worker.runnable_companion(companion, f, PRE_ENCODE_JOBS)
         )
         if not ready:
             return self._step_empty_queue(conn, worker, companion, f, request, generate_now)
-        if self._models_ready is not None and not self._models_ready(settings.style.model):
+        if worker.missing_models():
             return self._step_models_missing(conn, worker, companion, f, generate_now)
         if self._waiting_for_fm(
             worker, generate_now, lambda: sum(queued_counts(conn, worker.career.id, f).values())
@@ -831,7 +831,7 @@ class WorkerService:
     ) -> float:
         # The model chosen before may still be loaded: free the GPU while we wait.
         if worker.unload():
-            self.log("The chosen model is not downloaded: the GPU is free.")
+            self.log("A configured model is missing. The GPU is free.")
             self._leave("freed")
         if (
             companion is not None

@@ -42,6 +42,7 @@ from kitshot.core.settings_values import (
     PALETTE_MODES,
     PICTURE_BACKGROUNDS,
     PORTRAIT_FRAMINGS,
+    ROLE_MODEL_CHOICES,
     THEME_CHOICES,
     UI,
     AgeSettings,
@@ -221,6 +222,8 @@ def _load_defaults(
     values.setdefault("style.staff_gender", legacy_choice)
     values.setdefault("style.framing", "face")
     values.setdefault("style.palette_mode", "faithful")
+    values.setdefault("style.staff_model", "same")
+    values.setdefault("style.journalist_model", "same")
     values.setdefault("picture.background", "studio")
     # Custom defaults from older installations can predate these switches.
     for key in _CUTOFF_AGE_KEYS:
@@ -606,6 +609,8 @@ def build_settings(
             staff_gender=one_of("style.staff_gender", GENERATION_GENDERS),
             framing=one_of("style.framing", PORTRAIT_FRAMINGS),
             palette_mode=one_of("style.palette_mode", PALETTE_MODES),
+            staff_model=one_of("style.staff_model", ROLE_MODEL_CHOICES),
+            journalist_model=one_of("style.journalist_model", ROLE_MODEL_CHOICES),
         ),
         display=DisplaySettings(
             language=one_of("display.language", LANGUAGE_CHOICES),

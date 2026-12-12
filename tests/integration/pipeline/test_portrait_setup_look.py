@@ -20,6 +20,7 @@ from kitshot.core.shoot import (
     Backdrop,
     Pose,
     clothes_families,
+    mirrored_picture,
     pick_backdrop,
     shoot_for,
     studio_shot,
@@ -56,6 +57,76 @@ MAN = replace(
     greying_from=33,
     glasses=False,
 )
+
+
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize(
+    ("staff_job", "media_role", "expected"),
+    [
+        (None, None, "realvis"),
+        ("coach", None, "zimage_turbo"),
+        ("manager", None, "zimage_turbo"),
+        (HUMAN_MANAGER_JOB, None, "zimage_turbo"),
+        (None, "personal assistant", "zimage_turbo"),
+        (None, "press officer", "zimage_turbo"),
+        (None, "journalist", "animagine"),
+    ],
+)
+def test_mixed_role_preparation_matches_the_effective_single_model(
+    conn, settings, tmp_path, gender, staff_job, media_role, expected
+):
+    mixed = replace(
+        settings,
+        style=replace(
+            settings.style,
+            model="realvis",
+            staff_model="zimage_turbo",
+            journalist_model="animagine",
+            framing="varied",
+        ),
+    )
+    single = replace(
+        mixed,
+        style=replace(mixed.style, model=expected, staff_model="same", journalist_model="same"),
+    )
+    job = replace(
+        JOB,
+        staff=staff_job is not None,
+        staff_job=staff_job,
+        media_role=media_role,
+        gender_override=gender,
+        traits_version=3,
+        reserved_portrait_version=5,
+    )
+    mirror_seed = next(
+        seed for seed in range(100) if mirrored_picture(seed, 5, model="zimage_turbo")
+    )
+    sheet = replace(SHEET, base_seed=mirror_seed)
+    man = replace(MAN, base_seed=mirror_seed) if gender == "man" else None
+    images = ImageStore(conn, tmp_path, CAREER)
+    changes = conn.total_changes
+
+    prepared = prepare_portrait(mixed, KITS, CAREER, images, job, sheet, man, gender)
+    same_model = prepare_portrait(single, KITS, CAREER, images, job, sheet, man, gender)
+    assert prepared == same_model
+    assert conn.total_changes == changes
+    assert prepared.model_key == expected and prepared.version == 5
+    assert prepared.prompt is not None
+    assert bool(prepared.prompt.negative) == IMAGE_MODELS[expected].negative
+    assert prepared.mirrored() is (expected == "zimage_turbo")
+
+    # A later change in settings does not change the recorded model for prepared work.
+    changed = replace(
+        mixed,
+        style=replace(
+            mixed.style, model="animagine", staff_model="realvis", journalist_model="same"
+        ),
+    )
+    record = prepared.render_context(changed, job)
+    assert record == same_model.render_context(single, job)
+    assert record["capabilities"]["model"] == expected
+    assert record["mirrored"] == prepared.mirrored()
+    assert record["gender"] == gender
 
 
 @pytest.mark.parametrize("gender", ["man", "woman"])

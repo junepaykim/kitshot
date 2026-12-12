@@ -12,11 +12,13 @@ from unittest.mock import Mock
 
 import pytest
 from factories import MANUAL, MY_CLUB, NEWGEN, RIVAL, media_person, player, snapshot, staff_member
+from support.config import write_config as write_test_config
 
 from kitshot.cli import main
+from kitshot.core.job_records import JobFilter
 from kitshot.core.presets import QUALITY
 from kitshot.core.records import Snapshot
-from kitshot.persistence import db, settings
+from kitshot.persistence import db, jobs, publication, settings, sheet_store
 from kitshot.persistence.settings import (
     SettingsError,
     load_settings,
@@ -25,12 +27,14 @@ from kitshot.persistence.settings import (
     set_override,
     set_overrides,
 )
+from kitshot.pipeline import manual
 from kitshot.pipeline import settings_history as history
 from kitshot.pipeline.publish import config_xml, pack_dir, write_config
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.sync_operation import execute_sync
 from kitshot.runtime.contracts import SYNCED, SyncRequest
 from kitshot.setup.folder_setup import write_local_path
+from kitshot.setup.model_catalog import files_for
 
 RIVAL_C = NEWGEN + 3  # my league, CA 120: group C until C's bar passes 120
 
@@ -463,6 +467,211 @@ def test_palette_mode_changes_only_settings_and_their_history(conn: sqlite3.Conn
 
     # Any roster scan, job/identity change or publication request would access another table.
     assert tables == {"settings", "settings_history", "settings_history_values"}
+
+
+def test_legacy_animagine_override_gender_history_and_prompt_survive(tmp_path: Path) -> None:
+    path = tmp_path / "settings.db"
+    old_settings = {"style.model": "animagine", "style.gender": "woman"}
+    with closing(db.connect(path)) as conn:
+        drawn_at(conn, 17, "W02")
+        conn.execute(
+            "UPDATE images SET model = 'cagliostrolab/animagine-xl-4.0',"
+            " prompt = '1girl, solo, sportswear', negative_prompt = '1boy', seed = 521"
+        )
+        image = tuple(conn.execute("SELECT * FROM images WHERE is_current = 1").fetchone())
+        conn.executemany(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 'then')",
+            [(key, json.dumps(value)) for key, value in old_settings.items()],
+        )
+        conn.execute(
+            "INSERT INTO settings_history (at, label, before, after) VALUES ('then', 'edit', ?, ?)",
+            (json.dumps({"style.gender": "man"}), json.dumps({"style.gender": "woman"})),
+        )
+
+    # Load the legacy database with current RealVis defaults.
+    config_file = write_test_config(tmp_path, style=True)
+    with closing(db.connect(path)) as conn:
+        style = load_settings(conn, config_file).style
+        assert style.role_models() == ("animagine", "animagine", "animagine")
+        assert (style.staff_model, style.journalist_model) == ("same", "same")
+        assert {file.repo for key in style.active_models() for file in files_for(key)} == {
+            "cagliostrolab/animagine-xl-4.0",
+            "h94/IP-Adapter",
+            "SmilingWolf/wd-eva02-large-tagger-v3",
+        }
+        assert (style.player_gender, style.staff_gender) == ("female", "female")
+
+        undone = history.undo(conn, defaults_path=config_file).settings.style
+        assert (undone.player_gender, undone.staff_gender) == ("male", "male")
+        redone = history.redo(conn, defaults_path=config_file).settings.style
+        assert redone == style
+        assert read_overrides(conn) == {
+            "style.model": "animagine",
+            "style.player_gender": "female",
+            "style.staff_gender": "female",
+        }
+        assert tuple(conn.execute("SELECT * FROM images WHERE is_current = 1").fetchone()) == image
+
+
+@pytest.mark.parametrize("actual_defaults", [False, True], ids=["fixture", "actual"])
+def test_role_model_history_preserves_raw_values_and_portrait_state(
+    conn: sqlite3.Connection, tmp_path: Path, actual_defaults: bool
+) -> None:
+    config_file = write_test_config(tmp_path, style=actual_defaults)
+    start = load_settings(conn, config_file)
+    primary = "realvis" if actual_defaults else "animagine"
+    next_model = "animagine" if actual_defaults else "realvis"
+    assert start.style.model == primary
+    drawn_at(conn, 17, "W02")
+    run_sync(conn, snapshot([player(MINE, age=17), player(NEWGEN)]), start, save_file="career.fm")
+    career = jobs.load_career(conn)
+    assert career is not None
+    (queued,) = jobs.queued_jobs(conn, career.id, JobFilter())
+    assert queued.unique_id == NEWGEN and queued.traits_version is None
+    claimed = jobs.claim(conn, career.id, queued)
+    version, _ = jobs.allocate_sheet(
+        conn, career, claimed, start.body, start.personality.weight, settings=start
+    )
+    jobs.release(conn, claimed.id, "interrupted", revision=claimed.revision)
+    (queued,) = jobs.queued_jobs(conn, career.id, JobFilter())
+    assert queued.traits_version == version
+    current_version, _ = sheet_store.sheet_for(
+        conn, career.id, career.key, MINE, height_cm=None, strength=None
+    )
+    conn.execute(
+        "UPDATE images SET traits_version = ? WHERE unique_id = ?", (current_version, MINE)
+    )
+    publication.mark_pending(conn)
+    publication.mark_worker_due(conn, career.id)
+
+    def portrait_state() -> dict[str, list[tuple]]:
+        tables = ("players", "jobs", "traits", "images", "pending_publication", "worker_pack_due")
+        return {
+            table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+            for table in tables
+        }
+
+    before = portrait_state()
+    model_key = "style.model"
+    staff_key = "style.staff_model"
+    journalist_key = "style.journalist_model"
+
+    def expect(out: history.Outcome, raw: tuple[str, str, str]) -> None:
+        assert out.changed and out.report is None
+        style = out.settings.style
+        assert (style.model, style.staff_model, style.journalist_model) == raw
+        assert load_settings(conn, config_file).style == style
+        assert portrait_state() == before
+
+    pin = history.save(conn, {journalist_key: primary}, defaults_path=config_file, convert=True)
+    expect(pin, (primary, "same", primary))
+    (entry,) = pin.entries
+    assert entry.before == {journalist_key: None}
+    assert entry.display_before == {journalist_key: "same"}
+    assert entry.after == entry.display_after == {journalist_key: primary}
+    assert pin.settings.style.role_models() == (primary, primary, primary)
+
+    switched = history.save(conn, {model_key: next_model}, defaults_path=config_file)
+    expect(switched, (next_model, "same", primary))
+    assert switched.settings.style.role_models() == (next_model, next_model, primary)
+
+    explicit = {model_key: next_model, staff_key: "zimage_turbo", journalist_key: primary}
+    expect(
+        history.save(conn, {staff_key: "zimage_turbo"}, defaults_path=config_file),
+        (next_model, "zimage_turbo", primary),
+    )
+    assert read_overrides(conn) == explicit
+
+    expect(history.undo(conn, defaults_path=config_file), (next_model, "same", primary))
+    assert read_overrides(conn) == {model_key: next_model, journalist_key: primary}
+    expect(history.redo(conn, defaults_path=config_file), (next_model, "zimage_turbo", primary))
+    assert read_overrides(conn) == explicit
+
+    reset = history.save_defaults(conn, defaults_path=config_file)
+    expect(reset, (primary, "same", "same"))
+    (entry,) = reset.entries
+    assert entry.before == explicit and entry.after == dict.fromkeys(explicit)
+    assert entry.display_after == {model_key: primary, staff_key: "same", journalist_key: "same"}
+    assert read_overrides(conn) == {}
+
+    expect(history.undo(conn, defaults_path=config_file), (next_model, "zimage_turbo", primary))
+    assert read_overrides(conn) == explicit
+    expect(history.redo(conn, defaults_path=config_file), (primary, "same", "same"))
+    assert read_overrides(conn) == {}
+
+
+def test_invalid_role_model_save_preserves_overrides_and_undo_redo(
+    conn: sqlite3.Connection,
+) -> None:
+    history.save(conn, {"style.staff_model": "animagine"})
+    history.save(conn, {"style.journalist_model": "zimage_turbo"})
+    history.undo(conn)
+    before = history.entries(conn)
+
+    with pytest.raises(SettingsError, match="style.journalist_model"):
+        history.save(conn, {"style.staff_model": "same", "style.journalist_model": "bad"})
+    assert read_overrides(conn) == {"style.staff_model": "animagine"}
+    assert history.entries(conn) == before
+    assert history.redo(conn).settings.style.journalist_model == "zimage_turbo"
+
+
+def test_queued_manual_and_automatic_draws_resolve_the_new_model(conn: sqlite3.Connection) -> None:
+    drawn_at(conn, 17, "W02")
+    assistant, manager, journalist = NEWGEN + 1, NEWGEN + 2, NEWGEN + 3
+    staff = [staff_member(manager, job="manager", human=True)]
+    media = [
+        media_person(assistant, role="personal assistant", club_id=MY_CLUB),
+        media_person(journalist),
+    ]
+    start = load_settings(conn)
+    run_sync(
+        conn,
+        snapshot([player(MINE, age=17)], staff=staff, media=media),
+        start,
+        save_file="career.fm",
+    )
+    career = jobs.load_career(conn)
+    assert career is not None
+    queued = jobs.queued_jobs(conn, career.id, JobFilter())
+    assert {job.unique_id: job.staff for job in queued} == {
+        assistant: False,
+        manager: True,
+        journalist: False,
+    }
+    assert all(job.portrait_model(start.style) == "realvis" for job in queued)
+
+    result = history.save(
+        conn,
+        {
+            "style.model": "animagine",
+            "style.staff_model": "zimage_turbo",
+            "style.journalist_model": "realvis",
+        },
+    )
+    assert jobs.queued_jobs(conn, career.id, JobFilter()) == queued
+    expected = {assistant: "zimage_turbo", manager: "zimage_turbo", journalist: "realvis"}
+    for selected in queued:
+        claimed = jobs.claim(conn, career.id, selected)
+        assert claimed.portrait_model(result.settings.style) == expected[claimed.unique_id]
+
+    assert manual.new_picture(conn, career.id, MINE, result.settings).queued == [MINE]
+    (redraw,) = jobs.queued_jobs(conn, career.id, JobFilter())
+    assert redraw.kind == "redraw" and redraw.manual
+    redraw = jobs.claim(conn, career.id, redraw)
+    assert redraw.portrait_model(result.settings.style) == "animagine"
+    jobs.finish(conn, redraw.id, "done", 1)
+
+    run_sync(
+        conn,
+        snapshot([player(MINE, age=25)], staff=staff, media=media),
+        load_settings(conn),
+        save_file="career.fm",
+    )
+    (redraw,) = jobs.queued_jobs(conn, career.id, JobFilter())
+    assert redraw.kind == "age" and not redraw.manual
+    assert (
+        jobs.claim(conn, career.id, redraw).portrait_model(load_settings(conn).style) == "animagine"
+    )
 
 
 def test_youth_and_media_edits_undo_and_redo_keep_groups_and_queue_in_sync(

@@ -186,6 +186,7 @@ folder_gone = "FM27's folder ({folder}) is not there any more."
 folder_missing = "FM27's folder was not found."
 choose = "<a href=\"/#setup\">Choose it on the dashboard</a>."
 models = "the models are not downloaded yet ({size}). <a href=\"/#setup\">Download them on the dashboard</a>."
+models_missing = "Model files are missing for {models} ({size}). <a href=\"/#setup\">Download them on the dashboard</a>."
 
 [setup.folder]
 gone = "FM27's folder was <code>{folder}</code>, and it is not there any more. Choose where it is now."
@@ -207,6 +208,8 @@ saved_in = "Saved in"
 free = "Free space there"
 no_space = "Not enough free space: {size} and 1 GB to spare are needed there."
 download = "Download {size}"
+missing = "Kitshot needs {size} from Hugging Face to set up {models}."
+confirm_batch = "Download all missing files ({size})"
 
 [setup.model_folder]
 aria = "Folder for the model files"
@@ -891,6 +894,7 @@ uninstall = "When you uninstall Kitshot, you can choose to delete Python, the mo
 folder = "Model folder"
 folder_default = "Hugging Face's default"
 open = "Open model folder"
+in_use_roles = "Used for {roles}"
 
 [settings.storage.button]
 remove = "Delete"
@@ -1027,6 +1031,7 @@ fallback_min_unique_id = "Used only for a career's first sync, if Kitshot cannot
 banned_traits = "Pictures with these words become much less likely."
 continental_competition_ids = "Leave empty to find them from my club's fixtures, UEFA competitions included."
 hide_abilities = "Hides CA, PA and what hints at them: their columns, filters and sorting, and cut numbers."
+staff_model = "This model also draws managers, personal assistants and press officers."
 
 [settings.hint]
 football = "Applies from the next sync."
@@ -1051,7 +1056,9 @@ vae_tiling = "VAE tiling"
 unet_cpu_offload = "UNet ↔ CPU offloading"
 tagger_keep_on_gpu = "Keep the quality tagger on the GPU"
 sdxl_late_cfg_skip = "Skip late guidance (SDXL)"
-model = "Art style"
+model = "Player model"
+staff_model = "Staff model"
+journalist_model = "Journalist model"
 gender = "Gender"
 first_team = "First team"
 youth = "Youth and reserve teams"
@@ -1156,6 +1163,8 @@ realvis = "Photo · Standard (RealVisXL)"
 zimage_turbo = "Photo · High quality (Z-Image-Turbo)"
 animagine = "Anime (Animagine XL)"
 
+[settings.choice.model_override]
+same = "Same as players"
 
 [settings.choice.generation_gender]
 in_game = "In-game gender"
@@ -1202,6 +1211,17 @@ gunzo_help = "Puts the cutout in a card with a club-colour frame and the name."
 face_help = "A head-and-shoulders crop keeps the face easy to see in game."
 varied_help = "Portraits can include the upper body and a wider range of poses."
 combination_help = "💡 To match existing FM cutout facepacks, choose the face-centred headshot."
+
+[settings.role_model]
+title = "Staff and journalist models"
+customized = { one = "{count:,} custom choice", other = "{count:,} custom choices" }
+inherit = "Same as players ({model})"
+staff_disabled = "Automatic portraits for staff and personal assistants are off."
+press_officers_disabled = "Automatic portraits for press officers are off."
+journalists_disabled = "Automatic portraits for journalists are off."
+disabled_targets = "Kitshot still needs the selected models when automatic portraits are off."
+missing = "Missing model files for {models} ({size} total)."
+dashboard = "Download on the Dashboard"
 
 [settings.cutout]
 download = "Download"
@@ -1437,6 +1457,7 @@ space = "Not enough free space: {size} and 1 GB to spare are needed in {folder}.
 running = "The download is running already."
 started = "Downloading the models ({size})."
 changed = "The model was changed in Settings: check the download again."
+stale = "Review the current download details on the dashboard and confirm again."
 
 [msg.storage]
 absent = "Model files are not managed by this process."
@@ -1445,6 +1466,7 @@ in_use = "The selected picture style uses {name}."
 removed = "Deleted {name}: {size} freed."
 partial_removed = "Deleted the unfinished downloads of {name}: {size} freed."
 failed = "{name} could not be deleted completely: Kitshot may still have it open. Quit Kitshot, start it again and try once more."
+in_use_roles = "{roles} use {name}."
 
 [msg.portrait_storage]
 started = "Cleaning up {n} due versions now."
@@ -1831,6 +1853,11 @@ held = "The pictures waiting are in groups that are not drawn automatically."
 paused = "Paused."
 nobody = "Nobody in this save gets a picture yet. Check the group thresholds in Settings."
 
+[model_role]
+players = "Players"
+staff = "Staff"
+journalists = "Journalists"
+
 [models.repo]
 "ZhengPeng7/BiRefNet_lite-matting" = "BiRefNet Lite Matting · transparent portrait backgrounds"
 "cagliostrolab/animagine-xl-4.0" = "Animagine XL 4.0, the image model"
@@ -2022,6 +2049,7 @@ kit_not_saved = "The kit could not be saved: {error}"
 [manager]
 revert = "↺ Previous picture"
 studio = "Studio"
+staff_model = "New drafts use the Staff model ({model})."
 gender = "Gender"
 man = "Male"
 woman = "Female"

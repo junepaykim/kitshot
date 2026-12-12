@@ -1,11 +1,40 @@
 {% from "_settings_field.html" import field with context %}
-{# Basic (FEAT-018) shows no per-field default, shorter button labels, the 10 GB note only with
-   Z-Image-Turbo, and the two genders side by side as drop-down lists. #}
 {% set basic = level == "basic" %}
 {% set errs = errors|default({}) %}
-<div class="portrait-style" data-basic-aspect="{{ values['picture.aspect'] }}">
+{% set staff_model = values["style.staff_model"] %}
+{% set journalist_model = values["style.journalist_model"] %}
+{% set custom_count = (staff_model != "same")|int + (journalist_model != "same")|int %}
+{% set all_targets_on = values["staff.enabled"] and values["media.press_officers"] and values["media.journalists"] %}
+
+{% macro target_hint(key, label) %}
+  <p class="portrait-help muted small" data-role-model-target="{{ key }}"{% if values[key] %} hidden{% endif %}>{{ t(label) }}</p>
+{% endmacro %}
+{% macro role_fields() %}
+  {{ field(fields["style.staff_model"], errs, compact=basic) }}
+  {{ target_hint("staff.enabled", "settings.role_model.staff_disabled") }}
+  {{ target_hint("media.press_officers", "settings.role_model.press_officers_disabled") }}
+  {{ field(fields["style.journalist_model"], errs, compact=basic) }}
+  {{ target_hint("media.journalists", "settings.role_model.journalists_disabled") }}
+  <p class="portrait-help muted small" data-role-model-target-note{% if all_targets_on %} hidden{% endif %}>{{ t("settings.role_model.disabled_targets") }}</p>
+{% endmacro %}
+
+<div class="portrait-style" data-basic-aspect="{{ values['picture.aspect'] }}" data-role-models
+     data-inherited-label="{{ tr.template('settings.role_model.inherit') }}"
+     data-neutral-label="{{ tr('settings.choice.model_override.same') }}">
   {{ field(fields["style.model"], errs, compact=basic) }}
-  {% if basic %}<p class="portrait-help zimage-help muted small">{{ t("settings.note.style") }}</p>{% endif %}
+  {% if basic %}
+  <details class="basic-more role-model-fold"{% if "style.staff_model" in errs or "style.journalist_model" in errs %} open{% endif %}>
+    <summary>
+      <span>{{ t("settings.role_model.title") }}</span>
+      <span class="tag ok" data-role-model-count data-single="{{ tr('settings.role_model.customized', count=1) }}" data-double="{{ tr('settings.role_model.customized', count=2) }}"{% if not custom_count %} hidden{% endif %}>{{ t("settings.role_model.customized", count=custom_count) if custom_count }}</span>
+    </summary>
+    {{ role_fields() }}
+  </details>
+  {% else %}
+    {{ role_fields() }}
+  {% endif %}
+  <p class="portrait-help zimage-help muted small" data-role-model-vram{% if "zimage_turbo" not in (values["style.model"], staff_model, journalist_model) %} hidden{% endif %}>{{ t("settings.note.style") }}</p>
+  <div data-part="role-model-status" role="status" aria-live="polite">{% include "_role_model_status.html" %}</div>
   {{ field(fields["style.palette_mode"], errs, compact=basic) }}
   <p class="portrait-help muted small" id="palette-note">{{ t("settings.portrait.palette_note") }}</p>
   {{ field(fields["picture.background"], errs, compact=basic) }}

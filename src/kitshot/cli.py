@@ -69,6 +69,7 @@ from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.runtime.report import describe_club_changes
 from kitshot.setup import hardware, models, native_wheel
 from kitshot.setup import operations as setup_operations
+from kitshot.setup.model_download import approved_files
 
 _TIER_NAMES = {0: "manual", 1: "A, my club", 2: "A", 3: "B", 4: "C"}
 KIT_SOURCE_NOTES = {
@@ -224,7 +225,9 @@ def cmd_status(settings: Settings, conn: sqlite3.Connection, out: TextIO) -> int
     print(f"Model folder  {settings.paths.describe('paths.model_cache_dir')}", file=out)
     print(f"Rust code     {native.status().describe()}", file=out)
     try:
-        now = models.status(settings.style.model, model_cache_dir=settings.paths.model_cache_dir)
+        now = models.status_for_style(
+            settings.style, model_cache_dir=settings.paths.model_cache_dir
+        )
         print(f"Models        {now.describe()}", file=out)
     except Exception as exc:  # noqa: BLE001 - a status line, never a reason to stop
         print(f"Models        unknown ({type(exc).__name__}: {exc})", file=out)
@@ -314,23 +317,41 @@ def cmd_models(
     ask: Callable[[str], str] = input,
     interactive: Callable[[], bool] = lambda: sys.stdin is not None and sys.stdin.isatty(),
 ) -> int:
-    model = args.model or load_saved_settings(args.config).style.model
+    manifest = getattr(args, "approved_manifest", None)
+    child_models = getattr(args, "child_models", None)
+    frozen_cache = getattr(args, "frozen_cache", False)
+    if manifest is not None or child_models is not None or frozen_cache:
+        if not args.child or (child_models is not None and (args.model or manifest is None)):
+            print("Invalid download child arguments.", file=out)
+            return 2
+        keys = (args.model,) if args.model else tuple(child_models or ())
+        try:
+            files = approved_files(keys)
+        except ValueError as exc:
+            print(f"Invalid download child arguments: {exc}", file=out)
+            return 2
+        return models.run_child(out, files=files, approved_manifest=manifest)
+
     folder = load_model_cache_dir(args.config)
     if args.child:
-        # The parent sets these too; run by hand, the child must not fall back to C:.
+        # An existing direct single-model child invocation uses the configured folder.
+        model = args.model or load_saved_settings(args.config).style.model
         models.apply_cache_env(folder)
         return models.run_child(out, files=models.files_for(model))
+    cache = cache or models.HubCache(models.hub_cache_root(model_cache_dir=folder))
+    env = models.cache_env(folder)
+    env["HF_HUB_CACHE"] = str(cache.root)
     return setup_operations.prepare_models(
-        model=model,
+        model=args.model or load_saved_settings(args.config).style,
         download=args.download,
         confirmed=args.yes,
         report=partial(print, file=out),
         ask=ask,
         interactive=interactive,
-        run_download=lambda m: models.wait_and_print(
-            models.ModelDownload(command, cache_dir=lambda: folder, config=args.config), m, out
+        run_download=lambda snapshot: models.wait_and_print(
+            models.ModelDownload(command, env=env, config=args.config), snapshot, out
         ),
-        cache=cache or models.HubCache(models.hub_cache_root(model_cache_dir=folder)),
+        cache=cache,
     )
 
 
@@ -417,6 +438,7 @@ def cmd_run(
     except KitError as exc:
         print(f"kits: {exc}", file=out)
         return 2
+    check = None
     if not args.dry_run:
         from kitshot.render.gpu import prepare_environment
 
@@ -427,15 +449,35 @@ def cmd_run(
             print(card.describe(), file=out)
             return 2
         check = gpu.models_check(settings.paths.model_cache_dir)
-        model = settings.style.model
-        if check is not None and not check(model):
-            print(
-                f"The {model} model is not downloaded yet. Run `kitshot models --download` (about"
-                f" {models.gigabytes(models.total_size(models.files_for(model)))}), or use the"
-                " dashboard.",
-                file=out,
-            )
-            return 2
+        if check is not None:
+            missing_models: tuple[str, ...] = ()
+            missing_bytes = 0
+            if gpu.models_ready is not None:
+                missing_models = tuple(
+                    key for key in settings.style.active_models() if not check(key)
+                )
+                missing_bytes = models.total_size(models.files_for_models(missing_models))
+            else:
+                try:
+                    readiness = models.status_for_style(
+                        settings.style, model_cache_dir=settings.paths.model_cache_dir
+                    )
+                    missing_models, missing_bytes = (
+                        readiness.missing_models,
+                        readiness.missing_bytes,
+                    )
+                except Exception as exc:  # noqa: BLE001 - loading can report the underlying error
+                    print(f"Model readiness unchecked ({type(exc).__name__}: {exc})", file=out)
+            if missing_models:
+                names = ", ".join(missing_models)
+                state = "model is" if len(missing_models) == 1 else "models are"
+                estimate = "up to about" if gpu.models_ready is not None else "about"
+                print(
+                    f"The {names} {state} not downloaded yet. Run `kitshot models --download`"
+                    f" ({estimate} {models.gigabytes(missing_bytes)}), or use the dashboard.",
+                    file=out,
+                )
+                return 2
     worker = Worker(
         conn,
         settings,
@@ -444,6 +486,7 @@ def cmd_run(
         renderer_factory=gpu.renderer,
         tagger_factory=gpu.tagger,
         fm_check=gpu.fm_check,
+        models_ready=check,
         read_settings=lambda: load_settings(conn, args.config),
         log=lambda line, level="info": print(
             line if level == "info" else f"{level.upper()}: {line}", file=out, flush=True
@@ -781,13 +824,16 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument(
         "--model",
         choices=[*models.MODELS, models.CUTOUT_MODEL],
-        help="the selected image model (default), or the optional background-removal model",
+        help="check one image model or the optional background-removal model (default: all configured image models)",
     )
     m.add_argument(
         "--download", action="store_true", help="download the missing files (asks first)"
     )
     m.add_argument("--yes", action="store_true", help="with --download: do not ask")
     m.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
+    m.add_argument("--child-models", nargs="+", choices=models.MODELS, help=argparse.SUPPRESS)
+    m.add_argument("--approved-manifest", help=argparse.SUPPRESS)
+    m.add_argument("--frozen-cache", action="store_true", help=argparse.SUPPRESS)
     h = sub.add_parser("hardware", help="the graphics card and the settings preset for it")
     h.add_argument("--json", action="store_true", help="one line of JSON (for kitshot serve)")
     from kitshot.desktop.shell import add_arguments

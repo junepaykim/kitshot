@@ -493,7 +493,6 @@ form.settings legend { font-weight: 600; padding: 0 6px; }
 .portrait-style:not(:has([name="picture.background"]:is([value="cutout"], [value="gunzo"]):checked)) .cutout-only,
 .portrait-style:not(:has([name="picture.background"][value="gunzo"]:checked)) .gunzo-help,
 .portrait-style:not(:has([name="picture.background"][value="cutout"]:checked)) .cutout-help,
-.portrait-style:not(:has([name="style.model"][value="zimage_turbo"]:checked)) .zimage-help,
 .portrait-style:has([name="style.framing"][value="face"]:checked) .varied-hint,
 .portrait-style:has([name="style.framing"][value="varied"]:checked) .face-hint { display: none; }
 .portrait-style:has([name="picture.background"][value="cutout"]:checked):is(
@@ -547,7 +546,7 @@ button.reset-one:hover:not(:disabled) { color: var(--accent); border-color: var(
 .stepper input::-webkit-inner-spin-button, .stepper input::-webkit-outer-spin-button {
   -webkit-appearance: none; margin: 0; }
 .field.changed .name { font-weight: 600; }
-.field.error input { border-color: var(--bad); }
+.field.error input, .field.error select { border-color: var(--bad); }
 /* Off: the latest save has no such league, so the setting has nothing to do (Cutoffs tab). */
 .field.off, .cell-field.off { opacity: .5; }
 .field.off, .field.off input { cursor: default; }
@@ -1063,6 +1062,10 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .basic-more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .basic-more[open] > summary { margin-bottom: 2px; }
 .basic-more .tag[hidden] { display: none; }
+.role-model-fold { margin: 6px 0 8px; }
+.role-model-fold > summary { flex-wrap: wrap; }
+.role-model-notice { margin: 5px 0 10px; padding: 6px 10px; border-radius: 6px;
+                     color: var(--warn); background: var(--warnbg); overflow-wrap: anywhere; }
 
 /* My Club workspace (/club): header, kit strip, sub-tabs, inline policy bar and squad rows. */
 .club-header { padding: 0 12px; margin-bottom: 8px; }

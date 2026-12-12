@@ -244,13 +244,16 @@ def assemble(
     outfit_prompt: str,
     *,
     shot: ResolvedShot | None = None,
+    model_key: str | None = None,
 ) -> prompt.Prompt:
     """Only the two visible fields describe the manager's looks and outfit."""
     if gender not in GENDERS:
         raise ValueError(f"unknown manager gender {gender!r}")
     man = gender == "man"
     appearance, outfit = normalize_prompt(appearance_prompt), normalize_prompt(outfit_prompt)
-    model = IMAGE_MODELS[style.model]
+    if model_key is None:
+        model_key = style.model_for(staff=True, media_role=None)
+    model = IMAGE_MODELS[model_key]
     headshot = style.framing == "face"
     if model.dialect == "sentences":
         subject = "male" if man else "female"

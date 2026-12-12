@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const tick = () => new Promise(setImmediate);
 
-function page({ storage = new Map(), hash = "", club = null } = {}) {
+function page({ storage = new Map(), hash = "", club = null, models = null } = {}) {
   const timers = [];
   const listeners = [];
   const clicks = [];
@@ -16,7 +16,9 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
     },
     querySelector() { return { value: "token" }; },
     querySelectorAll(selector) {
-      if (selector === "[data-key]") return [mode, cutoff, theme, ...seg, ...palette, ...scope, candidates];
+      if (selector === "[data-key]") {
+        return [mode, cutoff, theme, ...seg, ...palette, ...scope, candidates, ...roleInputs];
+      }
       if (selector === "[data-min-scope]") return scopeFields;
       if (selector === "[data-step-of]") return [minus, plus];
       if (selector === "[data-age-shift]") return [shiftGroup];
@@ -25,20 +27,23 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
     },
   };
   const fields = [];
-  function fieldBox(first) {
+  function fieldBox(first, fold = null) {
+    const fieldError = {};
     const box = {
       changed: false,
+      fieldError,
       classList: { toggle(name, on) { if (name === "changed") box.changed = on; } },
       querySelectorAll: () => [],
-      querySelector: (s) => (s === "[data-key]" ? first() : {}),
+      querySelector: (s) => (s === "[data-key]" ? first() : s === "[data-error]" ? fieldError : {}),
+      closest: (s) => (s === "details" ? fold : null),
     };
     fields.push(box);
     return box;
   }
   const field = fieldBox(() => ({}));
-  function input(name, value, radio = false) {
+  function input(name, value, radio = false, inputField = field) {
     return {
-      name, value, type: radio ? "radio" : "text", closest: (s) => s === "[data-field]" ? field : null,
+      name, value, type: radio ? "radio" : "text", closest: (s) => s === "[data-field]" ? inputField : null,
       matches: (s) => radio && s === "[data-preset]",
       change(next) {
         this.value = next;
@@ -80,6 +85,44 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
   const chooseScope = (value) => choose(scope, value);
   const choosePalette = (value) => choose(palette, value);
   const pick = (value) => choose(seg, value);
+  const roleInputs = [];
+  const modelFold = { open: false };
+  const modelCount = { dataset: { single: models?.single, double: models?.double } };
+  const vram = {};
+  const modelTargetNote = {};
+  const modelTargets = ["staff.enabled", "media.press_officers", "media.journalists"].map((name) => {
+    const setting = input(name, "on");
+    setting.type = "checkbox";
+    setting.checked = models?.[name] ?? true;
+    const hint = { dataset: { roleModelTarget: name } };
+    return { setting, hint, change(checked) {
+      setting.checked = checked;
+      for (const fn of listeners) fn({ target: setting });
+    } };
+  });
+  const roleSelect = (key, selected) => {
+    const field = fieldBox(() => setting, modelFold);
+    const setting = input(key, selected ?? "same", false, field);
+    setting.type = "select-one";
+    setting.options = ["same", "realvis", "zimage_turbo", "animagine"].map((value) => ({ value }));
+    return setting;
+  };
+  const staffModel = roleSelect("style.staff_model", models?.staff);
+  const journalistModel = roleSelect("style.journalist_model", models?.journalist);
+  const playerModel = segments("style.model", ["realvis", "zimage_turbo", "animagine"], models?.player ?? "realvis");
+  if (models) {
+    playerModel.forEach((radio) => { radio.dataset.modelLabel = models.labels[radio.value]; });
+    roleInputs.push(...playerModel, staffModel, journalistModel, ...modelTargets.map(({ setting }) => setting));
+  }
+  const portraitStyle = {
+    dataset: { inheritedLabel: models?.inherit, neutralLabel: models?.neutral },
+    querySelector: (s) => ({
+      "[data-role-model-count]": modelCount,
+      "[data-role-model-vram]": vram,
+      "[data-role-model-target-note]": modelTargetNote,
+    })[s],
+    querySelectorAll: (s) => s === "[data-role-model-target]" ? modelTargets.map(({ hint }) => hint) : [],
+  };
   const segField = seg[0].closest("[data-field]");
   const useDefault = { closest: (s) => (s === "[data-use-default]" ? useDefault : s === "[data-field]" ? segField : null) };
   // A stepper: − and + beside a number with its limits.
@@ -123,6 +166,21 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
   const closer = { hidden: true, addEventListener(type, fn) { closer.click = fn; }, focus() {} };
   const drawer = { hidden: false, querySelector: (s) => (s === "[data-history-close]" ? closer : null), contains: () => false };
   const history = { innerHTML: "", querySelectorAll: () => [] };
+  const notice = { innerHTML: "" };
+  const cacheFolder = () => ({
+    value: "D:\\models", defaultValue: "D:\\models", selectionStart: 0, selectionEnd: 0,
+    focus() { document.activeElement = this; },
+    setSelectionRange(start, end) { [this.selectionStart, this.selectionEnd] = [start, end]; },
+  });
+  let folder = cacheFolder();
+  const storagePart = {
+    html: "",
+    set innerHTML(html) {
+      this.html = html;
+      folder = cacheFolder();
+      document.activeElement = null;
+    },
+  };
   const texts = { textContent: JSON.stringify({ "settings.history": "History ({count:,})" }) };
   const document = {
     documentElement: { classList: { add() {} } }, body: { appendChild() {} }, createElement: () => ({ setAttribute() {} }),
@@ -131,10 +189,14 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
     querySelectorAll(s) {
       if (s === "form[data-autosave]") return [form];
       if (s === '[data-part="tier-summary"]') return [summary];
+      if (s === '[data-part="storage"]') return [storagePart];
+      if (s === '[data-part="role-model-status"]') return [notice];
       return [];
     },
     querySelector(s) {
       if (s === "[data-club-page]") return club;
+      if (s === "[data-role-models]") return models ? portraitStyle : null;
+      if (s === '[data-part="storage"] input[name="model_folder"]') return models ? folder : null;
       if (s === "form[data-autosave]") return form;
       if (s === '[data-part="tier-summary"]') return summary;
       if (s === "[data-save-status]") return status;
@@ -170,6 +232,10 @@ function page({ storage = new Map(), hash = "", club = null } = {}) {
   return {
     mode, cutoff, preset, theme, requests, status, scopeFields, chooseScope, choosePalette,
     numbers, reloads: () => reloads,
+    pickModel: (value) => choose(playerModel, value),
+    chosenModel: () => playerModel.find((r) => r.checked).value,
+    staffModel, journalistModel, modelFold, modelCount, vram, modelTargets, modelTargetNote,
+    notice, storagePart, folder: () => folder, focused: () => document.activeElement,
     seg, pick, checked: () => seg.filter((r) => r.checked).map((r) => r.value).join(),
     reset: () => click(useDefault), candidates, minus, plus, step: click, legend, opener, closer, drawer,
     shiftGroup, allDown, allUp, runTimers: () => timers.splice(0).forEach((fn) => fn()),
@@ -309,8 +375,154 @@ async function clubPolicySavesEditsInOrder() {
   assert.equal(p.requests.length, 6);
 }
 
+async function roleModelsSaveSerially(words) {
+  const p = page({ models: words, hash: "#tab-quality" });
+  const primary = "style.model";
+  const staff = "style.staff_model";
+  const journalist = "style.journalist_model";
+  const press = "media.press_officers";
+  const inherited = (which) => words.inherit.replace("{model}", words.labels[which]);
+  const [staffInherit] = p.staffModel.options;
+  const [journalistInherit] = p.journalistModel.options;
+  assert.equal(staffInherit.textContent, inherited("realvis"));
+  assert.equal(journalistInherit.textContent, inherited("realvis"));
+  assert.equal(p.modelCount.hidden, true);
+  assert.equal(p.modelTargetNote.hidden, true);
+  assert.equal(p.vram.hidden, true);
+
+  p.pickModel("zimage_turbo");
+  assert.deepEqual(p.requests[0].values, { [primary]: "zimage_turbo" });
+  assert.equal(p.vram.hidden, false);
+  assert.equal(staffInherit.textContent, inherited("zimage_turbo"));
+  p.staffModel.change("realvis");
+  p.journalistModel.change("zimage_turbo");
+  p.modelTargets[1].change(false);
+  p.pickModel("realvis");
+  assert.equal(p.requests.length, 1);
+  assert.equal(p.modelCount.textContent, words.double);
+  assert.equal(staffInherit.textContent, inherited("realvis"));
+  assert.equal(p.vram.hidden, false); // the Journalist choice still needs 10 GB
+  assert.equal(p.modelTargets[1].hint.hidden, false);
+  assert.equal(p.modelTargetNote.hidden, false);
+
+  const draft = p.folder();
+  draft.value = "E:\\my typed folder";  // a separate form in the Storage fragment
+  draft.focus();
+  draft.setSelectionRange(5, 7);
+  p.requests[0].reply({
+    fields: {
+      [primary]: { text: "zimage_turbo", changed: true },
+      [staff]: { text: "same", changed: false },
+      [journalist]: { text: "same", changed: false },
+      [press]: { value: true, changed: false },
+    },
+    parts: { "role-model-status": words.missing, storage: "older Storage" },
+  });
+  await tick();
+  assert.equal(p.chosenModel(), "realvis");
+  assert.equal(p.staffModel.value, "realvis");
+  assert.equal(p.journalistModel.value, "zimage_turbo");
+  assert.equal(p.modelTargets[1].setting.checked, false);
+  assert.equal(staffInherit.textContent, inherited("realvis"));
+  assert.equal(p.modelCount.textContent, words.double);
+  assert.equal(p.notice.innerHTML, words.missing);
+  assert.equal(p.storagePart.html, "older Storage");
+  assert.equal(p.folder().value, draft.value);
+  assert.equal(p.focused(), p.folder());
+  assert.deepEqual([p.folder().selectionStart, p.folder().selectionEnd], [5, 7]);
+  assert.deepEqual(p.requests[1].values, {
+    [primary]: "realvis", [staff]: "realvis", [journalist]: "zimage_turbo", [press]: "",
+  });
+
+  p.journalistModel.change("same");
+  p.requests[1].reply({
+    fields: {
+      [primary]: { text: "realvis" },
+      [staff]: { text: "realvis", changed: true },
+      [journalist]: { text: "zimage_turbo", changed: true },
+      [press]: { value: false, changed: true },
+    },
+    parts: { "role-model-status": words.missing, storage: "saved Storage" },
+  });
+  await tick();
+  assert.equal(p.vram.hidden, true);
+  assert.equal(p.modelCount.textContent, words.single); // explicit pin equals the primary
+  assert.deepEqual(p.requests[2].values, { [journalist]: "same" });
+  p.requests[2].reply({ parts: { "role-model-status": "", storage: "current Storage" } });
+  await tick();
+  assert.equal(p.notice.innerHTML, "");
+  assert.equal(p.storagePart.html, "current Storage");
+  assert.equal(p.folder().value, draft.value);
+  assert.equal(p.modelFold.open, false);
+
+  p.staffModel.change("invalid");
+  p.staffModel.change("realvis");
+  p.requests[3].reply({ ok: false, error: words.bad, errors: { [staff]: words.bad } });
+  await tick();
+  assert.equal(p.modelFold.open, false); // the error applied to a superseded value
+  assert.equal(p.staffModel.value, "realvis");
+  p.staffModel.change("invalid");
+  p.requests[4].reply({ ok: false, error: words.bad, errors: { [staff]: words.bad } });
+  await tick();
+  assert.equal(p.modelFold.open, true);
+  assert.match(p.staffModel.closest("[data-field]").fieldError.textContent, new RegExp(words.bad));
+  assert.equal(p.status.textContent, words.bad);
+  assert.equal(p.notice.innerHTML, "");
+
+  p.staffModel.change("same");
+  const submitted = [];
+  const next = { value: "/settings/advanced" };
+  const submitHistory = (action) => p.submit({
+    target: {
+      matches: (query) => query === "form[data-settings-action]",
+      querySelector: () => next,
+      requestSubmit: (button) => submitted.push(button),
+    },
+    submitter: action, preventDefault() {},
+  });
+  submitHistory("undo");
+  await tick();
+  assert.deepEqual(submitted, []);
+  p.requests[5].reply({});
+  await tick();
+  await tick();
+  p.runTimers();
+  assert.deepEqual(submitted, ["undo"]);
+  assert.equal(next.value, "/settings/advanced#tab-quality");
+  assert.equal(p.modelCount.hidden, true);
+
+  const undone = page({ models: { ...words, staff: "realvis" } });
+  assert.equal(undone.modelCount.textContent, words.single);
+  const reset = [];
+  undone.submit({
+    target: {
+      matches: (query) => query === "form[data-settings-action]",
+      querySelector: () => null,
+      requestSubmit: (button) => reset.push(button),
+    },
+    submitter: "defaults", preventDefault() {},
+  });
+  await tick();
+  undone.runTimers();
+  assert.deepEqual(reset, ["defaults"]);
+  const defaults = page({ models: words });
+  assert.equal(defaults.modelCount.hidden, true);
+  assert.equal(defaults.staffModel.value, "same");
+  assert.equal(defaults.journalistModel.value, "same");
+}
+
 async function main() {
   await clubPolicySavesEditsInOrder();
+  await roleModelsSaveSerially({
+    labels: { realvis: "Standard photo", zimage_turbo: "High-quality photo", animagine: "Anime" },
+    neutral: "Same as players", inherit: "Same as players ({model})", single: "1 custom choice",
+    double: "2 custom choices", missing: "Missing model files", bad: "Unknown model",
+  });
+  await roleModelsSaveSerially({
+    labels: { realvis: "실사·표준", zimage_turbo: "실사·고퀄", animagine: "애니" },
+    neutral: "선수 모델과 동일", inherit: "선수 모델과 동일 ({model})", single: "직접 선택 1개",
+    double: "직접 선택 2개", missing: "모델 파일을 내려받아야 합니다", bad: "모델을 확인하세요",
+  });
   const appearance = page();
   appearance.choosePalette("stylized");
   assert.deepEqual(appearance.requests[0].values, { "style.palette_mode": "stylized" });

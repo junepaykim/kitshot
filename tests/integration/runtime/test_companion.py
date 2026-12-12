@@ -7,16 +7,18 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from dataclasses import replace
 from io import BytesIO
+from pathlib import Path
 from threading import Event, get_ident
 from unittest.mock import Mock
 
 import pytest
-from factories import MANUAL, NEWGEN, RIVAL, player, snapshot, staff_member
+from factories import MANUAL, MY_CLUB, NEWGEN, RIVAL, media_person, player, snapshot, staff_member
 from fakes import FakeRenderer, FakeTagger, figure
 from PIL import Image
 
 from kitshot.core.job_records import JobFilter
 from kitshot.core.manager_studio import StudioSettings
+from kitshot.core.planner import TIER_A
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db, encode_journal, jobs, masks, publication
 from kitshot.persistence.settings import load_paths, set_overrides
@@ -27,7 +29,7 @@ from kitshot.pipeline.manager_portrait import draw_drafts
 from kitshot.pipeline.manual import new_picture, pick_candidate, restore_picture
 from kitshot.pipeline.masking import MaskProcessor
 from kitshot.pipeline.sync import run_sync
-from kitshot.pipeline.worker import Worker
+from kitshot.pipeline.worker import PRE_ENCODE_JOBS, Worker
 from kitshot.runtime import companion, companion_postprocess
 from kitshot.runtime.companion import Companion, claim_key, write_slot
 from kitshot.runtime.companion_process import companion_client
@@ -2319,3 +2321,116 @@ def test_encode_recovery_and_writers_respect_fm_folder_inside_candidate_staging(
         begin_encode_session(data, fm, database=worker.conn)
     assert target.read_bytes() == b"preserve"
     assert list(fm.iterdir()) == [target]
+
+
+def test_role_model_runnable_round_trips_through_the_companion_process(config_file: Path) -> None:
+    paths = load_paths(config_file)
+    paths.fm_user_dir.mkdir()
+    players = [NEWGEN + n for n in range(1, PRE_ENCODE_JOBS + 9)]
+    coach, assistant, press, journalist = (NEWGEN + n for n in range(101, 105))
+    with closing(db.connect(paths.db_path)) as conn:
+        settings = set_overrides(
+            conn,
+            {
+                **MANUAL,
+                "style.model": "realvis",
+                "style.staff_model": "animagine",
+                "style.journalist_model": "zimage_turbo",
+            },
+            config_file,
+        )
+        run_sync(
+            conn,
+            snapshot(
+                [player(uid) for uid in players],
+                staff=[staff_member(coach)],
+                media=[
+                    media_person(assistant, role="personal assistant", club_id=MY_CLUB),
+                    media_person(press, role="press officer", club_id=MY_CLUB),
+                    media_person(journalist),
+                ],
+            ),
+            settings,
+            save_file="career.fm",
+        )
+        career = jobs.load_career(conn)
+        assert career is not None
+        # Put all roles in the same tier and push the Staff model beyond the old window.
+        conn.execute(
+            "UPDATE jobs SET tier = ?, rank = unique_id, group_name = 'a' WHERE career_id = ?",
+            (TIER_A, career.id),
+        )
+        selection = JobFilter(frozenset({"a"}), manual_always=True)
+        roles = settings.style.role_models()
+        mixed = {"role_models": roles, "resident_model": "animagine"}
+
+        with companion_client(paths.db_path, config_file) as cpu:
+            ready = cpu.runnable(career.id, selection, PRE_ENCODE_JOBS, **mixed)
+            assert ready == jobs.queued_jobs(
+                conn, career.id, selection, limit=PRE_ENCODE_JOBS, **mixed
+            )
+            assert [job.unique_id for job in ready] == [
+                coach,
+                assistant,
+                press,
+                *players[: PRE_ENCODE_JOBS - 3],
+            ]
+            assert [job.media_role for job in ready[:3]] == [
+                None,
+                "personal assistant",
+                "press officer",
+            ]
+
+            cold = cpu.runnable(career.id, selection, PRE_ENCODE_JOBS, role_models=roles)
+            assert cold == jobs.queued_jobs(
+                conn, career.id, selection, limit=PRE_ENCODE_JOBS, role_models=roles
+            )
+            assert [job.unique_id for job in cold] == players[:PRE_ENCODE_JOBS]
+            media = cpu.runnable(
+                career.id, selection, 2, role_models=roles, resident_model="zimage_turbo"
+            )
+            assert [job.unique_id for job in media] == [journalist, players[0]]
+            only_my_club = JobFilter(frozenset({"a"}), my_club_only=True)
+            media = cpu.runnable(
+                career.id, only_my_club, 2, role_models=roles, resident_model="zimage_turbo"
+            )
+            assert [job.unique_id for job in media] == players[:2]
+            legacy = cpu.call(
+                "runnable",
+                career_id=career.id,
+                limit=2,
+                groups=["a"],
+                my_club_only=False,
+                manual_always=True,
+            )
+            assert [row["unique_id"] for row in legacy] == players[:2]
+
+            admitted = cpu.try_claim(
+                career, ready[0], draw_files.SheetInputs.for_job(ready[0], settings)
+            )
+            assert admitted is not None
+            # The DB can make work runnable again while the companion still holds the ticket.
+            jobs.release(conn, admitted.id, "interrupted", revision=admitted.revision)
+            conn.execute("UPDATE jobs SET rank = 0 WHERE id = ?", (admitted.id,))
+            assert (
+                jobs.queued_jobs(conn, career.id, selection, limit=1, role_models=roles)[
+                    0
+                ].unique_id
+                == coach
+            )
+
+            cold = cpu.runnable(career.id, selection, 2, role_models=roles)
+            assert [job.unique_id for job in cold] == players[:2]
+            resident = cpu.runnable(career.id, selection, 2, **mixed)
+            assert [job.unique_id for job in resident] == [assistant, press]
+            assert resident == jobs.queued_jobs(
+                conn, career.id, selection, limit=2, exclude_people=(coach,), **mixed
+            )
+
+            conn.execute("UPDATE jobs SET revision = revision + 1 WHERE id = ?", (resident[0].id,))
+            with pytest.raises(jobs.JobGone, match="changed or is no longer queued"):
+                cpu.try_claim(
+                    career, resident[0], draw_files.SheetInputs.for_job(resident[0], settings)
+                )
+            cpu.abort(admitted)
+            assert cpu.runnable(career.id, selection, 1, **mixed)[0].unique_id == coach

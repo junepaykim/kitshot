@@ -91,6 +91,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         install = ""
         if offer is not None:
             install = "git checkout" if offer["status"].checkout else "installed"
+        model_status = ctx.models_for(settings)
         return report.ReportFacts(
             made_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             version=str(kitshot.__version__),
@@ -100,7 +101,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             card=card,
             card_asked=deps.card.available,
             settings=settings,
-            models_ready=ctx.models(settings.style.model).ready if ctx.models else None,
+            models_ready={s.model: s.ready for s in model_status.by_model}
+            if model_status
+            else None,
             career=career.display_name if career else None,
             worker=ctx.worker_status_for(career),
             poller=ctx.poller.status() if ctx.poller else None,

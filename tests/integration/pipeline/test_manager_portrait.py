@@ -9,7 +9,7 @@ from factories import MY_CLUB, player, snapshot, staff_member
 from fakes import FakeRenderer, FakeTagger
 from PIL import Image
 
-from kitshot.core.job_records import JobFilter
+from kitshot.core.job_records import Job, JobFilter
 from kitshot.core.kit_values import ClubKits, Kit, KitTable
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.settings_values import IMAGE_MODELS
@@ -598,6 +598,109 @@ def test_studio_preview_before_queue_matches_worker_and_saved_draw(
     assert record["outfit_prompt"] == preview.outfit_prompt
     assert record["gender"] == gender
     assert record["shot"].items() >= preview.setup.shot.context().items()
+
+
+@pytest.mark.parametrize(
+    ("primary", "staff", "effective"),
+    [
+        ("realvis", "same", "realvis"),
+        ("zimage_turbo", "animagine", "animagine"),
+        ("animagine", "zimage_turbo", "zimage_turbo"),
+    ],
+)
+def test_studio_preview_and_queued_prompt_use_the_effective_staff_model(
+    conn, world, primary, staff, effective
+):
+    career, settings = world
+    settings = replace(
+        settings,
+        style=replace(
+            settings.style,
+            model=primary,
+            staff_model=staff,
+            journalist_model="zimage_turbo",
+            framing="varied",
+            palette_mode="free",
+        ),
+    )
+    colours = ClubKits(Kit(("red",), trim="white"), Kit(("green",)))
+    kits = KitTable({MY_CLUB: colours}, colours)
+    kit = kits.kit_for(MY_CLUB, False)
+    factory = Mock(side_effect=AssertionError("preview attempted to load a renderer"))
+    tagger_factory = Mock(side_effect=AssertionError("preview attempted to load a tagger"))
+    worker = Worker(
+        conn, settings, kits, career, renderer_factory=factory, tagger_factory=tagger_factory
+    )
+    studio = StudioSettings("woman", "silver raincoat")
+    current = add_image(conn, career, settings, 1, current=True)
+    conn.execute("UPDATE images SET model=? WHERE id=?", (IMAGE_MODELS[effective].repo, current))
+    changes = conn.total_changes
+
+    preview = studio_preview(conn, career, UID, studio, settings, kit=kit)
+    assert preview.model_key == effective
+    assert preview.version == 2
+    assert preview.gender == "woman"
+    assert bool(preview.prompt.negative) == IMAGE_MODELS[effective].negative
+
+    all_same = replace(
+        settings,
+        style=replace(settings.style, model=effective, staff_model="same", journalist_model="same"),
+    )
+    assert preview == studio_preview(conn, career, UID, studio, all_same, kit=kit)
+    journalists_changed = replace(
+        settings, style=replace(settings.style, journalist_model="realvis")
+    )
+    assert preview == studio_preview(conn, career, UID, studio, journalists_changed, kit=kit)
+    assert conn.total_changes == changes
+
+    manager.draw_drafts(conn, career.id, UID, studio, 2, settings)
+    changes = conn.total_changes
+    queued = worker.preview(JobFilter(), 1)[0]
+    assert queued.job.unique_id == UID and queued.job.drafts == 2
+    assert queued.prompt == preview.prompt
+    assert queued.shot == preview.setup.shot
+    assert queued.reference_scale is None
+    assert conn.total_changes == changes
+    factory.assert_not_called()
+    tagger_factory.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("staff_job", "media_role"),
+    [("coach", None), (None, "press officer"), (None, "journalist")],
+)
+def test_reference_scope_applies_to_staff_and_media_redraws(studio_worker, staff_job, media_role):
+    worker, _, _ = studio_worker
+    job = Job(
+        id=1,
+        unique_id=1000,
+        kind="redraw",
+        group="a",
+        target_club_id=MY_CLUB,
+        target_band=None,
+        name="Person",
+        at_my_club=True,
+        goalkeeper=False,
+        height_cm=None,
+        strength=None,
+        age=40,
+        staff=staff_job is not None,
+        staff_job=staff_job,
+        media_role=media_role,
+    )
+    outside = replace(job, at_my_club=False)
+    assert worker.reference_scale(job) == 0.1
+    assert worker.reference_scale(outside) is None
+    assert worker.reference_scale(replace(job, kind="initial")) is None
+    assert worker.reference_scale(replace(job, kind="reroll")) is None
+    worker.settings = replace(
+        worker.settings, reference=replace(worker.settings.reference, other_clubs=True)
+    )
+    assert worker.reference_scale(outside) == 0.1
+    worker.settings = replace(
+        worker.settings, reference=replace(worker.settings.reference, enabled=False)
+    )
+    assert worker.reference_scale(job) is None
 
 
 def test_studio_glasses_follow_current_club_on_the_same_stored_face(conn, studio_worker):

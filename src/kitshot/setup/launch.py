@@ -2,8 +2,8 @@
 
 `--open-running` runs before uv sync to avoid replacing files in use: exit 0 means the
 running app accepted activation, 1 means no app, and 4 means an app did not answer.
-Normal launch installs the optional native wheel, then offers the selected image model's
-missing files (`style.model`) after showing their size and obtaining consent. Either step
+Normal launch installs the optional native wheel, then offers the configured image models'
+missing files after showing their combined size and obtaining consent. Either step
 may fail without blocking startup (exit 0); declining models leaves the dashboard's
 download option available.
 
@@ -273,17 +273,21 @@ def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
 
         def models_step(o: TextIO) -> int:
             folder = load_model_cache_dir(args.config)  # FEAT-015: maybe on another drive
+            cache = models.HubCache(models.hub_cache_root(model_cache_dir=folder))
+            env = models.cache_env(folder)
+            env["HF_HUB_CACHE"] = str(cache.root)
+            style = load_saved_settings(args.config).style
             return setup_operations.prepare_models(
-                model=load_saved_settings(args.config).style.model,  # only the chosen one's
+                model=style if len(style.active_models()) > 1 else style.model,
                 download=True,
                 confirmed=False,
                 report=partial(print, file=o),
                 ask=asker(o),
                 interactive=interactive,
-                run_download=lambda m: models.wait_and_print(
-                    models.ModelDownload(cache_dir=lambda: folder, config=args.config), m, o
+                run_download=lambda snapshot: models.wait_and_print(
+                    models.ModelDownload(env=env, config=args.config), snapshot, o
                 ),
-                cache=models.HubCache(models.hub_cache_root(model_cache_dir=folder)),
+                cache=cache,
                 folder_tip=True,
             )
 

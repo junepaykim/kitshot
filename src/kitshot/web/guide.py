@@ -22,7 +22,7 @@ from kitshot.runtime.contracts import ERROR_REASONS, WorkerStatus
 from kitshot.setup import hardware
 from kitshot.setup.gpu_backend import COMPATIBILITY_URL
 from kitshot.setup.hardware import Hardware
-from kitshot.setup.models import DownloadStatus, ModelsStatus
+from kitshot.setup.models import CUTOUT_MODEL, ConfiguredModelsStatus, DownloadStatus
 
 FRESH_HOURS = 24.0
 """How long the finished guide stays after the first picture, unless closed."""
@@ -59,7 +59,7 @@ class Facts:
     folder_ok: bool
     folder: str | None
     folder_gone: bool
-    models: ModelsStatus | None
+    models: ConfiguredModelsStatus | None
     """None where this process does not draw (no models to set up)."""
     download: DownloadStatus | None
     card_available: bool
@@ -111,11 +111,12 @@ def _card_step(f: Facts) -> Step | None:
 def _models_step(f: Facts) -> Step | None:
     if f.models is None:
         return None
+    download = f.download if f.download is not None and f.download.model != CUTOUT_MODEL else None
+    if download is not None and download.running:
+        return Step("models", WORKING, {"download": download})
     if f.models.ready:
         return Step("models", DONE)
-    if f.download is not None and f.download.running:
-        return Step("models", WORKING, {"download": f.download})
-    return Step("models", ASK, {"models": f.models, "download": f.download})
+    return Step("models", ASK, {"models": f.models})
 
 
 def _sync_step(f: Facts) -> Step:

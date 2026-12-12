@@ -301,6 +301,50 @@ def test_kitshot_models_child_downloads_into_the_chosen_folder(
     assert seen == {"hub": folder / "hub", "xet": str(folder / "xet")}
 
 
+def test_approved_child_completes_in_the_shown_custom_folder_after_config_changes(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch, hf_env: None
+) -> None:
+    from support.hub import put
+
+    from kitshot.cli import main
+    from kitshot.setup import model_download
+
+    approved = config_file.parent / "approved cache"
+    later = config_file.parent / "later cache"
+    cache = models.HubCache(approved / "hub")
+    files = models.files_for("realvis")
+    for f in files[1:]:
+        put(cache.root, f)
+    models.apply_cache_env(approved)  # the child inherits the controller's frozen environment
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    write_local_path(local_path(config_file), "model_cache_dir", str(later))
+    attempted: list[models.ModelFile] = []
+
+    def fetch(f: models.ModelFile, report: object) -> None:
+        attempted.append(f)
+        assert models.hub_cache_root() == cache.root
+        assert os.environ["HF_XET_CACHE"] == str(approved / "xet")
+        put(cache.root, f)
+
+    monkeypatch.setattr(model_download, "hf_fetch", fetch)
+    token = model_download.manifest_id(cache.root, files[:1])
+    args = [
+        "--config",
+        str(config_file),
+        "models",
+        "--child",
+        "--approved-manifest",
+        token,
+        "--model",
+        "realvis",
+    ]
+    out = io.StringIO()
+    assert main(args, out=out) == 0
+    assert attempted == list(files[:1]) and models.status("realvis", cache).ready
+    assert '"type":"done"' in out.getvalue().replace(" ", "")
+    assert not later.exists()
+
+
 def test_kitshot_models_reports_the_chosen_folder(config_file: Path) -> None:
     from kitshot.cli import main
 

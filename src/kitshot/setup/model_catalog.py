@@ -1,8 +1,7 @@
 """Static model file and revision catalog for Kitshot image, tagger and cutout models.
 
-MODELS lists, for each image model (`style.model`), every file it needs: its own, IP-Adapter's
-where it takes a reference picture, and the tagger's. Only the selected model's files are
-checked and offered.
+MODELS lists every file each image model needs, including the tagger and, when supported,
+IP-Adapter. Configured role models can share dependencies.
 """
 
 from __future__ import annotations
@@ -166,6 +165,21 @@ def files_for(model: str) -> tuple[ModelFile, ...]:
         return MODELS[model]
     except KeyError:
         raise ValueError(f"no image model called {model!r}") from None
+
+
+def unique_files(files: Iterable[ModelFile]) -> tuple[ModelFile, ...]:
+    """One descriptor per repository, revision and filename, in first occurrence order."""
+    distinct = {}
+    for f in files:
+        identity = (f.repo, f.revision, f.filename)
+        if distinct.setdefault(identity, f) != f:
+            raise ValueError(f"conflicting descriptors for {f.label} at {f.revision}")
+    return tuple(distinct.values())
+
+
+def files_for_models(model_keys: Iterable[str]) -> tuple[ModelFile, ...]:
+    """The ordered union of the files needed by the named models."""
+    return unique_files(f for model in model_keys for f in files_for(model))
 
 
 def total_size(files: Iterable[ModelFile]) -> int:

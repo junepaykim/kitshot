@@ -42,9 +42,16 @@ def _dispatch(
                 my_club_only=args["my_club_only"],
                 manual_always=args["manual_always"],
             )
+            models = args.get("role_models")
             return [
                 dataclasses.asdict(job)
-                for job in cpu.runnable(args["career_id"], selection, args["limit"])
+                for job in cpu.runnable(
+                    args["career_id"],
+                    selection,
+                    args["limit"],
+                    role_models=tuple(models) if models is not None else None,
+                    resident_model=args.get("resident_model"),
+                )
             ]
         case "try_claim":
             career = dict(args["career"])

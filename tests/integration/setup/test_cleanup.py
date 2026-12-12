@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from kitshot.core.settings_values import Paths
+from kitshot.core.settings_values import Paths, StyleSettings
 from kitshot.setup import cleanup, models
 from kitshot.setup.cleanup import CleanupError, Places
 from kitshot.setup.models import HubCache
@@ -155,6 +155,39 @@ def test_stored_models_lists_only_ours_with_size_and_whether_the_style_uses_them
     # Z-Image-Turbo takes no reference picture: IP-Adapter is free to go then.
     uses = {r.repo: r.in_use for r in cleanup.stored_models(cache, "zimage_turbo")}
     assert uses[IP] is False and uses[TAGGER] is True
+
+
+def test_storage_roles_and_protection_share_the_configured_dependencies(tmp_path: Path) -> None:
+    cache = HubCache(tmp_path / "hub")
+    cutout = models.CUTOUT_FILE.repo
+    for repo in models.REPOS:
+        make_repo(cache.root, repo)
+    style = StyleSettings("realvis", staff_model="animagine", journalist_model="zimage_turbo")
+    expected = {
+        REALVIS: ("players",),
+        ANIMAGINE: ("staff",),
+        ZIMAGE: ("journalists",),
+        IP: ("players", "staff"),
+        TAGGER: ("players", "staff", "journalists"),
+    }
+    assert models.repo_roles(style) == expected
+    studio = cleanup.stored_models(cache, style)
+    assert [r.repo for r in studio] == list(models.REPOS)
+    assert {r.repo: r.roles for r in studio if r.in_use} == expected
+    assert cleanup.used_repos(style) == set(expected)
+    for background in ("cutout", "gunzo"):
+        masked = cleanup.stored_models(cache, style, background)
+        assert {r.repo: r.roles for r in masked if r.in_use} == {**expected, cutout: ()}
+        assert cleanup.used_repos(style, background) == set(expected) | {cutout}
+
+    staff_and_media = StyleSettings(
+        "realvis", staff_model="animagine", journalist_model="animagine"
+    )
+    merged = {r.repo: r for r in cleanup.stored_models(cache, staff_and_media)}
+    assert merged[ANIMAGINE].roles == ("staff", "journalists")
+    assert merged[IP].roles == ("players", "staff", "journalists")
+    assert not merged[ZIMAGE].in_use and merged[ZIMAGE].roles == ()
+    assert cleanup.used_repos(StyleSettings("zimage_turbo")) == {ZIMAGE, TAGGER}
 
 
 def test_remove_model_deletes_that_repository_with_its_locks_and_nothing_else(

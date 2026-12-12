@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from kitshot.core.settings_values import Paths
+from kitshot.core.settings_values import Paths, StyleSettings
+from kitshot.i18n import Translator
 from kitshot.persistence.settings import MODEL_CACHE_KEY
 from kitshot.setup import cleanup
 from kitshot.setup.models import gigabytes
@@ -23,6 +24,8 @@ class StoredRow:
     partial: str | None
     """The unfinished downloads' size, when there are any."""
     in_use: bool
+    role_labels: tuple[str, ...]
+    """Localized role names in Players, Staff, Journalists order."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,23 +46,23 @@ class StorageView:
 
 
 def storage_view(
-    ctx: AppContext, model: str, background: str, paths: Paths | None = None
+    ctx: AppContext, style: StyleSettings, background: str, paths: Paths, *, t: Translator
 ) -> StorageView | None:
-    """The card for the selected picture style `model`; None where this process has no model
-    files (no real GPU worker). `paths`: the folders now, for the chosen model folder."""
+    """The local repositories and their use by the configured roles and background."""
     if ctx.model_cache is None:
         return None
     cache = ctx.model_cache()
-    chosen = paths.model_cache_dir if paths is not None else None
-    origin = paths.origins.get(MODEL_CACHE_KEY, "") if paths is not None and chosen else ""
+    chosen = paths.model_cache_dir
+    origin = paths.origins.get(MODEL_CACHE_KEY, "") if chosen else ""
     rows = [
         StoredRow(
             m.repo,
             gigabytes(m.size),
             gigabytes(m.partial) if m.partial else None,
             m.in_use,
+            tuple(t(f"model_role.{role}") for role in m.roles),
         )
-        for m in cleanup.stored_models(cache, model, background)
+        for m in cleanup.stored_models(cache, style, background)
     ]
     running = ctx.download is not None and ctx.download.status().running
     return StorageView(

@@ -19,7 +19,7 @@ from kitshot.core import manager_prompt, manager_studio
 from kitshot.core.job_records import Career
 from kitshot.core.kit_values import Kit, KitSource
 from kitshot.core.nations import NATIONS
-from kitshot.core.settings_values import Settings
+from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.i18n import Translator
 from kitshot.persistence import club_queries
 from kitshot.persistence.jobs import load_career
@@ -255,9 +255,10 @@ def _card_context(
         "outfit_prompt": preview.outfit_prompt,
         "appearance_prompt": preview.appearance_prompt,
         "assembled_prompt_preview": prompt.positive,
+        "staff_model_text": t("manager.staff_model", model=IMAGE_MODELS[preview.model_key].name),
         "preview_context": (
             preview.version,
-            settings.style.model,
+            preview.model_key,
             settings.style.framing,
             settings.style.palette_mode,
         ),
@@ -410,6 +411,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     return JSONResponse(
                         {
                             "ok": True,
+                            "model_key": preview.model_key,
                             "assembled_prompt_preview": preview.prompt.positive,
                             "default_appearance_prompt": preview.appearance_defaults[
                                 preview.gender

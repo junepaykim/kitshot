@@ -77,7 +77,7 @@ def facts(settings: Settings, **kw: object) -> ReportFacts:
         ),
         "card_asked": True,
         "settings": replace(settings, paths=paths),
-        "models_ready": True,
+        "models_ready": {"realvis": True},
         "career": "Sam Lee - Redwood",
         "worker": worker,
         "poller": PollerStatus(
@@ -111,7 +111,10 @@ def test_the_report_says_what_helps_and_hides_the_home_folder(settings: Settings
         "Version: 0.1.6 (installed)",
         "System: Windows 11 (10.0.26100); Python 3.12.8",
         "Graphics card: NVIDIA GeForce RTX 4080, 16.0 GiB (sm_89, torch 2.9.0, CUDA 13.2)",
-        "Image model: RealVisXL V5.0 (fp16, INT8 UNet blocks); files on this PC",
+        (
+            "Image model: RealVisXL V5.0 (fp16, INT8 UNet blocks); files on this PC"
+            " [realvis · Players, Staff, Journalists]"
+        ),
         "Portrait gender: players in_game, staff and media in_game",
         "Portrait framing: face; background: studio",
         "Picture shape: 1:1, rendered at 1024x1024",
@@ -204,7 +207,10 @@ def test_the_report_without_a_worker_card_or_sync(settings: Settings) -> None:
     )
     for expected in (
         "Graphics card: not asked in this process",
-        "Image model: RealVisXL V5.0 (fp16, INT8 UNet blocks); files not checked in this process",
+        (
+            "Image model: RealVisXL V5.0 (fp16, INT8 UNet blocks); files not checked in this process"
+            " [realvis · Players, Staff, Journalists]"
+        ),
         "Worker: not in this process",
         "Save watcher: off",
         "Last sync: none yet",
@@ -297,3 +303,20 @@ def test_the_report_before_any_photo_scan(settings: Settings) -> None:
 def test_a_log_line_in_the_report() -> None:
     assert log_line(LogLine("09:00:00", "x", "error")) == "09:00:00 ERROR   x"
     assert str(LogLine("09:00:00", "x", "error")) == "09:00:00  x"
+
+
+def test_the_report_keeps_model_readiness_distinct_and_groups_shared_roles(
+    settings: Settings,
+) -> None:
+    configured = replace(
+        settings, style=replace(settings.style, staff_model="animagine", journalist_model="same")
+    )
+    text = build(facts(configured, models_ready={"animagine": False}))
+    lines = [line for line in text.splitlines() if line.startswith("Image model: ")]
+    assert lines == [
+        (
+            "Image model: RealVisXL V5.0 (fp16, INT8 UNet blocks); files not checked in this process"
+            " [realvis · Players, Journalists]"
+        ),
+        "Image model: Animagine XL 4.0 (fp16, INT8 UNet blocks); files missing [animagine · Staff]",
+    ]

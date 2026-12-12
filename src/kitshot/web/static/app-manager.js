@@ -27,6 +27,7 @@
     reload: null,
   });
 
+  const modelLabel = page.querySelector("[data-studio-model]");
   const disclosure = studio.querySelector("[data-prompt-preview]");
   const output = disclosure.querySelector("[data-preview-output]");
   async function submitStudio(body, url) {
@@ -42,16 +43,27 @@
   }
   let previewRevision = 0;
   let previewTimer;
+  let previewModel;
+  let previewNeedsRefresh = false;
   function updatePreview(delay = 0, refreshAppearance = false) {
-    if (!disclosure.open && !(refreshAppearance && followsAppearance)) return;
     const revision = ++previewRevision;
     clearTimeout(previewTimer);
+    if (!disclosure.open && !(refreshAppearance && followsAppearance)) {
+      output.removeAttribute("aria-busy");
+      return;
+    }
+    const expectedModel = previewModel;
     output.textContent = "…";
     output.setAttribute("aria-busy", "true");
     previewTimer = setTimeout(async () => {
       try {
         const data = await submitStudio(new FormData(studio), disclosure.dataset.promptPreview);
         if (revision !== previewRevision) return;
+        if (data.model_key !== expectedModel) {
+          previewNeedsRefresh = true;
+          refresh();
+          return;
+        }
         if (followsAppearance && appearance.value !== data.default_appearance_prompt) {
           appearance.value = data.default_appearance_prompt;
         }
@@ -63,7 +75,7 @@
       }
     }, delay);
   }
-  disclosure.addEventListener("toggle", () => updatePreview());
+  disclosure.addEventListener("toggle", () => { if (disclosure.open) updatePreview(); });
   studio.addEventListener("change", (event) => {
     if (event.target.name === "gender") {
       if (followsAppearance) appearance.value = defaults[gender.value];
@@ -226,13 +238,13 @@
   let tabFocused = false;
   let activeImage;
   let lastPreviewKey;
-  function syncDefaults(current) {
+  function syncDefaults(current, modelChanged) {
     const fresh = JSON.parse(current.dataset.appearanceDefaults);
     const keepChanged = fresh[gender.value] !== defaults[gender.value];
     defaults = fresh;
     if (followsAppearance && face.value === "keep" && keepChanged) {
       appearance.value = defaults[gender.value];
-      selectFaceForAppearance(current.dataset.activeAppearance);
+      if (!modelChanged) selectFaceForAppearance(current.dataset.activeAppearance);
     }
     const prompts = JSON.parse(current.dataset.presetPrompts);
     let changed = false;
@@ -255,8 +267,12 @@
     syncDrawButton();
     if (!current) return;
     const active = current.dataset;
+    const [, model] = JSON.parse(active.previewContext);
+    const modelChanged = previewModel !== undefined && model !== previewModel;
+    previewModel = model;
+    modelLabel.textContent = active.staffModel;
     const previousFace = face.value;
-    const outfitChanged = syncDefaults(current);
+    const outfitChanged = syncDefaults(current, modelChanged);
     if (activeImage !== active.activeImage) {
       activeImage = active.activeImage;
       if ((active.activeAppearance !== undefined && appearance.value !== active.activeAppearance)
@@ -266,9 +282,10 @@
     const contextChanged = lastPreviewKey !== undefined && previewKey !== lastPreviewKey;
     if (lastPreviewKey === undefined && followsAppearance && face.value === "new") {
       updatePreview(0, true);
-    } else if (disclosure.open && (contextChanged || previousFace !== face.value || outfitChanged)) {
-      updatePreview();
+    } else if (contextChanged || previousFace !== face.value || outfitChanged || previewNeedsRefresh) {
+      updatePreview(0, contextChanged || previewNeedsRefresh);
     }
+    previewNeedsRefresh = false;
     lastPreviewKey = previewKey;
     drawStatus.replaceChildren(current.querySelector("[data-draw-state]").content.cloneNode(true));
     const fresh = current.querySelector(".manager-preview");

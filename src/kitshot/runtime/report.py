@@ -1,12 +1,10 @@
 """The Log page's report (Phase 17i, decision D11): plain text for the user to paste where they
 ask for help.
 
-It holds the app's version, the system, the graphics card, the image model and how its weights
-are held, the picture settings that matter (shape, sizes, candidates, detail pass, VAE tiling),
-the worker's state, the save watcher, the last sync, FM27's folders, the last photo scan with its
-warnings (BUG-019) and the last LOG_LINES worker log lines, oldest first, with their levels. No pictures. Player and career names stay; the user's home
-folder in every path becomes %USERPROFILE% (Windows) or ~ (Linux). The words are English, like
-the log file: the report is read by whoever helps.
+It holds the app's version, system, graphics card, configured image models with weights and
+readiness, picture settings, worker state, save watcher, last sync, FM27 folders, photo scan
+with warnings and the worker log, oldest first. Player and career names remain visible.
+The report uses English and redacts home paths with %USERPROFILE% on Windows or ~ on Linux.
 
 `build` is pure: the caller gathers the facts (web/routes/log.py).
 """
@@ -25,6 +23,7 @@ from kitshot.core.settings_values import (
     Settings,
     detail_size,
 )
+from kitshot.i18n import ENGLISH
 from kitshot.runtime.contracts import (
     CLUB_CHANGE_NUMBERS,
     LogLine,
@@ -79,8 +78,8 @@ class ReportFacts:
     card_asked: bool
     """This process can ask for the card."""
     settings: Settings
-    models_ready: bool | None
-    """The chosen model's files are on this PC; None: not checked in this process."""
+    models_ready: Mapping[str, bool] | None
+    """Whether each checked model's files are present. Missing entries are unchecked."""
     career: str | None
     worker: WorkerStatus | None
     poller: PollerStatus | None
@@ -143,17 +142,32 @@ def _group(name: str, spec: GroupSpec, aspect: str) -> str:
     )
 
 
+def _image_models(facts: ReportFacts) -> list[str]:
+    labels: dict[str, list[str]] = {}
+    roles = ("players", "staff", "journalists")
+    for role, key in zip(roles, facts.settings.style.role_models(), strict=True):
+        labels.setdefault(key, []).append(ENGLISH(f"model_role.{role}"))
+    ready = facts.models_ready or {}
+    files = {True: "on this PC", False: "missing", None: "not checked in this process"}
+    lines = []
+    for key, role_labels in labels.items():
+        model = IMAGE_MODELS.get(key)
+        if model is None:
+            model_text = f"{key} (unknown)"
+        else:
+            model_text = f"{model.name} ({model.weights})" if model.weights else model.name
+        lines.append(
+            f"Image model: {model_text}; files {files[ready.get(key)]}"
+            f" [{key} · {', '.join(role_labels)}]"
+        )
+    return lines
+
+
 def _settings(facts: ReportFacts) -> list[str]:
     s = facts.settings
-    model = IMAGE_MODELS.get(s.style.model)
-    if model is None:
-        model_text = f"{s.style.model} (unknown)"
-    else:
-        model_text = f"{model.name} ({model.weights})" if model.weights else model.name
-    files = {True: "on this PC", False: "missing", None: "not checked in this process"}
     width, height = RENDER_SIZES.get(s.picture.aspect, (0, 0))
     lines = [
-        f"Image model: {model_text}; files {files[facts.models_ready]}",
+        *_image_models(facts),
         f"Portrait gender: players {s.style.player_gender}, staff and media {s.style.staff_gender}",
         f"Portrait appearance: {s.style.palette_mode}",
         f"Portrait framing: {s.style.framing}; background: {s.picture.background}",

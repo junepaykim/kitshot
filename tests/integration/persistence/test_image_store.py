@@ -3,13 +3,110 @@ from __future__ import annotations
 import os
 import stat
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
+from kitshot.core.settings_values import IMAGE_MODELS
 from kitshot.persistence import encode_journal, image_store, masks
+
+
+@pytest.mark.parametrize(
+    ("primary", "target", "current_model", "current_gender", "present", "adapter", "problem"),
+    [
+        ("zimage_turbo", "realvis", "realvis", "woman", True, True, None),
+        (
+            "realvis",
+            "zimage_turbo",
+            "realvis",
+            "woman",
+            True,
+            True,
+            "Z-Image-Turbo takes no reference picture",
+        ),
+        (
+            "realvis",
+            "animagine",
+            "realvis",
+            "woman",
+            True,
+            True,
+            "the current picture was drawn by SG161222/RealVisXL_V5.0",
+        ),
+        ("realvis", "animagine", "animagine", "man", True, True, "the current picture is of a man"),
+        (
+            "zimage_turbo",
+            "realvis",
+            "realvis",
+            "woman",
+            False,
+            True,
+            "picture file missing: master.png",
+        ),
+        ("realvis", "animagine", None, "woman", False, True, "no current picture"),
+        (
+            "realvis",
+            "animagine",
+            "animagine",
+            "woman",
+            True,
+            False,
+            "Animagine XL 4.0 takes no reference picture",
+        ),
+    ],
+)
+def test_reference_problem_uses_target_model_and_existing_reasons(
+    settings, tmp_path, primary, target, current_model, current_gender, present, adapter, problem
+):
+    settings = replace(
+        settings,
+        style=replace(settings.style, model=primary),
+        paths=replace(settings.paths, data_dir=tmp_path),
+    )
+    if present:
+        (tmp_path / "master.png").touch()
+    master = (
+        {
+            "master_path": "master.png",
+            "gender": current_gender,
+            "model": IMAGE_MODELS[current_model].repo,
+        }
+        if current_model is not None
+        else None
+    )
+    assert (
+        image_store.reference_problem(
+            settings, master, gender="woman", model_key=target, adapter=adapter
+        )
+        == problem
+    )
+
+
+def test_reference_problem_keeps_renderer_override_separate_from_model_capability(
+    settings, tmp_path
+):
+    settings = replace(settings, paths=replace(settings.paths, data_dir=tmp_path))
+    master = {"master_path": "master.png", "gender": "woman", "model": "fixture/renderer"}
+    (tmp_path / "master.png").touch()
+    assert (
+        image_store.reference_problem(
+            settings, master, gender="woman", model_key="realvis", renderer_model="fixture/renderer"
+        )
+        is None
+    )
+    assert (
+        image_store.reference_problem(
+            settings,
+            master,
+            gender="woman",
+            model_key="zimage_turbo",
+            renderer_model="fixture/renderer",
+        )
+        == "Z-Image-Turbo takes no reference picture"
+    )
 
 
 @pytest.mark.parametrize("stage", ["encode", "replace"])

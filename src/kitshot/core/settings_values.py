@@ -86,8 +86,9 @@ and Z-Image-Turbo 44-54 s, B and C 6 s against 14-15 s; RealVisXL takes about An
 docs/research/graphics-and-models.md#production-renderers-downloads--per-model-presets-phase-15b15k-2026-11-20--2026-11-21
 """
 MODEL_CHOICES = tuple(IMAGE_MODELS)
-"""`style.model`: the image model everyone is drawn with (user, 2026-11-20), in the order Settings
-lists them: RealVisXL, Z-Image-Turbo, then Animagine (user, 2026-11-25)."""
+"""Image models in Settings order: RealVisXL, Z-Image-Turbo, then Animagine."""
+ROLE_MODEL_CHOICES = ("same", *MODEL_CHOICES)
+"""Staff and journalist choices, including inheritance from the players' model."""
 WOMAN, MAN = "woman", "man"
 GENDER_CHOICES = (WOMAN, MAN)
 """The gender recorded with an image and its prompt."""
@@ -462,6 +463,29 @@ class StyleSettings:
     staff_gender: str = "in_game"
     framing: str = "face"
     palette_mode: str = "faithful"
+    staff_model: str = "same"
+    journalist_model: str = "same"
+
+    def role_models(self) -> tuple[str, str, str]:
+        """Effective model keys for Players, Staff and Journalists, in that order."""
+        return (
+            self.model,
+            self.model if self.staff_model == "same" else self.staff_model,
+            self.model if self.journalist_model == "same" else self.journalist_model,
+        )
+
+    def active_models(self) -> tuple[str, ...]:
+        """Distinct configured model keys in role order."""
+        return tuple(dict.fromkeys(self.role_models()))
+
+    def model_for(self, *, staff: bool, media_role: str | None) -> str:
+        """Resolve the model for a person, independently of their wardrobe and age table."""
+        players, staff_model, journalists = self.role_models()
+        if staff or media_role in ("personal assistant", "press officer"):
+            return staff_model
+        if media_role is not None:
+            return journalists
+        return players
 
     def portrait_gender(
         self,

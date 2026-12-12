@@ -28,6 +28,7 @@ from kitshot.core.settings_values import (
     PICTURE_BACKGROUNDS,
     PICTURE_HEIGHTS,
     PORTRAIT_FRAMINGS,
+    ROLE_MODEL_CHOICES,
     THEME_CHOICES,
 )
 from kitshot.i18n import ENGLISH, Translator
@@ -118,6 +119,7 @@ CHOICES: dict[str, tuple[str, ...]] = {
     "language": LANGUAGE_CHOICES,
     "theme": THEME_CHOICES,
     "model": MODEL_CHOICES,
+    "model_override": ROLE_MODEL_CHOICES,
     "generation_gender": GENERATION_GENDERS,
     "framing": PORTRAIT_FRAMINGS,
     "palette_mode": PALETTE_MODES,
@@ -187,14 +189,25 @@ def is_age_mode(key: str) -> bool:
 
 
 def choice_name(key: str) -> str:
-    """The name a setting's choices and labels go by: an age table's mode is "age_mode", apart
-    from the cutoffs' "mode" (Phase 17l); any other setting, its key's last part."""
+    """The shared vocabulary for a setting's choices, usually the last part of its key."""
     if key in ("style.player_gender", "style.staff_gender"):
         return "generation_gender"
+    if key in ("style.staff_model", "style.journalist_model"):
+        return "model_override"
     return "age_mode" if is_age_mode(key) else key.rpartition(".")[2]
 
 
-def choice_label(name: str, value: str, t: Translator = ENGLISH) -> str:
+def choice_label(
+    name: str, value: str, t: Translator = ENGLISH, *, primary_model: str | None = None
+) -> str:
+    if name == "model_override":
+        if value != "same":
+            name = "model"
+        elif primary_model in MODEL_CHOICES:
+            return t(
+                "settings.role_model.inherit",
+                model=t(f"settings.short_model.{primary_model}"),
+            )
     if name in TIER_KEYS:
         if value == OFF:
             return t("settings.choice.my_club_manual")
@@ -204,12 +217,17 @@ def choice_label(name: str, value: str, t: Translator = ENGLISH) -> str:
     return t(f"settings.choice.{name}.{value}")
 
 
-def choices_of(key: str, t: Translator = ENGLISH) -> tuple[tuple[str, str], ...] | None:
+def choices_of(
+    key: str, t: Translator = ENGLISH, *, primary_model: str | None = None
+) -> tuple[tuple[str, str], ...] | None:
+    """Stored value and label for each option. Only the live control needs the primary key."""
     name = choice_name(key)
     values = CHOICES.get(name)
     if values is None:
         return None
-    return tuple((value, choice_label(name, value, t)) for value in values)
+    return tuple(
+        (value, choice_label(name, value, t, primary_model=primary_model)) for value in values
+    )
 
 
 def number_label(name: str, value: int, t: Translator = ENGLISH) -> str:
@@ -327,7 +345,7 @@ def _kind(default: Any, key: str = "") -> str:
     if isinstance(default, float):
         return "float"
     if isinstance(default, str):
-        return "choice" if choices_of(key) else "text"
+        return "choice" if choice_name(key) in CHOICES else "text"
     return "list"
 
 
@@ -406,7 +424,9 @@ def section_of(key: str) -> str:
     return KEY_SECTIONS.get(key) or key.rpartition(".")[0]
 
 
-def setting_field(key: str, value: Any, default: Any, t: Translator) -> Field:
+def setting_field(
+    key: str, value: Any, default: Any, t: Translator, *, primary_model: str | None = None
+) -> Field:
     """Present the same setting on the basic and advanced pages."""
     name = key.rpartition(".")[2]
     label_key, label_values = label_parts(key, t)
@@ -418,7 +438,7 @@ def setting_field(key: str, value: Any, default: Any, t: Translator) -> Field:
         value=value,
         default=default,
         changed=value != default,
-        choices=choices_of(key, t) or number_choices_of(key, t) or (),
+        choices=choices_of(key, t, primary_model=primary_model) or number_choices_of(key, t) or (),
         default_text=value_text(default, t, key),
         label_key=label_key,
         label_values=label_values,
@@ -435,7 +455,11 @@ def settings_sections(
     sections: dict[str, list[Field]] = {}
     for key in editable_keys(defaults):
         fields = sections.setdefault(section_of(key), [])
-        fields.append(setting_field(key, values[key], defaults[key], t))
+        fields.append(
+            setting_field(
+                key, values[key], defaults[key], t, primary_model=values.get("style.model")
+            )
+        )
 
     def order(section: str) -> int:
         top = section.split(".")[0]

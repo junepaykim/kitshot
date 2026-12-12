@@ -19,6 +19,7 @@ from support.web import KOREAN_WINDOWS, Opener, client_for, fake_worker, synced
 
 from kitshot.persistence.settings import load_settings
 from kitshot.runtime.contracts import LogLine, PollerStatus
+from kitshot.setup import models
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
 LINES = (
@@ -169,7 +170,10 @@ def test_the_report_is_plain_text_from_the_running_app(log_client: TestClient) -
     assert text.startswith("Kitshot report, ")
     for expected in (
         "Graphics card: not asked in this process",
-        "Image model: Animagine XL 4.0 (fp16, INT8 UNet blocks); files not checked in this process",
+        (
+            "Image model: Animagine XL 4.0 (fp16, INT8 UNet blocks); files not checked in this process"
+            " [animagine · Players, Staff, Journalists]"
+        ),
         "Portrait appearance: stylized",
         "Save watcher: off",
         "Last sync: career.fm at ",
@@ -257,3 +261,90 @@ def test_the_dashboard_says_reload_skin_once_after_new_pictures(
     with client_for(config_file, db_path, fake_worker(config_file, db_path)) as c:
         page = c.get("/").text
         assert 'id="recent"' in page and note not in page
+
+
+def test_copy_report_checks_distinct_configured_models_even_with_targets_off(
+    config_file: Path, db_path: Path, tmp_path: Path
+) -> None:
+    checked: list[str] = []
+
+    def readiness(key: str) -> models.ModelsStatus:
+        checked.append(key)
+        required = models.files_for(key)
+        missing = tuple(f for f in required if f.repo == models.ZIMAGE_TURBO)
+        return models.ModelsStatus(key, tmp_path / "cache-for-report", required, missing, None)
+
+    with client(config_file, db_path, models=readiness) as c:
+        saved = c.post(
+            "/settings/save",
+            data={
+                "style.model": "realvis",
+                "style.staff_model": "zimage_turbo",
+                "style.journalist_model": "zimage_turbo",
+                "staff.enabled": "",
+                "media.press_officers": "",
+                "media.journalists": "",
+            },
+        ).json()
+        assert saved["ok"]
+        checked.clear()
+        report = c.get("/log/report")
+        assert report.status_code == 200
+    assert checked == ["realvis", "zimage_turbo"]
+    lines = [line for line in report.text.splitlines() if line.startswith("Image model: ")]
+    assert lines == [
+        "Image model: RealVisXL V5.0 (fp16, INT8 UNet blocks); files on this PC [realvis · Players]",
+        (
+            "Image model: Z-Image-Turbo (BF16, NF4 transformer blocks, INT8 text encoder); files missing"
+            " [zimage_turbo · Staff, Journalists]"
+        ),
+    ]
+    assert r"cannot write %USERPROFILE%\x" in report.text
+    assert "Sam Lee" not in report.text and "cache-for-report" not in report.text
+
+
+def test_copy_report_lists_all_models_as_unchecked_without_model_service(
+    config_file: Path, db_path: Path
+) -> None:
+    with client(config_file, db_path, worker=None) as c:
+        saved = c.post(
+            "/settings/save",
+            data={"style.staff_model": "realvis", "style.journalist_model": "zimage_turbo"},
+        ).json()
+        assert saved["ok"]
+        report = c.get("/log/report")
+    lines = [line for line in report.text.splitlines() if line.startswith("Image model: ")]
+    assert len(lines) == 3
+    for line, label in zip(
+        lines, ("animagine · Players", "realvis · Staff", "zimage_turbo · Journalists"), strict=True
+    ):
+        assert line.endswith(f"files not checked in this process [{label}]")
+    assert "Worker: not in this process" in report.text
+
+
+def test_copy_report_uses_the_same_aggregate_provider_as_setup(
+    config_file: Path, db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import Iterable
+
+    from kitshot.web.context import ModelStatusProvider
+
+    checked: list[tuple[models.ModelFile, ...]] = []
+
+    def missing(
+        _cache: models.HubCache, files: Iterable[models.ModelFile]
+    ) -> list[models.ModelFile]:
+        checked.append(tuple(files))
+        return [f for f in checked[-1] if f.repo == models.REALVIS]
+
+    monkeypatch.setattr(models.HubCache, "missing_files", missing)
+    with client(config_file, db_path, models=ModelStatusProvider(lambda: tmp_path)) as c:
+        saved = c.post("/settings/save", data={"style.staff_model": "realvis"}).json()
+        assert saved["ok"]
+        checked.clear()
+        report = c.get("/log/report")
+    assert report.status_code == 200
+    manifest = models.unique_files((*models.files_for("animagine"), *models.files_for("realvis")))
+    assert checked == [manifest]
+    assert "files on this PC [animagine · Players, Journalists]" in report.text
+    assert "files missing [realvis · Staff]" in report.text

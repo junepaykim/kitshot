@@ -142,6 +142,8 @@ def test_portrait_defaults_follow_the_save_with_a_studio_headshot():
         "staff_gender": "in_game",
         "framing": "face",
         "palette_mode": "faithful",
+        "staff_model": "same",
+        "journalist_model": "same",
     }
 
 

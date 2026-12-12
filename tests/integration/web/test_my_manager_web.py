@@ -706,6 +706,62 @@ def test_studio_suggestions_follow_palette_until_a_sheet_is_allocated(world, cli
     )
 
 
+def test_staff_model_label_and_prompt_follow_settings_history(world, client):
+    import json
+
+    token = form_token(client, PAGE)
+    headers = {**JSON, "X-CSRF-Token": token}
+    params = {"uid": UID, "career_id": world.career.id}
+    form = {
+        "career_id": world.career.id,
+        "gender": "woman",
+        "appearance_prompt": "small freckles",
+        "outfit_prompt": "a silver coat",
+    }
+
+    def state(key, name):
+        label = f"New drafts use the Staff model ({name})."
+        page = client.get(PAGE).text
+        assert f"data-studio-model>{label}</p>" in page
+        fragment = client.get("/manager/part", params=params).text
+        assert f'data-staff-model="{label}"' in fragment
+        context = json.loads(re.search(r"data-preview-context='([^']+)'", card(fragment))[1])
+        assert context[1] == key
+        response = client.post(f"/manager/{UID}/preview", headers=headers, data=form)
+        assert response.status_code == 200, response.text
+        queued = response.json()
+        assert queued["model_key"] == key
+        assert "small freckles" in queued["assembled_prompt_preview"]
+        assert "a silver coat" in queued["assembled_prompt_preview"]
+        return context, queued
+
+    def save(**changes):
+        response = client.post("/settings/save", data=changes, headers=headers)
+        assert response.status_code == 200 and response.json()["ok"], response.text
+
+    def history(action):
+        response = client.post("/settings", data={"action": action}, headers=headers)
+        assert response.status_code in (200, 303), response.text
+
+    original = state("animagine", "Animagine XL 4.0")
+    save(**{"style.model": "realvis"})
+    inherited = state("realvis", "RealVisXL V5.0")
+    assert inherited[1]["assembled_prompt_preview"] != original[1]["assembled_prompt_preview"]
+    save(**{"style.staff_model": "zimage_turbo"})
+    pinned = state("zimage_turbo", "Z-Image-Turbo")
+    translated = client.get(PAGE, headers=KOREAN_WINDOWS).text
+    assert "새 시안은 스태프 모델(Z-Image-Turbo)로 그립니다." in translated
+
+    history("undo")
+    assert state("realvis", "RealVisXL V5.0") == inherited
+    history("redo")
+    assert state("zimage_turbo", "Z-Image-Turbo") == pinned
+    save(**{"style.model": "animagine"})
+    assert state("zimage_turbo", "Z-Image-Turbo") == pinned
+    save(**{"style.journalist_model": "realvis"})
+    assert state("zimage_turbo", "Z-Image-Turbo") == pinned
+
+
 def test_live_studio_preview_tracks_model_framing_and_next_image(world, client):
     import json
 
@@ -994,7 +1050,8 @@ def test_manager_preview_is_the_exact_renderer_input(
     settings = set_overrides(
         conn,
         {
-            "style.model": model,
+            "style.model": "realvis" if model == "animagine" else "animagine",
+            "style.staff_model": model,
             "style.framing": "varied" if allocated else "face",
             "style.palette_mode": "free",
         },
@@ -1027,6 +1084,7 @@ def test_manager_preview_is_the_exact_renderer_input(
     }
     reply = client.post(f"/manager/{UID}/preview", data=form)
     assert reply.status_code == 200, reply.text
+    assert reply.json()["model_key"] == model
     preview = reply.json()["assembled_prompt_preview"]
     assert "51 years old" in reply.json()["default_appearance_prompt"]
     assert (
@@ -1039,12 +1097,17 @@ def test_manager_preview_is_the_exact_renderer_input(
         assert "eyes" not in preview and "hair" not in preview and " skin" not in preview
     assert client.post(f"/manager/{UID}/draw", data=form, headers=JSON).status_code == 200
     renderer = FakeRenderer(model)
+
+    def build(model_key):
+        assert model_key == model
+        return renderer
+
     worker = Worker(
         conn,
         settings,
         load_kits(data_dir=settings.paths.data_dir, install_dir=settings.paths.fm_install_dir),
         c,
-        renderer_factory=lambda _: renderer,
+        renderer_factory=build,
         tagger_factory=lambda: FakeTagger(default="boy" if gender == "man" else "pass"),
     )
     job = next(j for j in worker.runnable(JobFilter()) if j.unique_id == UID)

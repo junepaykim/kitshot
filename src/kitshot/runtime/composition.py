@@ -160,6 +160,7 @@ def build_runtime(
     from kitshot.runtime.worker_process import WorkerProxy, worker_command
     from kitshot.setup import folder_setup
     from kitshot.web.app import AppContext, create_app
+    from kitshot.web.context import ModelStatusProvider
 
     host = settings.ui.host
     if host not in LOOPBACK:
@@ -198,9 +199,15 @@ def build_runtime(
     poller = PollerService(db_path, syncer, defaults_path=config) if watch else None
     # The model files matter only to the real GPU worker: not with --no-worker or fakes.
     download = None
+    model_status: Callable[[str], models.ModelsStatus] | None = None
     if proxy is not None and gpu.models_check() is not None:
         download = models.ModelDownload(
             on_done=proxy.wake, cache_dir=model_cache_dir, config=config
+        )
+        model_status = (
+            ModelStatusProvider(model_cache_dir)
+            if gpu.models_ready is None
+            else lambda key: models.status(key, model_cache_dir=model_cache_dir())
         )
     if browse is DEFAULT_BROWSE:
         browse = folder_setup.browse if folder_setup.dialog_available() else None
@@ -211,9 +218,7 @@ def build_runtime(
         proxy,
         syncer,
         poller,
-        models=(lambda model: models.status(model, model_cache_dir=model_cache_dir()))
-        if download is not None
-        else None,
+        models=model_status,
         download=download,
         model_cache=(
             lambda: models.HubCache(models.hub_cache_root(model_cache_dir=model_cache_dir()))

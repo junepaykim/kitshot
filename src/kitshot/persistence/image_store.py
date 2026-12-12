@@ -63,11 +63,15 @@ def reference_problem(
     current: Mapping[str, Any] | sqlite3.Row | None,
     *,
     gender: str,
+    model_key: str | None = None,
     renderer_model: str | None = None,
     adapter: bool = True,
 ) -> str | None:
-    """Why the current master cannot guide a redraw, or None if it can be used."""
-    model = IMAGE_MODELS[settings.style.model]
+    """Check the master against the target model and, when loaded, the actual renderer.
+
+    Without a target key, callers keep the Players model as their default.
+    """
+    model = IMAGE_MODELS[settings.style.model if model_key is None else model_key]
     if not model.reference or not adapter:
         return f"{model.name} takes no reference picture"
     if current is None or not current["master_path"]:

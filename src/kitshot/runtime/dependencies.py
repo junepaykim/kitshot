@@ -22,7 +22,7 @@ def default_source() -> DataSource:
 
 
 def default_renderer(model: str = "realvis") -> Renderer:
-    """The renderer for a `style.model` key, loaded now (seconds, and the GPU)."""
+    """The renderer for a resolved model key, loaded now (seconds, and the GPU)."""
     if model not in ("animagine", "realvis", "zimage_turbo"):
         raise ValueError(f"no image model called {model!r}")
     from kitshot.render.gpu import use_amd_device
@@ -61,14 +61,14 @@ class Gpu:
     """What `run` and `worker` use for the GPU and the FM27 check; the tests pass fakes."""
 
     renderer: Callable[[str], Renderer] = default_renderer
-    """Builds the renderer for the selected model (`style.model`)."""
+    """Builds the renderer for the model selected for a draw."""
     tagger: Callable[[], Tagger] = default_tagger
     fm_check: Callable[[], bool | None] = default_fm_check
     program: tuple[str, ...] | None = None
     """How `serve` starts Kitshot for its worker process, before `[--config X] worker`;
     None: this Python with `-m kitshot.cli`. The tests give a script that passes fakes."""
     models_ready: Callable[[str], bool] | None = None
-    """Whether the files of a model (a `style.model` key) are on this PC; None: asked of the
+    """Whether the files for a model key are on this PC; None: asked of the
     Hugging Face cache when the real renderer is used (models.ready_now), and not at all with
     the tests' fakes."""
     detect_card: Callable[[], Hardware] | None = None

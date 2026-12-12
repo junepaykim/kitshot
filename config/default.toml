@@ -419,12 +419,10 @@ aspect = "1:1"
 background = "studio"
 
 [style]
-# How pictures look, for everyone drawn: players, staff and media (user, 2026-11-20). The model
-# draws: "realvis" (photos, RealVisXL V5.0 with INT8 weights), "zimage_turbo" (photos,
-# Z-Image-Turbo with NF4 weights; it keeps no face from the current picture on a re-draw) or
-# "animagine" (anime, Animagine XL 4.0). Only the chosen model's files are downloaded. A change
-# applies to pictures drawn from then on; existing pictures stay as they are until they are drawn
-# again for another reason, and a re-draw keeps the face only from a picture of the same model.
+# Players' image model (FEAT-021): "realvis" (photos, RealVisXL V5.0 with INT8 weights),
+# "zimage_turbo" (photos, Z-Image-Turbo with NF4 weights and no face reference on re-draw),
+# or "animagine" (anime, Animagine XL 4.0). Choices apply to future draws and require
+# model files for all configured roles. A re-draw keeps the face only from the same model.
 model = "realvis"
 # Players and staff/media can follow the save or be drawn as men or women independently.
 player_gender = "in_game"
@@ -433,6 +431,10 @@ staff_gender = "in_game"
 framing = "face"
 # FM appearance for newly assigned faces: "faithful", "stylized" or "free".
 palette_mode = "faithful"
+# Staff (including personal assistants and press officers) and journalists can use the
+# players' model ("same") or choose one of the three model keys above.
+staff_model = "same"
+journalist_model = "same"
 
 [display]
 # How the window looks (Phase 12). "auto" follows Windows: the display language the window

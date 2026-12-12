@@ -49,9 +49,11 @@ So this tool does the chore:
 ## Portrait features
 
 - **Portrait style.** In Settings → Appearance and style, choose a photo model (RealVisXL
-  or Z-Image-Turbo) or anime (Animagine XL). Players and staff/media each follow the in-game
-  gender by default and can be set independently to always male or always female. Choose a
-  head-and-shoulders portrait or varied framing for future pictures.
+  or Z-Image-Turbo) or anime (Animagine XL) for Players. Staff and Journalists follow Players
+  by default and can each use a different model. Personal assistants and press officers follow
+  Staff. These choices apply to future draws, including queued portraits. The player and shared
+  staff/media gender settings follow the game by default and can each force male or female
+  portraits. Choose a head-and-shoulders portrait or varied framing for future pictures.
 - **Use your own portrait.** Drop a JPEG, PNG or WebP onto a portrait in Players, or find
   someone by name or FM ID. Position the square crop, preview it at thumbnail size and
   optionally remove the background. Saving publishes the PNG and its FM mappings immediately.
@@ -71,8 +73,8 @@ So this tool does the chore:
   plays in. The same settings work in the Premier League and the sixth tier.
 - **Faces that grow up.** Each player gets a saved *character sheet* (hair, eyes, skin,
   accessory and so on). When a tracked player changes club or gets older, the tool
-  re-draws them from the same sheet. It also shows the model a crop of the old face
-  through **IP-Adapter**, a small add-on that lets the model look at a reference picture.
+  re-draws them from the same sheet. On an eligible Animagine or RealVisXL redraw, a current
+  portrait with the same model and gender also supplies a face crop through **IP-Adapter**.
   The result is the same person in a new kit, a bit older.
   On supported FM27 saves, a new sheet draws from the player's in-game hair colour and
   skin tone. **New face** cycles through eight nearby hair shades in a player-specific
@@ -300,9 +302,9 @@ portraits; the published size is the height. With these defaults my test saves h
 - **Players without photos.** Real players with no photo from either source qualify by the
   same ability thresholds as newgens. Kitshot checks for facepack changes at startup and in
   the background, even when FM27 has not saved.
-- **Queue order:** your hand-picked requests come first, then Detailed (newest arrivals at
-  your club first, so youth intake day goes to the front), then Standard, then Light, each
-  sorted by PA.
+- **Queue order.** Hand-picked requests lead, then Detailed at your club by newest arrival,
+  the rest of Detailed, Standard and Light by PA. Skipped work waits behind unskipped jobs.
+  Within an equal priority, the worker groups jobs by model to reuse the one it has loaded.
 - **Cost:** a Detailed player takes about 18 s on Animagine or RealVisXL and about 40 s on
   Z-Image-Turbo. A Standard or Light player takes a single render (~4.4 s on Animagine)
   plus the check.
@@ -458,8 +460,9 @@ publishes the executable with a SHA-256 checksum. [Release workflow](.github/wor
   shirt templates are drawn as colours without a layout, shorts are left to the model, and
   kits edited in a save are not read. A reference face helps preserve a player’s identity
   across redraws, and supported FM27 saves supply hair colour and skin tone, though other
-  3D facial features are not read from the save. The photo models use the same prompt and QC
-  rules for women as the anime model. Hair and eye colour help rank passing portraits.
+  3D facial features are not read from the save. The photo models use sentence prompts and
+  Animagine uses tags. All models apply the content and subject checks. Hair and eye colour
+  help rank passing portraits.
 - **Coverage and validation.** League levels were checked on English, Spanish, Italian and
   German pyramids, and careers only in England's fourth to sixth tiers. No test career has
   played in Europe yet, so the continental rule is tested on made-up fixtures only.
@@ -469,12 +472,15 @@ publishes the executable with a SHA-256 checksum. [Release workflow](.github/wor
 
 Download and run `Kitshot-setup-<version>.exe` from the [latest Windows release](https://github.com/junepaykim/kitshot/releases/latest).
 
-You’ll need 64-bit Windows 10 or 11, FM27, a GPU with about 8 GB of VRAM (10 GB for Z-Image-Turbo)
-and about 20 GB of free disk space (40 GB for Z-Image-Turbo). Kitshot uses NVIDIA by default
-and offers experimental support for the Radeon cards below. On NVIDIA, first launch sets up
-Python and PyTorch (~3 GB). Kitshot then asks before downloading the chosen model's files:
-11.6 GB for RealVisXL (the default) or Animagine, 34.1 GB for Z-Image-Turbo. After Kitshot
-publishes the first portraits, choose **Reload Skin** in FM27 to see them.
+You’ll need 64-bit Windows 10 or 11, FM27, and a GPU with about 8 GB of VRAM (10 GB for
+Z-Image-Turbo). Allow about 20 GB of free disk space for the default install or 40 GB for
+an install that uses Z-Image-Turbo alone. Kitshot uses NVIDIA by default and offers
+experimental support for the Radeon cards below. On NVIDIA, first launch sets up
+Python and PyTorch (~3 GB). Kitshot then asks once before downloading the missing files for
+all configured roles. From an empty cache, RealVisXL (the default) or Animagine alone takes
+about 11.6 GB and Z-Image-Turbo alone takes 34.1 GB. All three together take about 51.4 GB,
+with shared files counted once. The Dashboard shows the remaining size and free space in the
+chosen cache. After Kitshot publishes the first portraits, choose **Reload Skin** in FM27.
 
 ### Experimental: AMD Radeon on Windows
 
@@ -517,7 +523,8 @@ installed before the rename and only updated in the app). The program and its Py
 environment always go; one window then lists, with sizes, what else to delete: Kitshot's
 pictures in FM27, its pictures, database and settings, its downloaded models (other programs'
 models in the Hugging Face cache stay) and uv's download cache. Settings → Advanced → System
-lists the model files and deletes one the current picture style does not use.
+lists the model files and the roles that use them. It can remove unused repositories or
+clear unfinished downloads.
 
 A copy only updated in the app keeps its older uninstaller until the newest installer has run
 once; that one leaves the models in `%USERPROFILE%\.cache\huggingface\hub` (Kitshot's are the

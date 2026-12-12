@@ -8,9 +8,12 @@ the low preset, which one Undo puts back.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
+import sys
+import textwrap
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -21,7 +24,7 @@ import pytest
 from factories import player, snapshot
 from fastapi.testclient import TestClient
 from support.config import old_style
-from support.web import client_for, fake_worker
+from support.web import KOREAN_WINDOWS, client_for, fake_worker
 
 from kitshot.core.records import Snapshot
 from kitshot.persistence import db, masks
@@ -30,7 +33,14 @@ from kitshot.runtime.sync_service import SyncService
 from kitshot.runtime.worker_service import WorkerService
 from kitshot.setup import models
 from kitshot.setup.hardware import Hardware
-from kitshot.setup.models import DownloadStatus, HubCache, files_for
+from kitshot.setup.models import (
+    ConfiguredModelsStatus,
+    DownloadStatus,
+    HubCache,
+    ModelDownload,
+    ModelsStatus,
+    files_for,
+)
 
 GIB = 2**30
 
@@ -58,14 +68,33 @@ class Download:
     started: int = 0
     now: DownloadStatus = field(default_factory=DownloadStatus)
     models: list[str] = field(default_factory=list)
-    """The model of each download started."""
+    """The single model of each single-model or cutout download."""
+    plans: list[ModelsStatus | ConfiguredModelsStatus] = field(default_factory=list)
 
     def start(self, model: str) -> bool:
+        return self._start((model,), 1000, 3)
+
+    def start_approved(self, snapshot: ModelsStatus | ConfiguredModelsStatus) -> bool:
+        keys = (
+            snapshot.active_models
+            if isinstance(snapshot, ConfiguredModelsStatus)
+            else (snapshot.model,)
+        )
+        if not self._start(keys, snapshot.missing_bytes, len(snapshot.missing)):
+            return False
+        self.plans.append(snapshot)
+        return True
+
+    def _start(self, keys: tuple[str, ...], total: int, files: int) -> bool:
         if self.now.running:
             return False
         self.started += 1
-        self.models.append(model)
-        self.now = DownloadStatus(running=True, model=model, total_bytes=1000, files=3)
+        model = keys[0] if len(keys) == 1 else None
+        if model is not None:
+            self.models.append(model)
+        self.now = DownloadStatus(
+            running=True, model=model, model_keys=keys, total_bytes=total, files=files
+        )
         return True
 
     def status(self) -> DownloadStatus:
@@ -127,7 +156,7 @@ def make_env(
     tmp: Path,
     *,
     models_status: Callable[[str], models.ModelsStatus] | None = None,
-    download: Download | None = None,
+    download: Download | ModelDownload | None = None,
     card: Hardware | None = None,
     browse: Callable[[str | None], str | None] | None = None,
 ) -> Env:
@@ -308,8 +337,17 @@ def test_browse_where_no_dialog_can_open(env: Env) -> None:
 # --- 10b: the models --------------------------------------------------------------------------
 
 
-def test_missing_models_ask_for_one_confirmation(tmp_path: Path) -> None:
+def download_confirmation(page: str) -> dict[str, str]:
+    match = re.search(r'name="download_token" value="([0-9a-f]{64})"', page)
+    assert match is not None
+    return {"confirm": "download", "download_token": match.group(1)}
+
+
+def test_missing_models_ask_for_one_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     hub = HubCache(tmp_path / "hub")
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
     download = Download()
     folder = fm27(tmp_path)
     env = make_env(tmp_path, models_status=lambda m: models.status(m, hub), download=download)
@@ -319,14 +357,22 @@ def test_missing_models_ask_for_one_confirmation(tmp_path: Path) -> None:
     text = env.client.get("/").text
     assert "<strong>Picture models</strong>" in text and "Download 11.6 GB" in text
     assert str(hub.root) in text and "Free space there" in text
-    assert "the models are not downloaded yet (11.6 GB)" in env.client.get("/players").text
+    assert (
+        "Model files are missing for Animagine XL 4.0 (11.6 GB)" in env.client.get("/players").text
+    )
     # Nothing starts without the confirmation (AGENTS.md hard rule 4).
     text = env.follow(env.client.post("/setup/models", data={}))
     assert "Not downloaded" in text and download.started == 0
-    assert 'name="model" value="animagine"' in env.client.get("/").text
-    yes = {"confirm": "download", "model": "animagine"}
+    assert 'name="model" value="animagine"' not in text
+    yes = download_confirmation(text)
+    csrf = env.client.headers.pop("X-CSRF-Token")
+    assert env.client.post("/setup/models", data=yes).status_code == 403
+    env.client.headers["X-CSRF-Token"] = csrf
+    assert download.started == 0
     text = env.follow(env.client.post("/setup/models", data=yes))
     assert "Downloading the models (11.6 GB)" in text and download.models == ["animagine"]
+    [snapshot] = download.plans
+    assert snapshot.missing == files_for("animagine") and snapshot.cache == hub.root
     assert "<progress" in env.client.get("/status").text
     text = env.follow(env.client.post("/setup/models", data=yes))
     assert "running already" in text and download.started == 1
@@ -346,15 +392,19 @@ def test_missing_models_ask_for_one_confirmation(tmp_path: Path) -> None:
 
 
 def test_not_enough_space_disables_the_download(tmp_path: Path) -> None:
-    def short(model: str) -> models.ModelsStatus:
+    space = 10**12
+
+    def available(model: str) -> models.ModelsStatus:
         files = files_for(model)
-        return models.ModelsStatus(model, tmp_path, files, files, free_bytes=10**9)
+        return models.ModelsStatus(model, tmp_path, files, files, free_bytes=space)
 
     download = Download()
-    env = make_env(tmp_path, models_status=short, download=download)
+    env = make_env(tmp_path, models_status=available, download=download)
+    yes = download_confirmation(env.client.get("/status").text)
+    space = 10**9  # changed after the page was rendered, while the manifest stays the same
     text = env.client.get("/status").text
     assert "Not enough free space" in text and "disabled" in text
-    yes = {"confirm": "download", "model": "animagine"}
+    assert download_confirmation(text) == yes
     text = env.follow(env.client.post("/setup/models", data=yes))
     assert "Not enough free space" in text and download.started == 0
 
@@ -431,13 +481,14 @@ def test_cutout_requires_separate_download_and_batch_actions(tmp_path: Path) -> 
 
 def test_only_the_selected_models_files_are_offered(tmp_path: Path) -> None:
     """Phase 15e: with Animagine's files here, choosing RealVisXL offers its files alone; the
-    confirmation names the model shown, and a model changed meanwhile is not downloaded."""
+    confirmation binds the model shown, so a changed model needs a fresh confirmation."""
     hub = HubCache(tmp_path / "hub")
-    put_files(hub, "animagine")
     download = Download()
     env = make_env(tmp_path, models_status=lambda m: models.status(m, hub), download=download)
     env.follow(env.client.post("/setup/folder", data={"folder": str(fm27(tmp_path)), "next": "/"}))
     env.syncer.join(10)
+    old = download_confirmation(env.client.get("/status").text)
+    put_files(hub, "animagine")
     text = env.client.get("/status").text
     assert re.search(r"<strong>Picture models</strong>\s*Downloaded\.", text)  # all here
     assert "Set up:" not in env.client.get("/players").text
@@ -448,22 +499,224 @@ def test_only_the_selected_models_files_are_offered(tmp_path: Path) -> None:
     assert "<strong>Picture models</strong>" in text and "Download 6.9 GB" in text
     assert "SG161222/RealVisXL_V5.0" in text and "RealVisXL V5.0, the image model" in text
     assert "h94/IP-Adapter" not in text and "The rest is here already." in text
-    assert 'name="model" value="realvis"' in text
-    assert "the models are not downloaded yet (6.9 GB)" in env.client.get("/players").text
+    yes = download_confirmation(text)
+    assert yes != old
+    assert "Model files are missing for RealVisXL V5.0 (6.9 GB)" in env.client.get("/players").text
 
-    # A page shown before the model was changed: its size was another model's.
-    old = {"confirm": "download", "model": "animagine"}
-    text = env.follow(env.client.post("/setup/models", data=old))
-    assert "The model was changed in Settings" in text and download.started == 0
-    text = env.follow(env.client.post("/setup/models", data={"confirm": "download"}))
-    assert "The model was changed in Settings" in text and download.started == 0
-    yes = {"confirm": "download", "model": "realvis"}
+    # The old tab, an absent token and tampered tokens cannot start a transfer.
+    for rejected in (
+        old,
+        {"confirm": "download"},
+        {**yes, "download_token": "0" * 64},
+        {**yes, "download_token": "한" * 64},
+    ):
+        text = env.follow(env.client.post("/setup/models", data=rejected))
+        assert "Review the current download details on the dashboard and confirm again." in text
+        assert download.started == 0
     text = env.follow(env.client.post("/setup/models", data=yes))
     assert "Downloading the models (6.9 GB)" in text and download.models == ["realvis"]
+    [snapshot] = download.plans
+    assert snapshot.missing == tuple(f for f in files_for("realvis") if f.repo == models.REALVIS)
+    assert snapshot.cache == hub.root
 
     set_overrides(conn, {"style.model": "animagine"}, env.config)
     conn.close()
     assert "Set up:" not in env.client.get("/players").text  # back to the model that is here
+
+
+@pytest.mark.parametrize(
+    ("staff", "changes"),
+    [
+        ("animagine", {"style.staff_model": "realvis", "style.journalist_model": "animagine"}),
+        ("same", {"style.staff_model": "animagine"}),
+    ],
+    ids=["swap_with_same_active_keys", "equivalent_explicit_pin"],
+)
+def test_download_confirmation_detects_raw_role_changes_with_the_same_model_set(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    staff: str,
+    changes: dict[str, str],
+) -> None:
+    hub = HubCache(tmp_path / "hub")
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    download = Download()
+    env = make_env(tmp_path, models_status=lambda m: models.status(m, hub), download=download)
+    with closing(env.conn()) as conn:
+        before = set_overrides(
+            conn, {"style.staff_model": staff, "style.journalist_model": "realvis"}, env.config
+        )
+        old = download_confirmation(env.client.get("/status").text)
+        after = set_overrides(conn, changes, env.config)
+    assert models.status_for_style(before.style, hub) == models.status_for_style(after.style, hub)
+    text = env.follow(env.client.post("/setup/models", data=old))
+    assert "Review the current download details on the dashboard and confirm again." in text
+    assert download.started == 0
+    new = download_confirmation(text)
+    assert old != new
+    env.follow(env.client.post("/setup/models", data=new))
+    assert download.started == 1 and download.now.model_keys == ("animagine", "realvis")
+
+
+def test_dashboard_names_missing_secondary_models_and_separates_cutout_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = HubCache(tmp_path / "hub")
+    put_files(hub, "realvis")
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    download = Download()
+    env = make_env(tmp_path, models_status=lambda m: models.status(m, hub), download=download)
+    env.follow(env.client.post("/setup/folder", data={"folder": str(fm27(tmp_path)), "next": "/"}))
+    env.syncer.join(10)
+    with closing(env.conn()) as conn:
+        set_overrides(
+            conn,
+            {
+                "style.model": "realvis",
+                "style.staff_model": "animagine",
+                "style.journalist_model": "zimage_turbo",
+                "staff.enabled": False,
+                "media.journalists": False,
+            },
+            env.config,
+        )
+    page = env.client.get("/status").text
+    confirmation = download_confirmation(page)
+    assert "Download all missing files (39.8 GB)" in page
+    assert (
+        "Kitshot needs 39.8 GB from Hugging Face to set up Animagine XL 4.0, Z-Image-Turbo." in page
+    )
+    assert "h94/IP-Adapter" not in page
+    assert (
+        "Model files are missing for Animagine XL 4.0, Z-Image-Turbo (39.8 GB)"
+        in env.client.get("/players").text
+    )
+    korean = env.client.get("/status", headers=KOREAN_WINDOWS).text
+    assert "누락된 파일 모두 내려받기 (39.8 GB)" in korean
+    assert "Animagine XL 4.0, Z-Image-Turbo에 필요한 모델 파일" in korean
+
+    download.now = DownloadStatus(
+        running=True,
+        model=masks.MODEL,
+        index=1,
+        files=1,
+        current="cutout weights",
+        error="a cutout-only problem",
+    )
+    page = env.client.get("/status").text
+    assert (
+        "cutout weights" not in page
+        and "a cutout-only problem" not in page
+        and "<progress" not in page
+    )
+    assert "The download is running already" in page and "disabled" in page
+    text = env.follow(env.client.post("/setup/models", data=confirmation))
+    assert "The download is running already" in text and download.started == 0
+
+    download.now = DownloadStatus()
+    env.follow(env.client.post("/setup/models", data=confirmation))
+    [plan] = download.plans
+    assert isinstance(plan, ConfiguredModelsStatus)
+    assert plan.missing_models == ("animagine", "zimage_turbo")
+    assert plan.missing_bytes == 39_789_493_345 and len(plan.missing) == 36
+    download.now.current = plan.missing[8].label
+    download.now.index = 9
+    download.now.done_bytes = (plan.missing_bytes + 3) // 4
+    page = env.client.get("/status").text
+    assert "Downloading file 9 of 36" in page and 'value="25"' in page
+    assert "9.9 GB of 39.8 GB" in page and download.now.current in page
+
+
+def test_dashboard_confirmed_batch_uses_one_child_and_retries_only_the_remainder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = HubCache(tmp_path / "hub")
+    put_files(hub, "realvis")
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    trace = tmp_path / "transfers.jsonl"
+    interrupted = tmp_path / "interrupted"
+    command = tmp_path / "fake_fetch.py"
+    command.write_text(
+        textwrap.dedent(f"""
+        import json, os, sys
+        from pathlib import Path
+        from kitshot.cli import main
+        from kitshot.setup import model_download, models
+
+        trace = Path({str(trace)!r})
+        marker = Path({str(interrupted)!r})
+        os.environ['HF_HUB_OFFLINE'] = '1'
+        cache = models.HubCache(models.hub_cache_root())
+        calls = 0
+        def record(value):
+            with trace.open('a', encoding='utf-8') as stream:
+                print(json.dumps(value), file=stream)
+        def fetch(f, progress):
+            global calls
+            calls += 1
+            if calls == 2 and not marker.exists():
+                marker.touch()
+                raise ConnectionError('fake transfer interrupted')
+            repo = cache.repo_dir(f.repo)
+            target = repo / 'snapshots' / 'c0' / f.filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b'x')
+            (repo / 'refs').mkdir(exist_ok=True)
+            (repo / 'refs' / 'main').write_text('c0', encoding='utf-8')
+            record(f.label)
+        model_download.hf_fetch = fetch
+        models.free_space = lambda _: 10**12
+        record(sys.argv[1:])
+        sys.exit(main(['models', '--child', *sys.argv[1:]], out=sys.stdout))
+        """),
+        encoding="utf-8",
+    )
+    wakes: list[bool] = []
+    download = ModelDownload(
+        [sys.executable, str(command)],
+        cache_dir=lambda: tmp_path,
+        on_done=lambda: wakes.append(True),
+    )
+    env = make_env(tmp_path, models_status=lambda m: models.status(m, hub), download=download)
+    with closing(env.conn()) as conn:
+        settings = set_overrides(
+            conn,
+            {
+                "style.model": "realvis",
+                "style.staff_model": "animagine",
+                "style.journalist_model": "zimage_turbo",
+            },
+            env.config,
+        )
+    shown = models.status_for_style(settings.style, hub)
+    approval = download_confirmation(env.client.get("/status").text)
+    assert env.client.post("/setup/models", data=approval).status_code == 303
+    download.join(10)
+    assert not download.status().running and not download.status().finished
+    assert "fake transfer interrupted" in (download.status().error or "") and wakes == [True]
+    assert hub.has(shown.missing[0]) and not hub.has(shown.missing[1])
+
+    stale = env.follow(env.client.post("/setup/models", data=approval))
+    assert "Review the current download details on the dashboard" in stale
+    assert len(trace.read_text(encoding="utf-8").splitlines()) == 2
+    retry = download_confirmation(stale)
+    assert retry != approval
+    assert env.client.post("/setup/models", data=retry).status_code == 303
+    download.join(10)
+    assert download.status().finished and wakes == [True, True]
+    assert download.status().files == len(shown.missing) - 1
+    page = env.client.get("/status").text
+    assert "Downloaded." in page and models.status_for_style(settings.style, hub).ready
+
+    transfers = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+    commands = [entry for entry in transfers if isinstance(entry, list)]
+    assert len(commands) == 2 and all(
+        entry[-4:] == ["--child-models", "realvis", "animagine", "zimage_turbo"]
+        for entry in commands
+    )
+    assert [entry for entry in transfers if isinstance(entry, str)] == [
+        f.label for f in shown.missing
+    ]
 
 
 def test_without_a_gpu_worker_the_models_are_not_part_of_the_setup(env: Env) -> None:

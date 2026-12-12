@@ -3,31 +3,34 @@
 Rendering stays offline; only `kitshot models --child` clears the offline flags. The child emits
 JSON lines on stdout: plan, current file, byte progress and completion or error.
 
-The caller must obtain consent in the UI or CLI (including `--yes`) before starting a download,
-for the model it names. Finished files are skipped. After an interruption the Hub starts a fresh
-temporary file for each missing file.
+The UI or CLI obtains consent for a cache destination and a set of missing files. The child
+reconstructs the catalog from the named model keys and verifies that plan before transfer.
+After an interruption the Hub starts a fresh temporary file for each missing file.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
+from kitshot.core.settings_values import CUTOUT_MODEL
 from kitshot.platform import procs
 from kitshot.platform.pipes import JsonWriter, drain_lines
-from kitshot.setup.model_catalog import ModelFile, files_for, gigabytes, missing, total_size
+from kitshot.setup.model_catalog import ModelFile, files_for_models, gigabytes, missing, total_size
 
 if TYPE_CHECKING:
-    from kitshot.setup.models import HubCache
+    from kitshot.setup.models import ConfiguredModelsStatus, HubCache, ModelsStatus
 
 logger = logging.getLogger("kitshot")
 
@@ -95,6 +98,26 @@ def _missing_after_download(cache: HubCache, files: Sequence[ModelFile]) -> list
     return left
 
 
+class DownloadPlanChanged(ValueError):
+    """The approved files or destination cannot be used for this transfer."""
+
+
+def approved_files(model_keys: Sequence[str]) -> tuple[ModelFile, ...]:
+    """Reconstruct an approved plan from catalog keys only."""
+    if not model_keys or len(set(model_keys)) != len(model_keys):
+        raise ValueError("the download needs distinct model keys")
+    if len(model_keys) > 1 and CUTOUT_MODEL in model_keys:
+        raise ValueError("background removal files require a separate download")
+    return files_for_models(model_keys)
+
+
+def manifest_id(root: Path, files: Sequence[ModelFile]) -> str:
+    """Identify the approved destination and missing descriptors across the child boundary."""
+    payload = {"version": 1, "cache": str(root.absolute()), "files": [asdict(f) for f in files]}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def run_child(
     out: TextIO,
     *,
@@ -102,10 +125,9 @@ def run_child(
     cache: HubCache | None = None,
     fetch: Callable[[ModelFile], None] | None = None,
     interval: float = PROGRESS_SECONDS,
+    approved_manifest: str | None = None,
 ) -> int:
-    """`kitshot models --child --model KEY`: download what is missing of `files` (that model's
-    list), one file at a time, telling the parent on `out`. Returns the exit code: 0 when every
-    file is there, 1 otherwise."""
+    """Download the catalog's missing files serially after verifying any approved plan."""
     if cache is None:
         from kitshot.setup.models import HubCache, hub_cache_root
 
@@ -117,6 +139,26 @@ def run_child(
 
     todo = missing(files, cache.has)
     total = total_size(todo)
+    if approved_manifest is not None:
+        from kitshot.setup.models import SPACE_MARGIN, free_space
+
+        if manifest_id(cache.root, todo) != approved_manifest:
+            send(
+                {
+                    "type": "error",
+                    "message": "the model files or cache changed; check the download again",
+                }
+            )
+            return 1
+        free = free_space(cache.root)
+        if todo and free is not None and free < total + SPACE_MARGIN:
+            send(
+                {
+                    "type": "error",
+                    "message": f"not enough free space for {gigabytes(total)} in {cache.root}",
+                }
+            )
+            return 1
     send({"type": "plan", "files": len(todo), "bytes": total})
     finished = 0
     last_report = 0.0
@@ -139,9 +181,12 @@ def run_child(
             send({"type": "progress", "done": finished})
 
         left = _missing_after_download(cache, files)
-        if left:
+        # A Hub reference change can make a previously cached file disappear during a fetch.
+        approved = set(todo)
+        retry = [f for f in left if f in approved]
+        if retry:
             retry_fetch = hf_fetch if fetch is None else fetch
-            for f in left:
+            for f in retry:
                 if not cache.has(f):
                     logger.warning("Retrying missing model file %s", f.label)
                     retry_fetch(f)
@@ -159,9 +204,7 @@ def run_child(
 
 
 def child_command(program: Sequence[str] | None = None, config: Path | None = None) -> list[str]:
-    """The command line that starts the download process: this Python, unless `program`, with
-    the parent's defaults file, so the child reads the same model folder (FEAT-015).
-    `ModelDownload.start` adds `--model KEY`."""
+    """The download child entry point. The controller supplies the keys and cache environment."""
     return procs.cli_command(program, "models", "--child", config=config)
 
 
@@ -169,7 +212,7 @@ def child_command(program: Sequence[str] | None = None, config: Path | None = No
 class DownloadStatus:
     running: bool = False
     model: str | None = None
-    """The `style.model` key whose files are (or were last) being downloaded."""
+    """The key for a single-model transfer, including the optional cutout model."""
     started: str | None = None
     done_bytes: int = 0
     total_bytes: int = 0
@@ -180,6 +223,8 @@ class DownloadStatus:
     finished: bool = False
     """The last download ended with every file there."""
     log: list[str] = field(default_factory=list)
+    model_keys: tuple[str, ...] = ()
+    """The ordered keys for the active or most recent transfer."""
 
     @property
     def percent(self) -> int:
@@ -191,8 +236,7 @@ class DownloadStatus:
 
 
 class ModelDownload:
-    """The parent's side of the download: starts `kitshot models --child --model KEY`, reads
-    its messages, keeps the status for the dashboard. One download at a time."""
+    """Start one download child and keep aggregate progress for the dashboard."""
 
     def __init__(
         self,
@@ -211,6 +255,7 @@ class ModelDownload:
         """The model folder (FEAT-015), asked again for each download; None: the
         environment's Hugging Face cache."""
         self._lock = threading.Lock()
+        self._operations = threading.Lock()
         self._status = DownloadStatus()
         self._child: subprocess.Popen[str] | None = None
         self._stopping = False
@@ -221,27 +266,80 @@ class ModelDownload:
             s = self._status
             return DownloadStatus(**{**vars(s), "log": list(s.log)})
 
+    @contextmanager
+    def idle_guard(self) -> Iterator[bool]:
+        """Exclude download starts while an idle cache operation is in progress."""
+        with self._operations:
+            with self._lock:
+                idle = not self._status.running
+            yield idle
+
     def start(self, model: str) -> bool:
-        """Start downloading the files of `model` (a `style.model` key, the one the user agreed
-        to) in the background; False if a download is running already."""
-        files_for(model)  # a model with no list is refused before anything starts
-        with self._lock:
-            if self._status.running:
-                return False
-            self._status = DownloadStatus(
-                running=True, model=model, started=datetime.now().strftime("%H:%M:%S")
-            )
-            self._stopping = False
-        command = [*self._command, "--model", model]
-        self._thread = threading.Thread(
-            target=self._run, args=(command,), name="kitshot-models", daemon=True
+        """Start a single-model transfer for legacy callers that obtain consent separately."""
+        return self._start((model,))
+
+    def start_approved(self, snapshot: ModelsStatus | ConfiguredModelsStatus) -> bool:
+        """Start the approved snapshot, or return False while a transfer is running.
+
+        A changed cache raises DownloadPlanChanged. The child rechecks files and disk space.
+        """
+        from kitshot.setup.models import ConfiguredModelsStatus
+
+        keys = (
+            snapshot.active_models
+            if isinstance(snapshot, ConfiguredModelsStatus)
+            else (snapshot.model,)
         )
-        self._thread.start()
+        return self._start(keys, snapshot)
+
+    def _start(
+        self, keys: tuple[str, ...], snapshot: ModelsStatus | ConfiguredModelsStatus | None = None
+    ) -> bool:
+        from kitshot.setup.models import hub_cache_root
+
+        approved_files(keys)  # refuse invalid keys before starting a process
+        with self.idle_guard() as idle:
+            if not idle:
+                return False
+            try:
+                env = self._child_env()
+            except (OSError, ValueError) as exc:
+                raise DownloadPlanChanged(
+                    "the model cache could not be checked; check the download again"
+                ) from exc
+            command = list(self._command)
+            if snapshot is not None:
+                root = snapshot.cache.absolute()
+                if hub_cache_root(env).absolute() != root:
+                    raise DownloadPlanChanged("the model cache changed; check the download again")
+                env["HF_HUB_CACHE"] = str(root)
+                command.extend(("--approved-manifest", manifest_id(root, snapshot.missing)))
+            else:
+                command.append("--frozen-cache")
+            model = keys[0] if len(keys) == 1 else None
+            command.extend(("--model", model) if model is not None else ("--child-models", *keys))
+            with self._lock:
+                self._status = DownloadStatus(
+                    running=True,
+                    model=model,
+                    model_keys=keys,
+                    started=datetime.now().strftime("%H:%M:%S"),
+                )
+                self._stopping = False
+                self._thread = threading.Thread(
+                    target=self._run,
+                    args=(command, env, snapshot is not None),
+                    name="kitshot-models",
+                    daemon=True,
+                )
+                self._thread.start()
         return True
 
     def join(self, timeout: float | None = None) -> None:
-        if self._thread is not None:
-            self._thread.join(timeout)
+        with self._lock:
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
 
     def stop(self) -> None:
         """End a running download on Quit. Completed files are reused on retry."""
@@ -279,16 +377,17 @@ class ModelDownload:
         folder = self._cache_dir() if self._cache_dir is not None else None
         return child_env(cache_env(folder, self._env))
 
-    def _run(self, command: list[str]) -> None:
+    def _run(self, command: list[str], env: dict[str, str], require_done: bool) -> None:
         try:
             child = procs.popen_json(
                 command,
                 detached=False,
                 stdin=subprocess.DEVNULL,
-                env=self._child_env(),
+                env=env,
             )
-        except Exception as exc:  # noqa: BLE001 - an unreadable folder setting too
+        except Exception as exc:  # noqa: BLE001 - report the child launch failure
             self._update(running=False, error=f"the download could not be started: {exc}")
+            self._on_done()
             return
         with self._lock:
             self._child = child
@@ -324,20 +423,32 @@ class ModelDownload:
         with self._lock:
             self._child = None
             s = self._status
-            if code != 0 and not s.error:
-                last = tail[-1] if tail else f"exit code {code}"
-                s.error = f"the download stopped ({last})"
+            if code != 0:
+                s.finished = False
+                if not s.error:
+                    last = tail[-1] if tail else f"exit code {code}"
+                    s.error = f"the download stopped ({last})"
+            elif require_done and not s.finished and not s.error:
+                s.error = "the download exited without reporting completion"
             s.running = False
             s.log = tail[-5:]
         self._on_done()
 
 
 def wait_and_print(
-    download: ModelDownload, model: str, out: TextIO, *, every: float = 2.0
+    download: ModelDownload,
+    plan: str | ModelsStatus | ConfiguredModelsStatus,
+    out: TextIO,
+    *,
+    every: float = 2.0,
 ) -> DownloadStatus:
-    """`kitshot models --download`: start it for `model` and print its progress until it
-    ends."""
-    download.start(model)
+    """Start the download and print aggregate progress until it ends."""
+    try:
+        started = download.start(plan) if isinstance(plan, str) else download.start_approved(plan)
+    except DownloadPlanChanged as exc:
+        return DownloadStatus(error=str(exc))
+    if not started:
+        return DownloadStatus(error="another model download is already running")
     shown = None
     while True:
         s = download.status()

@@ -73,10 +73,18 @@ def uses_reference(
     kind: str, person: Mapping[str, Any], settings: Settings, current: Mapping[str, Any] | None
 ) -> bool:
     """Whether the job can use the current master as a reference."""
+    if person.get("drafts") is not None:
+        return False
+    if reference_scale(kind, bool(person["at_my_club"]), settings.reference) is None:
+        return False
+    model_key = settings.style.model_for(
+        staff=bool(person["is_staff"]), media_role=person["media_role"]
+    )
     return (
-        not person.get("drafts")
-        and reference_scale(kind, bool(person["at_my_club"]), settings.reference) is not None
-        and reference_problem(settings, current, gender=portrait_gender(person, settings)) is None
+        reference_problem(
+            settings, current, gender=portrait_gender(person, settings), model_key=model_key
+        )
+        is None
     )
 
 

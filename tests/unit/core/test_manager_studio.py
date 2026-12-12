@@ -35,6 +35,31 @@ def test_gender_and_prompt():
     assert StudioSettings("unknown", " 은빛  단추 ") == StudioSettings(None, "은빛 단추")
 
 
+@pytest.mark.parametrize(
+    ("players", "staff", "effective", "prefix", "negative"),
+    [
+        ("animagine", "same", "animagine", "1girl, safe, solo", True),
+        ("animagine", "realvis", "realvis", "Professional studio photograph", True),
+        ("realvis", "zimage_turbo", "zimage_turbo", "Professional studio photograph", False),
+        ("realvis", "animagine", "animagine", "1girl, safe, solo", True),
+    ],
+)
+def test_manager_prompt_uses_the_effective_staff_model(players, staff, effective, prefix, negative):
+    style = StyleSettings(players, staff_model=staff, journalist_model="zimage_turbo")
+    mixed = manager_prompt.assemble(style, "woman", "small freckles", "silver coat")
+    single = manager_prompt.assemble(
+        StyleSettings(effective), "woman", "small freckles", "silver coat"
+    )
+    assert mixed == single
+    assert mixed.positive.startswith(prefix)
+    assert bool(mixed.negative) == negative
+    changed = replace(style, model="realvis", staff_model="realvis")
+    frozen = manager_prompt.assemble(
+        changed, "woman", "small freckles", "silver coat", model_key=effective
+    )
+    assert frozen == mixed
+
+
 def test_presets_and_colour_tokens():
     assert [p.id for p in BUILTIN_PRESETS] == [
         "auto",
