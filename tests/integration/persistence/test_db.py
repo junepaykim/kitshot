@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from fixtures.db.schema_v20 import SCHEMA_V20, SCHEMA_V22, normalized_sql
+from fixtures.db.schema_v20 import SCHEMA_V20, SCHEMA_V22, SCHEMA_V36, normalized_sql
 from fixtures.db.v18 import install_v18
 
 from kitshot.persistence import db, jobs
@@ -527,3 +527,52 @@ def test_with_nothing_to_rename_a_connection_writes_nothing(tmp_path: Path) -> N
         writer.execute("ROLLBACK")
         writer.close()
         reader.close()
+
+
+def test_upgrade_from_36_preserves_current_pictures_and_populates_live_indexes(tmp_path: Path):
+    path = tmp_path / "schema36.db"
+    insert_image = """INSERT INTO images(career_id, unique_id, version, reason, group_name, model,
+                      prompt, negative_prompt, seed, is_current, created_at, storage_state)
+                      VALUES (1, ?, ?, 'initial', 'a', '', '', '', 0, ?, '', ?)"""
+    with closing(sqlite3.connect(path)) as old:
+        old.executescript(SCHEMA_V36)
+        old.execute("PRAGMA user_version=36")
+        old.execute("""INSERT INTO portrait_retention_backfill VALUES (1, 'done', NULL, '{}')""")
+        old.execute("""INSERT INTO careers(id, key, display_name, fingerprint, created_at, updated_at)
+                       VALUES (1, 'one', 'First', '[]', '', '')""")
+        old.executemany(insert_image, [(1, 1, 1, "full"), (2, 1, 1, "purged"), (1, 2, 0, "full")])
+        old.execute("""INSERT INTO players(career_id, unique_id, name, ca, is_newgen, in_scope,
+                    at_my_club, in_my_league, in_continental, academy, is_staff, staff_job)
+                    VALUES (1,7,'Manager',100,0,1,0,0,0,0,1,'manager (you)')""")
+        old.commit()
+
+    with closing(db.connect(path)) as conn:
+        assert db.schema_version(conn) == db.LATEST_VERSION
+        assert list(
+            map(
+                tuple,
+                conn.execute(
+                    "SELECT unique_id, version, is_current, storage_state FROM images ORDER BY id"
+                ),
+            )
+        ) == [(1, 1, 1, "full"), (2, 1, 1, "purged"), (1, 2, 0, "full")]
+        assert (
+            conn.execute(
+                "SELECT unique_id FROM players INDEXED BY players_present_staff "
+                "WHERE present=1 AND is_staff=1 AND career_id=1"
+            ).fetchone()[0]
+            == 7
+        )
+        row = conn.execute(
+            "SELECT MAX(id), COUNT(*), TOTAL(id) FROM images "
+            "INDEXED BY images_visible_current WHERE is_current=1 AND storage_state!='purged'"
+        ).fetchone()
+        assert tuple(row) == (1, 1, 1.0)
+        # The older unique index still protects every current image, even one already purged.
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(insert_image, (2, 2, 1, "full"))
+        schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+
+    with closing(db.connect(path)) as reopened:
+        assert reopened.execute("PRAGMA schema_version").fetchone()[0] == schema_cookie
+        assert reopened.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

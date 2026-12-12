@@ -486,7 +486,7 @@ def human_managers(
         " j.manual AS job_manual, (SELECT last.status FROM jobs last"
         " WHERE last.career_id=p.career_id AND last.unique_id=p.unique_id"
         f" AND {current_job_sql('last')} ORDER BY last.id DESC LIMIT 1) IS 'failed' AS latest_failed"
-        " FROM players p"
+        " FROM players p INDEXED BY players_present_staff"
         + _JOINS["c"]
         + _JOINS["cp"]
         + _JOINS["j"]

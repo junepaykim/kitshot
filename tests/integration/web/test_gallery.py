@@ -434,3 +434,28 @@ def test_quick_actions_come_with_the_wall_and_keep_through_live_updates(env: Env
     assert "focused.focus({ preventScroll: true })" in live_js
     style = env.client.get(re.search(r'href="(/static/style.css[^"]*)"', page)[1]).text
     assert ".thumb-frame:hover .thumb-acts, .thumb-acts:focus-within { opacity: 1; }" in style
+
+
+def test_gallery_selection_and_review_writes_reach_live_status(env: Env) -> None:
+    env.draw(4)
+    ctx = AppContext(env.db_path, env.config, env.worker)
+    with closing(env.conn()) as conn:
+        initial = live.snapshot(ctx, conn)
+        wall = env.client.get("/gallery").text
+        assert "4 pictures" in wall and "Mine Alpha" in cards(wall)
+        career = db.active_career_id(conn)
+        result = env.client.post(
+            "/players/1001/flag", data={"career_id": career}, headers=BY_SCRIPT
+        )
+        assert result.json()["ok"]
+        flagged = live.snapshot(ctx, conn)
+        assert flagged["status"]["review"] == 1
+        assert flagged["status"]["rev"] != initial["status"]["rev"]
+        assert "Mine Alpha" in env.client.get("/review").text
+        assert live.snapshot(ctx, conn)["status"]["review"] == 0
+        conn.execute("UPDATE images SET storage_state='purged' WHERE unique_id=1001")
+        after = live.snapshot(ctx, conn)
+        wall = env.client.get("/gallery").text
+        assert after["pictures"] != flagged["pictures"]
+        assert f'data-rev="{after["pictures"]["rev"]}"' in wall
+        assert "3 pictures" in wall and "Mine Alpha" not in cards(wall)

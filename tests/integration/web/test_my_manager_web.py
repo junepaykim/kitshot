@@ -1223,3 +1223,68 @@ def test_manager_keeps_queued_status_while_explaining_published_pack(world):
         assert "queued:" in html
         assert Translator("en")("manager.plugin.published") in html
         assert Translator("en")("manager.plugin.affected") in html
+
+
+def test_manager_selection_versions_and_staff_age_counts_survive_later_imports(world, client):
+    from collections import Counter
+
+    from factories import RIVAL
+
+    from kitshot.core.age import age_wording
+    from kitshot.web.settings_view import age_columns
+
+    conn, settings, career = world.conn, world.settings, world.career
+    directory = settings.paths.data_dir
+    world.image(3, held="locked")
+    world.image(1, current=True)
+    world.image(2, held="locked")
+
+    def check(career_id, expected_ids, own_staff_ages):
+        managers = club_queries.human_managers(conn, career_id, directory)
+        assert [m["unique_id"] for m in managers] == expected_ids
+        for uid in (UID, OTHER):
+            selected = club_queries.human_managers(conn, career_id, directory, uid=uid)
+            assert selected == [m for m in managers if m["unique_id"] == uid]
+        counts = age_columns(conn, settings, career_id)["staff"].cells
+        assert {look: cell.count for look, cell in counts.items() if cell.count} == Counter(
+            age_wording(age, "a", True, settings.age, staff=True) for age in own_staff_ages
+        )
+        return managers
+
+    cards = check(career.id, [OTHER, UID], [45, 45])
+    assert [draft["version"] for draft in cards[1]["drafts_tab"]] == [3, 2]
+    assert cards[1]["current"]["version"] == 1
+    assert "Alex Lee" in card(client.get("/manager").text, OTHER)
+
+    # A transferred human manager remains on My manager; only own-club staff contribute ages.
+    moved = staff_member(UID, name=NAME, human=True, club_id=RIVAL, age=54)
+    coach = staff_member(OTHER, name="Alex Lee", human=False, job="coach", age=25)
+    run_sync(conn, snapshot([player(1001)], staff=[moved, coach]), settings, save_file="career.fm")
+    check(career.id, [UID], [25])
+    assert NAME in card(client.get("/manager").text, UID)
+
+    other_career = run_sync(
+        conn,
+        snapshot(
+            [player(1002)],
+            career="second",
+            file_name="second.fm",
+            staff=[staff_member(OTHER, name="Second", human=True)],
+        ),
+        settings,
+        save_file="second.fm",
+        save_mtime=1900000000,
+    ).career
+    assert other_career.id != career.id
+    check(other_career.id, [OTHER], [45])
+    check(career.id, [UID], [25])
+    assert "Second" in card(client.get("/manager").text, OTHER)
+    run_sync(
+        conn,
+        snapshot([player(1002)], career="second", file_name="second.fm"),
+        settings,
+        save_file="second.fm",
+        save_mtime=1900000001,
+    )
+    check(other_career.id, [], [])
+    assert "The latest sync found no manager of yours." in client.get("/manager").text

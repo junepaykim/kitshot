@@ -46,6 +46,7 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
     """Fingerprint the card's stored state. Only the fragment verifies files and mappings."""
     if career_id is None:
         return _digest(None)
+    # Without statistics SQLite may prefer UID order and walk the entire career.
     sql = f"""
         SELECT p.unique_id, p.name, c.name, p.pin, j.id, j.status, j.revision, j.kind, j.manual,
                p.age, p.nation, p.female, p.fm_skin_tone, p.fm_hair_colour, p.club_id,
@@ -67,7 +68,7 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
                 AND last.unique_id=p.unique_id AND {current_job_sql("last")} ORDER BY last.id DESC LIMIT 1) IS 'failed',
                (SELECT value FROM settings WHERE key='staff.include_human_manager'),
                (SELECT value FROM settings WHERE key='staff.enabled')
-        FROM players p
+        FROM players p INDEXED BY players_present_staff
         LEFT JOIN clubs c ON c.career_id=p.career_id AND c.club_id=p.club_id
         LEFT JOIN jobs j ON j.career_id=p.career_id AND j.unique_id=p.unique_id
                         AND j.status IN ('queued', 'running')
@@ -159,7 +160,8 @@ def snapshot(
     # Any picture made, restored or removed changes the current set's sum of ids.
     current = list(
         conn.execute(
-            "SELECT MAX(id), COUNT(*), TOTAL(id) FROM images WHERE is_current = 1 AND storage_state!='purged'"
+            "SELECT MAX(id), COUNT(*), TOTAL(id) FROM images INDEXED BY images_visible_current"
+            " WHERE is_current = 1 AND storage_state!='purged'"
         ).fetchone()
     )
     if career:

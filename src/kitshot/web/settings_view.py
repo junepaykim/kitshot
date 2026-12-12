@@ -274,7 +274,8 @@ def _counts(
     journalists and press officers who get a picture (in a group)."""
     if table == "staff":
         rows = conn.execute(
-            "SELECT age, 'a' AS grp, 1 AS mine FROM players WHERE career_id = ? AND present = 1"
+            "SELECT age, 'a' AS grp, 1 AS mine FROM players INDEXED BY players_present_staff"
+            " WHERE career_id = ? AND present = 1"
             " AND is_staff = 1 AND at_my_club = 1",
             (career_id,),
         )

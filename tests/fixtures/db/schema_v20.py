@@ -457,7 +457,7 @@ CREATE TABLE portrait_retention_backfill (
 """
 )
 
-GOLDEN_SCHEMA = (
+SCHEMA_V36 = (
     SCHEMA_V32
     + """
 CREATE INDEX retention_master_namespace ON images(lower(replace(master_path,char(92),'/')))
@@ -518,5 +518,15 @@ ALTER TABLE portrait_cleanup_totals ADD COLUMN freed_bytes INTEGER NOT NULL DEFA
 ALTER TABLE portrait_cleanup_totals ADD COLUMN archive_bytes INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX retention_legacy_hold ON images(retention_owner)
     WHERE legacy_hold=1 AND storage_state='full';
+"""
+)
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V36
+    + """
+CREATE INDEX players_present_staff ON players(career_id,staff_job,unique_id)
+    WHERE present=1 AND is_staff=1;
+CREATE INDEX images_visible_current ON images(id)
+    WHERE is_current=1 AND storage_state!='purged';
 """
 )

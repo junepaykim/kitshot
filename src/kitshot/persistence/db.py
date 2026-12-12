@@ -21,7 +21,7 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 36
+LATEST_VERSION = 37
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BASELINE_V18 = """
@@ -591,6 +591,13 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
         ALTER TABLE portrait_cleanup_totals ADD COLUMN archive_bytes INTEGER NOT NULL DEFAULT 0;
         CREATE INDEX retention_legacy_hold ON images(retention_owner)
             WHERE legacy_hold=1 AND storage_state='full';
+    """,
+    # These narrow partial indexes support live reads even before the first sync has statistics.
+    37: """
+        CREATE INDEX players_present_staff ON players(career_id,staff_job,unique_id)
+            WHERE present=1 AND is_staff=1;
+        CREATE INDEX images_visible_current ON images(id)
+            WHERE is_current=1 AND storage_state!='purged';
     """,
 }
 
