@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import Future
 from typing import Any, TextIO
 
 from kitshot.desktop import startup_screen
@@ -309,6 +310,11 @@ class WindowProcess:
         self._lock = threading.Lock()
         self._writer = JsonWriter()
         self._child: subprocess.Popen[str] | None = None
+        self._opening = False
+        self._show_requested = False
+        self._launch_done = threading.Event()
+        self._launch_done.set()
+        self._exit_recorded = False
         self._started_at = 0.0
         self._quick_failures = 0
         self._closing = False
@@ -324,54 +330,165 @@ class WindowProcess:
 
     def start(self) -> None:
         """Start the window process (hidden or not, as asked)."""
-        self._spawn(self._hidden)
+        self._open(show=False)
+
+    def show(self) -> None:
+        """Restore the current window or start one visible replacement."""
+        self._open(show=True)
+
+    def _open(self, *, show: bool) -> None:
+        with self._lock:
+            if self._closing or not self.available:
+                return
+            if self._opening:
+                self._show_requested |= show
+                return
+            self._opening = True
+            self._show_requested = False
+            child = self._child
+
+        hidden = False
+        try:
+            if child is not None:
+                code = child.poll()
+                if code is None:
+                    if not show:
+                        hidden = True  # Another caller may request a restore before we return.
+                        return
+                    if self._send({"cmd": "show"}, child=child):
+                        return
+                    with self._lock:
+                        if self._closing:
+                            return  # Quit owns the graceful close and its deadline.
+                    # Its command pipe is unusable. Reap it before creating another window.
+                    child.kill()
+                    code = child.wait()
+                self._ended(child, code)
+            with self._lock:
+                if self._closing or not self.available:
+                    return
+                hidden = self._hidden and not (show or self._show_requested)
+                self._launch_done.clear()
+            try:
+                self._spawn(hidden)
+            finally:
+                self._launch_done.set()
+        finally:
+            with self._lock:
+                self._opening = False
+                restore = hidden and self._show_requested and not self._closing
+            if restore:
+                self.show()
 
     def _spawn(self, hidden: bool) -> None:
-        child = procs.popen_json(
-            self._command(self.url, hidden),
-            detached=True,  # Ctrl+C belongs to the app, which sends "close".
-        )
+        command = self._command(self.url, hidden)
+        with self._lock:
+            if self._closing or not self.available:
+                return
+        try:
+            child = procs.popen_json(command, detached=True)
+        except OSError as exc:
+            self._launch_done.set()  # A fallback callback may call Quit on this thread.
+            logger.warning("window: could not start its process: %s", exc)
+            with self._lock:
+                reason = self._quick_failure() if not self._closing else None
+            if reason:
+                self._notify_unavailable(reason)
+            return
+
         with self._lock:
             self._child = child
+            self._exit_recorded = False
+            self._writer = JsonWriter()
             self._started_at = self._clock()
             self.ready.clear()
             self.starts += 1
-        logger.info("window process %d started", child.pid)
-        threading.Thread(
-            target=self._read, args=(child,), name="kitshot-window-reader", daemon=True
-        ).start()
-        threading.Thread(
-            target=self._drain, args=(child,), name="kitshot-window-stderr", daemon=True
-        ).start()
-
-    def _send(self, message: dict[str, Any]) -> bool:
-        with self._lock:
-            child = self._child
-        if child is None or child.stdin is None or child.poll() is not None:
-            return False
-        try:
-            self._writer.send(child.stdin, message)
-        except (OSError, ValueError):
-            return False
-        return True
-
-    def show(self) -> None:
-        """Show the window; start its process again if it has ended."""
-        if not self.available or self._closing:
+            closing = self._closing
+        if closing:  # Quit reserved shutdown while Popen was in flight.
+            child.kill()
+            child.wait()
+            procs.close_streams(child.stdin, child.stdout, child.stderr)
             return
-        if not self._send({"cmd": "show"}):
-            logger.info("window process not running: starting it again")
-            self._spawn(False)
+        logger.info("window process %d started", child.pid)
+        try:
+            threading.Thread(
+                target=self._read, args=(child,), name="kitshot-window-reader", daemon=True
+            ).start()
+            threading.Thread(
+                target=self._drain, args=(child,), name="kitshot-window-stderr", daemon=True
+            ).start()
+        except RuntimeError:
+            child.kill()
+            self._ended(child, child.wait())
+            raise
+
+    def _send_async(
+        self,
+        message: dict[str, Any],
+        child: subprocess.Popen[str] | None = None,
+    ) -> Future[bool]:
+        result: Future[bool] = Future()
+        with self._lock:
+            if child is None:
+                child = self._child
+            if (
+                child is None
+                or child is not self._child
+                or child.stdin is None
+                or (self._closing and message["cmd"] != "close")
+            ):
+                result.set_result(False)
+                return result
+            stream, writer = child.stdin, self._writer
+        if child.poll() is not None:
+            result.set_result(False)
+            return result
+        # A child that stopped reading can fill its pipe. Keep Quit and dialog deadlines
+        # independent of a waiting write; killing that child releases its pipe writer.
+
+        def write() -> None:
+            try:
+                writer.send(stream, message)
+            except (OSError, ValueError):
+                result.set_result(False)
+            else:
+                result.set_result(True)
+
+        threading.Thread(target=write, name="kitshot-window-command", daemon=True).start()
+        return result
+
+    def _send(
+        self,
+        message: dict[str, Any],
+        *,
+        child: subprocess.Popen[str] | None = None,
+        timeout: float | None = None,
+    ) -> bool:
+        try:
+            return self._send_async(message, child).result(
+                CLOSE_SECONDS if timeout is None else timeout
+            )
+        except TimeoutError:
+            return False
 
     def browse(self, start: str | None, timeout: float = BROWSE_SECONDS) -> str | None:
         """The window's folder dialog: the folder chosen, or None."""
         ident = next(self._ids)
         done, answer = threading.Event(), [None]
         with self._lock:
-            self._answers[ident] = (done, answer)
-        try:
-            if not self._send({"cmd": "browse", "id": ident, "start": start}):
+            child = self._child
+            if self._closing or not self.available or child is None or self._exit_recorded:
                 return None
+            self._answers[ident] = (done, answer)
+
+        def sent(result: Future[bool]) -> None:
+            if not result.result():
+                done.set()
+
+        try:
+            self._send_async(
+                {"cmd": "browse", "id": ident, "start": start}, child
+            ).add_done_callback(sent)
             done.wait(timeout)
             return answer[0]
         finally:
@@ -380,20 +497,29 @@ class WindowProcess:
 
     def destroy(self, timeout: float = CLOSE_SECONDS) -> None:
         """Close the window for good (Quit): ask, wait, then end the process."""
-        self._closing = True
+        deadline = time.monotonic() + timeout
         with self._lock:
+            self._closing = True
+            self.ready.clear()
+            for done, _ in self._answers.values():
+                done.set()
             child = self._child
-        if child is None:
-            return
-        self._send({"cmd": "close"})
-        procs.close_streams(child.stdin)
-        procs.wait_or_kill(
-            child,
-            timeout=timeout,
-            on_timeout=lambda: logger.warning(
-                "window process %d did not close; ended it", child.pid
-            ),
-        )
+        if child is not None:
+            self._send({"cmd": "close"}, child=child, timeout=timeout)
+            procs.wait_or_kill(
+                child,
+                timeout=max(0.0, deadline - time.monotonic()),
+                on_timeout=lambda: logger.warning(
+                    "window process %d did not close; ended it", child.pid
+                ),
+            )
+            procs.close_streams(child.stdin)
+        if not self._launch_done.wait(max(0.0, deadline - time.monotonic())):
+            # Tray actions are daemon threads. Keep Python alive to reap a child whose OS
+            # handle has not returned from Popen yet, even after the UI's Quit deadline.
+            threading.Thread(
+                target=self._launch_done.wait, name="kitshot-window-reap", daemon=False
+            ).start()
 
     def _read(self, child: subprocess.Popen[str]) -> None:
         assert child.stdout is not None
@@ -403,52 +529,68 @@ class WindowProcess:
                 logger.info("window: %s", raw.rstrip())
                 continue
             try:
-                self._receive(message)
+                self._receive(child, message)
             except Exception as exc:  # noqa: BLE001 - a bad message must not end the reader
                 logger.warning("window process: bad message %r (%s)", raw[:200], exc)
         code = child.wait()
         logger.info("window process %d ended (exit code %s)", child.pid, code)
         self._ended(child, code)
 
-    def _receive(self, message: dict[str, Any]) -> None:
-        match message.get("type"):
-            case "ready":  # sent before the window starts: the failures are counted at the end
+    def _receive(self, child: subprocess.Popen[str], message: dict[str, Any]) -> None:
+        kind = message.get("type")
+        with self._lock:
+            if (
+                self._child is not child
+                or self._exit_recorded
+                or self._closing
+                or not self.available
+            ):
+                return
+            if kind == "ready":
                 self.ready.set()
-            case "hidden":
-                self._on_hide()
-            case "browsed":
-                with self._lock:
-                    waiting = self._answers.get(int(message["id"]))
+            elif kind == "browsed":
+                waiting = self._answers.get(int(message["id"]))
                 if waiting is not None:
                     path = message.get("path")
                     waiting[1][0] = str(path) if path else None
                     waiting[0].set()
-            case "unavailable":
-                self._give_up(str(message.get("reason") or "the window could not be shown"))
-            case _:
-                logger.warning("window process: unknown message %r", message)
+            elif kind == "unavailable":
+                reason = str(message.get("reason") or "the window could not be shown")
+                self.unavailable = reason
+                self.ready.clear()
+        if kind == "hidden":
+            self._on_hide()
+        elif kind == "unavailable":
+            self._notify_unavailable(reason)
 
     def _ended(self, child: subprocess.Popen[str], code: int) -> None:
         with self._lock:
-            if self._child is not child:
+            if self._child is not child or self._exit_recorded:
                 return
+            self._exit_recorded = True
+            self.ready.clear()
             for done, _ in self._answers.values():  # Browse gets no folder
                 done.set()
             quick = self._clock() - self._started_at < QUICK_FAILURE_SECONDS
             failed = not self._closing and self.available and code != 0
-            if failed and quick:
-                self._quick_failures += 1
-            elif not quick:  # it ran: a failure later on starts the count again
+            reason = None
+            if failed and code == 3:  # child_main's missing-WebView2 exit may precede its reader.
+                reason = self.unavailable = NO_WEBVIEW2
+            elif failed and quick:
+                reason = self._quick_failure()
+            elif not quick:
                 self._quick_failures = 0
-            give_up = failed and self._quick_failures >= QUICK_FAILURES
-        if give_up:
-            self._give_up("the window could not be started (the log says why)")
+        if reason:
+            self._notify_unavailable(reason)
 
-    def _give_up(self, reason: str) -> None:
-        with self._lock:
-            if self.unavailable is not None:
-                return
-            self.unavailable = reason
+    def _quick_failure(self) -> str | None:
+        """Count a launch/early failure with the state lock held."""
+        self._quick_failures += 1
+        if self._quick_failures >= QUICK_FAILURES:
+            self.unavailable = "the window could not be started (the log says why)"
+        return self.unavailable
+
+    def _notify_unavailable(self, reason: str) -> None:
         logger.warning("window: %s; the dashboard opens in the browser", reason)
         self._on_unavailable(reason)
 

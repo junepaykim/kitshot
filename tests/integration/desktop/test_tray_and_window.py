@@ -3,12 +3,15 @@ stand-ins for pystray and pywebview, which only Windows installs."""
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
 
 from support.desktop import FakeStartup, FakeSyncer, FakeWorker, status
+from support.paths import TESTS
 
 from kitshot.desktop import app_window
 from kitshot.desktop.app_controller import NOTICE_CHARS, NOTICE_TITLE_CHARS, AppController, Notice
@@ -120,6 +123,69 @@ def test_menu_clicks_call_the_controller_without_holding_the_icon() -> None:
     wait_for(lambda: "Resume" in [i.text for i in items(tray)])
     ticked = next(i for i in items(tray) if i.text == "Start with Windows")
     assert ticked.checked is True
+
+
+def test_tray_action_threads_restore_one_healthy_window_and_quit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    notes = tmp_path / "window.txt"
+    hidden = threading.Event()
+    proxy = app_window.WindowProcess(
+        "http://127.0.0.1:8765/",
+        on_hide=hidden.set,
+        command=lambda url, _: [
+            sys.executable,
+            str(TESTS / "fake_window_child.py"),
+            str(notes),
+            "hide",
+            "--url",
+            url,
+        ],
+    )
+    proxy.start()
+    assert proxy.ready.wait(5) and hidden.wait(5)
+    child = proxy._child
+    sending, release, second_returned = threading.Event(), threading.Event(), threading.Event()
+    send = proxy._writer.send
+
+    def slow_restore(stream, message):
+        if message.get("cmd") == "show":
+            sending.set()
+            assert release.wait(5)
+        send(stream, message)
+
+    monkeypatch.setattr(proxy._writer, "send", slow_restore)
+
+    def open_dashboard():
+        proxy.show()
+        second_returned.set()
+
+    controller = AppController(
+        worker=FakeWorker(),
+        syncer=FakeSyncer(),
+        open_dashboard=open_dashboard,
+        quit_steps=[("window", proxy.destroy)],
+    )
+    tray = TrayIcon(controller, pystray=PYSTRAY)
+    tray.run()
+    actions = {item.text: item.action for item in items(tray)}
+    try:
+        actions["Open Dashboard"]()
+        assert sending.wait(5)
+        actions["Open Dashboard"]()
+        assert second_returned.wait(3)
+        release.set()
+        wait_for(lambda: "show" in notes.read_text().splitlines())
+        assert proxy.starts == 1 and child.poll() is None
+        assert notes.read_text().splitlines().count("show") == 1
+        actions["Quit"]()
+        assert controller.wait_quit(5)
+        assert child.poll() is not None and notes.read_text().splitlines()[-1] == "closed"
+        proxy.show()
+        assert proxy.starts == 1
+    finally:
+        release.set()
+        proxy.destroy()
 
 
 def test_quit_from_the_menu_runs_the_controllers_quit() -> None:

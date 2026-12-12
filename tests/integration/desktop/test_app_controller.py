@@ -10,6 +10,7 @@ import pytest
 from support.clock import Clock
 from support.desktop import FakeStartup, FakeSyncer, FakeWorker, status
 
+from kitshot.desktop import app_window
 from kitshot.desktop.app_controller import (
     MENU_STATUS_CHARS,
     NOTICE_CHARS,
@@ -181,6 +182,45 @@ def test_open_calls_the_shell_and_survives_its_failure() -> None:
         raise OSError("no browser")
 
     AppController(worker=None, syncer=None, open_dashboard=broken).open()  # no exception
+
+
+def test_repeated_launch_failure_announces_browser_fallback_once_without_blocking_quit(
+    monkeypatch,
+) -> None:
+    notices, browser = [], []
+
+    def unavailable(reason):
+        notices.append(reason)
+        # The callback can immediately re-enter the controller.
+        c.open()
+        assert proxy.browse(None, timeout=0) is None
+        proxy.destroy(timeout=1)
+
+    proxy = app_window.WindowProcess("http://127.0.0.1:8765/", on_unavailable=unavailable)
+
+    def open_dashboard():
+        if proxy.available:
+            proxy.show()
+        else:
+            browser.append("opened")
+
+    def denied(*args, **kwargs):
+        raise OSError("window process could not launch")
+
+    monkeypatch.setattr(app_window.procs, "popen_json", denied)
+    c = AppController(
+        worker=None,
+        syncer=None,
+        open_dashboard=open_dashboard,
+        quit_steps=[("window", proxy.destroy)],
+    )
+    proxy.start()
+    assert not notices and not browser
+    c.open()
+    c.open()
+    assert len(notices) == 1 and browser == ["opened", "opened"] and proxy.starts == 0
+    c.quit()
+    assert c.wait_quit(3)
 
 
 def test_start_with_windows_is_a_check_box_only_when_offered() -> None:

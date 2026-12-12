@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -185,15 +186,16 @@ def test_browse_gets_no_folder_when_the_window_process_ends(tmp_path: Path) -> N
         answer[0] = w.browse("slow", timeout=30)
 
     # Make the child slow to answer, then end it while Browse waits.
-    original = w._send
+    original = w._send_async
 
-    def send_then_kill(message):  # type: ignore[no-untyped-def]
-        sent = original(message)
+    def send_then_kill(message, target):  # type: ignore[no-untyped-def]
+        sent = original(message, target)
         if message.get("cmd") == "browse":
+            assert sent.result(3)
             child.kill()
         return sent
 
-    w._send = send_then_kill  # type: ignore[method-assign]
+    w._send_async = send_then_kill  # type: ignore[method-assign]
     t = threading.Thread(target=ask)
     t.start()
     t.join(20)
@@ -202,6 +204,186 @@ def test_browse_gets_no_folder_when_the_window_process_ends(tmp_path: Path) -> N
         r"C:\Users\me\Documents\Sports Interactive\Football Manager 27",
     )
     w.destroy()
+
+
+@pytest.mark.parametrize("startup", [False, True], ids=["exited-window", "hidden-startup"])
+def test_concurrent_opens_reserve_one_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, startup: bool
+) -> None:
+    w, seen, notes = window(tmp_path, "ok", hidden=True)
+    old = None
+    if not startup:
+        w.start()
+        assert w.ready.wait(5)
+        old = w._child
+        old.kill()
+        old.wait(5)
+    entered, release = threading.Event(), threading.Event()
+    popen = app_window.procs.popen_json
+    children = []
+
+    def launch(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        child = popen(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(app_window.procs, "popen_json", launch)
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(w.start if startup else w.show)
+            try:
+                assert entered.wait(5)
+                opens = [pool.submit(w.show) for _ in range(2)]
+                for other in opens:
+                    other.result(3)
+            finally:
+                release.set()
+            first.result(5)
+        assert w.ready.wait(5)
+        assert children == [w._child] and children[0].poll() is None
+        if startup:
+            wait_for(lambda: "show" in lines(notes))
+            assert lines(notes) == [f"window {URL} hidden=True", "show"]
+        else:
+            assert lines(notes)[-1] == f"window {URL} hidden=False"
+            # Late traffic from the exited child cannot change its successor's state.
+            failures = w._quick_failures
+            w.ready.clear()
+            for message in ({"type": "ready"}, {"type": "hidden"}, {"type": "unavailable"}):
+                w._receive(old, message)
+            w._ended(old, 1)
+            assert not w.ready.is_set() and w._quick_failures == failures
+            assert w.available and seen.hidden == 0 and not seen.unavailable
+            # Only the current pipe may answer a dialog, even when an old reply names its ID.
+            requested = threading.Event()
+            ids = []
+
+            def dialog(stream, msg):
+                ids.append(msg["id"])
+                requested.set()
+
+            with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+                patch.setattr(w._writer, "send", dialog)
+                answer = pool.submit(w.browse, None, 3)
+                assert requested.wait(3)
+                (ident,) = ids
+                w._receive(old, {"type": "browsed", "id": ident, "path": "stale"})
+                assert not w._answers[ident][0].is_set()
+                w._receive(w._child, {"type": "browsed", "id": ident, "path": "current"})
+                assert answer.result(3) == "current"
+        assert w.browse("cancel", timeout=3) is None
+    finally:
+        release.set()
+        w.destroy()
+    assert all(child.poll() is not None for child in children)
+
+
+def test_quit_reaps_a_launch_that_returns_after_its_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, seen, _ = window(tmp_path, "ok")
+    entered, release = threading.Event(), threading.Event()
+    children = []
+    popen = app_window.procs.popen_json
+
+    def launch(*args, **kwargs):
+        children.append(popen(*args, **kwargs))
+        entered.set()  # The OS process already exists but its handle has not reached the owner.
+        assert release.wait(5)
+        return children[-1]
+
+    monkeypatch.setattr(app_window.procs, "popen_json", launch)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        opening = pool.submit(w.show)
+        try:
+            assert entered.wait(5)
+            w.destroy(timeout=0)
+            w.show()
+            w.start()
+            assert w.browse(None, timeout=1) is None
+        finally:
+            release.set()
+        opening.result(5)
+    assert len(children) == 1 and children[0].poll() is not None
+    assert not w.ready.is_set() and seen.unavailable == []
+
+
+@pytest.mark.parametrize("stalled", [False, True], ids=["broken-pipe", "blocked-write"])
+def test_a_broken_command_pipe_reaps_the_live_child_before_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stalled: bool
+) -> None:
+    w, _, _ = window(tmp_path, "ok")
+    w.start()
+    assert w.ready.wait(5)
+    old = w._child
+    popen = app_window.procs.popen_json
+
+    def after_reap(*args, **kwargs):
+        assert old.poll() is not None
+        return popen(*args, **kwargs)
+
+    def broken(*_):
+        if stalled:
+            old.wait(timeout=3)
+        raise BrokenPipeError()
+
+    monkeypatch.setattr(app_window, "CLOSE_SECONDS", 0.1)
+    monkeypatch.setattr(app_window.procs, "popen_json", after_reap)
+    monkeypatch.setattr(w._writer, "send", broken)
+    try:
+        w.show()
+        assert w.ready.wait(5)
+        assert w.starts == 2 and w._child is not old and w.browse(None, timeout=3)
+    finally:
+        w.destroy()
+
+
+def test_stalled_writes_leave_browse_and_quit_within_their_deadlines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, _, _ = window(tmp_path, "ok")
+    w.start()
+    assert w.ready.wait(5)
+    child = w._child
+    writing, release = threading.Event(), threading.Event()
+
+    def blocked(*args):
+        writing.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(w._writer, "send", blocked)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        browse = pool.submit(w.browse, None, 5)
+        try:
+            assert writing.wait(3)
+            pool.submit(w.destroy, 0.05).result(2)
+            assert browse.result(1) is None
+            assert child.poll() is not None
+        finally:
+            release.set()
+            w.destroy()
+
+
+def test_spawn_failure_releases_its_reservation_and_allows_a_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, seen, _ = window(tmp_path, "ok")
+
+    def denied(*args, **kwargs):
+        raise OSError("temporarily unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app_window.procs, "popen_json", denied)
+        w.start()
+        assert w._child is None and w.available and w._quick_failures == 1
+    try:
+        w.show()
+        assert w.ready.wait(5) and w.browse(None, timeout=3)
+    finally:
+        w.destroy()
+    assert not seen.unavailable
 
 
 def test_the_window_command_runs_this_python() -> None:
