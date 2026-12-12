@@ -67,7 +67,7 @@ function workspace() {
   function makeRow(uid, mode = "apply", career = "42") {
     const attrs = new Map();
     const row = {
-      dataset: { uid }, forms: {}, attrs,
+      dataset: { uid }, buttons: {}, attrs,
       setAttribute: (k, v) => attrs.set(k, v), removeAttribute: (k) => attrs.delete(k),
       contains: el => !!el && el.row === row,
       replaceWith(next) { rows.set(uid, next); },
@@ -77,43 +77,62 @@ function workspace() {
       querySelector(s) {
         if (s === 'input[form="club-bulk"]') return this.box;
         const action = s.match(/data-club-action="([^"]+)"/)?.[1];
-        const form = this.forms[action];
-        if (!form || form.hidden) return null;
-        return s.includes("button:enabled") ? form.querySelector("button:enabled") : form;
+        const button = this.buttons[action];
+        return button && !button.disabled && !button.hidden ? button : null;
       },
     };
     row.box = { row, checked: false, focus() { document.activeElement = this; } };
-    for (const action of ["toggle", "new-face", "auto"]) {
-      const form = {
-        action: action === "new-face" ? "/club/action" : "/club/player/" + uid + "/toggle",
-        dataset: { clubAction: action }, hidden: false,
+    function form(path, fields) {
+      return {
+        action: path,
         elements: Object.fromEntries(Object.entries({
-          csrf_token: "token", career_id: career, uid, mode: action === "toggle" ? mode : action,
+          csrf_token: "token", career_id: career, next: "/club?tab=all", ...fields,
         }).map(([k, value]) => [k, { value }])),
-        closest: s => s === "[data-club-row]" ? row : form,
-        matches: () => false, querySelector: () => form.button.disabled ? null : form.button,
+        closest(s) { return s === "[data-club-row]" ? row : s === "form[data-club-form]" ? this : null; },
+        matches: () => false,
       };
-      form.button = { row, form, focus() { document.activeElement = this; }, closest: () => form };
-      row.forms[action] = form;
     }
+    const toggle = form("/club/player/" + uid + "/toggle", {});
+    const groups = form(toggle.action, { mode: "apply" });
+    const quick = form("/club/action", { uid });
+    function add(action, owner, name, value) {
+      const button = {
+        row, form: owner, dataset: { clubAction: action }, name, value,
+        closest: (s) => s === "[data-club-action]" ? button : null,
+        matches: (s) => s === "button[data-club-action]:enabled:not([hidden])" && !button.disabled && !button.hidden,
+        focus() { document.activeElement = button; },
+      };
+      row.buttons[action] = button;
+    }
+    add("toggle", toggle, "mode", mode);
+    add("auto", toggle, "mode", "auto");
+    for (const group of ["a", "b", "c"]) add("group-" + group, groups, "group", group);
+    for (const action of ["new-face", "new-picture", "flag"]) add(action, quick, "action", action);
     return row;
   }
   for (const uid of ["a", "b"]) rows.set(uid, makeRow(uid));
   vm.runInNewContext(script, {
     document, window, Event, CSS: { escape: String }, setTimeout() {}, clearTimeout() {},
     text: (key, args) => key === "js.ticked" ? String(args.count) : key,
-    FormData: class extends Map {
-      constructor(form) { super(Object.entries(form?.elements || {}).map(([k, el]) => [k, el.value])); }
+    FormData: class extends URLSearchParams {
+      constructor(form, submitter) {
+        super(Object.entries(form?.elements || {}).map(([k, el]) => [k, el.value]));
+        if (submitter) {
+          assert.equal(submitter.form, form, "submitter must belong to the live form");
+          this.append(submitter.name, submitter.value);
+        }
+      }
     },
     submitJsonForm(form, body) {
       return new Promise((resolve, reject) => posts.push({ form, body, resolve, reject }));
     },
   });
   function submit(uid, action, keyboard = false) {
-    const form = rows.get(uid).forms[action];
-    if (keyboard) form.button.focus();
+    const button = rows.get(uid).buttons[action];
+    const form = button.form;
+    if (keyboard) button.focus();
     const event = {
-      type: "submit", target: form, submitter: keyboard ? null : form.button,
+      type: "submit", target: form, submitter: keyboard === "focus-only" ? null : button,
       preventDefault() { this.defaultPrevented = true; },
     };
     page.dispatchEvent(event);
@@ -137,7 +156,7 @@ test("two members acknowledge immediately; JSON results and policy save remain o
   const w = workspace();
   w.rows.get("b").box.checked = true;
   w.submit("a", "toggle");
-  w.submit("b", "toggle", true);
+  w.submit("b", "toggle", "focus-only");
   w.policyInput.value = "b";
   w.page.dispatchEvent({ type: "change", target: w.policyInput });
   assert.ok(w.busy("a") && w.busy("b"));
@@ -155,7 +174,7 @@ test("two members acknowledge immediately; JSON results and policy save remain o
   assert.equal(w.posts.length, 3);
   assert.deepEqual(w.posts.map(p => p.form.action), ["/club/player/a/toggle", "/club/player/b/toggle", "/club/policy"]);
   assert.ok(!w.busy("b") && next.box.checked);
-  assert.equal(w.document.activeElement, next.forms.toggle.button);
+  assert.equal(w.document.activeElement, next.buttons.toggle);
   assert.equal(w.label.textContent, "1");
   assert.equal(w.bulkButton.disabled, false);
   assert.equal(w.tab.textContent, "2");
@@ -175,7 +194,7 @@ test("two toggles read successive modes; duplicate non-toggle work coalesces", a
   w.reply(w.posts[0], w.makeRow("a", "unapply"), 1);
   await turn();
   assert.ok(w.busy("a") && w.busy("b"));
-  assert.equal(w.posts[1].form, w.rows.get("a").forms.toggle);
+  assert.equal(w.posts[1].form, w.rows.get("a").buttons.toggle.form);
   assert.deepEqual(w.posts.map(p => p.body.get("mode")), ["apply", "unapply"]);
   w.reply(w.posts[1], w.makeRow("a", "apply"), 0);
   await turn();
@@ -184,7 +203,7 @@ test("two toggles read successive modes; duplicate non-toggle work coalesces", a
   await turn();
   assert.equal(w.posts.length, 3);
   assert.ok(!w.busy("b"));
-  assert.equal(w.rows.get("a").forms.toggle.elements.mode.value, "apply");
+  assert.equal(w.rows.get("a").buttons.toggle.value, "apply");
   assert.ok(w.posts.every(p => p.body.get("csrf_token") === "token"));
 });
 
@@ -208,16 +227,20 @@ test("rejected requests clear their row and allow later accepted work", async ()
   assert.ok(!w.busy("a") && !w.busy("b"));
 });
 
-for (const variant of ["filtered", "hidden", "disabled", "removed form", "changed career"]) {
+for (const variant of ["filtered", "hidden", "hidden form", "disabled", "removed form", "changed career"]) {
   test("queued follow-up checks the current form after replacement: " + variant, async () => {
     const w = workspace();
     const old = w.rows.get("a");
     w.submit("a", "toggle", true); w.submit("a", "auto", true);
     await turn();
     const next = w.makeRow("a", "unapply", variant === "changed career" ? "43" : "42");
-    if (variant === "hidden") next.forms.auto.hidden = true;
-    if (variant === "disabled") next.forms.auto.button.disabled = true;
-    if (variant === "removed form") delete next.forms.auto;
+    if (variant === "hidden") next.buttons.auto.hidden = true;
+    if (variant === "hidden form") next.buttons.auto.form.hidden = true;
+    if (variant === "disabled") next.buttons.auto.disabled = true;
+    if (variant === "removed form") {
+      delete next.buttons.auto;
+      delete next.buttons.toggle;  // both belonged to the removed mode form
+    }
     w.reply(w.posts[0], variant === "filtered" ? null : next, 1);
     await turn();
     assert.equal(w.posts.length, 1);
@@ -228,3 +251,5 @@ for (const variant of ["filtered", "hidden", "disabled", "removed form", "change
     }
   });
 }
+
+module.exports = { workspace, turn };

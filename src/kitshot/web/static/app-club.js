@@ -91,6 +91,10 @@
   const oldKit = page.querySelector("[data-club-old-kit]");
   const outstanding = new Map();
   const currentRow = (uid) => roster.querySelector(`[data-uid="${CSS.escape(uid)}"]`);
+  function liveButton(row, action) {
+    const button = row?.querySelector(`button[data-club-action="${CSS.escape(action)}"]:enabled:not([hidden])`);
+    return button?.form && !button.form.hidden && !button.closest("[hidden]") ? button : null;
+  }
   function replaceRow(row, data) {
     const checked = row.querySelector('input[form="club-bulk"]').checked;
     const focused = document.activeElement;
@@ -107,7 +111,7 @@
       row.removeAttribute("aria-busy");
       if (hadFocus) {
         let target;
-        if (action) target = next.querySelector(`form[data-club-action="${CSS.escape(action)}"]:not([hidden]) button:enabled`);
+        if (action) target = liveButton(next, action);
         else if (focused.matches('a[href]')) target = next.querySelector(`a[href="${CSS.escape(focused.getAttribute("href"))}"]`);
         else if (focused.matches('[data-copy]')) target = next.querySelector('[data-copy]');
         (target || next.querySelector('input[form="club-bulk"]')).focus({ preventScroll: true });
@@ -131,13 +135,16 @@
   let rowActions = Promise.resolve();
   const pending = new Set();
   page.addEventListener("submit", (e) => {
-    const submitted = e.target.closest("form[data-club-action]");
+    const submitted = e.target.closest("form[data-club-form]");
     if (!submitted || e.defaultPrevented) return;
     e.preventDefault();
+    const button = e.submitter || document.activeElement;
+    const action = button?.dataset?.clubAction;
+    if (!action || button.form !== submitted) return;
     const acceptedRow = submitted.closest("[data-club-row]");
     const uid = acceptedRow.dataset.uid;
+    if (liveButton(currentRow(uid), action) !== button) return;
     const career = submitted.elements.career_id.value;
-    const action = submitted.dataset.clubAction;
     const key = uid + "/" + action;
     if (action !== "toggle" && pending.has(key)) return;
     if (action !== "toggle") pending.add(key);
@@ -146,9 +153,10 @@
     rowActions = rowActions.then(async () => {
       try {
         const row = currentRow(uid);
-        const form = row?.querySelector(`form[data-club-action="${CSS.escape(action)}"]:not([hidden])`);
-        if (!form || form.elements.career_id.value !== career || !form.querySelector("button:enabled")) return;
-        const data = await submitJsonForm(form, new FormData(form));
+        const current = liveButton(row, action);
+        const form = current?.form;
+        if (!form || form.elements.career_id.value !== career) return;
+        const data = await submitJsonForm(form, new FormData(form, current));
         if (currentRow(uid) !== row) return;
         replaceRow(row, data);
         showToast(data.message, "ok");

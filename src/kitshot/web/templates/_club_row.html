@@ -70,72 +70,49 @@
       <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
       <span class="toggle-text">{{ t("custom.badge") }}</span>
     </button>
-    {% elif r.job_status == "running" %}
-    <button type="button" class="toggle-switch on" role="switch" aria-checked="true" disabled title="{{ tr('club.toggle_running') }}" aria-label="{{ tr('club.toggle_label', name=r.name) }}">
-      <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
-      <span class="toggle-text">{{ t("status.drawing") }}</span>
-    </button>
     {% else %}
-    <form class="club-toggle-form" method="post" action="/club/player/{{ r.unique_id }}/toggle" data-club-toggle data-club-action="toggle">
+    {% set toggle_id = "club-toggle-" ~ r.unique_id %}
+    <form id="{{ toggle_id }}" class="club-toggle-form" method="post" action="/club/player/{{ r.unique_id }}/toggle" data-club-form>
       {% include "_player_action_fields.html" %}
       <input type="hidden" name="next" value="{{ here }}">
-      <input type="hidden" name="mode" value="{{ 'unapply' if r.applied else 'apply' }}" data-club-mode>
-      <button type="submit" class="toggle-switch{{ ' on' if r.applied }}" role="switch" aria-checked="{{ 'true' if r.applied else 'false' }}" aria-label="{{ tr('club.toggle_label', name=r.name) }}" data-club-switch>
+      {% if r.job_status == "running" %}
+      <button type="button" class="toggle-switch on" role="switch" aria-checked="true" disabled title="{{ tr('club.toggle_running') }}" aria-label="{{ tr('club.toggle_label', name=r.name) }}">
+        <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+        <span class="toggle-text">{{ t("status.drawing") }}</span>
+      </button>
+      {% else %}
+      <button type="submit" name="mode" value="{{ 'unapply' if r.applied else 'apply' }}" class="toggle-switch{{ ' on' if r.applied }}" role="switch" aria-checked="{{ 'true' if r.applied else 'false' }}" aria-label="{{ tr('club.toggle_label', name=r.name) }}" data-club-action="toggle">
         <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
         <span class="toggle-text" data-club-switch-text>{{ t("club.toggle_on" if r.applied else "club.toggle_off") }}</span>
       </button>
+      {% endif %}
     </form>
-    {% endif %}
 
-    {# Secondary Quick Actions (only for non-custom-portrait rows) #}
-    {% if not r.custom_portrait %}
     <div class="club-row-actions">
-      <div class="club-group-picker" role="group" aria-label="{{ tr('club.action_group') }}">
+      <form method="post" action="/club/player/{{ r.unique_id }}/toggle" class="club-group-picker" data-club-form role="group" aria-label="{{ tr('club.action_group') }}">
+        {% include "_player_action_fields.html" %}
+        <input type="hidden" name="next" value="{{ here }}">
+        <input type="hidden" name="mode" value="apply">
         <span class="club-group-label muted">{{ t("club.action_group") }}</span>
         {% for g in ("a", "b", "c") %}
-        <form method="post" action="/club/player/{{ r.unique_id }}/toggle" class="inline" data-club-action="group-{{ g }}">
-          {% include "_player_action_fields.html" %}
-          <input type="hidden" name="next" value="{{ here }}">
-          <input type="hidden" name="mode" value="apply">
-          <input type="hidden" name="group" value="{{ g }}">
-          <button type="submit" class="grp-pick{{ ' on' if r.group_name == g }}" data-club-group-btn="{{ g }}" title="{{ tr('group.' ~ g) }}"{{ " disabled" if r.job_status == "running" }}>{{ g|upper }}</button>
-        </form>
+        <button type="submit" name="group" value="{{ g }}" data-club-action="group-{{ g }}" class="grp-pick{{ ' on' if r.group_name == g }}" data-club-group-btn="{{ g }}" title="{{ tr('group.' ~ g) }}"{{ " disabled" if r.job_status == "running" }}>{{ g|upper }}</button>
         {% endfor %}
-      </div>
+      </form>
       <div class="club-quick-btns">
-        {% if r.image_id and r.applied and r.job_status != "running" %}
-        <form method="post" action="/club/action" class="inline" data-club-action="new-picture">
+        {% set redraw = r.image_id and r.applied and r.job_status != "running" %}
+        {% set new_face = (r.applied or r.in_review) and r.pin != "never" and r.job_status != "running" %}
+        {% set flag = r.image_id and not r.flagged and r.pin != "never" %}
+        {% if redraw or new_face or flag %}
+        <form method="post" action="/club/action" class="club-quick-btns" data-club-form>
           {% include "_player_action_fields.html" %}
           <input type="hidden" name="uid" value="{{ r.unique_id }}">
-          <input type="hidden" name="action" value="new-picture">
           <input type="hidden" name="next" value="{{ here }}">
-          <button type="submit" class="small" title="{{ tr('player.new_picture_title') }}">{{ t("players.redraw") }}</button>
+          {% if redraw %}<button type="submit" name="action" value="new-picture" data-club-action="new-picture" class="small" title="{{ tr('player.new_picture_title') }}">{{ t("players.redraw") }}</button>{% endif %}
+          {% if new_face %}<button type="submit" name="action" value="new-face" data-club-action="new-face" class="small" title="{{ tr('player.new_face_title') }}">{{ t("player.new_face") }}</button>{% endif %}
+          {% if flag %}<button type="submit" name="action" value="flag" data-club-action="flag" class="small" title="{{ tr('player.flag_title') }}">{{ t("player.flag") }}</button>{% endif %}
         </form>
         {% endif %}
-        {% if (r.applied or r.in_review) and r.pin != "never" and r.job_status != "running" %}
-        <form method="post" action="/club/action" class="inline" data-club-action="new-face">
-          {% include "_player_action_fields.html" %}
-          <input type="hidden" name="uid" value="{{ r.unique_id }}">
-          <input type="hidden" name="action" value="new-face">
-          <input type="hidden" name="next" value="{{ here }}">
-          <button type="submit" class="small" title="{{ tr('player.new_face_title') }}">{{ t("player.new_face") }}</button>
-        </form>
-        {% endif %}
-        {% if r.image_id and not r.flagged and r.pin != "never" %}
-        <form method="post" action="/club/action" class="inline" data-club-action="flag">
-          {% include "_player_action_fields.html" %}
-          <input type="hidden" name="uid" value="{{ r.unique_id }}">
-          <input type="hidden" name="action" value="flag">
-          <input type="hidden" name="next" value="{{ here }}">
-          <button type="submit" class="small" title="{{ tr('player.flag_title') }}">{{ t("player.flag") }}</button>
-        </form>
-        {% endif %}
-        <form method="post" action="/club/player/{{ r.unique_id }}/toggle" class="inline" data-club-action="auto"{{ " hidden" if not r.pin }}>
-          {% include "_player_action_fields.html" %}
-          <input type="hidden" name="next" value="{{ here }}">
-          <input type="hidden" name="mode" value="auto">
-          <button type="submit" class="small" title="{{ tr('club.action_auto') }}"{{ " disabled" if r.job_status == "running" }}>{{ t("club.action_auto") }}</button>
-        </form>
+        <button type="submit" form="{{ toggle_id }}" name="mode" value="auto" data-club-action="auto" class="small" title="{{ tr('club.action_auto') }}"{{ " hidden" if not r.pin }}{{ " disabled" if r.job_status == "running" }}>{{ t("club.action_auto") }}</button>
       </div>
     </div>
     {% endif %}

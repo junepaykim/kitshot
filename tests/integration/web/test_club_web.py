@@ -5,14 +5,17 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass, replace
 from html import unescape
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from factories import (
     ABROAD,
@@ -29,7 +32,15 @@ from factories import (
 from fakes import FakeRenderer, FakeTagger
 from support import game_db
 from support.paths import ROOT
-from support.web import BASE, KOREAN_WINDOWS, WorkerWebEnv, client_for, fake_worker, form_token
+from support.web import (
+    BASE,
+    KOREAN_WINDOWS,
+    WorkerWebEnv,
+    client_for,
+    fake_worker,
+    form_token,
+    response_form_token,
+)
 
 from kitshot.core.records import PlayerRecord
 from kitshot.datasource import game_kits, kits
@@ -41,6 +52,7 @@ from kitshot.pipeline.manual import unapply
 from kitshot.pipeline.reclassification import reclassify
 from kitshot.pipeline.sync import run_sync
 from kitshot.platform.procs import run_quiet
+from kitshot.runtime.composition import ServerThread
 from kitshot.runtime.contracts import SyncStatus
 from kitshot.runtime.sync_service import SyncService
 from kitshot.runtime.worker_service import WorkerService
@@ -385,6 +397,8 @@ def test_no_photo_tag_only_on_rows_without_a_portrait(env: Env) -> None:
     custom = _row(env.client.get("/club").text, FT_UNAPPLIED)
     assert f'href="/custom-portraits/{FT_UNAPPLIED}/image?' in custom
     assert ">no photo<" not in custom
+    assert 'role="switch" aria-checked="false" disabled' in custom
+    assert not RowControls(custom).buttons
 
 
 def test_per_tab_filters_status_origin_search_and_sort(env: Env) -> None:
@@ -644,6 +658,10 @@ def test_running_job_disables_toggle_button(env: Env) -> None:
     assert row_match is not None
     assert "is-running" in row_match[0]
     assert 'role="switch" aria-checked="true" disabled' in row_match[0]
+    controls = RowControls(row_match[0])
+    assert not controls.available()  # no portrait yet to flag
+    assert all("disabled" in controls.buttons["group-" + group][0] for group in "abc")
+    assert "disabled" in controls.buttons["auto"][0]
 
     cid = env.career_field("/club")
     r = env.client.post(
@@ -1645,6 +1663,67 @@ def test_template_modes_match_club_page_fragment_and_direct_row(
     assert results[0] == results[1]
 
 
+@dataclass
+class NativeForm:
+    action: str
+    inputs: dict[str, str]
+
+
+class RowControls(HTMLParser):
+    """Collect the successful fields of the form that owns each submit button."""
+
+    def __init__(self, html: str) -> None:
+        super().__init__()
+        self.owners: dict[str, NativeForm] = {}
+        self.buttons: dict[str, tuple[dict, NativeForm | None]] = {}
+        self.ids: set[str] = set()
+        self.counts: Counter[str] = Counter()
+        self.current: NativeForm | None = None
+        self.feed(html)
+        assert self.current is None
+
+    def handle_starttag(self, tag, attrs):
+        attr = dict(attrs)
+        self.counts[tag] += 1
+        if "id" in attr:
+            assert attr["id"] not in self.ids
+            self.ids.add(attr["id"])
+        if tag == "form":
+            assert self.current is None, "nested row form"
+            assert attr["method"] == "post"
+            self.current = NativeForm(attr["action"], {})
+            if "id" in attr:
+                self.owners[attr["id"]] = self.current
+        elif tag == "input":
+            if attr["type"] == "checkbox":
+                assert attr["form"] == "club-bulk"
+            else:
+                assert self.current and attr["type"] == "hidden"
+                assert attr["name"] not in self.current.inputs
+                self.current.inputs[attr["name"]] = attr["value"]
+        elif tag == "button" and "data-club-action" in attr:
+            key = attr["data-club-action"]
+            assert key not in self.buttons and attr["type"] == "submit"
+            self.buttons[key] = (attr, self.current)
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            assert self.current
+            self.current = None
+
+    def native_post(self, key):
+        button, parent = self.buttons[key]
+        assert "disabled" not in button and "hidden" not in button
+        form = self.owners[button["form"]] if "form" in button else parent
+        assert form and button["name"] not in form.inputs
+        return form.action, form.inputs | {button["name"]: button["value"]}
+
+    def available(self) -> set[str]:
+        return {
+            k for k, (a, _) in self.buttons.items() if "disabled" not in a and "hidden" not in a
+        }
+
+
 def test_submit_rendered_toggle_again_after_policy_and_filtered_replacements(env: Env) -> None:
     route = "/club?tab=all"
     uid = FT_APPLIED
@@ -1652,20 +1731,23 @@ def test_submit_rendered_toggle_again_after_policy_and_filtered_replacements(env
     token = env.client.headers.pop("X-CSRF-Token")
     headers = {"Accept": "application/json"}
 
-    def submit_toggle(row, mode, *, ajax=True):
+    def submit_toggle(row, mode, *, ajax=True, expected_next=route):
         assert _row_uids(row) == [uid]
         assert f'value="{uid}" form="club-bulk"' in row
-        form = re.search(r'<form [^>]*data-club-action="toggle"[^>]*>.*?</form>', row, re.DOTALL)
-        assert form is not None
-        action = re.search(r'action="([^"]+)"', form[0])
-        assert action and action[1] == f"/club/player/{uid}/toggle"
-        fields = {k: unescape(v) for k, v in re.findall(r'name="([^"]+)" value="([^"]*)"', form[0])}
-        assert fields["mode"] == mode and fields["career_id"] == str(env.career_id)
-        assert fields["csrf_token"] == token
-        assert 'method="post"' in form[0] and 'type="submit"' in form[0]
-        checked = "true" if mode == "unapply" else "false"
-        assert f'role="switch" aria-checked="{checked}"' in form[0]
-        return env.client.post(action[1], data=fields, headers=headers if ajax else {})
+        controls = RowControls(row)
+        path, fields = controls.native_post("toggle")
+        assert path == f"/club/player/{uid}/toggle"
+        assert fields == {
+            "csrf_token": token,
+            "career_id": str(env.career_id),
+            "mode": mode,
+            "next": expected_next,
+        }
+        attr = controls.buttons["toggle"][0]
+        assert attr["role"] == "switch" and attr["aria-checked"] == (
+            "true" if mode == "unapply" else "false"
+        )
+        return env.client.post(path, data=fields, headers=headers if ajax else {})
 
     first = submit_toggle(_row(html, uid), "unapply")
     assert first.status_code == 200
@@ -1697,9 +1779,161 @@ def test_submit_rendered_toggle_again_after_policy_and_filtered_replacements(env
     assert {k: (v["applied"], v["total"]) for k, v in applied["tab_counts"].items()} == counts
 
     filtered = "/club?tab=all&status=applied"
-    removed = submit_toggle(_row(env.client.get(filtered).text, uid), "unapply")
+    removed = submit_toggle(
+        _row(env.client.get(filtered).text, uid), "unapply", expected_next=filtered
+    )
     assert removed.status_code == 200 and removed.json()["row_html"] is None
     assert uid not in _row_uids(env.client.get(filtered).text)
     native = submit_toggle(_row(env.client.get(route).text, uid), "apply", ajax=False)
     assert native.status_code == 303 and native.headers["location"].startswith("/club?")
     assert uid in _row_uids(env.client.get(filtered).text)
+
+
+ROW_ACTIONS = ("toggle", "auto", "group-a", "group-b", "group-c", "new-picture", "new-face", "flag")
+
+
+@pytest.fixture
+def club_http(env: Env) -> Iterator[httpx.Client]:
+    from kitshot.web.app import AppContext, create_app
+
+    server = ServerThread(
+        create_app(AppContext(env.db_path, env.config, env.worker)), "127.0.0.1", 0
+    )
+    server.start()
+    try:
+        port = server.server.servers[0].sockets[0].getsockname()[1]
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+            yield client
+    finally:
+        server.stop()
+
+
+def test_compact_native_buttons_target_one_member(env: Env, club_http: httpx.Client) -> None:
+    """Exercise each real button with only the activated submitter, including external Reset."""
+    uid = FT_APPLIED
+    route = "/club?tab=all&origin=existing"
+    toggle = f"/club/player/{uid}/toggle"
+    token = response_form_token(club_http.get(route))
+    env.drain(limit=30)
+
+    def row():
+        return RowControls(_row(club_http.get(route).text, uid))
+
+    def send(action):
+        path, fields = row().native_post(action)
+        assert fields["next"] == route and fields["csrf_token"] == token
+        assert fields["career_id"] == str(env.career_id)
+        if action in ("new-picture", "new-face", "flag"):
+            assert path == "/club/action" and fields["uid"] == str(uid)
+            assert fields["action"] == action and "mode" not in fields and "group" not in fields
+        else:
+            assert path == toggle and "uid" not in fields and "action" not in fields
+            if action.startswith("group-"):
+                assert (fields["mode"], fields["group"]) == ("apply", action[-1])
+            else:
+                assert "group" not in fields
+        response = club_http.post(path, data=fields)
+        assert response.status_code == 303 and response.headers["location"].startswith(
+            route + "&msg="
+        )
+        assert env.one("SELECT pin FROM players WHERE unique_id=?", FT_UNAPPLIED) == "never"
+
+    assert row().available() == set(ROW_ACTIONS) - {"auto"}
+    for group in "abc":
+        send("group-" + group)
+        assert env.one("SELECT pin FROM players WHERE unique_id=?", uid) == group
+    assert row().available() == set(ROW_ACTIONS)
+    send("auto")
+    assert env.one("SELECT pin FROM players WHERE unique_id=?", uid) is None
+    send("toggle")
+    assert row().available() == {"toggle", "auto", "group-a", "group-b", "group-c"}
+    assert env.one("SELECT pin FROM players WHERE unique_id=?", uid) == "never"
+    send("toggle")
+    assert env.one("SELECT pin FROM players WHERE unique_id=?", uid) == "a"
+    for action, kind in (("new-picture", "redraw"), ("new-face", "reroll")):
+        send(action)
+        assert env.one("SELECT kind FROM jobs WHERE unique_id=? AND status='queued'", uid) == kind
+        env.drain(limit=30)
+    send("flag")
+    assert "flag" not in row().available()
+    assert env.one("SELECT flagged_at FROM images WHERE unique_id=? AND is_current=1", uid)
+
+    # Missing CSRF and the wrong career cannot change this player's pin.
+    path, fields = row().native_post("group-c")
+    assert (
+        club_http.post(
+            path, data={k: v for k, v in fields.items() if k != "csrf_token"}
+        ).status_code
+        == 403
+    )
+    stale = club_http.post(
+        path, data=fields | {"career_id": "999"}, headers={"Accept": "application/json"}
+    )
+    assert stale.status_code == 409 and not stale.json()["ok"]
+    assert env.one("SELECT pin FROM players WHERE unique_id=?", uid) == "a"
+
+
+@pytest.mark.parametrize(("size", "old_bytes"), [(25, 157075), (100, 628450)])
+def test_applied_rows_keep_all_actions_with_less_markup(
+    env: Env, size: int, old_bytes: int, monkeypatch
+) -> None:
+    # Baseline at 93ec08e, same English app/template, token, UIDs and image state.
+    monkeypatch.setenv("KITSHOT_TEMPLATE_RELOAD", "1")
+    with client_for(env.config, env.db_path, env.worker) as client:
+        page = client.get("/club?tab=all", headers={"Accept-Language": "en"})
+        templates = page.template.environment
+        assert templates.auto_reload
+        original = next(r for r in page.context["rows"] if r["unique_id"] == FT_APPLIED)
+        row = dict(
+            original,
+            applied=True,
+            pin="a",
+            image_id=1,
+            custom_portrait=False,
+            job_status=None,
+            flagged=False,
+            group_name="a",
+            state="published",
+            state_label="Published",
+        )
+        context = {**page.context, "csrf_token": "fixture-token", "here": "/club?tab=all"}
+        template = templates.get_template("_club_row.html")
+        ids, counts, total_bytes = set(), Counter(), 0
+        for i in range(size):
+            uid = 2000 + i
+            html = template.render(context, r={**row, "unique_id": uid, "name": f"Player {i}"})
+            controls = RowControls(html)
+            assert ids.isdisjoint(controls.ids)
+            ids.update(controls.ids)
+            counts.update(controls.counts)
+            total_bytes += len(html.encode())
+            assert controls.available() == set(ROW_ACTIONS)
+            for action in ROW_ACTIONS:
+                path, data = controls.native_post(action)
+                assert data["csrf_token"] == "fixture-token" and data["next"] == "/club?tab=all"
+                if action in ("new-picture", "new-face", "flag"):
+                    assert path == "/club/action" and data["uid"] == str(uid)
+                else:
+                    assert path == f"/club/player/{uid}/toggle" and "uid" not in data
+        assert counts["form"] == 3 * size < 8 * size
+        assert counts["input"] == 12 * size < 39 * size
+        assert counts["button"] == 9 * size
+        assert sum(counts.values()) < 87 * size
+        assert total_bytes < old_bytes
+
+
+def test_rendered_button_owners_on_each_roster_tab(env: Env) -> None:
+    for tab in ("all", "first_team", "youth", "loans", "staff", "alumni"):
+        route = "/club?tab=" + tab
+        html = env.client.get(route).text
+        uids = _row_uids(html)
+        assert uids, tab
+        for uid in uids:
+            controls = RowControls(_row(html, uid))
+            for action in controls.available():
+                target, fields = controls.native_post(action)
+                assert fields["next"] == route
+                if target == "/club/action":
+                    assert fields["uid"] == str(uid)
+                else:
+                    assert target == f"/club/player/{uid}/toggle" and "uid" not in fields

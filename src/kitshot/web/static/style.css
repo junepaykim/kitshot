@@ -1168,7 +1168,7 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .club-row-state .badge { white-space: normal; }
 .club-row-tags .tag, .club-row-state .tag { margin-left: 0; }
 .club-row-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-.club-toggle-form, .club-group-picker form, .club-quick-btns form { margin: 0; }
+.club-toggle-form, .club-group-picker, form.club-quick-btns { margin: 0; }
 
 /* Primary Apply / Unapply Toggle Switch */
 .toggle-switch { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 6px;
@@ -1196,7 +1196,7 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .club-group-label { font-size: 11px; padding: 0 6px; }
 .grp-pick { padding: 2px 7px; border: 0; border-radius: 0; background: none; color: var(--muted);
             font-size: 11px; font-weight: 700; min-width: 24px; }
-.club-group-picker form + form .grp-pick { border-left: 1px solid var(--line); }
+.club-group-picker .grp-pick + .grp-pick { border-left: 1px solid var(--line); }
 .grp-pick:hover:not(:disabled) { background: var(--row); color: var(--fg); }
 .grp-pick.on { background: var(--accent-soft); color: var(--accent); }
 .club-quick-btns { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
