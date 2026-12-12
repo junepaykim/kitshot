@@ -7,12 +7,11 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from kitshot.i18n import Translator
-from kitshot.persistence.jobs import load_career
 from kitshot.web import live
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.messages import side_line
@@ -33,30 +32,32 @@ def create_router(deps: AppDependencies) -> APIRouter:
             data["label"] = t(f"worker.state.{data['state']}")
             data["short"] = side_line(data, t)
 
-    def look(view: bool) -> dict[str, dict[str, Any]]:
+    def look(view: bool, mode: str | None) -> dict[str, dict[str, Any]]:
         conn = deps.connect()
         try:
-            if view:
-                conn.execute("BEGIN")  # The page identity and topic revisions belong to one read.
-            parts = live.snapshot(ctx, conn, deps.live_extra())
-            status = parts["status"]
-            if view:
-                career = load_career(conn)
-                status["career"] = career.id if career else None
-            return parts
+            if view or mode is not None:
+                conn.execute(
+                    "BEGIN"
+                )  # Identity, sidebar and fragment belong to one committed state.
+            extra = deps.live_extra() if mode in (None, "status") else None
+            return live.snapshot(ctx, conn, extra, mode=mode, view=view)
         finally:
             conn.close()
 
     @router.get("/events")
-    async def events(request: Request, view: bool = False, once: bool = False) -> Response:
+    async def events(
+        request: Request, view: bool = False, once: bool = False, mode: str | None = None
+    ) -> Response:
         """Server-sent events: one per topic whenever its part of a page has changed, the
         first at once. Ends when the page goes, when the server stops (deps.closing), or
         after live.STREAM_SECONDS; the page then reconnects by itself."""
 
+        if mode is not None and mode not in live.VIEW_MODES:
+            raise HTTPException(400, "Unknown live subscription mode")
         t = await run_in_threadpool(deps.translator, request)
 
         if once:
-            parts = await run_in_threadpool(look, view)
+            parts = await run_in_threadpool(look, view, mode)
             localize(parts["status"], t)
             return JSONResponse(parts, headers={"Cache-Control": "no-store"})
 
@@ -70,7 +71,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
                 now = time.monotonic()
                 if now - started >= live.STREAM_SECONDS:
                     return
-                for topic, data in (await run_in_threadpool(look, view)).items():
+                for topic, data in (await run_in_threadpool(look, view, mode)).items():
                     if sent.get(topic) != data["rev"]:
                         sent[topic] = data["rev"]
                         localize(data, t)

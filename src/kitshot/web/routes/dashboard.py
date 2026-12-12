@@ -204,14 +204,24 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     def dashboard(request: Request, conn: sqlite3.Connection = Conn) -> Response:
         # What app.js compares events with.
         sync = ctx.syncer.status() if ctx.syncer else None
-        rev = live.snapshot(ctx, conn, deps.live_extra(), sync=sync)["status"]["rev"]
-        return page(
-            request,
-            "dashboard.html",
+        conn.execute("BEGIN")
+        # The guide can start the card probe while building this first page. Its
+        # answer must change the next event even if it arrives before rendering ends.
+        guide_state = deps.live_extra()
+        context = dashboard_context(request, conn, sync)
+        career, worker = context["career"], context["worker"]
+        last = context["last_sync"]
+        side = live.sidebar(
             conn,
-            rev=rev,
-            **dashboard_context(request, conn, sync),
+            career,
+            worker,
+            sync,
+            stored_warning=bool(last and (last["error"] or last["unsupported"])),
         )
+        rev = live.initial_dashboard_revision(
+            ctx, conn, career, worker, sync, side, guide_state, last
+        )
+        return page(request, "dashboard.html", conn, rev=rev, side=side, **context)
 
     @router.get("/status", response_class=HTMLResponse)
     def status(request: Request, conn: sqlite3.Connection = Conn) -> Response:

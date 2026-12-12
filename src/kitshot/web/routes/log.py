@@ -61,14 +61,18 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     @router.get("/log", response_class=HTMLResponse)
     def log(request: Request, conn: sqlite3.Connection = Conn) -> Response:
         """The technical side: the worker's log and the last sync in full (Phase 12)."""
-        rev = live.snapshot(ctx, conn, deps.live_extra())["log"]["rev"]
+        conn.execute("BEGIN")
+        context = log_context(request, conn)
+        last = context["last_sync"]
+        sync_state = (last["id"], last["finished_at"]) if last else (None, None)
+        rev = live.log_revision(context["worker"], context["poller"], sync_state)
         return page(
             request,
             "log.html",
             conn,
             rev=rev,
             can_open_folder=ctx.open_folder is not None,
-            **log_context(request, conn),
+            **context,
         )
 
     @router.get("/log/part", response_class=HTMLResponse)

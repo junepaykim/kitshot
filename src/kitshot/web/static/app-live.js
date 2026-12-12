@@ -364,12 +364,15 @@ const kitshotLive = (() => {
     }
   }
 
-  const topics = ["status", "log", "pictures", "manager"];
+  const mode = ["status", "log", "pictures", "manager"].includes(topic) ? topic
+    : document.querySelector("[data-save-status]") ? "settings" : "sidebar";
+  const eventsURL = "/events?view=1&mode=" + mode;
+  const topics = topic && mode === topic && topic !== "status" ? ["status", topic] : ["status"];
   async function poll(owner) {
     if (session !== owner || owner.polling || reloading) return;
     owner.polling = true;
     try {
-      const res = await fetch("/events?view=1&once=1", { signal: owner.abort.signal });
+      const res = await fetch(eventsURL + "&once=1", { signal: owner.abort.signal });
       if (res.ok) {
         const parts = await res.json();
         for (const name of topics) if (parts[name]) receive(owner, name, parts[name]);
@@ -398,7 +401,7 @@ const kitshotLive = (() => {
     clocks();
     owner.clock = setInterval(() => { if (session === owner) clocks(); }, 1000);
     if (window.EventSource) {
-      const source = new EventSource("/events?view=1");
+      const source = new EventSource(eventsURL);
       owner.source = source;
       for (const name of topics) source.addEventListener(name, (event) => {
         if (session !== owner) return;

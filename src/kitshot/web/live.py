@@ -4,7 +4,7 @@ The stream (`GET /events`) sends one event per topic whenever the fingerprint of
 part shows changes: "status" (the dashboard's status block, with what the sidebar shows on
 every page: the worker's state, pictures left, the review count and a sync warning; Phase 17d),
 "log" (the Log page), "pictures" (the Gallery) and "manager" (My manager). The page fetches its part as
-before. Nothing is pushed between changes but a ping; the picture's progress bar moves in the
+before. A scoped view receives the sidebar and its one displayed topic. Nothing is pushed between changes but a ping; the picture's progress bar moves in the
 page itself.
 """
 
@@ -35,6 +35,9 @@ STREAM_SECONDS = 600.0
 restart of the server for long."""
 RETRY_MS = 1500
 """How soon the page reconnects after a stream ends or the server restarts."""
+
+
+VIEW_MODES = frozenset({"status", "log", "pictures", "manager", "settings", "sidebar"})
 
 
 def _digest(value: Any) -> str:
@@ -86,27 +89,34 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
 
 def selection_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
     """Changes to the save or settings that can invalidate a settings page's scope estimates."""
-    return _digest([career_id, *_selection_state(conn)])
+    last = _latest_sync(conn)
+    return _digest([career_id, *last[:2], *_settings_changes(conn)])
 
 
-def _selection_state(conn: sqlite3.Connection) -> tuple:
+def _latest_sync(conn: sqlite3.Connection) -> tuple:
+    row = conn.execute(
+        "SELECT id, finished_at, error, unsupported FROM sync_runs ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return tuple(row) if row else (None, None, None, False)
+
+
+def _settings_changes(conn: sqlite3.Connection) -> tuple:
     # Palette-only edits reuse the displayed tier counts, including across live updates.
     return tuple(
-        conn.execute(
-            """SELECT (SELECT MAX(id) FROM sync_runs),
-                      (SELECT finished_at FROM sync_runs ORDER BY id DESC LIMIT 1),
-                      MAX(id), COUNT(*) FILTER (WHERE undone = 1)
-               FROM settings_history
-               WHERE json_remove(after, '$."style.palette_mode"') <> '{}'"""
-        ).fetchone()
+        conn.execute("""SELECT MAX(id), COUNT(*) FILTER (WHERE undone=1)
+        FROM settings_history WHERE json_remove(after, '$."style.palette_mode"') <> '{}'""").fetchone()
     )
 
 
-def sync_went_wrong(sync: SyncStatus | None, conn: sqlite3.Connection) -> bool:
+def sync_went_wrong(
+    sync: SyncStatus | None, conn: sqlite3.Connection, stored_warning: bool | None = None
+) -> bool:
     """The last sync failed or had warnings: the sidebar's dot on Log (Phase 17d). Warnings are
     known only from this run's last sync; a failure is also in the database."""
     if sync is not None and not sync.running and (sync.error or sync.warnings or sync.unsupported):
         return True
+    if stored_warning is not None:
+        return stored_warning
     row = conn.execute(
         "SELECT error, unsupported FROM sync_runs ORDER BY id DESC LIMIT 1"
     ).fetchone()
@@ -118,6 +128,8 @@ def sidebar(
     career: Career | None,
     worker: WorkerStatus | None,
     sync: SyncStatus | None,
+    *,
+    stored_warning: bool | None = None,
 ) -> dict[str, Any]:
     """What the sidebar shows on every page (Phase 17d), as plain values for the page and the
     status event: the worker's state and reason, whether it is paused or cannot draw again,
@@ -130,33 +142,11 @@ def sidebar(
         "fault": bool(worker and worker.gpu_fault),
         "queued": queries.queued_count(conn, career.id) if career else 0,
         "review": queries.review_unseen_count(conn, career.id) if career else 0,
-        "sync_warn": sync_went_wrong(sync, conn),
+        "sync_warn": sync_went_wrong(sync, conn, stored_warning),
     }
 
 
-def snapshot(
-    ctx: AppContext, conn: sqlite3.Connection, extra: Any = None, *, sync: SyncStatus | None = None
-) -> dict[str, dict[str, Any]]:
-    """Per topic, what its event carries; "rev" changes when the part would look different.
-
-    Cheap on purpose: the services' status in memory and a few MAX/COUNT lookups, about once
-    a second for each open page. The initial dashboard supplies the sync status it renders.
-    """
-    if sync is None and ctx.syncer is not None:
-        sync = ctx.syncer.status()
-    download = ctx.download.status() if ctx.download else None
-    poller = ctx.poller.status() if ctx.poller else None
-    career = load_career(conn)
-    worker = ctx.worker_status_for(career)
-    db = list(
-        conn.execute(
-            "SELECT (SELECT MAX(id) FROM images), (SELECT MAX(updated_at) FROM jobs),"
-            " (SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running'))"
-        ).fetchone()
-    )
-    selection = _selection_state(conn)
-    db.extend(selection)
-    side = sidebar(conn, career, worker, sync)
+def _current_pictures(conn: sqlite3.Connection, career_id: int | None) -> list:
     # Any picture made, restored or removed changes the current set's sum of ids.
     current = list(
         conn.execute(
@@ -164,8 +154,43 @@ def snapshot(
             " WHERE is_current = 1 AND storage_state!='purged'"
         ).fetchone()
     )
-    if career:
-        current.append(picture_revision(conn, career.id))
+    if career_id is not None:
+        current.append(picture_revision(conn, career_id))
+    return current
+
+
+def pictures_revision(career_id: int | None, current: list, sync_id: int | None) -> str:
+    return _digest([career_id, current, sync_id])
+
+
+def log_revision(worker: WorkerStatus | None, poller: object, sync_state: tuple) -> str:
+    return _digest(
+        {
+            "lines": [len(worker.log), worker.log[-1] if worker.log else None] if worker else None,
+            "sync": sync_state,
+            "poller": repr(poller),
+        }
+    )
+
+
+def dashboard_revision(
+    ctx: AppContext,
+    conn: sqlite3.Connection,
+    career_id: int | None,
+    worker: WorkerStatus | None,
+    sync: SyncStatus | None,
+    side: dict[str, Any],
+    extra: Any,
+    selection: tuple,
+    current: list,
+) -> str:
+    db = list(
+        conn.execute(
+            "SELECT (SELECT MAX(id) FROM images), (SELECT MAX(updated_at) FROM jobs),"
+            " (SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running'))"
+        ).fetchone()
+    )
+    db.extend(selection)
     shown = None
     if worker is not None:
         shown = [
@@ -185,29 +210,93 @@ def snapshot(
         ]
     status = {
         "extra": extra,  # the first-run guide's own state (Phase 12f): the card's answer
-        "career": career.id if career else None,
+        "career": career_id,
         "pictures": current,
         "db": db,
         "worker": shown,
         "sync": repr(sync),
-        "download": repr(download),
+        "download": repr(ctx.download.status() if ctx.download else None),
         "side": side,
     }
-    log = {
-        "lines": [len(worker.log), worker.log[-1] if worker.log else None] if worker else None,
-        "sync": db[3:5],
-        "poller": repr(poller),
-    }
-    return {
-        "status": {
-            "rev": _digest(status),
-            "selection_rev": _digest([status["career"], *selection]),
-            **side,
-        },
-        "log": {"rev": _digest(log)},
-        "pictures": {"rev": _digest([career.id if career else None, current, db[3]])},
-        "manager": {"rev": manager_revision(conn, career.id if career else None)},
-    }
+    return _digest(status)
+
+
+def initial_dashboard_revision(
+    ctx: AppContext,
+    conn: sqlite3.Connection,
+    career: Career | None,
+    worker: WorkerStatus | None,
+    sync: SyncStatus | None,
+    side: dict[str, Any],
+    extra: Any,
+    last: dict | None,
+) -> str:
+    career_id = career.id if career else None
+    return dashboard_revision(
+        ctx,
+        conn,
+        career_id,
+        worker,
+        sync,
+        side,
+        extra,
+        (
+            last["id"] if last else None,
+            last["finished_at"] if last else None,
+            *_settings_changes(conn),
+        ),
+        _current_pictures(conn, career_id),
+    )
+
+
+def initial_pictures_revision(conn: sqlite3.Connection, career: Career | None) -> str:
+    career_id = career.id if career else None
+    sync_id = conn.execute("SELECT MAX(id) FROM sync_runs").fetchone()[0]
+    return pictures_revision(career_id, _current_pictures(conn, career_id), sync_id)
+
+
+def snapshot(
+    ctx: AppContext,
+    conn: sqlite3.Connection,
+    extra: Any = None,
+    *,
+    sync: SyncStatus | None = None,
+    mode: str | None = None,
+    view: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Return the original four ordered topics, or sidebar state and one selected fragment."""
+    if mode is not None and mode not in VIEW_MODES:
+        raise ValueError("unknown live view")
+    if sync is None and ctx.syncer is not None:
+        sync = ctx.syncer.status()
+    career = load_career(conn)
+    career_id = career.id if career else None
+    worker = ctx.worker_status_for(career)
+    last = _latest_sync(conn)
+    side = sidebar(conn, career, worker, sync, stored_warning=bool(last[2] or last[3]))
+    selection_fields = {}
+    if mode in (None, "status", "settings"):
+        selection = (*last[:2], *_settings_changes(conn))
+        selection_fields["selection_rev"] = _digest([career_id, *selection])
+    if mode in (None, "status", "pictures"):
+        current = _current_pictures(conn, career_id)
+    if mode in (None, "status"):
+        rev = dashboard_revision(
+            ctx, conn, career_id, worker, sync, side, extra, selection, current
+        )
+    else:
+        rev = _digest([career_id, side, selection_fields])
+    parts = {"status": {"rev": rev, **selection_fields, **side}}
+    if view or mode is not None:
+        parts["status"]["career"] = career_id
+    if mode in (None, "log"):
+        poller = ctx.poller.status() if ctx.poller else None
+        parts["log"] = {"rev": log_revision(worker, poller, last[:2])}
+    if mode in (None, "pictures"):
+        parts["pictures"] = {"rev": pictures_revision(career_id, current, last[0])}
+    if mode in (None, "manager"):
+        parts["manager"] = {"rev": manager_revision(conn, career_id)}
+    return parts
 
 
 def event(topic: str, data: dict[str, Any]) -> str:

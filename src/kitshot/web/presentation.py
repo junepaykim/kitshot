@@ -228,12 +228,15 @@ class Presentation:
         texts = self.texts(request, settings)
         # The sidebar (Phase 17d). The dashboard hands in the sync state it shows, so a page
         # reads it once.
-        worker = ctx.worker.status() if ctx.worker else None
-        if "sync" in context:
-            sync = context["sync"]
-        else:
-            sync = ctx.syncer.status() if ctx.syncer else None
-        side = live.sidebar(conn, career, worker, sync)
+        side = context.get("side")
+        if side is None:
+            worker = context["worker"] if "worker" in context else ctx.worker_status_for(career)
+            sync = (
+                context["sync"]
+                if "sync" in context
+                else (ctx.syncer.status() if ctx.syncer else None)
+            )
+            side = live.sidebar(conn, career, worker, sync)
         setup = context["setup"] if "setup" in context else ctx.setup(settings)
         update_offer = (
             context["update"]

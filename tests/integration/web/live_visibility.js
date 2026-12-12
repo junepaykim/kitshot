@@ -69,11 +69,11 @@ const status = (career = 1, rev = "s0") => ({
 });
 const part = "/gallery/part";
 const cutout = "/settings/cutout/status";
-const poll = "/events?view=1&once=1";
+const poll = "/events?view=1&mode=pictures&once=1";
 
-function view({ hosted = false, initial, sse = true, settings = false, career = "1" } = {}) {
+function view({ hosted = false, initial, sse = true, settings = false, career = "1", topic = "pictures" } = {}) {
   const window = new Element(), document = new Element(), clock = fakeClock();
-  const box = new Element({ topic: "pictures", refresh: part, rev: "p0" });
+  const box = new Element({ topic, refresh: part, rev: "p0" });
   const side = new Element(), sideText = new Element(), selections = [];
   const control = new Element(), cutoutBox = new Element(), form = new Element(), field = new Element();
   const state = { clocks: 0, reloads: 0, sources: [], requests: [] };
@@ -81,7 +81,7 @@ function view({ hosted = false, initial, sse = true, settings = false, career = 
   document.visibilityState = "visible";
   Object.defineProperty(document, "hidden", { get() { return this.visibilityState !== "visible"; } });
   document.body = new Element({ viewCareer: career });
-  if (!settings) document.nodes.set("[data-refresh]", box);
+  if (!settings && topic) document.nodes.set("[data-refresh]", box);
   document.nodes.set(".side", side);
   side.nodes.set("[data-side-text]", sideText);
   document.addEventListener("selection:revision", (event) => selections.push(event.detail));
@@ -108,7 +108,8 @@ function view({ hosted = false, initial, sse = true, settings = false, career = 
   class Source extends Element {
     constructor(url) {
       super();
-      assert.equal(url, "/events?view=1");
+      this.url = url;
+      assert.equal(url, "/events?view=1&mode=" + (settings ? "settings" : topic || "sidebar"));
       state.sources.push(this);
       this.closed = false;
     }
@@ -288,7 +289,8 @@ async function settingsTimers() {
   assert.deepEqual(v.clock.delays(), [1000, 30000]);
 }
 
-(async () => {
+module.exports = { view, flush, status, part, poll };
+if (require.main === module) (async () => {
   await subscriptions();
   await changesWhileHidden();
   await settingsTimers();

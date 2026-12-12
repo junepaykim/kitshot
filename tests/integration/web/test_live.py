@@ -100,10 +100,10 @@ def events_during_draw(
     drawn = False
 
     def snapshot_then_draw(
-        ctx: AppContext, conn: sqlite3.Connection, extra: object
+        ctx: AppContext, conn: sqlite3.Connection, extra: object, **options
     ) -> dict[str, dict]:
         nonlocal drawn
-        parts = read_snapshot(ctx, conn, extra)
+        parts = read_snapshot(ctx, conn, extra, **options)
         if drawn:
             close_streams(client.app)  # type: ignore[arg-type]
         else:
@@ -148,8 +148,8 @@ def test_manager_sse_tracks_staff_and_inherited_players_and_ignores_journalists(
         ]
     )
 
-    def edit_after_snapshot(ctx, conn, extra):
-        parts = read_snapshot(ctx, conn, extra)
+    def edit_after_snapshot(ctx, conn, extra, **options):
+        parts = read_snapshot(ctx, conn, extra, **options)
         action = next(actions, None)
         if action is None:
             close_streams(client.app)
@@ -237,7 +237,7 @@ def test_the_clocks_tick_in_the_page(setup: tuple[TestClient, WorkerService]) ->
     home = client.get("/").text
     core = client.get(re.search(r'src="(/static/app-core\.js[^"]*)"', home)[1]).text
     live_js = client.get(re.search(r'src="(/static/app-live\.js[^"]*)"', home)[1]).text
-    assert 'new EventSource("/events?view=1")' in live_js
+    assert "new EventSource" in live_js  # actual subscription URLs run in live_topics.cjs
     assert '"[data-since] [data-elapsed]"' in core and '"[data-done-in]"' in core
     assert 'querySelectorAll("[data-elapsed], [data-done-in]")' in live_js  # key() blanks them
     assert "new Intl.DateTimeFormat(LANG, shown)" in core
@@ -288,8 +288,8 @@ def test_loopback_disconnect_stops_only_its_own_snapshots(
                 if label == "hidden":
                     settled.set()
 
-    def counted(ctx, conn, extra):
-        parts = read_snapshot(ctx, conn, extra)
+    def counted(ctx, conn, extra, **options):
+        parts = read_snapshot(ctx, conn, extra, **options)
         with changed:
             counts[consumer.get()] += 1
             changed.notify_all()

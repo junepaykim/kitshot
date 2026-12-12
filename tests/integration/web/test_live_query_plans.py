@@ -226,7 +226,7 @@ def test_dashboard_and_sse_use_bounded_snapshot(config_file, monkeypatch):
         page = client.get("/")
         assert page.status_code == 200
         assert any("images_visible_current" in query for query in trace)
-        assert any("players_present_staff" in query for query in trace)
+        assert not any("players_present_staff" in query for query in trace)
         trace.clear()
         response = client.get("/events")
         assert response.headers["content-type"].startswith("text/event-stream")

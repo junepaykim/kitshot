@@ -41,7 +41,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
     @router.get("/gallery", response_class=HTMLResponse)
     def gallery(request: Request, conn: sqlite3.Connection = Conn) -> Response:
-        rev = live.snapshot(deps.ctx, conn, deps.live_extra())["pictures"]["rev"]
+        conn.execute("BEGIN")
+        context = wall(request, conn)
+        rev = live.initial_pictures_revision(conn, context["career"])
         return presentation.page(
             request,
             "gallery.html",
@@ -50,7 +52,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             wheres=filters.WHERE_FILTERS,
             groups=filters.GALLERY_GROUPS,
             roles=filters.ROLES,
-            **wall(request, conn),
+            **context,
         )
 
     @router.get("/gallery/part", response_class=HTMLResponse)
