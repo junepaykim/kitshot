@@ -1643,3 +1643,63 @@ def test_template_modes_match_club_page_fragment_and_direct_row(
             ).json()["ok"]
             tokens.append(token)
     assert results[0] == results[1]
+
+
+def test_submit_rendered_toggle_again_after_policy_and_filtered_replacements(env: Env) -> None:
+    route = "/club?tab=all"
+    uid = FT_APPLIED
+    html = env.client.get(route).text
+    token = env.client.headers.pop("X-CSRF-Token")
+    headers = {"Accept": "application/json"}
+
+    def submit_toggle(row, mode, *, ajax=True):
+        assert _row_uids(row) == [uid]
+        assert f'value="{uid}" form="club-bulk"' in row
+        form = re.search(r'<form [^>]*data-club-action="toggle"[^>]*>.*?</form>', row, re.DOTALL)
+        assert form is not None
+        action = re.search(r'action="([^"]+)"', form[0])
+        assert action and action[1] == f"/club/player/{uid}/toggle"
+        fields = {k: unescape(v) for k, v in re.findall(r'name="([^"]+)" value="([^"]*)"', form[0])}
+        assert fields["mode"] == mode and fields["career_id"] == str(env.career_id)
+        assert fields["csrf_token"] == token
+        assert 'method="post"' in form[0] and 'type="submit"' in form[0]
+        checked = "true" if mode == "unapply" else "false"
+        assert f'role="switch" aria-checked="{checked}"' in form[0]
+        return env.client.post(action[1], data=fields, headers=headers if ajax else {})
+
+    first = submit_toggle(_row(html, uid), "unapply")
+    assert first.status_code == 200
+    unapplied = first.json()
+    assert not unapplied["applied"]
+    # The section policy can change before the next toggle reads its rendered mode.
+    _, policy = _policy_forms(html)
+    setting = "cutoffs.my_club.first_team"
+    assert f'name="original.{setting}" value="a"' in policy
+    saved = env.client.post(
+        "/club/policy",
+        data={
+            "csrf_token": token,
+            "career_id": env.career_id,
+            "next": route,
+            setting: "b",
+            "original." + setting: "a",
+        },
+        headers=headers,
+    )
+    assert saved.status_code == 200 and saved.json()["ok"]
+    second = submit_toggle(unapplied["row_html"], "apply")
+    assert second.status_code == 200
+    applied = second.json()
+    assert applied["applied"] and applied["group"] == "b"
+    fresh = env.client.get(route).text
+    assert _row(fresh, uid) == applied["row_html"].strip()
+    counts = _tab_counts(fresh)
+    assert {k: (v["applied"], v["total"]) for k, v in applied["tab_counts"].items()} == counts
+
+    filtered = "/club?tab=all&status=applied"
+    removed = submit_toggle(_row(env.client.get(filtered).text, uid), "unapply")
+    assert removed.status_code == 200 and removed.json()["row_html"] is None
+    assert uid not in _row_uids(env.client.get(filtered).text)
+    native = submit_toggle(_row(env.client.get(route).text, uid), "apply", ajax=False)
+    assert native.status_code == 303 and native.headers["location"].startswith("/club?")
+    assert uid in _row_uids(env.client.get(filtered).text)

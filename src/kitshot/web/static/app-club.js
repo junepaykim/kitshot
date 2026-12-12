@@ -89,6 +89,8 @@
   const roster = page.querySelector("[data-club-roster]");
   const empty = page.querySelector("[data-club-empty]");
   const oldKit = page.querySelector("[data-club-old-kit]");
+  const outstanding = new Map();
+  const currentRow = (uid) => roster.querySelector(`[data-uid="${CSS.escape(uid)}"]`);
   function replaceRow(row, data) {
     const checked = row.querySelector('input[form="club-bulk"]').checked;
     const focused = document.activeElement;
@@ -100,7 +102,9 @@
       fragment.innerHTML = data.row_html.trim();
       const next = fragment.content.firstElementChild;
       next.querySelector('input[form="club-bulk"]').checked = checked;
+      if (outstanding.has(row.dataset.uid)) next.setAttribute("aria-busy", "true");
       row.replaceWith(next);
+      row.removeAttribute("aria-busy");
       if (hadFocus) {
         let target;
         if (action) target = next.querySelector(`form[data-club-action="${CSS.escape(action)}"]:not([hidden]) button:enabled`);
@@ -110,6 +114,7 @@
       }
     } else {
       row.remove();
+      row.removeAttribute("aria-busy");
       if (hadFocus) {
         (neighbor?.querySelector('input[form="club-bulk"]') || page.querySelector('input[name="q"]')).focus({ preventScroll: true });
       }
@@ -129,24 +134,34 @@
     const submitted = e.target.closest("form[data-club-action]");
     if (!submitted || e.defaultPrevented) return;
     e.preventDefault();
-    const uid = submitted.closest("[data-club-row]").dataset.uid;
+    const acceptedRow = submitted.closest("[data-club-row]");
+    const uid = acceptedRow.dataset.uid;
+    const career = submitted.elements.career_id.value;
     const action = submitted.dataset.clubAction;
     const key = uid + "/" + action;
     if (action !== "toggle" && pending.has(key)) return;
-    pending.add(key);
+    if (action !== "toggle") pending.add(key);
+    outstanding.set(uid, (outstanding.get(uid) || 0) + 1);
+    acceptedRow.setAttribute("aria-busy", "true");
     rowActions = rowActions.then(async () => {
-      const row = roster.querySelector(`[data-uid="${CSS.escape(uid)}"]`);
-      const form = row?.querySelector(`form[data-club-action="${CSS.escape(action)}"]:not([hidden])`);
       try {
-        if (!form || !form.querySelector("button:enabled")) return;
-        row.setAttribute("aria-busy", "true");
+        const row = currentRow(uid);
+        const form = row?.querySelector(`form[data-club-action="${CSS.escape(action)}"]:not([hidden])`);
+        if (!form || form.elements.career_id.value !== career || !form.querySelector("button:enabled")) return;
         const data = await submitJsonForm(form, new FormData(form));
+        if (currentRow(uid) !== row) return;
         replaceRow(row, data);
         showToast(data.message, "ok");
       } catch (err) {
         showToast(err.message, "bad");
       } finally {
-        row?.removeAttribute("aria-busy");
+        const remaining = outstanding.get(uid) - 1;
+        if (remaining) {
+          outstanding.set(uid, remaining);
+        } else {
+          outstanding.delete(uid);
+          currentRow(uid)?.removeAttribute("aria-busy");
+        }
         pending.delete(key);
       }
     });
