@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import json
 import logging
@@ -321,6 +322,7 @@ def info() -> dict:
         if git.returncode == 0:
             revision = git.stdout.strip()
     return {
+        "gc_policy": os.environ.get("KITSHOT_BENCH_SYNC_GC", "default"),
         "platform": platform.system() + "-" + platform.machine(),
         "interpreter": platform.python_implementation() + " " + platform.python_version(),
         "reader": metadata.version("fmsave"),
@@ -344,12 +346,42 @@ def child(root: Path, case: str, mode: str, ready: int) -> dict:
 
     class Source:
         def load(self, copy):
+            captured["thresholds"] = gc.get_threshold()
+            captured["enabled"] = gc.isenabled()
             snapshot = (
                 synthetic(copy)
                 if mode == "synthetic"
                 else fmsave_source.FmsaveDataSource().load(copy)
             )
             captured["snapshot"] = snapshot
+            return snapshot
+
+    class MeasuredSource:
+        def load(self, path):
+            source = Source()
+            if os.environ.get("KITSHOT_BENCH_SYNC_GC") == "bounded":
+                from kitshot.runtime.sync_process import BoundedGCSource
+
+                source = BoundedGCSource(source)
+            before = gc.get_threshold()
+            enabled = gc.isenabled()
+            stats = [dict(row) for row in metrics.gc_stats]
+            start = CLOCK()
+            snapshot = source.load(path)
+            elapsed = CLOCK() - start
+            captured["load"] = {
+                "elapsed_ns": elapsed,
+                "thresholds_before": before,
+                "enabled_before": enabled,
+                "enabled_during": captured.pop("enabled"),
+                "enabled_after": gc.isenabled(),
+                "thresholds_during": captured.pop("thresholds"),
+                "thresholds_after": gc.get_threshold(),
+                "gc": [
+                    {k: row[k] - prior[k] for k in row}
+                    for row, prior in zip(metrics.gc_stats, stats, strict=True)
+                ],
+            }
             return snapshot
 
     with ExitStack() as stack:
@@ -372,11 +404,13 @@ def child(root: Path, case: str, mode: str, ready: int) -> dict:
                 numbers, warnings = op.sync_numbers(report), report.warnings
             else:
                 result = op.execute_sync(
-                    SyncRequest(str(paths.db_path), str(conf), str(save), "benchmark"), Source
+                    SyncRequest(str(paths.db_path), str(conf), str(save), "benchmark"),
+                    MeasuredSource,
                 )
                 if result.outcome != SYNCED or result.error:
                     raise ValueError("sync failed")
                 numbers, warnings = result.numbers, result.warnings
+    peak_private = process_memory(peak_private=True)["peak_private_commit_bytes"]
     if case != REPLAY:
         snap = captured["snapshot"]
     if case == FIRST:
@@ -398,6 +432,8 @@ def child(root: Path, case: str, mode: str, ready: int) -> dict:
     )
     event = metrics.events[-1]
     return {
+        "load": captured.get("load"),
+        "sync_peak_private_commit_bytes": peak_private,
         "result": digests,
         "metrics": metrics.metrics(),
         "state": fingerprint(state)["$"],
@@ -485,13 +521,15 @@ def benchmark(args) -> int:
     mode = "synthetic" if args.synthetic or not args.snapshot else "snapshot"
     runners = [sys.executable]
     envs = [{**os.environ, "KITSHOT_BENCH_SOURCE": str(PROJECT_ROOT)}]
-    if args.paired_root and not args.paired_python:
+    envs[0].pop("KITSHOT_BENCH_SYNC_GC", None)
+    if (args.paired_root or args.paired_gc == "bounded") and not args.paired_python:
         raise ValueError("candidate source needs paired interpreter")
     if args.paired_python:
         if not args.paired_python.is_file():
             raise ValueError("candidate interpreter missing")
         runners.append(str(args.paired_python.absolute()))
         env = dict(os.environ)
+        env["KITSHOT_BENCH_SYNC_GC"] = args.paired_gc
         env.pop("PYTHONPATH", None)
         env.pop("KITSHOT_BENCH_SOURCE", None)
         if args.paired_root:
@@ -601,6 +639,46 @@ def benchmark(args) -> int:
     return 0
 
 
+def validate_load(sample: dict, policy: str) -> None:
+    peak = sample["sync_peak_private_commit_bytes"]
+    if policy not in {"default", "bounded"} or (
+        peak is not None and (type(peak) is not int or peak < 0)
+    ):
+        raise ValueError("invalid read policy or memory metric")
+    measured = sample["load"]
+    if sample["case"] == REPLAY:
+        if measured is not None:
+            raise ValueError("replay included a save read")
+        return
+    before = measured["thresholds_before"]
+    if (
+        len(before) != 3
+        or not all(type(v) is int and v >= 0 for v in before)
+        or not all(
+            type(measured[k]) is bool for k in ("enabled_before", "enabled_after", "enabled_during")
+        )
+        or measured["enabled_before"] != measured["enabled_after"]
+        or measured["enabled_before"] != measured["enabled_during"]
+        or measured["thresholds_after"] != before
+        or type(measured["elapsed_ns"]) is not int
+        or not 0 <= measured["elapsed_ns"] <= sample["lifetime"]["sync_ns"]
+    ):
+        raise ValueError("incomplete save read measurement")
+    young = before[0]
+    if policy == "bounded":
+        young = max(young, min(young * 4, 2800))
+    if (
+        tuple(measured["thresholds_during"]) != (young, *before[1:])
+        or len(measured["gc"]) != 3
+        or not all(
+            type(row[k]) is int and row[k] >= 0
+            for row in measured["gc"]
+            for k in ("count", "elapsed_ns")
+        )
+    ):
+        raise ValueError("invalid measured read policy")
+
+
 def validate_run(report: dict) -> None:
     if not isinstance(report, dict):
         raise TypeError("incomplete benchmark report")
@@ -616,6 +694,8 @@ def validate_run(report: dict) -> None:
     if report["cases"] != expected:
         raise ValueError("incomplete run scenarios")
     for s in report["samples"]:
+        if "gc_policy" in report:
+            validate_load(s, report["gc_policy"])
         required = {"sync", "writer_hold", "commit", "planning", "ingest_preparation", "lock_wait"}
         if s["case"] != REPLAY:
             required.update(("photo_scan", "publication", "copy"))
@@ -633,6 +713,7 @@ def compare(paths: list[Path]) -> int:
     if not paths or len(paths) % 2:
         raise ValueError("comparison needs baseline/candidate report pairs")
     measurements = {}
+    gc_samples = {}
     reference = None
     identities = None
     for index in range(0, len(paths), 2):
@@ -653,6 +734,7 @@ def compare(paths: list[Path]) -> int:
                     "mode",
                 )
             )
+            + (r.get("gc_policy", "default"),)
             for r in pair
         ]
         if identities is not None and identities != environments:
@@ -670,7 +752,12 @@ def compare(paths: list[Path]) -> int:
                 group = measurements.setdefault((side, sample["case"]), [])
                 peak = sample["metrics"]["events"][-1]["after"]["peak_working_set_bytes"]
                 group.append((sample["lifetime"]["sync_ns"] / 1e6, peak))
+                if "gc_policy" in report:
+                    gc_samples.setdefault((side, sample["case"]), []).append(sample)
     print("Result parity passed.")
+    print(
+        f"Read GC policy: baseline={pair[0].get('gc_policy', 'default')}, candidate={pair[1].get('gc_policy', 'default')}"
+    )
     for (side, case), samples in measurements.items():
         times = [t for t, _ in samples]
         peaks = [p for _, p in samples if p is not None]
@@ -679,6 +766,20 @@ def compare(paths: list[Path]) -> int:
             f"{side} {case}: n={len(times)} median={statistics.median(times):.3f} ms "
             f"range={min(times):.3f}..{max(times):.3f} ms peak={peak}"
         )
+        trial = gc_samples.get((side, case), [])
+        if trial and len(trial) == len(samples):
+            private = [s["sync_peak_private_commit_bytes"] for s in trial]
+            high = (
+                f"{max(private) / 2**20:.2f} MiB"
+                if all(v is not None for v in private)
+                else "unavailable"
+            )
+            child_ms = statistics.median(s["lifetime"]["child_ns"] for s in trial) / 1e6
+            load = ""
+            if case != REPLAY:
+                read_ms = statistics.median(s["load"]["elapsed_ns"] for s in trial) / 1e6
+                load = f" load-median={read_ms:.3f} ms"
+            print(f"  child-median={child_ms:.3f} ms{load} peak-private={high}")
     return 0
 
 
@@ -710,6 +811,12 @@ def main() -> int:
         "--synthetic",
         action="store_true",
         help="read decimal roster sizes from synthetic .fm fixtures",
+    )
+    run.add_argument(
+        "--paired-gc",
+        choices=("default", "bounded"),
+        default="default",
+        help="candidate-only source.load GC trial",
     )
     run.add_argument("--paired-root", type=Path, help="explicit candidate Standard checkout")
     run.add_argument("--changed-snapshot", type=Path)

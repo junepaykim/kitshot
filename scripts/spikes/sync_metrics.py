@@ -44,9 +44,11 @@ LIFETIME = ("launch_ns", "setup_ns", "sync_ns", "hash_ns", "exit_ns")
 CASES = ("first", "repeat", "changed", "replay")
 
 
-def process_memory() -> dict[str, int | None]:
+def process_memory(*, peak_private: bool = False) -> dict[str, int | None]:
     """Use native counters only. Linux VmHWM/VmRSS and Windows PROCESS_MEMORY_COUNTERS_EX."""
     result = dict.fromkeys(MEMORY)
+    if peak_private:
+        result["peak_private_commit_bytes"] = None
     if sys.platform.startswith("linux"):
         try:
             for line in Path("/proc/self/status").read_text().splitlines():
@@ -84,6 +86,8 @@ def process_memory() -> dict[str, int | None]:
         query = ctypes.windll.psapi.GetProcessMemoryInfo
         query.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
         if query(current(), ctypes.byref(counters), counters.cb):
+            if peak_private:
+                result["peak_private_commit_bytes"] = counters.peak_pagefile
             result.update(
                 zip(MEMORY, (counters.ws, counters.peak_ws, counters.private), strict=True)
             )

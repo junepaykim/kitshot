@@ -1025,3 +1025,99 @@ def test_match_conference_snapshot_reads_news_only_for_a_vacancy_under_one_manag
     assert snap.match_conferences == (
         (MatchConference(day, 9, frozenset({2002097940})),) if expect_news else ()
     )
+
+
+@pytest.mark.parametrize("fail_media", [False, True])
+def test_conversion_drops_owned_rows_after_name_and_appearance_consumers(monkeypatch, fail_media):
+    import weakref
+
+    import fmsave
+
+    from kitshot.datasource import fmsave_source as adapter
+
+    class Row(NS):
+        pass
+
+    class Rows(list):
+        pass
+
+    refs = {}
+    events = []
+    closes = []
+    depth = 0
+
+    @contextmanager
+    def borrowed(save):
+        nonlocal depth
+        depth += 1
+        try:
+            yield
+        finally:
+            depth -= 1
+
+    def players():
+        rows = Rows(
+            Row(**vars(fm_player(700, uid=i, nation_id=7, first_name=name, club_uid=None)))
+            for i, name in enumerate(["Earliest", "Duplicate"])
+        )
+        refs["players"] = weakref.ref(rows)
+        refs["last_player"] = weakref.ref(rows[-1])
+        return rows
+
+    def colours(save, rows):
+        assert rows is refs["players"]() and depth == 1
+        events.append("colours")
+        return {0: (2, 5)}
+
+    def staff():
+        assert refs["players"]() is None and refs["last_player"]() is None
+        events.append("staff")
+        rows = Rows([Row(**vars(fm_staff(72, first_name="StaffName")))])
+        refs["staff"] = weakref.ref(rows)
+        refs["last_staff"] = weakref.ref(rows[-1])
+        return rows
+
+    convert = adapter.convert_staff
+
+    def convert_staff(rows, *args, **kw):
+        assert rows is refs["staff"]()
+        return convert(rows, *args, **kw)
+
+    def people(save, managed_uid, managed_id, staff_names, day, player_names, comp_keys, editors):
+        assert refs["staff"]() is None and refs["last_staff"]() is None
+        assert staff_names == {72: "StaffName"} and player_names == {700: "Earliest"} and depth == 1
+        events.append("media")
+        if fail_media:
+            raise ValueError("fixture partial read")
+        return (), {72: True}, {700: True}, None, None
+
+    def fixtures():
+        assert depth == 0
+        events.append("fixtures")
+        return []
+
+    def opening(path):
+        save = FakeSave()
+        n = len(closes)
+        closes.append(0)
+        save.fixtures, save.players, save.staff = fixtures, players, staff
+
+        def close():
+            assert depth == 0
+            closes[n] += 1
+
+        save.close = close
+        return save
+
+    monkeypatch.setattr(fmsave, "open", opening)
+    monkeypatch.setattr(adapter, "game_db_borrowed", borrowed)
+    monkeypatch.setattr(adapter, "read_player_colours", colours)
+    monkeypatch.setattr(adapter, "convert_staff", convert_staff)
+    monkeypatch.setattr(adapter, "read_people", people)
+    snap = FmsaveDataSource().load(Path("fixture.fm"))
+    assert closes == [1, 1] and events == ["fixtures", "colours", "staff", "media"]
+    assert snap.meta.skipped_players == 1 and [p.unique_id for p in snap.players] == [700]
+    assert (snap.players[0].fm_hair_colour, snap.players[0].fm_skin_tone) == (2, 5)
+    assert snap.players[0].female is (None if fail_media else True)
+    assert snap.media_read is not fail_media and snap.staff_read and snap.competitions_read
+    assert any("fixture partial read" in w for w in snap.meta.warnings) == fail_media

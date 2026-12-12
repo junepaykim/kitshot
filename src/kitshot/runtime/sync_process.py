@@ -35,6 +35,7 @@ when it receives the commit notification. SQLite retains pending publication acr
 from __future__ import annotations
 
 import dataclasses
+import gc
 import logging
 import os
 import subprocess
@@ -43,6 +44,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
 from kitshot.platform import procs
@@ -60,6 +62,7 @@ from kitshot.runtime.contracts import (
 )
 
 if TYPE_CHECKING:
+    from kitshot.core.records import Snapshot
     from kitshot.datasource.base import DataSource
 
 STOP_SECONDS = 5.0
@@ -140,6 +143,32 @@ def result_from_json(data: dict[str, Any]) -> SyncResult:
 # -- the child ---------------------------------------------------------------------------------
 
 
+class BoundedGCSource:
+    """An opt-in experiment for dedicated sync processes. Charge deferred GC to load()."""
+
+    def __init__(self, source: DataSource) -> None:
+        self.source = source
+
+    def load(self, path: Path) -> Snapshot:
+        thresholds = gc.get_threshold()
+        enabled = gc.isenabled()
+        young, middle, old = thresholds
+        # Raise only ordinary nonzero gen-0 thresholds. Keep custom higher thresholds,
+        # disabled automatic collection and the generation promotion policy intact.
+        adjusted = max(young, min(young * 4, 2800))
+        try:
+            gc.set_threshold(adjusted, middle, old)
+            return self.source.load(path)
+        finally:
+            gc.set_threshold(*thresholds)
+            if enabled:
+                gc.enable()
+                if adjusted != young:
+                    gc.collect()
+            else:
+                gc.disable()
+
+
 class _Link(PipeLink):
     def line(self, text: str, level: LogLevel = "info", /) -> None:
         self.send({"type": "line", "text": text, **({"level": level} if level != "info" else {})})
@@ -215,9 +244,11 @@ def serve_child(
         progress.enter("done")
         link.send({"type": "result", "result": result_to_json(result)})
 
+    # This opt-in is scoped to this child entry point, never the CLI or inline service.
+    trial = os.environ.get("KITSHOT_BENCH_SYNC_GC") == "bounded"
     return execute_sync(
         request,
-        source_factory,
+        (lambda: BoundedGCSource(source_factory())) if trial else source_factory,
         log=link.line,
         before_commit=lambda: progress.enter("committing"),
         on_committed=committed,

@@ -115,3 +115,14 @@ def test_memory_has_only_process_scoped_byte_counters(metrics):
     snapshot = metrics.process_memory()
     assert set(snapshot) == set(metrics.MEMORY)
     assert all(v is None or isinstance(v, int) and v > 0 for v in snapshot.values())
+
+
+def test_peak_private_is_opt_in_and_platform_scoped(metrics):
+    ordinary = metrics.process_memory()
+    expanded = metrics.process_memory(peak_private=True)
+    assert set(ordinary) == set(metrics.MEMORY)
+    assert set(expanded) == set(ordinary) | {"peak_private_commit_bytes"}
+    if metrics.os.name == "nt":
+        assert expanded["peak_private_commit_bytes"] >= expanded["private_commit_bytes"] > 0
+    else:
+        assert expanded["peak_private_commit_bytes"] is None

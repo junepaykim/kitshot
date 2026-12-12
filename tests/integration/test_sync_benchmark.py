@@ -216,3 +216,40 @@ def test_normalization_preserves_actual_db_values_and_pack_mappings(tmp_path, mo
     a = b.pack_state(tmp_path)
     mapping.write_text(mapping.read_text().replace("person/7/", "person/r-7/"))
     assert b.pack_state(tmp_path) != a
+
+
+def test_pair_observes_candidate_gc_only_during_load(tmp_path, monkeypatch):
+    monkeypatch.setenv("KITSHOT_BENCH_SYNC_GC", "bounded")
+    a, b = tmp_path / "control.json", tmp_path / "candidate.json"
+    done = cli(
+        "run",
+        "--out",
+        a,
+        "--paired-python",
+        sys.executable,
+        "--paired-root",
+        ROOT,
+        "--paired-out",
+        b,
+        "--paired-gc",
+        "bounded",
+    )
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    for data, policy in ((report(a), "default"), (report(b), "bounded")):
+        assert data["gc_policy"] == policy
+        for sample in data["samples"]:
+            measured = sample["load"]
+            if sample["case"] == "replay":
+                assert measured is None
+                continue
+            before = measured["thresholds_before"]
+            during = measured["thresholds_during"]
+            assert measured["thresholds_after"] == before
+            assert 0 < measured["elapsed_ns"] <= sample["lifetime"]["sync_ns"]
+            if policy == "bounded":
+                assert during[0] > before[0] and during[1:] == before[1:]
+                assert measured["gc"][2]["count"] >= 1 and measured["gc"][2]["elapsed_ns"] > 0
+            else:
+                assert during == before
+    compared = cli("compare", a, b)
+    assert compared.returncode == 0 and "baseline=default, candidate=bounded" in compared.stdout

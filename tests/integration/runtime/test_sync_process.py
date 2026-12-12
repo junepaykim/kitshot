@@ -395,17 +395,23 @@ def test_a_crash_is_a_failed_sync_with_its_last_words_in_the_log_and_is_tried_ag
     [("slow", "reading"), ("slow-write", "writing")],
     ids=["while reading the save", "inside the transaction"],
 )
+@pytest.mark.parametrize("gc_policy", ["default", "bounded"])
 def test_quit_during_a_sync_ends_it_at_once_with_the_database_as_it_was(
-    child: Child, caplog: pytest.LogCaptureFixture, plan: str, marker: str
+    child: Child, caplog: pytest.LogCaptureFixture, plan: str, marker: str, monkeypatch, gc_policy
 ) -> None:
     """Phase 14's exit test, without the real save: Quit ends the sync within a few seconds,
     nothing it read or wrote is kept, and the save is read again at the next start."""
+    import gc
+
+    initial = (gc.get_threshold(), gc.isenabled(), gc.callbacks[:])
+    monkeypatch.setenv("KITSHOT_BENCH_SYNC_GC", gc_policy)
     write_save(child.settings)
     before = dump(child.settings.paths.db_path)
     syncer = child.syncer(plan)
     caplog.set_level(logging.INFO, logger="kitshot")
     assert syncer.start()
     wait_for(lambda: child.marker(marker) is not None)
+    assert (gc.get_threshold(), gc.isenabled(), gc.callbacks) == initial
     pid = child.marker(marker)
     assert pid is not None
     started = time.monotonic()
@@ -424,9 +430,11 @@ def test_quit_during_a_sync_ends_it_at_once_with_the_database_as_it_was(
     assert not syncer.start() and syncer.run() is None and child.starts() == [plan]
 
 
+@pytest.mark.parametrize("gc_policy", ["default", "bounded"])
 def test_quit_after_the_commit_lets_publication_finish_for_a_while(
-    child: Child, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    child: Child, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, gc_policy
 ) -> None:
+    monkeypatch.setenv("KITSHOT_BENCH_SYNC_GC", gc_policy)
     write_save(child.settings)
     before = len(child.runs())
     committed = threading.Event()
@@ -540,3 +548,265 @@ def test_sync_now_from_another_thread_while_the_watcher_waits(child: Child) -> N
     stopper.start()
     stopper.join(30)
     assert not stopper.is_alive() and child.starts() == ["slow"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("failure", ["unreadable", "unsupported", "interrupt"])
+def test_bounded_read_unwinds_exceptions_and_restores_gc(enabled, failure):
+    import gc
+
+    from kitshot.datasource.base import SaveReadError, UnsupportedSaveError
+
+    was_enabled = gc.isenabled()
+    original = gc.get_threshold()
+    callback_list = gc.callbacks[:]
+    seen = []
+
+    def observer(event, info):
+        if event == "stop" and info["generation"] == 2:
+            seen.append(event)
+
+    gc.callbacks.append(observer)
+    error = {
+        "unreadable": SaveReadError,
+        "unsupported": UnsupportedSaveError,
+        "interrupt": KeyboardInterrupt,
+    }[failure]
+
+    class Source:
+        def load(self, path):
+            assert gc.get_threshold() == (400, 9, 11) and gc.isenabled() is enabled
+            raise error("fixture")
+
+    try:
+        gc.set_threshold(100, 9, 11)
+        (gc.enable if enabled else gc.disable)()
+        for _ in range(2):
+            with pytest.raises(error, match="fixture"):
+                sync_process.BoundedGCSource(Source()).load(Path("fixture"))
+            assert gc.get_threshold() == (100, 9, 11) and gc.isenabled() is enabled
+            assert gc.callbacks == [*callback_list, observer]
+        assert bool(seen) == enabled
+    finally:
+        gc.callbacks.remove(observer)
+        gc.set_threshold(*original)
+        (gc.enable if was_enabled else gc.disable)()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_gc_trial_child_matches_inline_and_default_through_commit(tmp_path, monkeypatch, enabled):
+    import gc
+    from dataclasses import replace
+
+    from factories import media_person, staff_member
+    from support.config import write_config
+
+    from kitshot.persistence.settings import set_override
+    from kitshot.pipeline import sync_operation as op
+
+    old_enabled, old_thresholds = gc.isenabled(), gc.get_threshold()
+    callback_list = list(gc.callbacks)
+    monkeypatch.syspath_prepend(str(ROOT / "scripts/spikes"))
+    from sync_benchmark import database_state, pack_state
+    from sync_parity import fingerprint
+
+    def compare_mode(mode):
+        # Independent copies exercise populated, repeated and partial reads. Re-read a
+        # setting changed by a second connection while the reader held no write lock.
+        root = tmp_path / mode
+        root.mkdir()
+        conf = write_config(root)
+        cfg = load_settings(defaults_path=conf)
+        path = write_save(cfg)
+        request = SyncRequest(str(cfg.paths.db_path), str(conf), str(path), "poller")
+        captured = []
+        stages = []
+
+        def observe(stage, threshold):
+            assert gc.isenabled() is enabled
+            assert gc.get_threshold() == (threshold, 9, 11)
+            assert gc.callbacks == callback_list
+            stages.append(stage)
+
+        full = snapshot(
+            [player(1001, loan_parent=RIVAL), player(NEWGEN + 2, club_id=ABROAD, ca=195)],
+            staff=[staff_member(3001)],
+            media=[media_person(3002)],
+        )
+        partial = replace(
+            full,
+            competitions_read=False,
+            staff_read=False,
+            media_read=False,
+            staff=(),
+            media=(),
+            league_tables=(),
+            fixture_counts={},
+            meta=replace(full.meta, warnings=("fixture unavailable",)),
+        )
+        sequence = iter((full, full, partial))
+
+        class Source:
+            def load(self, p):
+                observe("load", 400 if mode == "bounded" else 100)
+                snap = next(sequence)
+                if snap is partial:
+                    with closing(db.connect(cfg.paths.db_path)) as other:
+                        set_override(other, "cutoffs.scope", "my_club", conf)
+                        # Normalize only the fixture's wall-clock setting-write time.
+                        other.execute("UPDATE settings SET updated_at='fixture'")
+                captured.append(fingerprint(snap))
+                return snap
+
+        original_scan = op.photos.scan
+
+        def scan(*args, **kw):
+            observe("photo", 100)
+            return original_scan(*args, **kw)
+
+        original_enter = sync_process._Progress.enter
+
+        def enter(self, stage):
+            if stage == "committing":
+                observe("commit", 100)
+            return original_enter(self, stage)
+
+        result_data = []
+        with monkeypatch.context() as patch:
+            patch.setenv("KITSHOT_BENCH_SYNC_GC", "default" if mode == "default" else "bounded")
+            patch.setattr(op.photos, "scan", scan)
+            patch.setattr(sync_process._Progress, "enter", enter)
+            for _ in range(3):
+                if mode == "inline":
+                    result = op.execute_sync(
+                        request, Source, before_commit=lambda: observe("commit", 100)
+                    )
+                else:
+                    commands = Commands(
+                        encode({"cmd": "sync", "request": request_to_json(request)})
+                    )
+                    try:
+                        result = serve_child(
+                            commands, io.StringIO(), Source, exit_now=lambda _: None
+                        )
+                    finally:
+                        commands.close()
+                assert result.outcome == SYNCED, result.error
+                result_data.append(
+                    (result.numbers, tuple(w.replace(str(root), "<root>") for w in result.warnings))
+                )
+        assert stages == ["load", "photo", "commit"] * 3
+        assert "fixture unavailable" in result_data[-1][1]
+        with closing(db.connect(cfg.paths.db_path)) as conn:
+            assert not publication.pending(conn)
+            assert load_settings(conn, conf).cutoffs.scope == "my_club"
+            assert (
+                conn.execute(
+                    "SELECT loan_parent_club_id FROM players WHERE unique_id=1001"
+                ).fetchone()[0]
+                == RIVAL
+            )
+            ordered = [
+                tuple(row)
+                for row in conn.execute(
+                    "SELECT unique_id,status,group_name FROM jobs j ORDER BY skipped,tier,rank,id"
+                )
+            ]
+            assert (1001, "queued", "a") in ordered
+            assert (NEWGEN + 2, "cancelled", "a") in ordered  # settings changed inside the read
+            assert (
+                conn.execute(
+                    "SELECT COUNT(*) FROM players WHERE unique_id IN (3001,3002)"
+                ).fetchone()[0]
+                == 2
+            )
+        return (
+            captured,
+            result_data,
+            database_state(cfg.paths.db_path, root),
+            ordered,
+            pack_state(root),
+        )
+
+    try:
+        gc.set_threshold(100, 9, 11)
+        (gc.enable if enabled else gc.disable)()
+        baseline = compare_mode("default")
+        assert compare_mode("bounded") == baseline
+        assert compare_mode("inline") == baseline
+    finally:
+        gc.set_threshold(*old_thresholds)
+        (gc.enable if old_enabled else gc.disable)()
+
+
+def _gc_protocol_probe(folder: Path, disabled: bool) -> int:
+    """Run by the child interpreter only; its stdout remains the usual wire channel."""
+    import gc
+
+    from kitshot.cli import main
+    from kitshot.pipeline import sync_operation
+
+    gc.set_threshold(100, 9, 11)
+    if disabled:
+        gc.disable()
+    callbacks = gc.callbacks[:]
+
+    def observe(stage, threshold):
+        assert gc.get_threshold() == (threshold, 9, 11)
+        assert gc.isenabled() is not disabled and gc.callbacks == callbacks
+        (folder / stage).touch()
+
+    class Source(WorldSource):
+        def load(self, path):
+            observe("read", 400)
+            wait_for((folder / "continue").exists, 10)
+            return super().load(path)
+
+    scan = sync_operation.photos.scan
+
+    def observed_scan(*args, **kw):
+        observe("scan", 100)
+        return scan(*args, **kw)
+
+    enter = sync_process._Progress.enter
+
+    def observed_commit(self, stage):
+        if stage == "committing":
+            observe("commit", 100)
+        enter(self, stage)
+
+    sync_operation.photos.scan = observed_scan
+    sync_process._Progress.enter = observed_commit
+    return main(["sync-process"], source_factory=Source)
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+def test_real_child_trial_isolated_from_concurrent_parent(
+    config_file, tmp_path, monkeypatch, disabled
+):
+    import gc
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv("KITSHOT_BENCH_SYNC_GC", "bounded")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(ROOT / "src"), str(TESTS)]))
+    script = "from pathlib import Path; import runpy,sys; probe=runpy.run_path(sys.argv[1]); sys.exit(probe['_gc_protocol_probe'](Path(sys.argv[2]),sys.argv[3]=='True'))"
+    child = sync_process.SyncProcess(
+        [sys.executable, "-c", script, __file__, str(tmp_path), str(disabled)]
+    )
+    settings = load_settings(defaults_path=config_file)
+    save = write_save(settings)
+    request = SyncRequest(str(settings.paths.db_path), str(config_file), str(save))
+    initial = (gc.get_threshold(), gc.isenabled(), gc.callbacks[:])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        done = pool.submit(child.run, request)
+        try:
+            wait_for(lambda: (tmp_path / "read").exists() or done.done())
+            assert (tmp_path / "read").exists() and not done.done()
+            assert (
+                child.child_pid != os.getpid()
+                and (gc.get_threshold(), gc.isenabled(), gc.callbacks) == initial
+            )
+        finally:
+            (tmp_path / "continue").touch()
+        assert done.result(timeout=15).outcome == SYNCED
+    assert (tmp_path / "scan").is_file() and (tmp_path / "commit").is_file()

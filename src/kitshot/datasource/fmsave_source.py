@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import warnings
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import date
@@ -596,6 +596,73 @@ def read_leagues(save: Any, fmsave: Any) -> Leagues:
     )
 
 
+def _player_first_names(
+    raw_players: Iterable[Any], clubs: Mapping[int, ClubRecord], uid_map: Mapping[int, int]
+) -> dict[int, str]:
+    # fmsave exposes the first name as text. Only use its flag when all matching
+    # entries agree and neither the current nor the loan-parent club gives a gender.
+    gendered_clubs = {uid for uid, cid in uid_map.items() if clubs[cid].gender != Gender.UNKNOWN}
+    player_first_names = {}
+    for p in raw_players:
+        if (
+            p.unique_id is not None
+            and p.club_uid not in gendered_clubs
+            and not (p.on_loan and p.loan_parent_club_uid in gendered_clubs)
+            and (name := getattr(p, "first_name", None))
+        ):
+            player_first_names.setdefault(p.unique_id, name)
+    return player_first_names
+
+
+def _read_staff(
+    save: Any,
+    fmsave: Any,
+    leagues: Leagues,
+    manager_clubs: frozenset[int],
+    nations: Mapping[int, int],
+    game_date: date | None,
+    notes: list[str],
+) -> tuple[tuple[StaffRecord, ...], bool, date | None, dict[int, str | None]]:
+    """Keep reader rows and selection/slot indexes local to their final consumer."""
+    uid_map, managed_uid = leagues.uid_map, leagues.managed_uid
+    # Staff-reader failures must not prevent player syncs.
+    staff: tuple[StaffRecord, ...] = ()
+    staff_read = True
+    appointment = None
+    first_names: dict[int, str | None] = {}
+    if managed_uid is not None:
+        try:
+            rows = save.staff()
+            # fmsave.Table is a reiterable Sequence. Materialize only one-shot adapters.
+            all_staff = rows if isinstance(rows, Sequence) else list(rows)
+            try:
+                team_types = staff_squads.read_team_types(save, managed_uid)
+            except Exception as exc:  # noqa: BLE001 - optional team categories
+                notes.append(f"staff squad types unavailable ({type(exc).__name__}: {exc})")
+                team_types = {}
+            staff = convert_staff(
+                all_staff,
+                uid_map,
+                managed_uid,
+                game_date,
+                team_types=team_types,
+                manager_club_ids=manager_clubs,
+                nations=nations,
+            )
+            if leagues.conference_team is not None:
+                appointment = conference_source.appointment_start(
+                    all_staff, leagues.conference_team
+                )
+            selected = {(s.unique_id, s.club_id) for s in staff}
+            for row in all_staff:
+                if (row.unique_id, uid_map.get(row.club_uid, row.club_uid)) in selected:
+                    first_names.setdefault(row.unique_id, getattr(row, "first_name", None))
+        except fmsave.FmsaveError as exc:
+            staff_read = False
+            notes.append(f"staff data unavailable, staff pictures left as they were: {exc}")
+    return staff, staff_read, appointment, first_names
+
+
 class FmsaveDataSource:
     """Reads a save copy with fmsave. Never point it at the game's own saves folder.
 
@@ -690,20 +757,7 @@ class FmsaveDataSource:
                 raw_players, uid_map, info.game_date, nations, colours
             )
             del colours
-            # fmsave exposes the first name as text. Only use its flag when all matching
-            # entries agree and neither the current nor the loan-parent club gives a gender.
-            gendered_clubs = {
-                uid for uid, cid in uid_map.items() if clubs[cid].gender != Gender.UNKNOWN
-            }
-            player_first_names = {}
-            for p in raw_players:
-                if (
-                    p.unique_id is not None
-                    and p.club_uid not in gendered_clubs
-                    and not (p.on_loan and p.loan_parent_club_uid in gendered_clubs)
-                    and (name := getattr(p, "first_name", None))
-                ):
-                    player_first_names.setdefault(p.unique_id, name)
+            player_first_names = _player_first_names(raw_players, clubs, uid_map)
             del raw_players
             managed_uid = leagues.managed_uid
             managed_id = uid_map.get(managed_uid) if managed_uid is not None else None
@@ -724,39 +778,9 @@ class FmsaveDataSource:
                 leagues.fixture_seasons,
                 rules,
             )
-            # Staff-reader failures must not prevent player syncs.
-            staff: tuple[StaffRecord, ...] = ()
-            staff_read = True
-            appointment = None
-            first_names: dict[int, str | None] = {}
-            if managed_uid is not None:
-                try:
-                    all_staff = list(save.staff())
-                    try:
-                        team_types = staff_squads.read_team_types(save, managed_uid)
-                    except Exception as exc:  # noqa: BLE001 - optional team categories
-                        notes.append(f"staff squad types unavailable ({type(exc).__name__}: {exc})")
-                        team_types = {}
-                    staff = convert_staff(
-                        all_staff,
-                        uid_map,
-                        managed_uid,
-                        info.game_date,
-                        team_types=team_types,
-                        manager_club_ids=domestic.club_ids,
-                        nations=nations,
-                    )
-                    if leagues.conference_team is not None:
-                        appointment = conference_source.appointment_start(
-                            all_staff, leagues.conference_team
-                        )
-                    selected = {(s.unique_id, s.club_id) for s in staff}
-                    for row in all_staff:
-                        if (row.unique_id, uid_map.get(row.club_uid, row.club_uid)) in selected:
-                            first_names.setdefault(row.unique_id, getattr(row, "first_name", None))
-                except fmsave.FmsaveError as exc:
-                    staff_read = False
-                    notes.append(f"staff data unavailable, staff pictures left as they were: {exc}")
+            staff, staff_read, appointment, first_names = _read_staff(
+                save, fmsave, leagues, domestic.club_ids, nations, info.game_date, notes
+            )
             # The byte reader fills gaps in fmsave; its failure must not stop a sync.
             media: tuple[MediaRecord, ...] = ()
             media_read = True
@@ -773,6 +797,7 @@ class FmsaveDataSource:
                     leagues.comp_keys,
                     leagues.editor_clubs,
                 )
+                del first_names, player_first_names
                 if outlets is None:
                     notes.append(
                         "media outlets unreadable. Only previous outlet-based regulars are retained."
