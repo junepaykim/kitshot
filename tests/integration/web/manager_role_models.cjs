@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-const script = fs.readFileSync(process.argv[2], "utf8");
+const script = fs.readFileSync(process.argv[2] || "src/kitshot/web/static/app-manager.js", "utf8");
 const tick = () => new Promise(setImmediate);
 
 class Element {
@@ -37,7 +37,7 @@ class Element {
   replaceChildren(...children) { this.childNodes = children; }
 }
 
-function fixture({ automatic = false } = {}) {
+function fixture({ automatic = false, installLive } = {}) {
   const timers = new Map();
   const requests = [];
   let nextTimer = 0;
@@ -82,7 +82,7 @@ function fixture({ automatic = false } = {}) {
   document.children.set("[data-manager-page]", page);
   document.dispatchEvent = (event) => { if (event.type === "live:refresh") refreshes++; };
 
-  function putCard(model, suggestion) {
+  function makeCard(model, suggestion) {
     const current = new Element({
       dataset: {
         drawDisabled: "false",
@@ -99,11 +99,14 @@ function fixture({ automatic = false } = {}) {
     fresh.replaceWith = (node) => current.children.set(".manager-preview", node);
     current.children.set(".manager-preview", fresh);
     current.children.set("[data-draw-state]", { content: { cloneNode: () => ({}) } });
-    page.children.set("#manager-current", current);
+    return current;
+  }
+  function putCard(model, suggestion) {
+    page.children.set("#manager-current", makeCard(model, suggestion));
   }
   putCard("animagine", "initial anime suggestion");
 
-  vm.runInNewContext(script, {
+  const context = vm.createContext({
     document,
     Event: class { constructor(type) { this.type = type; } },
     FormData: class extends Map {
@@ -120,6 +123,9 @@ function fixture({ automatic = false } = {}) {
       return new Promise((resolve) => requests.push({ body: Object.fromEntries(body), resolve }));
     },
   });
+
+  if (installLive) installLive({ context, document, page, studio, makeCard, pictures, preview });
+  vm.runInContext(script, context);
 
   return {
     label, output, fields: studio.elements, disclosure, requests,
@@ -145,7 +151,8 @@ function resolve(request, model, prompt) {
   });
 }
 
-(async function () {
+module.exports = { fixture, Element };
+if (require.main === module) (async function () {
   const p = fixture();
   assert.match(p.label.textContent, /Animagine/);
   p.disclosure.open = true;

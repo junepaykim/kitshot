@@ -236,6 +236,7 @@ def test_manager_import_retries_publication_without_losing_previous(world, clien
             headers=JSON,
         )
     assert response.status_code == 500 and response.json()["code"] == "publish_failed"
+    assert_card_identity(response.json(), world)
     assert publication.pending(world.conn)
     pending = manager.publication_state(world.conn, world.settings, world.career, UID)
     assert pending.state == "pending"
@@ -313,6 +314,7 @@ def test_import_rechecks_career_after_waiting_for_publish_lock(world, client, mo
         files={"image": ("manager.png", upload_bytes("PNG", "red"))},
     )
     assert reply.status_code == 409 and reply.json()["code"] == "career_changed"
+    assert reply.json()["card_html"] is None and "manager_rev" not in reply.json()
     assert publication.pending(world.conn)
     row = world.conn.execute("SELECT career_id, published FROM custom_portraits").fetchone()
     assert tuple(row) == (world.career.id, 0)
@@ -329,6 +331,44 @@ def card(page: str, uid: int = UID) -> str:
     return match[0]
 
 
+def assert_card_identity(body, world):
+    assert (body["career_id"], body["manager_uid"], body["manager_rev"]) == (
+        world.career.id,
+        UID,
+        live.manager_revision(world.conn, world.career.id),
+    )
+    assert f'data-career="{world.career.id}"' in card(body["card_html"], UID)
+
+
+def test_action_revision_and_card_share_the_post_action_snapshot(world, client, monkeypatch):
+    token = form_token(client, "/club")
+    original = live.manager_revision
+    expected = []
+
+    def concurrent_edit(conn, career_id):
+        expected.append(original(world.conn, career_id))
+        world.conn.execute("UPDATE players SET name='Concurrent rename' WHERE unique_id=?", (UID,))
+        return original(conn, career_id)
+
+    monkeypatch.setattr(live, "manager_revision", concurrent_edit)
+    response = client.post(
+        f"/manager/{UID}/enable",
+        data={"career_id": world.career.id, "csrf_token": token},
+        headers=JSON,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["manager_rev"] == expected[0] != original(world.conn, world.career.id)
+    assert NAME in card(body["card_html"]) and "Concurrent rename" not in body["card_html"]
+    missing = client.post(
+        "/manager/1001/enable",
+        data={"career_id": world.career.id, "csrf_token": token},
+        headers=JSON,
+    )
+    assert missing.status_code == 400 and missing.json()["card_html"] is None
+    assert "manager_rev" not in missing.json()
+
+
 def test_page_selects_manager_and_moves_card_out_of_club(world, client):
     page = client.get(PAGE).text
     first = card(page)
@@ -340,7 +380,11 @@ def test_page_selects_manager_and_moves_card_out_of_club(world, client):
     assert 'id="manager-current"' not in club and 'data-topic="manager"' not in club
     assert page.count('id="portrait-editor"') == 1
     fields = {"uid": UID, "career_id": world.career.id}
-    part = client.get("/manager/part", params=fields).text
+    response = client.get("/manager/part", params=fields)
+    assert response.headers["X-Manager-Revision"] == live.manager_revision(
+        world.conn, world.career.id
+    )
+    part = response.text
     assert (
         card(part) == first
         and 'id="manager-pictures"' in part
@@ -375,6 +419,7 @@ def test_actions_and_retry_without_another_job(world, client, script):
             assert response.status_code == 200, response.text
             body = response.json()
             assert body["ok"] and body["message"]
+            assert_card_identity(body, world)
             if action in {"choose", "publish", "revert"}:
                 assert body["message"].endswith(Translator("en")("msg.reload_hint"))
             return card(body["card_html"])
@@ -460,6 +505,7 @@ def test_stale_image_returns_current_card(world, client, action):
     )
     assert reply.status_code == 400 and reply.json()["code"] == "picture_changed"
     assert f"/pictures/{current}?size=384" in card(reply.json()["card_html"])
+    assert_card_identity(reply.json(), world)
 
 
 def test_history_then_never_then_custom_selection(world, client):

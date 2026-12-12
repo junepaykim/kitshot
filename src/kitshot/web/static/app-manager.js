@@ -30,7 +30,7 @@
   const modelLabel = page.querySelector("[data-studio-model]");
   const disclosure = studio.querySelector("[data-prompt-preview]");
   const output = disclosure.querySelector("[data-preview-output]");
-  async function submitStudio(body, url) {
+  async function submitStudio(body, url, submit = submitJsonForm) {
     if (followsAppearance) {
       body.delete("appearance_prompt");
       if (!body.get("outfit_prompt").trim()) {
@@ -39,7 +39,7 @@
         body.set("appearance_prompt", suggestion.default_appearance_prompt);
       }
     }
-    return submitJsonForm(studio, body, url);
+    return submit(studio, body, url);
   }
   let previewRevision = 0;
   let previewTimer;
@@ -231,6 +231,7 @@
   const preview = page.querySelector(".manager-preview");
   const drawStatus = page.querySelector("[data-draw-status]");
   const pending = new Set();
+  let lastSubmission = 0;
   function syncDrawButton() {
     const current = page.querySelector("#manager-current");
     draw.disabled = pending.has(studio.action) || current?.dataset.drawDisabled !== "false";
@@ -317,6 +318,21 @@
     pending.add(url);
     const saving = button === save;
     const removing = form === deleteForm;
+    const action = saving || removing ? null : kitshotLive.managerAction();
+    const submission = ++lastSubmission;
+    const showMessage = () => submission === lastSubmission && (!action || action.mounted());
+    let card;
+    async function submitCard(target, fields, endpoint) {
+      let reply;
+      try {
+        reply = await postForm(endpoint, target, fields);
+      } catch {
+        throw new Error(failText(0));
+      }
+      card = reply.data;
+      if (!reply.ok || !card?.ok) throw new Error(card?.error || card?.message || failText(reply.status));
+      return card;
+    }
     const body = new FormData(form);
     if (form.matches("[data-portrait-import]")) form.elements.image.value = "";
     button.disabled = true;
@@ -339,16 +355,18 @@
         message = deleteForm.dataset.message;
       } else {
         const data = button === draw
-          ? await submitStudio(body, url)
-          : await submitJsonForm(form, body);
+          ? await submitStudio(body, url, submitCard)
+          : await submitCard(form, body, url);
         message = data.message;
         if (button === draw && outfit.value === body.get("outfit_prompt")) followedPreset = null;
       }
-      announce(message, true);
+      if (showMessage()) announce(message, true);
     } catch (err) {
-      announce(err.message, false);
+      if (showMessage()) announce(err.message, false);
       if (saving) status.textContent = err.message;
     } finally {
+      if (action) await action.finish(card);
+      else refresh();  // Presets supply no replacement card.
       pending.delete(url);
       button.disabled = false;
       if (saving) {
@@ -356,7 +374,6 @@
         name.readOnly = false;
       }
       if (button === draw) syncDrawButton();
-      refresh();
     }
   });
 })();

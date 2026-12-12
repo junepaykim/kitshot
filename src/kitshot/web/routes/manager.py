@@ -315,7 +315,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         cards = queries.manager_cards(conn, career, settings, uid=uid)
         if not cards:
             return HTMLResponse("")
-        return presentation.fragment(
+        response = presentation.fragment(
             request,
             "_my_manager_cards.html",
             conn,
@@ -329,6 +329,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 plugin_root=deps.portrait_plugin_root,
             ),
         )
+
+        response.headers["X-Manager-Revision"] = live.manager_revision(conn, career.id)
+        return response
 
     @router.get("/manager/presets")
     def presets(request: Request, conn: sqlite3.Connection = deps.connection) -> dict:
@@ -489,6 +492,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 # A stale selection or a failed publication can leave a different portrait
                 # on the card. Show the committed state, including a choice awaiting repair.
                 html = None
+                card_identity = {}
                 if code not in {"career_changed", "not_manager"}:
                     conn.execute("BEGIN")
                     active = load_career(conn)
@@ -518,6 +522,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                                         plugin_root=deps.portrait_plugin_root,
                                     ),
                                 )
+                                card_identity = {
+                                    "career_id": active.id,
+                                    "manager_uid": uid,
+                                    "manager_rev": live.manager_revision(conn, active.id),
+                                }
                             else:
                                 status, code, message = (
                                     400,
@@ -530,7 +539,12 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                             message = t(
                                 "msg.player.publish_failed", error=problem_line(str(exc), t)
                             )
-                payload = {"ok": status == 200, "message": message, "card_html": html}
+                payload = {
+                    "ok": status == 200,
+                    "message": message,
+                    "card_html": html,
+                    **card_identity,
+                }
                 if code:
                     payload.update(error=message, code=code)
                 return JSONResponse(payload, status_code=status)
