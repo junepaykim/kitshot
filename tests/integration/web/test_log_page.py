@@ -4,6 +4,7 @@ a short line in both languages, and the Reload Skin note on the dashboard."""
 
 from __future__ import annotations
 
+import builtins
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -18,6 +19,8 @@ from support.desktop import FakeWorker, status
 from support.web import KOREAN_WINDOWS, Opener, client_for, fake_worker, synced
 
 from kitshot.persistence.settings import load_settings
+from kitshot.render import rocm_attention, rocm_probe
+from kitshot.render.rocm_diagnostics import RocmSnapshot
 from kitshot.runtime.contracts import LogLine, PollerStatus
 from kitshot.setup import models
 
@@ -182,6 +185,68 @@ def test_the_report_is_plain_text_from_the_running_app(log_client: TestClient) -
     ):
         assert expected in text, expected
     assert "Sam Lee" not in text
+
+
+def test_copy_report_uses_only_worker_attention_evidence(
+    config_file: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flag = "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
+    monkeypatch.setenv(flag, "0")
+    monkeypatch.setenv("PRIVATE_VALUE", "parent secret")
+    worker = FakeWorker(
+        status(
+            "running",
+            rocm=RocmSnapshot(
+                index=3,
+                name="Radeon RX 7800 XT",
+                arch="gfx1101",
+                torch="2.15",
+                hip="10.2",
+                aotriton="1",
+                origin="override",
+                flash="passed",
+                efficient="failed",
+                efficient_reason=r"error at C:\Users\Sam Lee\cache " + "z" * 500 + "tail",
+                eligible=("flash",),
+                flash_enabled=False,
+                efficient_enabled=False,
+                math_enabled=True,
+                renderer="SDXL",
+                slicing=True,
+                base_tiling=True,
+                detail_tiling=True,
+            ),
+        )
+    )
+    imports = builtins.__import__
+
+    def guarded(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name.split(".")[0] == "torch":
+            pytest.fail("the report imported torch")
+        return imports(name, *args, **kwargs)
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("the report started a probe")
+
+    monkeypatch.setattr(builtins, "__import__", guarded)
+    monkeypatch.setattr(rocm_attention, "initialize", unexpected)
+    monkeypatch.setattr(rocm_probe.ProbeSession, "run", unexpected)
+    with client(config_file, db_path, worker=worker) as c:
+        assert c.get("/log").status_code == 200
+        response = c.get("/log/report")
+    assert response.status_code == 200
+    text = response.text
+    assert f"{flag}=1 (override)" in text and f"{flag}=0" not in text
+    assert "GPU 3: Radeon RX 7800 XT (gfx1101), torch 2.15, HIP 10.2" in text
+    assert "parent secret" not in text and "Sam Lee" not in text
+    assert r"Efficient: failed (error at %USERPROFILE%\cache " in text
+    assert "z" * 160 not in text and "ztail" not in text
+    assert "Eligible backends for tested inputs: flash" in text
+    assert "SDPA switches outside scoped calls: Flash off, Efficient off, math on" in text
+    # A passing probe alone cannot establish whether slicing was applied.
+    assert "SDXL slicing: on (sliced fallback)" in text
+    assert "VAE tiling (configured base): on" in text
+    assert "VAE tiling (effective detail): on" in text
 
 
 def watcher(page: str) -> str:

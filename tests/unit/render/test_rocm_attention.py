@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from kitshot.render import gpu, renderer, rocm_attention, tagger, zimage
+from kitshot.render.rocm_diagnostics import observing
 from kitshot.render.rocm_probe import AttentionShape, BackendResult
 from kitshot.runtime.dependencies import default_renderer, default_tagger
 from kitshot.setup import hardware
@@ -26,6 +27,7 @@ def _passed(backend):
 
 @pytest.fixture(autouse=True)
 def fresh_policy(monkeypatch):
+    monkeypatch.setattr(gpu, "_aotriton_defaulted", False)
     monkeypatch.setattr(rocm_attention, "_policies", {})
     monkeypatch.setattr(rocm_attention, "_current", None)
     monkeypatch.setenv(gpu.ROCM_SDPA_EXPERIMENTAL, "1")
@@ -93,7 +95,15 @@ def test_only_passing_backends_enter_policy(monkeypatch, torch, flash, efficient
         return BackendResult(backend, status, "probe result", shapes)
 
     monkeypatch.setattr(rocm_attention, "probe_backend", probe)
-    policy = rocm_attention.initialize(torch, 1)
+    seen = []
+    with observing(seen.append):
+        policy = rocm_attention.initialize(torch, 1)
+    pending, decision = seen
+    assert pending.flash == pending.efficient == "pending"
+    assert (decision.flash, decision.efficient) == (flash, efficient)
+    assert decision.flash_reason == decision.efficient_reason == "probe result"
+    assert decision.eligible == expected
+    assert decision.math_enabled is None
     assert policy is rocm_attention.current_policy()
     assert policy is rocm_attention.initialize(torch, 1)
     assert requests == [("cuda:1", "flash", "1"), ("cuda:1", "efficient", "1")]
@@ -108,12 +118,59 @@ def test_opt_out_and_missing_dispatch_api_keep_safe_defaults(monkeypatch, torch,
     del torch.nn.attention.sdpa_kernel
     monkeypatch.setattr(rocm_attention, "probe_backend", lambda *_: pytest.fail("unexpected probe"))
 
-    policy = rocm_attention.initialize(torch, 1)
+    seen = []
+    with observing(seen.append):
+        policy = rocm_attention.initialize(torch, 1)
+    assert seen[-1].aotriton == flag
+    assert seen[-1].flash == seen[-1].efficient == ("disabled" if flag == "0" else "unavailable")
+    assert seen[-1].eligible == ()
     assert torch.flags == SAFE
     assert not policy.backends
     assert {result.status for result in policy.results} == {
         "disabled" if flag == "0" else "unavailable"
     }
+
+
+@pytest.mark.parametrize("explicit", [None, "1", "0"])
+def test_selected_device_observation_and_cached_switch(monkeypatch, torch, explicit):
+    monkeypatch.setattr(gpu, "windows_rocm", lambda: True)
+    monkeypatch.setattr(gpu, "use_ascii_miopen_folder", lambda: None)
+    if explicit is None:
+        monkeypatch.delenv(gpu.ROCM_SDPA_EXPERIMENTAL)
+    else:
+        monkeypatch.setenv(gpu.ROCM_SDPA_EXPERIMENTAL, explicit)
+    gpu.prepare_environment()  # child setup precedes the drawing factories
+    torch.__version__ = "2.15.0+rocm10.2.0"
+    cuda = torch.backends.cuda
+    cuda.flash_sdp_enabled = lambda: torch.flags["flash"]
+    cuda.mem_efficient_sdp_enabled = lambda: torch.flags["efficient"]
+    cuda.math_sdp_enabled = lambda: torch.flags["math"]
+    # Observe the actual switches, even when the requested change did not take effect.
+    cuda.enable_flash_sdp = lambda _: None
+    cards = [
+        hardware.Hardware(device=0, arch="gfx1036"),
+        hardware.Hardware(device=1, arch="gfx1101", name="RX 7800 XT"),
+    ]
+    monkeypatch.setattr(hardware, "hip_devices", lambda _: cards)
+    torch.cuda.set_device = lambda _: None
+    monkeypatch.setattr(rocm_attention, "probe_backend", lambda _, backend, __: _passed(backend))
+    seen = []
+    with observing(seen.append):
+        gpu.use_amd_device()
+        gpu.use_amd_device()
+        _, decision = seen
+        assert (decision.index, decision.name, decision.arch) == (1, "RX 7800 XT", "gfx1101")
+        assert (decision.torch, decision.hip) == (torch.__version__, torch.version.hip)
+        assert decision.origin == ("default" if explicit is None else "override")
+        assert decision.aotriton == (explicit or "1")
+        assert decision.flash_enabled is decision.math_enabled is True
+        assert decision.efficient_enabled is False
+        selected = cards.pop()
+        gpu.use_amd_device()
+        assert seen[-1].index is None and seen[-1].eligible == ()
+        cards.append(selected)
+        gpu.use_amd_device()
+        assert len(seen) == 5 and seen[-1] == decision
 
 
 @pytest.mark.parametrize("tagger_first", (True, False))

@@ -37,6 +37,7 @@ from kitshot.render.renderer import (
     Reference,
     collect_freed,
 )
+from kitshot.render.rocm_diagnostics import applied
 
 if TYPE_CHECKING:
     from PIL.Image import Image
@@ -341,6 +342,15 @@ class ZImageRenderer:
     def set_vae_tiling(self, on: bool) -> None:
         """Decode in tiles and one picture at a time (`render.vae_tiling`), for renders; the
         detail pass tiles regardless (`detail_vae_tiling`)."""
+        self._set_vae_tiling(on)
+        applied(
+            renderer="Z-Image",
+            slicing=None,
+            base_tiling=self.vae_tiling,
+            detail_tiling=self.vae_tiling or self.detail_vae_tiling,
+        )
+
+    def _set_vae_tiling(self, on: bool) -> None:
         if on == self.vae_tiling:
             return
         vae = self.pipe.vae
@@ -355,11 +365,11 @@ class ZImageRenderer:
     @contextmanager
     def _detail_tiling(self) -> Iterator[None]:
         before = self.vae_tiling
-        self.set_vae_tiling(before or self.detail_vae_tiling)
+        self._set_vae_tiling(before or self.detail_vae_tiling)
         try:
             yield
         finally:
-            self.set_vae_tiling(before)
+            self._set_vae_tiling(before)
 
     @staticmethod
     def _no_reference(reference: Reference | None) -> None:

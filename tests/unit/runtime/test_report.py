@@ -13,6 +13,7 @@ from kitshot.core.settings_values import Settings
 from kitshot.persistence.photo_index import PhotoStatus
 from kitshot.runtime.contracts import LogLine, PollerStatus, SyncStatus, WorkerStatus
 from kitshot.runtime.report import ReportFacts, build, log_line, redact
+from kitshot.runtime.worker_wire import status_from_json, status_to_json
 from kitshot.setup.hardware import Hardware
 
 HOME = r"C:\Users\Sam Lee"
@@ -320,3 +321,50 @@ def test_the_report_keeps_model_readiness_distinct_and_groups_shared_roles(
         ),
         "Image model: Animagine XL 4.0 (fp16, INT8 UNet blocks); files missing [animagine · Staff]",
     ]
+
+
+@pytest.mark.parametrize("payload", [None, [], 1, "old", {"private": "secret"}])
+def test_report_without_worker_evidence(settings: Settings, payload: object) -> None:
+    report = facts(settings)
+    assert report.worker is not None
+    data = status_to_json(report.worker)
+    assert "rocm" not in data
+    for worker in (None, status_from_json(data), status_from_json(dict(data, rocm=payload))):
+        text = build(replace(report, worker=worker))
+        assert "GPU attention: no worker result available" in text
+        assert "ROCm attention" not in text and "AOTRITON" not in text
+
+
+def test_partial_rocm_status_bounds_and_filters_untrusted_fields(settings: Settings) -> None:
+    report = facts(settings, card=None)
+    assert report.worker is not None
+    data = status_to_json(report.worker)
+    data["rocm"] = {
+        "index": True,
+        "name": ["secret"],
+        "arch": "gfx1101",
+        "torch": {},
+        "flash": "failed",
+        "flash_reason": "broken\x00 probe\nsecret",
+        "efficient": ["passed"],
+        "efficient_reason": 43,
+        "origin": "secret",
+        "flash_enabled": "yes",
+        "efficient_enabled": 1,
+        "slicing": {},
+        "aotriton": "secret",
+        "environment": {"hidden": "secret"},
+        "eligible": ["flash", "efficient", "secret"],
+        "detail_tiling": "yes",
+    }
+    worker = status_from_json(data)
+    assert worker.rocm is not None and worker.rocm.index is None
+    assert "secret" not in str(status_to_json(worker))
+    text = build(replace(report, worker=worker))
+    assert "secret" not in text and "\x00" not in text
+    assert "Flash: failed (broken probe)" in text and "Efficient: unavailable" in text
+    assert "Flash unavailable, Efficient unavailable, math unavailable" in text
+    assert "Eligible backends for tested inputs: none" in text
+    assert "SDXL slicing: unavailable" in text
+    assert "VAE tiling (effective detail): unavailable" in text
+    assert "(default)" not in text and "(override)" not in text

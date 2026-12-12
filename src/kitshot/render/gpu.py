@@ -25,16 +25,21 @@ if TYPE_CHECKING:
 
 _OFFLINE_FLAGS = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_DISABLE_TELEMETRY")
 ROCM_SDPA_EXPERIMENTAL = "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
+_aotriton_defaulted = False
 MIOPEN_FOLDERS = ("MIOPEN_CUSTOM_CACHE_DIR", "MIOPEN_USER_DB_PATH")
 """Where MIOpen keeps its compiled kernels and its tuning database (both SQLite files)."""
 
 
 def prepare_environment() -> None:
+    global _aotriton_defaulted
     for key in _OFFLINE_FLAGS:
         os.environ[key] = "1"
     if windows_rocm():
         # HIP's expandable segments are unverified on Windows (BUG-016): keep the default.
-        os.environ.setdefault(ROCM_SDPA_EXPERIMENTAL, "1")
+        # Called both at process startup and before each model import.
+        if ROCM_SDPA_EXPERIMENTAL not in os.environ:
+            os.environ[ROCM_SDPA_EXPERIMENTAL] = "1"
+            _aotriton_defaulted = True
         use_ascii_miopen_folder()
         return
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -128,7 +133,14 @@ def use_amd_device() -> None:
     if windows_rocm():
         from kitshot.render.rocm_attention import initialize
 
-        initialize(torch, card.device if card is not None else None)
+        defaulted = _aotriton_defaulted and os.environ[ROCM_SDPA_EXPERIMENTAL] == "1"
+        initialize(
+            torch,
+            card.device if card else None,
+            name=card.name if card else None,
+            arch=card.arch if card else None,
+            origin="default" if defaulted else "override",
+        )
 
 
 def is_cuda_oom(exc: RuntimeError) -> bool:

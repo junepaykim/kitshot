@@ -63,6 +63,7 @@ from kitshot.platform.pipes import (  # noqa: F401 - fd_lines also used by tests
     fd_lines,
 )
 from kitshot.platform.procs import describe_exit
+from kitshot.render.rocm_diagnostics import RocmSnapshot
 from kitshot.runtime.companion_process import (
     DRAIN_TIMEOUT,
     SESSION_ENV,
@@ -245,6 +246,7 @@ class WorkerProxy:
         self._thread: threading.Thread | None = None
         self._child: subprocess.Popen[str] | None = None
         self._child_status: WorkerStatus | None = None
+        self._last_rocm: RocmSnapshot | None = None
         self._log: deque[LogLine] = deque(maxlen=LOG_LINES)
         self._stderr_tail: deque[str] = deque(maxlen=20)
         self._paused = start_paused
@@ -416,6 +418,9 @@ class WorkerProxy:
                 cpu_pack_due=pack_due,
                 cpu_last_error=self._mirror.error,
                 cpu_active_error=self._mirror.active_error,
+                rocm=self._last_rocm,
+                rocm_historical=self._last_rocm is not None
+                and (child is None or child.rocm is None or child.rocm_historical),
                 last_error=last_error,
                 log=tuple(self._log),
                 reason=reason,
@@ -887,6 +892,12 @@ class WorkerProxy:
             case "status":
                 status = status_from_json(message["status"])
                 with self._lock:
+                    # Keep the last observation across crashes, including when an automatic
+                    # replacement is idle and has yet to select a device.
+                    if status.rocm is not None:
+                        self._last_rocm = status.rocm
+                        if status.gpu_fault or status.state in ("gpu-fault", "stopped"):
+                            status = dataclasses.replace(status, rocm_historical=True)
                     if status.state == "stopped" and self._cpu is not None:
                         status = dataclasses.replace(
                             status,

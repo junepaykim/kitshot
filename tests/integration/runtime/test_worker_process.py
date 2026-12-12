@@ -24,6 +24,7 @@ from factories import ABROAD, NEWGEN, RIVAL, player, snapshot
 from support.paths import TESTS
 
 from kitshot.core.records import Personality
+from kitshot.core.settings_values import Settings
 from kitshot.persistence import db
 from kitshot.persistence.jobs import Job
 from kitshot.persistence.settings import load_settings
@@ -31,7 +32,8 @@ from kitshot.pipeline.draw_files import JobOutcome
 from kitshot.pipeline.sync import run_sync
 from kitshot.platform import procs
 from kitshot.platform.pipes import decode, encode
-from kitshot.runtime import worker_child, worker_process
+from kitshot.render.rocm_diagnostics import RocmSnapshot
+from kitshot.runtime import report, worker_child, worker_process
 from kitshot.runtime.contracts import Exit, LogLine, WorkerStatus
 from kitshot.runtime.locks import WorkerBusy, worker_lock
 from kitshot.runtime.supervision import RestartPolicy
@@ -127,6 +129,111 @@ def test_proxy_observes_an_active_child_owning_its_publisher(fake: Fake) -> None
         child = dataclasses.replace(status, done=1, cpu_pack_due=due)
         proxy._receive({"type": "status", "status": status_to_json(child)})
         assert proxy.status().cpu_pack_due is due
+
+
+def test_rocm_observation_survives_a_crash_and_is_historical_until_replaced(
+    fake: Fake, settings: Settings
+) -> None:
+    proxy = fake.proxy("idle", policy=RestartPolicy(max_failures=1))
+    facts = report.ReportFacts(
+        made_at="",
+        version="",
+        install="",
+        system="",
+        python="",
+        card=None,
+        card_asked=False,
+        settings=settings,
+        models_ready=None,
+        career=None,
+        worker=None,
+        poller=None,
+        watching=False,
+        last_sync=None,
+        sync=None,
+    )
+
+    def copied() -> str:
+        return report.build(dataclasses.replace(facts, worker=proxy.status()))
+
+    proxy.start()
+    wait_for(lambda: proxy.status().state == "idle")
+    legacy = proxy.status()
+    assert "rocm" not in status_to_json(legacy)
+    assert "GPU attention: no worker result available" in copied()
+
+    out = io.StringIO()
+    link = ChildLink(out)
+
+    def send(observation: RocmSnapshot, state: str = "running") -> None:
+        status = dataclasses.replace(legacy, state=state, rocm=observation)
+        link.status(lambda: status)
+        message = decode(out.getvalue())
+        assert message is not None and message["type"] == "status"
+        proxy._receive(message)
+        out.seek(0)
+        out.truncate()
+        assert proxy.status().rocm == observation
+
+    decision = RocmSnapshot(
+        index=2,
+        name="Radeon XT",
+        arch="gfx1101",
+        torch="2.15.0",
+        hip="10.2",
+        aotriton="1",
+        flash="passed",
+        efficient="failed",
+        efficient_reason="bad input",
+        eligible=("flash",),
+        flash_enabled=False,
+        efficient_enabled=False,
+        math_enabled=True,
+    )
+    send(decision)
+    applied = dataclasses.replace(
+        decision, renderer="SDXL", slicing=False, base_tiling=False, detail_tiling=True
+    )
+    send(applied)  # the renderer changed while every other status field stayed the same
+    proxy.log("initial decision")
+    for i in range(210):
+        proxy._receive({"type": "line", "time": "12:00:01", "text": f"later {i}"})
+    report_text = copied()
+    assert "initial decision" not in report_text and "later 209" in report_text
+    assert "ROCm attention (current worker)" in report_text
+    assert "GPU 2: Radeon XT (gfx1101)" in report_text
+    assert "VAE tiling (configured base): off" in report_text
+    assert "VAE tiling (effective detail): on" in report_text
+    assert "Flash: passed" in report_text and "Efficient: failed" in report_text
+    assert "bad input" in report_text and "SDXL slicing: off" in report_text
+
+    send(applied, "gpu-fault")
+    assert proxy.status().rocm_historical
+    child = proxy._child
+    assert child is not None
+    child.kill()  # no exit message or further status
+    wait_for(lambda: proxy.status().reason == "gave_up")
+    assert proxy.status().rocm == applied and "historical" in copied()
+    assert proxy.resume()
+    wait_for(lambda: proxy.starts == 2 and proxy.status().state == "idle")
+    assert "historical" in copied() and "current worker" not in copied()
+
+    pending = RocmSnapshot(index=1, name="Other Radeon", flash="pending", efficient="pending")
+    send(pending)
+    assert "Flash: pending" in copied() and "Radeon XT" not in copied()
+    assert not proxy.status().rocm_historical
+    failed = dataclasses.replace(
+        pending, aotriton="1", flash="failed", efficient="failed", renderer="SDXL", slicing=True
+    )
+    send(failed)
+    assert "Flash: failed" in copied() and "Efficient: failed" in copied()
+    assert "SDXL slicing: on" in copied()
+    opted_out = dataclasses.replace(failed, aotriton="0", flash="disabled", efficient="disabled")
+    send(opted_out)
+    assert "Flash: skipped (opted out)" in copied()
+    assert "Efficient: skipped (opted out)" in copied()
+    proxy.stop(timeout=10)
+    assert proxy.status().rocm == opted_out and "historical" in copied()
 
 
 def test_commands_are_read_from_the_descriptor_line_by_line() -> None:

@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import logging
 import os
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Lock
 from typing import Any
 
 from kitshot.render.gpu import ROCM_SDPA_EXPERIMENTAL
+from kitshot.render.rocm_diagnostics import RocmSnapshot, observe
 from kitshot.render.rocm_probe import (
     BACKENDS,
     HEAD_DIM,
@@ -21,9 +21,8 @@ from kitshot.render.rocm_probe import (
     probe_backend,
 )
 
-logger = logging.getLogger("kitshot")
 _lock = Lock()
-_policies: dict[str | None, RocmAttentionPolicy] = {}
+_policies: dict[str | None, tuple[RocmAttentionPolicy, RocmSnapshot]] = {}
 _current: RocmAttentionPolicy | None = None
 
 
@@ -91,18 +90,48 @@ def current_policy() -> RocmAttentionPolicy | None:
     return _current
 
 
-def initialize(torch: Any, device_index: int | None) -> RocmAttentionPolicy:
+def initialize(
+    torch: Any,
+    device_index: int | None,
+    *,
+    name: str | None = None,
+    arch: str | None = None,
+    origin: str = "",
+) -> RocmAttentionPolicy:
     """Set conservative defaults and probe once per selected device in this process."""
     global _current
     device = f"cuda:{device_index}" if device_index is not None else None
     with _lock:
         if device not in _policies:
-            _policies[device] = _initialize(torch, device)
-        _current = _policies[device]
+            pending = RocmSnapshot(
+                index=device_index,
+                name=name or "",
+                arch=arch or "",
+                torch=str(getattr(torch, "__version__", "")),
+                hip=getattr(torch.version, "hip", "") or "",
+                aotriton=os.environ.get(ROCM_SDPA_EXPERIMENTAL, ""),
+                origin=origin,
+                flash="pending",
+                efficient="pending",
+            )
+            observe(pending)
+            _policies[device] = _initialize(torch, device, pending)
+        _current, snapshot = _policies[device]
+        observe(snapshot)
         return _current
 
 
-def _initialize(torch: Any, device: str | None) -> RocmAttentionPolicy:
+def _enabled(cuda: Any, backend: str) -> bool | None:
+    """Read the process default, outside any per-call SDPA kernel scope."""
+    try:
+        return getattr(cuda, f"{backend}_sdp_enabled")()
+    except Exception:  # noqa: BLE001 - a missing or broken diagnostic must not prevent drawing
+        return None
+
+
+def _initialize(
+    torch: Any, device: str | None, pending: RocmSnapshot
+) -> tuple[RocmAttentionPolicy, RocmSnapshot]:
     # Only the scoped SDXL call may enable a probed backend. Z-Image, VAE, text encoders
     # and the tagger also run in this process and must inherit the conservative defaults.
     cuda = getattr(getattr(torch, "backends", None), "cuda", None)
@@ -136,13 +165,18 @@ def _initialize(torch: Any, device: str | None) -> RocmAttentionPolicy:
             for backend in BACKENDS
         )
     policy = RocmAttentionPolicy(device, results)
-    logger.info(
-        "Windows ROCm SDPA on %s: %s (%s).",
-        device or "no selected Radeon",
-        policy.mode,
-        "; ".join(f"{r.backend}: {r.status} {r.reason}".rstrip() for r in results),
+    flash, efficient = results
+    return policy, replace(
+        pending,
+        flash=flash.status,
+        flash_reason=flash.reason,
+        efficient=efficient.status,
+        efficient_reason=efficient.reason,
+        eligible=policy.backends,
+        flash_enabled=_enabled(cuda, "flash"),
+        efficient_enabled=_enabled(cuda, "mem_efficient"),
+        math_enabled=_enabled(cuda, "math"),
     )
-    return policy
 
 
 def _has_dispatch_api(torch: Any, cuda: Any, backend: str) -> bool:

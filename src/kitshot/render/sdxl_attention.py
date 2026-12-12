@@ -160,6 +160,11 @@ class SdxlRocmAttention:
                 )
             pipe.enable_attention_slicing("auto")
 
+    @property
+    def slicing(self) -> bool:
+        """Whether the UNet uses Diffusers slicing instead of scoped SDPA."""
+        return self._policy is None
+
     def prepare_adapter_load(self, unet: Any) -> None:
         # Diffusers instantiates each plain self-attention processor with no args and
         # uses its original type to select the cross-attention processor.

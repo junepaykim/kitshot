@@ -12,6 +12,7 @@ from support.sdxl import Vae, fake_sdxl
 
 from kitshot.core.prompt import Prompt
 from kitshot.render.renderer import ANIMAGINE, REALVIS, SdxlModel
+from kitshot.render.rocm_diagnostics import RocmSnapshot, observing
 from kitshot.render.zimage import ZImageRenderer
 
 
@@ -100,7 +101,14 @@ def test_zimage_detail_still_tiles_and_restores_base(
     renderer.detail_vae_tiling = True
     renderer.detail_strength = 0.35
     renderer._torch = SimpleNamespace(no_grad=nullcontext, Generator=Mock())
-    renderer.set_vae_tiling(configured)
+    seen = []
+    with observing(seen.append, RocmSnapshot(renderer="SDXL", slicing=True)):
+        renderer.set_vae_tiling(configured)
+        with renderer._detail_tiling():
+            assert renderer.vae_tiling
+    (applied,) = seen
+    assert applied.renderer == "Z-Image" and applied.slicing is None
+    assert applied.base_tiling is configured and applied.detail_tiling is True
     monkeypatch.setattr(renderer, "_embeddings", lambda _prompt: [])
 
     def detail(*, image: Image.Image, **kwargs: object) -> SimpleNamespace:

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from kitshot.render.renderer import ANIMAGINE, REALVIS, SdxlModel, SdxlRenderer
+from kitshot.render.rocm_diagnostics import RocmSnapshot, observing
 
 torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")
@@ -286,6 +287,7 @@ def test_shared_unet_restores_plain_mode_after_adapter_failure_and_retry(
     )
     monkeypatch.setattr("kitshot.render.gpu.prepare_environment", lambda: None)
     monkeypatch.setattr(rocm_attention, "current_policy", lambda: policy)
+    monkeypatch.setattr("kitshot.render.gpu.windows_rocm", lambda: True)
     monkeypatch.setattr(
         diffusers.StableDiffusionXLPipeline, "from_pretrained", lambda *a, **kw: pipe
     )
@@ -308,6 +310,19 @@ def test_shared_unet_restores_plain_mode_after_adapter_failure_and_retry(
     original = dict(unet.attn_processors)
     vae_processors = dict(vae.attn_processors)
     renderer = SdxlRenderer(spec, int8_weights=False)
+    seen = []
+    decision = RocmSnapshot(flash="passed" if backends else "failed", eligible=backends)
+    with observing(seen.append, decision):
+        renderer.set_vae_tiling(False)
+        with renderer._detail_tiling():
+            assert renderer.vae_tiling
+        renderer.set_vae_tiling(True)
+    base_off, base_on = seen
+    assert base_off.renderer == "SDXL" and base_off.slicing is (not accelerated)
+    assert base_off.eligible == backends
+    assert base_off.base_tiling is False and base_off.detail_tiling is True
+    assert base_on.base_tiling is base_on.detail_tiling is True
+    renderer.set_vae_tiling(False)
     unet.float()
     plain = dict(unet.attn_processors)
     assert renderer.pipe.unet is renderer.img2img.unet is unet

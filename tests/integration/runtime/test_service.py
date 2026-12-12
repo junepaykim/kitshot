@@ -37,6 +37,7 @@ from kitshot.pipeline import manual
 from kitshot.pipeline.publish import RELOAD_HINT
 from kitshot.pipeline.reclassification import classify_and_plan
 from kitshot.pipeline.sync import run_sync
+from kitshot.render.rocm_diagnostics import RocmSnapshot, applied, observe
 from kitshot.runtime.companion_process import companion_client
 from kitshot.runtime.companion_rpc import exception_fields
 from kitshot.runtime.contracts import WORKER_REASONS, Exit, LogLine, WorkerStatus
@@ -2764,3 +2765,44 @@ def test_renderer_release_deadlines_while_pack_lock_holds_tickets(
             svc.step()
             assert svc.exit and svc.exit.reason == "freed"
             assert not svc.status().models_loaded and svc.status().cpu_pending == 2
+
+
+def test_worker_sends_rocm_evidence_before_model_failure(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending = RocmSnapshot(index=2, name="Radeon", flash="pending", efficient="pending")
+    decision = RocmSnapshot(
+        index=2,
+        name="Radeon",
+        flash="failed",
+        efficient="timeout",
+        flash_reason=r"C:\Users\Sam Lee\failed" + "\nprivate",
+        eligible=(),
+    )
+
+    def fail(model: str) -> FakeRenderer:
+        observe(pending)
+        observe(decision)
+        applied(renderer="SDXL", slicing=True, base_tiling=False, detail_tiling=True)
+        observe(decision)  # tagger reuses the same decision
+        applied(renderer="SDXL", slicing=True, base_tiling=False, detail_tiling=True)
+        applied(renderer="SDXL", slicing=True, base_tiling=True, detail_tiling=True)
+        raise RuntimeError("HIP error: illegal memory access")
+
+    out = io.StringIO()
+    monkeypatch.setattr(env.gpu, "renderer", fail)
+    svc = env.service(link=ChildLink(out))
+    svc.step()
+    messages = [json.loads(line) for line in out.getvalue().splitlines()]
+    observations = [
+        m["status"]["rocm"] for m in messages if m["type"] == "status" and "rocm" in m["status"]
+    ]
+    assert observations[0]["flash"] == "pending"
+    assert observations[1]["flash"] == "failed" and observations[1]["slicing"] is None
+    assert observations[2]["base_tiling"] is False
+    assert observations[-1]["base_tiling"] is True
+    lines = [line.text for line in svc.status().log if line.text.startswith("ROCm ")]
+    assert len(lines) == 3
+    assert r"%USERPROFILE%\failed" in lines[0] and "private" not in lines[0]
+    assert "configured base): off" in lines[1] and "configured base): on" in lines[2]
+    assert svc.status().gpu_fault and svc.status().rocm_historical

@@ -35,6 +35,7 @@ from kitshot.pipeline.worker import (
 )
 from kitshot.render.gpu import is_fatal
 from kitshot.render.renderer import Renderer, Tagger
+from kitshot.render.rocm_diagnostics import RocmSnapshot, observing
 from kitshot.runtime.companion_rpc import CompanionDisconnected
 from kitshot.runtime.contracts import (
     Exit,
@@ -48,6 +49,7 @@ from kitshot.runtime.contracts import (
 from kitshot.runtime.locks import fm_running
 from kitshot.runtime.logging import LOG_LINES, PYTHON_LEVELS, logger, stamp, utc_now
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS, FM_POLL_SECONDS, IDLE_UNLOAD_SECONDS
+from kitshot.runtime.report import redact, rocm_log
 from kitshot.runtime.worker_results import decode_outcome, decode_report, outcome_log
 from kitshot.runtime.worker_session import run_worker_session
 from kitshot.runtime.worker_wire import (
@@ -156,6 +158,7 @@ class WorkerService:
         self._failed = 0
         self._last_error: str | None = None
         self._gpu_fault = False
+        self._rocm: RocmSnapshot | None = None
         self._reload = False
         """The parent asked for a new process (the model folder changed, FEAT-015): leave at
         the next point between jobs. Resume and Generate now do not undo it."""
@@ -274,6 +277,9 @@ class WorkerService:
                 current=self._current,
                 paused=self._paused,
                 gpu_fault=self._gpu_fault,
+                rocm=self._rocm,
+                rocm_historical=self._rocm is not None
+                and (self._gpu_fault or self._state == "stopped"),
                 generate_now=self._generate_now is not None,
                 generate_now_career_id=self._generate_now.career_id if self._generate_now else None,
                 models_loaded=self._worker is not None and self._worker.models_loaded,
@@ -290,6 +296,15 @@ class WorkerService:
                 cpu_last_error=self._cpu_last_error,
                 cpu_active_error=self._cpu_active_error,
             )
+
+    def _record_rocm(self, snapshot: RocmSnapshot) -> None:
+        with self._lock:
+            self._rocm = snapshot
+        # Publish immediately, even if a probe or the next model load kills the child.
+        if self._link is not None:
+            self._link.status(self.status)
+        if "pending" not in (snapshot.flash, snapshot.efficient):
+            self.log(redact(rocm_log(snapshot)))
 
     def log(self, line: str, level: LogLevel = "info") -> None:
         """A line for the Log page and the log file; warnings and errors pass their level."""
@@ -627,6 +642,10 @@ class WorkerService:
 
     def step(self) -> float | None:
         """Run at most one job. Return seconds until the next pass, or None to await a wake."""
+        with observing(self._record_rocm, self._rocm):
+            return self._step()
+
+    def _step(self) -> float | None:
         conn = self._connection()
         companion = self._companion
         if companion is not None:

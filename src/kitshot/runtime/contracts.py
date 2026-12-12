@@ -9,6 +9,7 @@ from typing import Any, Literal, Protocol
 
 from kitshot.core.job_records import Job
 from kitshot.core.records import CLUB_CHANGE_NUMBERS
+from kitshot.render.rocm_diagnostics import RocmSnapshot
 
 ExitReason = Literal[
     "stopped", "paused", "error", "freed", "fault", "crashed", "skipped", "reloaded"
@@ -107,6 +108,11 @@ class WorkerStatus:
     """An unresolved CPU error to show on the dashboard."""
     cpu_pack_due: bool = False
     """A worker pack awaits publication or its last publication failure is unresolved."""
+
+    rocm: RocmSnapshot | None = None
+    """Most recent drawing worker observation, independent of the rolling log."""
+    rocm_historical: bool = False
+    """The observation belongs to a stopped or faulted worker."""
 
 
 WORKER_REASONS = (

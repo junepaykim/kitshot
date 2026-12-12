@@ -17,6 +17,7 @@ from kitshot.render import quality_checks as qc
 from kitshot.render.gpu import DenoiserOffload, is_fatal, on_gpu
 from kitshot.render.prompt_cache import EmbeddingCache
 from kitshot.render.prompt_cache import prepare as prepare_texts
+from kitshot.render.rocm_diagnostics import applied
 
 if TYPE_CHECKING:
     from PIL.Image import Image
@@ -513,6 +514,16 @@ class SdxlRenderer:
         """Encode and decode in tiles and one picture at a time (`render.vae_tiling`): less
         graphics memory on a small card, a little slower. The worker sets it before each job
         from the settings, so a change applies to the next picture."""
+        self._set_vae_tiling(on)
+        if self._rocm_attention is not None:
+            applied(
+                renderer="SDXL",
+                slicing=self._rocm_attention.slicing,
+                base_tiling=self.vae_tiling,
+                detail_tiling=self._effective_detail_vae_tiling(),
+            )
+
+    def _set_vae_tiling(self, on: bool) -> None:
         if on == self.vae_tiling:
             return
         vae = self.pipe.vae
@@ -531,11 +542,11 @@ class SdxlRenderer:
     def _detail_tiling(self) -> Iterator[None]:
         """Bound VAE encode and decode memory during the Windows ROCm detail pass."""
         before = self.vae_tiling
-        self.set_vae_tiling(self._effective_detail_vae_tiling())
+        self._set_vae_tiling(self._effective_detail_vae_tiling())
         try:
             yield
         finally:
-            self.set_vae_tiling(before)
+            self._set_vae_tiling(before)
 
     @contextmanager
     def _fp16_accumulation(self) -> Iterator[None]:

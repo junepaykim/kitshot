@@ -11,6 +11,7 @@ from typing import Any
 
 from kitshot.core.job_records import Job
 from kitshot.persistence import db
+from kitshot.render.rocm_diagnostics import snapshot_from_json
 from kitshot.runtime.contracts import LOG_LEVELS, LogLevel, LogLine, WorkerStatus
 from kitshot.runtime.logging import stamp
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
@@ -93,12 +94,19 @@ def status_to_json(status: WorkerStatus) -> dict[str, Any]:
     for name in ("cpu_stage", "cpu_pending", "cpu_pack_due", "cpu_last_error", "cpu_active_error"):
         if value := getattr(status, name):
             data[name] = value
+    if status.rocm is not None:
+        data["rocm"] = dataclasses.asdict(status.rocm)
+        if status.rocm_historical:
+            data["rocm_historical"] = True
     data["current"] = job_to_json(status.current)
     return data
 
 
 def status_from_json(data: dict[str, Any]) -> WorkerStatus:
+    rocm = snapshot_from_json(data.get("rocm"))
     return WorkerStatus(
+        rocm=rocm,
+        rocm_historical=rocm is not None and data.get("rocm_historical") is True,
         current=job_from_json(data.get("current")),
         log=(),
         reason=str(data.get("reason") or ""),

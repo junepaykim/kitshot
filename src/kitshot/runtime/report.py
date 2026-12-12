@@ -24,6 +24,7 @@ from kitshot.core.settings_values import (
     detail_size,
 )
 from kitshot.i18n import ENGLISH
+from kitshot.render.rocm_diagnostics import RocmSnapshot
 from kitshot.runtime.contracts import (
     CLUB_CHANGE_NUMBERS,
     LogLine,
@@ -188,6 +189,87 @@ def _settings(facts: ReportFacts) -> list[str]:
     return lines
 
 
+def _switch(value: bool | None) -> str:
+    return "unavailable" if value is None else _yes(value)
+
+
+def _trial(status: str, reason: str) -> str:
+    if status == "disabled":
+        return "skipped (opted out)"
+    return f"{status} ({reason})" if reason else status
+
+
+def _renderer_policy(r: RocmSnapshot) -> str:
+    slicing = _switch(r.slicing)
+    if r.slicing is False:
+        slicing += " (scoped SDPA with bounded fallback)"
+    elif r.slicing is True:
+        slicing += " (sliced fallback)"
+    return (
+        f"Renderer: {r.renderer or 'unavailable'}; SDXL slicing: {slicing}; "
+        f"VAE tiling (configured base): {_switch(r.base_tiling)}; "
+        f"VAE tiling (effective detail): {_switch(r.detail_tiling)}"
+    )
+
+
+def _device(r: RocmSnapshot) -> str:
+    index = r.index if r.index is not None else "unavailable"
+    return (
+        f"GPU {index}: {r.name or 'unavailable'} ({r.arch or 'unavailable'}), "
+        f"torch {r.torch or 'unavailable'}, HIP {r.hip or 'unavailable'}"
+    )
+
+
+def _switches(r: RocmSnapshot) -> str:
+    return (
+        f"Flash {_switch(r.flash_enabled)}, Efficient {_switch(r.efficient_enabled)}, "
+        f"math {_switch(r.math_enabled)}"
+    )
+
+
+def _eligible(r: RocmSnapshot) -> str:
+    if "pending" in (r.flash, r.efficient):
+        return "pending"
+    if r.eligible is None:
+        return "unavailable"
+    return ", ".join(r.eligible) or "none"
+
+
+def rocm_log(r: RocmSnapshot) -> str:
+    """One decision line, then only changes to the renderer configuration."""
+    if r.renderer:
+        return (
+            f"ROCm GPU {r.index if r.index is not None else 'unavailable'}: {_renderer_policy(r)}"
+        )
+    return (
+        f"ROCm {_device(r)}; AOTriton={r.aotriton or 'unavailable'}; "
+        f"Flash: {_trial(r.flash, r.flash_reason)}; "
+        f"Efficient: {_trial(r.efficient, r.efficient_reason)}; "
+        f"eligible: {_eligible(r)}; defaults: {_switches(r)}"
+    )
+
+
+def _attention(worker: WorkerStatus | None) -> list[str]:
+    if worker is None or worker.rocm is None:
+        return ["GPU attention: no worker result available"]
+    r = worker.rocm
+    historical = (
+        worker.rocm_historical or worker.gpu_fault or worker.state in ("gpu-fault", "stopped")
+    )
+    source = "historical worker result" if historical else "current worker"
+    origin = f" ({r.origin})" if r.origin else ""
+    return [
+        f"ROCm attention ({source}):",
+        f"  {_device(r)}",
+        f"  TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL={r.aotriton or 'unavailable'}{origin}",
+        f"  Flash: {_trial(r.flash, r.flash_reason)}",
+        f"  Efficient: {_trial(r.efficient, r.efficient_reason)}",
+        f"  Eligible backends for tested inputs: {_eligible(r)}",
+        f"  SDPA switches outside scoped calls: {_switches(r)}",
+        f"  {_renderer_policy(r)}",
+    ]
+
+
 def _worker(worker: WorkerStatus | None) -> list[str]:
     if worker is None:
         return ["Worker: not in this process"]
@@ -303,6 +385,7 @@ def build(facts: ReportFacts) -> str:
         "",
         f"Career: {facts.career or 'none yet'}",
         *_worker(facts.worker),
+        *_attention(facts.worker),
         _watcher(facts),
         *_sync(facts),
         "",
