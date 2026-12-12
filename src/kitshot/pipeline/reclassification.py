@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Collection, Iterator
 from dataclasses import asdict, dataclass, replace
 from datetime import date
+from functools import lru_cache
 from typing import Any
 
 from kitshot.core.age import age_wording
@@ -24,7 +25,7 @@ from kitshot.core.classify import (
 )
 from kitshot.core.cutoffs import TIERS, Cutoffs, effective_cutoffs
 from kitshot.core.outfits import outfit_period, period_order
-from kitshot.core.planner import ImageState, JobState, Plan, PlayerPlanState, plan
+from kitshot.core.planner import ImageState, JobState, Plan, PlayerPlanState, plan, plan_player
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import CUTOFF_SCOPES, Settings
 from kitshot.persistence import league_stats, photo_index, publication, retention_owners
@@ -122,7 +123,12 @@ def _stored_people(
     ).fetchone()
     my_club = managed[0] if managed is not None else None
     for r in conn.execute(
-        "SELECT p.*, ph.unique_id IS NOT NULL AS has_photo, ph.facepack AS has_facepack,"
+        "SELECT p.unique_id, p.is_staff, p.is_newgen, p.ca, p.pa, p.in_scope, p.at_my_club,"
+        " p.in_my_league, p.in_continental, p.academy, p.pin, p.staff_job, p.youth_coach_only,"
+        " p.youth_team, p.media_role, p.local_media, p.regular_journalist, p.loan_parent_club_id,"
+        " p.club_id, p.age, p.present, p.group_name, p.tracked, p.reasons, p.why,"
+        " p.outfit_cadence, p.club_since, ph.unique_id IS NOT NULL AS has_photo,"
+        " ph.facepack AS has_facepack,"
         " custom.unique_id IS NOT NULL AS custom_portrait,"
         " pl.image_id IS NOT NULL AS portrait_locked,"
         " c.league_offset FROM players p"
@@ -273,6 +279,12 @@ def job_and_image_states(
     return images, active, failed
 
 
+@lru_cache(maxsize=256)
+def _stored_reasons(c: Classification) -> tuple[str, str]:
+    """People sharing the same outcome store byte-identical JSON."""
+    return json.dumps(list(c.reasons)), whys_to_json(c.why)
+
+
 def _classify(
     conn: sqlite3.Connection,
     career_id: int,
@@ -281,13 +293,15 @@ def _classify(
     *,
     cuts: Cutoffs | None = None,
     states_before: _JobAndImageStates | None = None,
+    candidate_ids: set[int] | None = None,
     full_roster_order: bool = False,
     start_outfits: bool = False,
 ) -> tuple[PlanResult, list[tuple[Any, ...]], list[tuple[str, int, int]]]:
     """Classify the stored players (`only` these, if given) and plan their jobs, reading only.
 
     Returns the plan and the player rows whose group, tracking or reasons (as text or as
-    records, `players.why`) would change, and period stamps for current images.
+    records, `players.why`) would change, and period stamps for current images. During
+    candidate collection, record only the IDs to revisit under the sync write lock.
     """
     images, active, failed = (
         job_and_image_states(conn, career_id, only) if states_before is None else states_before
@@ -312,7 +326,7 @@ def _classify(
     player_where, player_args = _selection(only, "p.unique_id")
     # A full sync visits the players_by_group index (rowid breaks ties). Preserve
     # that order for job IDs even when the sync now visits just a handful of people.
-    if only is None:
+    if only is None and candidate_ids is None:
         player_where += " ORDER BY p.group_name, p.rowid"
     elif full_roster_order:
         # Sort the matching IDs. An unadorned group_name makes SQLite scan the entire
@@ -324,15 +338,21 @@ def _classify(
             c = classify(facts, cuts, rules)
         else:
             c = classified(None, False, [Why("left_staff" if staff else "gone")])
-        classifications[uid] = c
+        if candidate_ids is None:
+            classifications[uid] = c
+        elif settings.outfits.seasonal and r["outfit_cadence"] > 0:
+            # The incoming game date and season start can move without any roster change.
+            candidate_ids.add(uid)
         group = c.group.value if c.group else None
-        reasons = json.dumps(list(c.reasons))
-        why = whys_to_json(c.why)
+        reasons, why = _stored_reasons(c)
         stored = (r["group_name"], r["tracked"], r["reasons"], r["why"])
         if (group, int(c.tracked), reasons, why) != stored:
-            changed.append((group, int(c.tracked), reasons, why, career_id, uid))
-            if (group, c.tracked) != (r["group_name"], bool(r["tracked"])):
-                moved.append(Move(uid, r["group_name"], bool(r["tracked"]), group, c.tracked))
+            if candidate_ids is not None:
+                candidate_ids.add(uid)
+            else:
+                changed.append((group, int(c.tracked), reasons, why, career_id, uid))
+                if (group, c.tracked) != (r["group_name"], bool(r["tracked"])):
+                    moved.append(Move(uid, r["group_name"], bool(r["tracked"]), group, c.tracked))
         period = periods.get(r["outfit_cadence"]) if r["present"] else None
         image = images.get(uid)
         if (
@@ -343,46 +363,47 @@ def _classify(
                 or (start_outfits and period_order(image.outfit_period) < period_order(period))
             )
         ):
-            stamps.append((period, career_id, uid))
+            if candidate_ids is None:
+                stamps.append((period, career_id, uid))
             image = replace(image, outfit_period=period)
         if c.group is None and uid not in active:
             continue
         who = {"staff": staff, "media": r["media_role"] is not None}
-        states.append(
-            PlayerPlanState(
-                unique_id=uid,
-                classification=c,
-                club_id=r["club_id"],
-                age_band=age_wording(r["age"], c.group, bool(r["at_my_club"]), settings.age, **who),
-                at_my_club=bool(r["at_my_club"]),
-                club_since=_date(r["club_since"]),
-                pa=r["pa"],
-                image=image,
-                outfit_period=period,
-                active_job=active.get(uid),
-                portrait_locked=bool(r["portrait_locked"]),
-                custom_portrait=bool(r["custom_portrait"]),
-                last_failed_job=failed.get(uid),
-                manual_allowed=bool(r["present"] and r["in_scope"] and r["pin"] != "never"),
-                manual_band=(
-                    age_wording(
-                        r["age"], active[uid].group, bool(r["at_my_club"]), settings.age, **who
-                    )
-                    if uid in active
-                    else None
-                ),
-                media=who["media"],
-                automatic_photo_protection=portrait_protection(
-                    pin=r["pin"],
-                    at_my_club=bool(r["present"] and r["at_my_club"]),
-                    ignore_at_my_club=rules.ignore_facepacks,
-                    facepack=facts.facepack,
-                    photo=bool(r["has_photo"]),
-                    ignore_everywhere=rules.ignore_photos_everywhere,
-                )
-                is not None,
+        state = PlayerPlanState(
+            unique_id=uid,
+            classification=c,
+            club_id=r["club_id"],
+            age_band=age_wording(r["age"], c.group, bool(r["at_my_club"]), settings.age, **who),
+            at_my_club=bool(r["at_my_club"]),
+            club_since=_date(r["club_since"]),
+            pa=r["pa"],
+            image=image,
+            outfit_period=period,
+            active_job=active.get(uid),
+            portrait_locked=bool(r["portrait_locked"]),
+            custom_portrait=bool(r["custom_portrait"]),
+            last_failed_job=failed.get(uid),
+            manual_allowed=bool(r["present"] and r["in_scope"] and r["pin"] != "never"),
+            manual_band=(
+                age_wording(r["age"], active[uid].group, bool(r["at_my_club"]), settings.age, **who)
+                if uid in active
+                else None
+            ),
+            media=who["media"],
+            automatic_photo_protection=portrait_protection(
+                pin=r["pin"],
+                at_my_club=bool(r["present"] and r["at_my_club"]),
+                ignore_at_my_club=rules.ignore_facepacks,
+                facepack=facts.facepack,
+                photo=bool(r["has_photo"]),
+                ignore_everywhere=rules.ignore_photos_everywhere,
             )
+            is not None,
         )
+        if candidate_ids is None:
+            states.append(state)
+        elif plan_player(state) is not None:
+            candidate_ids.add(uid)
     return PlanResult(plan(states), classifications, tuple(moved)), changed, stamps
 
 
@@ -414,19 +435,8 @@ def sync_candidates(conn: sqlite3.Connection, career_id: int, settings: Settings
     """
     cutoffs = cutoffs_for(conn, career_id, settings)
     states = job_and_image_states(conn, career_id)
-    result, changed, _ = _classify(conn, career_id, settings, cuts=cutoffs, states_before=states)
-    people = {row[-1] for row in changed}
-    if settings.outfits.seasonal:
-        # The incoming game date and season start month can change independently of roster facts.
-        people.update(
-            uid
-            for (uid,) in conn.execute(
-                "SELECT unique_id FROM players WHERE career_id = ? AND outfit_cadence > 0",
-                (career_id,),
-            )
-        )
-    for actions in (result.plan.enqueue, result.plan.update, result.plan.cancel):
-        people.update(action.unique_id for action in actions)
+    people: set[int] = set()
+    _classify(conn, career_id, settings, cuts=cutoffs, states_before=states, candidate_ids=people)
     return SyncCandidates(cutoffs, people, photo_coverage(conn), *states)
 
 

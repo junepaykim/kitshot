@@ -235,6 +235,38 @@ def test_sync_commits_before_publishing_and_closes_before_completion(
     ]
 
 
+def test_interrupted_publication_recovers_committed_sync_without_reparsing(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save = save_file(config_file)
+    path = load_settings(defaults_path=config_file).paths.db_path
+    request = SyncRequest(str(path), str(config_file), str(save))
+    with closing(db.connect(path)) as reader:
+
+        def interrupt(*args, **kwargs):
+            assert publication.pending(reader)
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as hooks:
+            hooks.setattr(sync_operation, "publish_active", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                sync_operation.execute_sync(request, Source)
+        assert publication.pending(reader)
+        jobs_before = list(map(tuple, reader.execute("SELECT * FROM jobs ORDER BY id")))
+        assert len(jobs_before) == 1
+
+        def no_parse():
+            pytest.fail("publication recovery attempted to parse the save")
+
+        retry = replace(request, trigger="publish recovery", save_path=None)
+        result = sync_operation.execute_sync(retry, no_parse)
+        assert result.outcome == SYNCED and not result.warnings
+        assert not publication.pending(reader)
+        assert list(map(tuple, reader.execute("SELECT * FROM jobs ORDER BY id"))) == jobs_before
+        assert reader.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0] == 1
+        assert Path(f"{path}-wal").stat().st_size == 0
+
+
 def test_sync_operation_reports_source_failure_and_closes_connection(
     config_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

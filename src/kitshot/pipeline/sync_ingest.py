@@ -419,9 +419,8 @@ def prepare_ingest(
     }
     retention = {}
 
-    def compare(row: _PlayerRow, archive: bool) -> None:
+    def compare(row: _PlayerRow, old: _PlayerRow | None, archive: bool) -> None:
         uid = row.unique_id
-        old = prev.get(uid)
         dob = row.birth_date
         # A Standard person may first get a portrait while this feed is incomplete.
         # Preserve the last known DOB for the owner that draw will create.
@@ -540,6 +539,7 @@ def prepare_ingest(
                 fm_skin_tone=p.fm_skin_tone if p.fm_skin_tone is not None else last_skin,
                 fm_hair_colour=p.fm_hair_colour if p.fm_hair_colour is not None else last_hair,
             ),
+            old,
             archive_player(p, my_club),
         )
     staff_arrivals = 0
@@ -549,39 +549,33 @@ def prepare_ingest(
         old = prev.get(row.unique_id)
         if not first_sync and row.at_my_club and not (old and old.present and old.at_my_club):
             staff_arrivals += 1
-        compare(row, archive_outfit(row.outfit_cadence))
+        compare(row, old, archive_outfit(row.outfit_cadence))
     league_ids = leagues.scopes.get("league", ())
     for row in _media_rows(
         snapshot, prev, seen_uids, league_ids[0] if len(league_ids) == 1 else None, owners
     ):
-        compare(row, archive_outfit(row.outfit_cadence))
+        compare(row, prev.get(row.unique_id), archive_outfit(row.outfit_cadence))
     clear_absent_statics = snapshot.outlets_read and snapshot.media_read
-    absent_regulars = [
-        uid
-        for uid, old in prev.items()
-        if old.regular_journalist
-        and uid not in seen_uids
-        and (old.conference_regular or clear_absent_statics)
-    ]
+    absent_regulars = []
     deferred_manager_outfits = []
-    if not snapshot.staff_read:
-        deferred_manager_outfits = [
-            uid
-            for uid, old in prev.items()
-            if old.present and old.outfit_requires_youth_squad and uid not in seen_uids
-        ]
-
-    # A failed reader cannot report departures, but a move to another managed club
-    # ends the old staff's own-club eligibility even when the new staff could not be read.
-    vanished = [
-        (cid, uid)
-        for uid, old in prev.items()
-        if uid not in seen_uids
-        and old.present
-        and (snapshot.staff_read or not old.is_staff or (old.at_my_club and old.club_id != my_club))
-        and (snapshot.media_read or old.media_role is None)
-        and not (leagues.kept and old.is_staff and not old.at_my_club)
-    ]
+    vanished = []
+    for uid, old in prev.items():
+        if uid in seen_uids:
+            continue
+        if old.regular_journalist and (old.conference_regular or clear_absent_statics):
+            absent_regulars.append(uid)
+        if not old.present:
+            continue
+        if not snapshot.staff_read and old.outfit_requires_youth_squad:
+            deferred_manager_outfits.append(uid)
+        # An incomplete reader cannot report departures. Switching clubs still ends
+        # the previous staff's own-club eligibility when the new staff was unreadable.
+        if (
+            (snapshot.staff_read or not old.is_staff or (old.at_my_club and old.club_id != my_club))
+            and (snapshot.media_read or old.media_role is None)
+            and not (leagues.kept and old.is_staff and not old.at_my_club)
+        ):
+            vanished.append((cid, uid))
     changed_clubs = {}
     for club in snapshot.clubs.values():
         club_row = _ClubRow(
