@@ -581,10 +581,13 @@ def review_unseen_count(conn: sqlite3.Connection, career_id: int) -> int:
     return len({uid for uid, key in review_entries(conn, career_id) if key not in seen})
 
 
-def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any]]:
+def review_items(
+    conn: sqlite3.Connection, career_id: int, *, keys: set[str] | None = None
+) -> list[dict[str, Any]]:
     """Players whose latest job failed its checks and who are not pinned to never, with the best
     rejected try if kept, and players whose current picture was sent to Review (`flagged`,
-    when; Phase 17m). Newest first: by the job's last change or the time it was sent."""
+    when; Phase 17m). Newest first: by the job's last change or the time it was sent.
+    If supplied, fill keys with every listed reason, including both reasons on one card."""
     # A flag survives a missing master path; the comparison needs a viewable picture.
     rows = conn.execute(
         "SELECT j.id AS job_id, j.unique_id, j.kind, j.manual, j.group_name, j.error, j.updated_at,"
@@ -604,7 +607,7 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
         (career_id,),
     ).fetchall()
     sent = conn.execute(
-        "SELECT NULL AS job_id, i.unique_id, NULL AS kind, NULL AS manual, i.group_name, NULL AS error,"
+        "SELECT i.id AS flag_id, NULL AS job_id, i.unique_id, NULL AS kind, NULL AS manual, i.group_name, NULL AS error,"
         " i.flagged_at AS updated_at, p.name, p.age, p.in_scope, p.present, p.pin, c.name AS club,"
         " i.flagged_at AS flagged, CASE WHEN i.master_path IS NOT NULL THEN i.id END AS current_id,"
         " NULL AS rejected_id, NULL AS rejected_check FROM images i"
@@ -613,10 +616,14 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
         f" WHERE {_flagged_where()}",
         (career_id,),
     ).fetchall()
+    if keys is not None:
+        keys.update(f"job:{row['job_id']}" for row in rows)
+        keys.update(f"flag:{row['flag_id']}:{row['flagged']}" for row in sent)
     failed = {r["unique_id"] for r in rows}
     items = []
     for r in [*rows, *(r for r in sent if r["unique_id"] not in failed)]:
         item = dict(r)
+        item.pop("flag_id", None)
         item["display_kind"] = display_job_kind(r["kind"], r["manual"])
         rejected_id = item.pop("rejected_id")
         rejected_check = item.pop("rejected_check")

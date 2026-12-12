@@ -19,12 +19,18 @@ _CREATE = (
 )
 
 
+def _has_table(conn: sqlite3.Connection) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'review_seen'"
+        ).fetchone()
+        is not None
+    )
+
+
 def seen_keys(conn: sqlite3.Connection, career_id: int) -> set[str]:
     """The keys seen when Review was last opened for this career (none before the first)."""
-    exists = conn.execute(
-        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'review_seen'"
-    ).fetchone()
-    if exists is None:
+    if not _has_table(conn):
         return set()
     rows = conn.execute("SELECT key FROM review_seen WHERE career_id = ?", (career_id,))
     return {row[0] for row in rows}
@@ -32,9 +38,20 @@ def seen_keys(conn: sqlite3.Connection, career_id: int) -> set[str]:
 
 def mark_seen(conn: sqlite3.Connection, career_id: int, keys: Iterable[str]) -> None:
     """Store `keys` as everything seen; call inside the write transaction that read them."""
-    conn.execute(_CREATE)
-    conn.execute("DELETE FROM review_seen WHERE career_id = ?", (career_id,))
-    conn.executemany(
-        "INSERT OR IGNORE INTO review_seen (career_id, key) VALUES (?, ?)",
-        ((career_id, key) for key in keys),
-    )
+    replace_keys(conn, career_id, seen_keys(conn, career_id), set(keys))
+
+
+def replace_keys(conn: sqlite3.Connection, career_id: int, saved: set[str], keys: set[str]) -> None:
+    """Apply just the differences. Read saved and apply the update in one write transaction."""
+    if removed := saved - keys:
+        conn.executemany(
+            "DELETE FROM review_seen WHERE career_id = ? AND key = ?",
+            ((career_id, key) for key in removed),
+        )
+    if added := keys - saved:
+        if not saved and not _has_table(conn):
+            conn.execute(_CREATE)
+        conn.executemany(
+            "INSERT INTO review_seen (career_id, key) VALUES (?, ?)",
+            ((career_id, key) for key in added),
+        )

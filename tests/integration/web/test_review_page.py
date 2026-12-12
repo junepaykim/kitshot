@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import re
 import sqlite3
+import threading
 from collections.abc import Iterator
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
@@ -19,12 +22,16 @@ from support.web import KOREAN_WINDOWS, WebEnv, client_for, post_player_action, 
 from kitshot.core.job_records import JobFilter
 from kitshot.datasource.kits import load_kits
 from kitshot.i18n import Translator
+from kitshot.persistence import db, review_seen
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import manual
 from kitshot.pipeline.worker import Worker
+from kitshot.runtime.composition import ServerThread
 from kitshot.web import queries
+from kitshot.web.app import AppContext, create_app
 from kitshot.web.messages import check_failure_text
+from kitshot.web.routes import review
 
 ONE, TWO, THREE = NEWGEN + 2, NEWGEN + 4, NEWGEN + 6
 MINE = 1001
@@ -175,6 +182,185 @@ def test_the_sidebar_counts_only_what_came_after_review_was_opened(env: Env) -> 
     assert review_badge(env.client.get("/gallery").text) == "2"
     env.client.get("/review")
     assert review_badge(env.client.get("/log").text) is None
+
+
+@contextmanager
+def review_server(config_file: Path, db_path: Path):
+    server = ServerThread(create_app(AppContext(db_path, config_file)), "127.0.0.1", 0)
+    server.start()
+    port = server.server.servers[0].sockets[0].getsockname()[1]
+
+    def get(path: str = "/review") -> str:
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=3)) as conn:
+            conn.request("GET", path)
+            with conn.getresponse() as response:
+                assert response.status == 200
+                return response.read().decode()
+
+    try:
+        yield get, server
+    finally:
+        if server.running:
+            server.stop()
+
+
+@pytest.mark.parametrize("state", ["no career", "no entries", "populated"])
+def test_settled_loopback_review_uses_only_reads(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    path = load_settings(defaults_path=config_file).paths.db_path
+    if state != "no career":
+        synced(config_file, WORLD)
+    with closing(db.connect(path)) as conn:
+        if state == "populated":
+            conn.execute("UPDATE jobs SET status='failed' WHERE unique_id=?", (ONE,))
+        assert not conn.execute("SELECT 1 FROM sqlite_schema WHERE name='review_seen'").fetchone()
+
+    with review_server(config_file, path) as (get, _):
+        statements = []
+        connect = sqlite3.connect
+
+        def traced(*args, **kwargs):
+            conn = connect(*args, **kwargs)
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        monkeypatch.setattr(sqlite3, "connect", traced)
+        if state == "populated":
+            assert listed(get()) == [ONE]
+            assert any(sql.startswith("INSERT INTO review_seen") for sql in statements)
+            statements.clear()
+        for _ in range(2):
+            page = get()
+            assert listed(page) == ([ONE] if state == "populated" else [])
+            assert review_badge(page) is None
+        assert any(sql == "BEGIN" for sql in statements)
+        assert not any(
+            sql.startswith(("BEGIN IMMEDIATE", "CREATE", "DELETE", "INSERT", "UPDATE"))
+            for sql in statements
+        )
+        with closing(db.connect(path)) as conn:
+            exists = conn.execute("SELECT 1 FROM sqlite_schema WHERE name='review_seen'").fetchone()
+            assert bool(exists) == (state == "populated")
+
+
+def test_locked_review_keeps_new_arrivals_reflags_and_failed_retries_unread(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    completed = threading.Event()
+    attempt = review._try_acknowledge
+
+    def observe(*args):
+        done = attempt(*args)
+        if done and threading.current_thread().name == "kitshot-review":
+            completed.set()
+        return done
+
+    monkeypatch.setattr(review, "_try_acknowledge", observe)
+    with closing(env.conn()) as writer, review_server(env.config, env.db_path) as (get, _):
+        writer.execute(
+            "INSERT INTO images(career_id,unique_id,version,reason,group_name,model,prompt,"
+            "negative_prompt,seed,created_at,is_current,flagged_at) "
+            "VALUES(1,?,99,'initial','b','fake','','',1,'0',1,'first')",
+            (ONE,),
+        )
+        prior = {key for uid, key in queries.review_entries(writer, 1) if uid != ONE}
+        assert review_badge(get("/log")) == "3"  # ONE has both an unseen failure and a flag.
+        with db.transaction(writer):
+            # The response itself is the barrier: this writer stays locked until the GET returns.
+            page = get()
+            assert sorted(listed(page)) == [ONE, TWO, THREE] and review_badge(page) == "3"
+            assert review_seen.seen_keys(writer, 1) == set()
+            writer.execute(
+                "UPDATE images SET flagged_at='again' WHERE unique_id=? AND is_current=1", (ONE,)
+            )
+            writer.execute(
+                "INSERT INTO jobs(career_id,unique_id,kind,group_name,tier,rank,status,reason,created_at,updated_at)"
+                " VALUES(1,?,'initial','b',1,1,'failed','retry','2','2')",
+                (ONE,),
+            )
+            writer.execute("UPDATE jobs SET status='failed' WHERE unique_id=?", (MINE,))
+        assert completed.wait(3)
+        assert review_seen.seen_keys(writer, 1) == prior
+        assert review_badge(get("/log")) == "2"
+        assert review_badge(get()) is None
+        with db.transaction(writer):
+            page = get()
+            assert sorted(listed(page)) == sorted([ONE, TWO, THREE, MINE])
+            assert review_badge(page) is None
+
+
+@pytest.mark.parametrize("end", ["career switch", "retry exhausted", "shutdown"])
+def test_pending_review_work_finishes_without_acknowledging_the_wrong_list(
+    env: Env, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    started = threading.Event()
+    workers = []
+    retry = review._ReviewVisits._retry
+
+    def observe(visits):
+        workers.append(threading.current_thread())
+        started.set()
+        retry(visits)
+
+    monkeypatch.setattr(review._ReviewVisits, "_retry", observe)
+    # Make expiry deterministic without changing the real write-lock or the retry path.
+    if end == "retry exhausted":
+        monkeypatch.setattr(review, "_RETRY_SECONDS", 0.0)
+    with closing(env.conn()) as writer, review_server(env.config, env.db_path) as (get, server):
+        with db.transaction(writer):
+            page = get()
+            assert sorted(listed(page)) == [ONE, TWO, THREE]
+            assert started.wait(3)
+            (worker,) = workers
+            if end == "career switch":
+                writer.execute(
+                    "INSERT INTO careers(key,display_name,fingerprint,created_at,updated_at,last_save_mtime)"
+                    " VALUES('other','Other','other','now','now',1e30)"
+                )
+            elif end == "shutdown":
+                server.stop()
+                assert not server.running and not worker.is_alive()
+            else:
+                worker.join(3)
+                assert not worker.is_alive()
+        worker.join(3)
+        assert not worker.is_alive()
+        assert review_seen.seen_keys(writer, 1) == review_seen.seen_keys(writer, 2) == set()
+
+
+def test_an_older_read_finishing_after_a_new_visit_cannot_acknowledge_a_returning_failure(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured, resume = threading.Event(), threading.Event()
+    query = queries.review_items
+
+    def pause_first(*args, **kwargs):
+        items = query(*args, **kwargs)
+        if not captured.is_set():
+            captured.set()
+            assert resume.wait(5)
+        return items
+
+    monkeypatch.setattr(queries, "review_items", pause_first)
+    with closing(env.conn()) as writer, review_server(env.config, env.db_path) as (get, _):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(get)
+            try:
+                assert captured.wait(3)
+                writer.execute(
+                    "UPDATE jobs SET status='cancelled' WHERE unique_id=? AND status='failed'",
+                    (ONE,),
+                )
+                assert sorted(listed(get())) == [TWO, THREE]
+                writer.execute(
+                    "UPDATE jobs SET status='failed' WHERE unique_id=? AND status='cancelled'",
+                    (ONE,),
+                )
+            finally:
+                resume.set()
+            assert sorted(listed(first.result(3))) == [ONE, TWO, THREE]
+        assert review_badge(get("/log")) == "1"
 
 
 def test_the_reasons_are_in_plain_words(env: Env) -> None:
