@@ -1916,3 +1916,114 @@ def test_fm_release_keeps_inflight_cpu_publication_across_gpu_replacement(tmp_pa
             (tmp_path / "release").touch()
             proxy.stop(timeout=10)
         assert cpu.process.poll() is not None
+
+
+@pytest.mark.parametrize("control", ["pause_resume", "quit", "reload_skip", "failed_drain"])
+def test_idle_cpu_reaping_retains_worker_lock_and_controls(fake, monkeypatch, control):
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+
+    job_id = a_job_id(fake.db_path)
+    proxy = fake.proxy(f"cpu:{job_id},idle", drain_timeout=8)
+    monkeypatch.setattr(worker_process, "RESPAWN_SECONDS", 0)
+    monkeypatch.setattr(worker_process, "COMPANION_RETRY_DELAYS", (0,))
+    commits = []
+    proxy._on_portrait_commit = lambda: commits.append(True)
+    ready = {
+        "revision": 2,
+        "stage": None,
+        "pending": 0,
+        "released": 1,
+        "completed": 1,
+        "done": 1,
+        "failed": 0,
+        "error": None,
+        "ticket_ids": [],
+        "errors": [],
+        "outcomes": [],
+        "published": [],
+        "retire_ready": True,
+    }
+    cpu = proxy._cpu = Mock()
+    cpu.requests.session = "warm"
+    poll = Future()
+    poll.set_result(ready)
+    cpu.requests.request.return_value = poll
+    entered, release = threading.Event(), threading.Event()
+
+    def close(timeout, *, abandon):
+        assert not abandon and 0 < timeout <= 8
+        entered.set()
+        assert release.wait(5)
+        if control == "failed_drain":
+            raise BrokenPipeError("no drain acknowledgement")
+        return ready
+
+    cpu.close.side_effect = close
+    proxy._observe(ready)
+    proxy.start()
+    try:
+        assert entered.wait(5)
+        assert not worker_lock_released(fake.db_path.parent)
+        if control == "quit":
+            proxy.request_stop()
+        elif control == "pause_resume":
+            proxy.pause()
+            proxy.resume()
+        elif control == "reload_skip":
+            proxy.reload_environment()
+            # Send a real skip. The GPU can exit before the CPU finishes closing.
+            proxy._send("skip", job=job_id, revision=0)
+    finally:
+        release.set()
+    if control == "quit":
+        proxy.stop()
+        assert proxy.starts == 1
+    else:
+        wait_for(lambda: proxy.starts == 2 and proxy.status().state == "idle")
+        assert not proxy.status().paused
+        assert not worker_lock_released(fake.db_path.parent)
+        assert proxy._cpu_failures == int(control == "failed_drain")
+        assert proxy._done == 1
+        proxy.stop()
+    # The standalone second GPU double reports a separate completed portrait.
+    assert proxy.status().done == (1 if control == "quit" else 2)
+    assert len(commits) == 1
+    assert cpu.close.call_count == 1
+    assert worker_lock_released(fake.db_path.parent)
+    assert job_row(fake.db_path, job_id)["status"] == "queued"
+
+
+def test_hung_retirement_poll_reaps_gpu_and_cpu_with_one_budget(fake, monkeypatch):
+    from kitshot.runtime.companion_process import CompanionChild
+
+    job_id = a_job_id(fake.db_path)
+    proxy = fake.proxy(f"cpu:{job_id},idle", drain_timeout=0.2)
+    monkeypatch.setattr(worker_process, "COMPANION_RETRY_DELAYS", (0,))
+    cpu = proxy._cpu = CompanionChild(
+        [sys.executable, "-c", "import sys, time; sys.stdin.readline(); time.sleep(30)"],
+        fake.db_path,
+        disconnected=proxy._lost_cpu,
+        echo_stderr=False,
+    )
+    proxy._mirror.retire_ready = True
+    budgets = []
+    close = cpu.close
+
+    def observe_close(timeout, *, abandon):
+        budgets.append(timeout)
+        # The GPU process that might own an RGB slot was reaped before CPU cleanup.
+        assert proxy.child_pid is None
+        return close(timeout, abandon=abandon)
+
+    monkeypatch.setattr(cpu, "close", observe_close)
+    proxy.start()
+    try:
+        wait_for(lambda: proxy.starts == 2 and proxy.status().state == "idle", timeout=5)
+        assert budgets == [0]
+        assert cpu.process.poll() is not None and proxy._cpu is None
+        assert proxy._cpu_failures == 1 and not proxy._cpu_dead.is_set()
+        assert job_row(fake.db_path, job_id)["status"] == "queued"
+    finally:
+        proxy.stop()
+    assert worker_lock_released(fake.db_path.parent)

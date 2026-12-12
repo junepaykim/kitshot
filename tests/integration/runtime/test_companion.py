@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
-from threading import Event, get_ident
+from threading import Event, Lock, get_ident
 from unittest.mock import Mock
 
 import pytest
@@ -34,8 +37,9 @@ from kitshot.pipeline.worker import PRE_ENCODE_JOBS, Worker
 from kitshot.runtime import companion, companion_postprocess
 from kitshot.runtime.companion import Companion, claim_key, write_slot
 from kitshot.runtime.companion_process import companion_client
-from kitshot.runtime.companion_rpc import RemoteCompanion
+from kitshot.runtime.companion_rpc import RemoteCompanion, Requests
 from kitshot.runtime.companion_server import _report_state
+from kitshot.runtime.locks import worker_lock
 from kitshot.runtime.worker_process import WorkerProxy
 from kitshot.runtime.worker_service import WorkerService
 
@@ -478,9 +482,11 @@ def test_master_encoding_overlaps_next_render_and_commits_as_a_unit(world, monke
     if reject:
         worker._tagger = FakeTagger(default="two")
     with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        monkeypatch.setattr(cpu._post, "cutout_idle", lambda: True)
         a = draw(cpu, worker, publish=False)
         try:
             assert entered.wait(5)
+            assert not cpu.state()["retire_ready"]
             assert cpu.skip(a) is None  # handed off, even while the job row is running
             assert not worker.conn.execute("SELECT * FROM images").fetchall()
             assert not worker.conn.execute("SELECT * FROM image_masks").fetchall()
@@ -505,6 +511,7 @@ def test_master_encoding_overlaps_next_render_and_commits_as_a_unit(world, monke
                 rendering = gpu.submit(worker.draw_claimed, b, [], files, publish=False)
                 try:
                     assert b_ready.wait(5)
+                    assert not cpu.state()["retire_ready"]
                     assert len(renderer.calls) >= 2
                 finally:
                     resume.set()
@@ -516,7 +523,9 @@ def test_master_encoding_overlaps_next_render_and_commits_as_a_unit(world, monke
         assert (status["done"], status["failed"]) == ((0, 2) if reject else (2, 0))
         assert status["completed"] == status["done"]
         assert status["pending"] == 0 and len(status["outcomes"]) == 2
-        assert not cpu.poll()["outcomes"]  # collect once
+        assert not status["retire_ready"]
+        next_poll = cpu.poll()
+        assert next_poll["retire_ready"] and not next_poll["outcomes"]
         for row in worker.conn.execute(
             "SELECT master_path, is_current, seed, check_result FROM images"
         ):
@@ -805,6 +814,7 @@ def test_new_portrait_waits_for_publication_backoff(world, monkeypatch, publishe
     )
     monkeypatch.setattr(companion_postprocess, "publish_pack", companion_publish)
     with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
+        monkeypatch.setattr(cpu._post, "cutout_idle", lambda: True)
         draw(cpu, worker)
         cpu.drain()
         companion_publish.assert_called_once()
@@ -817,6 +827,8 @@ def test_new_portrait_waits_for_publication_backoff(world, monkeypatch, publishe
         assert "pack locked" in cpu.state()["active_error"]
         assert cpu.state()["pending"] == 0 and cpu.state()["pack_due"]
 
+        assert not cpu.poll()["retire_ready"]
+        assert not cpu.poll()["retire_ready"]  # retries and durable pack intent survive
         if publisher == "companion":
             clock.monotonic.return_value += companion.FM_POLL_SECONDS
             assert cpu.retry_publish()
@@ -840,6 +852,7 @@ def test_new_portrait_waits_for_publication_backoff(world, monkeypatch, publishe
         assert cpu.state()["active_error"] is None
         assert "pack locked" in cpu.state()["error"]
         assert not cpu.state()["pack_due"]
+        assert cpu.poll()["retire_ready"]
 
 
 def test_cpu_status_timer_unloads_idle_masker_on_the_inference_thread(cutout_world, monkeypatch):
@@ -878,11 +891,13 @@ def test_cpu_status_timer_unloads_idle_masker_on_the_inference_thread(cutout_wor
             clock.monotonic.return_value += companion_postprocess.IDLE_UNLOAD_SECONDS - 1
             tick()
             assert proc.loaded and not unload_threads
+            assert not cpu.poll()["retire_ready"]
 
         clock.monotonic.return_value += 1
         tick()
         tick()
         assert not proc.loaded
+        assert cpu.poll()["retire_ready"]
         assert len(unload_threads) == 1 and inference_threads == unload_threads * 2
 
 
@@ -2454,3 +2469,263 @@ def test_role_model_runnable_round_trips_through_the_companion_process(config_fi
                 )
             cpu.abort(admitted)
             assert cpu.runnable(career.id, selection, 1, **mixed)[0].unique_id == coach
+
+
+@contextmanager
+def _supervised_cpu(world, tmp_path):
+    worker, config, _ = world
+    db_path = worker.settings.paths.db_path
+    clock = tmp_path / "clock"
+    clock.write_text("0")
+    calls = tmp_path / "mask-calls"
+    imports = tmp_path / "unexpected-import"
+    # Exercise the real CPU dispatcher, status reporter, subprocess reaping and
+    # session locks. Only the clock and the weights are replaced.
+    child = """
+import os, sys
+from pathlib import Path
+from types import SimpleNamespace
+clock, calls, imports, config = map(Path, sys.argv[1:])
+class Sentinel:
+    def find_spec(self, fullname, *args):
+        if fullname.split('.')[0] in {'torch', 'transformers', 'onnxruntime'}:
+            imports.write_text(fullname)
+            raise AssertionError(fullname)
+sys.meta_path.insert(0, Sentinel())
+from PIL import Image
+from kitshot.runtime import companion, companion_postprocess
+from kitshot.runtime.companion_server import serve_companion
+from kitshot.pipeline.masking import MaskProcessor
+def alpha(image):
+    with calls.open('a') as stream:
+        print(os.getpid(), os.environ['TEST_MODEL_EPOCH'], file=stream)
+    mask = Image.new('L', image.size)
+    mask.putpixel((0, 0), 255)
+    return mask
+# Files let a GPU test stop the actual CPU encoder/finalizer at an ownership boundary.
+import time
+from kitshot.pipeline import draw_files
+def gated(fn):
+    def run(*args, **kwargs):
+        hold = clock.parent / ("hold-" + fn.__name__)
+        if hold.exists():
+            (clock.parent / "entered").touch()
+            deadline = time.monotonic() + 10
+            while hold.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return fn(*args, **kwargs)
+    return run
+for name in ("save_candidate", "save_master", "finalize_master"):
+    setattr(draw_files, name, gated(getattr(draw_files, name)))
+companion_postprocess.time = SimpleNamespace(monotonic=lambda: float(clock.read_text()))
+companion.MaskProcessor = lambda factory: MaskProcessor(lambda _: alpha, lambda _: True)
+serve_companion(Path(os.environ['KITSHOT_COMPANION_DB']), config, sys.stdin, sys.stdout)
+"""
+    env = {**os.environ, "TEST_MODEL_EPOCH": "first"}
+    proxy = WorkerProxy(
+        [],
+        db_path=db_path,
+        companion_command=[sys.executable, "-c", child, *map(str, (clock, calls, imports, config))],
+        environment=lambda: env,
+    )
+    proxy._session = "gpu"
+    proxy._child = Mock()
+    relay_lock = Lock()
+
+    def send(message):
+        # The supervisor's GPU stdout reader dispatches one message at a time.
+        with relay_lock:
+            proxy._relay(message)
+
+    requests = Requests(send, "gpu")
+    remote = RemoteCompanion(requests, db_path.parent)
+    proxy._send_to = lambda child, cmd, **fields: requests.receive(fields)
+
+    def advance(seconds):
+        staged = clock.with_suffix(".next")
+        staged.write_text(str(seconds))
+        staged.replace(clock)
+
+    with worker_lock(db_path.parent):
+        try:
+            yield proxy, remote, advance, calls, env
+        finally:
+            proxy._close_cpu()
+    assert not imports.exists()
+
+
+def _poll_until_retired(proxy, remote):
+    for _ in range(5):
+        remote.poll()
+        if proxy._cpu is None:
+            return
+    pytest.fail("warmed companion remained alive")
+
+
+def test_mask_only_idle_retires_and_next_mask_runs_in_cold_session(mask_batch, tmp_path):
+    worker, _, _ = mask_batch
+    career_id = worker.career.id
+    with _supervised_cpu(mask_batch, tmp_path) as (proxy, remote, advance, calls, env):
+        assert not remote.poll()["retire_ready"]
+        first = proxy._cpu
+        advance(1200)
+        assert not remote.poll()["retire_ready"] and proxy._cpu is first
+        assert remote.admit_mask(career_id)
+        remote.drain()
+        report = remote.poll()
+        assert len(report["published"]) == report["converted"] == 1
+        advance(1499)
+        assert not remote.poll()["retire_ready"]
+        # A new reservation between the reporter's hint and the decisive
+        # poll is owned by this session. Cancel releases exactly one ticket.
+        advance(1500)
+        assert remote.call("admit_mask", career_id=career_id, ticket="hold")
+        assert remote.poll()["pending"] == 1 and proxy._cpu is first
+        remote.call("cancel_mask", ticket="hold")
+        env["TEST_MODEL_EPOCH"] = "replacement"
+        _poll_until_retired(proxy, remote)
+        assert first.process.returncode == 0 and not proxy._cpu_dead.is_set()
+        assert proxy._child.kill.call_count == 0 and not proxy.status().paused
+        assert remote._released == 0 and remote._cpu_session is None
+        # Teardown polls consume no events and do not create a fresh host.
+        proxy._paused = True
+        remote.drain()
+        assert remote.poll()["released"] == 0 and proxy._cpu is None
+        proxy._paused = False
+        # Subscribe before any replacement poll. This must wait for real work.
+        pending_release = remote.ticket_released()
+        assert not pending_release.done()
+        second = proxy._cpu
+        assert second.requests.session != first.requests.session
+        advance(3000)
+        assert not remote.poll()["retire_ready"] and proxy._cpu is second
+        assert (
+            not pending_release.done()
+        )  # the cold CPU dispatched the subscription before this poll
+        assert remote.admit_mask(career_id)
+        remote.drain()
+        assert pending_release.result(timeout=5) is None
+        assert remote.poll()["converted"] == 1
+        assert not remote.poll()["published"]
+        assert calls.read_text().splitlines() == [
+            f"{first.process.pid} first",
+            f"{second.process.pid} replacement",
+        ]
+        assert masks.queued_count(worker.conn, career_id) == 1
+
+
+def _remote_claim(remote, worker):
+    selected = remote.runnable(worker.career.id, JobFilter(), 1)[0]
+    job = remote.try_claim(
+        worker.career, selected, draw_files.SheetInputs.for_job(selected, worker.settings)
+    )
+    assert job is not None
+    return job
+
+
+def test_supervised_studio_draw_keeps_cold_companion_past_deadline(world, tmp_path):
+    worker, _, _ = world
+    with _supervised_cpu(world, tmp_path) as (proxy, remote, advance, calls, _):
+        job = _remote_claim(remote, worker)
+        child = proxy._cpu
+        worker.handoff(job, [], remote, publish=False)
+        remote.drain()
+        advance(1200)
+        first = remote.poll()
+        assert len(first["outcomes"]) == first["done"] == 1
+        for _ in range(3):
+            assert not remote.poll()["retire_ready"]
+        assert proxy._cpu is child and child.process.poll() is None and not calls.exists()
+
+
+@pytest.mark.parametrize("stage", ["save_candidate", "save_master", "finalize_master"])
+def test_supervised_mixed_work_cannot_retire_before_writer_and_outcome_settle(
+    cutout_world, tmp_path, stage
+):
+    worker, config, _ = cutout_world
+    notices = []
+    with _supervised_cpu(cutout_world, tmp_path) as (proxy, remote, advance, calls, _):
+        proxy._on_portrait_commit = lambda: notices.append(proxy.status().done)
+        first = _remote_claim(remote, worker)
+        worker.handoff(first, [], remote)
+        remote.drain()
+        initial = remote.poll()
+        assert len(initial["published"]) == len(initial["outcomes"]) == initial["done"] == 1
+        assert len(calls.read_text().splitlines()) == 1
+        child = proxy._cpu
+        worker.settings = set_overrides(worker.conn, {"picture.background": "studio"}, config)
+        second = _remote_claim(remote, worker)
+        hold = tmp_path / ("hold-" + stage)
+        hold.touch()
+        with ThreadPoolExecutor(1) as gpu:
+            draw = gpu.submit(worker.handoff, second, [], remote, publish=False)
+            try:
+                deadline = time.monotonic() + 5
+                while not (tmp_path / "entered").exists():
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+                advance(301)
+                busy = remote.poll()
+                assert busy["pending"] == 1 and not busy["retire_ready"] and proxy._cpu is child
+            finally:
+                hold.unlink()
+            draw.result()
+        remote.drain()
+        finished = remote.poll()
+        assert not finished["retire_ready"] and finished["done"] == 2
+        assert [item["job"]["id"] for item in finished["outcomes"]] == [second.id]
+        observed = list(notices)
+        _poll_until_retired(proxy, remote)
+        assert child.process.returncode == 0 and proxy.status().done == 2
+        assert not remote.poll()["outcomes"] and not remote.poll()["published"]
+        assert proxy.status().done == 2 and notices == observed
+        assert (
+            worker.conn.execute("SELECT count(*) FROM images WHERE is_current=1").fetchone()[0] == 2
+        )
+
+
+def test_supervised_child_death_recovers_claim_and_fences_previous_gpu_epoch(
+    cutout_world, tmp_path
+):
+    worker, _, _ = cutout_world
+    with _supervised_cpu(cutout_world, tmp_path) as (proxy, remote, advance, _, _):
+        worker.handoff(_remote_claim(remote, worker), [], remote)
+        remote.drain()
+        assert remote.poll()["done"] == 1
+        old_cpu = proxy._cpu
+        interrupted = _remote_claim(remote, worker)
+        advance(301)
+        assert not remote.poll()["retire_ready"]
+        proxy._child.poll.return_value = None
+        old_cpu.process.kill()
+        old_cpu._reader.join(5)
+        assert proxy._cpu_dead.is_set()
+        proxy._child.kill.assert_called_once()
+        proxy._companion_failure()
+        assert proxy._cpu is None and proxy._cpu_failures == 1
+        proxy._session = remote.requests.session = "replacement-gpu"
+        proxy._relay({"session": "gpu", "method": "poll", "args": {}, "id": 999})
+        assert proxy._cpu is None  # stale GPU request cannot create a CPU session
+        new = _remote_claim(remote, worker)
+        assert new.id == interrupted.id and new.revision > interrupted.revision
+        assert proxy._cpu.requests.session != old_cpu.requests.session
+        assert (
+            worker.conn.execute(
+                "SELECT count(*) FROM images WHERE unique_id=?", (new.unique_id,)
+            ).fetchone()[0]
+            == 0
+        )
+        current = proxy._cpu.requests
+        subscribed = remote.ticket_released()
+        # An obsolete CPU reply may have a matching numeric request ID.
+        current.receive({"session": old_cpu.requests.session, "id": current._next, "result": None})
+        assert not subscribed.done()
+        worker.handoff(new, [], remote)
+        remote.drain()
+        subscribed.result(timeout=5)
+        state = remote.poll()
+        assert [item["job"]["id"] for item in state["outcomes"]] == [new.id]
+        assert (
+            proxy.status().done == 2
+            and worker.conn.execute("SELECT count(*) FROM images").fetchone()[0] == 2
+        )

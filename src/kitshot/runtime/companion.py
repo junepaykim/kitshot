@@ -652,6 +652,19 @@ class Companion:
             "stage": self._cpu_stage or ("finalize" if self._committing else None),
             "pending": len(self._tickets),
             "pack_due": self._pack_due,
+            # The reporter offers a hint. The supervisor polls again with admissions
+            # fenced before shutdown. poll() reconciles durable publication first.
+            "retire_ready": not (
+                self._tickets
+                or self._committing
+                or self._cpu_stage
+                or self._pack_due
+                or self._outcomes
+                or self._errors
+                or self._reports
+                or self._retry_at
+            )
+            and self._post.cutout_idle(),
             "released": self._released,
             "completed": self._completed,
             "error": self._last_error,

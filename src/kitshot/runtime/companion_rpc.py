@@ -104,6 +104,10 @@ class Requests:
             else:
                 future.set_result(message.get("result"))
 
+    def idle(self) -> bool:
+        with self._lock:
+            return not self._closed and not self._pending
+
     def disconnect(self) -> None:
         with self._lock:
             self._closed = True
@@ -170,6 +174,7 @@ class RemoteCompanion:
     def __init__(self, requests: Requests, data_dir: Path) -> None:
         self.requests = requests
         self.data_dir = data_dir
+        self._cpu_session: str | None = None
         self._released = 0
         self._next_release: Future[None] | None = None
         self._interrupted_polls: deque[Future] = deque()
@@ -265,7 +270,9 @@ class RemoteCompanion:
             self._interrupted_polls.appendleft(reply)
             return None
         state = wait_result(reply)
-        if state["released"] > self._released:
+        cpu_session = state.get("cpu_session")
+        if cpu_session != self._cpu_session or state["released"] > self._released:
+            self._cpu_session = cpu_session
             self._released = state["released"]
             self._next_release = None
         return state

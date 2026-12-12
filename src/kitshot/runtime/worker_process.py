@@ -137,6 +137,7 @@ class _CpuMirror:
     stage: str | None = None
     pending: int = 0
     pack_due: bool = False
+    retire_ready: bool = False
     error: str | None = None
     active_error: str | None = None
 
@@ -147,6 +148,7 @@ class _CpuMirror:
         self.revision = state["revision"]
         self.stage = state["stage"]
         self.pending = state["pending"]
+        self.retire_ready = state.get("retire_ready", False)
         self.pack_due = state.get("pack_due", False)
         self.error = state["error"] or self.error
         self.active_error = state.get("active_error")
@@ -183,6 +185,7 @@ class _CpuMirror:
         done, failed = self.done, self.failed
         self.done = self.failed = self.pending = 0
         self.revision = 0
+        self.retire_ready = False
         self.completed = 0
         self.polled_done = self.polled_failed = 0
         self.unconfirmed.clear()
@@ -222,7 +225,10 @@ class WorkerProxy:
             else procs.cli_command(None, "companion", config=config)
         )
         self._cpu: CompanionChild | None = None
+        self._gpu_uses_cpu = False
         self._cpu_dead = threading.Event()
+        self._cpu_failure_deadline: float | None = None
+        self._retired_poll: dict | None = None
         self._mirror = _CpuMirror()
         self._finalizer_error: str | None = None  # identifies this GPU session's error exit
         self._cpu_failures = 0
@@ -411,8 +417,10 @@ class WorkerProxy:
                 generate_now=self._generate_now is not None,
                 generate_now_career_id=self._generate_now.career_id if self._generate_now else None,
                 models_loaded=models,
-                done=self._done + (self._mirror.done if self._cpu is not None else done),
-                failed=self._failed + (self._mirror.failed if self._cpu is not None else failed),
+                done=self._done
+                + (self._mirror.done if self._gpu_uses_cpu or self._cpu is not None else done),
+                failed=self._failed
+                + (self._mirror.failed if self._gpu_uses_cpu or self._cpu is not None else failed),
                 cpu_stage=self._mirror.stage,
                 cpu_pending=self._mirror.pending,
                 cpu_pack_due=pack_due,
@@ -583,11 +591,11 @@ class WorkerProxy:
     def _drain_time_left(self, deadline: float | None) -> float:
         return self._drain_timeout if deadline is None else max(0.0, deadline - self._clock())
 
-    def _close_cpu(self, deadline: float | None = None) -> None:
+    def _close_cpu(self, deadline: float | None = None) -> bool:
         cpu = self._cpu
         if cpu is None:
             self._cpu_dead.clear()
-            return
+            return True
         try:
             self._accept_poll(
                 cpu.close(self._drain_time_left(deadline), abandon=self._stop.is_set()), report=True
@@ -598,6 +606,7 @@ class WorkerProxy:
             self._recover_cpu_state()
             with self._lock:
                 self._mirror.record_error(message)
+            return False
         finally:
             with self._lock:
                 done, failed = self._mirror.reset_session()
@@ -605,6 +614,7 @@ class WorkerProxy:
                 self._failed += failed
                 self._cpu = None
             self._cpu_dead.clear()
+        return True
 
     def _recover_cpu_state(self) -> None:
         # A finalizer can die after COMMIT and before reporting the outcome. Only the
@@ -679,7 +689,8 @@ class WorkerProxy:
         with self._lock:
             child, session = self._child, self._session
             suspended = self._paused or self._stop.is_set()
-        if message["session"] != session or child is None:
+            check_idle = self._mirror.retire_ready and not suspended
+        if message["session"] != session or child is None or self._cpu_dead.is_set():
             return
         method = message["method"]
         if suspended and method in ("try_claim", "admit_mask"):
@@ -689,6 +700,15 @@ class WorkerProxy:
             # Pause or Quit crossed the reply granting the GPU a mask reservation.
             method = "cancel_mask"
         if self._cpu is None:
+            if (
+                suspended
+                and self._retired_poll is not None
+                and method in ("poll", "fence", "drain")
+            ):
+                result = self._retired_poll if method == "poll" else None
+                self._send_to(child, "cpu-reply", session=session, id=message["id"], result=result)
+                return
+            self._retired_poll = None
             try:
                 self._cpu = CompanionChild(
                     self._cpu_command,
@@ -706,13 +726,20 @@ class WorkerProxy:
                     self._mirror.record_error(error)
                 self._lost_cpu()
                 return
+        cpu = self._cpu
+        cpu_session = cpu.requests.session
+        with self._lock:
+            self._gpu_uses_cpu = True
+        # This thread is the sole admission/relay owner. While it rechecks and
+        # reaps, fresh GPU commands remain on the pipe for the next CPU session.
+        check_idle = method == "poll" and check_idle and cpu.requests.idle()
         args = message["args"]
         if method == "master":
             job = args["record"]["job"]
             with self._lock:
                 self._mirror.track_master(args["claim"], job["id"], job["revision"])
         try:
-            future = self._cpu.requests.request(method, **args)
+            future = cpu.requests.request(method, **args)
         except ConnectionError:
             # The request channel can close before the companion's EOF callback runs.
             self._lost_cpu()
@@ -724,6 +751,7 @@ class WorkerProxy:
                 fields["result"] = f.result()
                 if method == "poll":
                     self._accept_poll(fields["result"])
+                    fields["result"] = {**fields["result"], "cpu_session": cpu_session}
             except CompanionDisconnected:
                 self._lost_cpu()
                 return
@@ -731,6 +759,37 @@ class WorkerProxy:
                 fields.update(exception_fields(exc))
             self._send_to(child, "cpu-reply", **fields)
 
+        if check_idle:
+            deadline = self._clock() + self._drain_timeout
+            try:
+                state = future.result(self._drain_time_left(deadline))
+            except TimeoutError:
+                # Reap the GPU writer first. The failed CPU receives only the
+                # remainder of this deadline when _run_child observes GPU EOF.
+                self._cpu_failure_deadline = deadline
+                self._lost_cpu()
+                return
+            except Exception:  # noqa: BLE001 - the normal reply path delivers the original result
+                state = {}
+            if state.get("retire_ready") and cpu.requests.idle():
+                # The poll holds no unreported events when retirement is safe.
+                # Observe it before reset_session() rolls counts into the totals.
+                self._accept_poll(state)
+                if not self._close_cpu(deadline):
+                    self._lost_cpu()
+                    return
+                # A release subscription can precede the first poll of the
+                # replacement. Its cursor must already match the cold epoch.
+                self._retired_poll = {
+                    **state,
+                    "cpu_session": None,
+                    "released": 0,
+                    "retire_ready": False,
+                }
+                self._send_to(
+                    child, "cpu-reply", session=session, id=message["id"], result=self._retired_poll
+                )
+                return
         future.add_done_callback(reply)
 
     def _base_env(self) -> Mapping[str, str]:
@@ -780,6 +839,7 @@ class WorkerProxy:
                         if self._cpu is not None:
                             return  # asked for after the check above: closed on the next pass
                         self._recycle_cpu.clear()  # the new process reads the new environment
+                    self._gpu_uses_cpu = False
                     self._session = uuid4().hex
                     child = self._spawn()
                     request = self._generate_now
@@ -825,7 +885,7 @@ class WorkerProxy:
         procs.close_streams(child.stdin, child.stdout, child.stderr)
         with self._lock:
             last = self._child_status
-            if last is not None and self._cpu is None:
+            if last is not None and self._cpu is None and not self._gpu_uses_cpu:
                 self._done += last.done
                 self._failed += last.failed
             self._child, self._child_status = None, None
@@ -863,6 +923,8 @@ class WorkerProxy:
         self._after(ended, code, last.current if last else None)
 
     def _companion_failure(self, deadline: float | None = None) -> None:
+        if self._cpu_failure_deadline is not None:
+            deadline, self._cpu_failure_deadline = self._cpu_failure_deadline, None
         self._close_cpu(deadline)
         message = "CPU companion stopped unexpectedly."
         with self._lock:

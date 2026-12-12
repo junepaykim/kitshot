@@ -79,6 +79,7 @@ class PostProcessor:
         self._lock = threading.Lock()
         self._posts: deque[Future[None]] = deque()
         self._mask_unload_at: float | None = None
+        self._cutout_idle_at: float | None = None
 
     def submit(
         self,
@@ -116,6 +117,11 @@ class PostProcessor:
         with self._lock:
             remaining, self._posts = self._posts, deque()
         settle_all(future.result for future in remaining)
+
+    def cutout_idle(self) -> bool:
+        """A studio-only process never acquires a retirement deadline."""
+        with self._lock:
+            return self._cutout_idle_at is not None and time.monotonic() >= self._cutout_idle_at
 
     def unload_idle_masker(self) -> None:
         """Called by the CPU status timer, including while the GPU is busy or restarting."""
@@ -181,9 +187,11 @@ class PostProcessor:
                         converted = source is None
                         cleared_cutout = operation
                 finally:
-                    if self.masker.loaded:
-                        with self._lock:
-                            self._mask_unload_at = time.monotonic() + IDLE_UNLOAD_SECONDS
+                    with self._lock:
+                        # A failed factory can also leave the CPU libraries imported.
+                        self._cutout_idle_at = time.monotonic() + IDLE_UNLOAD_SECONDS
+                        if self.masker.loaded:
+                            self._mask_unload_at = self._cutout_idle_at
             if publish and not defer_publish:
                 operation = (career_id, "publish")
                 try:

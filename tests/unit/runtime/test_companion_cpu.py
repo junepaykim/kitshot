@@ -55,3 +55,20 @@ def test_windows_cpu_budget_observes_a_restricted_process_affinity(monkeypatch):
     )
     monkeypatch.setattr(cpu_budget, "os", SimpleNamespace(name="nt", cpu_count=lambda: 16))
     assert cpu_budget._cpu_budget() == 1
+
+
+def test_supervisor_import_and_construction_leave_cutout_libraries_cold(tmp_path):
+    import subprocess
+
+    probe = """
+import sys
+from pathlib import Path
+class ForbiddenImports:
+    def find_spec(self, fullname, *args):
+        if fullname.split('.')[0] in {'torch', 'transformers', 'onnxruntime'}:
+            raise AssertionError(fullname)
+sys.meta_path.insert(0, ForbiddenImports())
+from kitshot.runtime.worker_process import WorkerProxy
+WorkerProxy([], db_path=Path(sys.argv[1]))
+"""
+    subprocess.run([sys.executable, "-c", probe, str(tmp_path / "test.db")], check=True, timeout=30)
