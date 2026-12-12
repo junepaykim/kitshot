@@ -836,6 +836,16 @@ class WorkerService:
         if self._reload_hint:
             self._reload_hint = False
             self.log(f"Queue done. {RELOAD_HINT}")
+        if worker.models_loaded or worker.cutouts.loaded:
+            # A newer click can arrive during selection, publication, or the FM process probe.
+            # Restart selection so its career is rechecked before drawing or expiring it.
+            if self._idle_request_pending(conn):
+                return 0.0
+            running = self._fm_status(worker, generate_now=False)
+            if self._idle_request_pending(conn):
+                return 0.0
+            if running is not False:
+                self._free_for_fm(worker)
         deadline = self._idle_unload_delay(worker)
         self._idle(worker)
         return min(IDLE_POLL_SECONDS, deadline) if deadline is not None else IDLE_POLL_SECONDS
@@ -1048,13 +1058,32 @@ class WorkerService:
             self.log(message, "error")
             self._leave("error", message)
 
-    def _release_for_fm(self, worker: Worker, generate_now: bool) -> bool | None:
+    def _idle_request_pending(self, conn: sqlite3.Connection) -> bool:
+        with self._lock:
+            request = self._generate_now
+        if request is None:
+            return False
+        if request.career_id == db.active_career_id(conn):
+            return True
+        self._finish_generate_now(request)
+        with self._lock:
+            return self._generate_now is not None  # completion can race another click
+
+    def _fm_status(self, worker: Worker, generate_now: bool) -> bool | None:
         if generate_now or worker.settings.schedule.generate_while_fm_running:
             return False
-        running = self._fm_check()
-        if running is not False and worker.unload():
+        return self._fm_check()
+
+    def _free_for_fm(self, worker: Worker) -> None:
+        cutout_loaded = worker.cutouts.loaded
+        if worker.unload() or cutout_loaded:
             self.log("FM27 is running: the GPU is free.")
             self._leave("freed")
+
+    def _release_for_fm(self, worker: Worker, generate_now: bool) -> bool | None:
+        running = self._fm_status(worker, generate_now)
+        if running is not False:
+            self._free_for_fm(worker)
         return running
 
     def _waiting_for_fm(

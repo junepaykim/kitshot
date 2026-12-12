@@ -2806,3 +2806,153 @@ def test_worker_sends_rocm_evidence_before_model_failure(
     assert r"%USERPROFILE%\failed" in lines[0] and "private" not in lines[0]
     assert "configured base): off" in lines[1] and "configured base): on" in lines[2]
     assert svc.status().gpu_fault and svc.status().rocm_historical
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["inline", "companion"])
+@pytest.mark.parametrize("running", [True, None], ids=["fm", "unknown"])
+@pytest.mark.parametrize("queue", ["empty", "held", "generate-now"])
+def test_fm_releases_resident_models_on_first_eligible_idle_pass(env, remote, running, queue):
+    from kitshot.runtime.worker_service import IDLE_POLL_SECONDS
+
+    env.conn.execute(
+        "UPDATE jobs SET status='cancelled' WHERE unique_id NOT IN (?, ?)",
+        (MINE_2, B_NEWGEN if queue == "held" else MINE_2),
+    )
+    set_overrides(env.conn, {"schedule.auto_groups": ["a"]}, env.config)
+    channel = companion_client(env.settings.paths.db_path, env.config) if remote else nullcontext()
+    with channel as cpu:
+        link = RecordingLink()
+        svc = env.service(companion=cpu, link=link)
+        if queue == "generate-now":
+            assert svc.generate_now(env.cid, request_id=11)
+        assert svc.step() == 0 and svc.status().models_loaded
+        if cpu:
+            cpu.drain()
+        draws = env.drawn()
+        assert draws == [(MINE_2, "initial")]
+        fm = Mock(return_value=False)
+        svc._fm_check = fm
+
+        start = env.clock()
+
+        def wait(delay):
+            if svc.exit:
+                return
+            assert delay == IDLE_POLL_SECONDS and env.clock() == start
+            # FM starts between idle passes. The exhausted explicit request below
+            # must release even if FM is already running on its first empty pass.
+            assert svc.status().reason == ("held" if queue == "held" else "queue_empty")
+            env.clock.advance(delay)
+            fm.return_value = running
+
+        svc._wait = wait
+        if queue == "generate-now":
+            fm.return_value = running
+        svc._loop()
+        assert svc.exit == Exit("freed")
+        assert env.clock() - start == (0 if queue == "generate-now" else IDLE_POLL_SECONDS)
+        assert fm.call_count == (1 if queue == "generate-now" else 2)
+        assert env.drawn() == draws and env.gpu.renderers[0].closed == 1
+        assert not svc.status().models_loaded and not svc.status().generate_now
+        assert link.finished == ([11] if queue == "generate-now" else [])
+        assert [item[0] for item in env.queued()] == ([B_NEWGEN] if queue == "held" else [])
+
+        fresh = env.service(companion=cpu, link=RecordingLink())
+        fresh._fm_check = Mock(side_effect=AssertionError("cold idle FM check"))
+        for _ in range(2):
+            assert fresh.step() == IDLE_POLL_SECONDS
+        assert fresh.exit is None and env.drawn() == draws
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["inline", "companion"])
+@pytest.mark.parametrize("allow", [False, True], ids=["fm-absent", "allowed"])
+def test_empty_models_remain_until_idle_deadline(env, remote, allow):
+    env.conn.execute("UPDATE jobs SET status='cancelled' WHERE unique_id!=?", (MINE_2,))
+    set_overrides(env.conn, {"schedule.generate_while_fm_running": allow}, env.config)
+    channel = companion_client(env.settings.paths.db_path, env.config) if remote else nullcontext()
+    with channel as cpu:
+        svc = env.service(companion=cpu, link=RecordingLink())
+        assert svc.step() == 0
+        if cpu:
+            cpu.drain()
+        fm = Mock(return_value=allow)
+        svc._fm_check = fm
+        assert svc.step() > 0 and svc.status().models_loaded
+        env.clock.advance(IDLE_UNLOAD_SECONDS - 1)
+        assert svc.step() == 1 and svc.exit is None
+        env.clock.advance(1)
+        assert svc.step() > 0 and svc.exit == Exit("freed")
+        assert env.gpu.renderers[0].closed == 1 and len(env.drawn()) == 1
+        assert fm.call_count == (0 if allow else 3)
+
+
+@pytest.mark.parametrize("timing", ["completion", "probe"])
+def test_new_generate_now_keeps_idle_renderer_for_active_career(env, monkeypatch, timing):
+    link = RecordingLink()
+    svc = env.service(link=link)
+    env.conn.execute("UPDATE jobs SET status='cancelled' WHERE unique_id != ?", (MINE_2,))
+    assert svc.generate_now(env.cid, request_id=1)
+    assert svc.step() == 0
+
+    def click():
+        manual.generate(env.conn, env.cid, [STAR], env.settings)
+        assert svc.generate_now(env.cid, request_id=2)
+        return True
+
+    if timing == "completion":
+
+        def finished(request_id):
+            link.finished.append(request_id)
+            click()
+
+        monkeypatch.setattr(link, "generate_now_finished", finished)
+        svc._fm_check = Mock(side_effect=AssertionError("new override should skip FM probe"))
+    else:
+        svc._fm_check = click
+    assert svc.step() == 0
+    assert link.finished == [1] and svc.status().generate_now
+    assert svc.status().models_loaded and svc.exit is None
+    assert svc.step() == 0 and env.drawn()[-1][0] == STAR
+    assert len(env.gpu.renderers) == 1
+
+
+@pytest.mark.parametrize("new_career_authorized", [False, True])
+def test_idle_completion_rechecks_request_against_current_career(
+    env, monkeypatch, new_career_authorized
+):
+    link = RecordingLink()
+    svc = env.service(link=link)
+    old_id = env.cid
+    env.conn.execute("UPDATE jobs SET status='cancelled' WHERE unique_id != ?", (MINE_2,))
+    assert svc.generate_now(old_id, request_id=1)
+    assert svc.step() == 0
+
+    def switch_and_click(request_id):
+        link.finished.append(request_id)
+        if request_id != 1:
+            return
+        run_sync(
+            env.conn,
+            snapshot(world(), career="second", file_name="second.fm"),
+            env.settings,
+            save_file="second.fm",
+            save_mtime=100,
+        )
+        assert env.cid != old_id
+        assert svc.generate_now(env.cid if new_career_authorized else old_id, request_id=2)
+
+    monkeypatch.setattr(link, "generate_now_finished", switch_and_click)
+    env.fm[0] = True
+    svc.step()
+    if new_career_authorized:
+        assert svc.exit is None and svc.status().models_loaded
+        assert link.finished == [1] and svc.status().generate_now_career_id == env.cid
+        assert svc.step() == 0
+        assert (
+            env.conn.execute("SELECT career_id FROM images ORDER BY id DESC LIMIT 1").fetchone()[0]
+            == env.cid
+        )
+    else:
+        assert svc.exit == Exit("freed") and not svc.status().models_loaded
+        assert not svc.status().generate_now and link.finished == [1, 2]
+        assert len(env.drawn()) == 1

@@ -965,9 +965,18 @@ def test_generate_now_keeps_the_clicked_career_across_worker_start(
             assert conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 0
 
             assert client.post(action, data={"career_id": second}).json()["ok"]
-            wait_for(lambda: p.status().reason == "queue_empty" and not p.status().generate_now)
-            # The fake renderer faults on its third job. The replacement child keeps B's click.
-            assert (tmp_path / "fault").is_file() and p.starts == 2 and p.status().done == 3
+            # The first replacement recovers the injected fault and keeps B's click. Once
+            # its last draw is done FM gets the GPU; the cold third child remains idle.
+            wait_for(
+                lambda: (
+                    p.starts == 3
+                    and p.status().reason == "queue_empty"
+                    and not p.status().generate_now
+                )
+            )
+            assert (tmp_path / "fault").is_file() and p.status().done == 3
+            assert not p.status().models_loaded
+            assert log_text(p).count("Starting a new worker process") == 1
             rows = conn.execute(
                 "SELECT career_id, status, COUNT(*) FROM jobs GROUP BY 1, 2 ORDER BY 1"
             )
@@ -1821,3 +1830,89 @@ def test_cli_companion_close_failure_preserves_the_original_error(tmp_path: Path
         assert any("drain lost" in note for note in primary.__notes__)
         with pytest.raises(OSError, match="drain lost"), companion_client(tmp_path / "db", None):
             pass
+
+
+def test_fm_release_keeps_inflight_cpu_publication_across_gpu_replacement(tmp_path, config_file):
+    from kitshot.persistence.settings import set_overrides
+
+    settings = load_settings(defaults_path=config_file)
+    path = settings.paths.db_path
+    settings.paths.fm_user_dir.mkdir(exist_ok=True)
+    marker = tmp_path / "gpu"
+    command = worker_command(
+        (sys.executable, str(TESTS / "gpu_child.py"), str(marker), "--fm-running"), config_file
+    )
+    cpu_program = (sys.executable, str(TESTS / "companion_child.py"), str(tmp_path))
+    proxy = WorkerProxy(
+        command,
+        db_path=path,
+        policy=FAST,
+        companion_command=procs.cli_command(cpu_program, "companion", config=config_file),
+    )
+    with closing(db.connect(path)) as conn:
+        set_overrides(conn, {"schedule.generate_while_fm_running": True}, config_file)
+        run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+        proxy.start()
+        try:
+            wait_for(lambda: (tmp_path / "published").exists() and proxy.status().done == 1)
+            first_pid = proxy.child_pid
+            cpu = proxy._cpu
+            assert cpu and first_pid is not None
+            # Keep publication in flight while FM policy takes back the GPU.
+            saved = list(
+                map(
+                    tuple,
+                    conn.execute(
+                        "SELECT unique_id, version, seed, traits_version FROM images ORDER BY id"
+                    ),
+                )
+            )
+            assert len(saved) == 1 and saved[0][0] == 1001
+            reserved = list(
+                map(
+                    tuple,
+                    conn.execute(
+                        "SELECT id, revision, reserved_portrait_version, status FROM jobs ORDER BY id"
+                    ),
+                )
+            )
+            assert conn.execute("SELECT COUNT(*) FROM worker_pack_due").fetchone()[0] == 1
+            set_overrides(conn, {"schedule.generate_while_fm_running": False}, config_file)
+            proxy.wake()
+            wait_for(lambda: proxy.child_pid not in (None, first_pid))
+            assert proxy._cpu is cpu and cpu.process.poll() is None
+            (tmp_path / "release").touch()
+            wait_for(lambda: proxy.status().cpu_pending == 0 and proxy.status().state == "idle")
+            assert conn.execute("SELECT COUNT(*) FROM worker_pack_due").fetchone()[0] == 0
+            assert Path(conn.execute("SELECT published_path FROM images").fetchone()[0]).is_file()
+            assert (
+                list(
+                    map(
+                        tuple,
+                        conn.execute(
+                            "SELECT unique_id, version, seed, traits_version FROM images ORDER BY id"
+                        ),
+                    )
+                )
+                == saved
+            )
+            assert (
+                list(
+                    map(
+                        tuple,
+                        conn.execute(
+                            "SELECT id, revision, reserved_portrait_version, status FROM jobs ORDER BY id"
+                        ),
+                    )
+                )
+                == reserved
+            )
+            assert proxy.status().done == 1 and not proxy.status().failed
+            assert proxy.status().last_error is None and not proxy.status().gpu_fault
+            assert "Starting a new worker process" not in log_text(proxy)
+            proxy.pause()
+            wait_for(lambda: proxy.status().state == "paused" and proxy.child_pid is None)
+        finally:
+            (tmp_path / "release").touch()
+            proxy.stop(timeout=10)
+        assert cpu.process.poll() is not None
