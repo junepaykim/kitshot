@@ -96,6 +96,7 @@ class FakeWindow:
         self.url, self.hidden, self.on_hide = url, hidden, on_hide
         self.on_unavailable = on_unavailable
         self.closed = threading.Event()
+        self.starts = 1
         self.shown = 0
         self.browsed: list[str | None] = []
         self.answer: str | None = None
@@ -396,27 +397,44 @@ def test_without_webview2_the_dashboard_opens_in_the_browser(
     port = free_port()
     app = Running("app", args_for(config_file, port, minimized=minimized), record, fake_gpu())
     url = f"http://127.0.0.1:{port}/"
-    at_start = [] if minimized else [url]
-    assert record.browser == at_start
+    if minimized:
+        assert record.windows == record.browser == []
+        app.controller.open()
+    assert record.browser == [url]
     (tray,) = record.trays
     wait_for(lambda: any(n.title == "Dashboard in the browser" for n in tray.notices))
     notice = next(n for n in tray.notices if n.title == "Dashboard in the browser")
     assert "WebView2" in notice.message and desktop.WEBVIEW2_URL in notice.message
-    app.controller.open()  # Open Dashboard: the browser, not the window that cannot be
-    assert record.browser == [*at_start, url] and record.windows[0].shown == 0
+    app.controller.open()
+    assert record.browser == [url, url] and record.windows[0].shown == 0
     app.quit()
 
 
-def test_started_in_the_tray_the_window_waits_hidden(config_file: Path) -> None:
+def test_minimized_second_launch_creates_visible_window_once(config_file: Path) -> None:
     record = Record()
     app = Running("app", args_for(config_file, free_port(), minimized=True), record, fake_gpu())
-    (window,) = record.windows
-    assert window.hidden and window.shown == 0
-    window.on_hide()  # the close button, later
-    window.on_hide()
-    (tray,) = record.trays
-    wait_for(lambda: [n.kind for n in tray.notices] == ["hidden"])  # said once
-    app.quit()
+    try:
+        assert not record.windows and app.started.window is None
+        # Change theme after startup. The first window reads the latest choice.
+        config_file.write_text(
+            config_file.read_text(encoding="utf-8").replace('theme = "auto"', 'theme = "dark"'),
+            encoding="utf-8",
+        )
+        second = Record()
+        assert desktop.run("app", args_for(config_file, free_port()), shell=second.shell()) == 0
+        wait_for(lambda: app.started.window is not None)
+        (window,) = record.windows
+        assert not window.hidden and not window.shown and record.themes == ["dark"]
+        assert not second.windows and not second.trays
+        window.on_hide()
+        app.controller.open()
+        window.on_hide()
+        (tray,) = record.trays
+        wait_for(lambda: [n.kind for n in tray.notices] == ["hidden"])
+        assert window.shown == 1 and record.windows == [window] and not record.browser
+    finally:
+        app.quit()
+    assert window.closed.is_set()
 
 
 @pytest.mark.parametrize(("mode", "change"), [("app", "version"), ("tray", "icon")])
@@ -687,3 +705,143 @@ def test_kitshot_tray_on_a_pc_without_pystray_says_why(
     assert not port_answers("127.0.0.1", port)
     log = (config_file.parent / "data" / "logs" / "kitshot.log").read_text(encoding="utf-8")
     assert "ModuleNotFoundError" in log
+
+
+def test_minimized_quit_before_open_keeps_controls_and_external_browse(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.runtime import composition
+    from kitshot.setup import folder_setup
+
+    requests, dialogs = [], []
+    build = composition.build_runtime
+
+    def instrument(*args, **kw):
+        rt = build(*args, **kw)
+
+        @rt.app.middleware("http")
+        async def count(request, call_next):
+            requests.append(request.url.path)
+            return await call_next(request)
+
+        return rt
+
+    monkeypatch.setattr(composition, "build_runtime", instrument)
+    monkeypatch.setattr(folder_setup, "dialog_available", lambda: True)
+    monkeypatch.setattr(folder_setup, "browse", lambda start, *, title=None: dialogs.append(start))
+    record = Record()
+    port = free_port()
+    app = Running("app", args_for(config_file, port, minimized=True), record, fake_gpu())
+    try:
+        wait_for(lambda: len(record.trays[0].views) >= 2)
+        assert requests == record.browser == record.windows == []
+        assert app.controller.pause_or_resume()
+        assert app.controller.pause_or_resume()
+        assert app.controller.sync_now()
+        assert app.started.url
+        page(app.started.url)
+        post(app.started.url, "/setup/browse", {"next": "/", "folder": ""})
+        assert dialogs == [None] and "/setup/browse" in requests
+        assert app.started.window is None and not record.windows and not record.browser
+    finally:
+        app.quit()
+    assert not port_answers("127.0.0.1", port)
+    assert not instance.held_elsewhere(config_file.parent / "data")
+    assert record.trays[0].stopped.is_set() and "web server" in app.controller.steps_run
+
+
+@pytest.mark.parametrize("quit_during", [False, True])
+def test_minimized_overlapping_opens_and_quit(config_file, quit_during):
+    record = Record()
+    entered, release = threading.Event(), threading.Event()
+    make = record.window
+
+    def delayed(*args):
+        entered.set()
+        assert release.wait(5)
+        window = make(*args)
+        if quit_during:
+            window.on_unavailable(NO_WEBVIEW2)
+        return window
+
+    record.window = delayed
+    app = Running("app", args_for(config_file, free_port(), minimized=True), record, fake_gpu())
+    caller = threading.Thread(target=app.controller.open)
+    try:
+        caller.start()
+        assert entered.wait(5)
+        app.controller.open()
+        assert not record.windows and not record.browser
+        if quit_during:
+            app.controller.quit()
+            app.controller.open()
+            wait_for(lambda: app.controller.steps_run[-1:] == ["web server"])
+            assert instance.held_elsewhere(config_file.parent / "data")
+        release.set()
+        caller.join(5)
+        assert not caller.is_alive()
+        (window,) = record.windows
+        if quit_during:
+            assert app.started.window is None and window.closed.is_set()
+        else:
+            assert app.started.url
+            post(app.started.url, "/setup/browse", {"next": "/", "folder": ""})
+            assert window.browsed == [None]
+            app.controller.open()
+            assert window.shown == 1
+    finally:
+        release.set()
+        app.quit()
+    assert window.closed.is_set() and not record.browser and not app.started.notices
+    assert not instance.held_elsewhere(config_file.parent / "data")
+
+
+@pytest.mark.parametrize("failure", ["factory_exception", "failed_spawn", "late"])
+def test_minimized_first_open_reports_one_failure_and_ignores_late_callbacks(
+    config_file, tmp_path, failure
+):
+    from kitshot.desktop.app_window import WindowProcess
+
+    record = Record()
+    calls = []
+    make = record.window
+
+    def window(url, hidden, on_hide, on_unavailable, icon, theme):
+        calls.append(on_unavailable)
+        if failure == "factory_exception":
+            raise OSError("window factory failed")
+        if failure == "failed_spawn":
+            host = WindowProcess(
+                url,
+                on_unavailable=on_unavailable,
+                command=lambda *_: [str(tmp_path / "missing-host")],
+            )
+            host.start()
+            return host
+        return make(url, hidden, on_hide, on_unavailable, icon, theme)
+
+    record.window = window
+    app = Running("app", args_for(config_file, free_port(), minimized=True), record, fake_gpu())
+    try:
+        assert not calls and not record.browser
+        app.controller.open()
+        if failure == "late":
+            assert not record.browser
+            calls[0](NO_WEBVIEW2)
+        expected = {
+            "factory_exception": "the window could not be started (the log says why)",
+            "failed_spawn": "the window process could not be started",
+            "late": NO_WEBVIEW2,
+        }[failure]
+        wait_for(lambda: len(record.trays[0].notices) == 1)
+        assert record.browser == [app.started.url]
+        (notice,) = app.started.notices
+        assert notice.title == "Dashboard in the browser" and expected in notice.message
+        assert record.trays[0].notices == [notice]
+        calls[0](NO_WEBVIEW2)
+        assert app.started.notices == [notice] and record.browser == [app.started.url]
+    finally:
+        app.quit()
+    app.controller.open()
+    calls[0](NO_WEBVIEW2)
+    assert len(calls) == len(record.browser) == len(app.started.notices) == 1

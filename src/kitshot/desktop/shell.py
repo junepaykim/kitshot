@@ -70,6 +70,8 @@ class TrayLike(Protocol):
 class WindowLike(Protocol):
     """The window, already started in a process of its own (app_window.WindowProcess)."""
 
+    starts: int
+
     def show(self) -> None: ...
     def destroy(self) -> None: ...
     def browse(self, start: str | None) -> str | None: ...
@@ -400,7 +402,7 @@ def _run(
     from kitshot.desktop.app_controller import AppController, Notice
     from kitshot.desktop.app_window import NO_WEBVIEW2
     from kitshot.persistence import db
-    from kitshot.persistence.settings import load_settings
+    from kitshot.persistence.settings import load_saved_settings, load_settings
     from kitshot.runtime.composition import (
         DEFAULT_BROWSE,
         CannotStart,
@@ -451,6 +453,8 @@ def _run(
         want_window = mode == "app"
         notices: list[Notice] = []
         window_gone = threading.Event()
+        window_lock = threading.Lock()
+        opening: Future[None] | None = None
 
         def browse_in_window(start: str | None, title: str | None = None) -> str | None:
             from kitshot.setup import folder_setup
@@ -492,7 +496,7 @@ def _run(
                 if ready.cancelled() or controller is None or controller.quitting:
                     return
                 ready.result().announce(notice)
-                if browser and not args.minimized:
+                if browser:
                     shell.open_browser(rt.url)
 
             tray_ready.add_done_callback(deliver)
@@ -513,9 +517,10 @@ def _run(
                 )
 
         def on_unavailable(reason: str) -> None:
-            if window_gone.is_set():
-                return
-            window_gone.set()
+            with window_lock:
+                if window_gone.is_set() or (controller is not None and controller.quitting):
+                    return
+                window_gone.set()
             text = f"{reason}, so Kitshot has no window of its own: the dashboard opens in your"
             text += " browser."
             if reason == NO_WEBVIEW2:
@@ -526,27 +531,67 @@ def _run(
 
         # The window, worker and sync processes may all run from this launcher.
         startup = shell.startup(paths.data_dir, config)
-        if want_window:
-            window = shell.make_window(
+
+        def make_window(theme: str) -> WindowLike:
+            return shell.make_window(
                 rt.url,
-                bool(args.minimized),
+                False,
                 on_hide,
                 on_unavailable,
                 _window_icon(paths.data_dir),
-                settings.display.theme,
+                theme,
             )
+
+        if want_window and not args.minimized:
+            started.window = window = make_window(settings.display.theme)
         rt.start()
         print(f"Log: {log_path}", flush=True)
         print(f"Kitshot UI at {rt.url}  (Quit is in the tray icon's menu)", flush=True)
         logger.info("Kitshot %s: UI at %s", mode, rt.url)
 
         def open_dashboard() -> None:
-            if window is not None and not window_gone.is_set():
-                window.show()
+            nonlocal window, opening
+            with window_lock:
+                if controller is None or controller.quitting or opening is not None:
+                    return
+                active = None if window_gone.is_set() else window
+                create = want_window and window is None and not window_gone.is_set()
+                if create:
+                    opening = Future()
+            if create:
+                try:
+                    theme = load_saved_settings(config).display.theme
+                    if controller.quitting:
+                        return
+                    # The factory may call on_unavailable synchronously. Never hold
+                    # the ownership lock while calling into the native host.
+                    candidate = make_window(theme)
+                    if controller.quitting:
+                        candidate.destroy()
+                        return
+                    window = started.window = candidate
+                    if window.starts == 0:
+                        on_unavailable("the window process could not be started")
+                except Exception as exc:
+                    logger.error("could not open the dashboard window", exc_info=exc)
+                    on_unavailable("the window could not be started (the log says why)")
+                finally:
+                    with window_lock:
+                        assert opening is not None
+                        opening.set_result(None)
+                        opening = None
+            elif active is not None:
+                active.show()
             else:
                 shell.open_browser(rt.url)
 
         def close_shell() -> None:
+            # Quit bars any new Open. Keep the instance lock and tray until a
+            # factory already in flight has handed back the host that Quit owns.
+            with window_lock:
+                pending_open = opening
+            if pending_open is not None:
+                pending_open.result()
             if refresher is not None:
                 refresher.stop()
             if window is not None:
@@ -579,12 +624,7 @@ def _run(
         refresher = Refresher(controller, tray, paths.data_dir)
         refresher.start()
         tray_ready.set_result(refresher)
-        started.controller, started.window, started.tray, started.url = (
-            controller,
-            window,
-            tray,
-            rt.url,
-        )
+        started.controller, started.tray, started.url = controller, tray, rt.url
         started.notices = notices
         # The tray has this process's main thread; the window runs in a process of its own.
         tray.run()
