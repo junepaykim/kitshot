@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -73,9 +73,14 @@ def game_photo_ids(catalog: bytes) -> frozenset[int]:
     return frozenset(int(m) for m in _PERSON_KEY.findall(catalog))
 
 
+def _iter_facepack_ids(config_xml: bytes) -> Iterator[int]:
+    for match in _MAPPED_PERSON.finditer(config_xml):
+        yield int(match[1])
+
+
 def facepack_ids(config_xml: bytes) -> frozenset[int]:
     """The unique IDs a facepack's config.xml maps to a portrait."""
-    return frozenset(int(m) for m in _MAPPED_PERSON.findall(config_xml))
+    return frozenset(_iter_facepack_ids(config_xml))
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,7 +219,8 @@ def _facepack_ids(paths: Paths, configs: list[list[Any]]) -> frozenset[int]:
         after = path.stat()
         if (after.st_size, after.st_mtime_ns, after.st_ino) != (size, mtime, file_id):
             raise OSError(f"facepack mapping changed while reading {path}")
-        facepack.update(facepack_ids(contents))
+        facepack.update(_iter_facepack_ids(contents))
+        del contents  # Release this XML before opening the next file or freezing the index.
     return frozenset(facepack)
 
 

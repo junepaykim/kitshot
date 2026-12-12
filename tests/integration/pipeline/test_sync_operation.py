@@ -13,16 +13,18 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
-from factories import player, snapshot
+from factories import RIVAL, player, snapshot
 from support.logs import Lines
+from support.photos import catalog, config_xml
 
 from kitshot.core.records import Snapshot
 from kitshot.core.settings_values import Settings
 from kitshot.datasource import snapshots
 from kitshot.datasource.base import SaveReadError
+from kitshot.datasource.photos import CATALOG_DIR, CATALOG_FILE
 from kitshot.persistence import db, publication
-from kitshot.persistence.settings import load_settings
-from kitshot.pipeline import sync_operation
+from kitshot.persistence.settings import load_settings, set_overrides
+from kitshot.pipeline import manual, sync_operation
 from kitshot.pipeline.publish import PublishError
 from kitshot.platform.fm_paths import UnsafeOutputPath
 from kitshot.runtime.contracts import FAILED, SYNCED, SyncRequest, SyncResult
@@ -42,6 +44,66 @@ def save_file(config_file: Path) -> Path:
 class Source:
     def load(self, path: Path) -> Snapshot:
         return snapshot([player(1001)])
+
+
+def test_sync_reclassifies_mapped_players_across_photo_overrides_and_exclusions(
+    config_file: Path, conn: sqlite3.Connection
+) -> None:
+    managed, rival, never, own_pack_only = 1001, 1002, 1003, 1004
+    settings = set_overrides(
+        conn,
+        {"facepacks.ignore_at_my_club": False, "facepacks.ignore_everywhere": False},
+        config_file,
+    )
+    roster = snapshot(
+        [
+            player(managed),
+            player(rival, ca=190, pa=190, club_id=RIVAL),
+            player(never),
+            player(own_pack_only),
+        ]
+    )
+
+    class Roster:
+        def load(self, path: Path) -> Snapshot:
+            return roster
+
+    native = settings.paths.fm_install_dir / CATALOG_DIR / CATALOG_FILE
+    native.parent.mkdir(parents=True)
+    native.write_bytes(catalog(never))
+    external = settings.paths.graphics_dir / "external" / "config.xml"
+    own = settings.paths.graphics_dir / "kitshot" / "career" / "config.xml"
+    for mapping in (own, external):
+        mapping.parent.mkdir(parents=True)
+    external.write_bytes(config_xml(managed, rival).replace(b"person/", b"person/r-"))
+    own.write_bytes(config_xml(own_pack_only))
+    save = save_file(config_file)
+
+    def queued() -> set[int]:
+        return {
+            row[0]
+            for row in conn.execute(
+                "SELECT unique_id FROM jobs WHERE status='queued' AND unique_id BETWEEN ? AND ?",
+                (managed, own_pack_only),
+            )
+        }
+
+    report = sync_operation.sync_save(conn, settings, Roster(), save)
+    assert queued() == {own_pack_only}
+    assert manual.set_pin(conn, report.career.id, [never], "never", settings).pinned == [never]
+
+    for at_club, everywhere, expected in [
+        (True, False, {managed, own_pack_only}),
+        (False, True, {managed, rival, own_pack_only}),
+        (False, False, {own_pack_only}),
+    ]:
+        settings = set_overrides(
+            conn,
+            {"facepacks.ignore_at_my_club": at_club, "facepacks.ignore_everywhere": everywhere},
+            config_file,
+        )
+        sync_operation.sync_save(conn, settings, Roster(), save)
+        assert queued() == expected
 
 
 def test_execute_sync_truncates_wal_after_publication_with_idle_connection(

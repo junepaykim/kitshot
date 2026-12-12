@@ -2,17 +2,46 @@
 
 from __future__ import annotations
 
+import gc
+import multiprocessing
 import os
+import re
 import sqlite3
+import tracemalloc
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from support.paths import ROOT
 from support.photos import catalog, config_xml
 
 from kitshot.datasource import photos
 from kitshot.datasource.photos import CATALOG_DIR, facepack_ids, game_photo_ids, scan
 from kitshot.persistence import photo_index
 from kitshot.persistence.settings import Paths
+
+# Frozen pre-optimization parser and aggregate used as the compatibility and memory baseline.
+_REFERENCE_MAPPING = re.compile(
+    rb"""\bto\s*=\s*["']graphics/pictures/person/(?:r-)?([0-9]{1,10})/portrait["']""", re.IGNORECASE
+)
+
+
+def reference_ids(contents: bytes) -> frozenset[int]:
+    return frozenset(int(raw) for raw in _REFERENCE_MAPPING.findall(contents))
+
+
+def reference_aggregate(paths: Paths, configs: list[list]) -> frozenset[int]:
+    ids = set()
+    for rel, size, mtime, file_id in configs:
+        path = paths.graphics_dir / rel
+        contents = path.read_bytes()
+        after = path.stat()
+        if (after.st_size, after.st_mtime_ns, after.st_ino) != (size, mtime, file_id):
+            raise OSError(f"facepack mapping changed while reading {path}")
+        ids.update(reference_ids(contents))
+    return frozenset(ids)
+
 
 # --- parsing --------------------------------------------------------------------------------
 
@@ -70,6 +99,73 @@ def write(path: Path, data: bytes) -> None:
     path.write_bytes(data)
 
 
+@pytest.mark.parametrize("have_catalog", [True, False])
+def test_public_parser_and_multifile_scan_match_reference(paths: Paths, have_catalog: bool) -> None:
+    if have_catalog:
+        install_catalog(paths, 42)
+    fixtures = [
+        b"",
+        b"\xffmalformed XML <record from='1' broken",
+        b"""<record TO = 'GRAPHICS/Pictures/person/R-00017/PORTRAIT'/>
+            to = "graphics/pictures/person/17/portrait"
+            to\t=\n"graphics/pictures/person/0/portrait"
+            to='graphics/pictures/person/4294967295/portrait"
+            to="graphics/pictures/person/12345678901/portrait"
+            unto="graphics/pictures/person/8/portrait"
+            to="graphics/pictures/club/9/logo"
+            to="graphics/pictures/person/10/icon" """,
+        config_xml(17, 42, 42, quote="'"),
+    ]
+    for i, contents in enumerate(fixtures):
+        parsed = facepack_ids(contents)
+        assert type(parsed) is frozenset and parsed == reference_ids(contents)
+        write(paths.graphics_dir / str(i) / "config.xml", contents)
+    write(paths.graphics_dir / "KitShot" / "nested" / "config.xml", config_xml(1234))
+    with patch.object(photos, "_facepack_ids", reference_aggregate):
+        expected = scan(paths)
+    actual = scan(paths)
+    assert actual == expected
+    assert actual.index.facepack == {0, 17, 42, 4294967295}
+    assert type(actual.index.facepack) is frozenset
+    assert bool(actual.index.warnings) == (not have_catalog)
+
+
+def measured_scan(paths: Paths, reference: bool) -> tuple[photos.PhotoScan, int, int]:
+    """Measure one complete scan in a fresh interpreter, returning bytes traced at return."""
+    aggregate = reference_aggregate if reference else photos._facepack_ids
+    with patch.object(photos, "_facepack_ids", aggregate):
+        gc.collect()
+        tracemalloc.start()
+        try:
+            result = scan(paths)
+            retained, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    return result, retained, peak
+
+
+def test_large_scan_reduces_peak_allocations(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(ROOT)  # Spawned workers import pytest's full test module name.
+    ids = range(2_000_000_000, 2_000_300_000)
+    install_catalog(paths, 1)
+    mapping = paths.graphics_dir / "large" / "config.xml"
+    write(mapping, config_xml(*ids))
+    # Both interpreters read the same bytes on disk; input generation is outside tracing.
+    with ProcessPoolExecutor(
+        max_workers=1, mp_context=multiprocessing.get_context("spawn"), max_tasks_per_child=1
+    ) as pool:
+        before, old_retained, old_peak = pool.submit(measured_scan, paths, True).result()
+        after, new_retained, new_peak = pool.submit(measured_scan, paths, False).result()
+    assert before == after
+    assert after.index.facepack == frozenset(ids)
+    assert new_peak < old_peak
+    print(
+        f"IDs={len(ids)} XML bytes={mapping.stat().st_size}; "
+        f"reference peak={old_peak} retained={old_retained}; "
+        f"optimized peak={new_peak} retained={new_retained}"
+    )
+
+
 def test_scan_reads_the_catalog_and_every_facepack_but_ours(paths: Paths) -> None:
     install_catalog(paths, 1, 2)
     g = paths.graphics_dir
@@ -89,10 +185,13 @@ def test_scan_reads_the_catalog_and_every_facepack_but_ours(paths: Paths) -> Non
     ]
 
 
-def test_an_unchanged_scan_reads_nothing_again(paths: Paths) -> None:
+def test_an_unchanged_scan_reads_nothing_again(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
     install_catalog(paths, 1)
     write(paths.graphics_dir / "pack" / "config.xml", config_xml(2))
     first = scan(paths)
+    monkeypatch.setattr(Path, "read_bytes", lambda path: pytest.fail(f"unexpected read: {path}"))
     second = scan(paths, first.state)
     assert second.index is None
     assert photos.fingerprint(second.state) == photos.fingerprint(first.state)
@@ -276,6 +375,57 @@ def test_transient_pack_failure_preserves_the_index_until_retry(
     mapping.unlink()
     assert photo_index.store(conn, scan(paths, photo_index.stored_state(conn)))
     assert [r[0] for r in conn.execute("SELECT unique_id FROM photos")] == [1]
+
+
+@pytest.mark.parametrize("failure", ["unreadable", "size", "mtime", "identity"])
+def test_late_mapping_failure_discards_earlier_ids_until_retry(
+    conn: sqlite3.Connection, paths: Paths, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    install_catalog(paths, 1)
+    first = paths.graphics_dir / "a" / "config.xml"
+    last = paths.graphics_dir / "z" / "config.xml"
+    write(first, config_xml(2))
+    write(last, config_xml(3))
+    assert photo_index.store(conn, scan(paths))
+    write(first, config_xml(20, 21))
+    write(last, config_xml(30))
+    read = Path.read_bytes
+    reads = []
+
+    def stale(path: Path) -> bytes:
+        reads.append(path)
+        if path != last:
+            return read(path)
+        if failure == "unreadable":
+            raise PermissionError("late lock")
+        contents = read(path)
+        info = path.stat()
+        if failure == "identity":
+            incoming = last.with_suffix(".incoming")
+            write(incoming, config_xml(31))
+            if incoming.stat().st_ino == info.st_ino:
+                pytest.skip("filesystem does not expose distinct file IDs")
+            os.utime(incoming, ns=(info.st_atime_ns, info.st_mtime_ns))
+            incoming.replace(last)
+        elif failure == "mtime":
+            os.utime(path, ns=(info.st_atime_ns, 1_000_000_000))
+        else:
+            path.write_bytes(contents + b" ")
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return contents
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(Path, "read_bytes", stale)
+        failed = scan(paths, photo_index.stored_state(conn))
+    assert reads == [first, last]
+    assert failed.error and failed.index is None
+    assert not photo_index.store(conn, failed)
+    assert not photo_index.status(conn).facepack_complete
+    assert [r[0] for r in conn.execute("SELECT unique_id FROM photos ORDER BY 1")] == [1, 2, 3]
+    assert photo_index.store(conn, scan(paths, photo_index.stored_state(conn)))
+    expected = [1, 20, 21, 31 if failure == "identity" else 30]
+    assert [r[0] for r in conn.execute("SELECT unique_id FROM photos ORDER BY 1")] == expected
+    assert photo_index.status(conn).coverage_known
 
 
 def test_incomplete_first_scan_reports_unknown_until_retry(

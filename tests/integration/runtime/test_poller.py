@@ -4,14 +4,25 @@ import json
 import os
 import shutil
 import stat
+from contextlib import closing
 from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
+from factories import RIVAL, player, snapshot
+from fakes import FakeRenderer, FakeTagger
+from support.photos import catalog, config_xml
 
 from kitshot.datasource import snapshots
 from kitshot.datasource.base import SaveBusyError, SaveReadError
+from kitshot.datasource.photos import CATALOG_DIR, CATALOG_FILE
+from kitshot.persistence import db, photo_index
+from kitshot.persistence.settings import set_overrides
+from kitshot.pipeline.sync import run_sync
 from kitshot.runtime import poller
+from kitshot.runtime.composition import build_runtime
+from kitshot.runtime.dependencies import Gpu
+from kitshot.runtime.poller_service import PollerService
 
 
 def make(path: Path, data: bytes = b"save", mtime: int | None = None) -> Path:
@@ -510,6 +521,82 @@ def test_copy_snapshot_refuses_to_overwrite_its_source(tmp_path: Path) -> None:
 
 def version(path: Path, size: int = 10, mtime: int = 1_000) -> poller.SaveVersion:
     return poller.SaveVersion(path, size, mtime * 10**9, float(mtime))
+
+
+def test_startup_and_poll_retry_facepacks_without_resyncing(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.persistence.settings import load_settings
+
+    paths = load_settings(defaults_path=config_file).paths
+    protected, blank = 1001, 1002
+    with closing(db.connect(paths.db_path)) as conn:
+        settings = set_overrides(
+            conn, {"facepacks.ignore_at_my_club": False, "no_photo.enabled": True}, config_file
+        )
+        run_sync(
+            conn,
+            snapshot([player(uid, ca=190, pa=190, club_id=RIVAL) for uid in (protected, blank)]),
+            settings,
+            save_file="career.fm",
+        )
+        first = make(paths.graphics_dir / "a" / "config.xml", config_xml(protected))
+        last = make(paths.graphics_dir / "z" / "config.xml", config_xml(9))
+        runtime = build_runtime(
+            settings, Gpu(FakeRenderer, FakeTagger), worker=False, watch=False, config=config_file
+        )
+        runtime.updates = None
+        watcher = PollerService(paths.db_path, runtime.syncer, defaults_path=config_file, conn=conn)
+
+        def queued() -> set[int]:
+            return {
+                row[0]
+                for row in conn.execute(
+                    "SELECT unique_id FROM jobs WHERE status='queued' AND unique_id IN (?, ?)",
+                    (protected, blank),
+                )
+            }
+
+        try:
+            runtime.start()
+            status = photo_index.status(conn)
+            assert status.facepack_complete and not status.game_known
+            assert conn.execute(
+                "SELECT facepack FROM photos WHERE unique_id=?", (protected,)
+            ).fetchone()[0]
+            assert queued() == set()
+
+            # The native source returns just as the second external mapping becomes unreadable.
+            make(paths.fm_install_dir / CATALOG_DIR / CATALOG_FILE, catalog(7))
+            first.write_bytes(config_xml(8, 9))
+            read = Path.read_bytes
+
+            def locked(path: Path) -> bytes:
+                if path == last:
+                    raise PermissionError("late mapping locked")
+                return read(path)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "read_bytes", locked)
+                watcher.step()
+            status = photo_index.status(conn)
+            assert status.game_known and not status.facepack_complete
+            assert {r[0] for r in conn.execute("SELECT unique_id FROM photos WHERE facepack")} == {
+                protected,
+                9,
+            }
+            assert queued() == set()
+            watcher.step()
+            assert photo_index.status(conn).coverage_known
+            assert {r[0] for r in conn.execute("SELECT unique_id FROM photos WHERE facepack")} == {
+                8,
+                9,
+            }
+            assert queued() == {protected, blank}
+            assert conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0] == 1
+        finally:
+            for _, stop in runtime.stop_steps():
+                stop()
 
 
 def test_watcher_waits_for_a_changed_save_to_settle(tmp_path: Path) -> None:
