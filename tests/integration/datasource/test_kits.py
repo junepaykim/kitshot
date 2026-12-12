@@ -146,6 +146,7 @@ def test_single_club_table_and_fallback_skip_the_game_and_estimates(
     def unexpected(*args):
         pytest.fail(f"unnecessary source lookup for {club_id}: {args}")
 
+    monkeypatch.setattr(kit_sources, "selected_game_shirts", unexpected)
     monkeypatch.setattr(kit_sources, "load_game_club_kit", unexpected)
     monkeypatch.setattr(kit_sources, "catalog_path", unexpected)
     monkeypatch.setattr(kit_sources, "_read_bundle", unexpected)
@@ -302,7 +303,7 @@ def test_bulk_ranks_reuse_sources_and_keep_readable_kits(
     assert lookup(club_ids) == {club: rank for club, rank in expected.items() if rank}
     for club, rank in expected.items():
         assert lookup({club}).get(club, 0) == rank
-    game.assert_called_once()
+    game.assert_not_called()
     report.write_text("broken", encoding="utf-8")
     assert UNKNOWN_CLUB not in lookup(club_ids)
     assert lookup({1708}) == {1708: 2}
@@ -311,6 +312,25 @@ def test_bulk_ranks_reuse_sources_and_keep_readable_kits(
     broken_table.write_text("broken", encoding="utf-8")
     monkeypatch.setattr(kit_sources, "KITS_PATH", broken_table)
     assert lookup({1708}) == {1708: 2}
+
+
+def test_targeted_ranks_resolve_only_unanswered_clubs_and_retry_report(tmp_path, monkeypatch):
+    report = write_report(tmp_path, *(estimate(90000 + i, "red") for i in range(3000)))
+    convert = Mock(wraps=kit_sources.estimated_kits)
+    monkeypatch.setattr(kit_sources, "estimated_kits", convert)
+
+    def ranks():
+        return kit_sources.club_kit_ranks(
+            {688, 679, 90050, UNKNOWN_CLUB}, data_dir=tmp_path, install_dir=None
+        )
+
+    with monkeypatch.context() as transient:
+        transient.setattr(kit_sources, "_read_report", Mock(side_effect=KitError("interrupted")))
+        assert ranks() == {688: 2, 679: 1}
+    assert ranks() == ranks() == {688: 2, 679: 1, 90050: 1}
+    assert convert.call_count == 1
+    report.unlink()
+    assert ranks() == {688: 2, 679: 1}
 
 
 def test_the_table_comes_before_the_catalog(tmp_path: Path) -> None:

@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass, replace
 from html import unescape
@@ -31,6 +32,7 @@ from support.paths import ROOT
 from support.web import BASE, KOREAN_WINDOWS, WorkerWebEnv, client_for, fake_worker, form_token
 
 from kitshot.core.records import PlayerRecord
+from kitshot.datasource import game_kits, kits
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
 from kitshot.persistence import db, publication
 from kitshot.persistence.jobs import load_career
@@ -651,6 +653,43 @@ def test_running_job_disables_toggle_button(env: Env) -> None:
     )
     assert r.status_code == 400
     assert r.json()["ok"] is False
+
+
+def test_concurrent_first_rosters_reuse_selected_game_shirts(env: Env, monkeypatch):
+    entry = game_db.Entry(("FFFFFF", "FFFFFF", "FFFFFF"))
+    clubs = [game_db.Club(uid, kits=(entry,)) for uid in (MY_CLUB, *range(11000, 13000))]
+    game_db.install(env.settings.paths.fm_install_dir, clubs)
+    with closing(env.conn()) as conn:
+        conn.execute(
+            """INSERT INTO images(career_id,unique_id,version,reason,group_name,
+            model,prompt,negative_prompt,seed,is_current,created_at,render)
+            VALUES(?,?,1,'initial','a','m','','',1,1,'then','{"kit_source":"fallback"}')""",
+            (env.career_id, FT_APPLIED),
+        )
+        conn.execute("UPDATE jobs SET status='done' WHERE unique_id=?", (FT_APPLIED,))
+    decode = Mock(wraps=game_kits._row_shirts)
+    read = Mock(wraps=game_kits.read_tables)
+    monkeypatch.setattr(game_kits, "_row_shirts", decode)
+    monkeypatch.setattr(game_kits, "read_tables", read)
+
+    def no_full_catalog(*args, **kwargs):
+        pytest.fail("default My Club opened the complete catalog")
+
+    monkeypatch.setattr(kits, "load_game_kits", no_full_catalog)
+    monkeypatch.setattr(kits, "_read_bundle", no_full_catalog)
+    with ThreadPoolExecutor(max_workers=3) as threads:
+        pages = list(threads.map(env.client.get, ["/club"] * 3))
+    for response in pages:
+        assert response.status_code == 200
+        assert "1 club portrait was drawn with older kit info." in response.text
+        assert "Old kit" in _row(response.text, FT_APPLIED)
+    assert _row_uids(env.client.get("/club?status=old_kit").text) == [FT_APPLIED]
+    assert read.call_count == decode.call_count == 1
+    with closing(env.conn()) as conn:
+        conn.execute(
+            "UPDATE images SET render=? WHERE unique_id=?", ('{"kit_source":"game"}', FT_APPLIED)
+        )
+    assert "data-old-kit-banner" not in env.client.get("/club").text
 
 
 def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:

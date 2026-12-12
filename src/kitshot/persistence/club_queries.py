@@ -36,6 +36,9 @@ from kitshot.persistence.player_queries import (
     _kit_args,
     name_or_id_match,
 )
+from kitshot.persistence.player_queries import (
+    MY_CLUB_ROSTER as _BASE,
+)
 from kitshot.persistence.retention import current_job_sql, prior_manager_uploads
 
 MANAGED_TABS = ("first_team", "youth", "loans", "staff")
@@ -64,11 +67,6 @@ PLAIN_SORTS = {k: v for k, v in SORTS.items() if k not in ("ca", "pa")}
 """The sorts while CA and PA are hidden (display.hide_abilities)."""
 PLAIN_DEFAULT_SORT = "name"
 
-# Keep this predicate aligned with the players_my_club partial index (migration 23).
-_BASE = (
-    "p.career_id = ? AND p.present = 1 AND p.in_scope = 1"
-    " AND (p.at_my_club = 1 OR p.academy = 1 OR p.media_role IN ('press officer', 'personal assistant'))"
-)
 _PLAYER = "p.is_staff = 0 AND p.media_role IS NULL"
 
 _APPLIED = (

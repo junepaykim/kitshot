@@ -104,6 +104,12 @@ class PlayerFilter:
     page: int = 1
 
 
+# Keep this predicate aligned with the players_my_club partial index (migration 23).
+MY_CLUB_ROSTER = (
+    "p.career_id = ? AND p.present = 1 AND p.in_scope = 1"
+    " AND (p.at_my_club = 1 OR p.academy = 1 OR p.media_role IN ('press officer', 'personal assistant'))"
+)
+
 _KIT_SOURCE = "json_extract(i.render, '$.kit_source')"
 _KIT_SIGNATURE = "json_extract(i.render, '$.kit_signature')"
 _STORED_KIT_RANK = (
@@ -143,19 +149,34 @@ type KitRanks = KitCheck | Mapping[int, int] | None
 """A KitCheck, or just the ranks (no My Club kits)."""
 
 
-def kit_check_clubs(conn: sqlite3.Connection, career_id: int) -> tuple[set[int], set[int]]:
-    """Current clubs with a portrait that might qualify for an improved kit, and current clubs
-    of people whose portrait was drawn in a My Club kit: one pass over the current pictures."""
+def kit_check_clubs(
+    conn: sqlite3.Connection, career_id: int, *, my_club: bool = False
+) -> tuple[set[int], set[int], set[int]]:
+    """Current portrait clubs, clubs with rank candidates, and clubs drawn in custom kits."""
+    if my_club:
+        # Start with the small My Club index, including loans and alumni. Look up
+        # each member's current image without walking unrelated careers or portraits.
+        source = (
+            " FROM players p INDEXED BY players_my_club CROSS JOIN images i"
+            " ON i.career_id=p.career_id AND i.unique_id=p.unique_id"
+        )
+        where = MY_CLUB_ROSTER
+    else:
+        source = (
+            " FROM images i JOIN players p ON p.career_id=i.career_id AND p.unique_id=i.unique_id"
+        )
+        where = "i.career_id = ?"
     rows = conn.execute(
         f"SELECT DISTINCT p.club_id, ({_STORED_KIT_RANK}) IS NOT NULL, {_KIT_SOURCE} = 'custom'"
-        " FROM images i JOIN players p"
-        " ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
-        " WHERE i.career_id = ? AND i.is_current = 1 AND i.storage_state!='purged' AND p.club_id IS NOT NULL"
-        f" AND (({_STORED_KIT_RANK}) IS NOT NULL OR {_KIT_SOURCE} = 'custom')",
+        f"{source} WHERE {where} AND i.is_current = 1 AND i.storage_state!='purged'"
+        " AND p.club_id IS NOT NULL",
         (career_id,),
     ).fetchall()
-    ranked = {club for club, rank, _ in rows if rank}
-    return ranked, {club for club, _, custom in rows if custom}
+    return (
+        {club for club, _, _ in rows},
+        {club for club, rank, _ in rows if rank},
+        {club for club, _, custom in rows if custom},
+    )
 
 
 def _kit_args(kit_ranks: KitRanks) -> tuple[str, str, str, str]:

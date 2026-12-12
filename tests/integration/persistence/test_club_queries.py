@@ -25,8 +25,10 @@ from factories import (
     staff_member,
 )
 from PIL import Image
+from support import game_db
 
 from kitshot.core.classify import Why
+from kitshot.datasource import custom_kits, kits
 from kitshot.persistence import club_queries as cq
 from kitshot.persistence import db, photo_index, player_queries
 from kitshot.persistence.jobs import load_career
@@ -35,6 +37,7 @@ from kitshot.pipeline import manual, sync_ingest
 from kitshot.pipeline.custom_portraits import normalize_picture, set_portrait
 from kitshot.pipeline.reclassification import reclassify
 from kitshot.pipeline.sync import run_sync
+from kitshot.web import queries
 
 
 def _setup_world(
@@ -266,6 +269,114 @@ def test_old_kit_agrees_across_roster_summary_and_redraw_targets(
     check(exact, False)
 
 
+def test_scoped_old_kit_output_agrees_with_complete_sources_on_every_tab(conn, settings, tmp_path):
+    cid, ids = _setup_world(conn, settings, tmp_path)
+    paths = Paths(
+        fm_user_dir=tmp_path / "fm",
+        data_dir=tmp_path / "data",
+        fm_install_dir=tmp_path / "fm-install",
+    )
+    settings = replace(settings, paths=paths)
+    game_db.install(paths.fm_install_dir, game_db.CLUBS)
+    selected_ids = [
+        ids[k]
+        for k in (
+            "ft_old_kit",
+            "alumni_newgen",
+            "youth_newgen",
+            "loan_player",
+            "staff_coach",
+            "ft_applied",
+            "press_officer",
+        )
+    ]
+    club_ids = [688, 679, 1708, 9999991, 9999992, 9999993, 9999994]
+    for uid, club_id in zip(selected_ids, club_ids, strict=True):
+        conn.execute("UPDATE players SET club_id=? WHERE unique_id=?", (club_id, uid))
+        conn.execute("UPDATE images SET is_current=0 WHERE unique_id=?", (uid,))
+        conn.execute(
+            """INSERT INTO images(career_id,unique_id,version,reason,group_name,model,
+            prompt,negative_prompt,seed,is_current,created_at,render)
+            VALUES(?,?,2,'initial','a','m','','',1,1,'then','{"kit_source":"fallback"}')""",
+            (cid, uid),
+        )
+        conn.execute("UPDATE jobs SET status='done' WHERE unique_id=?", (uid,))
+    report = kits.catalog_path(paths.data_dir)
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(
+        json.dumps(
+            {
+                "results": [
+                    {
+                        "club_id": 9999991,
+                        "kind": "home",
+                        "status": "estimated",
+                        "primary": {"name": "sky"},
+                    }
+                ]
+            }
+        )
+    )
+    custom = kits.estimated_kits("red", "white")
+    custom_kits.save_custom_kit(paths.data_dir, 9999992, custom)
+    conn.execute(
+        "UPDATE images SET render=? WHERE unique_id=? AND is_current=1",
+        (
+            json.dumps({"kit_source": "custom", "kit_signature": custom.home.signature()}),
+            ids["staff_coach"],
+        ),
+    )
+    conn.execute(
+        "UPDATE images SET render=? WHERE unique_id=? AND is_current=1",
+        ('{"kit_source":"custom","kit_signature":"previous design"}', ids["press_officer"]),
+    )
+    full = kits.load_kits(data_dir=paths.data_dir, install_dir=paths.fm_install_dir)
+    ranks = {"custom": 2, "table": 2, "game": 2, "bundled": 1, "catalog": 1, "fallback": 0}
+    reference = player_queries.KitCheck(
+        {club: ranks[full.kit_for(club, False)[1]] for club in club_ids},
+        frozenset(full.custom),
+        {
+            club: tuple(full.kit_for(club, gk)[0].signature() for gk in (False, True))
+            for club in (9999992, 9999994)
+        },
+    )
+    actual = queries.old_kit_ranks(conn, cid, settings, my_club=True)
+    assert cq.club_summary(conn, cid, actual) == cq.club_summary(conn, cid, reference)
+    assert cq.old_kit_uids(conn, cid, actual) == cq.old_kit_uids(conn, cid, reference)
+    assert cq.club_summary(conn, cid, actual).old_kit > 0
+    for tab in cq.TABS:
+        for status in ("all", "old_kit"):
+            filters = cq.ClubFilter(tab=tab, status=status)
+            assert cq.club_roster(conn, cid, filters, actual) == cq.club_roster(
+                conn, cid, filters, reference
+            )
+
+
+def test_kit_candidate_clubs_follow_portraits_and_roster_membership(conn, settings, tmp_path):
+    cid, ids = _setup_world(conn, settings, tmp_path)
+    uid = ids["ft_old_kit"]
+
+    def scoped():
+        return player_queries.kit_check_clubs(conn, cid, my_club=True)
+
+    clubs, ranked, _ = scoped()
+    assert {MY_CLUB, ABROAD} <= ranked <= clubs  # alumni also get badges on their own tab
+    conn.execute(
+        "UPDATE players SET club_id=?,at_my_club=0,academy=0 WHERE unique_id=?", (67890, uid)
+    )
+    assert 67890 not in scoped()[0] and 67890 in player_queries.kit_check_clubs(conn, cid)[1]
+    conn.execute(
+        "UPDATE players SET at_my_club=1,loan_parent_club_id=? WHERE unique_id=?", (MY_CLUB, uid)
+    )
+    assert 67890 in scoped()[1]
+    conn.execute("UPDATE images SET render=? WHERE unique_id=?", ('{"kit_source":"custom"}', uid))
+    clubs, ranked, drawn_custom = scoped()
+    assert 67890 in drawn_custom and 67890 not in ranked
+    assert player_queries.kit_check_clubs(conn, cid + 1, my_club=True) == (set(), set(), set())
+    conn.execute("UPDATE images SET is_current=0 WHERE unique_id=?", (uid,))
+    assert 67890 not in scoped()[0]
+
+
 def test_all_roster_combines_active_sections_and_retains_each_members_tab(
     conn: sqlite3.Connection, settings: Settings, tmp_path: Path
 ) -> None:
@@ -449,6 +560,7 @@ def test_my_club_queries_use_partial_index(
     uid = ids["ft_applied"]
 
     def run_queries() -> None:
+        player_queries.kit_check_clubs(conn, cid, my_club=True)
         cq.tab_counts(conn, cid)
         cq.club_summary(conn, cid)
         cq.old_kit_uids(conn, cid)

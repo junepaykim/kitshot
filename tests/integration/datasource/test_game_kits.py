@@ -120,6 +120,48 @@ def test_a_cache_from_another_reader_version_is_not_used(tmp_path: Path) -> None
     assert load_game_kits(install, data) is not None
 
 
+def test_targeted_cold_game_reads_share_one_index_and_retry_failures(tmp_path, monkeypatch):
+    install = tmp_path / "fm"
+    entry = Entry(("FFFFFF", "FFFFFF", "FFFFFF"))
+    game_db.install(install, [*CLUBS, *(Club(i, kits=(entry,)) for i in range(10000, 12000))])
+    database = find_database(install)
+    lookup = lambda ids: game_kits.selected_game_shirts(frozenset(ids), database, tmp_path)
+    decode = Mock(wraps=game_kits._row_shirts)
+    monkeypatch.setattr(game_kits, "_row_shirts", decode)
+    read = game_kits.read_tables
+    with monkeypatch.context() as error:
+        error.setattr(game_kits, "read_tables", Mock(side_effect=OSError("transient")))
+        assert lookup([1708]) == {}
+    read = Mock(wraps=read)
+    monkeypatch.setattr(game_kits, "read_tables", read)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lookup, [[1708, UNKNOWN_CLUB]] * 4))
+    assert all(list(result) == [1708] for result in results)
+    assert lookup([1736]).keys() == {1736}
+    assert read.call_count == 1 and decode.call_count == 2
+    assert not (tmp_path / CACHE_NAME).exists()
+
+    # The worker's later JSON becomes authoritative, including a confirmed missing club.
+    full = load_game_kits(install, tmp_path)
+    assert full is not None
+    cache = tmp_path / CACHE_NAME
+    payload = json.loads(cache.read_text())
+    payload["clubs"].pop("1708")
+    cache.write_text(json.dumps(payload))
+    assert lookup([1708, 1736]) == {1736: full.shirts[1736]}
+    cache.unlink()
+    assert lookup([1708]) == {1708: full.shirts[1708]}
+
+
+def test_targeted_game_read_rejects_damage_after_requested_club(tmp_path):
+    tables = game_db.tables(CLUBS)
+    tables.extra = tables.extra[:-1]
+    game_db.install(tmp_path, game_db.database(tables))
+    assert (
+        game_kits.selected_game_shirts(frozenset({1708}), find_database(tmp_path), tmp_path) == {}
+    )
+
+
 def test_single_club_rebuild_writes_the_worker_cache_and_converts_only_one_pair(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

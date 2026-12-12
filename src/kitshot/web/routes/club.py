@@ -253,7 +253,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             club_name = (managed[1] if managed and managed[1] else None) or career.display_name
             kit = queries.managed_club_kit(club_id, settings)
             tabs = club_queries.tab_counts(conn, career.id)
-            ranks = queries.old_kit_ranks(conn, career.id, settings)
+            ranks = queries.old_kit_ranks(conn, career.id, settings, my_club=True)
             summary = club_queries.club_summary(conn, career.id, ranks)
             rows = club_queries.club_roster(conn, career.id, f, ranks)
             translator = translator_for(request, settings)
@@ -332,7 +332,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             )
             if r.skipped:
                 raise ManualError(r.skipped[0][1])
-            ranks = queries.old_kit_ranks(conn, career.id, settings_now(conn))
+            ranks = queries.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True)
             member = club_queries.club_member(conn, career.id, uid, ranks)
             if mode == "apply":
                 eff_group = (member["group_name"] if member else None) or group or "b"
@@ -358,7 +358,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         ) -> _Reply:
             settings = settings_now(conn)
             fresh = partial(settings_now, conn)
-            ranks = queries.old_kit_ranks(conn, career.id, settings)
+            ranks = queries.old_kit_ranks(conn, career.id, settings, my_club=True)
             if action == "redraw-old-kit":
                 uids = club_queries.old_kit_uids(conn, career.id, ranks)
                 if uids:
@@ -474,7 +474,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "reload": outcome.changed,
                 "message": message,
                 **_counts(
-                    conn, career.id, queries.old_kit_ranks(conn, career.id, outcome.settings)
+                    conn,
+                    career.id,
+                    queries.old_kit_ranks(conn, career.id, outcome.settings, my_club=True),
                 ),
             }
 
@@ -523,7 +525,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "reload": changed,
                 "message": message,
                 "kit": queries.managed_club_kit(club_id, settings),
-                **_counts(conn, career.id, queries.old_kit_ranks(conn, career.id, settings)),
+                **_counts(
+                    conn, career.id, queries.old_kit_ranks(conn, career.id, settings, my_club=True)
+                ),
             }
 
         return await _answer(request, form, edit)

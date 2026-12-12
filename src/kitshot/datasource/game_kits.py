@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import mmap
 import os
 import re
 import struct
@@ -35,7 +36,7 @@ import sys
 import tempfile
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -184,7 +185,7 @@ def _frame(compressed: bytes, size: int, what: str) -> bytes:
     return data
 
 
-def read_tables(data: bytes, names: tuple[str, ...]) -> dict[str, bytes]:
+def read_tables(data: bytes | mmap.mmap, names: tuple[str, ...]) -> dict[str, bytes]:
     """The named tables of a database file's bytes, decompressed."""
     if data[: len(HEADER)] != HEADER:
         raise GameKitsError("not an FM database (no header)")
@@ -298,13 +299,12 @@ def _shirt(entries: list[bytes], wearer: int) -> GameShirt | None:
     return GameShirt(style=e[12], colours=(_rgb(e, 1), _rgb(e, 2), _rgb(e, 3)))
 
 
-def home_shirts(table: bytes, ids: list[int]) -> dict[int, tuple[GameShirt, GameShirt | None]]:
-    """`table_extra_3`: each club's home shirt and goalkeeper shirt, by unique ID."""
+def _kit_rows(table: bytes, ids: list[int]) -> Iterator[tuple[int, int, int]]:
+    """Validate each extra row and locate its entries without converting colours."""
     count = _row_count(table, EXTRA)
     if count != len(ids):
         raise GameKitsError(f"{EXTRA} has {count} rows, the clubs {len(ids)}")
     cursor = TABLE_HEAD + 4
-    shirts: dict[int, tuple[GameShirt, GameShirt | None]] = {}
     for row, uid in enumerate(ids):
         if _u32(table, cursor) != row:
             raise GameKitsError(f"{EXTRA}: row {row} does not open with its position")
@@ -316,18 +316,28 @@ def home_shirts(table: bytes, ids: list[int]) -> dict[int, tuple[GameShirt, Game
             raise GameKitsError(f"{EXTRA}: ends at row {row}")
         kits = table[cursor]
         cursor += 1
-        entries = [
-            table[cursor + i * KIT_ENTRY : cursor + (i + 1) * KIT_ENTRY] for i in range(kits)
-        ]
+        start = cursor
         cursor += kits * KIT_ENTRY + EXTRA_TAIL
         if cursor > len(table):
             raise GameKitsError(f"{EXTRA}: row {row} runs past the end")
-        home = _shirt(entries, OUTFIELD)
-        if home is not None:
-            shirts[uid] = (home, _shirt(entries, KEEPER))
+        yield uid, start, start + kits * KIT_ENTRY
     if cursor != len(table):
         raise GameKitsError(f"{EXTRA}: {len(table) - cursor} bytes after the rows")
-    return shirts
+
+
+def _row_shirts(table: bytes, start: int, end: int) -> tuple[GameShirt, GameShirt | None] | None:
+    entries = [table[i : i + KIT_ENTRY] for i in range(start, end, KIT_ENTRY)]
+    home = _shirt(entries, OUTFIELD)
+    return (home, _shirt(entries, KEEPER)) if home is not None else None
+
+
+def home_shirts(table: bytes, ids: list[int]) -> dict[int, tuple[GameShirt, GameShirt | None]]:
+    """Decode all clubs for the complete worker cache."""
+    return {
+        uid: pair
+        for uid, start, end in _kit_rows(table, ids)
+        if (pair := _row_shirts(table, start, end)) is not None
+    }
 
 
 def parse_database(data: bytes) -> dict[int, tuple[GameShirt, GameShirt | None]]:
@@ -446,6 +456,76 @@ def write_cache(path: Path, kits: GameKits) -> _FileStamp:
         return stat.st_mtime_ns, stat.st_size
     finally:
         Path(temp).unlink(missing_ok=True)
+
+
+_selected_lock = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _indexed_database(db: Database) -> tuple[bytes, dict[int, tuple[int, int]]]:
+    # The cache is missing or stale. Validate both tables to their ends, keep
+    # offsets for lookups, and avoid copying unrelated frames from the container.
+    with db.path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as source:
+        tables = read_tables(source, (CLUBS, EXTRA))
+    extra = tables[EXTRA]
+    positions = {uid: (start, end) for uid, start, end in _kit_rows(extra, club_ids(tables[CLUBS]))}
+    return extra, positions
+
+
+@lru_cache(maxsize=1)
+def _cached_shirt_rows(db: Database, cache: Path, _stamp: tuple[int, int, int]) -> dict[str, Any]:
+    data = _cache_data(cache, db)
+    if data is None:
+        raise GameKitsError("unavailable or stale kit cache")
+    return data[1]
+
+
+@lru_cache(maxsize=8)
+def _selected_shirts(
+    db: Database,
+    cache: Path,
+    stamp: tuple[int, int, int] | None,
+    clubs: frozenset[int],
+) -> dict[int, tuple[GameShirt, GameShirt | None]]:
+    if stamp is not None:
+        try:
+            cached = _cached_shirt_rows(db, cache, stamp)
+            return {uid: _shirt_pair(cached[str(uid)]) for uid in clubs if str(uid) in cached}
+        except (TypeError, ValueError):
+            # A damaged cache row or mismatched database header requires the source.
+            pass
+    extra, positions = _indexed_database(db)
+    return {
+        uid: pair
+        for uid in clubs
+        if uid in positions and (pair := _row_shirts(extra, *positions[uid])) is not None
+    }
+
+
+def selected_game_shirts(
+    clubs: frozenset[int], db: Database | None, data_dir: Path
+) -> dict[int, tuple[GameShirt, GameShirt | None]]:
+    """Read the requested kits for the roster, including confirmed misses for this generation."""
+    if not clubs or db is None:
+        return {}
+    cache = data_dir / CACHE_NAME
+    with _selected_lock:
+        try:
+            stat = cache.stat()
+            stamp = stat.st_mtime_ns, stat.st_size, stat.st_ino
+        except OSError:
+            stamp = None
+        try:
+            return _selected_shirts(db, cache, stamp, clubs)
+        except (OSError, ValueError, struct.error) as exc:
+            # Exceptions never enter the LRU. Recover on a later request even when
+            # permissions change without changing the database or cache timestamp.
+            logger.warning(
+                "FM27's database %s could not be read, so its kits are not used: %s",
+                db.version,
+                exc,
+            )
+            return {}
 
 
 def load_game_kits(

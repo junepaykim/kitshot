@@ -650,15 +650,20 @@ KIT_SOURCES = tuple(dict.fromkeys(_KIT_SOURCE_MAP.values()))
 
 
 def old_kit_ranks(
-    conn: sqlite3.Connection, career_id: int, settings: Settings
+    conn: sqlite3.Connection, career_id: int, settings: Settings, *, my_club: bool = False
 ) -> player_queries.KitCheck:
     """What the Old kit filter compares stored pictures with: the clubs' kit ranks, and the
     current kits of clubs with a My Club kit or with pictures drawn in one."""
     data_dir, install_dir = settings.paths.data_dir, settings.paths.fm_install_dir
-    candidates, drawn_custom = player_queries.kit_check_clubs(conn, career_id)
-    custom = frozenset(custom_kits.load_custom_kits(data_dir))
+    clubs, candidates, drawn_custom = player_queries.kit_check_clubs(
+        conn, career_id, my_club=my_club
+    )
+    custom_kits_now = custom_kits.load_custom_kits(data_dir)
+    custom = frozenset(clubs.intersection(custom_kits_now))
     signatures = {
-        club: club_kits_with_source(club, settings)[0].signatures()
+        club: (
+            custom_kits_now[club] if club in custom else club_kits_with_source(club, settings)[0]
+        ).signatures()
         for club in sorted(custom | drawn_custom)
     }
     return player_queries.KitCheck(
@@ -675,6 +680,7 @@ def club_kits_with_source(club_id: int | None, settings: Settings) -> tuple[Club
             club_id,
             data_dir=settings.paths.data_dir,
             install_dir=settings.paths.fm_install_dir,
+            prepare_worker_cache=False,
         )
     except (kits.KitError, tomllib.TOMLDecodeError, OSError):
         return ClubKits(Kit(("white",)), Kit(("green",))), "fallback"

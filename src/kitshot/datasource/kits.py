@@ -17,6 +17,7 @@ Shirt-colour tags rank candidates only; they cannot fail QC.
 from __future__ import annotations
 
 import json
+import threading
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -39,6 +40,7 @@ from kitshot.core.kit_values import (  # noqa: F401 - compatibility exports
     _colour,
     estimated_kits,
     families,
+    game_kits,
     keeper_colour,
     parse_kit,
     parse_kits,
@@ -50,6 +52,7 @@ from kitshot.datasource.game_kits import (
     find_database,
     load_game_club_kit,
     load_game_kits,
+    selected_game_shirts,
 )
 from kitshot.locations import CONFIG_DIR
 
@@ -78,7 +81,7 @@ def _report_rows(report: Mapping[str, Any]) -> list[Any]:
     return results
 
 
-def _catalog_clubs(rows: list[Any], *, only: int | None = None) -> dict[int, ClubKits]:
+def _catalog_clubs(rows: list[Any], *, only: frozenset[int] | None = None) -> dict[int, ClubKits]:
     clubs: dict[int, ClubKits] = {}
     for row in rows:
         if not isinstance(row, Mapping) or row.get("kind") != "home":
@@ -86,7 +89,7 @@ def _catalog_clubs(rows: list[Any], *, only: int | None = None) -> dict[int, Clu
         club_id = row.get("club_id")
         if not isinstance(club_id, int) or row.get("status") != "estimated":
             continue
-        if only is not None and club_id != only:
+        if only is not None and club_id not in only:
             continue
         primary, secondary = row.get("primary"), row.get("secondary")
         if not isinstance(primary, Mapping) or not isinstance(primary.get("name"), str):
@@ -310,32 +313,19 @@ def kit_inputs(data_dir: Path, install_dir: Path | None) -> KitInputs:
     )
 
 
-@lru_cache(maxsize=4)
-def _source_ranks(inputs: KitInputs, _game_cache_stamp: tuple[int, int] | None) -> dict[int, int]:
-    """Map club IDs to their best available non-fallback rank, cached on kit input stamps."""
-    ranks: dict[int, int] = {}
-    try:
-        shirts, *_ = _bundle_data(_read_bundle())
-        ranks.update(dict.fromkeys(shirts, 1))
-    except KitError:
-        pass
-    if inputs.catalog_stamp is not None:
-        try:
-            rows, _ = _read_report(catalog_path(inputs.data_dir))
-            ranks.update(dict.fromkeys(_catalog_clubs(rows), 1))
-        except KitError:
-            pass
-    if inputs.database is not None:
-        game = load_game_kits(inputs.install_dir, inputs.data_dir)
-        if game is not None:
-            ranks.update(dict.fromkeys(game.shirts, 2))
-    try:
-        table = _club_table(inputs.table_path, inputs.table_stamp)
-        ranks.update(dict.fromkeys(table.clubs, 2))
-    except (KitError, tomllib.TOMLDecodeError, OSError):
-        pass
-    ranks.update(dict.fromkeys(load_custom_kits(inputs.data_dir), 2))
-    return ranks
+_estimate_lock = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _bundle_clubs() -> frozenset[int]:
+    shirts, *_ = _bundle_data(_read_bundle())
+    return frozenset(shirts)
+
+
+@lru_cache(maxsize=8)
+def _report_ranks(clubs: frozenset[int], path: Path, _stamp: tuple[int, int]) -> frozenset[int]:
+    rows, _ = _read_report(path)
+    return frozenset(_catalog_clubs(rows, only=clubs))
 
 
 @lru_cache(maxsize=2)
@@ -355,10 +345,32 @@ def club_kit_ranks(clubs: set[int], *, data_dir: Path, install_dir: Path | None)
     """Available non-fallback ranks for just the clubs in the query."""
     if not clubs:
         return {}
-    inputs = kit_inputs(data_dir, install_dir)
-    stamp = _file_stamp(data_dir / CACHE_NAME) if inputs.database is not None else None
-    ranks = _source_ranks(inputs, stamp)
-    return {club: ranks[club] for club in clubs if club in ranks}
+    ranks = dict.fromkeys(clubs.intersection(load_custom_kits(data_dir)), 2)
+    try:
+        table = _club_table(KITS_PATH, _file_stamp(KITS_PATH))
+        ranks.update(dict.fromkeys(clubs.intersection(table.clubs), 2))
+    except (KitError, tomllib.TOMLDecodeError, OSError):
+        pass
+    missing = frozenset(clubs.difference(ranks))
+    if missing:
+        shirts = selected_game_shirts(missing, find_database(install_dir), data_dir)
+        ranks.update(dict.fromkeys(shirts, 2))
+    missing = frozenset(clubs.difference(ranks))
+    if missing:
+        # Both estimates rank one. Once one answers, the other cannot improve it.
+        with _estimate_lock:
+            try:
+                ranks.update(dict.fromkeys(missing.intersection(_bundle_clubs()), 1))
+            except KitError:
+                pass
+            missing = frozenset(missing.difference(ranks))
+            catalog = catalog_path(data_dir)
+            if missing and (stamp := _file_stamp(catalog)) is not None:
+                try:
+                    ranks.update(dict.fromkeys(_report_ranks(missing, catalog, stamp), 1))
+                except KitError:
+                    pass
+    return ranks
 
 
 @lru_cache(maxsize=8)
@@ -374,7 +386,7 @@ def _club_estimate(
     if catalog.is_file():
         rows, made = _read_report(catalog)
         if club_id not in shirts or (made is not None and made > bundle_made):
-            club = _catalog_clubs(rows, only=club_id).get(club_id)
+            club = _catalog_clubs(rows, only=frozenset({club_id})).get(club_id)
             if club is not None:
                 return club, "catalog"
     if club_id in shirts:
@@ -383,7 +395,11 @@ def _club_estimate(
 
 
 def load_club_kit(
-    club_id: int | None, *, data_dir: Path, install_dir: Path | None
+    club_id: int | None,
+    *,
+    data_dir: Path,
+    install_dir: Path | None,
+    prepare_worker_cache: bool = True,
 ) -> tuple[ClubKits, KitSource]:
     """Repeat roster requests reuse the colours until a local kit source changes."""
     custom = custom_club_kit(data_dir, club_id)
@@ -394,8 +410,16 @@ def load_club_kit(
         return table.fallback, "fallback"
     if club_id in table.clubs:
         return table.clubs[club_id], "table"
-    game = load_game_club_kit(club_id, install_dir, data_dir)
+    if prepare_worker_cache:
+        game = load_game_club_kit(club_id, install_dir, data_dir)
+    else:
+        selected = selected_game_shirts(frozenset({club_id}), find_database(install_dir), data_dir)
+        game = game_kits(*selected[club_id]) if club_id in selected else None
     if game is not None:
         return game, "game"
     catalog = catalog_path(data_dir)
-    return _club_estimate(club_id, catalog, _file_stamp(catalog)) or (table.fallback, "fallback")
+    with _estimate_lock:
+        return _club_estimate(club_id, catalog, _file_stamp(catalog)) or (
+            table.fallback,
+            "fallback",
+        )
