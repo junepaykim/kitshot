@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from html import unescape
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -729,3 +730,44 @@ def test_a_redraw_takes_a_picture_off_the_list_while_it_is_queued(env: Env) -> N
     # Nothing to send: no picture yet.
     r = post_player_action(env.client, f"/players/{ONE}/flag", data={"next": "/review"})
     assert "Kid One has no picture." in unescape(env.client.get(r.headers["location"]).text)
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_comparison_links_and_alt_text_survive_a_missing_candidate(env: Env, lang: str) -> None:
+    name = 'Lee & "Park" <Sample>'
+    missing = "masters/missing-review-candidate.png"
+    why = "<quality> & contrast"
+    with closing(env.conn()) as conn:
+        conn.execute("UPDATE players SET name=? WHERE unique_id=?", (name, ONE))
+        assert conn.execute(
+            """UPDATE images SET check_result = json_set(check_result,
+            '$.candidates[1].path', ?, '$.candidates[1].failures', json_array(?))
+            WHERE unique_id=? AND check_result IS NOT NULL""",
+            (missing, why, ONE),
+        ).rowcount
+    t = Translator(lang)
+    full = env.client.get("/review", headers={"Accept-Language": lang})
+    assert full.status_code == 200
+    card = section(full.text, ONE)
+    match = re.search(r"<dialog .*?</dialog>", card, re.DOTALL)
+    assert match and name not in card and why not in match[0]
+    assert "&lt;quality&gt; &amp; contrast" in match[0]
+
+    class Tags(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            tags.setdefault(tag, []).append(dict(attrs))
+
+    tags = {}
+    Tags().feed(match[0])
+    assert tags["dialog"][0]["aria-label"] == t("review.compare_title", name=name)
+    assert [img["alt"] for img in tags["img"]] == [t("review.candidate", n=n) for n in (1, 2, 3)]
+    assert all("src" not in img for img in tags["img"])
+    assert [a["href"] for a in tags["a"]] == [img["data-src"] for img in tags["img"]]
+    for n, link in enumerate(tags["a"], start=1):
+        assert link["data-caption"] == name + " · " + t("review.candidate", n=n)
+        assert link["data-player"] == f"/players/{ONE}"
+        assert link["data-lightbox"] == f"compare-{ONE}"
+    assert env.client.get(tags["a"][1]["href"]).status_code == 404
+    assert env.client.get(tags["a"][0]["href"]).status_code == 200
+    assert f'formaction="/players/{ONE}/retry"' in card
+    assert f'name="uid" value="{ONE}"' in card
