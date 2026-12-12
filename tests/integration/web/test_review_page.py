@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
@@ -194,6 +195,113 @@ def test_the_reasons_are_in_plain_words(env: Env) -> None:
         ("something new", "something new"),
     ):
         assert check_failure_text(raw, en) == said
+
+
+def test_review_images_preserve_eligibility_in_two_reads(conn: sqlite3.Connection) -> None:
+    conn.executemany(
+        "INSERT INTO careers(id,key,display_name,fingerprint,created_at,updated_at)"
+        " VALUES(?,?,?,'test','2025-01-01','2025-01-01')",
+        [(1, "a", "A"), (2, "b", "B")],
+    )
+    conn.executemany(
+        "INSERT INTO players(career_id,unique_id,name,age,ca,is_newgen,in_scope,at_my_club,"
+        " in_my_league,in_continental,academy,group_name) VALUES(?,?,?,24,80,0,1,0,0,0,0,'a')",
+        [(1, uid, f"Player {uid}") for uid in range(1, 6)] + [(2, 3, "Other 3")],
+    )
+    conn.executemany(
+        "INSERT INTO jobs(career_id,unique_id,kind,group_name,tier,rank,status,reason,error,"
+        " created_at,updated_at) VALUES(?,?,'initial','a',1,1,'failed','test',?,'2025-01-01',?)",
+        [
+            (1, 3, "quality", "2025-01-04"),
+            (1, 4, "older error", "2025-01-04"),
+            (1, 5, "no output", "2025-01-03"),
+            (2, 3, "other quality", "2025-01-09"),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO portrait_retention_owners(id,career_id,unique_id,current_identity) VALUES(?,?,?,?)",
+        [(1, 1, 3, 0), (2, 1, 3, 1), (3, 1, 4, 1)],
+    )
+    conn.executemany(
+        "INSERT INTO images(id,career_id,unique_id,version,reason,group_name,model,prompt,"
+        " negative_prompt,seed,created_at,master_path,is_current,storage_state,flagged_at,"
+        " retention_owner,check_result) VALUES(?,?,?,?,'initial','a','fake','','',7,'2025-01-01',?,?,?,?,?,?)",
+        [
+            (1, 1, 1, 1, "master.png", 1, "full", "2025-01-06", None, None),
+            (2, 1, 2, 1, None, 1, "full", "2025-01-06", None, None),
+            (3, 1, 3, 1, "best-rejected.png", 0, "full", None, None, '{"passed": false}'),
+            (4, 1, 3, 2, "old-identity-rejected.png", 0, "full", None, 1, None),
+            (5, 1, 3, 3, "wrong-suffix.png", 0, "full", None, 2, None),
+            (6, 1, 3, 4, "archived-rejected.png", 0, "archived", None, 2, None),
+            (7, 1, 3, 5, None, 1, "full", "2025-01-08", 2, None),
+            (8, 1, 4, 1, "usable-rejected.png", 0, "full", None, 3, "invalid JSON"),
+            (9, 1, 4, 2, "purged.png", 1, "purged", "2025-01-07", 3, None),
+            (10, 1, 5, 1, "current.png", 1, "full", None, None, None),
+            (11, 2, 3, 42, "other-rejected.png", 0, "full", None, None, '{"where": "other"}'),
+            (12, 2, 3, 43, "other-current.png", 1, "full", "2025-01-10", None, None),
+        ],
+    )
+
+    def expected(
+        uid: int, updated: str, job_id: int | None = None, **changes: object
+    ) -> dict[str, object]:
+        # Each represented field was captured with the original read model.
+        kind = "initial" if job_id is not None else None
+        return {
+            "job_id": job_id,
+            "unique_id": uid,
+            "kind": kind,
+            "manual": 0 if job_id is not None else None,
+            "group_name": "a",
+            "error": None,
+            "updated_at": updated,
+            "name": f"Player {uid}",
+            "age": 24,
+            "in_scope": 1,
+            "present": 1,
+            "pin": None,
+            "club": None,
+            "display_kind": kind,
+            "flagged": None,
+            "image": None,
+            "current_id": None,
+            **changes,
+        }
+
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        items = queries.review_items(conn, 1)
+    finally:
+        conn.set_trace_callback(None)
+    # Flag-only ties have no specified order. Failed jobs with tied timestamps sort by ID.
+    assert sorted(items[:2], key=lambda item: item["unique_id"]) + items[2:] == [
+        expected(1, "2025-01-06", flagged="2025-01-06", current_id=1),
+        expected(2, "2025-01-06", flagged="2025-01-06"),
+        expected(4, "2025-01-04", 2, error="older error", image={"id": 8, "check": {}}),
+        expected(
+            3,
+            "2025-01-04",
+            1,
+            error="quality",
+            flagged="2025-01-08",
+            image={"id": 3, "check": {"passed": False}},
+        ),
+        expected(5, "2025-01-03", 3, error="no output", current_id=10),
+    ]
+    assert queries.review_items(conn, 2) == [
+        expected(
+            3,
+            "2025-01-09",
+            4,
+            name="Other 3",
+            error="other quality",
+            flagged="2025-01-10",
+            image={"id": 11, "check": {"where": "other"}},
+            current_id=12,
+        )
+    ]
+    assert sum(stmt.lstrip().upper().startswith(("SELECT", "WITH")) for stmt in statements) == 2
 
 
 def test_the_candidates_side_by_side_with_the_picture_fm27_shows(env: Env) -> None:

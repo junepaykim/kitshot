@@ -36,8 +36,6 @@ restart of the server for long."""
 RETRY_MS = 1500
 """How soon the page reconnects after a stream ends or the server restarts."""
 
-TOPICS = ("status", "log", "pictures", "manager")
-
 
 def _digest(value: Any) -> str:
     text = json.dumps(value, sort_keys=True, default=repr, ensure_ascii=True)

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from kitshot.core.traits import BodyThresholds
+from kitshot.core.body import BodyThresholds
 
 CUTOUT_MODEL = "birefnet_lite_matting"
 
@@ -82,7 +82,9 @@ IMAGE_MODELS: dict[str, ImageModel] = {
 }
 """`speed`: on this PC's pictures (RTX 4080, 2026-11-29), group A took Animagine 24 s on average
 and Z-Image-Turbo 44-54 s, B and C 6 s against 14-15 s; RealVisXL takes about Animagine's time
-(docs/research.md section 20: 21-22 s against 20 s)."""
+(21-22 s against 20 s). For the Phase 15i preset measurements, see
+docs/research/graphics-and-models.md#production-renderers-downloads--per-model-presets-phase-15b15k-2026-11-20--2026-11-21
+"""
 MODEL_CHOICES = tuple(IMAGE_MODELS)
 """`style.model`: the image model everyone is drawn with (user, 2026-11-20), in the order Settings
 lists them: RealVisXL, Z-Image-Turbo, then Animagine (user, 2026-11-25)."""

@@ -1,4 +1,4 @@
-"""Manual requests from the UI (docs/spec.md section 7). No GPU, no web.
+"""Manual requests from the UI (docs/spec/app-ui.md#user-interface). No GPU, no web.
 
 Each action runs in one transaction: it writes pins and manual jobs, then re-plans its own
 players from the stored snapshot, as a settings change does for everyone. It uses the settings

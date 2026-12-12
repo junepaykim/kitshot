@@ -1,4 +1,4 @@
-"""Saving settings from the UI, with undo and redo (docs/spec.md section 7).
+"""Saving settings from the UI, with undo and redo (docs/spec/app-ui.md#user-interface).
 
 The settings page saves each change as soon as it is made; there is no Apply step. Every save
 is one entry in `settings_history`: for each key it touched, the stored override before and
@@ -29,12 +29,11 @@ from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import (
     SettingsError,
-    load_defaults,
+    SettingsInputs,
     load_settings,
     load_settings_values,
-    merge_overrides,
     read_overrides,
-    set_overrides,
+    read_settings_inputs,
 )
 from kitshot.persistence.settings_store import write_overrides
 from kitshot.pipeline.manual import CareerChanged
@@ -233,7 +232,7 @@ def mode_changes(
     conn: sqlite3.Connection,
     changes: Mapping[str, Any],
     current: Settings,
-    defaults_path: Path | None = None,
+    inputs: SettingsInputs,
 ) -> dict[str, Any]:
     """The changes with each mode switch carried out (Phase 16): my league's cutoffs switched
     between Auto and Manual convert each cell from the latest save (core/cutoffs.py
@@ -251,7 +250,7 @@ def mode_changes(
     basis = current
     if edits:
         try:
-            basis = merge_overrides(conn, edits, defaults_path)
+            basis, _ = inputs.plan_overrides(edits, current=current)
         except SettingsError:
             pass  # refused by name when the changes are stored
     if switching:
@@ -282,7 +281,7 @@ def save(
 ) -> Outcome:
     """Store changes, re-classify, and record them as one undoable entry.
 
-    The changes are checked together (settings.set_overrides) and nothing is stored unless all
+    The changes are checked together and nothing is stored unless all
     are valid: SettingsError otherwise. Values equal to the current ones are left out; a value
     equal to its default removes the override. `preset_keys` identifies settings supplied by
     a preset even when other edits share its entry. With `convert` (an edit on the page), a mode
@@ -294,24 +293,25 @@ def save(
     with transaction(conn):
         if expected_career_id is not None and active_career_id(conn) != expected_career_id:
             raise CareerChanged()
-        current = load_settings(conn, defaults_path)
+        inputs = read_settings_inputs(conn, defaults_path)
+        current = inputs.build()
         if convert:
-            changes = mode_changes(conn, changes, current, defaults_path)
+            changes = mode_changes(conn, changes, current, inputs)
         shifts = {table: delta for table, delta in (shifts or {}).items() if delta}
         if shifts:
             if not changes and len(shifts) == 1:
                 label = shift_label(*next(iter(shifts.items())))
             changes = dict(changes) | shifted_ages(dict(current.values) | dict(changes), shifts)
-        return _record_save(conn, current, changes, label, defaults_path, preset_keys=preset_keys)
+        return _record_save(conn, current, changes, label, inputs, preset_keys=preset_keys)
 
 
 def save_defaults(conn: sqlite3.Connection, *, defaults_path: Path | None = None) -> Outcome:
     """Every setting the UI can change back to its default, as one undoable entry."""
-    defaults = load_defaults(defaults_path)
     with transaction(conn):
-        current = load_settings(conn, defaults_path)
-        changes = {k: defaults[k] for k in current.overridden | {_TAGGER}}
-        return _record_save(conn, current, changes, "defaults", defaults_path)
+        inputs = read_settings_inputs(conn, defaults_path)
+        current = inputs.build()
+        changes = {k: inputs.defaults[k] for k in current.overridden | {_TAGGER}}
+        return _record_save(conn, current, changes, "defaults", inputs)
 
 
 def _record_save(
@@ -319,7 +319,7 @@ def _record_save(
     current: Settings,
     changes: Mapping[str, Any],
     label: str,
-    defaults_path: Path | None,
+    inputs: SettingsInputs,
     *,
     preset_keys: Collection[str] = (),
 ) -> Outcome:
@@ -329,7 +329,7 @@ def _record_save(
         or label == "auto-configure"
         or presets.parse_label(label) is not None
     )
-    # An unknown key is kept, so set_overrides refuses it by name.
+    # An unknown key is kept, so override validation refuses it by name.
     changes = {
         k: v
         for k, v in changes.items()
@@ -341,15 +341,16 @@ def _record_save(
     }
     if not changes:
         return Outcome(current, current.values)
-    before = read_overrides(conn)
-    applied = set_overrides(conn, changes, defaults_path)
+    applied, writes = inputs.plan_overrides(changes, current=current)
+    changed_values = {k for k in changes if current.values[k] != applied.values[k]}
+    if not changed_values and current.overridden == applied.overridden:
+        return Outcome(applied, current.values)
+    before = inputs.raw_overrides
+    _write(conn, writes)
     after = read_overrides(conn)
     # Crossing an old quality preset can also materialize the visible tagger
     # setting as a new override. Undo must remove it along with the edit.
-    keys = sorted(
-        {k for k in changes if current.values[k] != applied.values[k]}
-        | (before.keys() ^ after.keys())
-    )
+    keys = sorted(changed_values | (before.keys() ^ after.keys()))
     if not keys:
         return Outcome(applied, current.values)
     report = _reclassify(conn, applied, keys)

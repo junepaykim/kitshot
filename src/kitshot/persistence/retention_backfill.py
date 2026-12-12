@@ -7,7 +7,6 @@ import sqlite3
 from collections.abc import Collection
 
 from kitshot.core.records import HUMAN_MANAGER_JOB
-from kitshot.persistence.db import transaction
 from kitshot.persistence.portrait_versions import seed_image_floor
 from kitshot.persistence.retention import (
     LEGACY_APPLIED_AT_SQL,
@@ -15,6 +14,7 @@ from kitshot.persistence.retention import (
     seed_upload_window,
 )
 from kitshot.persistence.retention_owners import ensure_owner, observe_stored_roles, promote_owner
+from kitshot.persistence.transactions import transaction
 
 
 def remember_legacy_roster(

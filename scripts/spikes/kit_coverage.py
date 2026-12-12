@@ -3,7 +3,8 @@
 Reads FM27's database from the install folder with Kitshot's reader (datasource/game_kits.py;
 nothing is cached) and prints, for the clubs asked about: whether the database has exactly one
 home shirt, whether its style is one Kitshot knows the look of, and the kit words. Run it after
-an FM27 update and record the result in docs/research.md ("FM27's kits").
+an FM27 update and record the result in the FM27 kit database notes:
+docs/research/fm-save-and-data.md#fm27s-kits-from-the-games-database-client_dbdat-2026-11-24.
 
 Example:
   uv run --no-sync python scripts/spikes/kit_coverage.py --clubs 1708 1736 602

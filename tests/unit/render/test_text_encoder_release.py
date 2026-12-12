@@ -1,7 +1,9 @@
 """Text encoders are let go of between trips (user, 2026-11-24): while pictures are drawn only
 the prompt embeddings stay in system memory. The renderers' trip logic with stand-ins for
 torch and the models; no GPU, no weights. That the encoders read for a trip are the very ones
-kept before is checked on the GPU (tests/opt_in) and in docs/research.md."""
+kept before is checked on the GPU (tests/opt_in). The measurements are in
+docs/research/graphics-and-models.md#system-memory-while-drawing-text-encoder-release-2026-11-24.
+"""
 
 from __future__ import annotations
 

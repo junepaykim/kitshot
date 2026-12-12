@@ -1,4 +1,8 @@
-"""The save's own competition rules: each nation's ordered divisions (docs/research.md 23-25).
+"""The save's own competition rules: each nation's ordered divisions.
+
+See the domestic league rules and the companion UEFA competition checks:
+docs/research/fm-save-and-data.md#embedded-save-league-rules-england-spain-italy-germany--app-reader-2026-11-21--2026-11-22
+docs/research/fm-save-and-data.md#mens-uefa-club-competitions-2026-11-21
 
 An experimental reader over the decompressed game database (`game_db`) of an FM27 save, like
 datasource/people.py: it takes the section's bytes and returns plain values, so it is tested on
@@ -28,7 +32,8 @@ North/South parent (11, 12, 13, 14, 109201, 150990).
 zero-based level) one after the other, and a regional parent's `chdc` lists its groups: 150990's
 are National League North and South (5123054, 5123055). Each list and rule appears twice in a
 save; a copy whose record cannot be read is skipped. On four saves of FM27 27.0.0 to 27.1.0 this
-read 70 lists in 0.2-0.7 s, each list's levels agreeing with `levl` (docs/research.md 23).
+read 70 lists in 0.2-0.7 s, each list's levels agreeing with `levl` (reader coverage and
+speed in the embedded league rules notes above).
 """
 
 from __future__ import annotations

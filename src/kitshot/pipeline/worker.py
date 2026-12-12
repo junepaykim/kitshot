@@ -401,7 +401,8 @@ class Worker:
                 stale = self.requeue_stale()
                 if stale:
                     self.log(f"Put {stale} interrupted job(s) back in the queue.")
-            results = BatchResults(self, cpu, publish)
+            summary = RunSummary()
+            results = BatchResults(self, cpu, publish, summary=summary)
             total: int | None = None
             with (
                 _on_run_exit(results.finish),
@@ -414,7 +415,7 @@ class Worker:
                         total = sum(jobs.queued_counts(self.conn, self.career.id, f).values())
                         if limit is not None:
                             total = min(total, limit)
-                    completed = len(results.summary.done) + len(results.summary.failed)
+                    completed = len(summary.done) + len(summary.failed)
                     if limit is not None and completed >= limit:
                         break
                     admitted = completed + len(results.awaiting_outcome)
@@ -443,15 +444,13 @@ class Worker:
                     if not generate_now and not self.settings.schedule.generate_while_fm_running:
                         running = self.fm_check()
                         if running is None:
-                            results.summary.stopped = (
+                            summary.stopped = (
                                 "cannot tell whether FM27 is running (tasklist.exe failed); "
                                 "close it and pass --now to generate anyway"
                             )
                             break
                         if running:
-                            results.summary.stopped = (
-                                "FM27 is running; close it first (the queue is kept)"
-                            )
+                            summary.stopped = "FM27 is running; close it first (the queue is kept)"
                             break
                     job = ready[0]
                     try:
@@ -489,7 +488,7 @@ class Worker:
                             results.awaiting_outcome.add(claim_key(claimed))
                     except JobGone:
                         continue
-        return results.summary
+        return summary
 
     def _finish_batch_models(self, error: BaseException | None, *, unload: bool) -> None:
         faulted = error is not None and is_fatal(error)

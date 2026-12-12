@@ -12,7 +12,8 @@ the transformer leaves the card for the encoder's trip.
 The card's sampling: 9 steps (8 transformer passes) without classifier-free guidance, so the
 prompt has no negative: the positive prompt states the clothing and the check is the gate.
 diffusers has no IP-Adapter for Z-Image: a re-draw cannot take a reference picture.
-Measurements: docs/research.md section 20.
+Production measurements:
+docs/research/graphics-and-models.md#production-renderers-downloads--per-model-presets-phase-15b15k-2026-11-20--2026-11-21.
 """
 
 from __future__ import annotations
@@ -60,7 +61,8 @@ def load_transformer_nf4(device: str = "cuda") -> tuple[Any, int]:
     how many layers are NF4.
 
     `from_pretrained` would first hold all 12 GB of BF16 weights in system memory (a private
-    peak of 12.2 GiB on this PC, docs/research.md section 20); here one tensor at a time is.
+    peak of 12.2 GiB on this PC); here one tensor at a time is. See the streaming load measurements:
+    docs/research/graphics-and-models.md#production-renderers-downloads--per-model-presets-phase-15b15k-2026-11-20--2026-11-21.
     Each weight is rounded to BF16 as `from_pretrained(dtype=torch.bfloat16)` rounds it, so
     the model is the same.
     """

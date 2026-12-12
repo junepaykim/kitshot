@@ -232,9 +232,6 @@ ILLUSTRATION_LIGHTING = "soft studio lighting, clear contours and layered colour
 
 ROLE_WORDS = {role: f"male {noun}" for role, noun in ROLE_NOUNS.items()}
 """What a man on the staff or in the media is, by wardrobe role."""
-PLAYER_WORDS = "male athlete"
-"""A player or keeper (FEAT-017): "male soccer player" drew famous players' faces on
-Z-Image-Turbo. A keeper is told apart by his jersey and gloves, not the subject noun."""
 
 
 def _a(phrase: str) -> str:

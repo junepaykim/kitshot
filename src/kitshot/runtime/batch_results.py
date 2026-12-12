@@ -7,22 +7,25 @@ from typing import TYPE_CHECKING
 from kitshot.persistence import publication
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.publish import FolderNotSetError, PublishError
-from kitshot.pipeline.worker import JobOutcome, RunSummary, Worker
 from kitshot.platform.pipes import wait_result
 from kitshot.render.gpu import is_fatal
 from kitshot.runtime.companion import claim_key
 from kitshot.runtime.worker_results import decode_outcome, decode_report, outcome_log
 
 if TYPE_CHECKING:
+    from kitshot.pipeline.draw_files import JobOutcome
+    from kitshot.pipeline.worker import RunSummary, Worker
     from kitshot.runtime.companion_rpc import RemoteCompanion
 
 
 class BatchResults:
-    def __init__(self, worker: Worker, cpu: RemoteCompanion | None, publish: bool) -> None:
+    def __init__(
+        self, worker: Worker, cpu: RemoteCompanion | None, publish: bool, *, summary: RunSummary
+    ) -> None:
         self.worker = worker
         self.cpu = cpu
         self.publish = publish
-        self.summary = RunSummary()
+        self.summary = summary
         self.awaiting_outcome: set[str] = set()
         self.last_error: str | None = None
 

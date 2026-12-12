@@ -6,9 +6,11 @@ import io
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from factories import player, snapshot
@@ -20,41 +22,82 @@ from support.desktop import FakeSyncer, FakeWorker
 from support.web import BASE, form_token
 
 from kitshot.persistence import db
-from kitshot.persistence.settings import load_settings
+from kitshot.persistence.settings import load_settings, set_overrides
 from kitshot.pipeline.sync import run_sync
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.setup.hardware import Hardware
 from kitshot.web.app import AppContext, create_app
-from kitshot.web.routes.assets import make_thumb
+from kitshot.web.routes import assets
 from kitshot.web.thumb_cache import ThumbCache
 
 
 def test_concurrent_thumbnail_misses_publish_the_same_complete_image(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    source = tmp_path / "portrait.png"
-    cache = ThumbCache(tmp_path / "thumb-cache")
+    settings = load_settings(defaults_path=config_file)
+    db_path = settings.paths.db_path
+    data_dir = settings.paths.data_dir
+    master = Path("masters/portrait.png")
+    source = data_dir / master
+    source.parent.mkdir(parents=True)
     Image.new("RGB", (150, 200), "red").save(source)
-    both_saved = threading.Barrier(2)
-    save = Image.Image.save
+    with closing(db.connect(db_path)) as conn:
+        conn.execute(
+            "INSERT INTO careers(id,key,display_name,fingerprint,created_at,updated_at)"
+            " VALUES(1,'career','Career','test','2025-01-01','2025-01-01')"
+        )
+        image_id = conn.execute(
+            "INSERT INTO images(career_id,unique_id,version,reason,group_name,model,"
+            " prompt,negative_prompt,seed,created_at,master_path)"
+            " VALUES(1,1001,1,'initial','a','fake','','',7,'2025-01-01',?) RETURNING id",
+            (master.as_posix(),),
+        ).fetchone()[0]
+        set_overrides(conn, {"picture.background": "studio"})
 
-    def overlapping_save(image, *args, **kwargs):
-        save(image, *args, **kwargs)
-        both_saved.wait(timeout=5)
+    app = create_app(AppContext(db_path, config_file))
+    cache = ThumbCache(data_dir / "thumb-cache")
+    url = f"/pictures/{image_id}?size=96"
+    both_encoded = threading.Barrier(2)
+    encoded = []
+    render_thumb = assets.render_thumb
 
-    monkeypatch.setattr(Image.Image, "save", overlapping_save)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        requests = [pool.submit(make_thumb, source, 96, cache) for _ in range(2)]
-        (name, first), (again, second) = (request.result(timeout=10) for request in requests)
-    assert name == again and first == second
-    with Image.open(io.BytesIO(first)) as thumb:
-        thumb.load()
-        assert thumb.size == (72, 96) and thumb.format == "WEBP"
-    # Admitted once: one complete entry, its bytes counted once, no temp left behind.
-    [generation] = [d for d in cache.root.iterdir() if d.is_dir()]
-    assert [f.name for f in generation.iterdir()] == [name]
-    assert (generation / name).read_bytes() == first
-    assert cache.state()["sizes"] == {generation.name[1:]: len(first)}
+    def overlapping_encode(path: Path, size: int | None, **options: Any) -> bytes:
+        body = render_thumb(path, size, **options)
+        if (path, size) == (source, 96):
+            encoded.append(body)
+            both_encoded.wait(timeout=5)
+        return body
+
+    monkeypatch.setattr(assets, "render_thumb", overlapping_encode)
+    with TestClient(app, base_url=BASE) as client:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = [pool.submit(client.get, url) for _ in range(2)]
+            first, second = (request.result(timeout=10) for request in requests)
+        assert first.status_code == second.status_code == 200
+        assert encoded == [first.content, second.content]
+        assert first.content == second.content
+        etag = first.headers["etag"]
+        assert etag == second.headers["etag"]
+        for response in (first, second):
+            assert response.headers["content-type"] == "image/webp"
+            assert int(response.headers["content-length"]) == len(response.content)
+            with Image.open(io.BytesIO(response.content)) as thumb:
+                thumb.load()
+                assert thumb.size == (72, 96) and thumb.format == "WEBP"
+
+        # Both misses served a complete image; only one file contributes to the byte budget.
+        [generation] = [path for path in cache.root.iterdir() if path.is_dir()]
+        [entry] = generation.iterdir()
+        assert entry.suffix == ".webp" and etag == f'"{entry.stem}"'
+        assert entry.read_bytes() == first.content
+        assert cache.state()["sizes"] == {generation.name[1:]: len(first.content)}
+
+        unexpected_get = Mock(side_effect=AssertionError("revalidation looked up the thumbnail"))
+        monkeypatch.setattr(ThumbCache, "get", unexpected_get)
+        conditional = client.get(url, headers={"If-None-Match": etag})
+        assert conditional.status_code == 304 and conditional.content == b""
+        assert conditional.headers["etag"] == etag
+        unexpected_get.assert_not_called()
 
 
 def test_http_surface_and_slash_redirects(config_file: Path) -> None:

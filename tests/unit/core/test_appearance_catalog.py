@@ -4,19 +4,18 @@ from collections import Counter
 
 import pytest
 
-from kitshot.core.man_traits import (
+from kitshot.core.hair_catalog import (
     BASE_CUTS,
     HAIR_DETAILS,
     HAIR_FRINGES,
     HAIR_TEXTURES,
-    LOOKS,
     WOMAN_TIED_FRINGES,
     HairLength,
     cut_fringe_weights,
     legacy_hair_style,
     legacy_ornament,
-    sample_hair_structure,
 )
+from kitshot.core.man_traits import LOOKS, sample_hair_structure
 from kitshot.core.settings_values import PALETTE_MODES
 
 

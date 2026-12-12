@@ -14,8 +14,7 @@ from typing import TYPE_CHECKING
 
 from kitshot.core.age import WORDINGS
 from kitshot.core.face_structure import structure_tags
-from kitshot.core.kit_values import HELD_PROPS, Kit, join_and
-from kitshot.core.man_traits import (
+from kitshot.core.hair_catalog import (
     BARE_HAIRLINES,
     BASE_CUTS,
     FULL_SILHOUETTE_CUTS,
@@ -25,11 +24,10 @@ from kitshot.core.man_traits import (
     ILLUSTRATION_WOMAN_CUTS,
     LEGACY_TEXTURES,
     HairWords,
-    ManSheet,
-    hair_reaches_ear,
     hair_texture,
     legacy_ornament,
 )
+from kitshot.core.kit_values import HELD_PROPS, Kit, join_and
 from kitshot.core.shoot import (
     DEFAULT_BACKDROP,
     LOOKS,
@@ -68,6 +66,7 @@ from kitshot.core.traits import (
     Option,
     derive_seed,
     eyes_drawn_round,
+    hair_reaches_ear,
     pick,
     skin_words,
     visible_glasses,
@@ -75,6 +74,7 @@ from kitshot.core.traits import (
 from kitshot.core.wardrobe import PROPS, Outfit, shot_role, staff_shot_for
 
 if TYPE_CHECKING:
+    from kitshot.core.man_traits import ManSheet
     from kitshot.core.settings_values import MyClubSettings
 
 RATING = "safe"
@@ -284,7 +284,7 @@ def drawn_appearance(appearance: Appearance, *, photo: bool, male: bool) -> Appe
     An illustration draws an afro, and a woman's buzz cut, as very short hair (FEAT-016),
     and a woman's crew cut as a pixie (FEAT-022), keeping a texture and fringe the drawn
     cut allows. A retired texture is drawn as its
-    replacement (man_traits.LEGACY_TEXTURES).
+    replacement (hair_catalog.LEGACY_TEXTURES).
     """
     cut = appearance.base_cut
     if not photo:

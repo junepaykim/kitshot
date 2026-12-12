@@ -200,7 +200,10 @@ class DivisionList:
 
 @dataclass(frozen=True, slots=True)
 class CompetitionRules:
-    """What the save's competition rules say about league levels (docs/research.md 23-25)."""
+    """What the save's competition rules say about league levels.
+
+    See docs/research/fm-save-and-data.md#embedded-save-league-rules-england-spain-italy-germany--app-reader-2026-11-21--2026-11-22.
+    """
 
     division_lists: tuple[DivisionList, ...] = ()
     levels: Mapping[int, int] = field(default_factory=dict)

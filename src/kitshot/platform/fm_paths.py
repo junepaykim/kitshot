@@ -48,7 +48,11 @@ from kitshot.platform.platform_info import Kind
 FM_SUBPATH = ("Sports Interactive", "Football Manager 27")
 """FM27's user folder inside Documents."""
 STEAM_APP_ID = "4530370"
-"""Football Manager 27 on Steam (its appmanifest on this PC, docs/research.md)."""
+"""Football Manager 27's Steam app ID, confirmed from its appmanifest on this PC.
+
+See the FM27 folder discovery notes in
+docs/research/windows-and-runtime.md#native-windows-runtime-phase-8-2026-11-13--2026-11-14.
+"""
 INSTALL_NAME = "Football Manager 27"
 """The install folder's name in Steam's `steamapps/common`."""
 INSTALL_MARKER = "fm_Data"
@@ -590,7 +594,10 @@ def steam_candidates(kind: Kind, info: WindowsInfo, disk: Disk) -> list[PurePath
 
 def epic_candidates(kind: Kind, info: WindowsInfo, disk: Disk) -> list[PurePath]:
     """FM27's folder from the Epic Games Launcher's install manifests (`*.item`, JSON with
-    DisplayName and InstallLocation). Not seen with FM27 yet (docs/research.md)."""
+    DisplayName and InstallLocation). Not seen with FM27 yet.
+    See the FM27 folder discovery notes in
+    docs/research/windows-and-runtime.md#native-windows-runtime-phase-8-2026-11-13--2026-11-14.
+    """
     program_data = _native(kind, _env(info, "ProgramData") or r"C:\ProgramData")
     if program_data is None:
         return []

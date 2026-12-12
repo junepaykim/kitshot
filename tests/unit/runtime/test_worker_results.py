@@ -10,7 +10,7 @@ from support.logs import Lines
 
 from kitshot.core.job_records import Job
 from kitshot.pipeline.draw_files import JobOutcome
-from kitshot.pipeline.worker import Worker
+from kitshot.pipeline.worker import RunSummary, Worker
 from kitshot.runtime.batch_results import BatchResults
 from kitshot.runtime.companion_rpc import RemoteCompanion
 from kitshot.runtime.contracts import LogLevel
@@ -83,9 +83,14 @@ def test_same_name_outcomes_are_identified_by_unique_id() -> None:
 
 def test_batch_records_inline_outcomes_under_the_header() -> None:
     log = Lines()
-    results = BatchResults(Mock(spec=Worker, log=log), None, publish=False)
+    summary = RunSummary()
+    done, failed = summary.done, summary.failed
+    results = BatchResults(Mock(spec=Worker, log=log), None, publish=False, summary=summary)
     results.record(DONE)
     results.record(FAILED)
+    assert results.summary is summary
+    assert summary.done is done and done == [DONE]
+    assert summary.failed is failed and failed == [FAILED]
     assert log == ["  v1 W03 (6.3 s)", "  to review: blurry (0.0 s)"]
     assert log.levels == ["info", "warning"]
 
@@ -101,7 +106,10 @@ def test_batch_collect_identifies_both_outcomes_in_one_poll() -> None:
         "errors": [],
         "pending": 0,
     }
-    results = BatchResults(Mock(spec=Worker, log=log), cpu, publish=False)
+    summary = RunSummary()
+    results = BatchResults(Mock(spec=Worker, log=log), cpu, publish=False, summary=summary)
     results.collect()
+    assert results.summary is summary
+    assert summary.done == [DONE] and summary.failed == [FAILED]
     assert log == ["Alex Lee (101): v1 W03 (6.3 s)", "Sam Park (102): to review: blurry (0.0 s)"]
     assert log.levels == ["info", "warning"]

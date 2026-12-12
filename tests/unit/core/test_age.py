@@ -15,7 +15,7 @@ from kitshot.core.age import (
 from kitshot.core.classify import Group
 from kitshot.persistence.settings import Settings
 
-# docs/spec.md section 3: real age -> age wording, per table (user, 2026-11-11).
+# Real age to age wording per table (user, 2026-11-11). See docs/spec/portraits.md#apparent-age.
 SPEC = {
     "a_my_club": {
         "W01": range(15, 17), "W02": range(17, 19), "W03": range(19, 22),
@@ -209,7 +209,7 @@ def test_there_are_no_mens_wordings() -> None:
 
 # Journalists and press officers by default (user, 2026-11-22, Phase 17l): Auto, W04 to W12
 # (2026-11-29) over 30-60, from the measured ages (journalists 27-63 in every save,
-# docs/research.md).
+# docs/research/fm-save-and-data.md#journalists-and-press-officers-ages-2026-11-23).
 MEDIA_SPREAD = {
     "W04": range(16, 31), "W05": range(31, 36), "W06": range(36, 40), "W07": range(40, 44),
     "W08": range(44, 48), "W09": range(48, 52), "W10": range(52, 56), "W11": range(56, 60),

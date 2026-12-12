@@ -16,11 +16,12 @@ import pytest
 from factories import PLAIN_PERSONALITY, media_person, player, snapshot, staff_member
 from support.paths import ROOT
 
+from kitshot.core.body import BodyThresholds
 from kitshot.core.job_records import Career, Job, JobFilter
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.manager_prompt import default_appearance
 from kitshot.core.manager_studio import GENDERS
-from kitshot.core.traits import BodyThresholds, picture_seed, sample_sheet
+from kitshot.core.traits import picture_seed, sample_sheet
 from kitshot.persistence import db, jobs
 from kitshot.persistence.settings import Settings, load_settings, set_override
 from kitshot.persistence.sheet_store import (

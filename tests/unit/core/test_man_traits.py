@@ -9,6 +9,7 @@ from dataclasses import replace
 import pytest
 from factories import PLAIN_PERSONALITY
 
+from kitshot.core.hair_catalog import legacy_hair_style
 from kitshot.core.man_traits import (
     EXPRESSION,
     FACIAL_HAIR,
@@ -22,7 +23,6 @@ from kitshot.core.man_traits import (
     TEXTURES,
     ManSheet,
     drawn,
-    legacy_hair_style,
     sample_man_sheet,
 )
 from kitshot.core.man_traits import EYE_COLOUR as MAN_EYES
@@ -306,7 +306,7 @@ def test_fallbacks_are_independent_and_free_hair_ignores_all_fm_hair_inputs():
 def test_v2_bald_and_greying_project_through_existing_prompt_and_age_rules():
     from kitshot.core.kit_values import Kit
     from kitshot.core.man_prompt import anime_prompt, photo_prompt
-    from kitshot.core.man_traits import hair_reaches_ear
+    from kitshot.core.traits import hair_reaches_ear
 
     cases = [sample_man_sheet("bald", uid, 1, palette_mode="free") for uid in range(250)]
     bald = next(s for s in cases if s.appearance.base_cut == "bald")

@@ -2,8 +2,9 @@
 Pure.
 
 "My league" is the division my club's first team plays in (spec section 2). The save's own
-competition rules list each nation's divisions from the top (docs/research.md sections 23-25):
-when they place my club's league, the ladder comes from them (`league_ladder`) and my league is
+competition rules list each nation's divisions from the top. See
+docs/research/fm-save-and-data.md#embedded-save-league-rules-england-spain-italy-germany--app-reader-2026-11-21--2026-11-22.
+When the rules place my club's league, the ladder comes from them (`league_ladder`) and my league is
 its division. Otherwise there is no ladder, so nobody is in the league above or below (user,
 2026-11-22: no guess from the clubs' reputations), and my league is the domestic competition
 holding my club's first team, in a league table or a fixture, where my club plays the most
@@ -32,8 +33,9 @@ UEFA_CLUB_COMPETITIONS: Mapping[int, str] = {
     1301396: "UEFA Europa League",
     31051584: "UEFA Conference League",
 }
-"""The men's UEFA club competitions by editor ID (docs/research.md section 24): continental
-whenever my club's first team plays in their current edition."""
+"""The men's UEFA club competitions by editor ID are continental whenever my club's first
+team plays in their current edition. See docs/research/fm-save-and-data.md#mens-uefa-club-competitions-2026-11-21.
+"""
 
 COMPETITION_NAMES: Mapping[int, str] = {
     11: "Premier League",
@@ -56,8 +58,11 @@ COMPETITION_NAMES: Mapping[int, str] = {
     35010926: "3. Liga",
     **UEFA_CLUB_COMPETITIONS,
 }
-"""Names for the competitions checked by editor ID (docs/research.md sections 23-25). The save
-stores no competition names; any other competition is named by its clubs."""
+"""Names for the domestic and UEFA competitions checked by editor ID. The save stores no
+competition names; any other competition is named by its clubs. See:
+docs/research/fm-save-and-data.md#embedded-save-league-rules-england-spain-italy-germany--app-reader-2026-11-21--2026-11-22
+docs/research/fm-save-and-data.md#mens-uefa-club-competitions-2026-11-21
+"""
 
 
 def competition_name(competition_id: int) -> str | None:
@@ -150,7 +155,8 @@ def clubs_in_competitions(
     return frozenset(club for cid in competition_ids for club in by_competition.get(cid, ()))
 
 
-# --- the league ladder from the save's own rules (docs/research.md sections 23-25) ------------
+# --- the league ladder from the save's own rules -------------------------------------------
+# docs/research/fm-save-and-data.md#embedded-save-league-rules-england-spain-italy-germany--app-reader-2026-11-21--2026-11-22
 
 
 @dataclass(frozen=True, slots=True)

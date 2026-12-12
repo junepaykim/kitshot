@@ -2,7 +2,8 @@
 
 Newgens: the game gives every person it creates a unique ID above the last ID in its
 database, so the save's IDs above 2,000,000,000 split into a dense database block and a
-dense block of created people, with a large gap between them (docs/research.md).
+dense block of created people, with a large gap between them. See the Newgen boundary finding in
+docs/research/fm-save-and-data.md#initial-fmsave-0110-verification-2026-11-10--2026-11-12.
 
 Careers: a save file can be renamed, and two careers can share a manager profile, so a
 career is recognised by the people the game created for it. Their names and birth dates

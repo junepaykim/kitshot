@@ -29,8 +29,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kitshot.persistence import portrait_locks, publication
-from kitshot.persistence.db import MEDIA_ID_REPAIRS, active_career_id, transaction
+from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.image_store import mark_pictures_changed
+from kitshot.persistence.media_repairs import MEDIA_ID_REPAIRS
 from kitshot.persistence.portrait_mutation import portrait_mutation
 from kitshot.pipeline.archive_appearance import publication_render
 from kitshot.pipeline.pack_encoding import _CHUNK, published_bytes, published_pictures

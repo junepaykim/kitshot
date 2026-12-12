@@ -169,7 +169,8 @@ def test_continental_competitions_my_club_plays_in() -> None:
     assert continental_competitions(None, clubs, (), fixtures) == frozenset()
 
 
-# --- the ladder from the save's own rules (docs/research.md sections 23-25) ------------------
+# --- the ladder from the save's own rules ---------------------------------------------------
+# docs/research/fm-save-and-data.md#embedded-save-league-rules-england-spain-italy-germany--app-reader-2026-11-21--2026-11-22
 
 PL, CH, L1, L2, NL, NLNS, NLN, NLS, WSL, WSL2 = (
     11,
@@ -290,7 +291,8 @@ def test_each_gender_has_its_own_list() -> None:
     assert ladder.mine is not None and ladder.mine.competition_id == WSL and ladder.at(-1) == ()
 
 
-# --- the UEFA club competitions (docs/research.md section 24) ---------------------------------
+# --- the UEFA club competitions ------------------------------------------------------------
+# docs/research/fm-save-and-data.md#mens-uefa-club-competitions-2026-11-21
 
 UCL, UEL, UECL = 1301394, 1301396, 31051584
 

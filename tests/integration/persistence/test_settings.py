@@ -22,6 +22,7 @@ from kitshot.persistence.settings import (
     load_defaults,
     load_local,
     load_settings,
+    merge_overrides,
     picture_background,
     read_overrides,
     reset_overrides,
@@ -430,6 +431,38 @@ def test_no_local_file_and_nothing_found_leaves_the_folders_not_set(pc: dict[str
     assert s.values["paths.fm_user_dir"] == ""
     assert pc["asked"] == ["paths.fm_user_dir", "paths.fm_install_dir", "paths.fm_cloud_dir"]
     assert s.paths.fm_cloud_dir is None and s.paths.save_dirs == ()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_merge_reuses_defaults_and_the_current_overrides(
+    pc: dict[str, Any], conn: sqlite3.Connection, legacy: bool
+) -> None:
+    source = settings_module.DEFAULTS_PATH
+    if legacy:
+        _write_low_defaults(source)
+    local = pc["local"]
+    local.write_text("[paths]\ndata_dir = 'test-data'\n", encoding="utf-8")
+    stale = {"groups.z.removed": 3, "display.language": 7}
+    raw = {**LEGACY_STAFF, **stale}
+    _store(conn, raw)
+    with pytest.warns(UserWarning, match="ignoring stored setting"):
+        current = load_settings(conn, source)
+    pc["asked"].clear()
+
+    with pytest.warns(UserWarning, match="ignoring stored setting") as warnings:
+        merged = merge_overrides(conn, {"display.theme": "dark"}, source)
+
+    assert pc["asked"] == list(settings_module.DETECTED_KEYS)
+    assert len(warnings) == len(stale)
+    assert all(sum(repr(key) in str(warning.message) for warning in warnings) == 1 for key in stale)
+    assert merged.values == dict(current.values) | {"display.theme": "dark"}
+    assert merged.values["age.staff.W11"] == merged.values["age.staff.W12"] == "-"
+    assert merged.render.tagger_keep_on_gpu is not legacy
+    assert merged.overridden == frozenset({*LEGACY_STAFF, "display.theme"})
+    assert merged.paths.origins == current.paths.origins
+    assert merged.paths.origins["paths.data_dir"] == str(local)
+    assert merged.defaults_path == current.defaults_path == source
+    assert read_overrides(conn) == raw
 
 
 def test_folders_found_on_this_pc(pc: dict[str, Any]) -> None:

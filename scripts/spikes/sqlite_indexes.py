@@ -43,7 +43,6 @@ REPEATS = 7
 class Variant:
     name: str
     indexes: tuple[str, ...] = ()
-    review_rewrite: bool = False
     deferred_page: bool = False
     """The page's order and window first, over the players table and the joins its filter
     and order need; the page's other joins and the latest job only for those rows."""
@@ -71,10 +70,8 @@ VARIANTS = (
     Variant("rank index without scope", (CANDIDATE_RANK_NO_SCOPE,)),
     Variant("club index", (CANDIDATE_CLUB,)),
     Variant("jobs partial index", (CANDIDATE_JOBS_LATEST,)),
-    Variant("review rewrite", review_rewrite=True),
-    Variant("rank + club + review rewrite", (CANDIDATE_RANK, CANDIDATE_CLUB), True),
+    Variant("rank + club indexes", (CANDIDATE_RANK, CANDIDATE_CLUB)),
     Variant("deferred page", deferred_page=True),
-    Variant("deferred page + review rewrite", review_rewrite=True, deferred_page=True),
 )
 
 
@@ -128,24 +125,10 @@ def filters(conn: sqlite3.Connection, career_id: int) -> dict[str, PlayerFilter]
     }
 
 
-REVIEW_IN = (
-    "(p.career_id, p.unique_id) IN (SELECT j.career_id, j.unique_id FROM jobs j"
-    " WHERE j.status = 'failed' AND j.id = (SELECT MAX(jj.id) FROM jobs jj"
-    " WHERE jj.career_id = j.career_id AND jj.unique_id = j.unique_id"
-    " AND jj.status != 'cancelled'))"
-)
-"""The Review filter as a lookup in the jobs table: not correlated with the player row, so
-SQLite builds the list once instead of asking the jobs for every player."""
-
-
-def player_sql(
-    f: PlayerFilter, career_id: int, rewrite: bool, deferred: bool
-) -> tuple[str, str, list[Any]]:
+def player_sql(f: PlayerFilter, career_id: int, deferred: bool) -> tuple[str, str, list[Any]]:
     """Build the count and page using the roster's filters and columns. The count's parameters
     (the career first); the page's are those, then the window, then (deferred) the career."""
     where, args = player_queries._where(f, career_id)
-    if rewrite:
-        where = where.replace(f"{player_queries._LATEST_JOB} = 'failed'", REVIEW_IN)
     count = f"SELECT COUNT(*){player_queries._count_from(where)} WHERE {where}"
     order = f"{player_queries.SORTS[f.sort]}, p.unique_id"
     select = player_queries._COLUMNS + player_queries._FROM
@@ -183,7 +166,7 @@ def copy_db(source: Path, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     for suffix in ("", "-wal", "-shm"):
         Path(f"{dest}{suffix}").unlink(missing_ok=True)
-    src = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    src = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
     dst = sqlite3.connect(dest)
     try:
         src.backup(dst)
@@ -237,22 +220,27 @@ def add_job_history(path: Path, career_id: int, n_jobs: int, seed: int = 7) -> d
     return counts
 
 
-def index_sizes(conn: sqlite3.Connection, names: list[str]) -> dict[str, int]:
+def index_sizes(conn: sqlite3.Connection, names: list[str]) -> dict[str, int] | None:
     if not names:
         return {}
     marks = ", ".join("?" * len(names))
-    return {
-        name: size
-        for name, size in conn.execute(
-            f"SELECT name, SUM(pgsize) FROM dbstat WHERE name IN ({marks}) GROUP BY name", names
-        )
-    }
+    try:
+        return {
+            name: size
+            for name, size in conn.execute(
+                f"SELECT name, SUM(pgsize) FROM dbstat WHERE name IN ({marks}) GROUP BY name", names
+            )
+        }
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "no such table: dbstat":
+            raise
+        return None  # Some SQLite builds omit the dbstat virtual table.
 
 
 def write_costs(conn: sqlite3.Connection, career_id: int) -> dict[str, float]:
     """A re-sync's player writes (the sync's own upsert, same values) and the classification's
     group update, each in a transaction that is rolled back."""
-    from kitshot.pipeline.sync import _PLAYER_COLUMNS, _UPSERT_PLAYER
+    from kitshot.pipeline.sync_ingest import _PLAYER_COLUMNS, _UPSERT_PLAYER
 
     cols = ", ".join(_PLAYER_COLUMNS)
     rows = conn.execute(f"SELECT {cols} FROM players WHERE career_id = ?", (career_id,)).fetchall()
@@ -324,9 +312,7 @@ def run_variant(source: Path, work: Path, variant: Variant, career_id: int) -> d
         "other": {},
     }
     for label, f in filters(conn, career_id).items():
-        count_sql, page_sql, args = player_sql(
-            f, career_id, variant.review_rewrite, variant.deferred_page
-        )
+        count_sql, page_sql, args = player_sql(f, career_id, variant.deferred_page)
         count_args = args
         page_args = [*args, PER_PAGE, (f.page - 1) * PER_PAGE]
         if variant.deferred_page:
@@ -359,7 +345,12 @@ def main() -> int:
     parser.add_argument("--work", type=Path, required=True, help="folder for the copies")
     parser.add_argument("--career", type=int, help="career id (default: the most players)")
     parser.add_argument("--jobs", type=int, default=0, help="made-up jobs to add to the copy")
-    parser.add_argument("--only", action="append", help="run only these variants")
+    parser.add_argument(
+        "--only",
+        action="append",
+        choices=[v.name for v in VARIANTS],
+        help="run only these variants",
+    )
     parser.add_argument("--out", type=Path, help="write the results here as JSON")
     args = parser.parse_args()
 
@@ -405,7 +396,8 @@ def main() -> int:
             )
         for label, q in r["other"].items():
             print(f"  {label:<20} {q['ms']:8.2f} ms")
-        print(f"  writes {r['writes_ms']}  sizes {r['index_bytes']}  create {r['create_ms']}")
+        sizes = r["index_bytes"] if r["index_bytes"] is not None else "n/a"
+        print(f"  writes {r['writes_ms']}  sizes {sizes}  create {r['create_ms']}")
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(results, indent=1), encoding="utf-8")

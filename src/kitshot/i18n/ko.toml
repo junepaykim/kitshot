@@ -64,11 +64,9 @@ reveal = "업데이트 다시 보기"
 
 [common]
 close = "닫기"
-group = "{group} 그룹"
 unknown = "알 수 없음"
 none = "없음"
 free_agent = "자유 계약"
-info = "설명 보기"
 yes = "예"
 
 [col]
@@ -78,7 +76,6 @@ age = "나이"
 club = "구단"
 job = "작업"
 group = "그룹"
-order = "순서"
 why = "설명"
 origin = "구분"
 picture = "그림"
@@ -150,7 +147,6 @@ no_photo_title = "FM27에서 실루엣으로 보입니다"
 pin = "고정: {pin}"
 pinned_to = "고정: {pin}"
 tracked = "연동"
-reference = "참고 그림"
 
 [tag.media]
 journalist = "기자"
@@ -192,7 +188,6 @@ choose = "<a href=\"/#setup\">대시보드에서 지정하세요</a>."
 models = "아직 모델을 내려받지 않았습니다({size}). <a href=\"/#setup\">대시보드에서 내려받으세요</a>."
 
 [setup.folder]
-title = "준비: FM27 폴더"
 gone = "FM27 폴더(<code>{folder}</code>)가 없어졌습니다. 지금 위치를 지정하세요."
 missing = "FM27 폴더를 찾지 못했습니다. <code>games</code>와 <code>graphics</code> 폴더가 있는 곳으로, 보통 <code>Documents\\Sports Interactive\\Football Manager 27</code>입니다."
 aria = "FM27 폴더"
@@ -202,7 +197,6 @@ browse_title = "이 PC에서 폴더 선택 창을 엽니다"
 no_browse = "여기서는 찾아보기를 쓸 수 없으니 경로를 직접 입력하세요."
 
 [setup.models]
-title = "준비: 모델"
 file = "파일 {index:,}/{files:,} 내려받는 중: <code>{name}</code>"
 starting = "내려받기 준비 중"
 progress = "{percent}% · {done} / {total}"
@@ -213,7 +207,6 @@ saved_in = "저장 위치"
 free = "남은 공간"
 no_space = "공간이 부족합니다. {size}에 여유 1 GB가 더 필요합니다."
 download = "{size} 내려받기"
-done = "모델을 모두 받았습니다."
 
 [setup.model_folder]
 aria = "모델 파일 폴더"
@@ -1669,7 +1662,6 @@ copying = "복사하는 중…"
 details = "자세히"
 sync = "세이브를 읽지 못했습니다"
 download = "내려받기가 멈췄습니다"
-publish = "그림을 FM27에 적용하지 못했습니다"
 
 [problem.link]
 log = "기록 보기"
@@ -1914,7 +1906,6 @@ toggle_running = "지금 생성 중입니다. 끝난 뒤 변경하세요"
 toggle_custom = "먼저 커스텀 사진을 해제하세요"
 action_group = "그룹"
 action_auto = "자동으로"
-action_more = "추가 작업"
 tag_loaned_out = "임대 중"
 tag_loaned_to = "{club} 임대"
 tag_alumni_club = "{club} 소속"
@@ -1927,8 +1918,6 @@ state_manual_only = "선택한 선수만"
 state_no_picture = "그림 없음"
 empty_tab = "조건에 맞는 구단 구성원이 없습니다."
 total = "{count:,}명"
-col_apply = "적용"
-col_actions = "작업"
 
 [club.tab]
 all = "전체"

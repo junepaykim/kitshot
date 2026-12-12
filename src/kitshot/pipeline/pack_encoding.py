@@ -73,8 +73,9 @@ def published_pictures(
     58 real masters, 99.98% of channel values were within one level of Pillow's (fixed-point
     rounding), and a few pixels on hard edges differed by up to 15, because the Rust resize
     runs its vertical pass before the horizontal one and so clips Lanczos's overshoot at a
-    different stage (docs/research.md). The quality and content checks look at the master,
-    not at this copy.
+    different stage. The 12-master pixel comparison is in
+    docs/research/windows-and-runtime.md#cpu-time-and-the-rust-extension-2026-11-12-wheels-2026-11-14--2026-11-15.
+    The quality and content checks look at the master, not at this copy.
     """
     shaped = [(item[0], item[1], ASPECTS[item[2] if len(item) > 2 else "3:4"]) for item in items]
     if not rust or native.ext is None:

@@ -1,7 +1,7 @@
 """Settings: defaults from config/default.toml, overrides from the state database.
 
 Read settings only through `load_settings`. The UI saves through `settings_history`.
-The content rule (docs/spec.md section 3) is code, not a setting, and has no key here.
+The fixed content rule in docs/spec/portraits.md#content-rule has no setting here.
 """
 
 from __future__ import annotations
@@ -13,12 +13,14 @@ import warnings
 from collections.abc import Mapping
 from contextlib import nullcontext
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
 from kitshot.core.age import AGE_LIMITS, NOT_USED, TABLES, WORDINGS, spread_table
+from kitshot.core.body import BodyThresholds
 from kitshot.core.cutoffs import LEAGUE_CELLS, OFF, OTHER_CELLS
 from kitshot.core.presets import QUALITY
 from kitshot.core.settings_values import (
@@ -68,7 +70,7 @@ from kitshot.core.settings_values import (
     StyleSettings,
     UpdateSettings,
 )
-from kitshot.core.traits import BANNABLE, BodyThresholds
+from kitshot.core.traits import BANNABLE
 from kitshot.locations import CONFIG_DIR, PROJECT_ROOT
 from kitshot.persistence.db import check_database_path, transaction
 from kitshot.persistence.settings_store import write_overrides
@@ -643,43 +645,105 @@ def picture_background(conn: sqlite3.Connection, defaults_path: Path | None = No
     return _one_of(values, key, PICTURE_BACKGROUNDS)
 
 
-def load_settings_values(
-    conn: sqlite3.Connection | None = None, defaults_path: Path | None = None
-) -> tuple[dict[str, Any], frozenset[str], dict[str, str]]:
-    """Return merged values, overridden keys and path origins for `build_settings`.
+@dataclass(frozen=True, slots=True)
+class SettingsInputs:
+    """The defaults and stored rows captured for one settings operation."""
 
-    Skip stale keys and types. Range and cross-field checks happen in `build_settings`,
-    so history can still describe a combination made invalid by a changed defaults file.
-    """
-    defaults, origins, explicit_tagger = _load_defaults(defaults_path)
-    merged = dict(defaults)
-    overridden: set[str] = set()
-    if conn is not None:
-        for key, value in read_overrides(conn).items():
+    defaults: dict[str, Any]
+    origins: dict[str, str]
+    explicit_tagger: bool
+    raw_overrides: dict[str, Any]
+    defaults_path: Path
+
+    def merged_values(self) -> tuple[dict[str, Any], frozenset[str], dict[str, str]]:
+        """Merge accepted overrides with the defaults before range and cross-field checks."""
+        merged = dict(self.defaults)
+        overridden: set[str] = set()
+        for key, value in self.raw_overrides.items():
             try:
-                merged[key] = check_override(key, value, defaults)
+                merged[key] = check_override(key, value, self.defaults)
             except SettingsError as exc:
                 if key == "style.palette_mode":
                     raise  # An invalid identity policy must not silently become faithful.
                 warnings.warn(f"ignoring stored setting: {exc}", stacklevel=2)
                 continue
             overridden.add(key)
-    if _TAGGER not in overridden:
-        merged[_TAGGER] = _tagger_default(merged, defaults if explicit_tagger else None)
-    _fit_newer_looks(merged, overridden)
-    return merged, frozenset(overridden), origins
+        if _TAGGER not in overridden:
+            merged[_TAGGER] = _tagger_default(
+                merged, self.defaults if self.explicit_tagger else None
+            )
+        _fit_newer_looks(merged, overridden)
+        return merged, frozenset(overridden), self.origins
+
+    def build(self) -> Settings:
+        """Validate the effective settings from the captured inputs."""
+        return build_settings(*self.merged_values(), defaults_path=self.defaults_path)
+
+    def plan_overrides(
+        self,
+        changes: Mapping[str, Any],
+        *,
+        current: Settings | None = None,
+        keep_defaults: bool = False,
+    ) -> tuple[Settings, dict[str, Any]]:
+        """Validate an edit and return the settings and rows to write.
+
+        If supplied, current must have been built from these inputs.
+        """
+        defaults = self.defaults
+        for key, value in changes.items():
+            check_override(key, value, defaults)
+        if current is None:
+            current = self.build()
+        merged = {**current.values, **changes}
+        overridden = set(current.overridden) | set(changes)
+        if not keep_defaults:
+            overridden -= {
+                k for k, v in changes.items() if v == defaults[k] and type(v) is type(defaults[k])
+            }
+        if merged[_TAGGER] != _tagger_default(merged, defaults if self.explicit_tagger else None):
+            # An edit can cross an old preset boundary. Preserve the switch the user sees
+            # unless they changed it too, even when that means storing the TOML default.
+            overridden.add(_TAGGER)
+        elif not keep_defaults and _TAGGER in changes:
+            overridden.discard(_TAGGER)
+        write_keys = changes.keys() | (current.overridden ^ overridden)
+        writes = {key: merged[key] if key in overridden else None for key in write_keys}
+        applied = build_settings(
+            merged, frozenset(overridden), self.origins, defaults_path=self.defaults_path
+        )
+        return applied, writes
+
+
+def read_settings_inputs(
+    conn: sqlite3.Connection | None = None, defaults_path: Path | None = None
+) -> SettingsInputs:
+    """Read defaults, folder origins, tagger metadata and raw overrides once."""
+    source = defaults_path or DEFAULTS_PATH
+    defaults, origins, explicit_tagger = _load_defaults(defaults_path)
+    raw_overrides = read_overrides(conn) if conn is not None else {}
+    # Resolve directory links before '..', but keep local.toml beside a linked TOML.
+    return SettingsInputs(
+        defaults, origins, explicit_tagger, raw_overrides, source.parent.resolve() / source.name
+    )
+
+
+def load_settings_values(
+    conn: sqlite3.Connection | None = None, defaults_path: Path | None = None
+) -> tuple[dict[str, Any], frozenset[str], dict[str, str]]:
+    """Return merged values, overridden keys and path origins for build_settings.
+
+    Skip stale keys and types. Range and cross-field checks happen in build_settings,
+    so history can still describe a combination made invalid by a changed defaults file.
+    """
+    return read_settings_inputs(conn, defaults_path).merged_values()
 
 
 def load_settings(
     conn: sqlite3.Connection | None = None, defaults_path: Path | None = None
 ) -> Settings:
     """Load and validate defaults plus any database overrides."""
-    source = defaults_path or DEFAULTS_PATH
-    return build_settings(
-        *load_settings_values(conn, defaults_path),
-        # Resolve directory links before '..', but keep local.toml beside a linked TOML.
-        defaults_path=source.parent.resolve() / source.name,
-    )
+    return read_settings_inputs(conn, defaults_path).build()
 
 
 def _fit_newer_looks(values: dict[str, Any], overridden: set[str]) -> None:
@@ -752,40 +816,11 @@ def is_fixed(key: str) -> bool:
     return key.startswith(_FIXED_PREFIXES)
 
 
-def _plan_overrides(
-    conn: sqlite3.Connection,
-    changes: Mapping[str, Any],
-    defaults_path: Path | None,
-    keep_defaults: bool,
-) -> tuple[Settings, dict[str, Any]]:
-    defaults, _, explicit_tagger = _load_defaults(defaults_path)
-    for key, value in changes.items():
-        check_override(key, value, defaults)
-    current = load_settings(conn, defaults_path)
-    merged = {**current.values, **changes}
-    overridden = set(current.overridden) | set(changes)
-    if not keep_defaults:
-        overridden -= {
-            k for k, v in changes.items() if v == defaults[k] and type(v) is type(defaults[k])
-        }
-    if merged[_TAGGER] != _tagger_default(merged, defaults if explicit_tagger else None):
-        # An edit can cross an old preset boundary. Preserve the switch the user sees
-        # unless they changed it too, even when that means storing the TOML default.
-        overridden.add(_TAGGER)
-    elif not keep_defaults and _TAGGER in changes:
-        overridden.discard(_TAGGER)
-    write_keys = changes.keys() | (current.overridden ^ overridden)
-    writes = {key: merged[key] if key in overridden else None for key in write_keys}
-    return build_settings(
-        merged, frozenset(overridden), current.paths.origins, defaults_path=current.defaults_path
-    ), writes
-
-
 def merge_overrides(
     conn: sqlite3.Connection, changes: Mapping[str, Any], defaults_path: Path | None = None
 ) -> Settings:
     """The validated settings that storing the changes together would give."""
-    settings, _ = _plan_overrides(conn, changes, defaults_path, keep_defaults=False)
+    settings, _ = read_settings_inputs(conn, defaults_path).plan_overrides(changes)
     return settings
 
 
@@ -796,7 +831,8 @@ def _save_overrides(
     keep_defaults: bool,
 ) -> Settings:
     with nullcontext() if conn.in_transaction else transaction(conn):
-        result, writes = _plan_overrides(conn, changes, defaults_path, keep_defaults)
+        inputs = read_settings_inputs(conn, defaults_path)
+        result, writes = inputs.plan_overrides(changes, keep_defaults=keep_defaults)
         write_overrides(conn, writes, updated_at=datetime.now(UTC).isoformat())
     return result
 

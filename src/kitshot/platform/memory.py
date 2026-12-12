@@ -14,7 +14,9 @@ def release_free_memory() -> bool:
     glibc keeps freed memory for reuse: after Z-Image-Turbo was closed, 7.8 of its 8.6 GiB of
     private memory stayed with the process, 1.4 GiB after a trim; an encode trip that moves
     the transformer through system memory left 4.4 GiB behind the same way
-    (docs/research.md section 20). Windows' heap is not measured yet.
+    in the original measurements. For the model-switching trim results, see
+    docs/research/graphics-and-models.md#production-renderers-downloads--per-model-presets-phase-15b15k-2026-11-20--2026-11-21.
+    Windows' heap is not measured yet.
     """
     if not sys.platform.startswith("linux"):
         return False

@@ -1,5 +1,6 @@
 # AGENT INVARIANT: Do not weaken or bypass these assertions to make implementation changes pass without explicit user approval.
-"""Guards config/default.toml: it must parse and stay consistent with docs/spec.md."""
+"""Check that config/default.toml parses and follows the domain specifications listed in
+docs/spec/README.md#domain-documents."""
 
 import tomllib
 

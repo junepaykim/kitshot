@@ -87,9 +87,11 @@ def test_nf4_linear_packs_two_codes_per_byte_and_rebuilds_code_values_exactly() 
 
 
 def test_nf4_linear_error_stays_within_four_bits() -> None:
-    """Normal-distributed weights, like a transformer's, lose about 9% to NF4 (docs/research.md
-    section 20: 9.2-10.3% on Z-Image-Turbo's layers), against about 1% for INT8. A group's
-    absmax is its own, so a loud output channel costs the others nothing."""
+    """Normal-distributed weights, like a transformer's, lose about 9% to NF4, against about
+    1% for INT8. The bake-off recorded 9.2-10.3% on Z-Image-Turbo's layers:
+    docs/research/graphics-and-models.md#bake-off-realistic-2026-11-19.
+    A group's absmax is its own, so a loud output channel costs the others nothing.
+    """
     torch.manual_seed(2)
     lin = torch.nn.Linear(8 * NF4_GROUP, 64)
     with torch.no_grad():

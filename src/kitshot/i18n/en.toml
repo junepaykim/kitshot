@@ -64,11 +64,9 @@ reveal = "Show the update again"
 
 [common]
 close = "Close"
-group = "{group} group"
 unknown = "unknown"
 none = "none"
 free_agent = "free agent"
-info = "More about this"
 yes = "yes"
 
 [col]
@@ -78,7 +76,6 @@ age = "Age"
 club = "Club"
 job = "Job"
 group = "Group"
-order = "Order"
 why = "Why"
 origin = "Origin"
 picture = "Picture"
@@ -150,7 +147,6 @@ no_photo_title = "FM27 shows a silhouette"
 pin = "pinned: {pin}"
 pinned_to = "pinned: {pin}"
 tracked = "auto-update"
-reference = "reference picture"
 
 [tag.media]
 journalist = "journalist"
@@ -192,7 +188,6 @@ choose = "<a href=\"/#setup\">Choose it on the dashboard</a>."
 models = "the models are not downloaded yet ({size}). <a href=\"/#setup\">Download them on the dashboard</a>."
 
 [setup.folder]
-title = "Set up: FM27's folder"
 gone = "FM27's folder was <code>{folder}</code>, and it is not there any more. Choose where it is now."
 missing = "Kitshot could not find FM27's folder. It holds the <code>games</code> and <code>graphics</code> folders, usually <code>Documents\\Sports Interactive\\Football Manager 27</code>."
 aria = "FM27's folder"
@@ -202,7 +197,6 @@ browse_title = "Opens a folder window on this PC"
 no_browse = "Type or paste the folder: Browse cannot open a window from here."
 
 [setup.models]
-title = "Set up: the models"
 file = "Downloading file {index:,} of {files:,}: <code>{name}</code>"
 starting = "Downloading: starting"
 progress = "{percent}% · {done} of {total}"
@@ -213,7 +207,6 @@ saved_in = "Saved in"
 free = "Free space there"
 no_space = "Not enough free space: {size} and 1 GB to spare are needed there."
 download = "Download {size}"
-done = "The models are downloaded."
 
 [setup.model_folder]
 aria = "Folder for the model files"
@@ -1670,7 +1663,6 @@ copying = "Copying…"
 details = "Technical details"
 sync = "The save could not be read"
 download = "The download stopped"
-publish = "The pictures could not be put into FM27"
 
 [problem.link]
 log = "Open the log"
@@ -1915,7 +1907,6 @@ toggle_running = "Generating right now — wait until finished"
 toggle_custom = "Remove the custom photo first"
 action_group = "Group"
 action_auto = "Reset to auto"
-action_more = "More actions"
 tag_loaned_out = "Loaned out"
 tag_loaned_to = "Loaned to {club}"
 tag_alumni_club = "At {club}"
@@ -1928,8 +1919,6 @@ state_manual_only = "Manual only"
 state_no_picture = "No picture"
 empty_tab = "No club members match these filters."
 total = { one = "{count:,} member", other = "{count:,} members" }
-col_apply = "Apply"
-col_actions = "Actions"
 
 [club.tab]
 all = "All"

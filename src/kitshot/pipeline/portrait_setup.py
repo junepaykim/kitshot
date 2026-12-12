@@ -14,7 +14,7 @@ from kitshot.core.face_structure import structure_cues, structure_tags
 from kitshot.core.job_records import Career, Job
 from kitshot.core.kit_values import HELD_PROPS, Kit, KitSource, KitTable, prop_visible
 from kitshot.core.man_prompt import grey_hair_override
-from kitshot.core.man_traits import ManSheet, hair_reaches_ear
+from kitshot.core.man_traits import ManSheet
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.prompt import (
     Prompt,
@@ -63,6 +63,7 @@ from kitshot.core.traits import (
     CharacterSheet,
     derive_seed,
     effective_palette_mode,
+    hair_reaches_ear,
     personality_from_json,
     pick_pose,
     visible_glasses,

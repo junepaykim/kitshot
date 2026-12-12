@@ -4,9 +4,10 @@
 (`kitshot hardware --json` in a child), keeping torch out of the server.
 Presets set candidates, detail size, VAE tiling, SDXL UNet offloading and tagger residency.
 
-The RTX 4080 measurements (docs/research.md section 12) put reference redraws at 7.70,
-6.66 and 5.00 GiB for high, medium and low, with about 3 GB held by Windows. The defaults
-therefore target 12 GB or more. Medium targets 10–11 GB and Memory saver targets 8–9 GB.
+The RTX 4080 preset measurements put reference redraws at 7.70, 6.66 and 5.00 GiB for high,
+medium and low, with about 3 GB held by Windows. See
+docs/research/graphics-and-models.md#hardware-presets-preset-memory-2026-11-16-low_6gb-2026-11-29.
+The defaults therefore target 12 GB or more. Medium targets 10–11 GB and Memory saver targets 8–9 GB.
 6–7 GB cards get the Low preset targeting 6 GB on SDXL. Z-Image-Turbo already moves its
 transformer off the card during text encoding and needs about 5.9 GiB for rendering alone
 (research section 20). No CUDA card means no changes.

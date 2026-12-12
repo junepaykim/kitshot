@@ -8,7 +8,8 @@ as a control: the load must then fail.
 
     uv run --no-sync python scripts/spikes/model_file_lists.py [MODEL ...] [--drop REPO/FILE]
 
-Exit 0 when every model named (default: all) loaded. Phase 15e, docs/research.md section 20.
+Exit 0 when every model named (default: all) loaded. The Phase 15e download-list checks are in
+docs/research/graphics-and-models.md#production-renderers-downloads--per-model-presets-phase-15b15k-2026-11-20--2026-11-21.
 """
 
 from __future__ import annotations

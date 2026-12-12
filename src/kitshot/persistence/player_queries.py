@@ -2,7 +2,8 @@
 
 The page query selects the matching IDs using only the joins needed for filtering and
 ordering. It fetches full rows for those IDs. The Review and club-name filters each use
-a single lookup across the roster. See docs/research.md for the index measurements.
+a single lookup across the roster. The index measurements are in
+docs/research/windows-and-runtime.md#sqlite-queries-after-phase-12-2026-11-17.
 """
 
 from __future__ import annotations
@@ -155,11 +156,6 @@ def kit_check_clubs(conn: sqlite3.Connection, career_id: int) -> tuple[set[int],
     ).fetchall()
     ranked = {club for club, rank, _ in rows if rank}
     return ranked, {club for club, _, custom in rows if custom}
-
-
-def kit_candidate_clubs(conn: sqlite3.Connection, career_id: int) -> set[int]:
-    """Current clubs with a portrait that might qualify for an improved kit."""
-    return kit_check_clubs(conn, career_id)[0]
 
 
 def _kit_args(kit_ranks: KitRanks) -> tuple[str, str, str, str]:

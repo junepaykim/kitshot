@@ -8,7 +8,7 @@ import sqlite3
 
 from kitshot.core.retention import RETENTION_GRACE_SECONDS, CleanupAction
 from kitshot.persistence import publication
-from kitshot.persistence.db import MEDIA_ID_REPAIRS
+from kitshot.persistence.media_repairs import MEDIA_ID_REPAIRS
 from kitshot.persistence.portrait_versions import seed_image_floor
 
 # Keep this order for delete-v1 fingerprints written by earlier workers.

@@ -7,6 +7,7 @@ import pytest
 from factories import PLAIN_PERSONALITY
 
 from kitshot.core import traits
+from kitshot.core.body import BodyThresholds, build_class, height_class
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.records import Personality
 from kitshot.core.traits import (
@@ -14,11 +15,8 @@ from kitshot.core.traits import (
     FIELDS,
     LEANS,
     POSE,
-    BodyThresholds,
     CharacterSheet,
-    build_class,
     eyes_drawn_round,
-    height_class,
     personality_from_json,
     personality_leans,
     personality_to_json,

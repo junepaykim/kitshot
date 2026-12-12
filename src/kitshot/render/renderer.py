@@ -68,8 +68,10 @@ REALVIS = SdxlModel(
     vae_upcast_off=True,
     vae_tile=512,
 )
-"""RealVisXL V5.0 (run `realistic`, docs/research.md section 20). Its card recommends DPM++ SDE
-Karras at 30+ steps, which needs torchsde; DPM++ 2M SDE Karras is the nearest built-in sampler.
+"""RealVisXL V5.0, benchmarked in the `realistic` bake-off:
+docs/research/graphics-and-models.md#bake-off-realistic-2026-11-19.
+Its card recommends DPM++ SDE Karras at 30+ steps, which needs torchsde;
+DPM++ 2M SDE Karras is the nearest built-in sampler.
 Its VAE is byte-identical to Animagine's fp16-fix VAE, so it decodes in fp16 too, and in tiles
 Animagine's size, 512 pixels (Phase 15i: its config's 1024 left the low preset 0.9 GiB above
 Animagine's)."""
@@ -424,7 +426,8 @@ class SdxlRenderer:
 
         The image encoder (ViT-H, 1.3 GB) is needed once per job, to embed the reference, so
         it waits in system memory in between: with it on the card, a detail pass reached
-        12.9 GiB of the 16 GB that Windows also uses (docs/research.md section 5).
+        12.9 GiB of the 16 GB that Windows also uses. The offloading comparison is in
+        docs/research/graphics-and-models.md#faster-inference--offloading-inference-2026-11-11.
         """
         unet = self.pipe.unet
         plain_processors = dict(unet.attn_processors)
@@ -540,8 +543,9 @@ class SdxlRenderer:
 
         GeForce cards run fp16 tensor cores at half rate when they accumulate in fp32,
         PyTorch's default: one UNet call goes from 184 to 145 ms, and the noise prediction
-        moves less than bf16 would move it (docs/research.md, run `inference`). The flag is
-        process-wide, so it is set only around the pipeline: the text encoders, the
+        moves less than bf16 would move it (run `inference`, scripts/spikes/inference_test.py and
+        docs/research/graphics-and-models.md#faster-inference--offloading-inference-2026-11-11).
+        The flag is process-wide, so it is set only around the pipeline: the text encoders, the
         IP-Adapter image encoder and the tagger keep fp32 accumulation. With
         `fp16_accumulation` off or on a HIP build, keep the backend's default.
         """

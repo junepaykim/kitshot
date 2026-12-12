@@ -2,7 +2,7 @@
 
 from collections.abc import Collection, Iterable
 
-from kitshot.core import man_prompt, man_traits, prompt, woman_photo
+from kitshot.core import hair_catalog, man_prompt, man_traits, prompt, woman_photo
 from kitshot.core.fm_palette import fm_hair_shade, fm_skin_code
 from kitshot.core.kit_values import COLOURS, Kit
 from kitshot.core.manager_studio import (
@@ -197,15 +197,15 @@ def _v2_appearance(
         features.append(eye_words["iris_effect"])
     features.extend(eye_words[axis] for axis in ("pupil_shape", "sanpaku") if axis in eye_words)
     hair = prompt.drawn_appearance(identity, photo=photo, male=male)
-    details = [man_traits.BASE_CUTS[hair.base_cut].words]
+    details = [hair_catalog.BASE_CUTS[hair.base_cut].words]
     if hair.base_cut != "bald":
         ornament = prompt.effective_hair_detail(hair, banned_traits)
         if ornament != "none":
-            details.append(man_traits.HAIR_DETAILS[ornament])
-        details.append(man_traits.hair_texture(hair.texture))
-        bare = hair.fringe in man_traits.BARE_HAIRLINES
-        if not (bare and hair.base_cut in man_traits.FULL_SILHOUETTE_CUTS):
-            details.append(man_traits.HAIR_FRINGES[hair.fringe])
+            details.append(hair_catalog.HAIR_DETAILS[ornament])
+        details.append(hair_catalog.hair_texture(hair.texture))
+        bare = hair.fringe in hair_catalog.BARE_HAIRLINES
+        if not (bare and hair.base_cut in hair_catalog.FULL_SILHOUETTE_CUTS):
+            details.append(hair_catalog.HAIR_FRINGES[hair.fringe])
     features.extend(detail.photo if grounded else detail.illustration for detail in details)
     features.append(eye_words["eye_shape"])
     lead = "He has " if male else "She has "

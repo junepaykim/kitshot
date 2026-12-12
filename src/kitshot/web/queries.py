@@ -585,25 +585,29 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
     """Players whose latest job failed its checks and who are not pinned to never, with the best
     rejected try if kept, and players whose current picture was sent to Review (`flagged`,
     when; Phase 17m). Newest first: by the job's last change or the time it was sent."""
-    flagged = dict(
-        conn.execute(
-            "SELECT unique_id, flagged_at FROM images WHERE career_id = ?"
-            " AND flagged_at IS NOT NULL AND is_current = 1 AND storage_state!='purged'",
-            (career_id,),
-        ).fetchall()
-    )
+    # A flag survives a missing master path; the comparison needs a viewable picture.
     rows = conn.execute(
         "SELECT j.id AS job_id, j.unique_id, j.kind, j.manual, j.group_name, j.error, j.updated_at,"
-        " p.name, p.age, p.in_scope, p.present, p.pin, c.name AS club FROM jobs j"
+        " p.name, p.age, p.in_scope, p.present, p.pin, c.name AS club, cur.flagged_at AS flagged,"
+        " CASE WHEN cur.master_path IS NOT NULL THEN cur.id END AS current_id,"
+        " rejected.id AS rejected_id, rejected.check_result AS rejected_check FROM jobs j"
         " JOIN players p ON p.career_id = j.career_id AND p.unique_id = j.unique_id"
         " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
+        " LEFT JOIN images cur ON cur.career_id = j.career_id AND cur.unique_id = j.unique_id"
+        " AND cur.is_current = 1 AND cur.storage_state!='purged'"
+        " LEFT JOIN images rejected ON rejected.id = ("
+        " SELECT i.id FROM images i WHERE i.career_id = j.career_id AND i.unique_id = j.unique_id"
+        " AND i.is_current = 0 AND i.storage_state='full' AND i.master_path GLOB '*-rejected.png'"
+        " AND NOT EXISTS (SELECT 1 FROM portrait_retention_owners o"
+        " WHERE o.id=i.retention_owner AND o.current_identity=0) ORDER BY i.version DESC LIMIT 1)"
         f" WHERE {_review_where()}",
         (career_id,),
     ).fetchall()
     sent = conn.execute(
         "SELECT NULL AS job_id, i.unique_id, NULL AS kind, NULL AS manual, i.group_name, NULL AS error,"
-        " i.flagged_at AS updated_at, p.name, p.age, p.in_scope, p.present, p.pin,"
-        " c.name AS club FROM images i"
+        " i.flagged_at AS updated_at, p.name, p.age, p.in_scope, p.present, p.pin, c.name AS club,"
+        " i.flagged_at AS flagged, CASE WHEN i.master_path IS NOT NULL THEN i.id END AS current_id,"
+        " NULL AS rejected_id, NULL AS rejected_check FROM images i"
         " JOIN players p ON p.career_id = i.career_id AND p.unique_id = i.unique_id"
         " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
         f" WHERE {_flagged_where()}",
@@ -614,24 +618,13 @@ def review_items(conn: sqlite3.Connection, career_id: int) -> list[dict[str, Any
     for r in [*rows, *(r for r in sent if r["unique_id"] not in failed)]:
         item = dict(r)
         item["display_kind"] = display_job_kind(r["kind"], r["manual"])
-        item["flagged"] = flagged.get(r["unique_id"])
-        image = None
-        if r["job_id"] is not None:
-            image = conn.execute(
-                "SELECT id, check_result FROM images i"
-                " WHERE career_id = ? AND unique_id = ? AND is_current = 0"
-                " AND storage_state='full' AND master_path GLOB '*-rejected.png'"
-                " AND NOT EXISTS (SELECT 1 FROM portrait_retention_owners o"
-                " WHERE o.id=i.retention_owner AND o.current_identity=0) ORDER BY version DESC LIMIT 1",
-                (career_id, r["unique_id"]),
-            ).fetchone()
+        rejected_id = item.pop("rejected_id")
+        rejected_check = item.pop("rejected_check")
         item["image"] = (
-            {"id": image["id"], "check": image_checks.json_record(image["check_result"]) or {}}
-            if image is not None
+            {"id": rejected_id, "check": image_checks.json_record(rejected_check) or {}}
+            if rejected_id is not None
             else None
         )
-        # What FM27 shows now, to compare the candidates with (Phase 12i).
-        item["current_id"] = current_picture_id(conn, career_id, r["unique_id"])
         items.append(item)
     items.sort(key=lambda it: (it["updated_at"] or "", it["job_id"] or 0), reverse=True)
     return items

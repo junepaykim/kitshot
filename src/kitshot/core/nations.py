@@ -4,8 +4,9 @@ sheet draws from (core/man_traits.py REGIONS).
 The save names no nation: it keeps save-local IDs and each nation's database ID (fmsave
 `Save.nations()`), which is the same in every save. Each ID here was identified from the names
 of the clubs in its league in three FM27 saves on this PC, and the few without clubs from the
-editor's alphabetical numbering (docs/research.md section 21). An ID missing here, or a person
-whose nation the save does not give, draws from the whole world's mix.
+editor's alphabetical numbering. See docs/research/fm-save-and-data.md#nations-save-ids-to-countries-2026-11-20.
+An ID missing here, or a person whose nation the save does not give, draws from the whole
+world's mix.
 """
 
 from __future__ import annotations

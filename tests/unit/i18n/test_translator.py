@@ -34,7 +34,10 @@ def test_values_are_filled_in_and_plurals_follow_the_language() -> None:
     assert en("hardware.apply", count=3) == "Apply these 3 changes"
     assert ko("hardware.apply", count=1) == ko("hardware.apply", count=3).replace("3", "1")
     assert en("players.total", count=33012) == "33,012 players"
-    assert ko("common.group", group="A") == "A 그룹"
+    assert (
+        ko("msg.club.kit_invalid", kit="GK", problem="색이 중복됨")
+        == "GK 유니폼을 저장하지 않았습니다: 색이 중복됨"
+    )
 
 
 def test_unknown_language_and_key() -> None:

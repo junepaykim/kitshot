@@ -1,1 +1,1 @@
-"""The local web UI served by `kitshot serve` (docs/spec.md section 7)."""
+"""The local web UI served by `kitshot serve` (docs/spec/app-ui.md#user-interface)."""

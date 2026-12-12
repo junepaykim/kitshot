@@ -9,17 +9,10 @@ from dataclasses import replace
 import pytest
 
 from kitshot.core import man_traits
+from kitshot.core.hair_catalog import BASE_CUTS, CUT_WEIGHT, FULL_SILHOUETTE_CUTS, HAIR_TEXTURES
 from kitshot.core.kit_values import BAG_PROPS, CROPS, HELD_PROPS, Kit, prop_visible
 from kitshot.core.man_prompt import PROP_SENTENCES, anime_prompt, photo_prompt
-from kitshot.core.man_traits import (
-    BASE_CUTS,
-    CUT_WEIGHT,
-    FULL_SILHOUETTE_CUTS,
-    HAIR_TEXTURES,
-    ManSheet,
-    sample_hair_structure,
-    sample_man_sheet,
-)
+from kitshot.core.man_traits import ManSheet, sample_hair_structure, sample_man_sheet
 from kitshot.core.prompt import (
     HEADSHOT_QUALITY_NEGATIVE,
     QUALITY_NEGATIVE,

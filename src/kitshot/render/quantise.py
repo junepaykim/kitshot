@@ -64,7 +64,7 @@ class Nf4Linear(torch.nn.Module):
     weight is rebuilt for each call through a 256-row table of byte to value pairs: one
     `F.embedding` lookup per byte is 3.4 times faster than indexing per nibble (0.65 against
     2.2 ms for a 10240x3840 layer on the RTX 4080, whose matmul at 4,500 tokens takes 5.5 ms;
-    docs/research.md section 20).
+    see docs/archive/plans/realistic-models-handoff.md#model-2-z-image-turbo-nf4).
     """
 
     def __init__(self, linear: torch.nn.Linear, device: torch.device | str | None = None) -> None:

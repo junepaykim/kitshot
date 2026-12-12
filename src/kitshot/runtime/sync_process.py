@@ -2,9 +2,10 @@
 
 A sync reads the save with fmsave for 45 to 60 s of pure-Python work; inside the app's process
 it made the pages 3 to 6 times slower and the tray late, and kept the parsed save's memory
-(docs/research.md section 13). `kitshot sync-process` runs pipeline.sync_operation.execute_sync,
-the operation the in-thread sync runs, with its own settings, connection and source; the
-parsed save goes when the child ends. The pipe carries one ASCII JSON object per line, as for
+(see docs/research/windows-and-runtime.md#syncs-in-a-process-of-their-own-phase-14-2026-11-18).
+`kitshot sync-process` runs pipeline.sync_operation.execute_sync, the same operation as the
+threaded sync, with its own settings, connection and source. The parsed save goes when the
+child ends. The pipe carries one ASCII JSON object per line, as for
 the worker (platform.pipes); library output goes to stderr, which the parent logs.
 
 Parent to child stdin:

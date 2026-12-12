@@ -14,7 +14,15 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, fields, replace
 from typing import TYPE_CHECKING, ClassVar
 
+from kitshot.core.body import DEFAULT_BODY, BodyThresholds, build_class, height_class
 from kitshot.core.fm_palette import fm_hair_family, fm_skin_code
+from kitshot.core.hair_catalog import (
+    BASE_CUTS,
+    HairLength,
+    legacy_fringe,
+    legacy_hair_style,
+    legacy_ornament,
+)
 from kitshot.core.records import Personality
 from kitshot.core.swatch import (
     PALETTE_REVISION,
@@ -153,8 +161,7 @@ def skin_words(skin: str) -> str:
     return _SKIN_WORDS[skin]
 
 
-# Height and build are stored from player facts. Defaults describe only the outer tenths
-# of men's players; Strength substitutes for weight, which fmsave does not expose.
+# Prompt and tagger vocabulary for the height and build classes.
 
 HEIGHT = {
     "short": _o("petite", 1, "petite"),
@@ -166,36 +173,6 @@ BUILD = {
     "average": _o("", 1),
     "muscular": _o("muscular female", 1, "muscular female", "muscular"),
 }
-
-
-@dataclass(frozen=True, slots=True)
-class BodyThresholds:
-    """Settings `body`: where the height and build classes start."""
-
-    short_below_cm: int = 174
-    tall_from_cm: int = 191
-    slim_strength_at_most: int = 4
-    muscular_strength_from: int = 14
-
-
-DEFAULT_BODY = BodyThresholds()
-
-
-def height_class(height_cm: int | None, t: BodyThresholds = DEFAULT_BODY) -> str:
-    if height_cm is None:
-        return "average"
-    if height_cm < t.short_below_cm:
-        return "short"
-    return "tall" if height_cm >= t.tall_from_cm else "average"
-
-
-def build_class(strength: int | None, t: BodyThresholds = DEFAULT_BODY) -> str:
-    """From Strength on the 1 to 20 scale."""
-    if strength is None:
-        return "average"
-    if strength <= t.slim_strength_at_most:
-        return "slim"
-    return "muscular" if strength >= t.muscular_strength_from else "average"
 
 
 # Personality weights expression only. Cut-offs approximate the outer tenths of men's
@@ -751,6 +728,13 @@ def sheet_from_json[S: SheetAppearance](
     return cls(**{k: data[k] for k in known if k in data}, base_seed=base_seed)
 
 
+def hair_reaches_ear(sheet: CharacterSheet | ManSheet) -> bool:
+    """Can a loose section actually be tucked at the ear in this cut?"""
+    if sheet.appearance is not None:
+        return BASE_CUTS[sheet.appearance.base_cut].shape.tuckable
+    return sheet.hair_style in {"bob", "long", "medium", "medium wavy", "medium curly"}
+
+
 def effective_palette_mode(sheet: SheetAppearance) -> str:
     return sheet.palette_mode or "faithful"
 
@@ -786,7 +770,7 @@ def sample_appearance(
     banned_traits: Collection[str] = (),
     look: Look | None = None,
 ) -> Appearance:
-    from kitshot.core.man_traits import BASE_CUTS, HairLength, sample_hair_structure
+    from kitshot.core.man_traits import sample_hair_structure
     from kitshot.core.settings_values import PALETTE_MODES
 
     if palette_mode not in PALETTE_MODES:
@@ -981,8 +965,6 @@ def _sample_sheet_v2(
     palette_revision: int,
     companion_inputs: CompanionInputs,
 ) -> CharacterSheetV2:
-    from kitshot.core.man_traits import legacy_fringe, legacy_hair_style, legacy_ornament
-
     key = ("sheet", career_key, unique_id, version)
     colors = MANAGER_HAIR_COLOUR if manager else HAIR_COLOUR
     if palette_mode == "faithful":

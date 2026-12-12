@@ -45,7 +45,8 @@ VERDICTS: dict[str, TagResult] = {
     "two": TagResult(
         GENERAL, {"solo": 0.1, "2girls": 0.9, "1girl": 0.2, **dict.fromkeys(_COLOUR_TAGS, 0.6)}
     ),
-    # One man, as the tagger saw the made-up men of Phase 15 (docs/research.md section 20).
+    # One man, as the tagger saw the made-up men of the Phase 15 bake-off.
+    # docs/research/graphics-and-models.md#bake-off-realistic-2026-11-19
     "boy": TagResult(
         GENERAL,
         {"solo": 0.98, "1boy": 0.99, "male focus": 0.9, **dict.fromkeys(_COLOUR_TAGS, 0.6)},

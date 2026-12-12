@@ -120,7 +120,9 @@ def pipe_reader(fd: int, *, poll: float = PIPE_POLL_SECONDS) -> Callable[[], byt
     left waiting on a pipe handle holds up every other call on that handle, and loading a
     DLL asks Windows about the standard handles: with a thread waiting on stdin, `import
     torch` stopped inside numpy until the parent next sent a command, which could be never
-    (docs/research.md section 10). Elsewhere, and for anything but a pipe, a plain read.
+    (see the pipe-read findings in
+    docs/research/windows-and-runtime.md#native-windows-runtime-phase-8-2026-11-13--2026-11-14).
+    Elsewhere, and for anything but a pipe, a plain read.
     """
     if os.name != "nt":
         return lambda: os.read(fd, 4096)

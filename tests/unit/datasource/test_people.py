@@ -1,6 +1,7 @@
 """The game database readers fmsave lacks: gender flags, journalists, press officers.
 
-Made-up bytes laid out as docs/research.md section 9 found them in real saves.
+Made-up bytes following the layouts in the journalist and press officer reader notes:
+docs/research/fm-save-and-data.md#journalist--press-officer-reader-2026-11-13-updated-2026-11-29.
 """
 
 from __future__ import annotations

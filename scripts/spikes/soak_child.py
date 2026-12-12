@@ -18,9 +18,13 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from kitshot.cli import Gpu, _default_renderer, _default_tagger, main
+from kitshot.cli import main
+from kitshot.runtime.dependencies import Gpu, default_renderer, default_tagger
+
+if TYPE_CHECKING:
+    from kitshot.setup.hardware import Hardware
 
 
 def real_fault() -> None:
@@ -99,10 +103,20 @@ class Measured:
             f.write(json.dumps(record) + "\n")
 
 
+class MeasuredGpu(Gpu):
+    """The wrapped renderer still uses the production GPU and model preflight."""
+
+    def card_check(self) -> Callable[[], Hardware] | None:
+        return Gpu(detect_card=self.detect_card).card_check()
+
+    def models_check(self, model_cache_dir: Path | None = None) -> Callable[[str], bool] | None:
+        return Gpu(models_ready=self.models_ready).models_check(model_cache_dir)
+
+
 if __name__ == "__main__":
     sandbox, fault_on_job = Path(sys.argv[1]), int(sys.argv[2])
-    gpu = Gpu(
-        renderer=lambda: Measured(_default_renderer(), sandbox, fault_on_job),
-        tagger=_default_tagger,
+    gpu = MeasuredGpu(
+        renderer=lambda model: Measured(default_renderer(model), sandbox, fault_on_job),
+        tagger=default_tagger,
     )
     raise SystemExit(main(sys.argv[3:], gpu=gpu))

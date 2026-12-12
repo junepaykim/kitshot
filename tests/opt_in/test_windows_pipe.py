@@ -16,7 +16,8 @@ pytestmark = pytest.mark.windows_only
 def test_waiting_for_a_command_leaves_the_stdin_handle_free() -> None:
     """While the worker waits for a command, Windows must still answer questions about its
     stdin handle: loading a DLL asks some, and a read left waiting on the pipe held `import
-    torch` up until the next command, which might never come (docs/research.md section 10).
+    torch` up until the next command, which might never come. See the pipe-read findings in
+    docs/research/windows-and-runtime.md#native-windows-runtime-phase-8-2026-11-13--2026-11-14.
     GetFileInformationByHandle is one of them: it waited behind a plain `os.read`."""
     code = (
         "import ctypes, msvcrt, threading, time\n"

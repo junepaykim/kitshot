@@ -8,7 +8,6 @@ type JobStatus = Literal["queued", "running", "done", "failed", "cancelled"]
 type FinishedStatus = Literal["done", "failed"]
 
 JOB_KINDS = get_args(JobKind.__value__)
-JOB_STATUSES = get_args(JobStatus.__value__)
 ACTIVE_JOB_STATUSES = ("queued", "running")
 
 

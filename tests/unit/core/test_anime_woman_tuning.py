@@ -8,9 +8,10 @@ from math import sqrt
 import pytest
 
 from kitshot.core import man_traits, traits
+from kitshot.core.hair_catalog import BASE_CUTS, CUT_WEIGHT, DEFAULT_TEXTURES
 from kitshot.core.kit_values import Kit
 from kitshot.core.man_prompt import anime_prompt
-from kitshot.core.man_traits import BASE_CUTS, CUT_WEIGHT, sample_hair_structure, sample_man_sheet
+from kitshot.core.man_traits import sample_hair_structure, sample_man_sheet
 from kitshot.core.prompt import build_prompt, drawn_appearance
 from kitshot.core.settings_values import PALETTE_MODES
 from kitshot.core.shoot import DEFAULT_BACKDROP, ResolvedShot
@@ -97,9 +98,7 @@ def _braid_shares(monkeypatch, *, before: bool) -> dict[tuple[str, bool], float]
         for name in BRAIDS:
             monkeypatch.setitem(BASE_CUTS, name, replace(BASE_CUTS[name], woman_weight=CUT_WEIGHT))
     man_traits._cut_families.cache_clear()
-    priors = tuple(
-        (t, 3 if t in ("straight", "wavy", "curly") else 1) for t in man_traits._ALL_TEXTURES
-    )
+    priors = tuple((t, 3 if t in ("straight", "wavy", "curly") else 1) for t in DEFAULT_TEXTURES)
     shares = {}
     for mode in PALETTE_MODES:
         for male in (False, True):

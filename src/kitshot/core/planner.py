@@ -1,4 +1,11 @@
-"""From classified players to queue actions (docs/spec.md sections 2, 5 and 7). Pure.
+"""From classified players to queue actions. Pure.
+
+The selection and UI specifications describe the rules the planner follows.
+
+- docs/spec/selection.md#groups-and-cutoffs
+- docs/spec/selection.md#queue-order
+- docs/spec/selection.md#updates
+- docs/spec/app-ui.md#user-interface for settings-driven changes
 
 For each player the planner works out the one job they need now, if any, and reconciles it
 with the job already queued for them. There is at most one queued or running job per

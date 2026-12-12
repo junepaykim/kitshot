@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from io import StringIO
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from factories import MANUAL, MY_CLUB, NEWGEN, RIVAL, media_person, player, snapshot, staff_member
@@ -15,7 +16,7 @@ from factories import MANUAL, MY_CLUB, NEWGEN, RIVAL, media_person, player, snap
 from kitshot.cli import main
 from kitshot.core.presets import QUALITY
 from kitshot.core.records import Snapshot
-from kitshot.persistence import db
+from kitshot.persistence import db, settings
 from kitshot.persistence.settings import (
     SettingsError,
     load_settings,
@@ -47,6 +48,43 @@ def test_a_save_is_stored_and_recorded(conn: sqlite3.Connection) -> None:
     assert entry.label == "edit" and not entry.undone
     assert history.entries(conn) == [entry]
     assert out.report is None  # no career yet: nothing to re-classify
+
+
+def test_theme_save_reads_one_locked_configuration_and_preserves_stale_rows(
+    conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "defaults.toml"
+    config.write_bytes(settings.DEFAULTS_PATH.read_bytes())
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES ('legacy.key', 'true', 'old')"
+    )
+    detected: list[str] = []
+
+    def detect(key: str) -> None:
+        assert conn.in_transaction
+        detected.append(key)
+
+    load = Mock(wraps=settings._load_defaults)
+    build = Mock(wraps=settings.build_settings)
+    monkeypatch.setattr(settings, "_load_defaults", load)
+    monkeypatch.setattr(settings, "build_settings", build)
+    monkeypatch.setattr(settings, "detect_folder", detect)
+    sql: list[str] = []
+    conn.set_trace_callback(sql.append)
+    with pytest.warns(
+        UserWarning, match=r"ignoring stored setting: unknown setting 'legacy.key'"
+    ) as warnings:
+        out = history.save(conn, {"display.theme": "dark"}, defaults_path=config)
+    conn.set_trace_callback(None)
+
+    assert len(warnings) == 1
+    assert load.call_count == 1 and build.call_count == 2
+    assert detected == list(settings.DETECTED_KEYS)
+    assert sql.count("SELECT key, value FROM settings") == 2
+    assert out.entries[0].before == {"display.theme": None}
+    assert out.entries[0].display_before == {"display.theme": "auto"}
+    assert out.entries[0].after == {"display.theme": "dark"}
+    assert read_overrides(conn) == {"legacy.key": True, "display.theme": "dark"}
 
 
 @pytest.mark.parametrize(
@@ -82,13 +120,37 @@ def test_unchanged_quality_edit_preserves_explicit_tagger_and_redo(
     history.save(conn, {tagger: True})
     undone = history.undo(conn)
     assert read_overrides(conn)[tagger] is False
+    raw = list(conn.execute("SELECT * FROM settings ORDER BY key"))
 
     saved = history.save(conn, low, label="edit")
 
     assert not saved.changed
-    assert read_overrides(conn)[tagger] is False
+    assert list(conn.execute("SELECT * FROM settings ORDER BY key")) == raw
     assert history.entries(conn) == list(undone.entries)
     assert history.redo(conn).settings.render.tagger_keep_on_gpu is True
+
+
+def test_reapplying_preset_that_requires_an_explicit_tagger_keeps_redo(
+    conn: sqlite3.Connection, config_file: Path
+) -> None:
+    config_file.write_text(
+        config_file.read_text(encoding="utf-8").replace(
+            "tagger_keep_on_gpu = true", "tagger_keep_on_gpu = false"
+        ),
+        encoding="utf-8",
+    )
+    options = {"label": "preset.quality.high", "defaults_path": config_file}
+    history.save(conn, QUALITY["high"], **options)
+    assert read_overrides(conn)["render.tagger_keep_on_gpu"] is True
+    history.save(conn, {"display.theme": "dark"}, defaults_path=config_file)
+    undone = history.undo(conn, defaults_path=config_file)
+    raw = list(conn.execute("SELECT * FROM settings ORDER BY key"))
+    recent = history.entries(conn)
+
+    assert not history.save(conn, QUALITY["high"], **options).changed
+    assert list(conn.execute("SELECT * FROM settings ORDER BY key")) == raw
+    assert history.entries(conn) == recent and history.can_redo(conn)
+    assert history.redo(conn, defaults_path=config_file).entries[0].id == undone.entries[0].id
 
 
 def test_an_invalid_change_stores_nothing(conn: sqlite3.Connection) -> None:
@@ -167,8 +229,9 @@ def test_undo_repairs_an_override_invalidated_by_changed_defaults(
     assert history.can_redo(conn) and read_overrides(conn) == {}
 
 
-def test_failed_undo_rolls_back_override_writes_and_history(
-    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("action", ["save", "undo"])
+def test_failed_reclassification_rolls_back_override_writes_and_history(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
     history.save(conn, {"cutoffs.everywhere.a_ca": 150})
     history.save(conn, {"cutoffs.everywhere.a_ca": 140, "cutoffs.everywhere.a_pa": 160})
@@ -180,7 +243,10 @@ def test_failed_undo_rolls_back_override_writes_and_history(
 
     monkeypatch.setattr(history, "_reclassify", fail)
     with pytest.raises(RuntimeError, match="reclassification failed"):
-        history.undo(conn)
+        if action == "save":
+            history.save(conn, {"cutoffs.everywhere.a_ca": 145})
+        else:
+            history.undo(conn)
 
     assert list(conn.execute("SELECT * FROM settings ORDER BY key")) == before
     assert history.entries(conn) == entries
@@ -241,22 +307,36 @@ def test_reset_includes_preset_committed_before_write_lock(
 ) -> None:
     path = tmp_path / "settings.db"
     preset = QUALITY["low"]
+    tagger = "render.tagger_keep_on_gpu"
+    load_defaults = settings._load_defaults
 
     @contextmanager
     def transaction_after_preset(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-        with closing(db.connect(path)) as editor:
+        with closing(db.connect(path)) as editor, monkeypatch.context() as editor_patch:
+            editor_patch.setattr(settings, "_load_defaults", load_defaults)
             set_overrides(editor, preset)
         with db.transaction(conn) as locked:
             yield locked
 
     with closing(db.connect(path)) as conn:
+
+        def load_locked_defaults(path: Path | None) -> object:
+            assert conn.in_transaction
+            return load_defaults(path)
+
+        tracked_load = Mock(side_effect=load_locked_defaults)
         with monkeypatch.context() as patch:
             patch.setattr(history, "transaction", transaction_after_preset)
+            patch.setattr(settings, "_load_defaults", tracked_load)
             reset = history.save_defaults(conn)
+        tracked_load.assert_called_once_with(None)
         assert read_overrides(conn) == {}
         assert reset.entries[0].label == "defaults"
+        assert reset.settings.render.tagger_keep_on_gpu is True
+        assert tagger not in reset.settings.overridden
         restored = history.undo(conn).settings
         assert {key: restored.values[key] for key in preset} == preset
+        assert tagger not in restored.overridden
 
 
 def test_changes_reclassify_and_say_what_they_did(conn: sqlite3.Connection) -> None:
@@ -615,3 +695,29 @@ def test_switching_a_players_table_to_auto_and_back(conn: sqlite3.Connection) ->
     assert load_settings(conn).values["age.a_my_club.W03"] == 19
     assert "a_my_club" not in load_settings(conn).age.spreads
     assert queued_for(conn) == []
+
+
+def test_preset_and_age_conversion_with_shift_share_one_history_entry(
+    conn: sqlite3.Connection,
+) -> None:
+    tagger = "render.tagger_keep_on_gpu"
+    set_override(conn, tagger, True)
+    before = load_settings(conn)
+    low = QUALITY["low"]
+
+    out = history.save(
+        conn,
+        low | {"age.media.mode": "manual", "age.media.end": 68},
+        preset_keys=low,
+        convert=True,
+        shifts={"media": 1},
+    )
+
+    (entry,) = out.entries
+    assert entry.before[tagger] is True and entry.after[tagger] is None
+    assert entry.display_after[tagger] is False
+    assert entry.after["age.media.end"] == 68
+    assert out.settings.values["age.media.W04"] == 1
+    assert out.settings.values["age.media.W12"] == 69
+    assert out.before_values == before.values
+    assert history.undo(conn).settings == before

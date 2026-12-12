@@ -12,13 +12,14 @@ from threading import Event
 from typing import Any
 
 from kitshot.core.age import age_wording, audience
+from kitshot.core.body import BodyThresholds
 from kitshot.core.domain import FinishedStatus, JobKind
 from kitshot.core.job_records import Career, Job, JobFilter
 from kitshot.core.man_traits import ManSheet, sample_man_sheet
 from kitshot.core.planner import TIER_MANUAL, Plan
 from kitshot.core.records import HUMAN_MANAGER_JOB, is_first_team_manager
 from kitshot.core.settings_values import Settings
-from kitshot.core.traits import BodyThresholds, CharacterSheet, personality_from_json, sample_sheet
+from kitshot.core.traits import CharacterSheet, personality_from_json, sample_sheet
 from kitshot.persistence.db import ACTIVE_CAREER_ORDER, active_career_id, transaction
 from kitshot.persistence.portrait_mutation import portrait_mutation
 from kitshot.persistence.portrait_versions import reserve_version

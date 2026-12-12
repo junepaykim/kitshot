@@ -1,9 +1,10 @@
 """Save readers for gender, journalists, press officers and the manager's personal assistant.
 
 Experimental readers over the decompressed game database (`game_db`) of an FM27 save, found by
-reading copies of three careers' saves (docs/research.md section 9). They take the section's
-bytes and name lookups and return plain values, so they are tested on made-up bytes; the
-fmsave adapter hands them the real ones. Nothing here imports fmsave.
+reading copies of three careers' saves. See the journalist and press officer reader notes:
+docs/research/fm-save-and-data.md#journalist--press-officer-reader-2026-11-13-updated-2026-11-29.
+The readers take the documented bytes and name lookups and return plain values, so they are
+tested on made-up bytes. The fmsave adapter hands them the real ones. Nothing here imports fmsave.
 
 **Gender.** A person's record holds no gender. Their first name does: the game database keeps
 one row per first-name entry, and a flag in it marks the women's names (the same text, say
@@ -13,7 +14,7 @@ indexed by first-name ID, right after the count and two 0xFF bytes:
     [count u32][ff ff] then per entry: [ID u32][u16][u16][flags u8][3 bytes]
 
 Bit 0x04 of `flags` is set on every first name of the women's players in a save with women's
-football loaded and on none of the men's (28,660 names, docs/research.md).
+football loaded and on none of the men's (28,660 names in the first-name pool check cited above).
 
 **Journalists** are person records of type 6, **club people** are records of type 8:
 

@@ -17,7 +17,6 @@ from kitshot.pipeline import retention_paths
 from kitshot.pipeline.cards import card_kits, card_spec
 from kitshot.render.picture import published_size
 from kitshot.web.dependencies import AppDependencies
-from kitshot.web.thumb_cache import ThumbCache
 
 THUMB_SIZES = (96, 192, 384)
 _PICTURE_SUFFIXES = (".png", ".webp")
@@ -105,19 +104,6 @@ def render_thumb(
     else:
         img.save(out, format="WEBP", quality=85)
     return out.getvalue()
-
-
-def make_thumb(
-    source: Path,
-    size: int | None,
-    cache: ThumbCache,
-    *,
-    mask: Path | None = None,
-    card: tuple[CardSpec, str] | None = None,
-) -> tuple[str, bytes]:
-    """The entry's name and bytes, from the bounded cache or encoded once on a miss."""
-    name = thumb_name(source, size, mask=mask, card=card)
-    return name, cache.get(name, lambda: render_thumb(source, size, mask=mask, card=card))
 
 
 def create_router(deps: AppDependencies) -> APIRouter:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -26,6 +27,7 @@ from factories import (
 )
 from fakes import FakeRenderer, FakeTagger
 from support import game_db
+from support.paths import ROOT
 from support.web import BASE, KOREAN_WINDOWS, WorkerWebEnv, client_for, fake_worker, form_token
 
 from kitshot.core.records import PlayerRecord
@@ -36,6 +38,7 @@ from kitshot.persistence.settings import Settings, load_settings, set_overrides
 from kitshot.pipeline.manual import unapply
 from kitshot.pipeline.reclassification import reclassify
 from kitshot.pipeline.sync import run_sync
+from kitshot.platform.procs import run_quiet
 from kitshot.runtime.contracts import SyncStatus
 from kitshot.runtime.sync_service import SyncService
 from kitshot.runtime.worker_service import WorkerService
@@ -1324,6 +1327,21 @@ def _custom_kits(env: Env) -> Path:
     return env.settings.paths.data_dir / "custom-kits.json"
 
 
+def test_kit_editor_submits_once_per_action() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is needed to exercise browser JavaScript")
+    run_quiet(
+        [
+            node,
+            Path(__file__).with_name("club_kit_editor.cjs"),
+            ROOT / "src/kitshot/web/static/app-club.js",
+        ],
+        check=True,
+        timeout=15,
+    )
+
+
 def test_club_page_renders_the_kit_editor_and_previews(env: Env) -> None:
     page = env.client.get("/club").text
     form = re.search(r"<form method=\"post\" action=\"/club/kit\".*?</form>", page, re.DOTALL)
@@ -1459,6 +1477,16 @@ def test_bad_kits_are_refused_and_keep_the_saved_kit(
     assert reply.json()["error"] == f"The {kit} kit was not saved: {problem}"
     assert _custom_kits(env).read_bytes() == before
     assert env.one("SELECT COUNT(*) FROM jobs") == jobs
+
+
+def test_kit_actions_require_a_managed_club(env: Env) -> None:
+    with closing(env.conn()) as conn:
+        conn.execute("UPDATE careers SET managed_club_id = NULL WHERE id = ?", (env.career_id,))
+    for action in ("save", "reset"):
+        response = _save_kit(env, SASH_FORM, action)
+        assert response.status_code == 400
+        assert response.json() == {"ok": False, "error": "This career has no managed club."}
+    assert not _custom_kits(env).exists()
 
 
 def test_kit_form_without_javascript_redirects_with_a_message(env: Env) -> None:

@@ -6,18 +6,13 @@ import sqlite3
 from collections.abc import Collection
 from datetime import UTC, datetime
 
+from kitshot.core.body import DEFAULT_BODY, BodyThresholds
 from kitshot.core.job_records import Career
 from kitshot.core.man_traits import ManSheet, sample_man_sheet
 from kitshot.core.manager_prompt import default_appearance
 from kitshot.core.manager_studio import GENDERS
 from kitshot.core.records import Personality
-from kitshot.core.traits import (
-    DEFAULT_BODY,
-    DEFAULT_PERSONALITY_WEIGHT,
-    BodyThresholds,
-    CharacterSheet,
-    sample_sheet,
-)
+from kitshot.core.traits import DEFAULT_PERSONALITY_WEIGHT, CharacterSheet, sample_sheet
 from kitshot.persistence.settings import load_settings
 
 

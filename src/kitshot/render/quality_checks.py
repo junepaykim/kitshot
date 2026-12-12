@@ -1,4 +1,7 @@
-"""Quality and content checks (docs/spec.md section 3; docs/research.md section 5 recipe).
+"""Quality and content checks (docs/spec/portraits.md#content-rule).
+
+The generation recipe is in
+docs/research/graphics-and-models.md#generation-recipe-phase-25-notes-tags-figure-scan--gpu-fault-recovery.
 
 Every model checks for a single subject and the position of the head. A woman's portrait
 requires `solo` and `1girl`. On a photo model the tagger can read a woman with short hair
@@ -354,8 +357,11 @@ def head_top(image: Image) -> float | None:
 
     The backdrop is followed down from the two top corners, row by row, so a gradient or
     two-tone backdrop is backdrop too; the first row with enough pixels away from it is the
-    top of the head (the heuristic of the reference test, docs/research.md run r4). A busy
-    background gives 0 here, so the check fails open and the tagger's checks still apply.
+    top of the head. The r4 reference test found the first foreground row in
+    scripts/archive/reference_test.py (`face_box`). Its results are in
+    docs/research/graphics-and-models.md#baseline--bake-off-findings-2026-11-10--2026-11-11.
+    The figure scan measurements are in docs/research/graphics-and-models.md#generation-recipe-phase-25-notes-tags-figure-scan--gpu-fault-recovery.
+    A busy background gives 0 here, so the check fails open and the tagger's checks still apply.
     The scan is figure.py's.
     """
     g = figure.grid(image, _GRID, _GRID)

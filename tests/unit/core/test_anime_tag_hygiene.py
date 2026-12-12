@@ -6,9 +6,10 @@ from dataclasses import replace
 
 import pytest
 
+from kitshot.core.hair_catalog import BASE_CUTS
 from kitshot.core.kit_values import Kit
 from kitshot.core.man_prompt import anime_prompt, photo_prompt
-from kitshot.core.man_traits import BASE_CUTS, sample_man_sheet
+from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.prompt import build_prompt, skin_tags
 from kitshot.core.shoot import ResolvedShot
 from kitshot.core.traits import EYE_SHAPES_V2, CharacterSheet

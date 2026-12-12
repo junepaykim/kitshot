@@ -149,8 +149,11 @@ def test_scope_count_previews_match_full_reclassification_from_each_scope(
 def test_the_saves_own_rules_set_the_levels_and_name_the_leagues(
     conn: sqlite3.Connection,
 ) -> None:
-    """England's men's list (docs/research.md section 23) decides, whatever the reputations
-    say: here they are upside down. The UEFA competitions count by their editor IDs."""
+    """England's men's list decides, whatever the reputations say: here they are upside down.
+    The UEFA competitions count by their editor IDs. See:
+    docs/research/fm-save-and-data.md#embedded-save-league-rules-england-spain-italy-germany--app-reader-2026-11-21--2026-11-22
+    docs/research/fm-save-and-data.md#mens-uefa-club-competitions-2026-11-21
+    """
     real = {LEAGUE: 109201, UP: 14, NORTH: 5123054, SOUTH: 5123055}
     rules = CompetitionRules(
         division_lists=(DivisionList(765, False, (14, 109201, 150990)),),

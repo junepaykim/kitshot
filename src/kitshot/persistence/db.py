@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kitshot.persistence.media_repairs import MEDIA_ID_REPAIRS
 from kitshot.persistence.publication import mark_pending
-from kitshot.persistence.retention_events import notify_on_commit
+from kitshot.persistence.transactions import transaction
 from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
@@ -734,25 +735,6 @@ def rename_settings(conn: sqlite3.Connection) -> int:
     return changed
 
 
-@dataclass(frozen=True, slots=True)
-class MediaIdRepair:
-    """A one-off move of one media role's history to the next ID, the one FM27 shows.
-
-    Databases from before the correction keyed these people by the ID stored in the save.
-    `table` lists their published pictures still to move (pipeline/publish.py); that the
-    table exists marks the database as corrected for the role.
-    """
-
-    table: str
-    role: str
-    """`players.media_role`."""
-
-
-MEDIA_ID_REPAIRS = (
-    MediaIdRepair("press_officer_pack_repairs", "press officer"),  # 2026-11-29
-    MediaIdRepair("journalist_pack_repairs", "journalist"),  # 2026-12-01
-)
-
 _HISTORY_TABLES = ("players", "traits", "images", "jobs", "portrait_locks", "manager_studio")
 
 
@@ -997,22 +979,3 @@ def checkpoint_wal(conn: sqlite3.Connection, *, timeout_ms: int = 100) -> tuple[
     except sqlite3.Error:
         # An open cursor on this connection, for example, can return SQLITE_LOCKED.
         return (1, -1, -1)
-
-
-@contextmanager
-def transaction(
-    conn: sqlite3.Connection, *, rollback: bool = False
-) -> Iterator[sqlite3.Connection]:
-    """Run a block in one write transaction. With rollback=True nothing is kept (dry runs)."""
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        with notify_on_commit(conn, rollback=rollback):
-            yield conn
-            conn.execute("ROLLBACK" if rollback else "COMMIT")
-    except BaseException as original:
-        try:
-            if conn.in_transaction:  # SQLite can roll back a failed statement itself.
-                conn.execute("ROLLBACK")
-        except sqlite3.Error as cleanup:
-            original.add_note(f"Rolling back the transaction also failed: {cleanup}")
-        raise

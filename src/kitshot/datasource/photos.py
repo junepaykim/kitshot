@@ -1,4 +1,6 @@
-"""Who already has a picture in FM27 other than ours (docs/research.md section 4).
+"""Who already has a picture in FM27 other than ours.
+
+See docs/research/graphics-and-models.md#who-already-has-a-picture-2026-11-12.
 
 Two sources, both only read:
 
@@ -11,7 +13,7 @@ Two sources, both only read:
   `graphics/pictures/person/<unique ID>/portrait` or its generated-person `r-<unique ID>` form.
 
 A pre-existing player with neither shows a silhouette in FM27; with `no_photo.enabled` the
-group rules pick them like newgens (docs/spec.md section 2).
+group rules pick them like newgens (docs/spec/selection.md#who-gets-a-picture).
 
 Each sync and watcher pass checks for changes: the catalog's version is its hash, size and time,
 and a folder is listed again only when its modification time changed (an entry was added,
