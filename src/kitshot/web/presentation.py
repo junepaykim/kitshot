@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 from collections.abc import Mapping
 from datetime import datetime
@@ -17,9 +18,11 @@ from markupsafe import Markup
 from kitshot.core.planner import reference_scale
 from kitshot.core.settings_values import Settings
 from kitshot.i18n import GROUPS, Translator
+from kitshot.locations import PROJECT_ROOT
 from kitshot.persistence.image_store import reference_problem
 from kitshot.persistence.jobs import load_career
 from kitshot.setup.models import REPOS, gigabytes
+from kitshot.setup.update import is_checkout
 from kitshot.web import live, whats_new
 from kitshot.web.dependencies import AppDependencies, translator_for
 from kitshot.web.messages import (
@@ -155,6 +158,8 @@ def _local_datetime(value: str) -> str:
 def create_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=HERE / "templates")
     env = templates.env
+    # Set KITSHOT_TEMPLATE_RELOAD=1 before startup in a source tree without Git metadata.
+    env.auto_reload = os.environ.get("KITSHOT_TEMPLATE_RELOAD") == "1" or is_checkout(PROJECT_ROOT)
     env.globals.update(
         gigabytes=gigabytes,
         model_repos=REPOS,

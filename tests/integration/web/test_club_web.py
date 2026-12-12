@@ -1549,3 +1549,58 @@ def test_club_policy_leaves_the_all_club_photo_override_alone(env: Env) -> None:
         assert saved.facepacks.ignore_everywhere is True
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize(
+    ("headers", "age_label"), [({"Accept-Language": "en"}, "Age"), (KOREAN_WINDOWS, "나이")]
+)
+def test_template_modes_match_club_page_fragment_and_direct_row(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, headers, age_label
+) -> None:
+    from fastapi.testclient import TestClient
+    from support.web import response_form_token
+
+    from kitshot.web import presentation
+    from kitshot.web.app import AppContext, create_app
+
+    with closing(env.conn()) as conn:
+        set_overrides(conn, {"display.hide_abilities": True}, env.config)
+        conn.execute("UPDATE players SET name = ? WHERE unique_id = ?", ("<Captain>", FT_APPLIED))
+    monkeypatch.setattr(presentation, "PROJECT_ROOT", tmp_path)
+    monkeypatch.delenv("KITSHOT_TEMPLATE_RELOAD", raising=False)
+    ctx = AppContext(env.db_path, env.config)
+    results = []
+    tokens = []
+    for development in (False, True):
+        if development:
+            (tmp_path / ".git").mkdir()
+        with TestClient(create_app(ctx), base_url=BASE, headers=headers) as client:
+            page = client.get("/club")
+            token = response_form_token(page)
+            template_env = page.template.environment
+            assert template_env.auto_reload is development
+            row = template_env.get_template("_club_row.html").render(
+                page.context,
+                r=next(r for r in page.context["rows"] if r["unique_id"] == FT_APPLIED),
+            )
+            assert (
+                "&lt;Captain&gt;" in page.text
+                and "&lt;Captain&gt;" in row
+                and "<Captain>" not in row
+            )
+            assert age_label in row and not re.search(r"<span>(?:CA|PA) \d+</span>", row)
+            fragment = client.get("/status")
+            assert fragment.status_code == 200 and fragment.text.strip()
+            results.append(
+                tuple(html.replace(token, "APP_TOKEN") for html in (page.text, fragment.text, row))
+            )
+            if tokens:
+                assert token != tokens[0]
+                assert (
+                    client.post("/settings/save", data={"csrf_token": tokens[0]}).status_code == 403
+                )
+            assert client.post(
+                "/settings/save", data={"csrf_token": token, "display.hide_abilities": "on"}
+            ).json()["ok"]
+            tokens.append(token)
+    assert results[0] == results[1]

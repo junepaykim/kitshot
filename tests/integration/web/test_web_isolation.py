@@ -345,3 +345,43 @@ def test_request_connections_close_after_reads_mutations_and_errors(
             for conn in connections:
                 with pytest.raises(sqlite3.ProgrammingError, match="closed"):
                     conn.execute("SELECT 1")
+
+
+def test_installed_app_reads_updated_templates_and_static_hash_on_restart(
+    tmp_path: Path, config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.web import app, presentation
+
+    resources = tmp_path / "web"
+    directory = resources / "templates"
+    directory.mkdir(parents=True)
+    static = resources / "static"
+    static.mkdir()
+    monkeypatch.setattr(app, "HERE", resources)
+    monkeypatch.setattr(presentation, "HERE", resources)
+    monkeypatch.setattr(presentation, "PROJECT_ROOT", tmp_path)
+    monkeypatch.delenv("KITSHOT_TEMPLATE_RELOAD", raising=False)
+    ctx = AppContext(load_settings(defaults_path=config_file).paths.db_path, config_file)
+    page = directory / "club.html"
+    asset = static / "app.js"
+
+    def stage(version):
+        page.write_text(version + " {{ static_version }} {{ csrf_token }}")
+        asset.write_text(version)
+        return presentation.static_version(static)
+
+    old_hash = stage("old")
+    with TestClient(create_app(ctx), base_url=BASE) as first:
+        old = first.get("/club")
+        old_token = old.template.environment.globals["csrf_token"]
+        assert old.text == f"old {old_hash} {old_token}"
+        new_hash = stage("updated")
+        assert new_hash != old_hash
+        with TestClient(create_app(ctx), base_url=BASE) as second:
+            new = second.get("/club")
+            new_token = new.template.environment.globals["csrf_token"]
+            assert new_token != old_token
+            assert new.text == f"updated {new_hash} {new_token}"
+            assert new.template.filename == str(page)
+            assert second.get("/static/app.js").text == "updated"
+            assert first.get("/club").text == old.text
