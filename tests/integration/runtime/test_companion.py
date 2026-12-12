@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
@@ -448,18 +449,30 @@ def test_replacement_cleans_reference_left_by_an_interrupted_gpu(world):
 
 @pytest.mark.parametrize("reject", [False, True])
 def test_master_encoding_overlaps_next_render_and_commits_as_a_unit(world, monkeypatch, reject):
+    from kitshot.render.picture import crop_to_aspect
+
     worker, config, renderer = world
     save = draw_files.save_master
     entered, resume = Event(), Event()
     png_calls = 0
+    render = renderer.render
+    expected_pixels = {}
 
-    def block_first(*args):
+    def marked_render(prompt, seed, reference=None, *, size):
+        original = render(prompt, seed, reference, size=size)
+        original.putpixel((7, 9), (seed & 255, (seed >> 8) & 255, (seed >> 16) & 255))
+        expected_pixels[seed] = crop_to_aspect(original).convert("RGB").tobytes()
+        return original
+
+    monkeypatch.setattr(renderer, "render", marked_render)
+
+    def block_first(data_dir, record, image):
         nonlocal png_calls
         png_calls += 1
         if png_calls == 1:
             entered.set()
             assert resume.wait(10)
-        save(*args)
+        save(data_dir, record, image)
 
     monkeypatch.setattr(draw_files, "save_master", block_first)
     if reject:
@@ -504,10 +517,17 @@ def test_master_encoding_overlaps_next_render_and_commits_as_a_unit(world, monke
         assert status["completed"] == status["done"]
         assert status["pending"] == 0 and len(status["outcomes"]) == 2
         assert not cpu.poll()["outcomes"]  # collect once
-        for row in worker.conn.execute("SELECT master_path, is_current FROM images"):
+        for row in worker.conn.execute(
+            "SELECT master_path, is_current, seed, check_result FROM images"
+        ):
             assert bool(row[1]) != reject
             assert row[0].endswith("-rejected.png") == reject
             assert (worker.data_dir / row[0]).is_file()
+            candidates = json.loads(row[3])["candidates"]
+            # Width is one. The passing first candidate or earliest tied rejection wins.
+            assert row[2] == candidates[0]["seed"]
+            with Image.open(worker.data_dir / row[0]) as master:
+                assert master.convert("RGB").tobytes() == expected_pixels[candidates[0]["seed"]]
         assert not worker.conn.execute("SELECT * FROM worker_pack_due").fetchall()
         assert not list((cpu.data_dir / "worker-slots").iterdir())
 

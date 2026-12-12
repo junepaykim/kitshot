@@ -925,6 +925,19 @@ def test_failed_studio_draw_retries_group_count_and_stays_a_draft(conn, studio_w
     result = w.run_job(w.runnable(JobFilter())[0])
     assert result.status == "failed"
     assert len(renderer.render_sizes) == 4 + 2 * s.groups.a.candidates
+    row = conn.execute("SELECT * FROM images WHERE id=?", (result.image_id,)).fetchone()
+    assert not row["is_current"] and row["published_path"] is None
+    records = json.loads(row["check_result"])["candidates"]
+    assert [(r["attempt"], r["index"]) for r in records] == [
+        (attempt, k)
+        for attempt, width in enumerate((4, s.groups.a.candidates, s.groups.a.candidates))
+        for k in range(width)
+    ]
+    assert [r["seed"] for r in records] == [
+        seed for kind, seed in renderer.calls if kind == "render"
+    ]
+    assert all((s.paths.data_dir / r["path"]).is_file() and not r["passed"] for r in records)
+    assert (s.paths.data_dir / row["master_path"]).is_file()
     manual.retry(conn, c.id, UID, s)
     job = w.runnable(JobFilter())[0]
     assert job.drafts == 4

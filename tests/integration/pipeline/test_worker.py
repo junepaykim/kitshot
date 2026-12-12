@@ -704,6 +704,9 @@ def test_a_detail_pass_that_fails_the_check_keeps_the_original(env: Env) -> None
     assert r.details == 1 and render["detail"]["used"] is False
     with Image.open(env.data / img["master_path"]) as im:
         assert im.size == (54, 72)  # the undetailed winner, cropped to 3:4
+        from kitshot.render.picture import crop_to_aspect
+
+        assert im.convert("RGB").tobytes() == crop_to_aspect(figure()).tobytes()
 
 
 def test_group_b_draws_one_candidate_without_detail(env: Env) -> None:
@@ -2942,3 +2945,147 @@ def test_lock_during_draw_keeps_finished_result_in_history(env, monkeypatch):
     )
     assert exported.read_bytes() == before
     assert env.conn.execute("SELECT 1 FROM worker_pack_due").fetchone() is None
+
+
+@pytest.mark.parametrize(
+    ("count", "passing_round", "highest", "tiebreak", "expected"),
+    [
+        (8, None, 3, None, 3),
+        (3, None, None, 2, 0),
+        (8, None, 10, None, 10),
+        (3, 0, None, None, 0),
+        (3, 1, None, 2, 5),
+        (3, 1, 4, 2, 4),
+        (0, None, None, None, None),
+    ],
+)
+def test_rounds_keep_one_original_and_all_seeded_evidence(
+    tmp_path, count, passing_round, highest, tiebreak, expected
+):
+    import weakref
+    from concurrent.futures import Future
+
+    from kitshot.core.traits import picture_seed
+    from kitshot.pipeline.draw_candidates import draw_candidate_rounds
+    from kitshot.pipeline.draw_files import CandidateFiles
+    from kitshot.render import quality_checks as qc
+
+    refs, round_starts, live, expected_rows = [], [], [], []
+    expect = qc.Expectation(
+        {"trait": frozenset({"feature"})}, tiebreak={"detail": frozenset({"badge"})}
+    )
+
+    def render(prompt, seed, ref, size):
+        i = len(refs)
+        if i % count == 0:
+            round_starts.append(sum(r() is not None for r in refs))
+        image = Image.new("RGB", (8, 8), (i, 9, 33))
+        refs.append(weakref.ref(image))
+        live.append(sum(r() is not None for r in refs))
+        return image
+
+    def tags_for(i):
+        passed = i // count == passing_round
+        ratings = {"general": 0.8} if passed else {"sensitive": 1.0, "general": 0.1}
+        return qc.TagResult(
+            ratings,
+            {
+                "solo": 1.0,
+                "1girl": 1.0,
+                "feature": float(i == highest),
+                "badge": float(i % count == tiebreak),
+            },
+        )
+
+    def tag(images):
+        return [tags_for(image.getpixel((0, 0))[0]) for image in images]
+
+    def write(path, image, aspect):
+        i = image.getpixel((0, 0))[0]
+        attempt, k = divmod(i, count)
+        seed = 35 if i == 0 else picture_seed(123, 2, attempt, k)
+        relative = f"a{attempt}c{k}-{seed}.webp"
+        assert path == relative
+        receipt = {"format": "fixture", "bytes": i}
+        tags = tags_for(i)
+        expected_rows.append(
+            {
+                "attempt": attempt,
+                "index": k,
+                "seed": seed,
+                "path": relative,
+                "encoding": receipt,
+                **qc.check(tags, expect, 0.05).to_json(tags),
+            }
+        )
+        future = Future()
+        future.set_result(CandidateFiles(0.05, path, receipt))
+        return future
+
+    rows, selected, _ = draw_candidate_rounds(
+        job=SimpleNamespace(drafts=None),
+        sheet=SimpleNamespace(base_seed=123),
+        version=2,
+        group=SimpleNamespace(candidates=count),
+        prompt=Prompt("fixture", ""),
+        expect=expect,
+        reference=None,
+        first_seed=35,
+        cand_dir=tmp_path,
+        aspect="3:4",
+        files=SimpleNamespace(candidate=write),
+        remote_writers=False,
+        max_attempts=3,
+        require_running=lambda _: None,
+        render_candidate=render,
+        output_name=lambda p: p.name,
+        get_tagger=lambda: tag,
+        offload_tagger=lambda: None,
+        log=lambda *_: None,
+    )
+    rounds = 3 if passing_round is None else passing_round + 1
+    assert len(rows) == rounds * count
+    assert [row.to_json() for row in rows] == expected_rows
+    if expected is None:
+        assert selected is None and not refs
+        return
+    assert round_starts == [0] + [1] * (rounds - 1)
+    assert max(live) <= count + 1 and sum(r() is not None for r in refs) == 1
+    assert selected.candidate is rows[expected]
+    assert selected.image is refs[expected]()
+    assert selected.image.tobytes() == bytes([expected, 9, 33]) * 64
+
+
+def test_passing_master_mirrors_selected_original_after_failed_detail(env, monkeypatch):
+    from fakes import FakeZImageRenderer
+
+    from kitshot.pipeline import portrait_setup
+
+    # All candidates have distinct asymmetric marks. Use the real flip and PNG writer.
+    renderer = FakeZImageRenderer()
+    render = renderer.render
+    originals = {}
+
+    def marked(prompt, seed, reference=None, *, size):
+        image = render(prompt, seed, reference, size=size)
+        image.putpixel((7, 9), (seed & 255, (seed >> 8) & 255, (seed >> 16) & 255))
+        originals[seed] = image.copy()
+        return image
+
+    monkeypatch.setattr(renderer, "render", marked)
+    monkeypatch.setattr(portrait_setup, "mirrored_picture", lambda *args, **kw: True)
+    tagger = FakeTagger(["sensitive", "pass", "sensitive", "sensitive"])
+    w, _, _ = env.worker(
+        renderer=renderer, tagger=tagger, settings=_style(env.settings, "zimage_turbo", "woman")
+    )
+    row = env.current(w.run(MINE, limit=1).done[0].job.unique_id)
+    trials = json.loads(row["check_result"])["candidates"]
+    assert [c["passed"] for c in trials] == [False, True, False]
+    assert row["seed"] == trials[1]["seed"]
+    assert not json.loads(row["render"])["detail"]["used"]
+    im = originals[trials[1]["seed"]]
+    assert im.size == (56, 72)
+    expected = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).crop((1, 0, 55, 72))
+    assert expected.tobytes() != im.crop((1, 0, 55, 72)).tobytes()
+    with Image.open(env.data / row["master_path"]) as master:
+        assert master.size == (54, 72) and master.convert("RGB").tobytes() == expected.tobytes()

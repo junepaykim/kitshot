@@ -36,7 +36,6 @@ class Candidate:
     attempt: int
     index: int
     seed: int
-    image: Image
     tags: qc.TagResult
     result: qc.CheckResult
     path: str = ""
@@ -51,6 +50,12 @@ class Candidate:
             **({"encoding": self.encoding} if self.encoding is not None else {}),
             **self.result.to_json(self.tags),
         }
+
+
+@dataclass
+class CandidateImage:
+    candidate: Candidate
+    image: Image
 
 
 def draw_candidate_rounds(
@@ -74,13 +79,17 @@ def draw_candidate_rounds(
     get_tagger: Callable[[], Tagger],
     offload_tagger: Callable[[], None],
     log: Callable[..., None],
-) -> tuple[list[Candidate], Candidate | None, str]:
+) -> tuple[list[Candidate], CandidateImage | None, str]:
     """Run up to `max_attempts` candidate batches, settling writers on failure."""
     candidates: list[Candidate] = []
-    winner: Candidate | None = None
-    tagger_name = "tagger"
     size = RENDER_SIZES[aspect]
-    for attempt in range(max_attempts):
+
+    def draw_round(
+        attempt: int, previous: CandidateImage | None
+    ) -> tuple[CandidateImage | None, str]:
+        # The batch owns the originals until every candidate writer has settled.
+        # Leaving this frame also drops the last image and future from the loops.
+        start = len(candidates)
         batch: list[tuple[int, int, Image, Future[CandidateFiles]]] = []
         try:
             count = job.drafts if attempt == 0 and job.drafts is not None else group.candidates
@@ -103,9 +112,7 @@ def draw_candidate_rounds(
                 saved = wait_result(future)
                 result = qc.check(tags, expect, saved.head_top)
                 candidates.append(
-                    Candidate(
-                        attempt, k, seed, image, tags, result, saved.relative_path, saved.encoding
-                    )
+                    Candidate(attempt, k, seed, tags, result, saved.relative_path, saved.encoding)
                 )
         except BaseException as original:
             if is_fatal(original) or (remote_writers and isinstance(original, KeyboardInterrupt)):
@@ -130,19 +137,31 @@ def draw_candidate_rounds(
             if offload_error is not None:
                 handle_cleanup_error(original, offload_error)
             raise
-        this_round = candidates[-len(batch) :]
+        this_round = candidates[start:]
         pick = qc.best([c.result for c in this_round])
         if pick is not None:
-            winner = this_round[pick]
-            break
+            return CandidateImage(this_round[pick], batch[pick][2]), tagger_name
         reasons = "; ".join(sorted({r for c in this_round for r in c.result.failures}))
         log(f"  attempt {attempt + 1} failed the check: {reasons}", "warning")
-    return candidates, winner, tagger_name
+        if this_round:
+            index = max(range(len(this_round)), key=lambda i: this_round[i].result.score)
+            best = this_round[index]
+            if previous is None or best.result.score > previous.candidate.result.score:
+                previous = CandidateImage(best, batch[index][2])
+        return previous, tagger_name
+
+    selected = None
+    tagger_name = "tagger"
+    for attempt in range(max_attempts):
+        selected, tagger_name = draw_round(attempt, selected)
+        if selected is not None and selected.candidate.result.passed:
+            break
+    return candidates, selected, tagger_name
 
 
 def run_detail_pass(
     *,
-    winner: Candidate,
+    winner: CandidateImage,
     prompt: Prompt,
     expect: qc.Expectation,
     reference: Reference | None,
@@ -157,7 +176,7 @@ def run_detail_pass(
     """The detail pass at the group's `detail_size`. Its result is checked again; a failure
     keeps the original."""
     t0 = clock()
-    detailed = render_detail(winner.image, prompt, winner.seed, reference, size)
+    detailed = render_detail(winner.image, prompt, winner.candidate.seed, reference, size)
     require_running(job)
     tags = get_tagger()([detailed])[0]
     result = qc.check(tags, expect, qc.head_top(detailed))

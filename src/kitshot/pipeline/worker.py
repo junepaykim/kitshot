@@ -55,6 +55,7 @@ from kitshot.persistence.jobs import JobGone, queued_jobs
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline.draw_candidates import (
     Candidate,
+    CandidateImage,
     draw_candidate_rounds,
     handle_cleanup_error,
     run_detail_pass,
@@ -804,7 +805,7 @@ class Worker:
                 first_seed = active_image["seed"]
         # The shape of pictures drawn from now on (Phase 16g); the picture keeps it.
         aspect = self.settings.picture.aspect
-        candidates, winner, tagger_name = draw_candidate_rounds(
+        candidates, selected, tagger_name = draw_candidate_rounds(
             job=job,
             sheet=sheet,
             version=version,
@@ -866,7 +867,7 @@ class Worker:
                 context["studio_prompt"] = portrait.outfit_prompt
         if job.season_outfit and isinstance(wear, Outfit):
             context.update(season_outfit=True, outfit_tone=wear.tone)
-        if winner is None:
+        if selected is None or not selected.candidate.result.passed:
             self._require_running(job)
             self._finish_failed(
                 files,
@@ -877,16 +878,18 @@ class Worker:
                 candidates,
                 t0,
                 portrait.gender,
+                selected=selected,
                 renderer=renderer,
             )
             return
 
-        final, detail_info = winner.image, None
+        winner = selected.candidate
+        final, detail_info = selected.image, None
         detail_size = group.detail_size(aspect)
         if detail_size is not None:
             self._require_running(job)
             final, detail_info = self._detail(
-                renderer, winner, prompt, expect, reference, detail_size, job
+                renderer, selected, prompt, expect, reference, detail_size, job
             )
         if context["mirrored"]:
             # Once, on the chosen picture: the master, its cutout mask and the pack agree.
@@ -1021,7 +1024,7 @@ class Worker:
     def _detail(
         self,
         renderer: Renderer,
-        winner: Candidate,
+        winner: CandidateImage,
         prompt: Prompt,
         expect: qc.Expectation,
         reference: Reference | None,
@@ -1056,20 +1059,20 @@ class Worker:
         gender: str,
         why: str | None = None,
         *,
+        selected: CandidateImage | None = None,
         renderer: Renderer | None = None,
     ) -> None:
         """Nothing passed: keep the best try for the review list; publish nothing."""
-        best = max(candidates, key=lambda c: c.result.score, default=None)
         reasons = why or "; ".join(sorted({r for c in candidates for r in c.result.failures}))
         error = f"failed the quality check {MAX_ATTEMPTS} times: {reasons}" if not why else why
         meta, path = None, None
-        if best is not None and context is not None:
+        if selected is not None and context is not None:
             assert renderer is not None
             folder = master_dir(self.data_dir, self.career.key, job.unique_id)
             path = self._output_name(folder / f"v{version:03d}-rejected.png")
             meta = self._image_record(
                 renderer,
-                best.seed,
+                selected.candidate.seed,
                 context,
                 {
                     "passed": False,
@@ -1096,7 +1099,7 @@ class Worker:
                 cutout=False,
                 publish=publish,
             ),
-            best.image if best is not None else None,
+            selected.image if selected is not None else None,
         )
 
     def _reference(

@@ -1617,3 +1617,26 @@ def test_recovery_after_next_pick_preserves_committed_alternate(env: Env, monkey
     )
     image_store.begin_encode_session(data, env.settings.paths.fm_user_dir, database=env.conn)
     assert alternate.is_file() and not encode_journal.pending(data)
+
+
+def test_alternate_from_later_round_is_selectable_after_rejected_originals_are_released(env):
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    manual.new_picture(env.conn, env.cid, MINE, env.settings)
+    env.draw(ONLY_MANUAL, FakeTagger(["sensitive"] * 3 + ["pass"] * 3))
+    row = _image(env, MINE, 2)
+    check = _check(row)
+    assert [c["attempt"] for c in check["candidates"]] == [0, 0, 0, 1, 1, 1]
+    assert all((env.settings.paths.data_dir / c["path"]).is_file() for c in check["candidates"])
+    other = next(
+        c for c in check["candidates"] if c["passed"] and c["index"] != check["chosen"]["index"]
+    )
+    manual.pick_candidate(
+        env.conn, env.cid, env.key, MINE, other["attempt"], other["index"], env.settings
+    )
+    current = _image(env, MINE, 2)
+    assert current["is_current"] and current["seed"] == other["seed"]
+    with (
+        Image.open(env.settings.paths.data_dir / current["master_path"]) as master,
+        Image.open(env.settings.paths.data_dir / other["path"]) as candidate,
+    ):
+        assert master.convert("RGB").tobytes() == candidate.convert("RGB").tobytes()
