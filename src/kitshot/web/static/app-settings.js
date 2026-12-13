@@ -443,7 +443,7 @@ function registerCutout() {
   cutoutOwner = null;
   if (!box) return;
   const control = box.closest(".portrait-style");
-  const selected = () => !box.closest("[data-tab-panel]")?.hidden && ["cutout", "gunzo"].includes(control.querySelector('[name="picture.background"]:checked')?.value);
+  const selected = () => document.querySelector("[data-cutout-status]") === box && !box.closest("[data-tab-panel]")?.hidden && ["cutout", "gunzo"].includes(control.querySelector('[name="picture.background"]:checked')?.value);
   let timer;
   let request = null;
   let displayed = box.innerHTML.trim();
@@ -474,17 +474,6 @@ function registerCutout() {
       }
     }
   }
-  control.addEventListener("change", (e) => {
-    if (e.target.name === "picture.background") refresh();
-  });
-  control.addEventListener("click", (e) => {
-    const reset = e.target.closest("[data-use-default]");
-    if (reset?.closest("[data-field]")?.querySelector('[name="picture.background"]')) {
-      // The reset handler may update the radio after this listener.
-      clearTimeout(timer);
-      if (kitshotView.visible()) timer = setTimeout(refresh, 0);
-    }
-  });
   const stop = () => {
     clearTimeout(timer);
     request?.abort();
@@ -499,6 +488,23 @@ function registerCutout() {
     }
     active = visible;
   };
+  const backgroundChanged = () => {
+    stop();
+    active = false;
+    update(true);
+  };
+  control.addEventListener("change", (e) => {
+    if (e.target.name === "picture.background") backgroundChanged();
+  });
+  control.addEventListener("click", (e) => {
+    const reset = e.target.closest("[data-use-default]");
+    if (reset?.closest("[data-field]")?.querySelector('[name="picture.background"]')) {
+      // Invalidate before the default handler updates the radio on this click.
+      stop();
+      active = false;
+      if (kitshotView.visible()) timer = setTimeout(() => update(true), 0);
+    }
+  });
   cutoutOwner = { box, stop, update };
   if (!cutoutWatching) {
     cutoutWatching = true;

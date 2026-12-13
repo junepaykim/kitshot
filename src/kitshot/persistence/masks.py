@@ -80,7 +80,10 @@ def digest(path: Path) -> str:
 
 
 def data_file(data_dir: Path, name: str, folder: str) -> Path:
-    root = data_dir.resolve()
+    return _resolved_file(data_dir.resolve(), name, folder)
+
+
+def _resolved_file(root: Path, name: str, folder: str) -> Path:
     requested = root / name
     path = requested.resolve()
     if os.name == "nt" and path.drive != root.drive:
@@ -104,12 +107,32 @@ def verified_mask(
     if not mask_path or not source_sha256:
         return None
     try:
-        mask = data_file(data_dir, mask_path, "masks")
+        root = data_dir.resolve()
+        master = _resolved_file(root, master_path, "masters")
+        info = master.stat()
+    except (ValueError, OSError):
+        return None
+    return _mask_for_source(
+        root, master, info, source_sha256, mask_path, source_size, source_mtime_ns
+    )
+
+
+def _mask_for_source(
+    root: Path,
+    master: Path,
+    info: os.stat_result,
+    source_sha256: str | None,
+    mask_path: str | None,
+    source_size: int | None,
+    source_mtime_ns: int | None,
+) -> Path | None:
+    if not mask_path or not source_sha256:
+        return None
+    try:
+        mask = _resolved_file(root, mask_path, "masks")
         if not mask.is_file():
             return None
-        master = data_file(data_dir, master_path, "masters")
-        stat = master.stat()
-        same_file = (stat.st_size, stat.st_mtime_ns) == (source_size, source_mtime_ns)
+        same_file = (info.st_size, info.st_mtime_ns) == (source_size, source_mtime_ns)
         if not same_file and digest(master) != source_sha256:
             return None
         return mask
@@ -162,40 +185,61 @@ def current_failures(conn: sqlite3.Connection) -> sqlite3.Cursor:
     )
 
 
-def _batch(
-    conn: sqlite3.Connection, career_id: int, model: str, data_dir: Path
-) -> tuple[MaskBatchStatus, list[tuple[int, str, int | None]]]:
+type _Candidate = tuple[int, str, int | None]
+
+
+def _scan_batch(
+    conn: sqlite3.Connection,
+    career_id: int,
+    model: str,
+    data_dir: Path,
+    candidates: list[_Candidate] | None,
+) -> MaskBatchStatus:
     if model != MODEL:
         raise ValueError(f"Unknown cutout model {model!r}")
-    counts = {"queued": 0, "running": 0, "done": 0, "failed": 0}
-    candidates = []
-    for r in conn.execute(_SOURCES, (model, career_id)):
-        state = r["status"]
-        if state == "done" and not verified_mask(
-            data_dir,
-            r["master_path"],
-            r["source_sha256"],
-            r["mask_path"],
-            r["source_size"],
-            r["source_mtime_ns"],
-        ):
-            state = None
-        if state is not None:
+    counts = {"eligible": 0, "queued": 0, "running": 0, "done": 0, "failed": 0}
+    root = None
+    for row in conn.execute(_SOURCES, (model, career_id)):
+        state = row["status"]
+        if state in ("queued", "running", "failed"):
             counts[state] += 1
-        if state in (None, "failed"):
-            try:
-                exists = data_file(data_dir, r["master_path"], "masters").is_file()
-            except (ValueError, OSError):
-                exists = False
-            if exists:
-                candidates.append((r["id"], r["master_path"], r["revision"]))
-    return MaskBatchStatus(eligible=len(candidates), **counts), candidates
+        if state in ("queued", "running"):
+            continue
+        try:
+            if root is None:
+                root = data_dir.resolve()
+            master = _resolved_file(root, row["master_path"], "masters")
+            info = master.stat()
+        except (ValueError, OSError):
+            continue
+        if state == "done" and _mask_for_source(
+            root,
+            master,
+            info,
+            row["source_sha256"],
+            row["mask_path"],
+            row["source_size"],
+            row["source_mtime_ns"],
+        ):
+            counts["done"] += 1
+        elif stat.S_ISREG(info.st_mode):
+            counts["eligible"] += 1
+            if candidates is not None:
+                candidates.append((row["id"], row["master_path"], row["revision"]))
+    return MaskBatchStatus(**counts)
+
+
+def _batch(
+    conn: sqlite3.Connection, career_id: int, model: str, data_dir: Path
+) -> tuple[MaskBatchStatus, list[_Candidate]]:
+    candidates: list[_Candidate] = []
+    return _scan_batch(conn, career_id, model, data_dir, candidates), candidates
 
 
 def batch_status(
     conn: sqlite3.Connection, career_id: int, model: str, data_dir: Path
 ) -> MaskBatchStatus:
-    return _batch(conn, career_id, model, data_dir)[0]
+    return _scan_batch(conn, career_id, model, data_dir, None)
 
 
 def enqueue_batch(conn: sqlite3.Connection, career_id: int, model: str, data_dir: Path) -> int:
