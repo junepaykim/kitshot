@@ -4,6 +4,39 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "0.6.0"
+
+[release.en]
+new = [
+  "**Choose separate portrait models for players, staff and journalists.** Staff and journalists use the player model by default.",
+  "The redesigned My Manager screen shows drafts sooner. Choose 1, 2, 4 or 8 drafts at a time.",
+]
+improved = [
+  "Large careers sync faster on repeat visits. My Club and Gallery open faster.",
+  "Large facepack scans and portrait retries use less memory. Hidden windows do less background work.",
+  "Kitshot frees GPU memory sooner when drawing is idle.",
+]
+fixed = [
+  "Fixed duplicate kit saves in My Club and incorrect outdated kit warnings.",
+  "Fixed an issue that could open multiple windows from the system tray.",
+]
+
+[release.ko]
+new = [
+  "**선수·스태프·기자별로 초상화 생성 모델을 따로 선택할 수 있습니다.** 기본적으로 스태프와 기자는 선수와 같은 모델을 사용합니다.",
+  "내 감독 화면을 개편해 시안을 더 빨리 확인할 수 있습니다. 한 번에 만들 시안 수를 1·2·4·8장 중에서 선택할 수 있습니다.",
+]
+improved = [
+  "대규모 커리어의 재동기화 시간과 내 구단·갤러리 로딩 시간을 줄였습니다.",
+  "대용량 페이스팩을 불러오거나 초상화 생성을 재시도할 때 메모리 사용량을 줄였습니다. 창을 숨겼을 때 백그라운드 작업도 줄였습니다.",
+  "초상화 생성이 멈춘 뒤 그래픽 메모리를 더 빨리 반환합니다.",
+]
+fixed = [
+  "내 구단에서 유니폼이 중복 저장되거나 구형 유니폼으로 잘못 표시되던 문제를 수정했습니다.",
+  "트레이에서 Kitshot을 여러 번 열면 창이 중복으로 뜨던 문제를 수정했습니다.",
+]
+
+[[release]]
 version = "0.5.2"
 date = "2026-12-10"
 
