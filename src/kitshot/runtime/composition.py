@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from kitshot.core.kit_values import KitError
 from kitshot.core.settings_values import Settings
-from kitshot.datasource.kits import load_kits
+from kitshot.datasource.kits import validate_kit_config
 from kitshot.setup import hardware, models
 from kitshot.setup.portrait_plugin import PortraitPluginService
 
@@ -165,8 +165,8 @@ def build_runtime(
     host = settings.ui.host
     if host not in LOOPBACK:
         raise CannotStart(f"ui.host is {host!r}: Kitshot serves on this PC only (127.0.0.1).")
-    try:  # the worker process loads them again; a broken table is reported here, at once
-        load_kits(data_dir=settings.paths.data_dir)
+    try:
+        validate_kit_config()
     except KitError as exc:
         raise CannotStart(f"kits: {exc}") from exc
     db_path = settings.paths.db_path

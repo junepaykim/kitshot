@@ -1534,6 +1534,26 @@ def test_the_trips_follow_the_window_and_the_run_limit(
     assert len(set(r.prompts)) == 4
 
 
+def test_lazy_kit_preview_reads_once_for_nonempty_lookahead_and_matches_eager(env):
+    eager, renderer, tagger = env.worker()
+    read = Mock(return_value=eager.kits)
+    lazy = Worker(
+        env.conn,
+        env.settings,
+        read,
+        eager.career,
+        renderer_factory=lambda _: renderer,
+        tagger_factory=lambda: tagger,
+    )
+    assert lazy.preview(EVERY, limit=0) == [] and not read.called
+    assert lazy.preview(EVERY) == eager.preview(EVERY)
+    read.assert_called_once_with(env.settings.paths)
+    first, following, *_ = lazy.runnable(EVERY)
+    expected = eager._preview(following)
+    lazy.run_job(first, [following], publish=False)
+    assert read.call_count == 2 and expected.prompt in renderer.trips[0]
+
+
 def test_a_single_job_encodes_its_own_prompt_when_it_draws(env: Env) -> None:
     w, r, _ = env.worker()
     first, second, *_ = w.runnable(EVERY)

@@ -605,7 +605,7 @@ class WorkerService:
                     )
                 except (KitError, tomllib.TOMLDecodeError, OSError) as exc:
                     if self._kits is None:
-                        raise
+                        raise KitError(f"Could not load kits: {exc}") from exc
                     self.log(f"Could not reload kits. Keeping the previous kits: {exc}", "warning")
                 self._kit_inputs = inputs
         assert self._kits is not None
@@ -617,12 +617,11 @@ class WorkerService:
         if career is None:
             return None
         settings = load_settings(conn, self.defaults_path)
-        kits = self._kits_for(settings.paths)
         if self._worker is None:
             self._worker = Worker(
                 conn,
                 settings,
-                kits,
+                self._kits_for,
                 career,
                 renderer_factory=self._renderer_factory,
                 mask_processor=self._mask_processor,
@@ -637,7 +636,6 @@ class WorkerService:
                 self.log(f"Now working on career {career.display_name} (its save is the newest).")
             self._worker.career = career
             self._worker.settings = settings
-            self._worker.kits = kits
         return self._worker
 
     def step(self) -> float | None:
@@ -927,6 +925,11 @@ class WorkerService:
                 and self._admit_mask(worker.career.id) is None
             ):
                 return 0.0
+        # Resolve once for this draw and its lookahead, before taking a durable claim.
+        try:
+            worker.refresh_kits()
+        except KitError as exc:
+            return self._prepare_retry(str(exc))
         try:
             inputs = SheetInputs.for_job(job, worker.settings)
             if companion is None:

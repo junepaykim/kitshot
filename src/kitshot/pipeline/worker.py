@@ -37,6 +37,7 @@ from kitshot.core.settings_values import (
     MAN,
     MASKED_BACKGROUNDS,
     GroupSpec,
+    Paths,
     Settings,
 )
 from kitshot.core.shoot import ResolvedShot
@@ -166,7 +167,7 @@ class Worker:
         self,
         conn: sqlite3.Connection,
         settings: Settings,
-        kits: KitTable,
+        kits: KitTable | Callable[[Paths], KitTable],
         career: Career,
         *,
         renderer_factory: Callable[[str], Renderer],
@@ -186,7 +187,8 @@ class Worker:
         self._read_settings = read_settings
         self._models_ready = models_ready
         self._content_check_for = content_check_for
-        self.kits = kits
+        self._read_kits = kits if callable(kits) else None
+        self._kits = None if callable(kits) else kits
         self.career = career
         self._renderer_factory = renderer_factory
         self._tagger_factory = tagger_factory
@@ -200,6 +202,17 @@ class Worker:
         self.log = log
         self.clock = clock
         self.data_dir = settings.paths.data_dir
+
+    def refresh_kits(self) -> KitTable:
+        """Pin the current table for a prompt, its lookahead and the saved kit signature."""
+        if self._read_kits is not None:
+            self._kits = self._read_kits(self.settings.paths)
+        assert self._kits is not None
+        return self._kits
+
+    @property
+    def kits(self) -> KitTable:
+        return self._kits if self._kits is not None else self.refresh_kits()
 
     @property
     def images(self) -> ImageStore:
@@ -361,7 +374,10 @@ class Worker:
         if limit is not None and limit < 0:
             # Preserve the earlier Python slice for callers that omit the last N jobs.
             limit = max(0, sum(jobs.queued_counts(self.conn, self.career.id, f).values()) + limit)
-        return [self._preview(job) for job in self.runnable(f, limit=limit)]
+        ready = self.runnable(f, limit=limit)
+        if ready:
+            self.refresh_kits()
+        return [self._preview(job) for job in ready]
 
     def _preview(self, job: Job, *, check_reference: bool = True) -> Preview:
         """What one queued job would draw; reads only."""
@@ -505,6 +521,7 @@ class Worker:
                             summary.stopped = "FM27 is running; close it first (the queue is kept)"
                             break
                     job = ready[0]
+                    self.refresh_kits()
                     try:
                         inputs = SheetInputs.for_job(job, self.settings)
                         if cpu is None:
@@ -602,6 +619,7 @@ class Worker:
         publish: bool = True,
     ) -> JobOutcome:
         """Synchronously draw, finalize and process the mask for an individual caller."""
+        self.refresh_kits()
         job = claim_and_prepare(
             self.conn, self.career, job, SheetInputs.for_job(job, self.settings)
         )

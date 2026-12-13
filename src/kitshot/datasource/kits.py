@@ -281,6 +281,14 @@ def _read_table(path: Path) -> KitTable:
             raise KitError(f"kit table {path}: {exc}") from exc
 
 
+def validate_kit_config() -> None:
+    """Report an invalid user configuration at startup, before starting any workers."""
+    try:
+        _read_table(KITS_PATH)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise KitError(f"kit table {KITS_PATH}: {exc}") from exc
+
+
 def _file_stamp(path: Path) -> tuple[int, int] | None:
     try:
         stat = path.stat()

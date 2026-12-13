@@ -208,9 +208,160 @@ def test_worker_draws_with_changed_kit_sources_unless_fixed(
     assert second == (first if startup == "fixed" else "game")
 
 
+def eager_kit_preview(env, table):
+    from kitshot.pipeline.worker import Worker
+
+    worker = Worker(
+        env.conn,
+        env.settings,
+        table,
+        load_career(env.conn),
+        renderer_factory=env.gpu.renderer,
+        tagger_factory=env.gpu.tagger,
+    )
+    return worker._preview(worker.runnable(JobFilter())[0])
+
+
+def assert_kit_draw(env, preview, table):
+    from kitshot.core.traits import picture_seed
+
+    row = env.conn.execute(
+        "SELECT unique_id, version, seed, prompt, negative_prompt, render FROM images ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert row["unique_id"] == preview.job.unique_id
+    assert row["seed"] == picture_seed(preview.sheet.base_seed, row["version"], 0, 0)
+    assert (row["prompt"], row["negative_prompt"]) == (
+        preview.prompt.positive,
+        preview.prompt.negative,
+    )
+    assert env.gpu.renderers[-1].prompts[-1] == preview.prompt
+    meta = json.loads(row["render"])
+    assert meta["kit_source"] == preview.kit_source
+    assert meta["kit_signature"] == table.signature_for(preview.job.target_club_id, False)
+
+
+def kit_job_states(env):
+    return {
+        row[0]: tuple(row[1:])
+        for row in env.conn.execute(
+            "SELECT id,status,revision,attempts,traits_version FROM jobs ORDER BY id"
+        )
+    }
+
+
+def configured_club():
+    return (
+        f"\n[clubs.{MY_CLUB}]\n"
+        'home = { shirt = ["purple"], shorts = "white" }\n'
+        'goalkeeper = { shirt = ["orange"] }\n'
+    )
+
+
+@pytest.fixture
+def forbid_kit_network(monkeypatch):
+    import builtins
+    import socket
+
+    attempts = []
+
+    def deny(*args, **kwargs):
+        attempts.append(args)
+        raise AssertionError("unexpected network or hub access")
+
+    original = builtins.__import__
+
+    def guard(name, *args, **kwargs):
+        if name.split(".")[0] == "huggingface_hub":
+            deny(name)
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guard)
+    monkeypatch.setattr(socket, "create_connection", deny)
+    monkeypatch.setattr(socket.socket, "connect", deny)
+    monkeypatch.setattr(socket.socket, "connect_ex", deny)
+    yield
+    assert not attempts
+
+
+@pytest.mark.parametrize("source", ["custom", "table", "game", "catalog", "bundled", "fallback"])
+def test_lazy_kit_worker_matches_eager_seeded_draw_across_overlapping_sources(
+    env, tmp_path, monkeypatch, source
+):
+    from kitshot.datasource import custom_kits
+    from kitshot.runtime import worker_service
+
+    paths = env.settings.paths
+    tiers = ["custom", "table", "game", "catalog", "bundled", "fallback"]
+    rank = tiers.index(source)
+    if rank == 0:
+        custom_kits.save_custom_kit(paths.data_dir, MY_CLUB, kits.estimated_kits("pink", "yellow"))
+    config = tmp_path / "kit-table.toml"
+    config.write_text(
+        kits.KITS_PATH.read_text(encoding="utf-8") + (configured_club() if rank <= 1 else ""),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(kits, "KITS_PATH", config)
+    if rank <= 2:
+        game_db.install(
+            paths.fm_install_dir,
+            [game_db.Club(MY_CLUB, kits=(game_db.Entry(("FFFFFF", "214284", "E6C521"), style=3),))],
+        )
+    report = kits.catalog_path(paths.data_dir)
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(
+        json.dumps(
+            {
+                "summary": {"generated": "2035-01-01" if rank <= 3 else "2020-01-01"},
+                "results": [
+                    {
+                        "club_id": MY_CLUB,
+                        "kind": "home",
+                        "status": "estimated",
+                        "primary": {"name": "blue"},
+                    }
+                ]
+                if rank < 5
+                else [],
+            }
+        )
+    )
+    monkeypatch.setattr(
+        kits,
+        "_read_bundle",
+        lambda: {
+            "format": kits.BUNDLE_FORMAT,
+            "source": {"made": "2025-01-01", "catalog_sha256": "fixture", "probe_version": 1},
+            "clubs": {str(MY_CLUB): ["red"]} if rank < 5 else {},
+        },
+    )
+    table = load_kits(data_dir=paths.data_dir, install_dir=paths.fm_install_dir)
+    preview = eager_kit_preview(env, table)
+    assert preview.kit_source == source
+    loader = Mock(wraps=worker_service.load_kits)
+    monkeypatch.setattr(worker_service, "load_kits", loader)
+    svc = WorkerService(
+        paths.db_path,
+        renderer_factory=env.gpu.renderer,
+        tagger_factory=env.gpu.tagger,
+        defaults_path=env.config,
+        conn=env.conn,
+        fm_check=lambda: False,
+    )
+    assert not loader.called
+    svc.step()
+    loader.assert_called_once_with(data_dir=paths.data_dir, install_dir=paths.fm_install_dir)
+    assert_kit_draw(env, preview, table)
+
+
 def test_failed_kit_reload_keeps_previous_table_until_repaired(
-    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, forbid_kit_network
 ) -> None:
+    run_sync(
+        env.conn,
+        snapshot([player(uid) for uid in range(1100, 1106)]),
+        env.settings,
+        save_file="career.fm",
+    )
     table = tmp_path / "kits.toml"
     original = kits.KITS_PATH.read_bytes()
     table.write_bytes(original)
@@ -223,17 +374,156 @@ def test_failed_kit_reload_keeps_previous_table_until_repaired(
         start_paused=True,
         conn=env.conn,
     )
+    from kitshot.runtime import worker_service
+
+    loader = Mock(wraps=worker_service.load_kits)
+    monkeypatch.setattr(worker_service, "load_kits", loader)
     svc.step()
     worker = svc._worker
-    assert worker is not None
+    assert worker is not None and loader.call_count == 0
+    svc.resume()
+    svc.step()
     previous = worker.kits
-    table.write_text("[clubs]", encoding="utf-8")  # valid TOML without the required fallback
+    expected = eager_kit_preview(env, previous)
+    unchanged = kit_job_states(env)
+    table.write_text("[clubs]", encoding="utf-8")
     svc.step()
-    assert worker.kits is previous
+    assert_kit_draw(env, expected, previous)
+    after_failure = kit_job_states(env)
+    assert {key for key in unchanged if unchanged[key] != after_failure[key]} == {expected.job.id}
+    assert worker.kits is previous and loader.call_count == 2
     assert any(line.level == "warning" and "fallback" in line.text for line in svc.status().log)
-    table.write_bytes(original + b"\n")
+    assert any("a [fallback] kit is required" in line.text for line in svc.status().log)
+    prior = eager_kit_preview(env, previous)
+    table.write_bytes(original + configured_club().encode())
+    repaired = load_kits(
+        data_dir=env.settings.paths.data_dir, install_dir=env.settings.paths.fm_install_dir
+    )
+    expected = eager_kit_preview(env, repaired)
+    assert expected.kit_source == "table" and expected.prompt != prior.prompt
     svc.step()
-    assert worker.kits is not previous
+    assert_kit_draw(env, expected, repaired)
+    after_repair = kit_job_states(env)
+    assert {key for key in after_failure if after_failure[key] != after_repair[key]} == {
+        expected.job.id
+    }
+    assert worker.kits is not previous and loader.call_count == 3
+
+
+def test_kit_edits_reset_and_report_refresh_rebuild_preencoded_prompts(env, monkeypatch):
+    from kitshot.datasource import custom_kits
+    from kitshot.pipeline.worker import Worker
+    from kitshot.runtime import worker_service
+
+    settings = env.settings
+    run_sync(
+        env.conn,
+        snapshot([player(uid) for uid in range(1100, 1106)]),
+        settings,
+        save_file="career.fm",
+    )
+    data = settings.paths.data_dir
+    config = settings.paths.fm_install_dir
+    eager = lambda: load_kits(data_dir=data, install_dir=config)
+    loader = Mock(wraps=worker_service.load_kits)
+    monkeypatch.setattr(worker_service, "load_kits", loader)
+    svc = WorkerService(
+        settings.paths.db_path,
+        renderer_factory=env.gpu.renderer,
+        tagger_factory=env.gpu.tagger,
+        defaults_path=env.config,
+        conn=env.conn,
+        fm_check=lambda: False,
+    )
+    report = kits.catalog_path(data)
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(
+        json.dumps(
+            {
+                "results": [
+                    {
+                        "club_id": MY_CLUB,
+                        "kind": "home",
+                        "status": "estimated",
+                        "primary": {"name": "blue"},
+                    }
+                ]
+            }
+        )
+    )
+    prior_preview = None
+    for index, source in enumerate(("catalog", "custom", "catalog", "catalog", "catalog")):
+        if index == 1:
+            custom_kits.save_custom_kit(data, MY_CLUB, kits.estimated_kits("purple", "yellow"))
+        if index == 2:
+            custom_kits.remove_custom_kit(data, MY_CLUB)
+        if index == 3:
+            report.write_text(report.read_text().replace('"blue"', '"orange"'))
+        table = eager()
+        reference = Worker(
+            env.conn,
+            settings,
+            table,
+            load_career(env.conn),
+            renderer_factory=env.gpu.renderer,
+            tagger_factory=env.gpu.tagger,
+        )
+        queued = reference.runnable(JobFilter())
+        expected = reference._preview(queued[0])
+        assert expected.kit_source == source and expected.prompt is not None
+        if index in (1, 2, 3):
+            # The previous job encoded this same player's prompt using the older kit.
+            assert expected.prompt != prior_preview
+        prior_preview = reference._preview(queued[1]).prompt
+        svc.step()
+        assert loader.call_count == min(index + 1, 4)
+        renderer = env.gpu.renderers[0]
+        assert renderer.prompts[-1] == expected.prompt
+        if index == 0:
+            assert prior_preview in renderer.trips[0]
+        meta = json.loads(
+            env.conn.execute(
+                "SELECT render FROM images WHERE unique_id=? AND is_current=1",
+                (queued[0].unique_id,),
+            ).fetchone()[0]
+        )
+        assert meta["kit_source"] == source and meta["kit_signature"] == table.signature_for(
+            MY_CLUB, False
+        )
+
+
+def test_initial_kit_failure_retains_all_claims_until_repaired(
+    env, tmp_path, monkeypatch, forbid_kit_network
+):
+    table = tmp_path / "kits.toml"
+    original = kits.KITS_PATH.read_bytes()
+    table.write_text("[clubs]")
+    monkeypatch.setattr(kits, "KITS_PATH", table)
+    svc = WorkerService(
+        env.settings.paths.db_path,
+        renderer_factory=env.gpu.renderer,
+        tagger_factory=env.gpu.tagger,
+        defaults_path=env.config,
+        conn=env.conn,
+        fm_check=lambda: False,
+    )
+
+    before = kit_job_states(env)
+    assert before and svc.step() > 0
+    assert svc.status().reason == "retrying" and "Could not load kits" in svc.status().detail
+    assert kit_job_states(env) == before and not env.gpu.renderers
+    assert "a [fallback] kit is required" in svc.status().detail
+    table.write_bytes(original + configured_club().encode())
+    repaired = load_kits(
+        data_dir=env.settings.paths.data_dir, install_dir=env.settings.paths.fm_install_dir
+    )
+    expected = eager_kit_preview(env, repaired)
+    assert expected.kit_source == "table"
+    svc.step()
+    assert_kit_draw(env, expected, repaired)
+    assert len(env.drawn()) == 1
+    after = kit_job_states(env)
+    assert {key for key in before if before[key] != after[key]} == {expected.job.id}
 
 
 def test_queue_filters_and_lookahead_apply_before_jobs_are_loaded(
