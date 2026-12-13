@@ -180,7 +180,7 @@ def test_the_picture_being_drawn_with_how_far_it_is(env: Env, drawn: TestClient)
     # (Phase 17e).
     assert re.search(
         r'<div class="now-pic">\s*(?:\{#.*?#\}\s*)?<a class="now-current shimmer"'
-        r' href="/players/1002"><img src="/pictures/\d+\?size=192" alt="[^"]+">'
+        r' href="/players/1002"><img data-live-current="(\d+)" decoding="async" src="/pictures/\1\?size=192" alt="[^"]+">'
         r'<span class="badge now-label">Current</span></a>',
         status,
     )

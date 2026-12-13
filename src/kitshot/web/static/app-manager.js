@@ -237,6 +237,11 @@
     draw.disabled = pending.has(studio.action) || current?.dataset.drawDisabled !== "false";
   }
   let tabFocused = false;
+  let focusedAction;
+  function actionKey(form) {
+    return JSON.stringify([form.action, ...["image_id", "image_digest", "attempt", "index"]
+      .map((name) => form.elements.namedItem(name)?.value)]);
+  }
   let activeImage;
   let lastPreviewKey;
   function syncDefaults(current, modelChanged) {
@@ -297,9 +302,18 @@
       fresh.replaceWith(preview);
     }
     showTab(tabFocused);
+    if (focusedAction && !focusedAction.button.isConnected) {
+      const form = Array.from(page.querySelectorAll("form[data-manager-action]"))
+        .find((item) => actionKey(item) === focusedAction.key && !item.closest("[hidden]"));
+      (form?.querySelector("button:enabled") || current).focus({ preventScroll: true });
+    }
+    focusedAction = null;
   }
   document.addEventListener("live:before", () => {
-    tabFocused = document.activeElement.matches('#manager-pictures [role="tab"]');
+    const button = document.activeElement;
+    tabFocused = button.matches('#manager-pictures [role="tab"]');
+    const form = button.matches("button") && button.closest("form[data-manager-action]");
+    focusedAction = form ? { button, key: actionKey(form) } : null;
   });
   document.addEventListener("live:after", syncCards);
   syncCards();

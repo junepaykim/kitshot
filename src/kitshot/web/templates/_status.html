@@ -16,7 +16,7 @@
   <div class="now-pic">
     {# The picture FM27 shows now, labelled, while its replacement is drawn; a placeholder
        for someone drawn for the first time. Both shimmer while drawing (Phase 17e). #}
-    {% if drawing and drawing.picture %}<a class="now-current shimmer" href="/players/{{ drawing.job.unique_id }}"><img src="/pictures/{{ drawing.picture }}?size=192" alt="{{ tr('dash.now.current_alt', name=drawing.job.name) }}"><span class="badge now-label">{{ t("dash.now.current") }}</span></a>
+    {% if drawing and drawing.picture %}<a class="now-current shimmer" href="/players/{{ drawing.job.unique_id }}"><img data-live-current="{{ drawing.picture }}" decoding="async" src="/pictures/{{ drawing.picture }}?size=192" alt="{{ tr('dash.now.current_alt', name=drawing.job.name) }}"><span class="badge now-label">{{ t("dash.now.current") }}</span></a>
     {% else %}<div class="now-pic-none{{ ' shimmer' if drawing }}" aria-hidden="true"><img class="now-pic-mark" src="/static/kitshot.svg?v={{ static_version }}" alt="" width="48" height="48"></div>{% endif %}
   </div>
   <div class="now-main">

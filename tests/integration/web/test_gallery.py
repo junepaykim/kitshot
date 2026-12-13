@@ -84,6 +84,11 @@ def test_every_current_picture_newest_first(env: Env) -> None:
     assert sorted(cards(page)) == ["Abroad Star", "Mine Alpha", "Mine Beta", "Rival Kid"]
     assert ids(page) == sorted(ids(page), reverse=True)
     assert "4 pictures" in page
+    for markup in (page, env.client.get("/gallery/part").text, env.client.get("/status").text):
+        thumbnails = re.findall(r'<a class="thumb-pic"[^>]*>(<img[^>]*>)', markup)
+        assert thumbnails and all(
+            'loading="lazy"' in image and "data-live-current" not in image for image in thumbnails
+        )
     assert re.search(
         r'srcset="/pictures/(\d+)\?size=192&amp;v=(v\d+\.png) 1x, '
         r'/pictures/\1\?size=384&amp;v=\2 2x"',

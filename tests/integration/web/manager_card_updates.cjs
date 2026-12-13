@@ -19,7 +19,7 @@ function workspace() {
     };
     return node;
   }
-  function pictureSection(name) {
+  function pictureSection(name, hiddenImage) {
     const pictures = identify(new Element({ dataset: { defaultTab: "drafts" } }), "manager-pictures", name);
     pictures.children.set("nav", new Element());
     const tabs = ["drafts", "history"].map((id) => {
@@ -29,19 +29,42 @@ function workspace() {
       tab.matches = (s) => s === '#manager-pictures [role="tab"]';
       tab.closest = (s) => s === '[role="tab"]' ? tab : null;
       tab.focus = () => { doc.activeElement = tab; };
-      pictures.children.set("#" + id, new Element());
+      const panel = new Element();
+      if (id === "history" && hiddenImage) panel.children.set("img", hiddenImage);
+      pictures.children.set("#" + id, panel);
       return tab;
     });
-    pictures.querySelectorAll = (s) => s === "[aria-controls]" ? tabs : [];
+    pictures.querySelectorAll = (s) => s === "[aria-controls]" ? tabs : s === "img" && hiddenImage ? [hiddenImage] : [];
     return pictures;
+  }
+  function mountActions(node, actions) {
+    node.focus = () => { doc.activeElement = node; };
+    node.actionForms = actions.map(({ attempt, hidden = false, disabled = false }) => {
+      const form = new Element(), button = new Element();
+      form.action = "/manager/42/choose_draft";
+      form.elements = { namedItem: (key) => key === "attempt" ? {value: attempt} : null };
+      form.matches = (s) => s === "[data-manager-action]";
+      form.closest = (s) => s === "[hidden]" && hidden ? node : null;
+      form.querySelector = (s) => s === "button" || (s === "button:enabled" && !button.disabled) ? button : null;
+      button.disabled = disabled;
+      button.matches = (s) => s === "button";
+      button.closest = (s) => s === "form[data-manager-action]" ? form : null;
+      button.focus = () => { doc.activeElement = button; };
+      Object.defineProperty(button, "isConnected", { get: () => box.children.includes(node) });
+      return form;
+    });
   }
   function card(rev, uid = "42", career = "1", options = {}) {
     const key = "html-" + ++serial;
     const node = identify(makeCard(options.model || "animagine", "initial anime suggestion"),
       "manager-current", rev + "-" + uid + "-" + career);
+    mountActions(node, options.actions || [{ attempt: "2" }]);
     Object.assign(node.dataset, { managerUid: uid, career });
-    if (options.decode) node.querySelectorAll = (s) => s === "img" ? [{ decode: options.decode }] : [];
-    parts.set(key, { children: [node, pictureSection(rev)] });
+    if (options.image) {
+      Object.defineProperty(options.image, "isConnected", { get() { return box.children.includes(node); } });
+      node.querySelectorAll = (s) => s === "img[data-live-current]" ? [options.image] : [];
+    }
+    parts.set(key, { children: [node, pictureSection(rev, options.hiddenImage)] });
     return { ok: true, message: rev, card_html: key, manager_rev: rev, manager_uid: +uid, career_id: +career };
   }
   const studio = fixture({ installLive(env) {
@@ -64,6 +87,8 @@ function workspace() {
         this.children.splice(at ? this.children.indexOf(at) : this.children.length, 0, node);
       },
     };
+    const queryAll = root.querySelectorAll.bind(root);
+    root.querySelectorAll = (s) => s === "form[data-manager-action]" ? box.children[0].actionForms : queryAll(s);
     const query = root.querySelector.bind(root);
     root.querySelector = (s) => s === "#manager-current" || s === "#manager-pictures" ? box.querySelector(s) : query(s);
     doc.children.set("[data-refresh]", box);
@@ -96,12 +121,15 @@ function workspace() {
   }});
   return {
     studio, posts, requests, card, doc,
-    current: () => box.children[0], revision: () => box.dataset.rev,
+    panels: () => box.children[1], current: () => box.children[0], revision: () => box.dataset.rev,
     flash: () => root.querySelector("[data-manager-flash]"),
     preview: originalPreview,
     hooks: () => [before, after], reloads: () => reloads,
     event(rev) { sources.at(-1).send("manager", { data: JSON.stringify({ rev }) }); },
     status(career) { sources.at(-1).send("status", { data: JSON.stringify({ career, rev: "status" }) }); },
+    submitForm(form) {
+      root.send("submit", { target: form, submitter: form.querySelector("button"), preventDefault() {} });
+    },
     submit(action = "keep") {
       if (!forms.has(action)) {
         const button = new Element(), form = new Element();
@@ -130,7 +158,40 @@ function workspace() {
   };
 }
 
-(async () => {
+module.exports = { workspace, flush };
+if (require.main === module) (async () => {
+  for (const scenario of ["matched", "hidden", "absent", "disabled", "studio"]) {
+    const page = workspace();
+    const oldForm = page.current().actionForms[0];
+    const oldButton = oldForm.querySelector("button");
+    const studioField = page.studio.fields.appearance_prompt;
+    if (scenario === "studio") page.doc.activeElement = studioField;
+    else oldButton.focus();
+    page.submitForm(oldForm);
+    assert.equal(oldButton.disabled, true);
+    const actions = [{attempt: "1"}];  // Same URL, different draft key.
+    if (scenario !== "absent") actions.push({
+      attempt: "2", hidden: scenario === "hidden", disabled: scenario === "disabled",
+    });
+    page.posts[0].reply(page.card("changed", "42", "1", {actions}));
+    await flush();
+    const current = page.current();
+    const expected = scenario === "studio" ? studioField : scenario === "matched"
+      ? current.actionForms[1].querySelector("button") : current;
+    assert.equal(oldButton.isConnected, false, scenario);
+    assert.equal(oldButton.disabled, false, scenario);
+    assert.equal(page.doc.activeElement, expected, scenario);
+    assert.deepEqual(page.hooks(), [1, 1], scenario);
+    page.event("changed");
+    assert.equal(page.requests.length, 0, scenario);
+    page.event("next");
+    assert.equal(page.requests.length, 1, scenario);  // Available immediately for the next revision.
+    page.requests[0].reply(page.card("next"));
+    await flush();
+    assert.equal(page.revision(), "next", scenario);
+    assert.deepEqual(page.hooks(), [2, 2], scenario);
+  }
+
   const v = workspace();
   const appearance = v.studio.fields.appearance_prompt;
   appearance.value = "dirty studio text";
@@ -220,14 +281,18 @@ function workspace() {
   const decoding = workspace();
   let decoded;
   decoding.submit();
-  decoding.posts[0].reply(decoding.card("delayed", "42", "1", {
-    decode: () => new Promise((resolve) => { decoded = resolve; }),
-  }));
+  const image = { style: {}, decode: () => new Promise((resolve) => { decoded = resolve; }) };
+  decoding.posts[0].reply(decoding.card("delayed", "42", "1", { image }));
   await flush();
-  decoding.event("newer"); decoded(); await flush();
-  assert.deepEqual([decoding.requests.length, ...decoding.hooks()], [1, 0, 0]);
+  assert.equal(decoding.revision(), "delayed");
+  assert.equal(image.style.opacity, "0");
+  decoding.event("newer");
+  assert.deepEqual([decoding.requests.length, ...decoding.hooks()], [1, 1, 1]);
   decoding.requests[0].reply(decoding.card("newer")); await flush();
-  assert.deepEqual(decoding.hooks(), [1, 1]);
+  decoded(); await flush();
+  assert.equal(decoding.revision(), "newer");
+  assert.equal(image.style.opacity, "");
+  assert.deepEqual(decoding.hooks(), [2, 2]);
 
   const hidden = workspace();
   hidden.submit(); hidden.show(false);

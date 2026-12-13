@@ -43,7 +43,7 @@ const kitshotLive = (() => {
 
   // A part comes back as sections with ids. A section the server sends as it did last time
   // keeps its elements, so no picture in it is drawn again; the latest pictures keep theirs
-  // and only a new one is added. New pictures are decoded before they show.
+  // and only a new one is added. Image readiness belongs to each current portrait.
   const key = (el) => {
     const copy = el.cloneNode(true);  // the ticking clock and the done-at time are not a change
     copy.querySelectorAll("[data-elapsed], [data-done-in]").forEach((t) => { t.textContent = ""; });
@@ -76,13 +76,14 @@ const kitshotLive = (() => {
     if (topic === "manager" && revision) box.dataset.rev = revision;
   }
 
-  async function merge(owner, parts, revision, current, force = false) {
+  function merge(owner, parts, revision, current, force = false) {
     const before = career();
     const keys = new Map();
     const wanted = [];
     const fresh = [];
     const after = [];
     const inputsToKeep = [];
+    const portraitsToKeep = [];
     let refocus = null;
     for (const el of Array.from(parts.children)) {
       const old = el.id ? box.querySelector(":scope > #" + CSS.escape(el.id)) : null;
@@ -104,10 +105,13 @@ const kitshotLive = (() => {
         if (!twin || twin.type !== input.type) return;
         inputsToKeep.push([input, twin]);
       });
+      const prior = old?.querySelector("img[data-live-current]");
+      const next = el.querySelector("img[data-live-current]");
+      if (prior && next && prior.dataset.liveCurrent === next.dataset.liveCurrent
+        && prior.src === next.src && prior.alt === next.alt) portraitsToKeep.push([prior, next]);
       wanted.push(el);
-      fresh.push(...el.querySelectorAll("img"));
+      fresh.push(...el.querySelectorAll("img[data-live-current]"));
     }
-    if (fresh.length) await decoded(fresh, owner.abort.signal);
     if (!current()) return false;
     if (topic === "manager" && !force && !keys.size && wanted.length === box.children.length
       && wanted.every((el, index) => el === box.children[index])) {
@@ -123,9 +127,13 @@ const kitshotLive = (() => {
     keys.forEach((html, id) => sent.set(id, html));
     // A page's own script keeps what the part's elements held (the Log's scroll, Phase 17i).
     document.dispatchEvent(new CustomEvent("live:before"));
+    for (const [prior, next] of portraitsToKeep) next.replaceWith(prior);
     place(box, wanted);
     after.forEach((done) => done());
     document.dispatchEvent(new CustomEvent("live:after"));
+    // Tab visibility and the Studio preview are now in their final positions.
+    for (const [image, finish] of owner.images) if (!image.isConnected) finish();
+    fresh.forEach((image) => readyPortrait(owner, image));
     if (refocus) {
       const [input, start, end] = refocus;
       input.focus();
@@ -168,7 +176,7 @@ const kitshotLive = (() => {
       const parts = document.createRange().createContextualFragment(text);
       if (target && !managerParts(parts, target)) { reload(); return; }
       const rev = target ? res.headers.get("X-Manager-Revision") : revision;
-      await merge(owner, parts, rev, () => current() && (!target || !owner.again
+      merge(owner, parts, rev, () => current() && (!owner.again
         || owner.requested === undefined || owner.requested === rev), revision === undefined);
     } catch (e) { /* the server may be restarting */ }
     finally {
@@ -196,7 +204,7 @@ const kitshotLive = (() => {
     if (!active()) return { mounted, finish() {} };
     const batch = owner.actions ??= { pending: 0 };
     if (batch.pending++) batch.overlap = true;
-    owner.busy = null;  // An older fragment GET or image decode can no longer commit.
+    owner.busy = null;  // An older fragment GET can no longer commit.
     owner.again = false;
     async function finish(data) {
       const current = () => active() && !batch.overlap && !batch.refresh
@@ -207,7 +215,7 @@ const kitshotLive = (() => {
           && typeof data.card_html === "string"
           && sameManager(target, { uid: String(data.manager_uid), career: String(data.career_id) })) {
           const parts = document.createRange().createContextualFragment(data.card_html);
-          if (managerParts(parts, target)) used = await merge(owner, parts, data.manager_rev, current);
+          if (managerParts(parts, target)) used = merge(owner, parts, data.manager_rev, current);
         }
       } catch { /* A malformed action card can still be recovered from the read-only endpoint. */ }
       finally {
@@ -229,23 +237,21 @@ const kitshotLive = (() => {
     Array.from(parent.children).slice(wanted.length).forEach((el) => el.remove());
   }
 
-  // Images loaded and decoded before they show, so none flashes in (at most 1.5 s).
-  async function decoded(images, signal) {
-    const all = images.map((img) => {
-      img.loading = "eager";
-      return img.decode().catch(() => {});
-    });
-    let timer, stop;
-    const timeout = new Promise((resolve) => {
-      stop = resolve;
-      timer = setTimeout(stop, 1500);
-      signal.addEventListener("abort", stop, { once: true });
-    });
-    try { await Promise.race([Promise.all(all), timeout]); }
-    finally {
+  // Reserve the current portrait's frame while the browser decodes that exact image.
+  // A broken or slow file exposes its native fallback by the deadline. Other thumbnails
+  // keep their normal browser loading policy, including laziness in unselected tabs.
+  function readyPortrait(owner, image) {
+    if (!image.isConnected || image.complete || !image.decode) return;
+    image.style.opacity = "0";
+    function finish() {
+      if (owner.images.get(image) !== finish) return;
+      owner.images.delete(image);
       clearTimeout(timer);
-      signal.removeEventListener("abort", stop);
+      image.style.opacity = "";
     }
+    const timer = setTimeout(finish, 1500);
+    owner.images.set(image, finish);
+    image.decode().then(finish, finish);
   }
 
   // The latest pictures: keep the cards shown, add a new one at the front, and let the others
@@ -260,18 +266,21 @@ const kitshotLive = (() => {
       const g = grid.getBoundingClientRect();
       return { x: a.left - g.left, y: a.top - g.top };
     };
-    const was = new Map(Array.from(shown, ([id, card]) => [id, offset(card)]));
+    const motion = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const was = motion ? new Map(Array.from(shown, ([id, card]) => [id, offset(card)])) : null;
     const fresh = [];
     const cards = Array.from(incoming.children, (card) => {
       const kept = shown.get(card.dataset.id);
       if (kept) return kept;
-      card.classList.add("fresh");
-      card.addEventListener("animationend", function ended(e) {
-        if (e.animationName !== "thumb-ring") return;  // the last of its animations
-        card.classList.remove("fresh");
-        card.removeEventListener("animationend", ended);
-      });
-      fresh.push(...card.querySelectorAll("img"));
+      if (motion) {
+        card.classList.add("fresh");
+        card.addEventListener("animationend", function ended(e) {
+          if (e.animationName !== "thumb-ring") return;
+          card.classList.remove("fresh");
+          card.removeEventListener("animationend", ended);
+        });
+      }
+      fresh.push(...card.querySelectorAll("img[data-live-current]"));
       return card;
     });
     return {
@@ -286,7 +295,7 @@ const kitshotLive = (() => {
         if (focused && focused.isConnected && document.activeElement !== focused) {
           focused.focus({ preventScroll: true });
         }
-        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        if (!motion) return;
         cards.forEach((card) => {
           const from = was.get(card.dataset.id);
           if (!from) return;
@@ -340,6 +349,7 @@ const kitshotLive = (() => {
   function reload() {
     if (!reloading) {
       reloading = true;
+      session?.images.forEach((finish) => finish());
       location.reload();
     }
   }
@@ -391,12 +401,13 @@ const kitshotLive = (() => {
         if (old.busy || old.actions) applied = undefined;
         old.source?.close();
         old.abort.abort();
+        old.images.forEach((finish) => finish());
         clearInterval(old.fallback);
         clearInterval(old.clock);
       }
       return;
     }
-    const owner = { abort: new AbortController() };
+    const owner = { abort: new AbortController(), images: new Map() };
     session = owner;
     clocks();
     owner.clock = setInterval(() => { if (session === owner) clocks(); }, 1000);

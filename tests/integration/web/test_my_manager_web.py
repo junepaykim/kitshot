@@ -328,6 +328,7 @@ def card(page: str, uid: int = UID) -> str:
         re.DOTALL,
     )
     assert match is not None
+    assert 'tabindex="-1"' in match[0].split(">", 1)[0]
     return match[0]
 
 
@@ -508,6 +509,20 @@ def test_stale_image_returns_current_card(world, client, action):
     assert_card_identity(reply.json(), world)
 
 
+def test_live_current_portrait_reserves_space_and_history_stays_lazy(world, client):
+    world.image(1)
+    active = world.image(2, current=True)
+    for path in (PAGE, f"/manager/part?uid={UID}&career_id={world.career.id}"):
+        html = client.get(path).text
+        current = re.findall(r"<img[^>]*data-live-current[^>]*>", html)
+        assert len(current) == 1 and f'data-live-current="{active}" decoding="async"' in current[0]
+        assert 'loading="lazy"' not in current[0] and "alt=" in current[0]
+        thumbs = re.findall(r"<img[^>]*>", html.split('id="manager-history"')[1])
+        assert thumbs and all(
+            'loading="lazy"' in image for image in thumbs if "/pictures/" in image
+        )
+
+
 def test_history_then_never_then_custom_selection(world, client):
     old = world.image(1)
     held = world.image(3, held="locked")
@@ -523,6 +538,8 @@ def test_history_then_never_then_custom_selection(world, client):
     assert f"/pictures/{held}?size=96" in client.get(PAGE).text
     world.conn.execute("UPDATE players SET pin=NULL WHERE unique_id=?", (UID,))
     ai = world.image(5, current=True)
+    generated = card(client.get(PAGE).text)
+    assert f'data-live-current="{ai}"' in generated
     data = BytesIO()
     Image.new("RGB", (16, 16), "orange").save(data, "PNG")
     set_portrait(world.conn, world.settings, world.career.id, UID, data.getvalue())
@@ -533,6 +550,7 @@ def test_history_then_never_then_custom_selection(world, client):
     assert 'data-locked="true"' in page and "data-change-portrait" in page
     assert "Not in FM27 yet" in page and "Settings → Reload Skin" in page
     digest = re.search(r'name="custom_digest" value="([^"]+)"', page)[1]
+    assert f'data-live-current="{digest}"' in page
     headers = {**JSON, "X-CSRF-Token": form_token(client, "/club")}
     endpoint = f"/manager/{UID}/publish"
     fields = {"career_id": world.career.id}

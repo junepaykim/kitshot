@@ -35,7 +35,7 @@
 {# The live fragment also changes when only the next Studio composition or its model changes. #}
 {% set uid = m.unique_id %}
 {% set full = "/custom-portraits/" ~ uid ~ "/image?career_id=" ~ career.id if m.custom_portrait else "/pictures/" ~ m.current.id if m.current else none %}
-<section class="card manager-current" id="manager-current" data-manager-uid="{{ uid }}" data-career="{{ career.id }}"
+<section class="card manager-current" id="manager-current" tabindex="-1" data-manager-uid="{{ uid }}" data-career="{{ career.id }}"
   data-staff-model="{{ staff_model_text|default('') }}"
   data-preview-context='{{ preview_context|default([])|tojson }}'
   data-appearance-defaults='{{ appearance_defaults|default({})|tojson }}' data-preset-prompts='{{ preset_prompts|default({})|tojson }}'
@@ -47,7 +47,7 @@
   {% endif %}>
   <div class="manager-preview portrait-target" {{ target(m) }}>
     {% if full %}
-      <a href="{{ full }}" data-lightbox="manager-{{ uid }}" data-caption="{{ m.name }}"><img src="{{ full if m.custom_portrait else full ~ '?size=384&seed=' ~ m.current.seed }}" alt="{{ tr('player.current_alt', name=m.name) }}"></a>
+      <a href="{{ full }}" data-lightbox="manager-{{ uid }}" data-caption="{{ m.name }}"><img data-live-current="{{ m.publication.selection if m.custom_portrait else m.current.id }}" decoding="async" src="{{ full if m.custom_portrait else full ~ '?size=384&seed=' ~ m.current.seed }}" alt="{{ tr('player.current_alt', name=m.name) }}"></a>
     {% else %}
       <div class="portrait-none" role="img" aria-label="{{ tr('player.no_picture') }}">{{ icon("pictures") }}</div>
     {% endif %}

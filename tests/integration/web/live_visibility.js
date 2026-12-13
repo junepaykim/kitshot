@@ -86,7 +86,7 @@ function view({ hosted = false, initial, sse = true, settings = false, career = 
   side.nodes.set("[data-side-text]", sideText);
   document.addEventListener("selection:revision", (event) => selections.push(event.detail));
   // A response stands for one gallery card. The element has the same lifecycle as a parsed
-  // section, including async image decode before place() commits it to the document.
+  // section, including image readiness that can settle after it was detached.
   const fragments = new Map();
   document.createRange = () => ({
     createContextualFragment(key) { return { children: [fragments.get(key)] }; },
@@ -140,10 +140,16 @@ function view({ hosted = false, initial, sse = true, settings = false, career = 
     calls: (url) => state.requests.filter((r) => r.url === url),
     native(show) { window.kitshotNativeVisible = show; window.fire("kitshot:native-visibility", show); },
     browser(show) { document.visibilityState = show ? "visible" : "hidden"; document.fire("visibilitychange"); },
-    card(key, decode) {
+    card(key, decode, portrait = key) {
       const el = new Element();
       el.outerHTML = el.id = key;
-      if (decode) el.nodes.set("img", { decode });
+      if (decode) el.nodes.set("img[data-live-current]", {
+        decode, style: {}, dataset: {liveCurrent: portrait}, src: "/pictures/" + portrait, alt: "Current",
+        get isConnected() {
+          return box.children.some((section) => section.querySelector("img[data-live-current]") === this);
+        },
+        replaceWith(kept) { el.nodes.set("img[data-live-current]", kept); },
+      });
       fragments.set(key, el);
       return el;
     },
@@ -220,12 +226,15 @@ async function changesWhileHidden() {
   old.event("pictures", { rev: "p0" });
   assert.equal(v.calls(part).length, 0);
   let decoded;
-  v.card("old", () => new Promise((resolve) => { decoded = resolve; }));
+  const oldCard = v.card("old", () => new Promise((resolve) => { decoded = resolve; }));
   old.event("pictures", { rev: "p1" });
   v.calls(part)[0].answer("old");
   await flush();
   assert.ok(decoded);
+  assert.deepEqual(v.box.children, [oldCard]);
+  assert.equal(oldCard.nodes.get("img[data-live-current]").style.opacity, "0");
   v.native(false);
+  assert.equal(oldCard.nodes.get("img[data-live-current]").style.opacity, "");
   v.native(true);
   old.event("status", status(2));
   const fresh = v.source();
