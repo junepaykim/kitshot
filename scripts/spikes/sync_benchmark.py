@@ -126,7 +126,7 @@ def synthetic(path: Path) -> records.Snapshot:
         for i in range(size)
     )
     return records.Snapshot(
-        records.SaveMeta("FM27", "synthetic", True, date(2026, 8, 1), "fixture", "career.fm"),
+        records.SaveMeta("FM27", "synthetic", True, date(2026, 8, 1), "fixture", path.name),
         1,
         {1: records.ClubRecord(1, "Fixture Club", records.Gender.MEN, 1)},
         players,
@@ -160,6 +160,15 @@ def instrument(stack: ExitStack, metrics: Collector, captured: dict) -> None:
 
         stack.enter_context(patch.object(module, attr, call))
 
+    run_sync = op.run_sync
+
+    def measured_sync(conn, snapshot, *args, **kwargs):
+        # execute_sync can rename a collision-safe reader copy back to the real
+        # source name. Replay and compare exactly what enters the production sync.
+        captured["snapshot"] = snapshot
+        return run_sync(conn, snapshot, *args, **kwargs)
+
+    stack.enter_context(patch.object(op, "run_sync", measured_sync))
     timed(op.snapshots_io, "copy_snapshot", "copy")
     timed(op.photos, "scan", "photo_scan")
     timed(sync, "prepare_ingest", "ingest_preparation")
@@ -348,13 +357,11 @@ def child(root: Path, case: str, mode: str, ready: int) -> dict:
         def load(self, copy):
             captured["thresholds"] = gc.get_threshold()
             captured["enabled"] = gc.isenabled()
-            snapshot = (
+            return (
                 synthetic(copy)
                 if mode == "synthetic"
                 else fmsave_source.FmsaveDataSource().load(copy)
             )
-            captured["snapshot"] = snapshot
-            return snapshot
 
     class MeasuredSource:
         def load(self, path):
@@ -481,7 +488,17 @@ def file_hash(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def restore(root: Path, baseline: bool) -> None:
+def stage_input(source: Path, save: Path, expected_hash: str, control_hash: str) -> None:
+    shutil.copyfile(source, save)
+    if file_hash(save) != expected_hash:
+        raise ValueError("staged input bytes changed")
+    # The production reader reuses size/mtime-matched managed snapshots. Give
+    # different content a distinct stable signature even at identical size.
+    mtime = FIXED_MTIME + (2 if expected_hash != control_hash else 0)
+    os.utime(save, (mtime, mtime))
+
+
+def restore(root: Path, baseline: bool, control_hash: str) -> None:
     for name in ("state", "fm"):
         destination = root / name
         if destination.exists():
@@ -489,6 +506,32 @@ def restore(root: Path, baseline: bool) -> None:
         source = root / "committed" / name
         if baseline and source.exists():
             shutil.copytree(source, destination)
+
+    if not baseline:
+        return
+    source = root / "committed" / "state"
+    destination = root / "state"
+    manifest = "snapshots-manifest.json"
+    managed = op.snapshots_io.read_manifest(source / manifest)
+    if not managed:
+        return
+    # The sealed seed retains its inode, whereas copytree creates a different one.
+    # Rebind only proven managed files; never adopt a colliding unmanaged file.
+    restored = {}
+    for filename, record in managed.items():
+        original = source / "snapshots" / filename
+        if original.is_file() and record.matches(original.lstat()):
+            clone = destination / "snapshots" / filename
+            if (
+                record.source == str((root / "input" / "career.fm").resolve())
+                and file_hash(clone) != control_hash
+            ):
+                raise ValueError("committed snapshot bytes changed")
+            restored[filename] = op.snapshots_io.ManagedSnapshot.of(
+                clone,
+                source=Path(record.source) if record.source else None,
+            )
+    op.snapshots_io.write_manifest(destination / manifest, restored)
 
 
 def benchmark(args) -> int:
@@ -579,13 +622,17 @@ def benchmark(args) -> int:
         save = root / "input" / "career.fm"
 
         def run_case(i: int, case: str) -> dict:
-            restore(root, case != FIRST)
+            restore(root, case != FIRST, hashes[False])
             if case == REPLAY:
                 shutil.copyfile(committed / "snapshot.bin", root / "snapshot.bin")
                 save.unlink(missing_ok=True)
             else:
-                shutil.copyfile(changed if case == "changed" else original, save)
-                os.utime(save, (FIXED_MTIME, FIXED_MTIME))
+                stage_input(
+                    changed if case == "changed" else original,
+                    save,
+                    hashes[case == "changed"],
+                    hashes[False],
+                )
             result = spawn(runners[i], root, case, mode, args.timeout, envs[i])
             result.update(
                 input=hashes[case == "changed"],
@@ -603,7 +650,8 @@ def benchmark(args) -> int:
         def preserve(sample: dict) -> str:
             for name in ("state", "fm"):
                 if (root / name).exists():
-                    shutil.copytree(root / name, committed / name)
+                    # Moving the sealed seed preserves the managed snapshot identities.
+                    (root / name).rename(committed / name)
             shutil.copyfile(root / "snapshot.bin", committed / "snapshot.bin")
             return sample["state"]
 

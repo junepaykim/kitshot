@@ -31,6 +31,10 @@ def test_cli_serial_children_restore_baseline_and_replay_without_save(tmp_path):
     original, changed = tmp_path / "private first.fm", tmp_path / "private later.fm"
     original.write_bytes(b"3")
     changed.write_bytes(b"4")
+    # The supplied changed copy has exactly the original size and timestamp.
+    stamp = original.stat().st_mtime_ns
+    os.utime(changed, ns=(stamp, stamp))
+    assert (changed.stat().st_size, changed.stat().st_mtime_ns) == (original.stat().st_size, stamp)
     control, second = tmp_path / "a.json", tmp_path / "b.json"
     local = DEFAULTS_PATH.with_name("local.toml")
     tracked_inputs = [original, changed, DEFAULTS_PATH, *([local] if local.exists() else [])]
@@ -253,3 +257,99 @@ def test_pair_observes_candidate_gc_only_during_load(tmp_path, monkeypatch):
                 assert during == before
     compared = cli("compare", a, b)
     assert compared.returncode == 0 and "baseline=default, candidate=bounded" in compared.stdout
+
+
+def test_benchmark_uses_the_snapshot_actually_ingested_and_replayed(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.syspath_prepend(str(ROOT / "scripts/spikes"))
+    import sync_benchmark as bench
+
+    names = []
+
+    def reader(self, path):
+        names.append(path.name)
+        snapshot = bench.synthetic(path)
+        name = path.name if path.name.startswith("kitshot-") else "meaningful-reader-name.fm"
+        return replace(snapshot, meta=replace(snapshot.meta, file_name=name))
+
+    monkeypatch.setattr(bench.fmsave_source.FmsaveDataSource, "load", reader)
+    fields = []
+    for case in ("one", "two", "meaningful"):
+        root = tmp_path / case
+        root.mkdir()
+        config = bench.write_config(root)
+        source = root / "input" / "career.fm"
+        source.parent.mkdir()
+        source.write_bytes(b"3")
+        if case != "meaningful":
+            copies = bench.settings.load_paths(config).snapshots_dir
+            copies.mkdir(parents=True)
+            (copies / source.name).write_bytes(b"unmanaged")
+        result = bench.child(root, bench.FIRST, "local", bench.CLOCK())
+        expected = bench.synthetic(source)
+        expected = replace(
+            expected,
+            meta=replace(
+                expected.meta,
+                file_name="career.fm" if case != "meaningful" else "meaningful-reader-name.fm",
+            ),
+        )
+        fields.append(result["result"]["fields"]["snapshot"])
+        assert fields[-1] == bench.fingerprint(expected)
+        with (root / "snapshot.bin").open("rb") as stream:
+            assert bench.SnapshotReader(stream).load() == expected
+    assert names[0] != names[1] and all(n.startswith("kitshot-") for n in names[:2])
+    assert names[2] == "career.fm" and fields[0] == fields[1]
+    assert {k for k in fields[0] if fields[2][k] != fields[0][k]} == {"$.meta.file_name"}
+
+
+def test_restored_repeat_reuses_the_owned_copy(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts/spikes"))
+    import sync_benchmark as bench
+
+    config = bench.write_config(tmp_path)
+    paths = bench.settings.load_paths(config)
+    save = tmp_path / "input" / "career.fm"
+    save.parent.mkdir()
+    save.write_bytes(b"3")
+    bench.child(tmp_path, bench.FIRST, "synthetic", bench.CLOCK())
+    (paths.snapshots_dir / "unmanaged.fm").write_bytes(b"private test fixture")
+    committed = tmp_path / "committed"
+    committed.mkdir()
+    paths.data_dir.rename(committed / "state")
+    bench.restore(tmp_path, True, bench.file_hash(save))
+    managed = bench.op.snapshots_io.read_manifest(paths.data_dir / "snapshots-manifest.json")
+    assert set(managed) == {save.name}
+    assert managed[save.name].matches((paths.snapshots_dir / save.name).lstat())
+    assert managed[save.name].source == str(save.resolve())
+    assert (paths.snapshots_dir / "unmanaged.fm").read_bytes() == b"private test fixture"
+    monkeypatch.setattr(
+        bench.op.snapshots_io,
+        "_copy_if_stable",
+        lambda *_: pytest.fail("unchanged save was copied"),
+    )
+    bench.child(tmp_path, "repeat", "synthetic", bench.CLOCK())
+
+    # Even in-place corruption with the original size/mtime must not be accepted
+    # as an unchanged repeat. No real save or production manifest is touched.
+    sealed = committed / "state" / "snapshots" / save.name
+    mtime = sealed.stat().st_mtime_ns
+    sealed.write_bytes(b"4")
+    os.utime(sealed, ns=(mtime, mtime))
+    with pytest.raises(ValueError, match="committed snapshot bytes changed"):
+        bench.restore(tmp_path, True, bench.file_hash(save))
+
+
+def test_unexpected_same_metadata_change_to_staged_input_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts/spikes"))
+    import sync_benchmark as bench
+
+    source = tmp_path / "original.fm"
+    source.write_bytes(b"3")
+    expected = bench.file_hash(source)
+    stamp = source.stat().st_mtime_ns
+    source.write_bytes(b"4")
+    os.utime(source, ns=(stamp, stamp))
+    with pytest.raises(ValueError, match="staged input bytes changed"):
+        bench.stage_input(source, tmp_path / "stage.fm", expected, expected)
