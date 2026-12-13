@@ -1,5 +1,8 @@
 {% from "_pager.html" import pager with context %}
 {% from "_cards.html" import quick, role with context %}
+{% macro thumbnail(src, alt, srcset=none) -%}
+<img hidden loading="lazy" alt="{{ alt }}" data-gallery-src="{{ src }}"{% if srcset %} data-gallery-srcset="{{ srcset }}"{% endif %}><noscript><img src="{{ src }}"{% if srcset %} srcset="{{ srcset }}"{% endif %} loading="lazy" alt="{{ alt }}"></noscript>
+{%- endmacro %}
 {% set back = "/gallery" ~ ("?" ~ f.query() if f.query()) %}
 <div class="list-head" id="wall-count"><span class="muted small">{{ t("gallery.total", count=total) }}</span>{% if pages > 1 %}{{ pager(f, pages, "/gallery", "jump-top") }}{% endif %}</div>
 {% if rows %}
@@ -9,16 +12,18 @@
     {% if r.digest %}
     {% set photo = "/custom-portraits/" ~ r.unique_id ~ "/image?career_id=" ~ career.id %}
     <div class="thumb-card" data-id="custom-{{ r.unique_id }}-{{ r.digest }}">
-      <div class="thumb-frame"><a class="thumb-pic" href="{{ photo }}" data-lightbox="wall" data-caption="{{ r.name or r.unique_id }} · {{ t('custom.badge') }}"{% if r.name %} data-player="/players/{{ r.unique_id }}"{% endif %}><img src="{{ photo }}&amp;size=192" loading="lazy" alt="{{ r.name or r.unique_id }}"></a></div>
+      <div class="thumb-frame"><a class="thumb-pic" href="{{ photo }}" aria-label="{{ r.name or r.unique_id }}" data-lightbox="wall" data-caption="{{ r.name or r.unique_id }} · {{ t('custom.badge') }}"{% if r.name %} data-player="/players/{{ r.unique_id }}"{% endif %}>{{ thumbnail(photo ~ "&size=192", r.name or r.unique_id) }}</a></div>
       {% if r.name %}<a class="thumb-name" href="/players/{{ r.unique_id }}">{{ r.name }}</a>{% else %}<span class="thumb-name">{{ r.unique_id }}</span>{% endif %}
       {% if r.club %}<span class="thumb-club muted small">{{ r.club }}</span>{% endif %}
       <span class="thumb-meta"><span class="badge tone-accent" title="{{ tr('custom.locked') }}">{{ t("custom.badge") }}</span>{% if r.name %} {{ role(r) }}{% endif %}</span>
     </div>
     {% else %}
     {% set version = r.master_path|picture_filename %}
+    {% set src = "/pictures/" ~ r.id ~ "?size=192&v=" ~ version %}
+    {% set large = "/pictures/" ~ r.id ~ "?size=384&v=" ~ version %}
     <div class="thumb-card" data-id="{{ r.id }}:{{ version }}">
       {# When it was made: the picture's tooltip and the lightbox's caption, in local time. #}
-      <div class="thumb-frame"><a class="thumb-pic" href="/pictures/{{ r.id }}" data-lightbox="wall" data-caption="{{ r.name }} · v{{ r.version }}" data-player="/players/{{ r.unique_id }}" data-made="{{ r.created_at }}" title="{{ tr('gallery.made', time=r.created_at[:16]|replace('T', ' ')) }}"><img src="/pictures/{{ r.id }}?size=192&amp;v={{ version }}" srcset="/pictures/{{ r.id }}?size=192&amp;v={{ version }} 1x, /pictures/{{ r.id }}?size=384&amp;v={{ version }} 2x" loading="lazy" alt="{{ r.name }}"></a>{{ quick(r.unique_id, r.name, back) }}</div>
+      <div class="thumb-frame"><a class="thumb-pic" href="/pictures/{{ r.id }}" aria-label="{{ r.name }}" data-lightbox="wall" data-caption="{{ r.name }} · v{{ r.version }}" data-player="/players/{{ r.unique_id }}" data-made="{{ r.created_at }}" title="{{ tr('gallery.made', time=r.created_at[:16]|replace('T', ' ')) }}">{{ thumbnail(src, r.name, src ~ " 1x, " ~ large ~ " 2x") }}</a>{{ quick(r.unique_id, r.name, back) }}</div>
       <a class="thumb-name" href="/players/{{ r.unique_id }}">{{ r.name }}</a>
       <span class="thumb-club muted small">{% if r.club %}{{ r.club }}{% elif r.media_role %}{{ t("players.media_local" if r.local_media else "players.media_elsewhere") }}{% else %}{{ t("common.free_agent") }}{% endif %}</span>
       <span class="thumb-meta">{{ grp(r.group_name) }} {{ role(r) }}</span>

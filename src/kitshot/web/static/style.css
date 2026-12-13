@@ -650,6 +650,8 @@ a.button:hover { border-color: var(--accent); text-decoration: none; }
 /* A card's picture opens the lightbox and its name the player's page (Phase 17b). */
 .thumb-card { display: flex; flex-direction: column; gap: 2px; color: var(--fg); min-width: 0; }
 .thumb-pic { display: block; border-radius: 6px; }
+.wall .thumb-pic { aspect-ratio: 3 / 4; background: var(--row); }
+.wall .thumb-pic img { height: 100%; object-fit: contain; }
 .thumb-pic:focus-visible { outline: none; }
 .thumb-card img { width: 100%; aspect-ratio: auto 3 / 4; object-fit: cover; border-radius: 6px; display: block;
                   background: var(--row); }

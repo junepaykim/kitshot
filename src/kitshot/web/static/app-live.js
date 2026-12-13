@@ -428,4 +428,66 @@ const kitshotLive = (() => {
   return { managerAction };
 })();
 
+// Native lazy loading alone can fetch most of a 60-card wall. Keep URLs inert until
+// their fixed-size links enter a one-row margin, including cards from a live update.
+(function galleryViewport() {
+  const wall = document.querySelector("[data-gallery-viewport]");
+  if (!wall) return;
+  let active = false;
+  let observer;
+  const waiting = new Map();
+  function admit(frame, image) {
+    if (observer) image.loading = "eager";
+    if (image.dataset.gallerySrcset) image.srcset = image.dataset.gallerySrcset;
+    image.src = image.dataset.gallerySrc;
+    image.hidden = false;
+    delete image.dataset.gallerySrc;
+    delete image.dataset.gallerySrcset;
+    observer?.unobserve(frame);
+    waiting.delete(frame);
+  }
+  function reconcile() {
+    if (!active) return;
+    for (const frame of waiting.keys()) {
+      if (!wall.contains(frame)) {
+        observer.unobserve(frame);
+        waiting.delete(frame);
+      }
+    }
+    const visible = [];
+    for (const image of wall.querySelectorAll("img[data-gallery-src]")) {
+      const frame = image.parentElement;
+      if (!observer) { admit(frame, image); continue; }
+      if (waiting.has(frame)) continue;
+      waiting.set(frame, image);
+      observer.observe(frame);
+      const rect = frame.getBoundingClientRect();
+      if (rect.height && rect.bottom > 0 && rect.top < window.innerHeight
+        && rect.right > 0 && rect.left < window.innerWidth) visible.push([frame, image]);
+    }
+    // Start the already visible rows now, without waiting another frame for the observer.
+    for (const [frame, image] of visible) admit(frame, image);
+  }
+  document.addEventListener("live:after", reconcile);
+  kitshotView.observe((visible) => {
+    active = visible;
+    if (!visible) {
+      observer?.disconnect();
+      observer = null;
+      waiting.clear();
+      return;
+    }
+    if (window.IntersectionObserver) {
+      observer = new window.IntersectionObserver((entries, source) => {
+        if (source !== observer || !active) return;
+        for (const entry of entries) {
+          const image = waiting.get(entry.target);
+          if (entry.isIntersecting && image && wall.contains(entry.target)) admit(entry.target, image);
+        }
+      }, {rootMargin: "160px 0px"});
+    }
+    reconcile();
+  });
+})();
+
 localTimes(document);

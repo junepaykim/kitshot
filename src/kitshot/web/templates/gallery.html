@@ -12,5 +12,5 @@
   <noscript><button class="primary">{{ t("players.filter.apply") }}</button></noscript>
   {% if f.active %}<a class="button filter-clear" href="/gallery{{ '?' ~ f.cleared() if f.cleared() }}">{{ t("players.filter.clear") }}</a>{% endif %}
 </form>
-<div id="wall" data-refresh="/gallery/part{{ '?' ~ f.query() if f.query() }}" data-topic="pictures" data-rev="{{ rev }}">{% include "_gallery.html" %}</div>
+<div id="wall" data-gallery-viewport data-refresh="/gallery/part{{ '?' ~ f.query() if f.query() }}" data-topic="pictures" data-rev="{{ rev }}">{% include "_gallery.html" %}</div>
 {% endblock %}

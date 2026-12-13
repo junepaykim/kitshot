@@ -145,6 +145,71 @@ def test_the_search_is_the_players_pages(env: Env) -> None:
     assert get(f"00{NEWGEN + 4}") == ["Abroad Star"]
 
 
+def test_mixed_sixty_card_wall_and_fragment_defer_every_fetchable_thumbnail(config_file):
+    from html.parser import HTMLParser
+
+    class Pictures(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.images = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "img":
+                self.images.append(dict(attrs))
+
+    people = [player(10_000 + i, name=f"Fixture {i:02}") for i in range(61)]
+    path = synced(config_file, people)
+    with closing(db.connect(path)) as conn, db.transaction(conn):
+        for i, person in enumerate(people):
+            if i % 2:
+                conn.execute(
+                    "INSERT INTO custom_portraits(career_id,unique_id,digest,png) VALUES(1,?,?,X'00')",
+                    (person.unique_id, f"fixture-{i}"),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO images(career_id,unique_id,version,reason,group_name,model,prompt,"
+                    "negative_prompt,seed,is_current,created_at,master_path) "
+                    "VALUES(1,?,1,'initial','a','fake','','',1,1,'today','masters/v001.png')",
+                    (person.unique_id,),
+                )
+    with client_for(config_file, path) as client:
+        full = client.get("/gallery?sort=name").text
+        part = client.get("/gallery/part?sort=name").text.strip()
+        assert part in full
+        assert cards(part) == [f"Fixture {i:02}" for i in range(60)]
+        assert cards(client.get("/gallery?sort=name&page=2").text) == ["Fixture 60"]
+        assert 'rel="next"' in part and 'id="jump-bottom"' in part
+        anchors = re.findall(r'<a class="thumb-pic" ([^>]+)>(.*?)</a>', part, re.DOTALL)
+        assert len(anchors) == 60
+        for i, (link, body) in enumerate(anchors):
+            uid = people[i].unique_id
+            parsed = Pictures()
+            parsed.feed(body)
+            deferred, fallback = parsed.images
+            assert "<noscript><img" in body and body.endswith("</noscript>")
+            assert deferred["data-gallery-src"] == fallback["src"]
+            assert deferred["alt"] == fallback["alt"] == f"Fixture {i:02}"
+            assert "hidden" in deferred and "src" not in deferred and "srcset" not in deferred
+            assert deferred["loading"] == fallback["loading"] == "lazy"
+            assert f'data-player="/players/{uid}"' in link and 'data-lightbox="wall"' in link
+            assert f'data-caption="Fixture {i:02}' in link
+            if i % 2:
+                assert "data-gallery-srcset" not in deferred and "srcset" not in fallback
+                photo = f"/custom-portraits/{uid}/image?career_id=1"
+                assert f'href="{photo}"' in link and fallback["src"] == photo + "&size=192"
+                assert f"/players/{uid}/new-picture" not in part
+            else:
+                photo = re.search(r'href="(/pictures/\d+)"', link)[1]
+                assert fallback["src"] == photo + "?size=192&v=v001.png"
+                assert (
+                    deferred["data-gallery-srcset"]
+                    == fallback["srcset"]
+                    == (photo + "?size=192&v=v001.png 1x, " + photo + "?size=384&v=v001.png 2x")
+                )
+                assert f"/players/{uid}/new-picture" in part
+
+
 def test_pages_of_pictures(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     env.draw(4)
     monkeypatch.setattr(queries, "GALLERY_PER_PAGE", 3)
