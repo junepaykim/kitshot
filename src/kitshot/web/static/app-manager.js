@@ -272,6 +272,8 @@
     const current = page.querySelector("#manager-current");
     syncDrawButton();
     if (!current) return;
+    // A replacement owns its own response. Studio and its focus remain outside the fragment.
+    if (typeof pluginStatusReader !== "undefined") pluginStatusReader.mount(current.querySelector("[data-plugin-read]"));
     const active = current.dataset;
     const [, model] = JSON.parse(active.previewContext);
     const modelChanged = previewModel !== undefined && model !== previewModel;

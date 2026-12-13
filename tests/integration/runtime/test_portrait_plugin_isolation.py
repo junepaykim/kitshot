@@ -1,6 +1,8 @@
 """Normal app operations must leave even an eligible, outdated FM plugin alone."""
 
+import re
 from contextlib import closing
+from html import unescape
 from pathlib import Path
 
 from factories import player, snapshot
@@ -51,9 +53,22 @@ def test_runtime_settings_sync_and_publish_preserve_managed_mod(
     try:
         rt.start()
         with TestClient(rt.app, base_url="http://127.0.0.1") as client:
-            system = client.get("/settings/advanced")
-            assert system.status_code == 200
-            assert "1.1.0" in system.text and "1.0.0" in system.text
+            for page, headers in (
+                ("/settings/advanced", {}),
+                ("/settings/advanced/panels/system", {"X-Kitshot-Fragment": "1"}),
+            ):
+                shell = client.get(page)
+                assert shell.status_code == 200
+                link = re.search(r'<a href="([^"]+)" data-plugin-retry', shell.text)
+                assert link is not None
+                status = client.get(unescape(link[1]), headers=headers)
+                assert status.status_code == 200
+                assert ("<!doctype html>" in status.text) == (not headers)
+                assert "1.1.0" in status.text and "1.0.0" in status.text
+                assert '<button name="action" value="update">' in status.text
+                assert '<button name="action" value="uninstall">' in status.text
+                assert 'method="post" action="/settings/portrait-plugin/preview"' in status.text
+                assert files_under(fm.root) == before
         with closing(db.connect(settings.paths.db_path)) as conn:
             run_sync(conn, snapshot([player(1001)]), settings, save_file="synthetic.fm")
             assert publish_active(conn, settings) is not None

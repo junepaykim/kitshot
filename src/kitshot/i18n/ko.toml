@@ -2136,6 +2136,11 @@ unverified = "이 FM27 빌드의 감독 초상화 플러그인 호환성은 아�
 installed = "플러그인 DLL이 설치되어 있습니다. BepInEx를 활성화한 상태에서 FM27을 다시 실행한 뒤 포털 → 커리어 → 내 프로필, 전체 스태프, 뉴스, 받은 편지함, 기자회견에서 확인하세요."
 
 [portrait_plugin]
+check_status = "설치 상태 확인"
+checking = "FM 설치 상태를 확인하는 중…"
+waiting = "설치 상태를 확인하면 안내가 표시됩니다."
+stale = "대상이 바뀌었습니다. 현재 상태를 다시 확인하세요."
+failed = "설치 상태를 확인하지 못했습니다. 다시 시도하세요."
 not_bundled = "미동봉"
 checked_at = "검사 완료 · {time}"
 available_actions = "가능한 작업"

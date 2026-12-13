@@ -10,7 +10,7 @@ from kitshot.core.settings_values import FOUND, Settings
 from kitshot.platform.portrait_plugin import AFFECTED_BUILD
 
 if TYPE_CHECKING:
-    from kitshot.setup.portrait_plugin import PortraitPluginService
+    from kitshot.setup.portrait_plugin import PluginStatus
 
 CONTROL_URL = "/settings/advanced#portrait-plugin"
 ROUTE_PATH = "/settings/portrait-plugin"
@@ -25,16 +25,8 @@ def configured_root(settings: Settings) -> Path | None:
     return settings.paths.fm_install_dir
 
 
-def manager_plugin_view(
-    service: PortraitPluginService | None,
-    settings: Settings,
-    pack_state: str,
-    manual_root: str | None,
-) -> dict[str, str | bool]:
-    """Describe the build only once the selected portrait's publication is verified."""
-    if service is None or pack_state != "published":
-        return {}
-    status = service.status(manual_root=manual_root, configured_root=configured_root(settings))
+def manager_plugin_view(status: PluginStatus) -> dict[str, str | bool]:
+    """Localized guidance is based on the inspected build and verified pack selection."""
     if not status.build or not re.fullmatch(
         r"27\.[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,10}", status.build
     ):

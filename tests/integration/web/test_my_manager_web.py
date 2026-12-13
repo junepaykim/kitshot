@@ -1221,6 +1221,8 @@ def test_manager_distinguishes_published_pack_and_installed_dll(
         for endpoint in (PAGE, fragment):
             html = client.get(endpoint, headers=headers).text
             assert f"/manager/{UID}/portrait.png" in html
+            assert t("portrait_plugin.waiting") in html
+            html = checked_guidance(client, html, headers)
             if expected == "legacy":
                 assert t("manager.status.published") in html
                 assert "/settings/advanced#portrait-plugin" not in html
@@ -1240,6 +1242,14 @@ def test_manager_distinguishes_published_pack_and_installed_dll(
         assert t("manager.status.repair") in html
         assert t("manager.plugin.published") not in html
         assert t("manager.plugin.installed") not in html
+
+
+def checked_guidance(client, html, headers=None):
+    link = re.search(r'<a href="([^"]+)" data-plugin-retry', html)
+    assert link is not None
+    response = client.get(unescape(link[1]), headers=headers)
+    assert response.status_code == 200
+    return response.text
 
 
 def test_manager_unpublished_selection_does_not_probe_the_plugin(world):
@@ -1265,14 +1275,22 @@ def test_manager_uses_the_manually_selected_installation(world, tmp_path):
 
     world.publish(world.image(1, current=True))
     with client_for(world.config, world.settings.paths.db_path, portrait_plugin=Plugin()) as client:
-        assert Translator("en")("manager.plugin.affected") in client.get(PAGE).text
+        assert Translator("en")("manager.plugin.affected") in checked_guidance(
+            client, client.get(PAGE).text
+        )
         select = client.post("/settings/portrait-plugin/select", data={"fm_install": str(selected)})
         assert select.status_code == 303
-        assert Translator("en")("manager.status.published") in client.get(PAGE).text
+        assert Translator("en")("manager.status.published") in checked_guidance(
+            client, client.get(PAGE).text
+        )
         part = f"/manager/part?uid={UID}&career_id={world.career.id}"
-        assert Translator("en")("manager.status.published") in client.get(part).text
+        assert Translator("en")("manager.status.published") in checked_guidance(
+            client, client.get(part).text
+        )
         client.post("/settings/portrait-plugin/select", data={"fm_install": ""})
-        assert Translator("en")("manager.plugin.affected") in client.get(PAGE).text
+        assert Translator("en")("manager.plugin.affected") in checked_guidance(
+            client, client.get(PAGE).text
+        )
 
 
 def test_manager_keeps_queued_status_while_explaining_published_pack(world):
@@ -1284,6 +1302,8 @@ def test_manager_keeps_queued_status_while_explaining_published_pack(world):
     manager.draw_drafts(world.conn, world.career.id, UID, StudioSettings("man"), 2, world.settings)
     with client_for(world.config, world.settings.paths.db_path, portrait_plugin=Plugin()) as client:
         html = client.get(PAGE).text
+        assert "queued:" in html
+        html = checked_guidance(client, html)
         assert "queued:" in html
         assert Translator("en")("manager.plugin.published") in html
         assert Translator("en")("manager.plugin.affected") in html
@@ -1352,3 +1372,54 @@ def test_manager_selection_versions_and_staff_age_counts_survive_later_imports(w
     )
     check(other_career.id, [], [])
     assert "The latest sync found no manager of yours." in client.get("/manager").text
+
+
+def test_slow_status_leaves_manager_routes_available_and_drops_old_publication(world):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started, release = Event(), Event()
+    calls = []
+
+    class Slow:
+        def status(self, **kwargs):
+            calls.append(kwargs)
+            started.set()
+            assert release.wait(10)
+            return SimpleNamespace(build="27.2.0.2531741", plugin="absent")
+
+    image = world.image(1, current=True)
+    png = world.publish(image)
+    with (
+        client_for(world.config, world.settings.paths.db_path, portrait_plugin=Slow()) as c,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        page = c.get(PAGE)
+        link = unescape(re.search(r'data-plugin-read="([^"]+)"', page.text)[1])
+        assert not calls
+        slow = pool.submit(c.get, link)
+        try:
+            assert started.wait(5)
+            for path in (
+                PAGE,
+                f"/manager/part?uid={UID}&career_id={world.career.id}",
+                "/settings/advanced?panels=1",
+            ):
+                assert c.get(path).status_code == 200
+            out = c.post(
+                f"/manager/{UID}/keep",
+                data={"career_id": world.career.id, "image_id": image},
+                headers=JSON,
+            )
+            assert (
+                out.status_code == 200
+                and out.json()["ok"]
+                and "data-plugin-read" in out.json()["card_html"]
+            )
+            assert len(calls) == 1
+            png.unlink()  # only the generated fixture's verified synthetic pack
+        finally:
+            release.set()
+        assert slow.result(5).status_code == 409
+        assert c.get(link).status_code == 409 and len(calls) == 1
+        assert "data-plugin-read" not in c.get(PAGE).text

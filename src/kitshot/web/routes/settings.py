@@ -45,7 +45,6 @@ from kitshot.web.forms import (
 )
 from kitshot.web.live import selection_revision
 from kitshot.web.messages import report_summary, sentence, settings_error_text
-from kitshot.web.portrait_plugin import configured_root
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to
 from kitshot.web.settings_view import (
@@ -365,12 +364,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 ),
                 portrait_storage=cleanup_status(conn, int(time.time())),
                 folders=folders_of(request, current, t),
-                plugin_status=ctx.portrait_plugin.status(
-                    manual_root=selected, configured_root=configured_root(current)
-                )
-                if ctx.portrait_plugin is not None
-                else None,
-                plugin_checked_at=time.strftime("%H:%M:%S"),
+                plugin_available=ctx.portrait_plugin is not None,
                 plugin_selection=selected or "",
                 plugin_browse=ctx.browse is not None,
             )

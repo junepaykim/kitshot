@@ -1,4 +1,5 @@
 {% from "_icons.html" import icon, info %}
+{% from "_portrait_plugin.html" import manager_result, reader with context %}
 {% from "_custom_portraits.html" import target, change_button with context %}
 {% macro import_url(digest) -%}/manager/{{ m.unique_id }}/imports/{{ digest }}.png?career_id={{ career.id }}{%- endmacro %}
 {% macro thumbnail(im) %}
@@ -56,22 +57,11 @@
   <div class="manager-details">
     <header class="manager-heading">
       <h2><a href="/players/{{ uid }}">{{ m.name }}</a></h2>
-      <span class="badge {{ 'tone-ok' if m.state == 'published' else 'tone-warn' if m.state in ('repair', 'pending') }}">
-        {%- if m.state == "running" %}{{ t("status.drawing") }}
-        {%- elif m.state == "queued" %}{{ t("status.queued", kind=t("kind." ~ m.job_display_kind)) }}
-        {%- elif manager_plugin_notice and m.state == "published" %}{{ t("manager.plugin.published") }}
-        {%- else %}{{ t("manager.status." ~ m.state) }}{% endif -%}
-      </span>
-      {% if not manager_plugin_notice %}{{ info(t("manager.guidance") ~ " " ~ t("manager.places")) }}{% endif %}
+      {% if plugin_available and m.publication.state == "published" %}
+      {% set url = "/settings/portrait-plugin/status?uid=" ~ uid ~ "&career_id=" ~ career.id ~ "&selection=" ~ m.publication.selection %}
+      {% call reader(url, true) %}{{ manager_result(m, "checking", false, "") }}{% endcall %}
+      {% else %}{{ manager_result(m, "", false, "") }}{% endif %}
     </header>
-    {% if manager_plugin_notice %}
-    <p class="small muted">
-      {% if m.state != "published" %}{{ t("manager.plugin.published") }} · {% endif %}
-      {{ t("manager.plugin." ~ manager_plugin_notice) }}
-      {% if manager_plugin_installed %}{{ t("manager.plugin.installed") }}{% endif %}
-      <a href="{{ manager_plugin_url }}">{{ t("portrait_plugin.title") }}</a>
-    </p>
-    {% endif %}
     <form class="club-policy" method="post" action="/club/policy" data-club-policy>
       {% include "_player_action_fields.html" %}
       <input type="hidden" name="next" value="{{ here }}">

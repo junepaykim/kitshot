@@ -1,8 +1,41 @@
-<div class="card" id="portrait-plugin">
-  <h2>{{ t("portrait_plugin.title") }}</h2>
-  {% if plugin_status is none %}
-  <p class="muted">{{ t("portrait_plugin.reason.unavailable") }}</p>
-  {% else %}
+{% from "_icons.html" import info %}
+{% macro manager_result(m, notice, installed, url) %}
+<span class="badge {{ 'tone-ok' if m.state == 'published' else 'tone-warn' if m.state in ('repair', 'pending') }}">
+  {%- if m.state == "running" %}{{ t("status.drawing") }}
+  {%- elif m.state == "queued" %}{{ t("status.queued", kind=t("kind." ~ m.job_display_kind)) }}
+  {%- elif notice and m.state == "published" %}{{ t("manager.plugin.published") }}
+  {%- else %}{{ t("manager.status." ~ m.state) }}{% endif -%}
+</span>
+{% if notice == "checking" %}
+  <span class="small muted">{{ t("portrait_plugin.waiting") }}</span>
+{% elif notice %}
+  <span class="small muted">
+    {% if m.state != "published" %}{{ t("manager.plugin.published") }} · {% endif %}
+    {{ t("manager.plugin." ~ notice) }}
+    {% if installed %}{{ t("manager.plugin.installed") }}{% endif %}
+    <a href="{{ url }}">{{ t("portrait_plugin.title") }}</a>
+  </span>
+{% else %}{{ info(t("manager.guidance") ~ " " ~ t("manager.places")) }}{% endif %}
+{% endmacro %}
+{% macro reader(url, manager=false) %}
+<div data-plugin-read="{{ url }}"{% if manager %} data-plugin-manager{% endif %}>
+  <div data-plugin-content>{{ caller() }}</div>
+  <small role="status" data-plugin-message data-checking="{{ tr('portrait_plugin.checking') }}"
+         data-stale="{{ tr('portrait_plugin.stale') }}" data-failed="{{ tr('portrait_plugin.failed') }}"></small>
+  <a href="{{ url }}" data-plugin-retry>{{ t("portrait_plugin.check_status") }}</a>
+</div>
+{% endmacro %}
+{% if plugin_standalone %}
+<!doctype html>
+<html lang="{{ lang }}" data-theme="{{ display.theme }}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/static/style.css">
+<title>{{ t("portrait_plugin.title") }}</title></head><body><main class="card">
+<h1>{{ t("portrait_plugin.title") }}</h1>
+{% endif %}
+{% if plugin_fragment == "manager" %}
+{{ manager_result(m, manager_plugin_notice, manager_plugin_installed, manager_plugin_url) }}
+{% elif plugin_fragment == "system" %}
+<div class="plugin-status">
   <div role="status" class="flash {{ 'ok' if plugin_status.actions else 'setup' }}">
     <strong>{{ t("portrait_plugin.checked_at", time=plugin_checked_at) }}</strong>
     {% if plugin_status.actions %}
@@ -32,12 +65,6 @@
     <tr><th>{{ t("portrait_plugin.plugin_label") }}</th><td>{{ t("portrait_plugin.plugin." ~ plugin_status.plugin) }}{% if plugin_status.installed_version %} · {{ plugin_status.installed_version }}{% endif %}</td></tr>
     <tr><th>{{ t("portrait_plugin.offered_version") }}</th><td>{{ plugin_status.offered_version or t("portrait_plugin.not_bundled") }}</td></tr>
   </table>
-  <form method="post" action="/settings/portrait-plugin/select" class="folder-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="text" name="fm_install" value="{{ plugin_selection }}" placeholder="{{ tr('portrait_plugin.automatic') }}" aria-label="{{ tr('portrait_plugin.folder') }}">
-    <button>{{ t("portrait_plugin.recheck") }}</button>
-    {% if plugin_browse %}<button formaction="/settings/portrait-plugin/browse">{{ t("setup.folder.browse") }}</button>{% endif %}
-  </form>
   {% if plugin_status.show_loader_guide %}
   <p class="small">
     <a href="https://docs.bepinex.dev/master/articles/user_guide/installation/unity_il2cpp.html" target="_blank" rel="noopener noreferrer">{{ t("portrait_plugin.loader_guide") }}</a>
@@ -55,5 +82,24 @@
     {% endfor %}
   </div>
   {% endif %}
-  {% endif %}
+
 </div>
+{% elif plugin_controls %}
+<div class="card" id="portrait-plugin">
+  <h2>{{ t("portrait_plugin.title") }}</h2>
+  {% if plugin_available %}
+  <form method="post" action="/settings/portrait-plugin/select" class="folder-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="text" name="fm_install" value="{{ plugin_selection }}" placeholder="{{ tr('portrait_plugin.automatic') }}" aria-label="{{ tr('portrait_plugin.folder') }}">
+    <button>{{ t("portrait_plugin.recheck") }}</button>
+    {% if plugin_browse %}<button formaction="/settings/portrait-plugin/browse">{{ t("setup.folder.browse") }}</button>{% endif %}
+  </form>
+
+  {% call reader("/settings/portrait-plugin/status") %}{% endcall %}
+  {% else %}<p class="muted">{{ t("portrait_plugin.reason.unavailable") }}</p>{% endif %}
+</div>
+{% endif %}
+{% if plugin_standalone %}
+<p><a href="{{ plugin_return }}">{{ t("manager.title") if plugin_fragment == "manager" else t("settings.tab.system") }}</a></p>
+</main></body></html>
+{% endif %}

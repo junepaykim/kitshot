@@ -158,7 +158,12 @@ def test_status_is_localized(
     headers = KOREAN_WINDOWS if language == "ko" else {}
     with settings_client(config_file, portrait_plugin=plugin) as client:
         refreshed = client.get(select_target(client, plugin.default_root), headers=headers)
-        page = refreshed.text.split('id="portrait-plugin"', 1)[1]
+        shell = refreshed.text.split('id="portrait-plugin"', 1)[1]
+        link = re.search(r'<a href="([^"]+)" data-plugin-retry', shell)[1]
+        assert not plugin.statuses
+        page = client.get(unescape(link), headers=headers).text
+        assert page.startswith("<!doctype html>") or "<!doctype html>" in page
+        assert CONTROL + "#portrait-plugin" in page
     t = Translator(language)
     result = page.split('role="status"', 1)[1].split("</div>", 1)[0]
     checked_time = re.search(r"\d{2}:\d{2}:\d{2}", result)[0]
@@ -201,6 +206,8 @@ def test_picker_manual_selection_and_cancel_only_inspect(config_file, plugin, tm
     with settings_client(config_file, portrait_plugin=plugin, browse=browse) as client:
         initial = client.get(select_target(client, selected))
         assert f'value="{selected}"' in unescape(initial.text)
+        assert not plugin.statuses
+        client.get(ROUTE + "/status")
         assert plugin.statuses[-1][0] == str(selected)
         assert f'method="post" action="{ROUTE}/select"' in initial.text
         assert f'formaction="{ROUTE}/browse"' in initial.text
@@ -209,6 +216,7 @@ def test_picker_manual_selection_and_cancel_only_inspect(config_file, plugin, tm
         assert f'value="{selected}"' in unescape(client.get(control_url(cancel)).text)
         choose = client.post(ROUTE + "/browse", data=fields)
         assert f'value="{picked}"' in client.get(control_url(choose)).text
+        client.get(ROUTE + "/status")
         assert plugin.statuses[-1][0] == str(picked)
         assert starts == [(str(selected), "FM27 installation folder")] * 2
         assert plugin.confirmations == plugin.writes == []
@@ -265,8 +273,9 @@ def test_preview_discloses_files_and_only_matching_post_applies(
         response = client.post(ROUTE + "/confirm", data=fields, headers=headers)
         changed = client.get(control_url(response), headers=headers).text
         assert t("portrait_plugin.confirmed") in changed
-        assert t("portrait_plugin.plugin.current") in changed
-        assert '<button name="action" value="uninstall">' in changed
+        status = client.get(ROUTE + "/status", headers=headers).text
+        assert t("portrait_plugin.plugin.current") in status
+        assert '<button name="action" value="uninstall">' in status
         assert f'value="{selected}"' in unescape(changed)
         assert plugin.confirmations == [token]
         assert plugin.writes == [("update", plan.target)]
@@ -333,6 +342,8 @@ def test_external_get_cannot_submit_an_installation_path(config_file, plugin):
     headers = {"Origin": "https://foreign.example", "Sec-Fetch-Site": "cross-site"}
     with settings_client(config_file, portrait_plugin=plugin) as client:
         assert client.get(CONTROL, params=data, headers=headers).status_code == 200
+        assert not plugin.statuses
+        assert client.get(ROUTE + "/status", params=data, headers=headers).status_code == 200
         assert plugin.statuses[-1][0] is None
         assert client.get(ROUTE + "/preview", params=data, headers=headers).status_code == 405
         assert client.post(ROUTE + "/select", data=data, headers=headers).status_code == 403
@@ -379,7 +390,9 @@ def test_status_without_resolved_paths_does_not_render_none(config_file, languag
     headers = KOREAN_WINDOWS if language == "ko" else {}
     with settings_client(config_file, portrait_plugin=NoInstallation()) as client:
         page = client.get(CONTROL, headers=headers).text
-        card = page.split('id="portrait-plugin"', 1)[1].split('id="about"', 1)[0]
+        shell = page.split('id="portrait-plugin"', 1)[1].split('id="about"', 1)[0]
+        link = re.search(r'<a href="([^"]+)" data-plugin-retry', shell)[1]
+        card = client.get(unescape(link), headers=headers).text
         assert t("portrait_plugin.unknown") in card
         assert t("portrait_plugin.reason.root_missing") in card
         assert "None" not in card

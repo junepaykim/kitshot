@@ -72,6 +72,9 @@ def test_only_opened_providers_run(config_file: Path, monkeypatch: pytest.Monkey
             assert response.headers["Cache-Control"] == "no-store"
             if name == "system":
                 assert calls == {"storage_view": 1, "cleanup_status": 1}
+                plugin.status.assert_not_called()
+                assert 'href="/settings/portrait-plugin/status" data-plugin-retry' in response.text
+                assert client.get("/settings/portrait-plugin/status").status_code == 503
                 plugin.status.assert_called_once()
             else:
                 assert calls == ({"age_columns": 1} if name == "appearance" else {})

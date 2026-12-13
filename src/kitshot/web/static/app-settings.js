@@ -553,6 +553,97 @@ document.querySelectorAll('.side a[href="/settings"], nav.tabs a[href="/settings
   link.setAttribute("href", link.getAttribute("href") + "?panels=1");
 });
 
+// Each mounted document has one optional System or manager installation check.
+const pluginStatusReader = (() => {
+  let host, request, intersection;
+  const initial = new WeakMap();
+  let onScreen = false, settled = false, watching = false;
+  function cancel() {
+    request?.abort();
+    request = null;
+  }
+  async function update(recheck = false) {
+    if (!host || !onScreen || !kitshotView.visible()) { cancel(); return; }
+    const target = host;
+    const message = target.querySelector("[data-plugin-message]");
+    const output = target.querySelector("[data-plugin-content]");
+    const folder = target.closest("#portrait-plugin")?.querySelector('input[name="fm_install"]');
+    if (folder && folder.value !== folder.defaultValue) {
+      cancel();
+      settled = false;
+      output.innerHTML = initial.get(target);
+      message.textContent = message.dataset.stale;
+      return;
+    }
+    if (request || settled) return;
+    const owner = new AbortController();
+    request = owner;
+    output.innerHTML = initial.get(target);
+    message.textContent = message.dataset.checking;
+    try {
+      const response = await fetch(target.dataset.pluginRead, { cache: "no-store", signal: owner.signal,
+        headers: recheck ? { "X-Kitshot-Fragment": "1", "X-Kitshot-Recheck": "1" } : { "X-Kitshot-Fragment": "1" } });
+      const html = await response.text();
+      if (owner !== request || !target.isConnected) return;
+      settled = true;
+      if (response.ok) {
+        output.innerHTML = html;
+        message.textContent = "";
+      } else {
+        message.textContent = response.status === 409 ? message.dataset.stale : message.dataset.failed;
+      }
+    } catch {
+      if (owner === request) {
+        settled = true;
+        message.textContent = message.dataset.failed;
+      }
+    } finally {
+      if (owner === request) request = null;
+    }
+  }
+  function mount(next) {
+    if (host === next) { update(); return; }
+    cancel();
+    intersection?.disconnect();
+    host = next;
+    settled = false;
+    if (!host) return;
+    if (!initial.has(host)) initial.set(host, host.querySelector("[data-plugin-content]").innerHTML);
+    if (!watching) {
+      watching = true;
+      kitshotView.observe(visible => {
+        if (!visible) { cancel(); settled = false; }
+        else update();
+      });
+    }
+    onScreen = true;
+    if (host.hasAttribute("data-plugin-manager") && typeof IntersectionObserver === "function") {
+      onScreen = false;
+      intersection = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          if (entry.target !== host) continue;
+          onScreen = entry.isIntersecting;
+          update();
+        }
+      });
+      intersection.observe(host);
+    }
+    update();
+  }
+  document.addEventListener("input", e => {
+    if (e.target.matches?.('input[name="fm_install"]')) update();
+  });
+  document.addEventListener("click", e => {
+    const link = e.target.closest?.("[data-plugin-retry]");
+    if (!link || link.closest("[data-plugin-read]") !== host) return;
+    e.preventDefault();
+    cancel();
+    settled = false;
+    update(true);
+  });
+  return { mount };
+})();
+
 (function settingsTabs() {
   const nav = document.querySelector("[data-tab-pills]");
   if (!nav) return;
@@ -581,6 +672,7 @@ document.querySelectorAll('.side a[href="/settings"], nav.tabs a[href="/settings
       else link.removeAttribute("aria-current");
     });
     registerCutout();
+    pluginStatusReader.mount(name === "system" ? panels.get(name)?.querySelector("[data-plugin-read]") : null);
   }
 
   function cancel() {
@@ -592,7 +684,7 @@ document.querySelectorAll('.side a[href="/settings"], nav.tabs a[href="/settings
   function editing(panel) {
     if (!panel) return false;
     return settingsEdits.busy() || panel.contains(document.activeElement)
-      || Array.from(panel.querySelectorAll('input[name="folder"], input[name="model_folder"]'))
+      || Array.from(panel.querySelectorAll('input[name="folder"], input[name="model_folder"], input[name="fm_install"]'))
         .some((input) => input.value !== input.defaultValue);
   }
 

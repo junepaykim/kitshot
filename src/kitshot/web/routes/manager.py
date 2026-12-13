@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from functools import partial
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
@@ -32,12 +32,8 @@ from kitshot.web import live, queries
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.forms import form_of
 from kitshot.web.messages import manual_error_text, problem_line
-from kitshot.web.portrait_plugin import manager_plugin_view
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to, wants_json
-
-if TYPE_CHECKING:
-    from kitshot.setup.portrait_plugin import PortraitPluginService
 
 type Action = Literal[
     "generate",
@@ -207,8 +203,7 @@ def _card_context(
     t: Translator,
     *,
     show_studio: bool = False,
-    plugin: PortraitPluginService | None = None,
-    plugin_root: str | None = None,
+    plugin_available: bool = False,
 ) -> dict:
     uid = m["unique_id"]
     kit = _kit_with_source(m["club_id"], settings)
@@ -242,7 +237,7 @@ def _card_context(
             ).prompt
     presets = _presets(conn, t, home, manager_prompt.auto_outfit(home, career.key, uid, m["age"]))
     return {
-        **manager_plugin_view(plugin, settings, m["publication"].state, plugin_root),
+        "plugin_available": plugin_available,
         "career": career,
         "settings": settings,
         "m": m,
@@ -296,8 +291,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 m,
                 translator_for(request, settings),
                 show_studio=True,
-                plugin=deps.ctx.portrait_plugin,
-                plugin_root=deps.portrait_plugin_root,
+                plugin_available=deps.ctx.portrait_plugin is not None,
             ),
             managers=cards,
             manager_rev=live.manager_revision(conn, career.id),
@@ -325,8 +319,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 settings,
                 cards[0],
                 translator_for(request, settings),
-                plugin=deps.ctx.portrait_plugin,
-                plugin_root=deps.portrait_plugin_root,
+                plugin_available=deps.ctx.portrait_plugin is not None,
             ),
         )
 
@@ -518,8 +511,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                                         settings,
                                         cards[0],
                                         t,
-                                        plugin=deps.ctx.portrait_plugin,
-                                        plugin_root=deps.portrait_plugin_root,
+                                        plugin_available=deps.ctx.portrait_plugin is not None,
                                     ),
                                 )
                                 card_identity = {

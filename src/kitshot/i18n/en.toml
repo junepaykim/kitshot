@@ -2137,6 +2137,11 @@ unverified = "Manager portrait plugin compatibility with this FM27 build is unve
 installed = "The plugin DLL is installed. With BepInEx enabled, restart FM27 and check Portal → Career → My Profile, All Staff, news, the Inbox and press conferences."
 
 [portrait_plugin]
+check_status = "Check installation status"
+checking = "Checking the FM installation…"
+waiting = "Installation guidance is available after a check."
+stale = "The target changed. Check its current status."
+failed = "The installation check failed. Try again."
 not_bundled = "Not bundled"
 checked_at = "Checked at {time}"
 available_actions = "Available actions"
