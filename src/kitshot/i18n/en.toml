@@ -1014,7 +1014,7 @@ no_photo = "When enabled, existing players at other clubs with neither a built-i
 cutoffs = "Players at other clubs are picked by their share of a league: top 12% means the best 12% of its newgens and players without a photo, by CA or PA. Shares are measured again at every sync, so they follow promotion and relegation. Manual sets my league's cuts as numbers instead. - switches a cell off."
 cutoffs_my_club = "Set each part of my club to a group, or Manual only (-) to draw only hand-picked players. Youth teams and players I loaned out reach {a} by my league's or the global {a} cut unless set to Manual only (-)."
 age = "The age each look starts at; it lasts until the next one used. An empty cell is a look the column does not use. The grey words are what the picture is drawn with."
-personality = "How much a new character's expression follows their personality. 0: not at all. 1: a fitting expression is twice as likely. 2: three times as likely."
+personality = "How much a new character's expression follows their personality. Off leaves the expression weights unchanged. With a single matching trait, Subtle gives a fitting expression 2× its base weight, Normal 3× and Strong 5×."
 reference = "When a picture is drawn again (a new kit, an older look, a new picture), the current face guides the new one so the player still looks the same. A stronger reference keeps the face closer but can blur the kit."
 style = "Style, framing and gender changes apply to newly drawn portraits."
 
@@ -1183,10 +1183,21 @@ faithful = "Faithful"
 stylized = "Stylized"
 free = "Free"
 
+[settings.choice.personality_weight]
+0 = "Off"
+1 = "Subtle"
+2 = "Normal"
+4 = "Strong"
+
 [settings.palette_tip]
 faithful = "Accurately reflects the player's FM appearance. Hair colors will naturally skew toward black and brown."
 stylized = "Builds on the player's FM appearance with stylized color and feature variations for natural diversity."
 free = "Ignores FM appearance traits for maximum visual variety."
+
+[settings.palette_help]
+faithful = "Keeps hair color close to FM."
+stylized = "Varies hair shades and accents based on FM."
+free = "Chooses hair freely, with the widest eye palette."
 
 [settings.choice.background]
 studio = "Studio background (default)"
@@ -1194,6 +1205,7 @@ cutout = "Cutout (transparent)"
 gunzo = "Gunzo card"
 
 [settings.short_model]
+same = "Same"
 realvis = "Standard photo"
 zimage_turbo = "High-quality photo"
 animagine = "Anime"
@@ -1207,7 +1219,6 @@ face = "Headshot"
 
 [settings.portrait]
 palette_note = "All modes use the FM skin tone when available."
-option_help = "About {option}"
 gender = "Generated gender"
 background_help = "Remove the background to match the default FM cutout facepack."
 gunzo_help = "Puts the cutout in a card with a club-colour frame and the name."

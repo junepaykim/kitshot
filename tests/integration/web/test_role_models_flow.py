@@ -195,8 +195,19 @@ def _has_reference(client: TestClient, uid: int, *, queued: bool = True) -> bool
     return detail
 
 
-def _selected(page: str, key: str) -> tuple[str, str]:
-    select = re.search(rf'<select name="{re.escape(key)}"[^>]*>(.*?)</select>', page, re.DOTALL)
+def _selected(page: str, key: str, *, level: str) -> tuple[str, str]:
+    escaped_key = re.escape(key)
+    if level == "advanced":
+        [selected] = re.findall(
+            rf'<input type="radio" name="{escaped_key}" value="([^"]+)"[^>]* checked', page
+        )
+        [inherited] = re.findall(
+            rf'<input type="radio" name="{escaped_key}" value="same"[^>]*>'
+            r'<span data-role-inherit-title title="([^"]+)"',
+            page,
+        )
+        return selected, unescape(inherited)
+    select = re.search(rf'<select name="{escaped_key}"[^>]*>(.*?)</select>', page, re.DOTALL)
     assert select is not None
     [selected] = re.findall(r'<option value="([^"]+)" selected>', select[1])
     inherited = re.search(r'<option value="same"[^>]*>(.*?)</option>', select[1])
@@ -524,19 +535,22 @@ def test_role_models_flow_from_settings_to_companion_draws_and_history(
                 assert provider.for_style(restored).ready and _state(path) == history_state
                 for level in ("basic", "advanced"):
                     page = client.get(f"/settings/{level}").text
-                    assert _selected(page, "style.staff_model") == (
+                    assert _selected(page, "style.staff_model", level=level) == (
                         staff,
                         "Same as players (Standard photo)",
                     )
-                    assert _selected(page, "style.journalist_model") == (
+                    assert _selected(page, "style.journalist_model", level=level) == (
                         journalist,
                         "Same as players (Standard photo)",
                     )
                 studio_preview(key)
             assert autosave(client, **{"style.model": "animagine"})["ok"]
             advanced = client.get("/settings/advanced").text
-            assert _selected(advanced, "style.staff_model") == ("same", "Same as players (Anime)")
-            assert _selected(advanced, "style.journalist_model") == (
+            assert _selected(advanced, "style.staff_model", level="advanced") == (
+                "same",
+                "Same as players (Anime)",
+            )
+            assert _selected(advanced, "style.journalist_model", level="advanced") == (
                 "same",
                 "Same as players (Anime)",
             )

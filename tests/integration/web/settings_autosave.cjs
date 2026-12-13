@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const tick = () => new Promise(setImmediate);
 
-function page({ storage = new Map(), hash = "", club = null, models = null, basic = false } = {}) {
+function page({ storage = new Map(), hash = "", club = null, models = null, basic = false, personality = "2" } = {}) {
   const timers = [];
   const listeners = [];
   const clicks = [];
@@ -58,15 +58,17 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
   const preset = input("preset.quality", "medium", true);
   const theme = input("display.theme", "auto");  // Settings' field; the sidebar has none (17d)
   // A row of buttons (Phase 17j): one radio per value, all named as the setting.
-  function segments(name, values, initial) {
+  function segments(name, values, initial, defaultValue = initial) {
     const field = fieldBox(() => radios[0]);
     const radios = values.map((value) => ({
-      name, value, type: "radio", checked: value === initial, dataset: { default: initial },
+      name, value, type: "radio", checked: value === initial, dataset: { default: defaultValue },
       closest: (s) => s === "[data-field]" ? field : null, matches: () => false,
     }));
     return radios;
   }
-  const seg = segments("personality.weight", ["0", "1", "2"], "2");
+  const weights = ["0", "1", "2", "4"];
+  if (!weights.includes(personality)) weights.push(personality);
+  const seg = segments("personality.weight", weights, personality, "2");
   const palette = segments("style.palette_mode", ["faithful", "stylized", "free"], "faithful");
   const scope = ["my_club", "my_league", "all"].map((value) => ({
     name: "cutoffs.scope", value, type: "radio", checked: value === "all",
@@ -106,6 +108,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
     const setting = input(key, selected ?? "same", false, field);
     setting.type = "select-one";
     setting.options = ["same", "realvis", "zimage_turbo", "animagine"].map((value) => ({ value }));
+    setting.querySelector = (s) => s === 'option[value="same"]' ? setting.options[0] : null;
     return setting;
   };
   const staffModel = roleSelect("style.staff_model", models?.staff);
@@ -229,7 +232,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
   const sessionStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => { storage.set(k, v); } };
   const context = vm.createContext({
     window, document, fetch, FormData, AbortController, CSS: { escape: (s) => s }, setInterval() {}, setTimeout(fn) { timers.push(fn); }, sessionStorage,
-    location: { pathname: "/settings/advanced", hash, reload() { reloads++; } },
+    location: { pathname: basic ? "/settings/basic" : "/settings/advanced", hash, reload() { reloads++; } },
   });
   for (const scriptPath of process.argv.slice(2)) {
     vm.runInContext(fs.readFileSync(scriptPath, "utf8"), context, { filename: scriptPath });
@@ -381,7 +384,7 @@ async function clubPolicySavesEditsInOrder() {
 }
 
 async function roleModelsSaveSerially(words) {
-  const p = page({ models: words, hash: "#tab-quality" });
+  const p = page({ models: words, basic: true });
   const primary = "style.model";
   const staff = "style.staff_model";
   const journalist = "style.journalist_model";
@@ -476,7 +479,7 @@ async function roleModelsSaveSerially(words) {
 
   p.staffModel.change("same");
   const submitted = [];
-  const next = { value: "/settings/advanced" };
+  const next = { value: "/settings/basic" };
   const submitHistory = (action) => p.submit({
     target: {
       matches: (query) => query === "form[data-settings-action]",
@@ -493,10 +496,10 @@ async function roleModelsSaveSerially(words) {
   await tick();
   p.runTimers();
   assert.deepEqual(submitted, ["undo"]);
-  assert.equal(next.value, "/settings/advanced#tab-quality");
+  assert.equal(next.value, "/settings/basic");
   assert.equal(p.modelCount.hidden, true);
 
-  const undone = page({ models: { ...words, staff: "realvis" } });
+  const undone = page({ models: { ...words, staff: "realvis" }, basic: true });
   assert.equal(undone.modelCount.textContent, words.single);
   const reset = [];
   undone.submit({
@@ -510,15 +513,16 @@ async function roleModelsSaveSerially(words) {
   await tick();
   undone.runTimers();
   assert.deepEqual(reset, ["defaults"]);
-  const defaults = page({ models: words });
+  const defaults = page({ models: words, basic: true });
   assert.equal(defaults.modelCount.hidden, true);
   assert.equal(defaults.staffModel.value, "same");
   assert.equal(defaults.journalistModel.value, "same");
 }
 
 async function sparseHistoryAction(action) {
-  const p = page({hash: "#tab-cutoffs"});
-  p.pick("1");
+  const p = page({ hash: "#tab-cutoffs", personality: "3" });
+  assert.equal(p.checked(), "3");
+  p.pick("4");
   p.cutoff.focus();
   p.cutoff.change("187");
   const submitted = [], next = {value:"/settings/advanced"};
@@ -530,7 +534,9 @@ async function sparseHistoryAction(action) {
   p.runTimers();
   assert.deepEqual(submitted, []);
   assert.equal(p.requests.length, 1);
-  p.requests[0].reply({selection_rev:"worker-write", parts:{}});
+  assert.deepEqual(p.requests[0].values, { "personality.weight": "4" });
+  p.requests[0].reply({ selection_rev: "worker-write", parts: {},
+    fields: { "personality.weight": { value: 4, text: "4", changed: true } } });
   await tick();
   assert.equal(p.focused(), p.cutoff);
   assert.equal(p.cutoff.value, "187");
@@ -754,6 +760,23 @@ async function main() {
   s.requests[2].reply({ fields: { "personality.weight": { value: 2, text: "2", changed: false } } });
   await tick();
   assert.equal(s.legend.hidden, true);
+
+  const custom = page({ personality: "3" });
+  assert.deepEqual(custom.seg.map((r) => r.value), ["0", "1", "2", "4", "3"]);
+  assert.equal(custom.checked(), "3");
+  custom.pick("4");
+  custom.pick("3");
+  custom.requests[0].reply({ fields: { "personality.weight": { value: 4, text: "4", changed: true } } });
+  await tick();
+  assert.equal(custom.checked(), "3");
+  assert.deepEqual(custom.requests[1].values, { "personality.weight": "3" });
+  custom.requests[1].reply({ fields: { "personality.weight": { value: 3, text: "3", changed: true } } });
+  await tick();
+  custom.reset();
+  assert.equal(custom.checked(), "2");
+  assert.deepEqual(custom.requests[2].values, { "personality.weight": "2" });
+  custom.requests[2].reply({ fields: { "personality.weight": { value: 2, text: "2", changed: false } } });
+  await tick();
 
   // A stepper: + and − save one more or one less, within the limits; each turns off at its end.
   assert.equal(s.plus.hidden, false);

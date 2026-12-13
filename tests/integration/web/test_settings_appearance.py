@@ -25,15 +25,18 @@ from kitshot.pipeline.sync import run_sync
 from kitshot.runtime.worker_service import WorkerService
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import (
+    change_lines,
     describe_key,
     input_text,
     label_parts,
     parse_settings_changes,
+    setting_field,
     value_text,
 )
 
 MINE = 1030  # at my club, 19: my club's W03 (19-21)
 PALETTE = "style.palette_mode"
+WEIGHT = "personality.weight"
 
 
 @pytest.fixture
@@ -223,11 +226,12 @@ def test_every_tables_mode_and_spread_have_labels(lang: str) -> None:
 
 @pytest.mark.parametrize("level", ["basic", "advanced"])
 @pytest.mark.parametrize("lang", ["en", "ko"])
-def test_palette_choices_and_independent_help(client: TestClient, level: str, lang: str) -> None:
+def test_palette_segments_keep_per_mode_help_and_align_the_default(
+    client: TestClient, level: str, lang: str
+) -> None:
     headers = KOREAN_WINDOWS if lang == "ko" else {}
     page = unescape(client.get(f"/settings/{level}", headers=headers).text)
     panel = page.split('class="portrait-style"', 1)[1].split('id="portrait-gender"', 1)[0]
-    row = panel.split('name="style.model"', 1)[1].split('name="picture.background"', 1)[0]
     if lang == "en":
         label = "FM appearance"
         labels = ("Faithful", "Stylized", "Free")
@@ -242,6 +246,11 @@ def test_palette_choices_and_independent_help(client: TestClient, level: str, la
             ),
             "Ignores FM appearance traits for maximum visual variety.",
         )
+        summaries = (
+            "Keeps hair color close to FM.",
+            "Varies hair shades and accents based on FM.",
+            "Chooses hair freely, with the widest eye palette.",
+        )
         note = "All modes use the FM skin tone when available."
         help_text = (
             "New faces use the selected mode. Existing faces keep their assigned appearance."
@@ -254,28 +263,47 @@ def test_palette_choices_and_independent_help(client: TestClient, level: str, la
             "선수 외형을 기반으로 변주를 주어 자연스럽게 분산합니다.",
             "선수 외형을 반영하지 않아 가장 다양하게 나옵니다.",
         )
+        summaries = (
+            "FM 머리색에 가깝게 표현합니다.",
+            "FM 머리색을 바탕으로 변주를 줍니다.",
+            "머리색은 자유롭게, 눈 색은 가장 다양하게 표현합니다.",
+        )
         note = "FM 피부색 정보가 있으면 모든 모드에서 반영합니다."
         help_text = (
             "새 얼굴에는 선택한 모드가 적용됩니다. 기존 얼굴은 이미 정해진 외형을 유지합니다."
         )
-    assert f'class="name">{label} ' in row
-    assert f'role="radiogroup" aria-label="{label}"' in row
-    assert help_text in row and f'id="palette-note">{note}</p>' in row
-    options = re.findall(
-        r'<label><input type="radio" name="style\.palette_mode" value="(\w+)" ([^>]*)>'
-        r'\s*([^<]+)</label>\s*<button type="button" class="info" aria-label="([^"]+)">'
-        r'\s*<svg[^>]*>.*?</svg>\s*<span class="tip" aria-hidden="true">([^<]+)</span></button>',
-        row,
+    row = re.search(
+        rf'<div class="field ([^"]*)" data-field>\s*<span class="name">{label} .*?</div>',
+        panel,
         re.DOTALL,
     )
+    assert row is not None
+    assert "wide" not in row[1].split()
+    assert (
+        f'<span class="seg-field" role="radiogroup" aria-label="{label}" '
+        'aria-describedby="palette-note">' in row[0]
+    )
+    if level == "advanced":
+        assert re.search(r'</span>\s*</span>\s*<span class="field-note">', row[0])
+        default = Translator(lang)("settings.default", value=labels[0])
+        assert f'<span class="muted small">{default}</span>' in row[0]
+        assert 'class="reset-one" data-use-default' in row[0]
+    assert help_text in row[0]
+    assert f'id="palette-note">{note}</p>' in panel
+    options = re.findall(
+        r'<label><input type="radio" name="style\.palette_mode" value="(\w+)" ([^>]*)>'
+        r'<span title="([^"]+)">([^<]+)</span></label>',
+        row[0],
+    )
     assert [value for value, *_ in options] == ["faithful", "stylized", "free"]
-    for (value, attrs, text, name, tip), expected_label, expected_tip in zip(
-        options, labels, tips, strict=True
+    for (value, attrs, tip, text), expected_label, expected_tip, summary in zip(
+        options, labels, tips, summaries, strict=True
     ):
         assert "data-key" in attrs and 'data-default="faithful"' in attrs
         assert ("checked" in attrs) == (value == "faithful")
         assert text == expected_label and tip == expected_tip
-        assert expected_label in name
+        assert f'<p class="portrait-help palette-{value}-help muted small">{summary}</p>' in panel
+    assert "palette-options" not in panel
 
 
 def test_palette_autosave_and_history_leave_the_roster_alone(
@@ -318,6 +346,140 @@ def test_palette_autosave_and_history_leave_the_roster_alone(
     mixed = autosave(client, **{PALETTE: "free", "cutoffs.scope": "my_club"})
     assert mixed["ok"] and mixed["effective"] and "tier-summary" in mixed["parts"]
     assert f'data-selection-rev="{revision}"' not in mixed["parts"]["tier-summary"]
+
+
+@pytest.mark.parametrize(
+    ("lang", "labels"),
+    [
+        ("en", ("Off", "Subtle", "Normal", "Strong")),
+        ("ko", ("반영 안 함", "약하게", "보통", "강하게")),
+    ],
+)
+def test_personality_weight_field_labels_and_history(lang: str, labels: tuple[str, ...]) -> None:
+    t = Translator(lang)
+    fd = setting_field(WEIGHT, 3, 2, t)
+    assert (fd.kind, fd.control, fd.text, fd.default_text) == ("int", "segmented", "3", labels[2])
+    assert fd.choices == tuple(zip(("0", "1", "2", "4"), labels, strict=True))
+    assert setting_field(PALETTE, "free", "faithful", t).control == "segmented"
+    for value, label in zip((0, 1, 2, 4), labels, strict=True):
+        [line] = change_lines({WEIGHT: 3}, {WEIGHT: value}, {WEIGHT: 2}, t)
+        assert (line.before, line.after) == ("3", label)
+
+
+def personality_options(page: str, label: str) -> list[tuple[str, str, str]]:
+    group = re.search(
+        rf'<span class="seg-field" role="radiogroup" aria-label="{label}">(.*?)</label>\s*</span>',
+        page,
+        re.DOTALL,
+    )
+    assert group is not None
+    return re.findall(
+        r'<input type="radio" name="personality\.weight" value="(\d+)" ([^>]*)>'
+        r"<span>([^<]+)</span>",
+        group[0],
+    )
+
+
+@pytest.mark.parametrize("path", ["/settings/advanced", "/settings/advanced/panels/appearance"])
+@pytest.mark.parametrize(
+    ("headers", "label", "labels", "tip_levels"),
+    [
+        (
+            {},
+            "Personality in the expression",
+            ("Off", "Subtle", "Normal", "Strong"),
+            (
+                "Off leaves the expression weights unchanged. With a single matching trait, "
+                "Subtle gives a fitting expression 2× its base weight, Normal 3× and Strong 5×."
+            ),
+        ),
+        (
+            KOREAN_WINDOWS,
+            "표정에 성격 반영",
+            ("반영 안 함", "약하게", "보통", "강하게"),
+            (
+                "‘반영 안 함’은 표정에 성격을 반영하지 않습니다. 성격 특성이 하나만 해당할 때, "
+                "어울리는 표정의 가중치는 기본 가중치의 2배(약하게), 3배(보통), 5배(강하게)가 됩니다."
+            ),
+        ),
+    ],
+    ids=["en", "ko"],
+)
+def test_personality_segments_in_full_and_lazy_appearance(
+    client: TestClient,
+    path: str,
+    headers: dict[str, str],
+    label: str,
+    labels: tuple[str, ...],
+    tip_levels: str,
+) -> None:
+    page = client.get(path, headers=headers)
+    assert page.status_code == 200
+    html = unescape(page.text)
+    options = personality_options(html, label)
+    tips = re.findall(r'<span class="tip" aria-hidden="true">([^<]*)</span>', html)
+    assert any(tip.endswith(tip_levels) for tip in tips)
+    assert [(value, text) for value, _, text in options] == list(
+        zip(("0", "1", "2", "4"), labels, strict=True)
+    )
+    assert all('data-key data-default="2"' in attrs for _, attrs, _ in options)
+    assert [value for value, attrs, _ in options if "checked" in attrs] == ["2"]
+
+
+@pytest.mark.parametrize(
+    ("headers", "label", "custom", "strong"),
+    [
+        ({}, "Personality in the expression", "3 (custom)", "Strong"),
+        (KOREAN_WINDOWS, "표정에 성격 반영", "3 (직접 정한 값)", "강하게"),
+    ],
+    ids=["en", "ko"],
+)
+def test_personality_custom_segment_round_trips_through_history(
+    client: TestClient,
+    config_file: Path,
+    headers: dict[str, str],
+    label: str,
+    custom: str,
+    strong: str,
+) -> None:
+    db_path = load_settings(defaults_path=config_file).paths.db_path
+    with closing(db.connect(db_path)) as conn:
+        set_overrides(conn, {WEIGHT: 3}, config_file)
+
+    def selected() -> tuple[str, str]:
+        response = client.get("/settings/advanced/panels/appearance", headers=headers)
+        assert response.status_code == 200
+        [(value, text)] = [
+            (value, text)
+            for value, attrs, text in personality_options(unescape(response.text), label)
+            if "checked" in attrs
+        ]
+        with closing(db.connect(db_path)) as conn:
+            assert load_settings(conn, config_file).personality.weight == int(value)
+        return value, text
+
+    assert selected() == ("3", custom)
+    saved = autosave(client, headers=headers, **{WEIGHT: "4"})
+    assert saved["ok"] and saved["fields"][WEIGHT] == {"value": 4, "text": "4", "changed": True}
+    assert f"{label}: 3 → <strong>{strong}</strong>" in unescape(saved["history_html"])
+    assert selected() == ("4", strong)
+
+    for action, expected in [("undo", ("3", custom)), ("redo", ("4", strong))]:
+        response = client.post("/settings", data={"action": action}, headers=headers)
+        assert response.status_code == 303 and "err=" not in response.headers["location"]
+        assert selected() == expected
+
+
+@pytest.mark.parametrize(("value", "accepted"), [(-1, False), (0, True), (10, True), (11, False)])
+def test_personality_weight_still_accepts_integers_from_zero_to_ten(
+    client: TestClient, value: int, accepted: bool
+) -> None:
+    saved = autosave(client, **{WEIGHT: str(value)})
+    assert saved["ok"] is accepted
+    if accepted:
+        assert saved["fields"][WEIGHT]["value"] == value
+    else:
+        assert saved["errors"] == {WEIGHT: "must be from 0 to 10"}
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])

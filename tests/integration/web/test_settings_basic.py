@@ -275,7 +275,7 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
             page = client.get(path).text
             assert 'name="style.gender"' not in page
             for key, value in wanted.items():
-                if key.endswith("_model") or (path.endswith("basic") and key.endswith("_gender")):
+                if path.endswith("basic") and key.endswith(("_model", "_gender")):
                     assert page.count(f'<select name="{key}"') == 1
                     box = page.split(f'<select name="{key}"', 1)[1].split("</select>", 1)[0]
                     assert re.findall(r'<option value="(\w+)" selected', box) == [value]
@@ -572,7 +572,7 @@ def test_model_role_fold_counts_pins_and_reveals_validation_errors(client: TestC
     assert "Staff and journalist models" in body
     assert re.search(r"<span[^>]*data-role-model-count[^>]* hidden></span>", body)
     assert 'tabindex="0" role="button"' in body and "personal assistants and press officers" in body
-    assert '<option value="same" selected>Same as players (Anime)</option>' in body
+    assert body.count('<option value="same" selected>Same as players (Anime)</option>') == 2
 
     saved = client.post(
         "/settings/save",
@@ -583,7 +583,7 @@ def test_model_role_fold_counts_pins_and_reveals_validation_errors(client: TestC
     assert " open" not in tag and ">2 custom choices</span>" in body
     _, ko = fold(client.get("/settings/basic", headers=KOREAN_WINDOWS).text)
     assert ">직접 선택 2개</span>" in ko and "비서, 홍보 담당자" in ko
-    assert "선수 모델과 동일 (애니)" in ko
+    assert ko.count(">선수 모델과 동일 (애니)</option>") == 2
 
     rejected = client.post(
         "/settings",
@@ -600,17 +600,16 @@ def test_model_targets_show_hints_without_disabling_overrides(client: TestClient
     saved = client.post("/settings/save", data=dict.fromkeys(targets, "")).json()
     assert saved["ok"]
 
-    for path in ("/settings/basic", "/settings/advanced"):
-        page = client.get(path).text
-        for key in targets:
-            assert f'data-role-model-target="{key}">' in page
-        assert "data-role-model-target-note>" in page
-        for name in ("style.staff_model", "style.journalist_model"):
-            select = re.search(rf'<select name="{re.escape(name)}"[^>]*>', page)
-            assert select is not None and " disabled" not in select[0]
-        korean = client.get(path, headers=KOREAN_WINDOWS).text
-        assert "기자 자동 생성이 꺼져 있습니다." in korean
-        assert "홍보 담당자 자동 생성이 꺼져 있습니다." in korean
+    page = client.get("/settings/basic").text
+    for key in targets:
+        assert f'data-role-model-target="{key}">' in page
+    assert "data-role-model-target-note>" in page
+    for name in ("style.staff_model", "style.journalist_model"):
+        select = re.search(rf'<select name="{re.escape(name)}"[^>]*>', page)
+        assert select is not None and " disabled" not in select[0]
+    korean = client.get("/settings/basic", headers=KOREAN_WINDOWS).text
+    assert "기자 자동 생성이 꺼져 있습니다." in korean
+    assert "홍보 담당자 자동 생성이 꺼져 있습니다." in korean
 
     saved = client.post("/settings/save", data=dict.fromkeys(targets, "on")).json()
     assert saved["ok"]
@@ -618,6 +617,81 @@ def test_model_targets_show_hints_without_disabling_overrides(client: TestClient
     for key in targets:
         assert f'data-role-model-target="{key}" hidden>' in page
     assert "data-role-model-target-note hidden>" in page
+
+
+@pytest.mark.parametrize("path", ["/settings/advanced", "/settings/advanced/panels/quality"])
+@pytest.mark.parametrize(
+    ("headers", "field_labels", "short_labels", "titles"),
+    [
+        (
+            {},
+            ("Staff model", "Journalist model"),
+            ("Same", "Standard photo", "High-quality photo", "Anime"),
+            (
+                "Same as players (High-quality photo)",
+                "Photo · Standard (RealVisXL)",
+                "Photo · High quality (Z-Image-Turbo)",
+                "Anime (Animagine XL)",
+            ),
+        ),
+        (
+            KOREAN_WINDOWS,
+            ("스태프 모델", "기자 모델"),
+            ("선수 동일", "실사·표준", "실사·고퀄", "애니"),
+            (
+                "선수 모델과 동일 (실사·고퀄)",
+                "실사·표준 (RealVisXL)",
+                "실사·고퀄 (Z-Image-Turbo)",
+                "애니 (Animagine XL)",
+            ),
+        ),
+    ],
+    ids=["en", "ko"],
+)
+def test_advanced_role_models_use_segments_even_when_targets_are_off(
+    client: TestClient,
+    path: str,
+    headers: dict[str, str],
+    field_labels: tuple[str, ...],
+    short_labels: tuple[str, ...],
+    titles: tuple[str, ...],
+) -> None:
+    targets = ("staff.enabled", "media.press_officers", "media.journalists")
+    changed = dict.fromkeys(targets, "") | {"style.model": "zimage_turbo"}
+    assert client.post("/settings/save", data=changed).json()["ok"]
+    response = client.get(path, headers=headers)
+    assert response.status_code == 200
+    page = unescape(response.text)
+    assert "role-model-fold" not in page
+    for key in targets:
+        assert f'data-role-model-target="{key}">' in page
+    assert "data-role-model-target-note>" in page
+    if headers == KOREAN_WINDOWS:
+        assert "기자 자동 생성이 꺼져 있습니다." in page
+        assert "홍보 담당자 자동 생성이 꺼져 있습니다." in page
+
+    for key, label in zip(
+        ("style.staff_model", "style.journalist_model"), field_labels, strict=True
+    ):
+        group = re.search(
+            rf'<span class="seg-field" role="radiogroup" aria-label="{label}">(.*?)</label>\s*</span>',
+            page,
+            re.DOTALL,
+        )
+        assert group is not None
+        assert f'<select name="{key}"' not in page
+        options = re.findall(
+            rf'<input type="radio" name="{re.escape(key)}" value="([^"]+)"([^>]*)>'
+            r'<span( data-role-inherit-title)? title="([^"]+)">([^<]+)</span>',
+            group[0],
+        )
+        assert [value for value, *_ in options] == ["same", "realvis", "zimage_turbo", "animagine"]
+        for (value, attrs, marker, title, short), expected_title, expected_short in zip(
+            options, titles, short_labels, strict=True
+        ):
+            assert "disabled" not in attrs
+            assert (bool(marker), "checked" in attrs) == (value == "same", value == "same")
+            assert (title, short) == (expected_title, expected_short)
 
 
 def test_role_model_availability_without_storage_lists_and_clears_missing_models(

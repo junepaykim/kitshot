@@ -44,7 +44,7 @@ DEFAULTS = {PLAYER: "realvis", STAFF: "same", JOURNALIST: "same"}
         ),
     ],
 )
-def test_role_model_selects_share_primary_choices_and_keep_neutral_defaults(
+def test_role_model_fields_share_primary_choices_and_keep_neutral_defaults(
     lang: str, labels: tuple[str, ...], inherited: str, live: str
 ) -> None:
     t = Translator(lang)
@@ -56,7 +56,7 @@ def test_role_model_selects_share_primary_choices_and_keep_neutral_defaults(
         assert choice_name(key) == "model_override"
         assert choices_of(key, t) == (("same", inherited), *primary.choices)
         fd = setting_field(key, "realvis", "same", t, primary_model="realvis")
-        assert fd.kind == "choice" and fd.control == ""
+        assert fd.kind == "choice" and fd.control == "segmented"
         assert fd.label == label
         assert fd.choices == (("same", live), *primary.choices)
         assert fd.default_input == "same" and fd.default_text == inherited

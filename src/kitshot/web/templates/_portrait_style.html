@@ -10,10 +10,10 @@
   <p class="portrait-help muted small" data-role-model-target="{{ key }}"{% if values[key] %} hidden{% endif %}>{{ t(label) }}</p>
 {% endmacro %}
 {% macro role_fields() %}
-  {{ field(fields["style.staff_model"], errs, compact=basic) }}
+  {{ field(fields["style.staff_model"], errs, compact=basic, as_select=basic) }}
   {{ target_hint("staff.enabled", "settings.role_model.staff_disabled") }}
   {{ target_hint("media.press_officers", "settings.role_model.press_officers_disabled") }}
-  {{ field(fields["style.journalist_model"], errs, compact=basic) }}
+  {{ field(fields["style.journalist_model"], errs, compact=basic, as_select=basic) }}
   {{ target_hint("media.journalists", "settings.role_model.journalists_disabled") }}
   <p class="portrait-help muted small" data-role-model-target-note{% if all_targets_on %} hidden{% endif %}>{{ t("settings.role_model.disabled_targets") }}</p>
 {% endmacro %}
@@ -36,6 +36,9 @@
   <p class="portrait-help zimage-help muted small" data-role-model-vram{% if "zimage_turbo" not in (values["style.model"], staff_model, journalist_model) %} hidden{% endif %}>{{ t("settings.note.style") }}</p>
   <div data-part="role-model-status" role="status" aria-live="polite">{% include "_role_model_status.html" %}</div>
   {{ field(fields["style.palette_mode"], errs, compact=basic) }}
+  {% for mode, _ in fields["style.palette_mode"].choices %}
+  <p class="portrait-help palette-{{ mode }}-help muted small">{{ t("settings.palette_help." ~ mode) }}</p>
+  {% endfor %}
   <p class="portrait-help muted small" id="palette-note">{{ t("settings.portrait.palette_note") }}</p>
   {{ field(fields["picture.background"], errs, compact=basic) }}
   <p class="portrait-help cutout-help muted small">{{ t("settings.portrait.background_help") }}</p>

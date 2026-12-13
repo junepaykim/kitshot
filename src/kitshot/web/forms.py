@@ -146,13 +146,25 @@ LOOK_KEYS = frozenset({"from", "to"})
 
 INT_CHOICES: dict[str, tuple[int, ...]] = {
     "published_long_edge": PICTURE_HEIGHTS,
+    "personality_weight": (0, 1, 2, 4),
 }
-"""Whole numbers offered as a short list, by the key's last part (Phase 17j). A value's label is
-the catalog's "settings.choice.<name>.<value>" if it has one, else the number. Any value the
-settings accept still is: a stored one outside the list stays selectable, marked as custom."""
+"""Whole numbers offered as a short list, by `choice_name`. A value's label is the catalog's
+"settings.choice.<name>.<value>" if it has one, else the number. A stored value outside the list
+stays selectable, marked as custom."""
 SEGMENTED = frozenset(
-    {"scope", "football", "age_mode", "model", "generation_gender", "framing", "background"}
-    | {"aspect"}
+    {
+        "scope",
+        "football",
+        "age_mode",
+        "model",
+        "model_override",
+        "generation_gender",
+        "framing",
+        "palette_mode",
+        "background",
+        "aspect",
+        "personality_weight",
+    }
 )
 """Short lists shown as a row of buttons (a radio group) instead of a drop-down list, by
 `choice_name`."""
@@ -197,6 +209,8 @@ def choice_name(key: str) -> str:
         return "generation_gender"
     if key in ("style.staff_model", "style.journalist_model"):
         return "model_override"
+    if key == "personality.weight":
+        return "personality_weight"
     return "age_mode" if is_age_mode(key) else key.rpartition(".")[2]
 
 
@@ -240,7 +254,7 @@ def number_label(name: str, value: int, t: Translator = ENGLISH) -> str:
 
 
 def number_choices_of(key: str, t: Translator = ENGLISH) -> tuple[tuple[str, str], ...] | None:
-    name = key.rpartition(".")[2]
+    name = choice_name(key)
     values = INT_CHOICES.get(name)
     if values is None:
         return None
@@ -250,8 +264,6 @@ def number_choices_of(key: str, t: Translator = ENGLISH) -> tuple[tuple[str, str
 def control_of(key: str) -> str:
     """The setting's custom control, or an empty string for its usual field."""
     name = choice_name(key)
-    if key == "style.palette_mode":
-        return "radio_tips"
     if name in SEGMENTED:
         return "segmented"
     if name in STEPPERS:
@@ -276,7 +288,7 @@ class Field:
     """The label's catalog key, for a page to word it with group chips; `label` is plain."""
     label_values: dict[str, Any] = field(default_factory=dict)
     control: str = ""
-    """`control_of`: radios with help, a segmented row, a stepper or a list of numbers."""
+    """`control_of`: a segmented row, a stepper or a list of numbers."""
     limits: tuple[int, int] | None = None
     """A stepper's lowest and highest value."""
 

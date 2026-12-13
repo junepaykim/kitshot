@@ -197,7 +197,15 @@ def test_basic_and_lazy_only_refresh_owned_feedback(
         pytest.fail("unmounted Storage queried")
 
     monkeypatch.setattr(routes, "storage_view", no_storage)
-    d = autosave(client, headers=BASIC, **{"preset.reach": "more", "style.staff_model": "realvis"})
+    d = autosave(
+        client,
+        headers=BASIC,
+        **{
+            "preset.reach": "more",
+            "style.staff_model": "realvis",
+            "style.journalist_model": "animagine",
+        },
+    )
     assert set(d["parts"]) == {"tier-summary", "role-model-status"} and d["effective"] == {}
     assert "history_html" not in d and d["can_undo"]
     d = autosave(
@@ -208,10 +216,12 @@ def test_basic_and_lazy_only_refresh_owned_feedback(
     assert set(d["parts"]) == {"tier-summary"}
     assert "history_html" in d and d["fields"]["media.journalists"]["value"] is False
     quality = client.get("/settings/advanced/panels/quality").text
-    assert (
-        'value="zimage_turbo" selected' in quality
-        and 'data-role-model-target="media.journalists">' in quality
-    )
+    for role, value in (("staff", "zimage_turbo"), ("journalist", "animagine")):
+        assert re.findall(
+            rf'<input type="radio" name="style\.{role}_model" value="(\w+)"[^>]*\bchecked\b',
+            quality,
+        ) == [value]
+    assert 'data-role-model-target="media.journalists">' in quality
     d = autosave(
         client, headers={**ADV, "X-Settings-Panels": "unknown"}, **{"style.staff_model": "same"}
     )

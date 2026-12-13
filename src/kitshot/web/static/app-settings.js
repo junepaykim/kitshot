@@ -138,20 +138,27 @@ const settingsEdits = (function autosave() {
   // Derive role controls from the live values, including edits waiting behind a save.
   const showRoleModels = () => {
     const roleModels = document.querySelector("[data-role-models]");
+    if (!roleModels) return;
     const modelOverrides = ["style.staff_model", "style.journalist_model"]
       .map((key) => inputs.get(key)).filter(Boolean);
-    const inheritedOptions = modelOverrides.map((el) => Array.from(el.options).find((o) => o.value === "same"));
-    const customModelCount = roleModels?.querySelector("[data-role-model-count]");
-    const vramNote = roleModels?.querySelector("[data-role-model-vram]");
-    const modelTargetHints = Array.from(roleModels?.querySelectorAll("[data-role-model-target]") || []);
-    const modelTargetNote = roleModels?.querySelector("[data-role-model-target-note]");
-    if (!roleModels) return;
+    const customModelCount = roleModels.querySelector("[data-role-model-count]");
+    const vramNote = roleModels.querySelector("[data-role-model-vram]");
+    const modelTargetHints = Array.from(roleModels.querySelectorAll("[data-role-model-target]"));
+    const modelTargetNote = roleModels.querySelector("[data-role-model-target-note]");
     const primary = segments.get("style.model")?.find((el) => el.checked);
     const modelLabel = primary?.dataset.modelLabel;
     const inherited = modelLabel
       ? roleModels.dataset.inheritedLabel.replace("{model}", modelLabel)
       : roleModels.dataset.neutralLabel;
-    inheritedOptions.forEach((option) => { if (option) option.textContent = inherited; });
+    modelOverrides.forEach((el) => {
+      if (el.type === "radio") {
+        const label = el.closest(".seg-field")?.querySelector("[data-role-inherit-title]");
+        if (label) label.title = inherited;
+      } else {
+        const option = el.querySelector('option[value="same"]');
+        if (option) option.textContent = inherited;
+      }
+    });
     if (customModelCount) {
       const count = modelOverrides.filter((el) => read(el) !== "same").length;
       customModelCount.textContent = count === 2 ? customModelCount.dataset.double

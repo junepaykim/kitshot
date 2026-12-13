@@ -73,6 +73,27 @@ document.querySelectorAll = (s) => {
 const panelKeys = { cutoffs: "cutoffs.league_max_age", quality: "groups.a.candidates", targets: "staff.enabled",
   appearance: "body.tall_from_cm", system: "display.theme" };
 const fieldStore = new Map();
+function radioGroup(panel, name, values, initial) {
+  const group = new Element(), field = new Element(), error = new Element();
+  const radios = values.map((value) => Object.assign(new Element({ default: initial }), {
+    type: "radio", name, value, checked: value === initial,
+    closest: (s) => ({
+      "[data-tab-panel]": panel, "[data-field]": field, ".seg-field": group,
+    })[s] || null,
+  }));
+  field.querySelector = (s) => s === "[data-key]" ? radios[0] : s === "[data-error]" ? error : null;
+  const reset = new Element();
+  reset.closest = (s) => s === "[data-field]" ? field : s === "[data-use-default]" ? reset : null;
+  return {
+    name, radios, error, group,
+    value: () => radios.find((radio) => radio.checked)?.value,
+    choose(value) {
+      radios.forEach((radio) => { radio.checked = radio.value === value; });
+      panel.form.emit("change", { target: radios.find((radio) => radio.checked) });
+    },
+    reset() { panel.form.emit("click", { target: reset }); },
+  };
+}
 function panelFor(name) {
   const panel = new Element({ tabPanel: name }), form = new Element(), input = new Element(), field = new Element();
   const error = new Element();
@@ -87,13 +108,17 @@ function panelFor(name) {
   if (name === "targets") Object.assign(input, { type: "checkbox", checked: true });
   if (name === "quality") {
     const roles = new Element({ inheritedLabel: "Use {model}", neutralLabel: "Use primary" });
-    const radio = Object.assign(new Element({ modelLabel: "RealVis" }), {
-      name: "style.model", value: "realvis", type: "radio", checked: true,
-    });
+    const labels = { realvis: "RealVis", zimage_turbo: "Z-Image-Turbo", animagine: "Animagine" };
+    const player = radioGroup(panel, "style.model", Object.keys(labels), "realvis");
+    player.radios.forEach((radio) => { radio.dataset.modelLabel = labels[radio.value]; });
     const hint = new Element({ roleModelTarget: "staff.enabled" });
-    const note = new Element(), vram = new Element(), override = new Element();
-    const same = { value: "same", textContent: "Use primary" };
-    Object.assign(override, { type: "select-one", name: "style.staff_model", value: "same", options: [same] });
+    const note = new Element(), vram = new Element();
+    const overrides = ["style.staff_model", "style.journalist_model"].map((key) => {
+      const override = radioGroup(panel, key, ["same", ...Object.keys(labels)], "same");
+      override.inherited = { title: "Use primary", textContent: "Same" };
+      override.group.querySelector = (s) => s === "[data-role-inherit-title]" ? override.inherited : null;
+      return override;
+    });
     const cutout = Object.assign(new Element(), { innerHTML: "ready" });
     cutout.closest = (s) => s === "[data-tab-panel]" ? panel : roles;
     roles.querySelectorAll = (s) => s === "[data-role-model-target]" ? [hint] : [];
@@ -101,8 +126,13 @@ function panelFor(name) {
       "[data-role-model-vram]": vram, "[data-role-model-target-note]": note,
       '[name="picture.background"]:checked': { value: "cutout" },
     })[s] || null;
-    Object.assign(panel, { roles, hint, note, same, cutout });
-    fields.push(radio, override);
+    const [staff, journalist] = overrides;
+    Object.assign(panel, { roles, hint, note, vram, cutout, player, staff, journalist });
+    fields.push(...[player, ...overrides].flatMap((control) => control.radios));
+  }
+  if (name === "appearance") {
+    panel.personality = radioGroup(panel, "personality.weight", ["0", "1", "2", "4"], "2");
+    fields.push(...panel.personality.radios);
   }
   form.querySelectorAll = (s) => s === "[data-key]" ? fields : [];
   form.querySelector = () => ({ value: "csrf" });
@@ -249,7 +279,10 @@ const saveReply = (name, value, extra = {}) => ({
   assert.equal(legend.hidden, false);
   assert.equal(mounted.get("targets").input.checked, false);
   const quality = mounted.get("quality");
-  assert.equal(quality.same.textContent, "Use RealVis");
+  const { player, staff, journalist, vram } = quality;
+  const inheritedTitles = () => [staff, journalist].map((role) => role.inherited.title);
+  assert.deepEqual(inheritedTitles(), ["Use RealVis", "Use RealVis"]);
+  assert.deepEqual([staff, journalist].map((role) => role.inherited.textContent), ["Same", "Same"]);
   assert.equal(quality.hint.hidden, false);
   assert.equal(quality.note.hidden, false);
   assert.equal(timerCount(30000), 1);
@@ -292,6 +325,57 @@ const saveReply = (name, value, extra = {}) => ({
   nav.emit("keydown", { target: links[0], key: "ArrowRight" });
   assert.equal(addresses.at(-1), "#tab-quality");
   assert.equal(reads().length, beforeRevisits);
+
+  // The lazy Quality panel keeps the inherited titles current while a model save is pending.
+  const personality = mounted.get("appearance").personality;
+  player.choose("zimage_turbo");
+  const firstModelSave = saves().at(-1);
+  assert.deepEqual(Object.fromEntries(firstModelSave.options.body), { [player.name]: "zimage_turbo" });
+  assert.deepEqual(inheritedTitles(), ["Use Z-Image-Turbo", "Use Z-Image-Turbo"]);
+  assert.equal(vram.hidden, false);
+  staff.choose("realvis");
+  journalist.choose("zimage_turbo");
+  player.choose("animagine");
+  click("appearance");
+  personality.choose("4");
+  assert.equal(saves().at(-1), firstModelSave);
+  assert.deepEqual(inheritedTitles(), ["Use Animagine", "Use Animagine"]);
+  firstModelSave.save({ ok: true, fields: { [player.name]: { text: "zimage_turbo", changed: true } } });
+  await tick();
+  assert.deepEqual(inheritedTitles(), ["Use Animagine", "Use Animagine"]);
+  assert.equal(personality.value(), "4");
+  const queued = { [player.name]: "animagine", [staff.name]: "realvis",
+    [journalist.name]: "zimage_turbo", [personality.name]: "4" };
+  assert.deepEqual(Object.fromEntries(saves().at(-1).options.body), queued);
+  saves().at(-1).save({ ok: true, fields: Object.fromEntries(Object.entries(queued).map(
+    ([key, text]) => [key, { text, changed: true }],
+  )) });
+  await tick();
+  click("quality");
+  assert.equal(staff.value(), "realvis");
+  assert.equal(journalist.value(), "zimage_turbo");
+  assert.equal(vram.hidden, false);
+
+  player.reset();
+  assert.deepEqual(inheritedTitles(), ["Use RealVis", "Use RealVis"]);
+  assert.deepEqual(Object.fromEntries(saves().at(-1).options.body), { [player.name]: "realvis" });
+  saves().at(-1).save({ ok: true, fields: { [player.name]: { text: "realvis", changed: false } } });
+  await tick();
+
+  journalist.choose("animagine");
+  click("targets");
+  saves().at(-1).save({ ok: false, errors: { [journalist.name]: "invalid" }, error: "invalid" });
+  await tick();
+  assert.deepEqual(current(), ["quality"]);
+  assert.equal(journalist.value(), "animagine");
+  assert.equal(journalist.error.textContent, " · invalid");
+  assert.deepEqual(inheritedTitles(), ["Use RealVis", "Use RealVis"]);
+  assert.equal(vram.hidden, true);
+  journalist.reset();
+  assert.deepEqual(Object.fromEntries(saves().at(-1).options.body), { [journalist.name]: "same" });
+  saves().at(-1).save({ ok: true, fields: { [journalist.name]: { text: "same", changed: false } } });
+  await tick();
+  assert.equal(journalist.error.textContent, "");
 
   // A validation reply for a now-hidden dirty field returns focus to that field.
   edit("quality", "bad");

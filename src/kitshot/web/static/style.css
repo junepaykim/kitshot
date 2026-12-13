@@ -493,6 +493,9 @@ form.settings legend { font-weight: 600; padding: 0 6px; }
 .portrait-style:not(:has([name="picture.background"]:is([value="cutout"], [value="gunzo"]):checked)) .cutout-only,
 .portrait-style:not(:has([name="picture.background"][value="gunzo"]:checked)) .gunzo-help,
 .portrait-style:not(:has([name="picture.background"][value="cutout"]:checked)) .cutout-help,
+.portrait-style:not(:has([name="style.palette_mode"][value="faithful"]:checked)) .palette-faithful-help,
+.portrait-style:not(:has([name="style.palette_mode"][value="stylized"]:checked)) .palette-stylized-help,
+.portrait-style:not(:has([name="style.palette_mode"][value="free"]:checked)) .palette-free-help,
 .portrait-style:has([name="style.framing"][value="face"]:checked) .varied-hint,
 .portrait-style:has([name="style.framing"][value="varied"]:checked) .face-hint { display: none; }
 .portrait-style:has([name="picture.background"][value="cutout"]:checked):is(
@@ -527,15 +530,16 @@ button.reset-one:hover:not(:disabled) { color: var(--accent); border-color: var(
 .seg-field input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0;
                    cursor: pointer; }
 .seg-field span { padding: 4px 12px; color: var(--muted); white-space: nowrap; }
+/* A titled span sits above the radio so hover reaches the tooltip. Its label still activates the radio. */
+.seg-field label > span[title] { position: relative; cursor: pointer; }
 .seg-field label + label span { border-left: 1px solid var(--line); }
 .seg-field label:hover span { color: var(--fg); background: var(--row); }
 .seg-field input:checked + span { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .seg-field input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -2px; }
-.seg-field input:disabled { cursor: default; }
+.seg-field input:disabled, .seg-field input:disabled + span { cursor: default; }
 .seg-field input:disabled + span { opacity: .5; }
-.palette-options { display: flex; flex-wrap: wrap; gap: 4px 12px; }
-.palette-option, .palette-option label { display: inline-flex; align-items: center; gap: 4px; }
-.palette-option input { margin: 0; }
+/* Keep all four personality levels in the Settings control column in both languages. */
+.seg-field:has([name="personality.weight"]) span { padding-inline: 7px; font-size: 12px; }
 /* A small number with − and + (Phase 17j); the buttons show with the script. */
 .stepper { display: inline-flex; align-items: stretch; }
 .stepper button { padding: 2px 9px; line-height: 1; }

@@ -12,23 +12,22 @@
   {% set name = fd.key.rsplit(".", 1)[-1] %}
   {% if fd.kind == "bool" %}
     <input type="hidden" name="{{ fd.key }}" value="off"{{ " disabled" if off }}><input type="checkbox" name="{{ fd.key }}" data-key data-default="{{ fd.default_input }}" {{ "checked" if fd.value is sameas true }}{% if label %} aria-label="{{ label }}"{% endif %}{{ " disabled" if off }}>
-  {% elif fd.control == "radio_tips" %}
-    <span class="palette-options" role="radiogroup" aria-label="{{ fd.label }}" aria-describedby="palette-note">
-      {% for value, text in fd.choices %}
-      <span class="palette-option">
-        <label><input type="radio" name="{{ fd.key }}" value="{{ value }}" data-key data-default="{{ fd.default_input }}" {{ "checked" if fd.text == value }}> {{ text }}</label>
-        {{ tip(t("settings.palette_tip." ~ value), label=tr("settings.portrait.option_help", option=text)) }}
-      </span>
-      {% endfor %}
-    </span>
   {% elif fd.control == "segmented" and not as_select %}
     {# Buttons in a row: one radio each, all with the setting's name, so a change posts as before. #}
     {% set custom = custom_option(fd) %}
-    <span class="seg-field" role="radiogroup" aria-label="{{ label or fd.label }}">
+    {% set role_model = fd.key in ("style.staff_model", "style.journalist_model") %}
+    {% set palette = fd.key == "style.palette_mode" %}
+    <span class="seg-field" role="radiogroup" aria-label="{{ label or fd.label }}"{% if palette %} aria-describedby="palette-note"{% endif %}>
       {% for value, text in fd.choices %}
-      {%- set short = "settings.short_model." ~ value if fd.key == "style.model" else ("settings.short_choice." ~ name ~ "." ~ value if compact else "") -%}
-      {%- set short = short if short and tr.has(short) else "" -%}
-      <label><input type="radio" name="{{ fd.key }}" value="{{ value }}" data-key data-default="{{ fd.default_input }}"{% if fd.key == "style.model" %} data-model-label="{{ tr(short) }}"{% endif %} {{ "checked" if fd.text == value }}{{ " disabled" if off }}><span{% if short %} title="{{ text }}"{% endif %}>{{ t(short) if short else text }}</span></label>{% endfor %}
+        {% if fd.key == "style.model" or role_model %}
+          {% set short = "settings.short_model." ~ value %}
+        {% else %}
+          {% set short_key = "settings.short_choice." ~ name ~ "." ~ value %}
+          {% set short = short_key if compact and tr.has(short_key) else "" %}
+        {% endif %}
+        {% set title = tr("settings.palette_tip." ~ value) if palette else (text if short else "") %}
+        <label><input type="radio" name="{{ fd.key }}" value="{{ value }}" data-key data-default="{{ fd.default_input }}"{% if fd.key == "style.model" %} data-model-label="{{ tr(short) }}"{% endif %} {{ "checked" if fd.text == value }}{{ " disabled" if off }}><span{% if role_model and value == "same" %} data-role-inherit-title{% endif %}{% if title %} title="{{ title }}"{% endif %}>{{ t(short) if short else text }}</span></label>
+      {% endfor %}
       {% if custom %}<label><input type="radio" name="{{ fd.key }}" value="{{ fd.text }}" data-key data-default="{{ fd.default_input }}" checked{{ " disabled" if off }}><span>{{ custom }}</span></label>{% endif %}
     </span>
   {% elif fd.control == "stepper" %}
@@ -92,8 +91,8 @@
 {% macro field(fd, errors, off=False, min_scope=None, compact=False, as_select=False) %}
   {% set unavailable = off %}
   {% set off = off or (min_scope and values["cutoffs.scope"] not in (min_scope, "all")) %}
-  {% set box = "div" if fd.kind == "groups" or (fd.control in ("segmented", "stepper", "radio_tips") and not as_select) else "label" %}
-  {% set wide = fd.kind == "groups" or fd.key == "cutoffs.scope" or fd.control == "radio_tips" %}
+  {% set box = "div" if fd.kind == "groups" or (fd.control in ("segmented", "stepper") and not as_select) else "label" %}
+  {% set wide = fd.kind == "groups" or fd.key == "cutoffs.scope" %}
   {% set name = fd.key.rsplit(".", 1)[-1] %}
   <{{ box }} class="field {{ 'changed' if fd.changed }} {{ 'error' if fd.key in errors }} {{ 'off' if off }}{{ ' wide' if wide }}" data-field{{ scope_attrs(min_scope, unavailable) }}>
     {% set field_tip = "settings.field_tip." ~ name %}

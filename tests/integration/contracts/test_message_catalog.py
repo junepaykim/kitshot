@@ -32,6 +32,7 @@ from kitshot.core.settings_values import (
     PALETTE_MODES,
     PICTURE_BACKGROUNDS,
     PORTRAIT_FRAMINGS,
+    ROLE_MODEL_CHOICES,
     THEME_CHOICES,
 )
 from kitshot.core.traits import EXPRESSION_V2, LEANS, LEANS_V2, TRAIT_TABLES, EyeAppearance
@@ -61,7 +62,7 @@ from kitshot.web.filters import (
     SHOWN,
     WHERE_FILTERS,
 )
-from kitshot.web.forms import TABS, editable_keys, settings_sections
+from kitshot.web.forms import INT_CHOICES, TABS, editable_keys, settings_sections
 from kitshot.web.messages import CHECK_FAILURES, JOB_REASONS
 from kitshot.web.queries import KIT_SOURCES, SHOT_FIELDS
 from kitshot.web.routes.storage import ACTIONS as STORAGE_ACTIONS
@@ -212,8 +213,10 @@ def vocabulary_keys() -> list[str]:
     keys += [f"settings.choice.framing.{k}" for k in PORTRAIT_FRAMINGS]
     keys += [f"settings.choice.palette_mode.{k}" for k in PALETTE_MODES]
     keys += [f"settings.palette_tip.{k}" for k in PALETTE_MODES]
+    keys += [f"settings.palette_help.{k}" for k in PALETTE_MODES]
     keys += [f"settings.choice.background.{k}" for k in PICTURE_BACKGROUNDS]
-    keys += [f"settings.short_model.{k}" for k in MODEL_CHOICES]
+    keys += [f"settings.short_model.{k}" for k in ROLE_MODEL_CHOICES]
+    keys += [f"settings.choice.personality_weight.{k}" for k in INT_CHOICES["personality_weight"]]
     keys += [f"tag.media.{role}" for role in ("journalist", "press officer", "personal assistant")]
     keys += [
         f"gallery.role.{role}" for role in ("journalist", "press officer", "personal assistant")
