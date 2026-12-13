@@ -7,12 +7,13 @@ from dataclasses import replace
 import pytest
 
 from kitshot.core.hair_catalog import BASE_CUTS
-from kitshot.core.kit_values import Kit
+from kitshot.core.kit_values import COLOURS, Kit
 from kitshot.core.man_prompt import anime_prompt, photo_prompt
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.prompt import build_prompt, skin_tags
-from kitshot.core.shoot import ResolvedShot
+from kitshot.core.shoot import LOOKS, KitLook, ResolvedShot
 from kitshot.core.traits import EYE_SHAPES_V2, CharacterSheet
+from kitshot.core.wardrobe import track_jacket_words
 
 HOME = Kit(("red", "white", "blue"), "stripes", shorts="black")
 SHOT = ResolvedShot("upper", gaze="side")
@@ -102,3 +103,37 @@ def test_legacy_woman_shade_keeps_a_danbooru_family_anchor(
     )
     terms = _terms(build_prompt(sheet, "W07", HOME, "v").positive)
     assert family in terms and f"{shade} hair" in terms
+
+
+@pytest.mark.parametrize("trim", COLOURS)
+@pytest.mark.parametrize("goalkeeper", [False, True])
+def test_kit_trim_is_one_tag_on_the_outer_garment(trim: str, goalkeeper: bool) -> None:
+    kit = Kit(("white",), trim=trim, goalkeeper=goalkeeper)
+    colour = COLOURS[trim].words
+    tag = f"{colour} trim"
+    for words in (kit.shirt_words(), kit.jacket_words(), kit.words(), track_jacket_words(kit)):
+        assert _terms(words).count(tag) == 1
+        assert f"{colour} collar" not in _terms(words)
+    for look in LOOKS:
+        tags = _terms(KitLook(kit, look).words())
+        assert tags.count(tag) == 1
+        assert f"{colour} collar" not in tags
+        if look in ("collared shirt", "high collar"):
+            assert look in tags
+        if look == "open jacket":
+            assert tags.index(tag) < tags.index(look) < tags.index("white shirt")
+
+
+def test_black_trim_in_anime_keeps_photo_collar_and_kit_identity() -> None:
+    kit = Kit(("white",), trim="black")
+    assert kit.signature() == "home|white|plain|trim=black|shorts="
+    man = sample_man_sheet("hygiene", 4, 1)
+    wear = KitLook(kit, "open jacket")
+    prompt = anime_prompt(man, 30, wear, SHOT)
+    assert _terms(prompt.positive).count("black trim") == 1
+    assert "black collar" not in prompt.positive
+    assert (
+        prompt.negative
+        == anime_prompt(man, 30, KitLook(Kit(("white",)), "open jacket"), SHOT).negative
+    )
+    assert "with a black collar" in photo_prompt(man, 30, wear, shot=SHOT).positive

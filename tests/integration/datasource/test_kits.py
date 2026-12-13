@@ -65,7 +65,7 @@ def test_kit_words_per_pattern() -> None:
     )
     assert (
         home(shirt=("white",), trim="navy", shorts="navy")
-        == "white shirt, navy blue collar, short sleeves, navy blue shorts"
+        == "white shirt, navy blue trim, short sleeves, navy blue shorts"
     )
 
 
@@ -579,8 +579,8 @@ def test_mixed_is_allowed_in_the_table_too() -> None:
 
 def test_shirt_and_jacket_words() -> None:
     kit = Kit(shirt=("red", "white"), pattern="sleeves", shorts="white", trim="black")
-    assert kit.shirt_words() == "red shirt, white sleeves, black collar"
-    assert kit.jacket_words() == "red track jacket, white sleeves, black collar"
+    assert kit.shirt_words() == "red shirt, white sleeves, black trim"
+    assert kit.jacket_words() == "red track jacket, white sleeves, black trim"
     assert kit.shirt_tag_groups("jacket") == (
         frozenset({"red jacket"}),
         frozenset({"white jacket"}),

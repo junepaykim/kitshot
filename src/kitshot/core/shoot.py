@@ -156,7 +156,7 @@ class KitLook:
         validate_crop(crop)
         kit, look = self.kit, LOOKS[self.look]
         body = look.words.format(
-            shirt=kit.shirt_words(),
+            shirt=kit.shirt_words(include_trim=self.look != "open jacket"),
             jacket=kit.jacket_words(),
             sleeves="long sleeves" if kit.goalkeeper else "short sleeves",
         )

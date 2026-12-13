@@ -195,7 +195,7 @@ def test_both_prompt_dialects_describe_the_custom_kit() -> None:
     home, source = table.kit_for(NEWCASTLE, False)
     keeper, _ = table.kit_for(NEWCASTLE, True)
     assert source == "custom"
-    assert home.shirt_words() == "purple shirt, yellow diagonal sash, white collar"
+    assert home.shirt_words() == "purple shirt, yellow diagonal sash, white trim"
     assert home.words(crop="waist").endswith("black shorts")
     assert "orange and black horizontal-striped shirt" in keeper.words(crop="upper")
     assert "white gloves" in keeper.words(crop="upper")

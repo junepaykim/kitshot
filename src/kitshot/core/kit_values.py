@@ -176,8 +176,8 @@ class Kit:
             extra = self.shorts_words() if crop == "waist" else ""
         return f"{top}, {extra}" if extra else top
 
-    def shirt_words(self) -> str:
-        """The shirt alone: colours, pattern and collar."""
+    def shirt_words(self, *, include_trim: bool = True) -> str:
+        """The shirt alone: colours, pattern and optional trim."""
         c = [COLOURS[x].words for x in self.shirt]
         match self.pattern:
             case "plain":
@@ -210,19 +210,19 @@ class Kit:
                 parts = [f"{c[0]} shirt", f"{c[1]} cross on the chest"]
             case _:
                 raise KitError(f"unknown pattern {self.pattern!r}")
-        if self.trim:
-            parts.append(f"{COLOURS[self.trim].words} collar")
+        if include_trim and self.trim:
+            parts.append(f"{COLOURS[self.trim].words} trim")
         return ", ".join(parts)
 
     def jacket_words(self) -> str:
-        """The club track jacket in this kit's shirt colours (and collar)."""
+        """The club track jacket in this kit's shirt colours (and trim)."""
         c = [COLOURS[x].words for x in self.shirt]
         if self.pattern == "sleeves":
             parts = [f"{c[0]} track jacket", f"{c[1]} sleeves"]
         else:  # stripes, hoops and the rest are not asked of a jacket: its colours are enough
             parts = [f"{colour_run(c)} track jacket"]
         if self.trim:
-            parts.append(f"{COLOURS[self.trim].words} collar")
+            parts.append(f"{COLOURS[self.trim].words} trim")
         return ", ".join(parts)
 
     def shorts_words(self) -> str:

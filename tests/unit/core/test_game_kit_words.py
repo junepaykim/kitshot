@@ -147,7 +147,7 @@ def test_new_pattern_words(pattern: str) -> None:
 
 def test_three_colour_jackets_and_descriptions() -> None:
     kit = Kit(shirt=("navy", "claret", "blue"), pattern="stripes", trim="white")
-    assert kit.jacket_words() == "navy blue and dark red and blue track jacket, white collar"
+    assert kit.jacket_words() == "navy blue and dark red and blue track jacket, white trim"
     assert jacket_sentence(kit) == (
         "a navy blue, dark red and blue athletic track jacket with a white collar"
     )

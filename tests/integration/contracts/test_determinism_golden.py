@@ -27,7 +27,7 @@ from kitshot.platform import procs
 SOURCE = ROOT / "src"
 CORE = SOURCE / "kitshot" / "core"
 
-GOLDEN_SHA256 = "865e34eae308cd58344e1aefda6e55ca04923ae9ea343bc1307d20a61291092e"
+GOLDEN_SHA256 = "e92967298161dfa3dde1048f03756dc339a7d4846df31d54d762da57826d1c9e"
 """The canonical JSON of the matrix, measured at 13e0b96 before any refactoring; updated with
 the user's approval on 2026-12-01 for the photo women's sentence prompt (woman_photo.py),
 which changed the 48 photo-women cases only, on 2026-12-07 for Animagine tag hygiene
@@ -39,7 +39,11 @@ for FEAT-017 (ticket of 2026-12-07): "athlete" and garment wording, seed-derived
 structure, Animagine's thick eyebrows, no ball for an illustrated keeper and a rarer V sign
 on Z-Image-Turbo; and with the user's approval on 2026-12-08 for FEAT-020 media portraits
 (upper-body standing shot, notebook with pen, journalist props with a separate press pass,
-active-voice held props), which changed the 12 journalist cases only (positive and wear)."""
+active-voice held props), which changed the 12 journalist cases only (positive and wear).
+BUG-041 (2026-12-12): of 144 cases, only HOME "white collar" became "white trim" in
+12 Animagine positives (8 player, 4 manager) and 12 model-independent manager wear
+summaries (4 per model). Photo prompts, negatives, sheets, seeds, poses and backdrops
+were identical."""
 GOLDEN_CASES = 144
 
 ONLY_CORE = """

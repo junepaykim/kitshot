@@ -327,7 +327,7 @@ def test_seniority_shifts_the_looks() -> None:
 def test_track_jacket_in_the_home_colours() -> None:
     assert track_jacket_words(COLCHESTER) == "blue and white track jacket"
     sleeves = Kit(shirt=("red", "white"), pattern="sleeves", shorts="white", trim="black")
-    assert track_jacket_words(sleeves) == "red track jacket, white sleeves, black collar"
+    assert track_jacket_words(sleeves) == "red track jacket, white sleeves, black trim"
     hoops = Kit(shirt=("navy", "sky"), pattern="hoops", shorts="navy")
     assert track_jacket_words(hoops) == "navy blue and light blue track jacket"
     jacket = dress(COLCHESTER, "coach", "track jacket", "whistle")
