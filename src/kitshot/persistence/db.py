@@ -21,7 +21,7 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 37
+LATEST_VERSION = 38
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BASELINE_V18 = """
@@ -598,6 +598,103 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
             WHERE present=1 AND is_staff=1;
         CREATE INDEX images_visible_current ON images(id)
             WHERE is_current=1 AND storage_state!='purged';
+    """,
+    # Numeric career IDs and the global photos scope survive deletion/reuse of a career.
+    38: """
+        CREATE TABLE dashboard_revisions (
+            scope TEXT PRIMARY KEY,
+            revision INTEGER NOT NULL,
+            batch_start INTEGER
+        ) WITHOUT ROWID;
+        CREATE TRIGGER dashboard_player_insert AFTER INSERT ON players
+        BEGIN
+            INSERT INTO dashboard_revisions(scope, revision) VALUES (NEW.career_id, 1)
+            ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
+            WHERE batch_start IS NULL OR revision = batch_start;
+        END;
+        CREATE TRIGGER dashboard_player_delete AFTER DELETE ON players
+        WHEN OLD.present = 1
+        BEGIN
+            INSERT INTO dashboard_revisions(scope, revision) VALUES (OLD.career_id, 1)
+            ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
+            WHERE batch_start IS NULL OR revision = batch_start;
+        END;
+        CREATE TRIGGER dashboard_player_update AFTER UPDATE OF present, unique_id, career_id, group_name, at_my_club, is_staff, tracked, pin, youth_team, media_role, in_scope, is_newgen ON players
+        WHEN (OLD.present = 1 OR NEW.present = 1) AND (
+            OLD.present IS NOT NEW.present OR
+            OLD.unique_id IS NOT NEW.unique_id OR
+            OLD.career_id IS NOT NEW.career_id OR
+            OLD.group_name IS NOT NEW.group_name OR
+            OLD.at_my_club IS NOT NEW.at_my_club OR
+            OLD.is_staff IS NOT NEW.is_staff OR
+            OLD.tracked IS NOT NEW.tracked OR
+            OLD.pin IS NOT NEW.pin OR
+            OLD.youth_team IS NOT NEW.youth_team OR
+            OLD.media_role IS NOT NEW.media_role OR
+            OLD.in_scope IS NOT NEW.in_scope OR
+            OLD.is_newgen IS NOT NEW.is_newgen
+        )
+        BEGIN
+            INSERT INTO dashboard_revisions(scope, revision) VALUES (NEW.career_id, 1)
+            ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
+            WHERE batch_start IS NULL OR revision = batch_start;
+        END;
+        CREATE TRIGGER dashboard_player_moved AFTER UPDATE OF career_id ON players
+        WHEN OLD.career_id != NEW.career_id AND OLD.present = 1
+        BEGIN
+            INSERT INTO dashboard_revisions(scope, revision) VALUES (OLD.career_id, 1)
+            ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
+            WHERE batch_start IS NULL OR revision = batch_start;
+        END;
+        CREATE TRIGGER dashboard_photo_insert AFTER INSERT ON photos
+        BEGIN
+            INSERT INTO dashboard_revisions(scope, revision) VALUES ('photos', 1)
+            ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
+            WHERE batch_start IS NULL OR revision = batch_start;
+        END;
+        CREATE TRIGGER dashboard_photo_delete AFTER DELETE ON photos
+        BEGIN
+            INSERT INTO dashboard_revisions(scope, revision) VALUES ('photos', 1)
+            ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
+            WHERE batch_start IS NULL OR revision = batch_start;
+        END;
+        CREATE TRIGGER dashboard_photo_identity AFTER UPDATE OF unique_id ON photos
+        WHEN OLD.unique_id != NEW.unique_id
+        BEGIN
+            INSERT INTO dashboard_revisions(scope, revision) VALUES ('photos', 1)
+            ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
+            WHERE batch_start IS NULL OR revision = batch_start;
+        END;
+        CREATE TRIGGER dashboard_scan_insert AFTER INSERT ON photo_scan
+        BEGIN
+            INSERT INTO dashboard_revisions(scope, revision) VALUES ('photos', 1)
+            ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
+            WHERE batch_start IS NULL OR revision = batch_start;
+        END;
+        CREATE TRIGGER dashboard_scan_delete AFTER DELETE ON photo_scan
+        WHEN (OLD.game_known != 0 AND NOT coalesce(json_extract(OLD.state, '$.facepack_incomplete'), 0)
+            AND NOT (coalesce(json_extract(OLD.state, '$.retry'), 0) AND EXISTS (
+                SELECT 1 FROM json_each(OLD.warnings) WHERE value GLOB 'Could not scan external facepacks*'
+            )))
+        BEGIN
+            INSERT INTO dashboard_revisions(scope, revision) VALUES ('photos', 1)
+            ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
+            WHERE batch_start IS NULL OR revision = batch_start;
+        END;
+        CREATE TRIGGER dashboard_scan_coverage AFTER UPDATE OF game_known, state, warnings ON photo_scan
+        WHEN (OLD.game_known != 0 AND NOT coalesce(json_extract(OLD.state, '$.facepack_incomplete'), 0)
+            AND NOT (coalesce(json_extract(OLD.state, '$.retry'), 0) AND EXISTS (
+                SELECT 1 FROM json_each(OLD.warnings) WHERE value GLOB 'Could not scan external facepacks*'
+            ))) IS NOT
+        (NEW.game_known != 0 AND NOT coalesce(json_extract(NEW.state, '$.facepack_incomplete'), 0)
+            AND NOT (coalesce(json_extract(NEW.state, '$.retry'), 0) AND EXISTS (
+                SELECT 1 FROM json_each(NEW.warnings) WHERE value GLOB 'Could not scan external facepacks*'
+            )))
+        BEGIN
+            INSERT INTO dashboard_revisions(scope, revision) VALUES ('photos', 1)
+            ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
+            WHERE batch_start IS NULL OR revision = batch_start;
+        END;
     """,
 }
 

@@ -386,3 +386,98 @@ def test_installed_app_reads_updated_templates_and_static_hash_on_restart(
             assert new.template.filename == str(page)
             assert second.get("/static/app.js").text == "updated"
             assert first.get("/club").text == old.text
+
+
+def test_simultaneous_dashboard_fills_with_equal_career_and_revision_are_app_local(
+    tmp_path, monkeypatch
+):
+    from kitshot.datasource.photos import PhotoIndex, PhotoScan
+    from kitshot.persistence import photo_index
+    from kitshot.web import queries
+
+    clients, writers, expected, keys = [], [], [], []
+    with ExitStack() as stack, ThreadPoolExecutor(2) as pool:
+        for index in range(2):
+            root = tmp_path / str(index)
+            root.mkdir()
+            cfg = write_config(root)
+            settings = load_settings(defaults_path=cfg)
+            writer = stack.enter_context(closing(db.connect(settings.paths.db_path)))
+            career = run_sync(
+                writer, snapshot([player(1001)]), settings, save_file="career.fm"
+            ).career.id
+            assert career == 1
+            writer.execute(
+                "UPDATE players SET group_name=?, tracked=?, youth_team=?, pin=? WHERE career_id=1 AND unique_id=1001",
+                ("a", 1, 0, "a") if index == 0 else ("c", 0, 1, "c"),
+            )
+            with db.transaction(writer):
+                photo_index.store(
+                    writer,
+                    PhotoScan(
+                        {"configs": {}},
+                        PhotoIndex(frozenset({1001 if index == 0 else 9999}), frozenset()),
+                    ),
+                )
+            if index == 1:
+                writer.execute(
+                    "INSERT INTO custom_portraits(career_id,unique_id,digest,published,png) VALUES(1,1001,'second',1,x'00')"
+                )
+            writers.append(writer)
+            keys.append(photo_index.dashboard_revision(writer, career))
+            expected.append(queries.counts(writer, career))
+            clients.append(
+                stack.enter_context(
+                    TestClient(create_app(AppContext(settings.paths.db_path, cfg)), base_url=BASE)
+                )
+            )
+
+        assert keys[0] == keys[1]
+        assert expected[0]["with_photo"] == 1 and expected[1]["with_photo"] == 0
+        assert expected[0]["pictures"] == 0 and expected[1]["published"] == 1
+        assert expected[0]["tracked"] != expected[1]["tracked"]
+
+        # Produce uncached full-page and fragment HTTP references, without warming either app.
+        def references():
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    queries.DashboardRosterCache,
+                    "counts",
+                    lambda self, conn, cid: photo_index.player_counts(
+                        conn, cid, include_groups=True
+                    ),
+                )
+                return [
+                    {path: client.get(path).text for path in ("/", "/status")} for client in clients
+                ]
+
+        html = references()
+        aggregate = photo_index.player_counts
+        rendezvous = threading.Barrier(2)
+
+        def overlapping(conn, cid, **kwargs):
+            if kwargs.get("include_groups"):
+                rendezvous.wait(timeout=10)
+            return aggregate(conn, cid, **kwargs)
+
+        def request_pair(paths):
+            pending = [
+                pool.submit(client.get, path) for client, path in zip(clients, paths, strict=True)
+            ]
+            for i, f in enumerate(pending):
+                response = f.result(timeout=15)
+                assert response.status_code == 200 and response.context["career"].id == 1
+                assert response.context["counts"] == expected[i]
+                assert response.text == html[i][paths[i]]
+
+        with monkeypatch.context() as patch:
+            patch.setattr(photo_index, "player_counts", overlapping)
+            request_pair(("/", "/status"))
+        request_pair(("/status", "/"))
+        writers[0].execute("UPDATE players SET group_name='b' WHERE career_id=1 AND unique_id=1001")
+        expected[0] = queries.counts(writers[0], 1)
+        html = references()
+        assert photo_index.dashboard_revision(writers[0], 1) != keys[0]
+        assert photo_index.dashboard_revision(writers[1], 1) == keys[1]
+        request_pair(("/", "/status"))
+        request_pair(("/status", "/"))

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -34,17 +36,89 @@ class PhotoStatus:
         return self.game_known and self.facepack_complete
 
 
+def dashboard_revision(conn: sqlite3.Connection, career_id: int) -> tuple[int, int]:
+    """Committed roster and global photo generations in the caller's read snapshot.
+
+    Missing markers represent generation zero, including a populated database just
+    upgraded to v38. Keep this SELECT and the count query in one read transaction.
+    """
+    roster, photos = conn.execute(
+        "SELECT coalesce((SELECT revision FROM dashboard_revisions WHERE scope=?),0),"
+        " coalesce((SELECT revision FROM dashboard_revisions WHERE scope='photos'),0)",
+        (str(career_id),),
+    ).fetchone()
+    return roster, photos
+
+
+@contextmanager
+def revision_batch(conn: sqlite3.Connection, scope: int | str, *, bulk: bool) -> Iterator[None]:
+    """Allow the first changed row in a bulk operation to advance this generation once.
+
+    The savepoint keeps the temporary ceiling private, including with an autocommit
+    caller. Unrelated writers and single-row SQL need no application-side marking.
+    """
+    if not bulk:
+        yield
+        return
+    conn.execute("SAVEPOINT dashboard_batch")
+    try:
+        outer = conn.execute(
+            "INSERT INTO dashboard_revisions(scope,revision,batch_start) VALUES (?,0,0)"
+            " ON CONFLICT(scope) DO UPDATE SET batch_start=revision WHERE batch_start IS NULL",
+            (str(scope),),
+        ).rowcount
+        yield
+        if outer:
+            conn.execute(
+                "UPDATE dashboard_revisions SET batch_start=NULL WHERE scope=?", (str(scope),)
+            )
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK TO dashboard_batch")
+            conn.execute("RELEASE dashboard_batch")
+        raise
+    else:
+        conn.execute("RELEASE dashboard_batch")
+
+
+def _replace_photos(
+    conn: sqlite3.Connection, game: frozenset[int], facepack: frozenset[int]
+) -> None:
+    rows = ((uid, int(uid in game), int(uid in facepack)) for uid in sorted(game | facepack))
+    if conn.execute("SELECT 1 FROM photos LIMIT 1").fetchone() is None:
+        conn.executemany("INSERT INTO photos(unique_id,game,facepack) VALUES (?,?,?)", rows)
+        return
+    # Changing a source flag alone does not change membership in the dashboard join.
+    # Keep matching IDs in place, even when a scanner rebuilt its entire index.
+    conn.execute("CREATE TEMP TABLE scanned_photos(uid INTEGER PRIMARY KEY, game, facepack)")
+    try:
+        conn.executemany("INSERT INTO scanned_photos VALUES (?,?,?)", rows)
+        conn.execute("DELETE FROM photos WHERE unique_id NOT IN (SELECT uid FROM scanned_photos)")
+        conn.execute(
+            "INSERT INTO photos(unique_id,game,facepack) SELECT uid,game,facepack FROM scanned_photos WHERE 1"
+            " ON CONFLICT(unique_id) DO UPDATE SET game=excluded.game,facepack=excluded.facepack"
+            " WHERE photos.game != excluded.game OR photos.facepack != excluded.facepack"
+        )
+    finally:
+        conn.execute("DROP TABLE IF EXISTS temp.scanned_photos")
+
+
 def stored_state(conn: sqlite3.Connection) -> dict[str, Any] | None:
     row = conn.execute("SELECT state FROM photo_scan WHERE id = 1").fetchone()
     return json.loads(row[0]) if row else None
 
 
 def store(conn: sqlite3.Connection, result: PhotoScan) -> bool:
-    """Store a scan in the caller's transaction. Returns whether the IDs were rewritten."""
+    """Store a scan in the caller's transaction. Returns whether an index was refreshed."""
     if result.base_state is not None and result.base_state != (stored_state(conn) or {}):
         # A watcher and a save sync can inspect the same files concurrently. Keep whichever
         # snapshot was committed first; the next watcher pass picks up any subsequent edits.
         return False
+    with revision_batch(conn, "photos", bulk=result.index is not None):
+        return _store_scan(conn, result)
+
+
+def _store_scan(conn: sqlite3.Connection, result: PhotoScan) -> bool:
     now = datetime.now(UTC).isoformat(timespec="seconds")
     state = json.dumps(result.state)
     idx = result.index
@@ -64,13 +138,10 @@ def store(conn: sqlite3.Connection, result: PhotoScan) -> bool:
             conn.execute("UPDATE photo_scan SET game_known = 0 WHERE id = 1")
             return False
         # FM's catalog is independent of the failing pack, including on the very first scan.
-        conn.execute("DELETE FROM photos WHERE facepack = 0")
-        conn.execute("UPDATE photos SET game = 0 WHERE game = 1")
-        conn.executemany(
-            "INSERT INTO photos(unique_id, game) VALUES (?, 1)"
-            " ON CONFLICT(unique_id) DO UPDATE SET game = 1",
-            ((uid,) for uid in idx.game),
+        kept = frozenset(
+            r[0] for r in conn.execute("SELECT unique_id FROM photos WHERE facepack = 1")
         )
+        _replace_photos(conn, idx.game, kept)
         conn.execute(
             "UPDATE photo_scan SET game_known = 1, game = ?, changed_at = ? WHERE id = 1",
             (len(idx.game), now),
@@ -83,11 +154,7 @@ def store(conn: sqlite3.Connection, result: PhotoScan) -> bool:
     if game is None:
         # A catalog read failure cannot disprove a previously confirmed native portrait.
         game = frozenset(r[0] for r in conn.execute("SELECT unique_id FROM photos WHERE game = 1"))
-    conn.execute("DELETE FROM photos")
-    conn.executemany(
-        "INSERT INTO photos (unique_id, game, facepack) VALUES (?, ?, ?)",
-        ((uid, int(uid in game), int(uid in idx.facepack)) for uid in sorted(game | idx.facepack)),
-    )
+    _replace_photos(conn, game, idx.facepack)
     conn.execute(
         "INSERT INTO photo_scan (id, state, game_known, game, facepack, facepack_files,"
         " warnings, scanned_at, changed_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)"

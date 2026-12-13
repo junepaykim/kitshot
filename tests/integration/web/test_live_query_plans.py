@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -95,6 +96,42 @@ EXPECTED = {
 }
 
 
+def _dashboard_revision(conn, side, schema_36_revision):
+    """Rebuild this fixture's hash from facts, independently of the live queries and triggers."""
+    career = conn.execute("SELECT MAX(id) FROM careers").fetchone()[0]
+    images = list(conn.execute("SELECT id,is_current,storage_state FROM images ORDER BY id"))
+    current = [uid for uid, active, storage in images if active and storage != "purged"]
+    pictures = [max(current, default=None), len(current), float(sum(current))]
+    if career is not None:
+        pictures.append(0)  # No manual picture-revision bumps in _states.
+    # No jobs, sync runs or settings-history entries. Direct settings edits test inheritance.
+    db_fields = [images[-1][0] if images else None, None, 0, None, None, None, 0]
+    payload = {
+        "extra": None,
+        "career": career,
+        "pictures": pictures,
+        "db": db_fields,
+        "worker": None,
+        "sync": "None",
+        "download": "None",
+        "side": side,
+    }
+
+    def digest():
+        return hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+
+    assert digest() == schema_36_revision
+    if career is not None:
+        # Each present player and each global photo was inserted once; no batches or removals.
+        # These are expected generations from the fixture, never read from dashboard_revisions.
+        roster = conn.execute(
+            "SELECT COUNT(*) FROM players WHERE career_id=?", (career,)
+        ).fetchone()[0]
+        photos = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
+        db_fields.extend((roster, photos))
+    return digest()
+
+
 def test_complete_snapshots_match_schema_36(conn: sqlite3.Connection, tmp_path: Path) -> None:
     ctx = AppContext(tmp_path / "unused.db")
     for state in _states(conn):
@@ -102,22 +139,33 @@ def test_complete_snapshots_match_schema_36(conn: sqlite3.Connection, tmp_path: 
         selection = {"empty": "f9c14efb6bfa8d0e", "other career, same uid": "eea899d346c3781c"}.get(
             state, "d93b8d361b2b758c"
         )
-        assert live.snapshot(ctx, conn) == {
+        side = {
+            "state": None,
+            "reason": None,
+            "paused": False,
+            "fault": False,
+            "queued": 0,
+            "review": int(state == "review flag"),
+            "sync_warn": False,
+        }
+        expected = {
             "status": {
-                "rev": status,
+                "rev": _dashboard_revision(conn, side, status),
                 "selection_rev": selection,
-                "state": None,
-                "reason": None,
-                "paused": False,
-                "fault": False,
-                "queued": 0,
-                "review": int(state == "review flag"),
-                "sync_warn": False,
+                **side,
             },
             "log": {"rev": "058f6391a889eb04"},
             "pictures": {"rev": pictures},
             "manager": {"rev": manager},
-        }, state
+        }
+        assert live.snapshot(ctx, conn) == expected, state
+
+    # A global photo insert invalidates the active dashboard without changing any legacy field.
+    previous = expected["status"]["rev"]
+    conn.execute("INSERT INTO photos(unique_id,game) VALUES (7,1)")
+    expected["status"]["rev"] = _dashboard_revision(conn, side, status)
+    assert expected["status"]["rev"] != previous
+    assert live.snapshot(ctx, conn) == expected
 
 
 def _work(conn: sqlite3.Connection, sql: str) -> int:

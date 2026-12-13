@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -11,6 +12,7 @@ from unittest.mock import patch
 import pytest
 from factories import MY_CLUB, MY_LEAGUE_COMP, NEWGEN, RIVAL, player, snapshot, staff_member
 from support.sync_planning import (
+    WriteCountingConnection,
     assert_equivalent,
     compare_run,
     database_state,
@@ -32,6 +34,39 @@ def add_portraits(conn):
     conn.execute("""INSERT INTO custom_portraits(career_id,unique_id,digest,updated_at,png)
                     VALUES (1,1001,'custom','then',X'01')""")
     conn.execute("DELETE FROM jobs WHERE unique_id IN (?, ?)", (NEWGEN + 1, NEWGEN + 2))
+
+
+def test_count_top_level_writes_with_repeated_bindings_and_trigger_fanout(tmp_path):
+    import sqlite3
+
+    with closing(db.connect(tmp_path / "count.db")) as conn:
+        conn.executescript("""
+            CREATE TABLE batch(value INTEGER);
+            CREATE TABLE effects(value INTEGER);
+            CREATE TABLE unique_rows(value INTEGER UNIQUE);
+            CREATE TRIGGER first_effect AFTER INSERT ON batch BEGIN
+                INSERT INTO effects VALUES(NEW.value);
+            END;
+            CREATE TRIGGER second_effect AFTER INSERT ON batch BEGIN
+                INSERT INTO effects VALUES(NEW.value);
+            END;
+        """)
+        writes = Counter()
+        measured = WriteCountingConnection(conn, writes)
+        sql = "INSERT INTO batch VALUES(?)"
+        measured.execute(sql, (1,)).execute(sql, (1,))
+        measured.executemany(sql, ((1,) for _ in range(3)))
+        cur = measured.cursor()
+        cur.executemany(sql, [(1,), (2,)])
+        cur.executemany(sql, [])
+        # Multi-row and zero-row writes are both one top-level statement.
+        cur.execute("UPDATE batch SET value=3 WHERE value=1")
+        cur.execute("DELETE FROM batch WHERE value=-1")
+        with pytest.raises(sqlite3.IntegrityError):
+            cur.executemany("INSERT INTO unique_rows VALUES(?)", [(1,), (1,), (2,)])
+        assert writes == {"batch": 9, "unique_rows": 1}
+        assert conn.execute("SELECT COUNT(*) FROM effects").fetchone()[0] == 14
+        assert conn.execute("SELECT COUNT(*) FROM batch WHERE value=3").fetchone()[0] == 6
 
 
 @pytest.mark.parametrize("case", ["first", "unchanged", "sparse", "full"])

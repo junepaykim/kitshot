@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import tomllib
+from collections import OrderedDict
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -331,8 +333,51 @@ def _image(row: sqlite3.Row, data_dir: Path | None = None) -> dict[str, Any]:
     return image
 
 
-def counts(conn: sqlite3.Connection, career_id: int) -> dict[str, int]:
-    out = photo_index.player_counts(conn, career_id, include_groups=True)
+@dataclass
+class _RosterCounts:
+    revision: tuple[int, int]
+    values: dict[str, int] | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+class DashboardRosterCache:
+    """One app's recent career aggregates. Call only in the dashboard read transaction."""
+
+    def __init__(self, limit: int = 4) -> None:
+        self._lock = threading.Lock()
+        self._limit = limit
+        self._entries: OrderedDict[int, _RosterCounts] = OrderedDict()
+
+    def counts(self, conn: sqlite3.Connection, career_id: int) -> dict[str, int]:
+        revision = photo_index.dashboard_revision(conn, career_id)
+        with self._lock:
+            entry = self._entries.get(career_id)
+            if entry is None or entry.revision < revision:
+                entry = self._entries[career_id] = _RosterCounts(revision)
+            if entry.revision > revision:
+                # This request's read transaction predates an already cached
+                # generation. Its older result is private to this request.
+                entry = _RosterCounts(revision)
+            else:
+                self._entries.move_to_end(career_id)
+                if len(self._entries) > self._limit:
+                    self._entries.popitem(last=False)
+        # Coordinate fills only for this career and generation. Replaced or
+        # evicted entries are detached, so a delayed fill cannot reinstall one.
+        with entry.lock:
+            if entry.values is None:
+                entry.values = photo_index.player_counts(conn, career_id, include_groups=True)
+            return entry.values.copy()
+
+
+def counts(
+    conn: sqlite3.Connection, career_id: int, *, roster_cache: DashboardRosterCache | None = None
+) -> dict[str, int]:
+    out = (
+        photo_index.player_counts(conn, career_id, include_groups=True)
+        if roster_cache is None
+        else roster_cache.counts(conn, career_id)
+    )
     pics = conn.execute(
         "SELECT COUNT(*) AS current, COALESCE(SUM(published), 0) AS published FROM ("
         " SELECT published_path IS NOT NULL AS published FROM images i"

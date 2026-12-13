@@ -157,7 +157,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         settings = settings_now(conn)
         t = translator_for(request, settings)
         worker = ctx.worker_status_for(career)
-        counts = queries.counts(conn, career.id) if career else None
+        counts = (
+            queries.counts(conn, career.id, roster_cache=deps.dashboard_roster) if career else None
+        )
         last_sync = queries.last_sync(conn)
         live_numbers = sync.numbers if sync else {}
         club_change_numbers = (
@@ -225,6 +227,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
     @router.get("/status", response_class=HTMLResponse)
     def status(request: Request, conn: sqlite3.Connection = Conn) -> Response:
+        conn.execute("BEGIN")
         sync = ctx.syncer.status() if ctx.syncer else None
         return presentation.fragment(
             request, "_status.html", conn, **dashboard_context(request, conn, sync)

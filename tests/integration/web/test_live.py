@@ -337,3 +337,30 @@ def test_loopback_disconnect_stops_only_its_own_snapshots(
     finally:
         if server.running:
             server.stop()
+
+
+def test_roster_and_coverage_commit_changes_status_event_and_fragment(setup):
+    from kitshot.datasource.photos import PhotoIndex, PhotoScan
+    from kitshot.persistence import photo_index
+
+    client, worker = setup
+    event_path = "/events?view=1&mode=status&once=1"
+
+    def revision():
+        value = client.get(event_path).json()["status"]["rev"]
+        assert f'data-topic="status" data-rev="{value}"' in client.get("/").text
+        return value
+
+    with closing(db.connect(worker.db_path)) as writer:
+        rev = revision()
+        old = client.get("/status").context["counts"]
+        writer.execute("UPDATE players SET youth_team=1 WHERE unique_id=1001")
+        next_rev = revision()
+        assert (
+            next_rev != rev and client.get("/status").context["counts"]["youth"] == old["youth"] + 1
+        )
+        with db.transaction(writer):
+            photo_index.store(
+                writer, PhotoScan({"configs": {}}, PhotoIndex(frozenset({1001}), frozenset()))
+            )
+        assert revision() != next_rev and client.get("/status").context["counts"]["with_photo"] == 1

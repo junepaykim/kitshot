@@ -114,6 +114,64 @@ def assert_equivalent(expected: Result, actual: Result) -> None:
         assert actual.tables[table] == expected.tables[table], table
 
 
+_SYNC_WRITE = re.compile(
+    r"\s*(?:(?:insert(?:\s+or\s+\w+)?|replace)\s+into|update(?:\s+or\s+\w+)?|delete\s+from)"
+    r"\s+(?P<table>\w+)\b",
+    re.IGNORECASE,
+)
+
+
+class _WriteCountingCursor(sqlite3.Cursor):
+    writes: Counter[str]
+
+    def execute(self, sql, parameters=(), /):
+        result = super().execute(sql, parameters)
+        if match := _SYNC_WRITE.match(sql):
+            self.writes[match["table"].lower()] += 1
+        return result
+
+    def executemany(self, sql, parameters, /):
+        match = _SYNC_WRITE.match(sql)
+        if not match:
+            return super().executemany(sql, parameters)
+        table = match["table"].lower()
+
+        def count_completed():
+            for values in parameters:
+                yield values
+                # SQLite requests the next set only after the previous execution succeeds.
+                self.writes[table] += 1
+
+        return super().executemany(sql, count_completed())
+
+
+class WriteCountingConnection:
+    """Use real SQLite cursors, counting each completed sync DML execution at the caller boundary.
+
+    SQLite trace callbacks repeat the outer SQL for each trigger program. The cursor instead
+    sees one execute call, or one parameter set per execution of an executemany batch.
+    """
+
+    def __init__(self, connection, writes):
+        self.connection = connection
+
+        self.writes = writes
+
+    def cursor(self):
+        cursor = self.connection.cursor(factory=_WriteCountingCursor)
+        cursor.writes = self.writes
+        return cursor
+
+    def execute(self, sql, parameters=(), /):
+        return self.cursor().execute(sql, parameters)
+
+    def executemany(self, sql, parameters, /):
+        return self.cursor().executemany(sql, parameters)
+
+    def __getattr__(self, name):
+        return getattr(self.connection, name)
+
+
 def compare_run(conn, snap, settings, *, reference=False, **kwargs) -> Result:
     """The reference always calls the production full-plan fallback on all post-ingest rows.
 
@@ -132,9 +190,6 @@ def compare_run(conn, snap, settings, *, reference=False, **kwargs) -> Result:
         if probing:
             return
         normal = " ".join(sql.lower().split())
-        write = re.match(r"(?:insert(?: or \w+)? into|update|delete from) (\w+)", normal)
-        if write:
-            work.write_statements[write[1]] += 1
         if not normal.startswith(("select ", "with ")) or not re.search(
             r"\b(?:from|join) players\b", normal
         ):
@@ -199,7 +254,13 @@ def compare_run(conn, snap, settings, *, reference=False, **kwargs) -> Result:
             hooks.enter_context(patch.object(owner, attr, in_phase(stage, function)))
         conn.set_trace_callback(trace)
         try:
-            report = sync.run_sync(conn, snap, settings, save_file="career.fm", **kwargs)
+            report = sync.run_sync(
+                WriteCountingConnection(conn, work.write_statements),
+                snap,
+                settings,
+                save_file="career.fm",
+                **kwargs,
+            )
         finally:
             conn.set_trace_callback(None)
     if probe_error:

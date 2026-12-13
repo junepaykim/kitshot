@@ -24,6 +24,7 @@ from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.runtime.update_service import offer_state
 from kitshot.setup.hardware import Hardware
 from kitshot.web.context import AppContext
+from kitshot.web.queries import DashboardRosterCache
 from kitshot.web.thumb_cache import ThumbCache
 
 
@@ -104,6 +105,7 @@ class AppDependencies:
 
     def __init__(self, ctx: AppContext) -> None:
         self.ctx = ctx
+        self.dashboard_roster = DashboardRosterCache()
         self.portrait_plugin_root: str | None = None
         self.data_dir = load_settings(defaults_path=ctx.defaults_path).paths.data_dir
         self.masters_dir = self.data_dir / "masters"

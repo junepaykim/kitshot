@@ -25,7 +25,7 @@ from fixtures.db.v18 import install_v18, populate_v18
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.persistence import club_queries, db
 
-EXPECTED_USER_VERSION = 37
+EXPECTED_USER_VERSION = 38
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:

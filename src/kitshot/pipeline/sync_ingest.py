@@ -28,7 +28,7 @@ from kitshot.core.records import (
 from kitshot.core.retention import archive_outfit, archive_player
 from kitshot.core.settings_values import Eligibility, Settings
 from kitshot.core.traits import personality_to_json
-from kitshot.persistence import league_stats, retention_backfill, retention_owners
+from kitshot.persistence import league_stats, photo_index, retention_backfill, retention_owners
 from kitshot.persistence.retention import reconcile_review_changes
 
 if TYPE_CHECKING:
@@ -297,16 +297,19 @@ class IngestPlan:
             retention_backfill.remember_legacy_roster(conn, self.career_id, changed)
         for uid, (fact, prior_dob) in self.retention.items():
             retention_owners.observe_owner(conn, self.career_id, uid, fact, prior_dob=prior_dob)
-        if self.players:
-            conn.executemany(
-                _UPSERT_PLAYER,
-                (row.upsert_values(self.career_id, sync_id) for row in self.players.values()),
-            )
-        if self.vanished:
-            conn.executemany(
-                "UPDATE players SET present = 0 WHERE career_id = ? AND unique_id = ?",
-                self.vanished,
-            )
+        with photo_index.revision_batch(
+            conn, self.career_id, bulk=len(self.players) + len(self.vanished) > 1
+        ):
+            if self.players:
+                conn.executemany(
+                    _UPSERT_PLAYER,
+                    (row.upsert_values(self.career_id, sync_id) for row in self.players.values()),
+                )
+            if self.vanished:
+                conn.executemany(
+                    "UPDATE players SET present = 0 WHERE career_id = ? AND unique_id = ?",
+                    self.vanished,
+                )
         if self.deferred_manager_outfits:
             conn.executemany(
                 "UPDATE players SET outfit_cadence = 0, outfit_requires_youth_squad = 0"

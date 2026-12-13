@@ -730,3 +730,43 @@ def test_a_skipped_job_is_tagged_in_the_queue_list(env: Env, drawn: TestClient) 
     assert "Kid 3" in rows[-1] and '<span class="tag">skipped</span>' in rows[-1]
     assert all("skipped" not in row for row in rows[:-1])
     assert '<span class="tag">건너뜀</span>' in drawn.get("/status", headers=KOREAN_WINDOWS).text
+
+
+def test_dashboard_moves_completed_draw_from_queue_to_recent_on_both_routes(env: Env, monkeypatch):
+    """A cached roster must not freeze the actual queue-to-gallery handoff."""
+    from kitshot.persistence import photo_index
+
+    worker = fake_worker(env.config, env.db_path)
+    aggregate = photo_index.player_counts
+    fills = []
+
+    def counted(conn, career_id, **kwargs):
+        if kwargs.get("include_groups"):
+            fills.append(career_id)
+        return aggregate(conn, career_id, **kwargs)
+
+    monkeypatch.setattr(photo_index, "player_counts", counted)
+    with client_for(env.config, env.db_path, worker, token_path=None) as client:
+
+        def displayed(path):
+            response = client.get(path)
+            assert response.status_code == 200
+            queue = re.search(r'<details id="queue-list">(.+?)</details>', response.text, re.DOTALL)
+            assert queue is not None
+            waiting = re.findall(r'<td><a href="/players/(\d+)">', queue[1])
+            recent = re.findall(
+                r'data-lightbox="recent"[^>]*data-player="/players/(\d+)"', response.text
+            )
+            return waiting, recent
+
+        waiting, recent = displayed("/")
+        assert len(waiting) == 9 and not recent
+        for leading, following in (("/status", "/"), ("/", "/status")):
+            assert worker.step() == 0.0
+            remaining, published = displayed(leading)
+            assert displayed(following) == (remaining, published)
+            (completed,) = set(waiting) - set(remaining)
+            assert remaining == [uid for uid in waiting if uid != completed]
+            assert published == [completed, *recent]
+            waiting, recent = remaining, published
+        assert len(fills) == 1

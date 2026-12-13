@@ -17,7 +17,7 @@ from typing import Any
 
 from kitshot.core.job_records import Career
 from kitshot.core.records import HUMAN_MANAGER_JOB
-from kitshot.persistence import publication
+from kitshot.persistence import photo_index, publication
 from kitshot.persistence.image_checks import PASSED_SQL
 from kitshot.persistence.image_store import picture_revision
 from kitshot.persistence.jobs import load_career
@@ -191,6 +191,8 @@ def dashboard_revision(
         ).fetchone()
     )
     db.extend(selection)
+    if career_id is not None:
+        db.extend(photo_index.dashboard_revision(conn, career_id))
     shown = None
     if worker is not None:
         shown = [

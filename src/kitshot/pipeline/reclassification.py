@@ -470,11 +470,12 @@ def classify_and_plan(
         "UPDATE images SET outfit_period = ? WHERE career_id = ? AND unique_id = ? AND is_current = 1",
         stamps,
     )
-    conn.executemany(
-        "UPDATE players SET group_name = ?, tracked = ?, reasons = ?, why = ?"
-        " WHERE career_id = ? AND unique_id = ?",
-        changed,
-    )
+    with photo_index.revision_batch(conn, career_id, bulk=len(changed) > 1):
+        conn.executemany(
+            "UPDATE players SET group_name = ?, tracked = ?, reasons = ?, why = ?"
+            " WHERE career_id = ? AND unique_id = ?",
+            changed,
+        )
     apply_plan(conn, career_id, result.plan)
     return result
 

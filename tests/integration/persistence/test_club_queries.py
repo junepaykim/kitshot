@@ -623,13 +623,37 @@ def test_sync_upsert_keeps_its_primary_key_lookup(
         # INSERT ... VALUES can produce an empty query plan. Its NoConflict probe still
         # identifies the unique index that finds the existing player in the VM program.
         program = connection.execute("EXPLAIN " + sql, values).fetchall()
-        roots = {r["p1"]: r["p2"] for r in program if r["opcode"] == "OpenWrite"}
-        conflict_roots = [roots[r["p1"]] for r in program if r["opcode"] == "NoConflict"]
         (pk_root,) = connection.execute(
             "SELECT rootpage FROM sqlite_schema JOIN pragma_index_list('players') USING (name)"
             " WHERE origin = 'pk'"
         ).fetchone()
-        assert conflict_roots == [pk_root]
+        marker = connection.execute(
+            "SELECT rootpage FROM sqlite_schema WHERE type='table' AND name='dashboard_revisions'"
+        ).fetchone()
+        conflicts: dict[str, list[int]] = {}
+        for instruction in program:
+            if instruction["addr"] == 0:
+                # Trigger subprograms restart at zero with their own cursor numbers.
+                owner = instruction["p4"] or "upsert"
+                cursors: dict[int, int] = {}
+                conflicts[owner] = []
+            opcode, cursor = instruction["opcode"], instruction["p1"]
+            if opcode == "OpenWrite":
+                cursors[cursor] = instruction["p2"]
+            elif opcode == "Close":
+                cursors.pop(cursor, None)
+            elif opcode == "NoConflict":
+                conflicts[owner].append(cursors[cursor])
+        assert conflicts.pop("upsert") == [pk_root]
+        probes = {name: roots for name, roots in conflicts.items() if roots}
+        assert probes == (
+            {
+                "-- TRIGGER dashboard_player_insert": [marker[0]],
+                "-- TRIGGER dashboard_player_update": [marker[0]],
+            }
+            if marker
+            else {}
+        )
         return details
 
     # Use separate connections so both EXPLAINs are prepared against their own schema.

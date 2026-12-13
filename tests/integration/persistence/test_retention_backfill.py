@@ -76,7 +76,7 @@ def test_v31_keysets_resume_with_interleaved_application_and_do_no_work_once_don
     path = tmp_path / "history.db"
     with closing(_open(path)) as conn:
         ids, other = _legacy(conn)
-        assert db.migrate(conn) == 37
+        assert db.migrate(conn) == 38
         original = conn.execute("SELECT upper_bounds FROM portrait_retention_backfill").fetchone()[
             0
         ]

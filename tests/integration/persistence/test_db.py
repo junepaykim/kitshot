@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from fixtures.db.schema_v20 import SCHEMA_V20, SCHEMA_V22, SCHEMA_V36, normalized_sql
+from fixtures.db.schema_v20 import SCHEMA_V20, SCHEMA_V22, SCHEMA_V36, SCHEMA_V37, normalized_sql
 from fixtures.db.v18 import install_v18
 
 from kitshot.persistence import db, jobs
@@ -576,3 +576,25 @@ def test_upgrade_from_36_preserves_current_pictures_and_populates_live_indexes(t
     with closing(db.connect(path)) as reopened:
         assert reopened.execute("PRAGMA schema_version").fetchone()[0] == schema_cookie
         assert reopened.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_dashboard_generations_upgrade_an_existing_v37_roster(tmp_path: Path) -> None:
+    from kitshot.persistence import photo_index
+
+    path = tmp_path / "v37.db"
+    with closing(sqlite3.connect(path)) as old:
+        old.executescript(SCHEMA_V37)
+        old.execute("PRAGMA user_version=37")
+        old.execute("INSERT INTO portrait_retention_backfill VALUES (1, 'done', NULL, '{}')")
+        old.execute("""INSERT INTO careers(id,key,display_name,fingerprint,created_at,updated_at)
+                       VALUES (1,'one','Test','[]','','')""")
+        old.execute("""INSERT INTO players(career_id,unique_id,name,ca,is_newgen,in_scope,
+                    at_my_club,in_my_league,in_continental,academy) VALUES (1,7,'P',10,0,1,1,0,0,0)""")
+        old.execute("INSERT INTO photos(unique_id,game) VALUES (7,1)")
+        old.commit()
+    with closing(db.connect(path)) as upgraded:
+        assert photo_index.dashboard_revision(upgraded, 1) == (0, 0)
+        assert tuple(upgraded.execute("SELECT unique_id, name FROM players").fetchone()) == (7, "P")
+        upgraded.execute("UPDATE players SET tracked=1")
+        upgraded.execute("DELETE FROM photos")
+        assert photo_index.dashboard_revision(upgraded, 1) == (1, 1)
