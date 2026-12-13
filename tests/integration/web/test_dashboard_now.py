@@ -87,7 +87,9 @@ def test_the_pictures_just_drawn_show_newest_first(drawn: TestClient) -> None:
     names = re.findall(r'<a class="thumb-name" href="/players/\d+">([^<]+)</a>', wall)
     assert names[:3] == ["Kid 2", "Kid 1", "Kid 0"]  # my club was drawn first
     assert sorted(names[3:]) == ["Mine 0", "Mine 1", "Mine 2"]
-    first = re.search(r'<img src="(/pictures/\d+\?size=192&amp;v=v\d+\.png)"', wall)
+    first = re.search(
+        r'<img src="(/pictures/\d+\?size=192&amp;v=t1-[0-9a-f]{32}\.[0-9a-f]{32}-192)"', wall
+    )
     assert first is not None
     url = unescape(first[1])
     thumb = drawn.get(url)
@@ -180,7 +182,7 @@ def test_the_picture_being_drawn_with_how_far_it_is(env: Env, drawn: TestClient)
     # (Phase 17e).
     assert re.search(
         r'<div class="now-pic">\s*(?:\{#.*?#\}\s*)?<a class="now-current shimmer"'
-        r' href="/players/1002"><img data-live-current="(\d+)" decoding="async" src="/pictures/\1\?size=192" alt="[^"]+">'
+        r' href="/players/1002"><img data-live-current="(\d+)" decoding="async" src="/pictures/\1\?size=192&amp;v=t1-[0-9a-f]{32}\.[0-9a-f]{32}-192" alt="[^"]+">'
         r'<span class="badge now-label">Current</span></a>',
         status,
     )

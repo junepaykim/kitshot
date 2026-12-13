@@ -18,9 +18,9 @@
       <span class="thumb-meta"><span class="badge tone-accent" title="{{ tr('custom.locked') }}">{{ t("custom.badge") }}</span>{% if r.name %} {{ role(r) }}{% endif %}</span>
     </div>
     {% else %}
-    {% set version = r.master_path|picture_filename %}
-    {% set src = "/pictures/" ~ r.id ~ "?size=192&v=" ~ version %}
-    {% set large = "/pictures/" ~ r.id ~ "?size=384&v=" ~ version %}
+    {% set version = r.rendition.revision if r.rendition else r.master_path|picture_filename %}
+    {% set src = r.rendition.url(r.id, 192) if r.rendition else "/pictures/" ~ r.id ~ "?size=192&v=" ~ version %}
+    {% set large = r.rendition.url(r.id, 384) if r.rendition else "/pictures/" ~ r.id ~ "?size=384&v=" ~ version %}
     <div class="thumb-card" data-id="{{ r.id }}:{{ version }}">
       {# When it was made: the picture's tooltip and the lightbox's caption, in local time. #}
       <div class="thumb-frame"><a class="thumb-pic" href="/pictures/{{ r.id }}" aria-label="{{ r.name }}" data-lightbox="wall" data-caption="{{ r.name }} · v{{ r.version }}" data-player="/players/{{ r.unique_id }}" data-made="{{ r.created_at }}" title="{{ tr('gallery.made', time=r.created_at[:16]|replace('T', ' ')) }}">{{ thumbnail(src, r.name, src ~ " 1x, " ~ large ~ " 2x") }}</a>{{ quick(r.unique_id, r.name, back) }}</div>

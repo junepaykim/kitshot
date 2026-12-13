@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
 
 from kitshot.persistence.jobs import load_career
-from kitshot.web import filters, live, queries
+from kitshot.web import filters, live, queries, thumbnail_identity
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.filters import GalleryFilter
 from kitshot.web.presentation import Presentation
@@ -28,6 +28,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             GalleryFilter.from_query(request.query_params, hide_abilities=hide),
             queries.GALLERY_PER_PAGE,
         )
+        thumbnail_identity.decorate(deps, conn, rows, settings)
         return {
             "settings": settings,
             "sorts": filters.GALLERY_PLAIN_SORTS if hide else filters.GALLERY_SORTS,
@@ -49,6 +50,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "gallery.html",
             conn,
             rev=rev,
+            portrait_instance=deps.thumbnail_namespace,
             wheres=filters.WHERE_FILTERS,
             groups=filters.GALLERY_GROUPS,
             roles=filters.ROLES,

@@ -22,7 +22,7 @@ from kitshot.pipeline.manual import CareerChanged
 from kitshot.runtime.contracts import ERROR_REASONS, SYNC_NUMBERS, SyncStatus, WorkerStatus
 from kitshot.runtime.policy import SKIP_TIMEOUT
 from kitshot.setup.models import CUTOUT_MODEL, download_token
-from kitshot.web import guide, live, queries
+from kitshot.web import guide, live, queries, thumbnail_identity
 from kitshot.web.context import SetupState
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.forms import describe_key, value_text
@@ -91,6 +91,12 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "each": each,
                 "elapsed": elapsed or 0.0,  # ticks on in the page (app.js, data-since)
             }
+        recent = queries.recent_pictures(conn, career.id) if career else []
+        current_url = thumbnail_identity.decorate(
+            deps, conn, recent, settings, drawing["picture"] if drawing else None
+        )
+        if drawing is not None:
+            drawing["thumbnail"] = current_url
         raw = None
         if worker is not None and worker.reason in ERROR_REASONS:
             raw = worker.values.get("error") or worker.last_error
@@ -103,7 +109,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "estimate": estimate,
             "generate_now": generate_now_offer(worker, estimate),
             "skip": bool(drawing) and skip_offer(worker, estimate),
-            "recent": queries.recent_pictures(conn, career.id) if career else [],
+            "recent": recent,
         }
 
     def first_run(
@@ -223,7 +229,15 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         rev = live.initial_dashboard_revision(
             ctx, conn, career, worker, sync, side, guide_state, last
         )
-        return page(request, "dashboard.html", conn, rev=rev, side=side, **context)
+        return page(
+            request,
+            "dashboard.html",
+            conn,
+            rev=rev,
+            side=side,
+            portrait_instance=deps.thumbnail_namespace,
+            **context,
+        )
 
     @router.get("/status", response_class=HTMLResponse)
     def status(request: Request, conn: sqlite3.Connection = Conn) -> Response:

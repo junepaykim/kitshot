@@ -661,6 +661,16 @@ def test_pick_another_candidate_on_the_player_page(
     asked = {"If-None-Match": etag}
     assert env.client.get(f"/pictures/{image_id}?size=96", headers=asked).status_code == 304
 
+    def thumb(path):
+        part = env.client.get(path).text
+        found = re.search(
+            rf"/pictures/{image_id}\?size=192&amp;v=t1-[a-f0-9]{{32}}\.([a-f0-9]{{32}})-192", part
+        )
+        assert found and f'data-id="{image_id}:{found[1]}"' in part
+        return unescape(found[0])
+
+    previous_thumb = thumb("/status")
+
     def revisions() -> tuple[str, ...]:
         pages = [env.client.get(path).text for path in ("/", "/gallery")]
         return tuple(
@@ -686,11 +696,13 @@ def test_pick_another_candidate_on_the_player_page(
     assert all(f'name="{key}" value="{value}"' in retry_form for key, value in pick.items())
     updated = revisions()
     assert all(old != new for old, new in zip(before, updated, strict=True))
-    version = f"v001-pick-a{pick['attempt']}c{pick['index']}.png"
-    for url in ("/status", "/gallery/part"):
-        part = env.client.get(url).text
-        assert f'data-id="{image_id}:{version}"' in part
-        assert f"/pictures/{image_id}?size=192&amp;v={version}" in part
+    picked_thumb = thumb("/status")
+    assert picked_thumb == thumb("/gallery/part") and picked_thumb != previous_thumb
+    held = env.client.get(previous_thumb)
+    assert held.status_code == 200 and held.headers["cache-control"] == "private, no-cache"
+    fresh = env.client.get(picked_thumb)
+    assert held.content == fresh.content
+    assert fresh.status_code == 200 and "max-age=" in fresh.headers["cache-control"]
 
     text = follow(env, post_player_action(env.client, f"/players/{MINE}/pick", data=pick))
     assert "v1 now uses the picture you picked" in text and "Reload Skin" in text

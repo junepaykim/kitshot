@@ -16,7 +16,7 @@
   <div class="now-pic">
     {# The picture FM27 shows now, labelled, while its replacement is drawn; a placeholder
        for someone drawn for the first time. Both shimmer while drawing (Phase 17e). #}
-    {% if drawing and drawing.picture %}<a class="now-current shimmer" href="/players/{{ drawing.job.unique_id }}"><img data-live-current="{{ drawing.picture }}" decoding="async" src="/pictures/{{ drawing.picture }}?size=192" alt="{{ tr('dash.now.current_alt', name=drawing.job.name) }}"><span class="badge now-label">{{ t("dash.now.current") }}</span></a>
+    {% if drawing and drawing.picture %}<a class="now-current shimmer" href="/players/{{ drawing.job.unique_id }}"><img data-live-current="{{ drawing.picture }}" decoding="async" src="{{ drawing.thumbnail }}" alt="{{ tr('dash.now.current_alt', name=drawing.job.name) }}"><span class="badge now-label">{{ t("dash.now.current") }}</span></a>
     {% else %}<div class="now-pic-none{{ ' shimmer' if drawing }}" aria-hidden="true"><img class="now-pic-mark" src="/static/kitshot.svg?v={{ static_version }}" alt="" width="48" height="48"></div>{% endif %}
   </div>
   <div class="now-main">
@@ -102,9 +102,9 @@
   <h2 class="card-head">{{ t("dash.recent.title") }} <a class="small" href="/gallery">{{ t("dash.recent.all") }}</a></h2>
   <div class="thumbs">
     {% for r in recent %}
-    {% set version = r.master_path|picture_filename %}
+    {% set version = r.rendition.revision if r.rendition else r.master_path|picture_filename %}
     <div class="thumb-card" data-id="{{ r.id }}:{{ version }}">
-      <div class="thumb-frame"><a class="thumb-pic" href="/pictures/{{ r.id }}" data-lightbox="recent" data-caption="{{ r.name }} · v{{ r.version }}" data-player="/players/{{ r.unique_id }}" data-made="{{ r.created_at }}"><img src="/pictures/{{ r.id }}?size=192&amp;v={{ version }}" loading="lazy" alt="{{ r.name }}"></a>{{ quick(r.unique_id, r.name, "/") }}</div>
+      <div class="thumb-frame"><a class="thumb-pic" href="/pictures/{{ r.id }}" data-lightbox="recent" data-caption="{{ r.name }} · v{{ r.version }}" data-player="/players/{{ r.unique_id }}" data-made="{{ r.created_at }}"><img src="{{ r.rendition.url(r.id, 192) if r.rendition else ('/pictures/' ~ r.id ~ '?size=192&v=' ~ version) }}" loading="lazy" alt="{{ r.name }}"></a>{{ quick(r.unique_id, r.name, "/") }}</div>
       <a class="thumb-name" href="/players/{{ r.unique_id }}">{{ r.name }}</a>
       <span class="thumb-meta">{{ grp(r.group_name) }} <time class="muted small" datetime="{{ r.created_at }}" data-short>{{ r.created_at[11:16] }}</time></span>
     </div>

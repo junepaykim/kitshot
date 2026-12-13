@@ -14,12 +14,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, QueryParams
 
+from kitshot.core.card import GUNZO
 from kitshot.core.job_records import Career
 from kitshot.core.kit_values import KIT_ERROR_CODES, ClubKits, KitError, parse_kit
 from kitshot.core.settings_values import MY_CLUB_TIER_CHOICES, Settings
 from kitshot.datasource import custom_kits
 from kitshot.i18n import Translator
 from kitshot.persistence import club_queries, photo_index, publication
+from kitshot.persistence.image_store import mark_pictures_changed
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import SettingsError, load_defaults
 from kitshot.pipeline import manual, settings_history
@@ -518,6 +520,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     "error": t("msg.club.kit_not_saved", error=problem_line(str(exc), t)),
                 }
             if changed:
+                if settings.picture.background == GUNZO:
+                    mark_pictures_changed(conn, career.id)
                 logger.info("My Club kit for club %s: %s", club_id, action)
             return 200, {
                 "ok": True,

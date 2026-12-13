@@ -10,6 +10,7 @@ from concurrent.futures import Future
 from contextlib import closing
 from dataclasses import replace
 from typing import Any
+from uuid import uuid4
 
 from fastapi import Depends, HTTPException, Request
 
@@ -106,6 +107,7 @@ class AppDependencies:
     def __init__(self, ctx: AppContext) -> None:
         self.ctx = ctx
         self.dashboard_roster = DashboardRosterCache()
+        self.thumbnail_namespace = uuid4().hex
         self.portrait_plugin_root: str | None = None
         self.data_dir = load_settings(defaults_path=ctx.defaults_path).paths.data_dir
         self.masters_dir = self.data_dir / "masters"

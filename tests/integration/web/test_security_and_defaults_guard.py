@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from factories import MY_CLUB, NEWGEN, RIVAL, player, snapshot
@@ -112,7 +113,12 @@ def _shown(client: TestClient, path: str, root: Path) -> str:
     return re.sub(r'name="csrf_token" value="[^"]+"', "", text)
 
 
-def test_hidden_abilities_leave_nothing_that_changes_with_them(tmp_path: Path) -> None:
+def test_hidden_abilities_leave_nothing_that_changes_with_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Hold the independent app-instance marker fixed so all rendered bytes remain comparable.
+    namespace = UUID(int=1)
+    monkeypatch.setattr("kitshot.web.dependencies.uuid4", lambda: namespace)
     pages = []
     swapped = {"one": ((187, 193), (183, 197)), "two": ((183, 197), (187, 193))}
     for name, (alpha, beta) in swapped.items():

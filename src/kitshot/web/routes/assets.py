@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import sqlite3
+from functools import partial
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -16,6 +18,7 @@ from kitshot.persistence import masks
 from kitshot.pipeline import retention_paths
 from kitshot.pipeline.cards import card_kits, card_spec
 from kitshot.render.picture import published_size
+from kitshot.web import thumbnail_identity
 from kitshot.web.dependencies import AppDependencies
 
 THUMB_SIZES = (96, 192, 384)
@@ -104,6 +107,22 @@ def render_thumb(
     else:
         img.save(out, format="WEBP", quality=85)
     return out.getvalue()
+
+
+class _SourceChanged(Exception):
+    """An encoder observed a file replacement and must discard its pixels."""
+
+
+def _render_checked(item: thumbnail_identity.Rendition, size: int) -> bytes:
+    try:
+        body = render_thumb(item.source, size, mask=item.mask, card=item.card)
+    except OSError:
+        if not item.files_match():
+            raise _SourceChanged from None
+        raise
+    if not item.files_match():
+        raise _SourceChanged
+    return body
 
 
 def create_router(deps: AppDependencies) -> APIRouter:
@@ -202,6 +221,40 @@ def create_router(deps: AppDependencies) -> APIRouter:
         size: int | None = None,
         conn: sqlite3.Connection = Conn,
     ) -> Response:
+        token = request.query_params.get("v", "")
+        if token.startswith(("t1-", "u1-")):
+            if size not in THUMB_SIZES:
+                raise HTTPException(400, f"size must be one of {THUMB_SIZES}")
+            stale = HTTPException(404, "thumbnail changed", headers={"Cache-Control": "no-store"})
+            match = re.fullmatch(r"[tu]1-([0-9a-f]{32})\.[0-9a-f]{32}-(\d+)", token)
+            if not match or match[2] != str(size):
+                raise stale
+
+            # If the source is replaced between lookup and encode, reselect the active
+            # record once. Only bytes verified against their own key enter either cache.
+            for _attempt in range(2):
+                item = thumbnail_identity.renditions(
+                    deps, conn, (image_id,), deps.picture_background(conn), verify_mask=True
+                ).get(image_id)
+                if item is None or match[1] != item.scope or not _within(item.source, masters_dir):
+                    raise stale
+                if item.mask is not None and not _within(item.mask, data_dir / "masks"):
+                    raise stale
+                name = f"{item.disk_revision[:20]}-{size}.webp"
+                fresh = item.verified and token == item.token(size)
+                headers = {
+                    "ETag": f'"{token}"' if fresh else f'"{name}"',
+                    "Cache-Control": "private, max-age=60" if fresh else _REVALIDATE,
+                }
+                if _matches(request.headers.get("if-none-match"), headers["ETag"]):
+                    return Response(status_code=304, headers=headers)
+
+                try:
+                    body = thumbs.get(name, partial(_render_checked, item, size))
+                except _SourceChanged:
+                    continue
+                return Response(body, media_type="image/webp", headers=headers)
+            raise stale
         row = conn.execute(
             "SELECT i.id,i.master_path,i.career_id,i.unique_id,i.aspect,i.storage_state,"
             " i.archive_path,i.retention_owner,i.version,c.key"

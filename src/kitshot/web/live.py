@@ -150,10 +150,15 @@ def _current_pictures(conn: sqlite3.Connection, career_id: int | None) -> list:
     # Any picture made, restored or removed changes the current set's sum of ids.
     current = list(
         conn.execute(
-            "SELECT MAX(id), COUNT(*), TOTAL(id) FROM images INDEXED BY images_visible_current"
+            "SELECT MAX(id), COUNT(*), TOTAL(id),"
+            " (SELECT value FROM settings WHERE key='picture.background')"
+            " FROM images INDEXED BY images_visible_current"
             " WHERE is_current = 1 AND storage_state!='purged'"
         ).fetchone()
     )
+    background_override = current.pop()
+    if background_override is not None:
+        current.append(background_override)
     if career_id is not None:
         current.append(picture_revision(conn, career_id))
     return current

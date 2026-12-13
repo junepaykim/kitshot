@@ -40,7 +40,10 @@ def create_router(deps: AppDependencies) -> APIRouter:
                     "BEGIN"
                 )  # Identity, sidebar and fragment belong to one committed state.
             extra = deps.live_extra() if mode in (None, "status") else None
-            return live.snapshot(ctx, conn, extra, mode=mode, view=view)
+            parts = live.snapshot(ctx, conn, extra, mode=mode, view=view)
+            if mode in ("pictures", "status"):
+                parts[mode]["portrait_instance"] = deps.thumbnail_namespace
+            return parts
         finally:
             conn.close()
 

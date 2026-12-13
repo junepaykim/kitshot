@@ -90,8 +90,8 @@ def test_every_current_picture_newest_first(env: Env) -> None:
             'loading="lazy"' in image and "data-live-current" not in image for image in thumbnails
         )
     assert re.search(
-        r'srcset="/pictures/(\d+)\?size=192&amp;v=(v\d+\.png) 1x, '
-        r'/pictures/\1\?size=384&amp;v=\2 2x"',
+        r'srcset="/pictures/(\d+)\?size=192&amp;v=t1-([0-9a-f]{32}\.[0-9a-f]{32})-192 1x, '
+        r'/pictures/\1\?size=384&amp;v=t1-\2-384 2x"',
         page,
     )
     assert "그림 4장" in env.client.get("/gallery", headers=KOREAN_WINDOWS).text
@@ -529,3 +529,414 @@ def test_gallery_selection_and_review_writes_reach_live_status(env: Env) -> None
         assert after["pictures"] != flagged["pictures"]
         assert f'data-rev="{after["pictures"]["rev"]}"' in wall
         assert "3 pictures" in wall and "Mine Alpha" not in cards(wall)
+
+
+def thumbnail(page, image_id):
+    found = re.search(
+        rf"/pictures/{image_id}\?size=192&amp;v=([tu]1-[a-f0-9]{{32}}\.[a-f0-9]{{32}}-192)", page
+    )
+    assert found
+    return unescape(found[0])
+
+
+def test_shared_thumbnail_identity_and_bounded_page_work(env, monkeypatch):
+    from collections import Counter
+
+    from kitshot.web import thumbnail_identity
+    from kitshot.web.dependencies import AppDependencies
+    from kitshot.web.routes import assets
+
+    env.draw(4)
+    counts = Counter()
+    real_connect = AppDependencies.connect
+    real_stamp = thumbnail_identity._stamp
+    real_directory = thumbnail_identity._directory
+    directory_probes = Counter()
+
+    def connect(self):
+        conn = real_connect(self)
+        conn.set_trace_callback(
+            lambda s: (
+                counts.update(["batch"])
+                if "LEFT JOIN image_masks m ON m.image_id=i.id" in s
+                else None
+            )
+        )
+        return conn
+
+    def stamp(path):
+        counts["stat"] += 1
+        return real_stamp(path)
+
+    def directory(path):
+        directory_probes[path] += 1
+        return real_directory(path)
+
+    monkeypatch.setattr(thumbnail_identity, "_directory", directory)
+    monkeypatch.setattr(AppDependencies, "connect", connect)
+    monkeypatch.setattr(thumbnail_identity, "_stamp", stamp)
+    pages = [env.client.get(p).text for p in ("/", "/status", "/gallery", "/gallery/part")]
+    assert counts == {"batch": 4, "stat": 16}
+    assert directory_probes and all(probes == 4 for probes in directory_probes.values())
+    for image_id in ids(pages[0]):
+        (url,) = {thumbnail(p, image_id) for p in pages}
+        fresh = env.client.get(url)
+        assert env.client.get(url, headers={"Host": "outside.invalid"}).status_code == 403
+        assert fresh.content == env.client.get(f"/pictures/{image_id}?size=192").content
+        assert fresh.headers["cache-control"] == "private, max-age=60"
+        assert env.client.get(url.replace("size=192", "size=384")).status_code == 404
+        assert env.client.get(url.replace("size=192", "size=191")).status_code == 400
+        assert env.client.get(url.replace("v=t1-", "v=t1-madeup-")).status_code == 404
+        with monkeypatch.context() as patch:
+            patch.setattr(assets, "render_thumb", lambda *a, **k: pytest.fail("decoded on 304"))
+            patch.setattr(
+                AppDependencies, "settings_now", lambda *args: pytest.fail("loaded full settings")
+            )
+            assert (
+                env.client.get(url, headers={"If-None-Match": fresh.headers["etag"]}).status_code
+                == 304
+            )
+
+
+def test_current_selection_storage_and_app_namespace(env, tmp_path):
+    from support.config import write_config
+
+    env.draw(1)
+    wall = env.client.get("/gallery/part").text
+    (image_id,) = ids(wall)
+    old = thumbnail(wall, image_id)
+    for restarted_cfg, database in [(env.config, env.db_path), (None, None)]:
+        if restarted_cfg is None:
+            folder = tmp_path / "second"
+            folder.mkdir()
+            restarted_cfg = write_config(folder)
+            database = synced(restarted_cfg, WORLD)
+            fake_worker(restarted_cfg, database).step()
+        with client_for(restarted_cfg, database) as other:
+            assert thumbnail(other.get("/gallery/part").text, image_id) != old
+            response = other.get(old)
+            if database == env.db_path:
+                assert response.status_code == 200
+                assert response.headers["cache-control"] == "private, no-cache"
+                assert response.content == env.client.get(old).content
+            else:
+                assert (
+                    response.status_code == 404 and response.headers["cache-control"] == "no-store"
+                )
+    # Same data directory and identical record keys in a distinct database.
+    clone = tmp_path / "clone.sqlite"
+    with closing(env.conn()) as c, closing(db.connect(clone)) as copy:
+        c.backup(copy)
+    with client_for(env.config, clone) as other:
+        for url in (old, old.replace("v=t1-", "v=u1-")):
+            rejected = other.get(url)
+            assert rejected.status_code == 404 and rejected.headers["cache-control"] == "no-store"
+    with closing(env.conn()) as c:
+        cid, uid = c.execute(
+            "SELECT career_id,unique_id FROM images WHERE id=?", (image_id,)
+        ).fetchone()
+        c.execute(
+            "INSERT INTO custom_portraits(career_id,unique_id,digest,png) VALUES(?,?,'test', X'00')",
+            (cid, uid),
+        )
+        for url in (old, old.replace("v=t1-", "v=u1-")):
+            assert env.client.get(url).status_code == 404
+        c.execute("DELETE FROM custom_portraits")
+        assert env.client.get(old).status_code == 200
+        original = c.execute("SELECT master_path FROM images WHERE id=?", (image_id,)).fetchone()[0]
+        c.execute(
+            "UPDATE images SET master_path='masters/../../outside.png' WHERE id=?", (image_id,)
+        )
+        assert env.client.get(old).status_code == 404
+        c.execute("UPDATE images SET master_path=? WHERE id=?", (original, image_id))
+        c.execute("UPDATE images SET storage_state='archived' WHERE id=?", (image_id,))
+        assert env.client.get(old).status_code == 404
+        c.execute("UPDATE images SET storage_state='purged' WHERE id=?", (image_id,))
+        assert env.client.get(old).status_code == 404
+        c.execute("UPDATE images SET storage_state='full' WHERE id=?", (image_id,))
+        run_sync(
+            c,
+            snapshot(WORLD, career="other"),
+            load_settings(c, env.config),
+            save_file="other.fm",
+            save_mtime=100,
+        )
+        assert db.active_career_id(c) != cid and env.client.get(old).status_code == 404
+
+
+def test_rendition_change_during_encoding_never_admits_wrong_pixels(env, monkeypatch):
+    from PIL import Image
+
+    from kitshot.web.routes import assets
+
+    env.draw(1)
+    page = env.client.get("/gallery/part").text
+    (image_id,) = ids(page)
+    old = thumbnail(page, image_id)
+    render = assets.render_thumb
+
+    def replace_then_render(path, *args, **kwargs):
+        new = path.with_name("replacement.png")
+        Image.new("RGB", (56, 72), "red").save(new)
+        new.replace(path)
+        return render(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(assets, "render_thumb", replace_then_render)
+        rejected = env.client.get(old)
+        assert rejected.status_code == 404 and rejected.headers["cache-control"] == "no-store"
+    fresh = thumbnail(env.client.get("/status").text, image_id)
+    assert fresh != old and env.client.get(fresh).status_code == 200
+    with closing(env.conn()) as c:
+        rel = c.execute("SELECT master_path FROM images WHERE id=?", (image_id,)).fetchone()[0]
+        (load_settings(c, env.config).paths.data_dir / rel).unlink()
+    assert env.client.get(fresh).status_code == 404
+
+
+def test_mask_card_inputs_and_ambiguous_versions(env, monkeypatch):
+    from PIL import Image
+
+    from kitshot.core.kit_values import ClubKits, Kit, KitTable
+    from kitshot.persistence import masks
+    from kitshot.persistence.settings import set_overrides
+    from kitshot.web import thumbnail_identity
+
+    env.draw(1)
+    page = lambda: env.client.get("/gallery/part").text
+    (image_id,) = ids(page())
+    url = lambda: thumbnail(page(), image_id)
+
+    def replaced(old):
+        # An already-open lazy card or its previously unused 2x URL arrives first.
+        held = env.client.get(old)
+        assert held.status_code == 200 and held.headers["cache-control"] == "private, no-cache"
+        new = url()
+        assert new != old and thumbnail(env.client.get("/status").text, image_id) == new
+        response = env.client.get(new)
+        assert response.status_code == 200 and held.content == response.content
+        assert (
+            env.client.get(old, headers={"If-None-Match": held.headers["etag"]}).status_code == 304
+        )
+        large = lambda u: u.replace("size=192", "size=384").replace("-192", "-384")
+        held_large = env.client.get(large(old))
+        assert held_large.headers["cache-control"] == "private, no-cache"
+        assert held_large.content == env.client.get(large(new)).content
+        return new, response.content
+
+    with closing(env.conn()) as c:
+        rel, uid, aspect = c.execute(
+            "SELECT master_path,unique_id,aspect FROM images WHERE id=?", (image_id,)
+        ).fetchone()
+        folder = load_settings(c, env.config).paths.data_dir
+        source = folder / rel
+        with Image.open(source) as im:
+            mask = Image.new("L", im.size, 255)
+        mask.putpixel((0, 0), 0)
+        path = folder / "masks/test.png"
+        path.parent.mkdir(exist_ok=True, parents=True)
+        mask.save(path)
+        stamp = source.stat()
+        previous = url()
+        set_overrides(c, {"picture.background": "cutout"}, env.config)
+        cut, plain_body = replaced(previous)
+        c.execute(
+            "INSERT INTO image_masks(image_id,master_path,model,status,source_sha256,mask_path,source_size,source_mtime_ns) VALUES(?,?,?,'done',?,?,?,?)",
+            (
+                image_id,
+                rel,
+                masks.MODEL,
+                masks.digest(source),
+                "masks/test.png",
+                stamp.st_size,
+                stamp.st_mtime_ns,
+            ),
+        )
+        cut, masked = replaced(cut)
+        assert masked != plain_body
+        path.unlink()
+        cut, after = replaced(cut)
+        assert after == plain_body
+        mask.save(path)
+        cut, _ = replaced(cut)
+        c.execute("UPDATE image_masks SET source_mtime_ns=0 WHERE image_id=?", (image_id,))
+        uncertain, body = replaced(cut)
+        assert (
+            "v=u1-" in uncertain
+            and env.client.get(uncertain).headers["cache-control"] == "private, no-cache"
+            and body == masked
+        )
+        c.execute(
+            "UPDATE image_masks SET source_mtime_ns=? WHERE image_id=?",
+            (stamp.st_mtime_ns, image_id),
+        )
+        cut = url()
+        club = c.execute("SELECT club_id FROM players WHERE unique_id=?", (uid,)).fetchone()[0]
+        home = lambda color: ClubKits(Kit((color,)), Kit(("green",), goalkeeper=True))
+        table = KitTable(clubs={club: home("red")}, fallback=home("grey"))
+        monkeypatch.setattr(thumbnail_identity, "card_kits", lambda *_: table)
+        set_overrides(c, {"picture.background": "gunzo"}, env.config)
+        card, body = replaced(cut)
+        c.execute("UPDATE players SET name='Renamed Player' WHERE unique_id=?", (uid,))
+        card, renamed = replaced(card)
+        assert renamed != body
+        table = KitTable(clubs={club: home("blue")}, fallback=home("grey"))
+        card, new_kit = replaced(card)
+        assert new_kit != renamed
+        c.execute(
+            "UPDATE images SET aspect=? WHERE id=?", ("1:1" if aspect != "1:1" else "3:4", image_id)
+        )
+        _, new_shape = replaced(card)
+        assert new_shape != new_kit
+
+
+def test_restart_reuses_only_the_unchanged_encoded_rendition(env, monkeypatch):
+    from PIL import Image
+
+    from kitshot.web.routes import assets
+
+    env.draw(1)
+    wall = env.client.get("/gallery/part").text
+    (image_id,) = ids(wall)
+    old = thumbnail(wall, image_id)
+    original = env.client.get(old)
+    assert original.status_code == 200
+    with client_for(env.config, env.db_path) as restarted:
+
+        def instance(client, path, mode):
+            page = client.get(path).text
+            event = client.get("/events", params={"mode": mode, "once": 1, "view": 1}).json()
+            instance_id = event[mode]["portrait_instance"]
+            assert f'data-portrait-instance="{instance_id}"' in page
+            return instance_id
+
+        for path, mode in (("/gallery", "pictures"), ("/", "status")):
+            assert instance(env.client, path, mode) != instance(restarted, path, mode)
+        fresh = thumbnail(restarted.get("/gallery/part").text, image_id)
+        assert old != fresh
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                assets,
+                "render_thumb",
+                lambda *a, **k: pytest.fail("restart decoded the unchanged image"),
+            )
+            held = restarted.get(old)
+            assert held.status_code == 200 and held.headers["cache-control"] == "private, no-cache"
+            assert held.content == original.content
+            hit = restarted.get(fresh)
+            assert hit.status_code == 200 and hit.content == original.content
+            assert hit.headers["etag"] != original.headers["etag"]
+    with closing(env.conn()) as conn:
+        path = (
+            load_settings(conn, env.config).paths.data_dir
+            / conn.execute("SELECT master_path FROM images WHERE id=?", (image_id,)).fetchone()[0]
+        )
+        replacement = path.with_name("replacement.png")
+        Image.new("RGB", (56, 72), "red").save(replacement)
+        replacement.replace(path)
+    with client_for(env.config, env.db_path) as after_edit:
+        changed = thumbnail(after_edit.get("/gallery/part").text, image_id)
+        held = after_edit.get(fresh, headers={"If-None-Match": original.headers["etag"]})
+        assert held.status_code == 200 and held.headers["cache-control"] == "private, no-cache"
+        served = after_edit.get(changed)
+        assert served.status_code == 200
+        assert held.content == served.content == assets.render_thumb(path, 192) != original.content
+
+
+def test_live_picture_and_dashboard_follow_public_rendition_edits(env):
+    from dataclasses import replace
+
+    from PIL import Image
+
+    from kitshot.persistence import masks
+
+    env.draw(4)
+    with closing(env.conn()) as c:
+        cid = db.active_career_id(c)
+        image_id, master = c.execute(
+            "SELECT id, master_path FROM images WHERE unique_id=1001 AND is_current=1"
+        ).fetchone()
+        settings = load_settings(c, env.config)
+        folder = settings.paths.data_dir
+
+        def state():
+            values = {}
+            for mode, path in (("pictures", "/gallery/part"), ("status", "/status")):
+                event = env.client.get(
+                    "/events", params={"view": 1, "once": 1, "mode": mode}
+                ).json()
+                part = env.client.get(path).text
+                url = thumbnail(part, image_id)
+                revision = url.split(".")[-1].removesuffix("-192")
+                assert f'data-id="{image_id}:{revision}"' in part
+                response = env.client.get(url)
+                assert response.status_code == 200
+                values[mode] = (event[mode]["rev"], url, response.content)
+            assert values["pictures"][1:] == values["status"][1:]
+            return values
+
+        def changed(before, *, pixels=True):
+            after = state()
+            for mode, (previous_rev, held, previous_bytes) in before.items():
+                rev, url, body = after[mode]
+                assert rev != previous_rev and held != url
+                if pixels:
+                    assert body != previous_bytes
+                fallback = env.client.get(held)
+                assert fallback.status_code == 200 and fallback.content == body
+                assert fallback.headers["cache-control"] == "private, no-cache"
+            return after
+
+        normal = state()
+        assert (
+            env.client.post("/settings/save", data={"picture.background": "gunzo"}).status_code
+            == 200
+        )
+        card = changed(normal)
+        for action, previous in (("undo", card), ("redo", normal)):
+            assert env.client.post("/settings", data={"action": action}).status_code == 303
+            # Undo/redo return to the exact previously selected rendition.
+            actual = changed(previous)
+            assert actual["pictures"][1:] == (normal if action == "undo" else card)["pictures"][1:]
+        kit_form = {
+            "career_id": cid,
+            "action": "save",
+            "home.pattern": "sash",
+            "home.shirt1": "purple",
+            "home.shirt2": "yellow",
+            "home.trim": "white",
+            "home.shorts": "black",
+            "gk.pattern": "plain",
+            "gk.shirt1": "orange",
+        }
+        kit = lambda: env.client.post(
+            "/club/kit", data=kit_form, headers={"Accept": "application/json"}
+        )
+        before_kit = state()
+        assert kit().json()["reload"]
+        after_kit = changed(before_kit)
+        assert not kit().json()["reload"] and state() == after_kit
+        run_sync(
+            c,
+            snapshot([replace(WORLD[0], name="New Name"), *WORLD[1:]]),
+            load_settings(c, env.config),
+            save_file="career.fm",
+        )
+        renamed = changed(after_kit)
+        # Complete a real claimed mask as the worker does; no manual event bump.
+        masks.enqueue_new(c, image_id, master)
+        task = masks.claim(c, cid, image_id)
+        assert task is not None
+        path = folder / "masks/finished.png"
+        path.parent.mkdir(exist_ok=True, parents=True)
+        with Image.open(folder / master) as im:
+            Image.new("L", im.size, 0).save(path)
+        assert masks.finish(
+            c,
+            cid,
+            task,
+            masks.digest(folder / master),
+            (folder / master).stat(),
+            "masks/finished.png",
+            publish_cutout=False,
+        )
+        changed(renamed)

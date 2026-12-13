@@ -356,6 +356,12 @@ const kitshotLive = (() => {
 
   function receive(owner, name, data) {
     if (session !== owner || reloading) return;
+    if (name === topic && data.portrait_instance && box.dataset.portraitInstance
+      && data.portrait_instance !== box.dataset.portraitInstance) {
+      // The whole page (including its form tokens) belongs to the previous application.
+      reload();
+      return;
+    }
     if (name === "status") {
       if (String(data.career ?? "") !== document.body.dataset.viewCareer) {
         reload();
@@ -392,13 +398,30 @@ const kitshotLive = (() => {
     }
   }
 
+  // A live section may survive a server restart or a file replacement while hidden.
+  // Reconcile its keys once on return. An ordinary idle page only follows topic changes.
+  const pictureView = topic === "pictures" || topic === "status";
+  const hasPortraits = () => pictureView && box.querySelector("[data-pictures] [data-id], img[data-live-current]");
+  const retried = new WeakSet();
+  if (pictureView) box.addEventListener("error", async (event) => {
+    const image = event.target;
+    const src = image.getAttribute?.("src") || "";
+    if (!session || !image.isConnected || image.tagName !== "IMG"
+      || !/^\/pictures\/\d+\?size=\d+&v=[tu]1-/.test(src) || retried.has(image)) return;
+    retried.add(image);
+    const owner = session;
+    await refresh(owner);
+    // When the returned fragment kept the same element, retry its original source once.
+    if (owner === session && image.isConnected && image.complete && !image.naturalWidth
+      && image.getAttribute("src") === src) image.setAttribute("src", src);
+  }, true);
   document.addEventListener("live:refresh", () => { if (session) refresh(session); });
   kitshotView.observe((visible) => {
     if (!visible) {
       if (session) {
         const old = session;
         session = null;
-        if (old.busy || old.actions) applied = undefined;
+        if (old.busy || old.actions || hasPortraits()) applied = undefined;
         old.source?.close();
         old.abort.abort();
         old.images.forEach((finish) => finish());

@@ -267,3 +267,51 @@ def test_failed_write_whose_temp_survives_keeps_its_reservation(
     [temp] = (cache.root / "g1").iterdir()
     # The stray temp stays counted: errors may only over-count.
     assert temp.name.endswith(".part") and cache.state()["sizes"] == {"1": KIB}
+
+
+def test_held_request_reselects_once_and_only_admits_post_race_bytes(config_file, monkeypatch):
+    import re
+    from html import unescape
+
+    from support.web import fake_worker
+
+    from kitshot.web.routes import assets
+
+    db_path = synced(config_file, [player(MINE, name="Synthetic")])
+    fake_worker(config_file, db_path).step()
+    folder = load_settings(defaults_path=config_file).paths.data_dir
+    render = assets.render_thumb
+    calls = []
+
+    def replace_once(path, *args, **kwargs):
+        if not calls:
+            new = path.with_name("changed.png")
+            Image.new("RGB", (64, 72), "red").save(new)
+            new.replace(path)
+        calls.append(path)
+        return render(path, *args, **kwargs)
+
+    def page_url(client):
+        return unescape(
+            re.search(r"/pictures/\d+\?size=192&amp;v=t1-[\w.-]+", client.get("/gallery").text)[0]
+        )
+
+    with client_for(config_file, db_path) as client:
+        held = page_url(client)
+        monkeypatch.setattr(assets, "render_thumb", replace_once)
+        delivered = client.get(held)
+        assert (
+            delivered.status_code == 200
+            and delivered.headers["cache-control"] == "private, no-cache"
+        )
+        assert len(calls) == 2
+        [entry] = (folder / "thumb-cache").glob("g*/*.webp")
+        assert entry.read_bytes() == delivered.content == render(calls[0], 192)
+        current = page_url(client)
+        assert current != held
+        assert client.get(current).content == delivered.content
+        assert (
+            client.get(held, headers={"If-None-Match": delivered.headers["etag"]}).status_code
+            == 304
+        )
+        assert len(calls) == 2
