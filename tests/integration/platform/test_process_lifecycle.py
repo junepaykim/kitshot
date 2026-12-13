@@ -9,9 +9,12 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import Mock
 
 import pytest
+from support.clock import Clock
 
+from kitshot.desktop import app_window
 from kitshot.desktop.app_window import WindowProcess
 from kitshot.platform import pipes, procs
 from kitshot.runtime import worker_process
@@ -163,9 +166,13 @@ def test_worker_stop_waits_only_for_what_is_left_of_the_quit_deadline(
 
 
 @pytest.mark.parametrize("close_window", [False, True])
-def test_window_stdout_eof_waits_for_exit_or_explicit_close(close_window: bool) -> None:
+def test_window_stdout_eof_waits_for_exit_or_explicit_close(
+    close_window: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock(now=0.0)
+    monkeypatch.setattr(app_window, "time", SimpleNamespace(monotonic=clock))
     child = ChildAfterEOF()
-    window = WindowProcess("http://127.0.0.1:8765/")
+    window = WindowProcess("http://127.0.0.1:8765/", clock=clock)
     window._child = child.process
     window._started_at = window._clock()
     answered = threading.Event()
@@ -177,9 +184,33 @@ def test_window_stdout_eof_waits_for_exit_or_explicit_close(close_window: bool) 
         assert not reader.done.is_set() and not child.killed.is_set()
         assert not answered.is_set() and window.available
         if close_window:
-            window.destroy(timeout=0.05)
+            budget, send_cost = 1 / 16, 1 / 64
+            real_send = window._send
+            real_wait = child.wait
+            launch_wait = Mock(wraps=window._launch_done.wait)
+
+            def send(message, **kwargs):
+                assert kwargs["timeout"] == budget
+                sent = real_send(message, **kwargs)
+                assert sent and pipes.decode(child.stdin.getvalue()) == {"cmd": "close"}
+                clock.advance(send_cost)
+                return sent
+
+            def wait(timeout=None):
+                try:
+                    return real_wait(timeout)
+                finally:
+                    if timeout is not None:
+                        clock.advance(timeout)
+
+            monkeypatch.setattr(window, "_send", send)
+            monkeypatch.setattr(child, "wait", wait)
+            monkeypatch.setattr(window._launch_done, "wait", launch_wait)
+            window.destroy(timeout=budget)
             assert child.killed.is_set() and child.stdin.closed
-            assert 0.05 in child.timeouts
+            assert child.timeouts == [None, budget - send_cost, None]
+            assert clock() == budget
+            launch_wait.assert_called_once_with(0.0)
         else:
             child.finish()
         reader.join()
