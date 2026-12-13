@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const tick = () => new Promise(setImmediate);
 
-function page({ storage = new Map(), hash = "", club = null, models = null } = {}) {
+function page({ storage = new Map(), hash = "", club = null, models = null, basic = false } = {}) {
   const timers = [];
   const listeners = [];
   const clicks = [];
@@ -45,6 +45,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null } = {
     return {
       name, value, type: radio ? "radio" : "text", closest: (s) => s === "[data-field]" ? inputField : null,
       matches: (s) => radio && s === "[data-preset]",
+      focus() { document.activeElement = this; },
       change(next) {
         this.value = next;
         if (radio) this.checked = true;
@@ -185,7 +186,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null } = {
   const document = {
     documentElement: { classList: { add() {} } }, body: { appendChild() {} }, createElement: () => ({ setAttribute() {} }),
     addEventListener(type, fn) { if (docListeners[type]) docListeners[type].push(fn); },
-    getElementById: (id) => ({ texts, history }[id] || null),
+    getElementById: (id) => ({ texts, history: basic ? null : history }[id] || null),
     querySelectorAll(s) {
       if (s === "form[data-autosave]") return [form];
       if (s === '[data-part="tier-summary"]') return [summary];
@@ -217,7 +218,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null } = {
     }
     const values = Object.fromEntries(options.body);
     requests.push({
-      values, reject,
+      values, headers: options.headers, reject,
       reply(data) {
         const fields = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, { value: v, text: v }]));
         resolve({ ok: true, json: async () => ({ ok: true, fields, ...data }) });
@@ -235,7 +236,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null } = {
   }
   return {
     mode, cutoff, preset, theme, requests, status, scopeFields, chooseScope, choosePalette,
-    numbers, reloads: () => reloads,
+    numbers, history, reloads: () => reloads,
     pickModel: (value) => choose(playerModel, value),
     chosenModel: () => playerModel.find((r) => r.checked).value,
     staffModel, journalistModel, modelFold, modelCount, vram, modelTargets, modelTargetNote,
@@ -515,7 +516,98 @@ async function roleModelsSaveSerially(words) {
   assert.equal(defaults.journalistModel.value, "same");
 }
 
+async function sparseHistoryAction(action) {
+  const p = page({hash: "#tab-cutoffs"});
+  p.pick("1");
+  p.cutoff.focus();
+  p.cutoff.change("187");
+  const submitted = [], next = {value:"/settings/advanced"};
+  p.submit({
+    target: { matches: (s) => s === "form[data-settings-action]", querySelector: () => next,
+      requestSubmit(button) { submitted.push(button); } },
+    submitter: action, preventDefault() {},
+  });
+  p.runTimers();
+  assert.deepEqual(submitted, []);
+  assert.equal(p.requests.length, 1);
+  p.requests[0].reply({selection_rev:"worker-write", parts:{}});
+  await tick();
+  assert.equal(p.focused(), p.cutoff);
+  assert.equal(p.cutoff.value, "187");
+  assert.deepEqual(p.requests[1].values, {"cutoffs.everywhere.a_ca":"187"});
+  assert.equal(p.requests[1].headers["X-Settings-Selection"], "worker-write");
+  p.runTimers();
+  assert.deepEqual(submitted, []);
+  p.requests[1].reply({selection_rev:"saved", parts:{"tier-summary":"fresh counts"}});
+  await tick(); p.runTimers();
+  assert.equal(p.focused(), p.cutoff);
+  assert.equal(p.cutoff.value, "187");
+  assert.equal(p.requests.length, 2);
+  assert.equal(p.reloads(), 0);
+  assert.deepEqual(submitted, [action]);
+  assert.equal(next.value, "/settings/advanced#tab-cutoffs");
+}
+
 async function main() {
+  for (const action of ["undo", "redo", "defaults"]) await sparseHistoryAction(action);
+  const raced = page();
+  raced.pick("1");
+  raced.requests[0].reply({selection_rev:"unconfirmed", parts:{}});
+  await tick();
+  raced.pick("0");
+  assert.equal(raced.requests[1].headers["X-Settings-Selection"], "unconfirmed");
+  raced.requests[1].reply({selection_before:"unconfirmed",selection_rev:"next",parts:{}});
+  await tick();
+  raced.chooseScope("my_club");
+  assert.notEqual(raced.numbers.innerHTML, "1", "a later sparse save cannot bless older previews");
+  raced.requests[2].reply({parts:{"tier-summary":"fresh totals"},selection_rev:"fresh"});
+  await tick();
+  raced.chooseScope("my_league");
+  assert.equal(raced.numbers.innerHTML, "2");
+  raced.requests[3].reply({parts:{"tier-summary":"final totals"},selection_rev:"final"});
+  await tick();
+
+  const sparse = page();
+  sparse.history.innerHTML = "existing history";
+  sparse.notice.innerHTML = "missing";
+  sparse.pick("1");
+  assert.equal(sparse.requests[0].headers["X-Settings-View"], "advanced");
+  assert.equal(sparse.requests[0].headers["X-Settings-Selection"], "original");
+  sparse.requests[0].reply({selection_before: "original", selection_rev: "same-population"});
+  await tick();
+  assert.equal(sparse.history.innerHTML, "existing history");
+  assert.equal(sparse.notice.innerHTML, "missing");
+  assert.equal(sparse.numbers.dataset.selectionRev, "same-population");
+  sparse.chooseScope("my_club");
+  assert.equal(sparse.numbers.innerHTML, "1");
+  sparse.revision("other-window");
+  sparse.requests[1].reply({parts: {"tier-summary": "old total", "role-model-status": ""},
+    selection_before: "same-population", selection_rev: "old-response"});
+  await tick();
+  assert.equal(sparse.notice.innerHTML, "");
+  sparse.chooseScope("all");
+  assert.equal(sparse.numbers.innerHTML, "old total"); // no previews from that old response
+  sparse.requests[2].reply({parts: {"tier-summary": "new total"}, selection_rev: "other-window"});
+  await tick();
+  sparse.chooseScope("my_league");
+  assert.equal(sparse.numbers.innerHTML, "2");
+
+  const basic = page({basic: true});
+  basic.pick("0");
+  assert.equal(basic.requests[0].headers["X-Settings-View"], "basic");
+  basic.step(basic.allUp);
+  basic.preset.change("high");
+  basic.requests[0].reply({selection_before:"original",selection_rev:"r1"});
+  await tick();
+  assert.deepEqual(basic.requests[1].values, {"preset.quality":"high","shift.age.b":"1"});
+  basic.step(basic.allDown);
+  basic.requests[1].reply({presets:{quality:"high"},parts:{}});
+  await tick();
+  assert.deepEqual(basic.requests[2].values, {"shift.age.b":"-1"});
+  basic.requests[2].reply({});
+  await tick();
+  assert.equal(basic.requests.length, 3);
+
   await clubPolicySavesEditsInOrder();
   await roleModelsSaveSerially({
     labels: { realvis: "Standard photo", zimage_turbo: "High-quality photo", animagine: "Anime" },

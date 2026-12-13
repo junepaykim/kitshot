@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Collection, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -278,6 +279,7 @@ def save(
     convert: bool = False,
     shifts: Mapping[str, int] | None = None,
     expected_career_id: int | None = None,
+    observe: AbstractContextManager[None] | None = None,
 ) -> Outcome:
     """Store changes, re-classify, and record them as one undoable entry.
 
@@ -289,8 +291,9 @@ def save(
     `shifts` moves every used age of the named custom tables by its years (`shifted_ages`),
     after the changes, in the same entry; one table's shift alone is named in the history.
     Club forms supply the career they displayed: validate it after acquiring the write lock.
+    An optional observer samples state on either side of the edit under that same lock.
     """
-    with transaction(conn):
+    with transaction(conn), observe if observe is not None else nullcontext():
         if expected_career_id is not None and active_career_id(conn) != expected_career_id:
             raise CareerChanged()
         inputs = read_settings_inputs(conn, defaults_path)

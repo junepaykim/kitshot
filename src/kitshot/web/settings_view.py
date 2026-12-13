@@ -223,7 +223,12 @@ def effective_texts(
 
 
 def cutoff_view(
-    conn: sqlite3.Connection, settings: Settings, career_id: int | None, t: Translator
+    conn: sqlite3.Connection,
+    settings: Settings,
+    career_id: int | None,
+    t: Translator,
+    *,
+    include_leagues: bool = True,
 ) -> CutoffView:
     if career_id is None:
         keys = [f"cutoffs.{k}.{c}" for k in ("share", "manual") for c in LEAGUE_CELLS]
@@ -232,7 +237,7 @@ def cutoff_view(
     stats = league_stats.load_for_cutoffs(conn, career_id, settings)
     return CutoffView(
         effective_texts(settings, stats, t),
-        league_stats.found_leagues(conn, career_id),
+        league_stats.found_leagues(conn, career_id) if include_leagues else [],
         synced=True,
         off=tuple(scope for scope in OFF_SCOPES if scope not in stats),
     )
@@ -296,11 +301,15 @@ def _counts(
 
 
 def age_columns(
-    conn: sqlite3.Connection, settings: Settings, career_id: int | None
+    conn: sqlite3.Connection,
+    settings: Settings,
+    career_id: int | None,
+    *,
+    tables: tuple[str, ...] = TABLES,
 ) -> dict[str, AgeColumn]:
     """Every age table by name, each look with its ages; staff and media with their counts."""
     out = {}
-    for table in TABLES:
+    for table in tables:
         counted = table in COUNTED_TABLES
         counts = _counts(conn, settings, career_id, table) if counted and career_id else None
         ages = {look: (first, last) for look, first, last in band_ages(settings.age.table(table))}
@@ -348,6 +357,77 @@ def age_texts(columns: dict[str, AgeColumn], t: Translator) -> dict[str, str]:
     return out
 
 
+ROLE_MODEL_SETTINGS = frozenset({"style.model", "style.staff_model", "style.journalist_model"})
+ROLE_MODEL_TARGETS = frozenset({"staff.enabled", "media.press_officers", "media.journalists"})
+_SELECTION = ("cutoffs.", "staff.", "no_photo.", "facepacks.", "media.")
+# Families read by generation, the desktop or the next sync, outside the feedback readers.
+_DISPLAY_INDEPENDENT = (
+    "body.",
+    "database_ids.",
+    "eligibility.",
+    "groups.",
+    "my_club.",
+    "newgen.",
+    "notifications.",
+    "outfits.",
+    "personality.",
+    "picture.",
+    "reference.",
+    "render.",
+    "schedule.",
+    "style.",
+    "updates.",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SaveFeedback:
+    tiers: bool
+    cutoffs: bool
+    everywhere: bool
+    age_tables: tuple[str, ...]
+    roles: bool
+    storage: bool
+
+
+def affected_feedback(keys: set[str], *, moved: bool, legacy: bool) -> SaveFeedback:
+    """Dependencies of the displayed values. Unknown families take the full refresh path."""
+    all_parts = "display.language" in keys or any(
+        not key.startswith((*_DISPLAY_INDEPENDENT, *_SELECTION, "age."))
+        and key not in {"display.theme", "display.hide_abilities", "display.language"}
+        for key in keys
+    )
+    storage = all_parts or not keys.isdisjoint(ROLE_MODEL_SETTINGS | {"picture.background"})
+    # Older scripts discard their previews on every edit except palette. They have
+    # no revision handshake to prove that a sparse response preserves those previews.
+    all_parts = all_parts or (legacy and keys != {"style.palette_mode"})
+    selection = any(key.startswith(_SELECTION) for key in keys)
+    tiers = all_parts or selection or moved
+    cutoffs = (
+        all_parts
+        or "display.hide_abilities" in keys
+        or any(
+            key.startswith(("cutoffs.share.", "cutoffs.manual.", "facepacks.", "no_photo."))
+            or key in {"cutoffs.mode", "cutoffs.league_max_age"}
+            for key in keys
+        )
+    )
+    return SaveFeedback(
+        tiers=tiers,
+        cutoffs=cutoffs,
+        everywhere=all_parts or any(k.startswith("cutoffs.everywhere.") for k in keys),
+        age_tables=tuple(
+            table
+            for table in TABLES
+            if all_parts
+            or (moved and table == "media")
+            or any(k.startswith(f"age.{table}.") for k in keys)
+        ),
+        roles=all_parts or not keys.isdisjoint(ROLE_MODEL_SETTINGS | ROLE_MODEL_TARGETS),
+        storage=storage,
+    )
+
+
 def live_parts(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -357,7 +437,7 @@ def live_parts(
     *,
     panel: str | None = None,
 ) -> dict[str, Any]:
-    """Build only the live views used by this panel. Full pages and saves use both."""
+    """Build the views used by this panel, or both sets for a full page."""
     data: dict[str, Any] = {}
     if panel in (None, "cutoffs"):
         data.update(

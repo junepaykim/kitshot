@@ -491,3 +491,36 @@ def test_fragment_uses_new_career_after_sync(client: TestClient, config_file: Pa
         fresh = client.get(path)
         assert f'data-view-career="{fragment.headers["X-Settings-Career"]}"' in fresh.text
         assert re.search(pattern, fresh.text, re.DOTALL)[0] == fragment.text.strip()
+
+
+@pytest.mark.parametrize("new_career", [False, True])
+def test_autosave_after_sync_reloads_stale_previews_and_commits(
+    client: TestClient, config_file: Path, new_career: bool
+) -> None:
+    before = client.get("/settings/advanced/panels/cutoffs").headers
+    conn = db.connect(load_settings(defaults_path=config_file).paths.db_path)
+    try:
+        updated = snapshot(
+            [player(NEWGEN + 900, ca=86, pa=111, club_id=RIVAL)],
+            career="two" if new_career else "one",
+        )
+        run_sync(conn, updated, load_settings(conn, config_file), save_file="updated.fm")
+    finally:
+        conn.close()
+    saved = autosave(
+        client,
+        headers={
+            "X-Settings-View": "advanced",
+            "X-Settings-Panels": "cutoffs",
+            "X-Settings-Selection": before["X-Settings-Revision"],
+            "X-Settings-History": before["X-Settings-History"],
+        },
+        **{"style.palette_mode": "free"},
+    )
+    assert saved["ok"] and saved["changed"] and saved["reload"]
+    assert "selection_before" not in saved and saved["effective"] == saved["parts"] == {}
+    fresh = client.get("/settings/advanced/panels/cutoffs")
+    assert fresh.headers["X-Settings-Revision"] == saved["selection_rev"]
+    assert (fresh.headers["X-Settings-Career"] != before["X-Settings-Career"]) == new_career
+    quality = client.get("/settings/advanced/panels/quality")
+    assert re.search(r'name="style\.palette_mode" value="free"[^>]* checked', quality.text)

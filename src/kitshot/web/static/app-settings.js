@@ -19,6 +19,7 @@ document.addEventListener("change", (e) => {
 // what every change replaced, so Undo, Redo and the Recent changes list can put it back. The
 // Advanced page has one form per tab (Phase 16h); they save as one, one change at a time.
 let settingsPanelSaved;
+let settingsReadSettled;
 let revealSettingsError;
 const settingsEdits = (function autosave() {
   let forms = Array.from(document.querySelectorAll("form[data-autosave]"));
@@ -105,6 +106,8 @@ const settingsEdits = (function autosave() {
   const numbers = () => tierSummary && tierSummary.querySelector("[data-tier-numbers]");
   let committedCounts;
   let estimatesValid = true;
+  let revisionEvents = 0;
+  let observedRevision;
   const affectsEstimates = (el) => el !== scope && el.name !== "style.palette_mode";
   const showEstimate = () => {
     if (!scope || !tierSummary) return;
@@ -184,6 +187,8 @@ const settingsEdits = (function autosave() {
 
   document.addEventListener("selection:revision", (event) => {
     // A sync or an edit in another window can change the population behind the preview.
+    observedRevision = event.detail;
+    revisionEvents++;
     const node = numbers();
     if (node && event.detail !== node.dataset.selectionRev) invalidateEstimate();
   });
@@ -193,6 +198,9 @@ const settingsEdits = (function autosave() {
     const picked = new Map(chosen);
     const moved = new Map(shifts);
     if (!fields.length && !picked.size && !moved.size) return true;
+    const revisionAtSend = revisionEvents;
+    const selectionAtSend = numbers()?.dataset.selectionRev;
+    const previewsAtSend = estimatesValid;
     if (fields.some(affectsEstimates) || picked.size || moved.size) invalidateEstimate();
     say(text("js.saving"));
     const body = new FormData();
@@ -206,7 +214,13 @@ const settingsEdits = (function autosave() {
       if (left) shifts.set(table, left); else shifts.delete(table);
     });
     try {
-      const headers = { "X-CSRF-Token": token, "Accept": "application/json" };
+      const headers = { "X-CSRF-Token": token, "Accept": "application/json",
+        "X-Settings-View": history ? "advanced" : "basic" };
+      if (selectionAtSend) headers["X-Settings-Selection"] = selectionAtSend;
+      if (panelNav?.dataset.panelUrl) {
+        headers["X-Settings-Panels"] = Array.from(document.querySelectorAll("[data-tab-panel]"),
+          panel => panel.dataset.tabPanel).join(",");
+      }
       if (panelNav?.dataset.historyRev) headers["X-Settings-History"] = panelNav.dataset.historyRev;
       const res = await fetch("/settings/save", {
         method: "POST",
@@ -257,12 +271,20 @@ const settingsEdits = (function autosave() {
         document.querySelectorAll(`[data-effective="${CSS.escape(key)}"]`).forEach((el) => { el.textContent = value; });
       });
       applySettingsParts(data.parts);
+      const fresh = !data.reload && (revisionEvents === revisionAtSend || observedRevision === data.selection_rev);
       if (data.parts && "tier-summary" in data.parts) {
         committedCounts = numbers()?.innerHTML;
-        estimatesValid = true;
+        estimatesValid = fresh;
+        showEstimate();
+      } else if (data.selection_rev && numbers()) {
+        const sameView = Boolean(selectionAtSend) && numbers().dataset.selectionRev === selectionAtSend && fresh;
+        // A worker can commit while this edit is saved. Acknowledge the new token
+        // without re-enabling cached preview HTML until a fresh tier fragment arrives.
+        if (sameView) numbers().dataset.selectionRev = data.selection_rev;
+        estimatesValid = previewsAtSend && sameView && data.selection_before === selectionAtSend;
         showEstimate();
       }
-      if (history) {
+      if (history && typeof data.history_html === "string") {
         history.innerHTML = data.history_html;
         localTimes(history);
       }
@@ -291,7 +313,7 @@ const settingsEdits = (function autosave() {
   }
   function save() {
     queued = true;
-    if (!saving) saving = drain().finally(() => { saving = null; });
+    if (!saving) saving = drain().finally(() => { saving = null; settingsReadSettled?.(); });
     return saving;
   }
 
@@ -408,7 +430,7 @@ const settingsEdits = (function autosave() {
   window.addEventListener("beforeunload", (e) => {
     if (!leaving && (saving || unsaved())) { e.preventDefault(); e.returnValue = ""; }
   });
-  return { register, busy: () => Boolean(saving || unsaved()), showLegend };
+  return { register, busy: () => Boolean(saving || unsaved()), posting: () => Boolean(saving), showLegend };
 })();
 
 // Model availability and the active career's queue can change while Settings is open.
@@ -605,6 +627,8 @@ document.querySelectorAll('.side a[href="/settings"], nav.tabs a[href="/settings
         else { suspended = true; location.reload(); }
         return;
       }
+      // A panel absent from an in-flight save's view hint needs a post-save read.
+      if (settingsEdits.posting()) { deferredRead = true; return; }
       if (editing(old)) return;
       const fragment = document.createRange().createContextualFragment(html);
       const panel = fragment.firstElementChild;
@@ -677,15 +701,21 @@ document.querySelectorAll('.side a[href="/settings"], nav.tabs a[href="/settings
   window.addEventListener("hashchange", apply);
   if (endpoint) {
     feedback.querySelector("[data-panel-retry]").addEventListener("click", activate);
+    settingsReadSettled = () => {
+      if (deferredRead && !suspended) {
+        deferredRead = false;
+        cancel();
+        activate();
+      }
+    };
     settingsPanelSaved = (data) => {
       historyRevision = data.history_rev;
       nav.dataset.historyRev = historyRevision;
       // A save already reconciled every mounted form in place. A read started before
       // that save, however, must be issued again to avoid resurrecting earlier values.
-      if (deferredRead || (data.changed && request)) {
-        deferredRead = false;
+      if (data.changed && request) {
+        deferredRead = true;
         cancel();
-        activate();
       }
     };
     document.addEventListener("selection:revision", (e) => {

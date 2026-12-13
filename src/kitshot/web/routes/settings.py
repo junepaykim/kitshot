@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any
 
@@ -48,6 +49,13 @@ from kitshot.web.portrait_plugin import configured_root
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to
 from kitshot.web.settings_view import (
+    ROLE_MODEL_SETTINGS,
+    ROLE_MODEL_TARGETS,
+    SaveFeedback,
+    affected_feedback,
+    age_columns,
+    age_texts,
+    cutoff_view,
     entry_title,
     live_parts,
     posted_preset,
@@ -59,14 +67,6 @@ from kitshot.web.settings_view import (
 )
 from kitshot.web.storage_view import storage_view
 
-LIVE_PARTS = {
-    "tier-summary": "_tier_summary.html",
-    "everywhere-summary": "_everywhere_summary.html",
-}
-"""The Advanced page's parts drawn again after each save (Phase 16e), by `data-part` name. The
-age tables hold fields, so only their texts change in place (`age_texts`, Phase 17l)."""
-ROLE_MODEL_SETTINGS = frozenset({"style.model", "style.staff_model", "style.journalist_model"})
-ROLE_MODEL_TARGETS = frozenset({"staff.enabled", "media.press_officers", "media.journalists"})
 OTHER_TABLES = tuple(name for name in TABLES if name not in PLAYER_TABLES)
 """Staff and media: the second age table, below the players' (Phase 17l)."""
 BASIC = "/settings/basic"
@@ -611,6 +611,55 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
         return await run_in_threadpool(run)
 
+    def save_parts(
+        texts: dict[str, Any],
+        conn: sqlite3.Connection,
+        outcome: Outcome,
+        need: SaveFeedback,
+        panels: set[str],
+        t: Translator,
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        settings = outcome.settings
+        report = outcome.report
+        moved = bool(report and report.changed_total)
+        parts: dict[str, str] = {}
+        effective: dict[str, str] = {}
+        tiers = need.tiers and not panels.isdisjoint({"cutoffs", "basic"})
+        cells = need.cutoffs and "cutoffs" in panels
+        ages = need.age_tables if "appearance" in panels else ()
+        career_id = db.active_career_id(conn) if tiers or cells or ages else None
+        if tiers:
+            parts["tier-summary"] = templates.get_template("_tier_summary.html").render(
+                **texts,
+                **tier_summary(conn, career_id, settings),
+                counts_before={g: report.before[g] for g in ("a", "b", "c")}
+                if report and moved
+                else None,
+            )
+        if cells:
+            effective.update(
+                cutoff_view(conn, settings, career_id, t, include_leagues=False).effective
+            )
+        if need.everywhere and "cutoffs" in panels:
+            parts["everywhere-summary"] = templates.get_template("_everywhere_summary.html").render(
+                **texts, values=settings.values
+            )
+        if ages:
+            effective.update(age_texts(age_columns(conn, settings, career_id, tables=ages), t))
+        if need.roles and not panels.isdisjoint({"quality", "basic"}):
+            # The empty rendered string explicitly clears an old missing-model warning.
+            parts["role-model-status"] = templates.get_template("_role_model_status.html").render(
+                **texts, **role_model_context(settings)
+            )
+        if need.storage and "system" in panels and ctx.model_cache is not None:
+            storage = storage_view(
+                ctx, settings.style, settings.picture.background, settings.paths, t=t
+            )
+            parts["storage"] = templates.get_template("_storage.html").render(
+                **texts, storage=storage
+            )
+        return parts, effective
+
     @router.post("/settings/save")
     async def settings_save(request: Request) -> Response:
         """Autosave: the fields the page changed. Answers JSON for the page's script."""
@@ -633,10 +682,37 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 # A preset alone is named in the history; with other fields it is an edit.
                 label = labels[0] if len(labels) == 1 and not values else "edit"
                 values = chosen | values
+                view = request.headers.get("X-Settings-View")
+                basic = view == "basic"
+                legacy = view not in ("basic", "advanced")
+                panels = {"basic"} if basic else set(TABS)
+                hinted = set(request.headers.get("X-Settings-Panels", "").split(","))
+                if view == "advanced" and hinted <= panels:
+                    panels = hinted
+                client_selection = request.headers.get("X-Settings-Selection")
                 client_history = request.headers.get("X-Settings-History")
-                refresh_shell = client_history is not None and client_history != history_revision(
-                    conn
-                )
+                tracking = bool(client_selection) or client_history is not None
+
+                def view_stamp() -> tuple[str | None, str | None]:
+                    return (
+                        selection_revision(conn, db.active_career_id(conn))
+                        if client_selection
+                        else None,
+                        history_revision(conn) if client_history is not None else None,
+                    )
+
+                before = after = (None, None)
+
+                @contextmanager
+                def observe_save():
+                    nonlocal before, after
+                    # Both samples describe exactly our write, even if another connection
+                    # commits just before we acquire the writer lock or just after release.
+                    before = view_stamp()
+                    yield
+                    after = view_stamp()
+
+                version = conn.execute("PRAGMA data_version").fetchone()[0] if tracking else None
                 try:
                     outcome = settings_history.save(
                         conn,
@@ -646,6 +722,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         defaults_path=ctx.defaults_path,
                         convert=True,
                         shifts=shifts,
+                        observe=observe_save() if tracking else None,
                     )
                 except SettingsError as exc:
                     message = str(exc)
@@ -667,7 +744,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 # The values as stored (lists lower-cased, numbers tidied), for the page to show:
                 # those posted, and those a mode switch or a shift changed with them.
                 current = outcome.settings.values
-                touched = set(values) | {k for e in outcome.entries for k in e.after}
+                committed = {key for entry in outcome.entries for key in entry.after}
+                touched = set(values) | committed
                 model_controls = ROLE_MODEL_SETTINGS | ROLE_MODEL_TARGETS
                 # Bring the coupled controls up to date after an edit in another tab.
                 # The client reconciles these with edits made while the request was in flight.
@@ -681,52 +759,56 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     for key in sorted(returned)
                     if key in current
                 }
+                # Read the post-commit feedback from one snapshot. View hints only shape
+                # this response; the validated save and its side effects are already complete.
+                conn.execute("BEGIN")
+                need = affected_feedback(
+                    touched if legacy else committed,
+                    moved=bool(outcome.report and outcome.report.changed_total),
+                    legacy=legacy,
+                )
+                external_commit = (
+                    tracking and conn.execute("PRAGMA data_version").fetchone()[0] != version
+                )
+                latest = view_stamp() if external_commit else after
+                refresh_shell = (
+                    (bool(client_selection) and before[0] != client_selection)
+                    or before[1] != client_history
+                    or after != latest
+                )
+                revision_info = {}
+                if client_selection:
+                    revision_info["selection_rev"] = latest[0]
+                    if not refresh_shell and not external_commit and not need.tiers:
+                        revision_info["selection_before"] = before[0]
                 texts = presentation.texts(request, outcome.settings)
-                parts = {}
-                effective = {}
-                # A palette edit affects only future faces. Refreshing the unrelated counts
-                # here would scan the active roster on every appearance choice.
-                if touched != {"style.palette_mode"}:
-                    career = load_career(conn)
-                    report = outcome.report
-                    live = live_parts(
-                        conn,
-                        outcome.settings,
-                        career.id if career else None,
-                        t,
-                        before=report.before
-                        if report is not None and report.changed_total
-                        else None,
-                    )
-                    effective = live["cutoffs"].effective | live["age_texts"]
-                    parts = {
-                        name: templates.get_template(file).render(**texts, **live, values=current)
-                        for name, file in LIVE_PARTS.items()
-                    }
-                    parts["role-model-status"] = templates.get_template(
-                        "_role_model_status.html"
-                    ).render(**texts, **role_model_context(outcome.settings))
-                if (
-                    touched & (ROLE_MODEL_SETTINGS | {"picture.background"})
-                    and ctx.model_cache is not None
-                ):
-                    storage = storage_view(
-                        ctx,
-                        outcome.settings.style,
-                        outcome.settings.picture.background,
-                        outcome.settings.paths,
-                        t=t,
-                    )
-                    parts["storage"] = templates.get_template("_storage.html").render(
-                        **texts, storage=storage
-                    )
+                parts, effective = save_parts(
+                    texts,
+                    conn,
+                    outcome,
+                    need,
+                    panels,
+                    t,
+                )
                 chosen_now = {
                     kind: presets.current(kind, current, defaults) for kind in presets.KINDS
                 }
-                history = history_context(conn, t)
-                history_html = templates.get_template("_settings_history.html").render(
-                    **texts, **history
-                )
+                history_data = {}
+                if not basic and (legacy or outcome.changed or refresh_shell):
+                    history = history_context(conn, t)
+                    history_data.update(
+                        history_html=templates.get_template("_settings_history.html").render(
+                            **texts, **history
+                        ),
+                        history_count=len(history["history"]),
+                        can_undo=history["can_undo"],
+                        can_redo=history["can_redo"],
+                    )
+                else:
+                    history_data.update(
+                        can_undo=settings_history.can_undo(conn),
+                        can_redo=settings_history.can_redo(conn),
+                    )
                 return JSONResponse(
                     {
                         "ok": True,
@@ -743,11 +825,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         "effective": effective,
                         "parts": parts,
                         "presets": chosen_now,
-                        "history_html": history_html,
-                        "history_count": len(history["history"]),
-                        "history_rev": history_revision(conn),
-                        "can_undo": history["can_undo"],
-                        "can_redo": history["can_redo"],
+                        **history_data,
+                        **revision_info,
+                        "history_rev": latest[1]
+                        if client_history is not None
+                        else history_revision(conn),
                     }
                 )
             finally:

@@ -11,9 +11,11 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support.hub import make_snapshot
 from support.web import KOREAN_WINDOWS, autosave, settings_client
 
 from kitshot.core.age import WORDINGS
+from kitshot.setup.models import REALVIS, HubCache
 from kitshot.web.forms import BAND_TAGS
 
 
@@ -142,3 +144,34 @@ def test_review_says_why_in_a_tip_and_an_empty_list_plainly(client: TestClient) 
     korean = client.get("/review", headers=KOREAN_WINDOWS).text
     assert "나중에 볼 그림을 임시 고정할 수 있습니다." in korean
     assert "임시 고정한 그림이나 생성에 실패한 그림이 없습니다." in korean
+
+
+def test_only_mounted_system_gets_updated_storage(config_file: Path, tmp_path: Path) -> None:
+    calls = []
+    (make_snapshot(tmp_path / "synthetic-model-cache", REALVIS) / "fixture.bin").write_bytes(
+        b"fixture"
+    )
+
+    def cache():
+        calls.append(True)
+        return HubCache(tmp_path / "synthetic-model-cache")
+
+    with settings_client(config_file, model_cache=cache) as c:
+        calls.clear()
+        d = autosave(c, headers={"X-Settings-View": "basic"}, **{"style.model": "realvis"})
+        assert d["ok"] and "role-model-status" in d["parts"]
+        assert not calls and "storage" not in d["parts"]
+        headers = {"X-Settings-View": "advanced", "X-Settings-Panels": "quality,targets"}
+        d = autosave(c, headers=headers, **{"style.staff_model": "zimage_turbo"})
+        assert d["ok"] and not calls and "storage" not in d["parts"]
+        headers["X-Settings-Panels"] += ",system"
+        d = autosave(
+            c, headers=headers, **{"style.journalist_model": "realvis", "media.journalists": ""}
+        )
+        assert calls == [True]
+        fresh = c.get("/settings/advanced/panels/system").text
+        assert d["parts"]["storage"].strip() in fresh
+        assert "Used for Players · Journalists" in fresh
+        calls.clear()
+        d = autosave(c, headers=headers, **{"staff.enabled": ""})
+        assert d["ok"] and "storage" not in d["parts"] and not calls
