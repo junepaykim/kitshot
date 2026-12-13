@@ -2498,7 +2498,7 @@ from kitshot.runtime.companion_server import serve_companion
 from kitshot.pipeline.masking import MaskProcessor
 def alpha(image):
     with calls.open('a') as stream:
-        print(os.getpid(), os.environ['TEST_MODEL_EPOCH'], file=stream)
+        print(os.getpid(), os.getppid(), os.environ['TEST_MODEL_EPOCH'], file=stream)
     mask = Image.new('L', image.size)
     mask.putpixel((0, 0), 255)
     return mask
@@ -2607,10 +2607,17 @@ def test_mask_only_idle_retires_and_next_mask_runs_in_cold_session(mask_batch, t
         assert pending_release.result(timeout=5) is None
         assert remote.poll()["converted"] == 1
         assert not remote.poll()["published"]
-        assert calls.read_text().splitlines() == [
-            f"{first.process.pid} first",
-            f"{second.process.pid} replacement",
-        ]
+        initial, replacement = calls.read_text().splitlines()
+        for line, host, epoch in (
+            (initial, first, "first"),
+            (replacement, second, "replacement"),
+        ):
+            pid, parent, observed = line.split()
+            assert observed == epoch
+            # A Windows venv launcher can be the interpreter's parent.
+            assert int(pid) == host.process.pid or (
+                os.name == "nt" and int(parent) == host.process.pid
+            )
         assert masks.queued_count(worker.conn, career_id) == 1
 
 

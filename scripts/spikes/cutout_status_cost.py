@@ -324,7 +324,8 @@ def probe(size: str, repeats: int, poll_window: int = 0) -> dict:
     copies = SIZES[size]
     rows = []
     with tempfile.TemporaryDirectory(prefix="kitshot-cutout-") as temporary:
-        fx = fixture(Path(temporary))
+        # Windows may supply an 8.3 temp path while the scanner uses resolved paths.
+        fx = fixture(Path(temporary).resolve())
         fx.background("cutout")
         with fx.client() as client:
             rows.append({"state": "no_career", **measure(fx, client, "status", repeats)})
