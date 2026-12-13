@@ -19,9 +19,11 @@ from support.web import KOREAN_WINDOWS, client_for, form_token
 
 from kitshot.core.job_records import Career
 from kitshot.core.manager_studio import StudioSettings
+from kitshot.core.traits import sample_sheet
 from kitshot.i18n import Translator
 from kitshot.persistence import club_queries, db, portrait_locks, publication
 from kitshot.persistence.settings import Settings, load_settings, set_overrides
+from kitshot.persistence.sheet_store import select_sheet, store_sheet
 from kitshot.pipeline import manager_portrait as manager
 from kitshot.pipeline import publish
 from kitshot.pipeline.custom_portraits import set_portrait
@@ -374,6 +376,11 @@ def test_page_selects_manager_and_moves_card_out_of_club(world, client):
     page = client.get(PAGE).text
     first = card(page)
     assert NAME in first and "No portrait yet" in first and "Generate manager portrait" in first
+    assert re.search(
+        rf'<h2><a href="/players/{UID}">{NAME}</a></h2>\s*<p [^>]*manager-metadata[^>]*>',
+        first,
+    )
+    assert first.index("manager-metadata") < first.index("data-club-policy")
     assert "Alex Lee" in card(client.get("/manager").text, OTHER)
     club = client.get("/club").text
     assert 'href="/manager" class=""' in club and 'href="/club" class="on"' in club
@@ -439,9 +446,22 @@ def test_actions_and_retry_without_another_job(world, client, script):
     world.conn.execute("UPDATE jobs SET status='done' WHERE unique_id=?", (UID,))
     earlier = world.image(1, held="locked")
     current = world.image(2, current=True)
-    assert "Kept" in post("keep", image_id=current)
+
+    def assert_lock(html, *, locked):
+        assert html.count("data-manager-lock") == 1
+        assert ("data-portrait-locked" in html) == locked
+        assert "manager-file-actions" in html and "manager-state-actions" in html
+        assert f'data-tip="{Translator("en")("manager.lock_tip")}"' in html
+        if locked:
+            assert f'action="/manager/{UID}/unlock"' in html and "Locked</button>" in html
+        else:
+            assert f'action="/manager/{UID}/keep"' in html and "Lock this picture</button>" in html
+
+    assert_lock(post("keep", image_id=current), locked=True)
     assert portrait_locks.image_id(world.conn, world.career.id, UID) == current
-    assert "Lock this picture" in post("unlock")
+    assert_lock(post("unlock"), locked=False)
+    assert portrait_locks.image_id(world.conn, world.career.id, UID) is None
+    assert_lock(post("keep", image_id=current), locked=True)
     chosen = post("choose", image_id=earlier, expected_image_id=current)
     assert f"/pictures/{earlier}?size=384" in chosen and "Applied to FM27" in chosen
     assert portrait_locks.image_id(world.conn, world.career.id, UID) == earlier
@@ -531,7 +551,16 @@ def test_history_then_never_then_custom_selection(world, client):
     assert "No portrait in use" in page and "Applied history (1)" in page
     assert page.index(f"/pictures/{held}?size=96") < page.rindex(f"/pictures/{old}?size=96")
     assert f"/pictures/{bad}" not in page
-    assert 'name="expected_image_id" value=""' in page
+    history = page.split('id="manager-history"', 1)[1]
+    assert re.search(
+        rf'<div class="manager-picture">\s*<a href="/pictures/{old}" data-lightbox=.*?</a>\s*'
+        rf'<form method="post" action="/manager/{UID}/choose" data-manager-action '
+        r'class="manager-picture-action">.*?<button>Apply</button>.*?</form>\s*</div>'
+        r'\s*<figcaption><time datetime="2026-01-01">',
+        history,
+        re.DOTALL,
+    )
+    assert 'name="expected_image_id" value=""' in history
     world.conn.execute("UPDATE players SET pin='never' WHERE unique_id=?", (UID,))
     pinned = card(client.get(PAGE).text)
     assert "Never draw is on" in pinned and "Enable manager portraits" in pinned
@@ -786,9 +815,9 @@ def test_staff_model_label_and_prompt_follow_settings_history(world, client):
     def state(key, name):
         label = f"New drafts use the Staff model ({name})."
         page = client.get(PAGE).text
-        assert f"data-studio-model>{label}</p>" in page
+        assert f'data-studio-model title="{label}" aria-label="{label}">{name}</span>' in page
         fragment = client.get("/manager/part", params=params).text
-        assert f'data-staff-model="{label}"' in fragment
+        assert f'data-staff-model="{label}" data-staff-model-name="{name}"' in fragment
         context = json.loads(re.search(r"data-preview-context='([^']+)'", card(fragment))[1])
         assert context[1] == key
         response = client.post(f"/manager/{UID}/preview", headers=headers, data=form)
@@ -850,6 +879,60 @@ def test_live_studio_preview_tracks_model_framing_and_next_image(world, client):
     assert after != before and updated[0] == context[0] + 1
 
 
+@pytest.mark.parametrize("count", [1, 2, 4, 8])
+def test_draw_counts_queue_exact_redraw_request(world, client, count):
+    career = world.career
+    store_sheet(world.conn, career.id, UID, 1, sample_sheet(career.key, UID, 1, manager=True))
+    select_sheet(world.conn, career.id, UID, 1)
+    result = client.post(
+        f"/manager/{UID}/draw",
+        data={
+            "career_id": career.id,
+            "csrf_token": form_token(client, PAGE),
+            "gender": "man",
+            "drafts": str(count),
+        },
+        headers=JSON,
+    )
+    assert result.status_code == 200, result.text
+    payload = result.json()
+    assert payload["ok"]
+    noun = "draft" if count == 1 else "drafts"
+    assert f"{count} {noun} queued" in payload["card_html"]
+    assert [
+        tuple(row)
+        for row in world.conn.execute(
+            "SELECT status, kind, drafts FROM jobs WHERE career_id=? AND unique_id=?",
+            (career.id, UID),
+        )
+    ] == [("queued", "redraw", count)]
+
+
+@pytest.mark.parametrize("count", ["0", "3", "5", "9", "many", ""])
+def test_draw_rejects_unsupported_counts_with_localized_error(world, client, count):
+    career = world.career
+    fields = {
+        "career_id": career.id,
+        "csrf_token": form_token(client, PAGE),
+        "gender": "man",
+        "drafts": count,
+    }
+    for language, expected in (
+        ({}, "Choose 1, 2, 4, or 8 drafts."),
+        (KOREAN_WINDOWS, "시안 수는 1장, 2장, 4장, 8장 중에서 선택해 주세요."),
+    ):
+        result = client.post(f"/manager/{UID}/draw", data=fields, headers=JSON | language)
+        assert result.status_code == 400, result.text
+        assert result.json()["code"] == "draft_count"
+        assert result.json()["message"] == expected
+    assert (
+        world.conn.execute(
+            "SELECT 1 FROM jobs WHERE career_id=? AND unique_id=?", (career.id, UID)
+        ).fetchone()
+        is None
+    )
+
+
 @pytest.mark.parametrize("script", [False, True])
 def test_draw_and_preset_forms(world, client, script):
     page = client.get(PAGE).text
@@ -857,6 +940,31 @@ def test_draw_and_preset_forms(world, client, script):
         'id="manager-studio"' in page and 'maxlength="300"' in page and 'value="4" selected' in page
     )
     assert 'name="face" value="keep" checked' in page
+    counts = re.search(r'<select name="drafts">(.*?)</select>', page)[1]
+    assert re.findall(r'<option value="(\d+)"( selected)?>', counts) == [
+        ("1", ""),
+        ("2", ""),
+        ("4", " selected"),
+        ("8", ""),
+    ]
+    assert re.search(
+        r'<header class="manager-studio-head">.*?name="gender".*?</header>', page, re.DOTALL
+    )
+    assert re.search(
+        r'class="manager-field-label">.*?data-appearance-reset.*?</div>', page, re.DOTALL
+    )
+    assert re.search(
+        r'class="manager-field-label">[^<]*<label[^>]*>[^<]*</label>\s*'
+        r"<button [^>]*data-outfit-clear",
+        page,
+    )
+    assert "data-open-preset" in page
+    assert re.search(
+        r'<details[^>]+id="manager-final-prompt".*?</details>\s*<div class="manager-footer">'
+        r'.*?data-preview-toggle aria-controls="manager-final-prompt" aria-expanded="false" hidden',
+        page,
+        re.DOTALL,
+    )
     assert 'name="appearance_prompt"' in page and 'name="outfit_prompt"' in page
     assert "{accent}" not in page and "{primary}" not in page and "{club}" not in page
     assert re.search(r'<details [^>]*data-prompt-preview="[^"]+"\s*>', page)
@@ -873,8 +981,6 @@ def test_draw_and_preset_forms(world, client, script):
     draw = f"/manager/{UID}/draw"
     bad = client.post(draw, data=args | {"gender": "bad"}, headers=JSON)
     assert bad.status_code == 400 and bad.json()["code"] == "studio_gender"
-    bad = client.post(draw, data=args | {"drafts": "9"}, headers=JSON)
-    assert bad.status_code == 400 and bad.json()["code"] == "draft_count"
     result = client.post(draw, data=args, headers=headers)
     if script:
         assert "4 drafts queued" in result.json()["card_html"] and result.json()["ok"]
@@ -1050,11 +1156,11 @@ def test_studio_http_selects_only_passing_drafts(world, client, script):
         "career_id": c.id,
         "csrf_token": form_token(client, PAGE),
         "gender": "woman",
-        "drafts": "3",
+        "drafts": "4",
     }
     reply = client.post(path + "/draw", data=form, headers=JSON)
     assert reply.status_code == 200 and reply.json()["ok"]
-    tagger = FakeTagger(["pass", "sensitive", "pass"])
+    tagger = FakeTagger(["pass", "sensitive", "pass", "sensitive"])
     w = Worker(
         conn,
         settings,
@@ -1066,8 +1172,21 @@ def test_studio_http_selects_only_passing_drafts(world, client, script):
     image = w.run_job(w.runnable(JobFilter())[0]).image_id
     page = client.get("/manager/part", params={"uid": UID, "career_id": c.id}).text
     assert page.count(f'action="{path}/choose_draft"') == 2
+    assert (
+        len(
+            re.findall(
+                rf'<div class="manager-picture">\s*<a [^>]*data-lightbox="draft-{image}".*?</a>\s*'
+                rf'<form method="post" action="{path}/choose_draft" data-manager-action '
+                r'class="manager-picture-action">',
+                page,
+                re.DOTALL,
+            )
+        )
+        == 2
+    )
     assert "Generated drafts (2)" in page
     assert 'name="index" value="1"' not in page
+    assert 'name="index" value="3"' not in page
     form.update(image_id=image, expected_image_id="", attempt="0", index="2")
     ok = client.post(path + "/choose_draft", data=form, headers=JSON if script else {})
     if script:
@@ -1094,7 +1213,7 @@ def test_card_says_when_staff_pictures_are_off(world, client):
     ("model", "gender", "appearance", "drafts", "face"),
     [
         ("animagine", "man", "", 2, "keep"),
-        ("realvis", "woman", "East Asian, 27 years old, green eyes", 3, "new"),
+        ("realvis", "woman", "East Asian, 27 years old, green eyes", 1, "new"),
         ("zimage_turbo", "man", "East Asian, purple hair", 4, "keep"),
     ],
 )
@@ -1208,8 +1327,11 @@ def test_manager_preview_is_the_exact_renderer_input(
 def test_manager_distinguishes_published_pack_and_installed_dll(
     world, language, build, plugin_state, expected
 ):
+    calls = []
+
     class Plugin:
         def status(self, *, manual_root, configured_root):
+            calls.append(configured_root)
             return SimpleNamespace(build=build, plugin=plugin_state)
 
     t = Translator(language)
@@ -1218,11 +1340,20 @@ def test_manager_distinguishes_published_pack_and_installed_dll(
     world.publish(image)
     fragment = f"/manager/part?uid={UID}&career_id={world.career.id}"
     with client_for(world.config, world.settings.paths.db_path, portrait_plugin=Plugin()) as client:
-        for endpoint in (PAGE, fragment):
+        for count, endpoint in enumerate((PAGE, fragment)):
             html = client.get(endpoint, headers=headers).text
+            assert len(calls) == count
             assert f"/manager/{UID}/portrait.png" in html
             assert t("portrait_plugin.waiting") in html
+            assert t("manager.plugin.dll_pending") in html
+            assert 'class="manager-plugin-bar" id="manager-plugin-guide"' in html
+            assert f"data-plugin-guide-label>{t('manager.plugin.guide')}</span>" in html
+            assert "data-plugin-read" in html
+            guide = html.split('class="manager-plugin-guide', 1)[1].split("</details>", 1)[0]
+            assert t("manager.guidance") in guide
+            assert "/settings/advanced#portrait-plugin" in guide
             html = checked_guidance(client, html, headers)
+            assert len(calls) == count + 1
             if expected == "legacy":
                 assert t("manager.status.published") in html
                 assert "/settings/advanced#portrait-plugin" not in html
@@ -1230,6 +1361,11 @@ def test_manager_distinguishes_published_pack_and_installed_dll(
                 assert t("manager.status.published") not in html
                 assert t("manager.plugin.published") in html
                 assert t(f"manager.plugin.{expected}") in html
+                status = t(
+                    "manager.plugin.dll_state", state=t(f"portrait_plugin.plugin.{plugin_state}")
+                )
+                assert status in html.split("</summary>")[0]
+                assert html.index(t(f"manager.plugin.{expected}")) > html.index("</summary>")
                 assert t("manager.places") not in html
                 assert "/settings/advanced#portrait-plugin" in html
                 assert (t("manager.plugin.installed") in html) == (plugin_state != "absent")
@@ -1260,9 +1396,12 @@ def test_manager_unpublished_selection_does_not_probe_the_plugin(world):
     with client_for(
         world.config, world.settings.paths.db_path, portrait_plugin=NoProbe()
     ) as client:
-        assert Translator("en")("manager.status.empty") in client.get(PAGE).text
+        empty = client.get(PAGE).text
+        assert Translator("en")("manager.status.empty") in empty and "data-plugin-read" not in empty
         world.image(1, current=True)
-        assert Translator("en")("manager.status.pending") in client.get(PAGE).text
+        pending = client.get(PAGE).text
+        assert Translator("en")("manager.status.pending") in pending
+        assert "data-plugin-read" not in pending
 
 
 def test_manager_uses_the_manually_selected_installation(world, tmp_path):

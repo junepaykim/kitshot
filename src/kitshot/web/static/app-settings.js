@@ -568,6 +568,19 @@ const pluginStatusReader = (() => {
     request?.abort();
     request = null;
   }
+  function render(target, output, html) {
+    const guide = target.hasAttribute("data-plugin-manager") && output.querySelector("[data-manager-plugin-guide]");
+    const focused = document.activeElement;
+    const focusSelector = guide && ["summary", "[data-plugin-retry]", "a:not([data-plugin-retry])"]
+      .find(selector => guide.querySelector(selector) === focused);
+    output.innerHTML = html;
+    if (!guide) return;
+    const next = output.querySelector("[data-manager-plugin-guide]");
+    if (next) {
+      next.open = guide.open;
+      if (focusSelector) (next.querySelector(focusSelector) || next.querySelector("summary"))?.focus({ preventScroll: true });
+    }
+  }
   async function update(recheck = false) {
     if (!host || !onScreen || !kitshotView.visible()) { cancel(); return; }
     const target = host;
@@ -577,14 +590,14 @@ const pluginStatusReader = (() => {
     if (folder && folder.value !== folder.defaultValue) {
       cancel();
       settled = false;
-      output.innerHTML = initial.get(target);
+      render(target, output, initial.get(target));
       message.textContent = message.dataset.stale;
       return;
     }
     if (request || settled) return;
     const owner = new AbortController();
     request = owner;
-    output.innerHTML = initial.get(target);
+    render(target, output, initial.get(target));
     message.textContent = message.dataset.checking;
     try {
       const response = await fetch(target.dataset.pluginRead, { cache: "no-store", signal: owner.signal,
@@ -593,7 +606,7 @@ const pluginStatusReader = (() => {
       if (owner !== request || !target.isConnected) return;
       settled = true;
       if (response.ok) {
-        output.innerHTML = html;
+        render(target, output, html);
         message.textContent = "";
       } else {
         message.textContent = response.status === 409 ? message.dataset.stale : message.dataset.failed;

@@ -1,28 +1,40 @@
-{% from "_icons.html" import info %}
-{% macro manager_result(m, notice, installed, url) %}
-<span class="badge {{ 'tone-ok' if m.state == 'published' else 'tone-warn' if m.state in ('repair', 'pending') }}">
-  {%- if m.state == "running" %}{{ t("status.drawing") }}
-  {%- elif m.state == "queued" %}{{ t("status.queued", kind=t("kind." ~ m.job_display_kind)) }}
-  {%- elif notice and m.state == "published" %}{{ t("manager.plugin.published") }}
-  {%- else %}{{ t("manager.status." ~ m.state) }}{% endif -%}
-</span>
-{% if notice == "checking" %}
-  <span class="small muted">{{ t("portrait_plugin.waiting") }}</span>
-{% elif notice %}
-  <span class="small muted">
-    {% if m.state != "published" %}{{ t("manager.plugin.published") }} · {% endif %}
-    {{ t("manager.plugin." ~ notice) }}
-    {% if installed %}{{ t("manager.plugin.installed") }}{% endif %}
-    <a href="{{ url }}">{{ t("portrait_plugin.title") }}</a>
-  </span>
-{% else %}{{ info(t("manager.guidance") ~ " " ~ t("manager.places")) }}{% endif %}
+{% macro manager_status_url(m) -%}
+/settings/portrait-plugin/status?uid={{ m.unique_id }}&amp;career_id={{ m.career_id }}&amp;selection={{ m.publication.selection }}
+{%- endmacro %}
+{% macro manager_result(m, notice="", installed=false, url="", plugin_state="", status_url="") %}
+<details class="manager-plugin-bar" id="manager-plugin-guide" data-manager-plugin-guide>
+  <summary>
+    <span class="manager-plugin-status">
+      <span class="badge {{ 'tone-ok' if m.state == 'published' else 'tone-warn' if m.state in ('repair', 'pending') }}">
+        {%- if m.state == "running" %}{{ t("status.drawing") }}
+        {%- elif m.state == "queued" %}{{ t("status.queued", kind=t("kind." ~ m.job_display_kind)) }}
+        {%- elif notice and m.state == "published" %}{{ t("manager.plugin.published") }}
+        {%- else %}{{ t("manager.status." ~ m.state) }}{% endif -%}
+      </span>
+      {% if notice and m.state != "published" %}<span class="small muted">{{ t("manager.plugin.published") }}</span>{% endif %}
+      {% if plugin_state %}
+        {% set state = t("portrait_plugin.plugin." ~ plugin_state) %}
+        <span class="small muted">{{ t("manager.plugin.dll_state", state=state) }}</span>
+      {% elif notice == "checking" %}<span class="small muted">{{ t("manager.plugin.dll_pending") }}</span>{% endif %}
+    </span>
+    <span class="manager-disclosure" data-plugin-guide-label>{% if notice %}{{ t("manager.plugin.guide") }}{% else %}{{ t("manager.plugin.fm27_guide") }}{% endif %}</span>
+  </summary>
+  <div class="manager-plugin-guide small muted">
+    {% if notice == "checking" %}<p>{{ t("portrait_plugin.waiting") }}</p>{% endif %}
+    {% if notice and notice != "checking" %}
+      <p>{{ t("manager.plugin." ~ notice) }}{% if installed %} {{ t("manager.plugin.installed") }}{% endif %}</p>
+    {% else %}<p>{{ t("manager.guidance") }} {{ t("manager.places") }}</p>{% endif %}
+    {% if url %}<a href="{{ url }}">{{ t("portrait_plugin.title") }}</a>{% endif %}
+    {% if status_url %}<a href="{{ status_url }}" data-plugin-retry>{{ t("portrait_plugin.check_status") }}</a>{% endif %}
+  </div>
+</details>
 {% endmacro %}
 {% macro reader(url, manager=false) %}
 <div data-plugin-read="{{ url }}"{% if manager %} data-plugin-manager{% endif %}>
   <div data-plugin-content>{{ caller() }}</div>
   <small role="status" data-plugin-message data-checking="{{ tr('portrait_plugin.checking') }}"
          data-stale="{{ tr('portrait_plugin.stale') }}" data-failed="{{ tr('portrait_plugin.failed') }}"></small>
-  <a href="{{ url }}" data-plugin-retry>{{ t("portrait_plugin.check_status") }}</a>
+  {% if not manager %}<a href="{{ url }}" data-plugin-retry>{{ t("portrait_plugin.check_status") }}</a>{% endif %}
 </div>
 {% endmacro %}
 {% if plugin_standalone %}
@@ -33,7 +45,7 @@
 <h1>{{ t("portrait_plugin.title") }}</h1>
 {% endif %}
 {% if plugin_fragment == "manager" %}
-{{ manager_result(m, manager_plugin_notice, manager_plugin_installed, manager_plugin_url) }}
+{{ manager_result(m, manager_plugin_notice|default(''), manager_plugin_installed|default(false), manager_plugin_url|default(''), manager_plugin_state|default(''), manager_status_url(m)) }}
 {% elif plugin_fragment == "system" %}
 <div class="plugin-status">
   <div role="status" class="flash {{ 'ok' if plugin_status.actions else 'setup' }}">

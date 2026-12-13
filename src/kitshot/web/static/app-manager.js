@@ -29,6 +29,9 @@
 
   const modelLabel = page.querySelector("[data-studio-model]");
   const disclosure = studio.querySelector("[data-prompt-preview]");
+  const previewToggle = studio.querySelector("[data-preview-toggle]");
+  previewToggle.hidden = false;
+  previewToggle.addEventListener("click", () => { disclosure.open = !disclosure.open; });
   const output = disclosure.querySelector("[data-preview-output]");
   async function submitStudio(body, url, submit = submitJsonForm) {
     if (followsAppearance) {
@@ -75,7 +78,10 @@
       }
     }, delay);
   }
-  disclosure.addEventListener("toggle", () => { if (disclosure.open) updatePreview(); });
+  disclosure.addEventListener("toggle", () => {
+    previewToggle.setAttribute("aria-expanded", String(disclosure.open));
+    if (disclosure.open) updatePreview();
+  });
   studio.addEventListener("change", (event) => {
     if (event.target.name === "gender") {
       if (followsAppearance) appearance.value = defaults[gender.value];
@@ -239,6 +245,7 @@
   let tabFocused = false;
   let focusedAction;
   function actionKey(form) {
+    if (form.hasAttribute("data-manager-lock")) return "manager-lock";
     return JSON.stringify([form.action, ...["image_id", "image_digest", "attempt", "index"]
       .map((name) => form.elements.namedItem(name)?.value)]);
   }
@@ -278,7 +285,9 @@
     const [, model] = JSON.parse(active.previewContext);
     const modelChanged = previewModel !== undefined && model !== previewModel;
     previewModel = model;
-    modelLabel.textContent = active.staffModel;
+    modelLabel.textContent = active.staffModelName;
+    modelLabel.title = active.staffModel;
+    modelLabel.setAttribute("aria-label", active.staffModel);
     const previousFace = face.value;
     const outfitChanged = syncDefaults(current, modelChanged);
     if (activeImage !== active.activeImage) {
@@ -349,6 +358,7 @@
       if (!reply.ok || !card?.ok) throw new Error(card?.error || card?.message || failText(reply.status));
       return card;
     }
+    const restoreLockFocus = form.hasAttribute("data-manager-lock") && document.activeElement === button;
     const body = new FormData(form);
     if (form.matches("[data-portrait-import]")) form.elements.image.value = "";
     button.disabled = true;
@@ -390,6 +400,9 @@
         name.readOnly = false;
       }
       if (button === draw) syncDrawButton();
+      if (restoreLockFocus && !button.isConnected && document.activeElement === document.body) {
+        page.querySelector("[data-manager-lock] button:enabled")?.focus({ preventScroll: true });
+      }
     }
   });
 })();

@@ -51,6 +51,9 @@ class PortraitPublication:
     relative_path: Path | None = None
 
 
+DRAFT_COUNTS = (1, 2, 4, 8)
+DEFAULT_DRAFT_COUNT = 4
+
 _MAX_CONFIG_BYTES = 64 * 1024 * 1024
 
 
@@ -186,8 +189,8 @@ def draw_drafts(
 ) -> ManagerAction:
     with _action_transaction(conn, career_id, active_only, settings, read_settings) as current:
         p = _player(conn, career_id, uid, manager_only=True)
-        if type(drafts) is not int or not 2 <= drafts <= 4:
-            raise manual.ManualError("Choose between 2 and 4 drafts.", "draft_count")
+        if type(drafts) is not int or drafts not in DRAFT_COUNTS:
+            raise manual.ManualError("Choose 1, 2, 4, or 8 drafts.", "draft_count")
         if studio.gender not in GENDERS:
             raise manual.ManualError("Choose a gender.", "studio_gender")
         _require_enabled(p)

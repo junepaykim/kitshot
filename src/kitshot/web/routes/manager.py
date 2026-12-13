@@ -32,6 +32,7 @@ from kitshot.web import live, queries
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.forms import form_of
 from kitshot.web.messages import manual_error_text, problem_line
+from kitshot.web.portrait_plugin import CONTROL_URL
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to, wants_json
 
@@ -47,6 +48,8 @@ type Action = Literal[
     "revert",
     "import-portrait",
 ]
+
+_DRAFT_COUNTS_BY_FORM_VALUE = {str(count): count for count in manager.DRAFT_COUNTS}
 
 
 def _image_id(form: FormData, name: str) -> int:
@@ -103,12 +106,12 @@ def _act(
     fresh = partial(deps.settings_now, conn)
     args = (conn, career.id, uid)
     if action == "draw":
-        count = str(form.get("drafts", "4"))
+        count = str(form.get("drafts", manager.DEFAULT_DRAFT_COUNT))
         studio = _studio_form(form)
         manager.draw_drafts(
             *args,
             studio,
-            int(count) if count in ("2", "3", "4") else 0,
+            _DRAFT_COUNTS_BY_FORM_VALUE.get(count, 0),
             settings,
             new_face=form.get("face") == "new",
             read_settings=fresh,
@@ -236,8 +239,10 @@ def _card_context(
                 conn, career, uid, submitted, settings, kit=kit, new_face=new_face
             ).prompt
     presets = _presets(conn, t, home, manager_prompt.auto_outfit(home, career.key, uid, m["age"]))
+    staff_model_name = IMAGE_MODELS[preview.model_key].name
     return {
         "plugin_available": plugin_available,
+        "plugin_system_url": CONTROL_URL,
         "career": career,
         "settings": settings,
         "m": m,
@@ -250,7 +255,10 @@ def _card_context(
         "outfit_prompt": preview.outfit_prompt,
         "appearance_prompt": preview.appearance_prompt,
         "assembled_prompt_preview": prompt.positive,
-        "staff_model_text": t("manager.staff_model", model=IMAGE_MODELS[preview.model_key].name),
+        "staff_model_name": staff_model_name,
+        "staff_model_text": t("manager.staff_model", model=staff_model_name),
+        "draft_counts": manager.DRAFT_COUNTS,
+        "default_draft_count": manager.DEFAULT_DRAFT_COUNT,
         "preview_context": (
             preview.version,
             preview.model_key,

@@ -20,8 +20,6 @@
     {% include "_my_manager_cards.html" %}
   </div>
   <section class="card" id="manager-studio">
-    <h2>{{ t("manager.studio") }}</h2>
-    <p class="muted" data-studio-model>{{ staff_model_text }}</p>
     {% macro chip(name, prompt, id, builtin=false) -%}
     <span class="manager-chip">
       <button type="button" data-preset-prompt="{{ prompt }}" data-preset-id="{{ id }}"{{ " data-builtin" if builtin }} aria-pressed="{{ 'true' if prompt == outfit_prompt else 'false' }}">{{ name }}</button>
@@ -33,9 +31,13 @@
       {% include "_player_action_fields.html" %}
       <input type="hidden" name="manager_uid" value="{{ m.unique_id }}">
       <input type="hidden" name="next" value="{{ here }}">
-      <div class="manager-row">
-        <span id="manager-gender-label">{{ t("manager.gender") }}</span>
-        <div class="manager-controls">
+      <header class="manager-studio-head">
+        <div class="manager-studio-title">
+          <h2>{{ t("manager.studio") }}</h2>
+          <span class="badge manager-studio-model" role="note" data-studio-model title="{{ staff_model_text }}" aria-label="{{ staff_model_text }}">{{ staff_model_name }}</span>
+        </div>
+        <div class="manager-controls manager-gender">
+          <span id="manager-gender-label">{{ t("manager.gender") }}</span>
           <fieldset class="segmented seg-field" aria-labelledby="manager-gender-label">
             {% for value in ("man", "woman") %}
             <label><input type="radio" name="gender" value="{{ value }}"{{ " checked" if value == gender }}><span>{{ t("manager." ~ value) }}</span></label>
@@ -43,50 +45,49 @@
           </fieldset>
           <small class="muted">{{ t("manager.save_default", gender=t("manager.save_unknown" if m.female is none else "manager.woman" if m.female else "manager.man")) }}</small>
         </div>
-      </div>
-      <div class="manager-row">
-        <label for="manager-appearance">{{ t("manager.appearance_prompt") }}</label>
-        <div>
-          <textarea id="manager-appearance" name="appearance_prompt" maxlength="300" rows="2">{{ appearance_prompt }}</textarea>
-          <div class="manager-prompt-tools">
-            {{ info(t("manager.appearance_source")) }}
-            <button type="button" data-appearance-reset>{{ t("manager.appearance_reset") }}</button>
-          </div>
+      </header>
+      <div class="manager-field">
+        <div class="manager-field-label">
+          <span><label for="manager-appearance">{{ t("manager.appearance_prompt") }}</label> {{ info(t("manager.appearance_source")) }}</span>
+          <button type="button" class="manager-reset" data-appearance-reset><span aria-hidden="true">↺</span> {{ t("manager.appearance_reset") }}</button>
         </div>
+        <textarea id="manager-appearance" name="appearance_prompt" maxlength="300" rows="2">{{ appearance_prompt }}</textarea>
       </div>
-      <div class="manager-row">
+      <div class="manager-controls" role="group" aria-labelledby="manager-presets-label">
         <span id="manager-presets-label">{{ t("manager.presets") }}</span>
-        <div class="manager-controls" role="group" aria-labelledby="manager-presets-label">
-          {% for preset in presets %}{{ chip(preset.name, preset.prompt, preset.id, preset.builtin) }}{% endfor %}
-          <button type="button" data-open-preset aria-expanded="false" aria-controls="manager-preset-editor" hidden>{{ t("manager.preset_save") }}</button>
-          <span id="manager-preset-editor" class="manager-controls">
-            <input name="name" maxlength="24" aria-label="{{ tr('manager.preset_name') }}" placeholder="{{ tr('manager.preset_name') }}">
-            <button formaction="/manager/presets" data-save-preset data-message="{{ tr('manager.done.preset_saved') }}">{{ t("settings.save") }}</button>
-            <button type="button" data-cancel-preset hidden>{{ t("dash.queue.cancel") }}</button>
-            <span class="small bad" role="status" data-preset-status></span>
-          </span>
-        </div>
+        {% for preset in presets %}{{ chip(preset.name, preset.prompt, preset.id, preset.builtin) }}{% endfor %}
+        <button type="button" data-open-preset aria-expanded="false" aria-controls="manager-preset-editor" hidden>{{ t("manager.preset_save") }}</button>
+        <span id="manager-preset-editor" class="manager-controls">
+          <input name="name" maxlength="24" aria-label="{{ tr('manager.preset_name') }}" placeholder="{{ tr('manager.preset_name') }}">
+          <button formaction="/manager/presets" data-save-preset data-message="{{ tr('manager.done.preset_saved') }}">{{ t("settings.save") }}</button>
+          <button type="button" data-cancel-preset hidden>{{ t("dash.queue.cancel") }}</button>
+          <span class="small bad" role="status" data-preset-status></span>
+        </span>
       </div>
-      <div class="manager-row">
-        <label for="manager-outfit">{{ t("manager.outfit_prompt") }}</label>
-        <div>
-          <textarea id="manager-outfit" name="outfit_prompt" maxlength="300" rows="2">{{ outfit_prompt }}</textarea>
-          <div class="manager-prompt-tools"><button type="button" data-outfit-clear>{{ t("manager.outfit_clear") }}</button></div>
+      <div class="manager-field">
+        <div class="manager-field-label">
+          <label for="manager-outfit">{{ t("manager.outfit_prompt") }}</label>
+          <button type="button" class="manager-reset" data-outfit-clear aria-label="{{ tr('manager.outfit_reset') }}"><span aria-hidden="true">↺</span> {{ t("manager.outfit_clear") }}</button>
         </div>
+        <textarea id="manager-outfit" name="outfit_prompt" maxlength="300" rows="2">{{ outfit_prompt }}</textarea>
       </div>
-      <details class="manager-final-prompt" data-prompt-preview="{{ base }}/preview">
+      <details class="manager-final-prompt" id="manager-final-prompt" data-prompt-preview="{{ base }}/preview">
         <summary>{{ t("manager.preview") }}</summary>
         <pre data-preview-output aria-live="polite">{{ assembled_prompt_preview }}</pre>
       </details>
-      <div class="manager-row">
-        <span>{{ t("players.draw") }}</span>
+      <div class="manager-footer">
         <div class="manager-controls">
-          <label>{{ t("manager.count") }} <select name="drafts">{% for n in (2, 3, 4) %}<option value="{{ n }}"{{ " selected" if n == 4 }}>{{ n }}</option>{% endfor %}</select></label>
-          <span id="manager-face-label">{{ t("manager.face") }}</span>
-          <fieldset class="segmented seg-field" aria-labelledby="manager-face-label">
-            <label><input type="radio" name="face" value="keep"{{ " checked" if not new_face }}><span>{{ t("manager.face_keep") }}</span></label>
-            <label><input type="radio" name="face" value="new"{{ " checked" if new_face }}><span>{{ t("manager.face_new") }}</span></label>
-          </fieldset>
+          <label>{{ t("manager.count") }} <select name="drafts">{% for n in draft_counts %}<option value="{{ n }}"{{ " selected" if n == default_draft_count }}>{{ n }}</option>{% endfor %}</select></label>
+          <div class="manager-controls">
+            <span id="manager-face-label">{{ t("manager.face") }}</span>
+            <fieldset class="segmented seg-field" aria-labelledby="manager-face-label">
+              <label><input type="radio" name="face" value="keep"{{ " checked" if not new_face }}><span>{{ t("manager.face_keep") }}</span></label>
+              <label><input type="radio" name="face" value="new"{{ " checked" if new_face }}><span>{{ t("manager.face_new") }}</span></label>
+            </fieldset>
+          </div>
+        </div>
+        <div class="manager-controls manager-footer-actions">
+          <button type="button" class="manager-disclosure" data-preview-toggle aria-controls="manager-final-prompt" aria-expanded="false" hidden>{{ t("manager.preview") }}</button>
           <button class="primary" data-draw{{ " disabled" if m.pin == "never" or m.custom_portrait or m.job_status == "running" }}>{{ t("manager.draw") }}</button>
         </div>
       </div>

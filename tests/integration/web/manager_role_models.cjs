@@ -59,12 +59,14 @@ function fixture({ automatic = false, installLive } = {}) {
     outfit_prompt: new Element({ value: "navy jacket" }),
     gender: new Element({ value: "woman" }),
     face: new Element({ value: "keep" }),
-    drafts: new Element({ value: "3" }),
+    drafts: new Element({ value: "8" }),
     csrf_token: new Element({ value: "synthetic-token" }),
   };
   for (const selector of ["[data-draw]", "[data-appearance-reset]", "[data-outfit-clear]", "[data-open-preset]"]) {
     studio.children.set(selector, new Element());
   }
+  const previewToggle = new Element();
+  studio.children.set("[data-preview-toggle]", previewToggle);
   studio.children.set("[data-prompt-preview]", disclosure);
   studio.children.set("#manager-preset-editor", editor);
   const page = new Element();
@@ -91,6 +93,7 @@ function fixture({ automatic = false, installLive } = {}) {
         activeGender: "woman",
         previewContext: JSON.stringify([2, model, "face", "faithful"]),
         staffModel: "New drafts use the Staff model (" + names[model] + ").",
+        staffModelName: names[model],
         appearanceDefaults: JSON.stringify({ woman: suggestion, man: "male suggestion" }),
         presetPrompts: "{}",
       },
@@ -128,7 +131,7 @@ function fixture({ automatic = false, installLive } = {}) {
   vm.runInContext(script, context);
 
   return {
-    label, output, fields: studio.elements, disclosure, requests,
+    label, output, fields: studio.elements, disclosure, previewToggle, requests,
     refreshCount: () => refreshes,
     timers() {
       const pending = [...timers.values()];
@@ -154,9 +157,14 @@ function resolve(request, model, prompt) {
 module.exports = { fixture, Element };
 if (require.main === module) (async function () {
   const p = fixture();
-  assert.match(p.label.textContent, /Animagine/);
-  p.disclosure.open = true;
+  assert.equal(p.label.textContent, "Animagine XL 4.0");
+  assert.equal(p.label.title, "New drafts use the Staff model (Animagine XL 4.0).");
+  assert.equal(p.label.attributes.get("aria-label"), p.label.title);
+  assert.equal(p.previewToggle.hidden, false);
+  p.previewToggle.send("click");
+  assert.equal(p.disclosure.open, true);
   p.disclosure.send("toggle");
+  assert.equal(p.previewToggle.attributes.get("aria-expanded"), "true");
   p.timers();
   assert.equal(p.requests.length, 1);
 
@@ -169,12 +177,14 @@ if (require.main === module) (async function () {
   p.timers();
   assert.equal(p.requests.length, 2);
   p.swap("realvis");
-  assert.match(p.label.textContent, /RealVisXL/);
+  assert.equal(p.label.textContent, "RealVisXL V5.0");
+  assert.equal(p.label.title, "New drafts use the Staff model (RealVisXL V5.0).");
+  assert.equal(p.label.attributes.get("aria-label"), p.label.title);
   p.timers();
   assert.equal(p.requests.length, 3);
   assert.deepEqual(p.requests[2].body, {
     appearance_prompt: "freckles and grey eyes", outfit_prompt: "silver coat",
-    gender: "man", face: "keep", drafts: "3", csrf_token: "synthetic-token",
+    gender: "man", face: "keep", drafts: "8", csrf_token: "synthetic-token",
   });
   resolve(p.requests[2], "realvis", "fresh RealVisXL preview");
   await tick();

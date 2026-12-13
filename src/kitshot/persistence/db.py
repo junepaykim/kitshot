@@ -21,7 +21,7 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 38
+LATEST_VERSION = 39
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BASELINE_V18 = """
@@ -695,6 +695,13 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
             ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
             WHERE batch_start IS NULL OR revision = batch_start;
         END;
+    """,
+    # Keep legacy three-draft jobs runnable while extending the persisted counts.
+    39: """
+        ALTER TABLE jobs RENAME COLUMN drafts TO legacy_drafts;
+        ALTER TABLE jobs ADD COLUMN drafts INTEGER CHECK (drafts IN (1, 2, 3, 4, 8));
+        UPDATE jobs SET drafts = legacy_drafts WHERE legacy_drafts IS NOT NULL;
+        ALTER TABLE jobs DROP COLUMN legacy_drafts;
     """,
 }
 

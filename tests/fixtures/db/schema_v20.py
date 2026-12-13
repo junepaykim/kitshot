@@ -531,7 +531,7 @@ CREATE INDEX images_visible_current ON images(id)
 """
 )
 
-GOLDEN_SCHEMA = (
+SCHEMA_V38 = (
     SCHEMA_V37
     + """
 CREATE TABLE dashboard_revisions (
@@ -628,5 +628,14 @@ BEGIN
     ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
     WHERE batch_start IS NULL OR revision = batch_start;
 END;
+"""
+)
+
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V38
+    + """
+ALTER TABLE jobs DROP COLUMN drafts;
+ALTER TABLE jobs ADD COLUMN drafts INTEGER CHECK (drafts IN (1, 2, 3, 4, 8));
 """
 )

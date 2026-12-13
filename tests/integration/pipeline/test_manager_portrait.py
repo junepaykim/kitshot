@@ -443,12 +443,13 @@ def test_studio_draw_refusals_and_atomic_queue(conn, world):
         manager.draw_drafts(conn, c.id, UID, StudioSettings("bad"), 4, s)
     assert exc.value.code == "studio_gender"
 
-    def draw(n=3, uid=UID):
+    def draw(n=2, uid=UID):
         manager.draw_drafts(conn, c.id, uid, StudioSettings("man", outfit_prompt="새 모습"), n, s)
 
-    for count in (1, 5, None, 2.5):
-        with pytest.raises(manual.ManualError, match="2 and 4"):
+    for count in (0, 3, 5, None, 2.5, True):
+        with pytest.raises(manual.ManualError, match="1, 2, 4, or 8") as invalid:
             draw(count)
+        assert invalid.value.code == "draft_count"
     with pytest.raises(manual.ManualError) as wrong:
         draw(uid=COACH)
     assert wrong.value.code == "not_manager"
@@ -475,7 +476,7 @@ def test_studio_draw_refusals_and_atomic_queue(conn, world):
 
 @pytest.mark.parametrize(
     ("drafts", "gender", "model"),
-    [(2, "woman", "realvis"), (3, "man", "animagine"), (4, "man", "zimage_turbo")],
+    [(2, "woman", "realvis"), (8, "man", "animagine"), (4, "man", "zimage_turbo")],
 )
 def test_varied_studio_preview_drafts_and_detail_share_one_composition(
     conn, world, drafts, gender, model
@@ -737,20 +738,20 @@ def test_studio_worker_choice_and_history(conn, studio_worker):
         preview = studio_preview(
             conn, c, UID, look, s, kit=w.kits.kit_for(MY_CLUB, False), new_face=new_face
         )
-        manager.draw_drafts(conn, c.id, UID, look, 3, s, new_face=new_face)
+        manager.draw_drafts(conn, c.id, UID, look, 4, s, new_face=new_face)
         queued = w.preview(JobFilter(), 1)[0]
         assert (queued.prompt, queued.shot) == (preview.prompt, preview.setup.shot)
         return queued
 
     look = StudioSettings("man", outfit_prompt="감색 재킷")
     first = draft(look)
-    assert first.job.drafts == 3 and first.job.kind == "initial"
+    assert first.job.drafts == 4 and first.job.kind == "initial"
     assert job_from_wire(asdict(first.job)) == first.job
     assert first.job.gender_override == "man" and first.man
-    tagger.verdicts[:] = ["boy", "sensitive", "boy"]
+    tagger.verdicts[:] = ["boy", "sensitive", "boy", "sensitive"]
     outcome = w.run_job(first.job)
     assert outcome.held and not outcome.mask_queued
-    assert len(renderer.render_sizes) == 3 and set(renderer.references) == {None}
+    assert len(renderer.render_sizes) == 4 and set(renderer.references) == {None}
     assert renderer.prompts[0] == first.prompt and look.outfit_prompt in first.prompt.positive
 
     def image(i):
@@ -775,8 +776,8 @@ def test_studio_worker_choice_and_history(conn, studio_worker):
         and render["man_sheet"] == first.man.describe()
     )
     assert render["reference"] is None
-    assert [a["attempt"] for a in check["candidates"]] == [0, 0, 0]
-    assert len({a["seed"] for a in check["candidates"]}) == 3
+    assert [a["attempt"] for a in check["candidates"]] == [0, 0, 0, 0]
+    assert len({a["seed"] for a in check["candidates"]}) == 4
 
     def choose(img, index, expected, uid=UID, key=c.key):
         return manager.choose_draft(
@@ -990,6 +991,17 @@ def test_applied_order_exclusions_limit_and_revert(conn, world):
         assert chosen.image_id == previous == portrait_locks.image_id(conn, c.id, UID)
         assert manager.publication_state(conn, s, c, UID).state == "published"
         assert history()[0]["id"] == expected
+
+
+def test_worker_runs_a_legacy_three_draft_job(conn, world, studio_worker):
+    career, settings = world
+    worker, renderer, _ = studio_worker
+    manager.draw_drafts(conn, career.id, UID, StudioSettings("man"), 2, settings)
+    conn.execute("UPDATE jobs SET drafts=3 WHERE career_id=? AND unique_id=?", (career.id, UID))
+    job = next(job for job in worker.runnable(JobFilter()) if job.unique_id == UID)
+    assert job.drafts == 3
+    assert worker.run_job(job).held
+    assert len(renderer.render_sizes) == 3
 
 
 def test_locked_result_leaves_drafts_once_applied(conn, world):

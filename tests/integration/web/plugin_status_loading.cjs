@@ -10,6 +10,19 @@ function box(url, folder=null) {
   const h = new Element({dataset:{pluginRead:url}});
   if (!folder) h.setAttribute("data-plugin-manager","");
   const output = new Element(), message = new Element({dataset:{checking:"checking",stale:"stale",failed:"failed"}});
+  let markup;
+  Object.defineProperty(output, "innerHTML", {
+    get: () => markup,
+    set(html) {
+      markup = html;
+      if (folder) return;
+      const guide = new Element();
+      guide.open = false;
+      const summary = new Element();
+      guide.children.set("summary", summary);
+      output.children.set("[data-manager-plugin-guide]", guide);
+    },
+  });
   output.innerHTML = "waiting";
   h.children.set("[data-plugin-content]",output);
   h.children.set("[data-plugin-message]",message);
@@ -92,8 +105,11 @@ async function manager() {
   original.h.isConnected=false;page.children.set("#manager-current",card);doc.send("live:after");
   assert.ok(network.requests[0].options.signal.aborted);
   network.intersections.at(-1).show(true);
+  const guide = next.output.querySelector("[data-manager-plugin-guide]");
+  guide.open = true;
   network.requests[1].reply("new manager");network.requests[0].reply("old manager");await tick();
   assert.equal(next.output.innerHTML,"new manager");assert.equal(original.output.innerHTML,"waiting");
+  assert.equal(next.output.querySelector("[data-manager-plugin-guide]").open, true);
   assert.equal(p.fields.appearance_prompt.value,"unsaved Studio input");assert.equal(doc.activeElement,p.fields.appearance_prompt);
   doc.send("live:after");assert.equal(network.requests.length,2);
 }

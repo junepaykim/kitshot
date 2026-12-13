@@ -37,5 +37,6 @@ def manager_plugin_view(status: PluginStatus) -> dict[str, str | bool]:
     return {
         "manager_plugin_notice": "affected" if build == _AFFECTED_VERSION else "unverified",
         "manager_plugin_installed": status.plugin in INSTALLED_STATES,
+        "manager_plugin_state": status.plugin,
         "manager_plugin_url": CONTROL_URL,
     }

@@ -5,7 +5,7 @@ const vm = require("node:vm");
 const { fixture, Element } = require("./manager_role_models.cjs");
 const flush = () => new Promise(setImmediate);
 
-function workspace() {
+function workspace({ initialActions } = {}) {
   const requests = [], posts = [], sources = [], parts = new Map();
   let before = 0, after = 0, reloads = 0, serial = 0;
   let context, doc, root, box, originalPreview, makeCard;
@@ -39,9 +39,10 @@ function workspace() {
   }
   function mountActions(node, actions) {
     node.focus = () => { doc.activeElement = node; };
-    node.actionForms = actions.map(({ attempt, hidden = false, disabled = false }) => {
+    node.actionForms = actions.map(({ attempt, hidden = false, disabled = false, lock }) => {
       const form = new Element(), button = new Element();
-      form.action = "/manager/42/choose_draft";
+      if (lock) form.setAttribute("data-manager-lock", "");
+      form.action = "/manager/42/" + (lock || "choose_draft");
       form.elements = { namedItem: (key) => key === "attempt" ? {value: attempt} : null };
       form.matches = (s) => s === "[data-manager-action]";
       form.closest = (s) => s === "[hidden]" && hidden ? node : null;
@@ -73,7 +74,7 @@ function workspace() {
     doc.hidden = false;
     doc.body = new Element({ dataset: { viewCareer: "1" } });
     doc.dispatchEvent = (e) => doc.send(e.type, e);
-    const initial = card("base");
+    const initial = card("base", "42", "1", { actions: initialActions });
     box = {
       dataset: { topic: "manager", refresh: "/manager/part?uid=42&career_id=1", rev: "base" },
       children: parts.get(initial.card_html).children.slice(),
@@ -90,7 +91,13 @@ function workspace() {
     const queryAll = root.querySelectorAll.bind(root);
     root.querySelectorAll = (s) => s === "form[data-manager-action]" ? box.children[0].actionForms : queryAll(s);
     const query = root.querySelector.bind(root);
-    root.querySelector = (s) => s === "#manager-current" || s === "#manager-pictures" ? box.querySelector(s) : query(s);
+    root.querySelector = (s) => {
+      if (s === "#manager-current" || s === "#manager-pictures") return box.querySelector(s);
+      if (s === "[data-manager-lock] button:enabled") {
+        return box.children[0].actionForms.find(form => form.hasAttribute("data-manager-lock"))?.querySelector("button:enabled");
+      }
+      return query(s);
+    };
     doc.children.set("[data-refresh]", box);
     doc.createRange = () => ({ createContextualFragment: (key) => parts.get(key) || { children: [] } });
     doc.addEventListener("live:before", () => before++);
@@ -191,6 +198,19 @@ if (require.main === module) (async () => {
     assert.equal(page.revision(), "next", scenario);
     assert.deepEqual(page.hooks(), [2, 2], scenario);
   }
+
+  // A focused lock button becomes its inverse in the replacement. Chromium can
+  // move focus to the body when the submitted button is disabled.
+  const locked = workspace({ initialActions: [{ lock: "unlock" }] });
+  const unlock = locked.current().actionForms[0];
+  unlock.querySelector("button").focus();
+  locked.submitForm(unlock);
+  locked.doc.activeElement = locked.doc.body;
+  locked.posts[0].reply(locked.card("unlocked", "42", "1", { actions: [{ lock: "keep" }] }));
+  await flush();
+  const keep = locked.current().actionForms[0];
+  assert.equal(keep.action, "/manager/42/keep");
+  assert.equal(locked.doc.activeElement, keep.querySelector("button"));
 
   const v = workspace();
   const appearance = v.studio.fields.appearance_prompt;

@@ -18,6 +18,7 @@ from fixtures.db.schema_v20 import (
     SCHEMA_V29,
     SCHEMA_V30,
     SCHEMA_V31,
+    SCHEMA_V38,
     normalized_sql,
 )
 from fixtures.db.v18 import install_v18, populate_v18
@@ -25,7 +26,7 @@ from fixtures.db.v18 import install_v18, populate_v18
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.persistence import club_queries, db
 
-EXPECTED_USER_VERSION = 38
+EXPECTED_USER_VERSION = 39
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -362,3 +363,27 @@ def test_v31_upgrade_captures_retention_bounds_and_keeps_foreign_keys(tmp_path):
         assert (
             upgraded.execute("SELECT pass FROM portrait_retention_backfill").fetchone()[0] == "done"
         )
+
+
+def test_v38_upgrade_keeps_existing_three_draft_jobs_and_extends_the_constraint(tmp_path):
+    path = tmp_path / "studio-draft-count.db"
+    with closing(sqlite3.connect(path)) as old:
+        old.row_factory = sqlite3.Row
+        old.executescript(SCHEMA_V38)
+        old.executescript("PRAGMA user_version=38; PRAGMA foreign_keys=ON;")
+        populate_v18(old)
+        old.execute("INSERT INTO portrait_retention_backfill VALUES (1, 'done', NULL, '{}')")
+        old.execute("UPDATE jobs SET drafts=3")
+        old.commit()
+        before = dict(old.execute("SELECT * FROM jobs").fetchone())
+
+    with closing(db.connect(path)) as upgraded:
+        assert db.schema_version(upgraded) == EXPECTED_USER_VERSION
+        assert dict(upgraded.execute("SELECT * FROM jobs").fetchone()) == before
+        assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
+        for count in (1, 2, 4, 8, None):
+            upgraded.execute("UPDATE jobs SET drafts=?", (count,))
+            assert upgraded.execute("SELECT drafts FROM jobs").fetchone()[0] == count
+        for count in (0, 5):
+            with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+                upgraded.execute("UPDATE jobs SET drafts=?", (count,))

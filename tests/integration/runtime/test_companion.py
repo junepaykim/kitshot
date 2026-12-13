@@ -2134,17 +2134,17 @@ def test_companion_finishes_studio_job_without_mask_or_publication(world, monkey
         worker.settings,
         save_file="career.fm",
     )
-    draw_drafts(conn, career.id, uid, StudioSettings("woman", "청색 재킷"), 3, worker.settings)
+    draw_drafts(conn, career.id, uid, StudioSettings("woman", "청색 재킷"), 1, worker.settings)
     with closing(Companion(worker.settings.paths.db_path, config)) as cpu:
         monkeypatch.setattr(cpu.masker, "ready", lambda: True)
         job = draw_and_wait(cpu, worker)
-        assert job.drafts == 3
+        assert job.drafts == 1
         cpu.drain()
         event = cpu.poll()
         (result,) = map(decode_outcome, event["outcomes"])
-        assert result.job.drafts == 3 and result.held == "studio" and not result.mask_queued
+        assert result.job.drafts == 1 and result.held == "studio" and not result.mask_queued
         assert not event["pack_due"] and not event["published"]
-    assert len(renderer.render_sizes) == 3
+    assert len(renderer.render_sizes) == 1
     assert tuple(
         conn.execute("SELECT is_current,held FROM images WHERE id=?", (result.image_id,)).fetchone()
     ) == (0, "studio")
