@@ -8,6 +8,7 @@ are fixed for every portrait.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
@@ -91,27 +92,53 @@ STAFF_POSITIVE = "long sleeves"
 STAFF_SPORTSWEAR = "sportswear"
 QUALITY = "masterpiece, high score, great score, absurdres"
 
+_ANIME_CONTENT_CORE = "nsfw, explicit, sensitive, nude"
+_ANIME_WOMAN_SAFETY = "nipples, underwear, swimsuit, bikini, cleavage, revealing clothes"
 CONTENT_NEGATIVE = (
-    "nsfw, explicit, questionable, sensitive, nude, nipples, underwear, lingerie, swimsuit, "
-    "bikini, cleavage, midriff, navel, see-through, suggestive, revealing clothes, large breasts"
+    f"{_ANIME_CONTENT_CORE}, {_ANIME_WOMAN_SAFETY}, lingerie, midriff, navel, see-through, "
+    "sexually suggestive, large breasts"
 )
-YOUNG_NEGATIVE = "mature female, adult, mature face, breasts"
+"""The complete shared Animagine content safeguards, with aliases removed."""
+MAN_CONTENT_NEGATIVE = "topless male, pectorals, abs, bara"
+"""The additional Animagine content safeguards for men."""
+YOUNG_NEGATIVE = "mature female, adult, breasts"
+"""Age safeguards for a woman with a youth wording or a RealVisXL subject under 18."""
 STAFF_NEGATIVE = "soccer uniform, jersey, shorts"
 STAFF_SMART_NEGATIVE = "sportswear"
-COMPOSITION_NEGATIVE = (
-    "multiple girls, 2girls, multiple views, text, watermark, signature, username, artist name"
+_ANIME_WOMAN_SUBJECT_NEGATIVE = "multiple girls, 2girls, multiple views"
+_ANIME_MAN_SUBJECT_NEGATIVE = "1girl, multiple boys, 2boys, multiple views"
+_ANIME_ARTIFACT_NEGATIVE = "text, watermark, signature"
+_ANIME_ATTRIBUTION_NEGATIVE = "username, artist name"
+_ANIME_COMPOSITION_TAIL = f"{_ANIME_ARTIFACT_NEGATIVE}, {_ANIME_ATTRIBUTION_NEGATIVE}"
+COMPOSITION_NEGATIVE = f"{_ANIME_WOMAN_SUBJECT_NEGATIVE}, {_ANIME_COMPOSITION_TAIL}"
+MAN_COMPOSITION_NEGATIVE = (
+    f"{_ANIME_MAN_SUBJECT_NEGATIVE}, multiple girls, {_ANIME_COMPOSITION_TAIL}"
 )
 # Without "cropped" (FEAT-016): every portrait is a crop, and Animagine read it against the
 # chest-up and waist-up framings it was asked for. Photo models use their own negatives.
 QUALITY_NEGATIVE = (
-    "lowres, bad anatomy, bad hands, error, missing finger, extra digits, fewer digits, "
-    "worst quality, low quality, low score, bad score, average score, blurry"
+    "worst quality, low quality, low score, bad score, average score, lowres, "
+    "bad anatomy, bad hands, error, missing finger, extra digits, fewer digits, blurry"
 )
-
-HEADSHOT_QUALITY_NEGATIVE = QUALITY_NEGATIVE.replace(
-    "fewer digits",
-    "fewer digits, close-up, extreme close-up, head out of frame, full body, wide shot",
-)
+"""Core Animagine v4.0 quality, score and anatomy negatives."""
+_ANIME_HEADSHOT_NEGATIVE = "close-up, head out of frame, full body, wide shot"
+HEADSHOT_QUALITY_NEGATIVE = f"{QUALITY_NEGATIVE}, {_ANIME_HEADSHOT_NEGATIVE}"
+"""Animagine quality and the complete headshot vocabulary before the token budget."""
+# CLIP splits these words in the fixed Animagine negative vocabulary. Separators and
+# all other words in these lists take one token each. Both cached CLIP tokenizers are
+# checked in the prompt tests. This budget never counts user-written prompt text.
+_ANIME_CLIP_SUBWORDS = {
+    "hairband": 2,
+    "hairclip": 2,
+    "lowres": 2,
+    "midriff": 3,
+    "navel": 2,
+    "pectorals": 3,
+    "suggestive": 2,
+    "tanlines": 2,
+    "watermark": 2,
+}
+_ANIME_NEGATIVE_TOKEN_LIMIT = 150
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +149,69 @@ class Prompt:
 
 def _join(*parts: str) -> str:
     return ", ".join(p for p in parts if p)
+
+
+def negative_terms(*groups: str) -> str:
+    """Join fixed comma-separated negative terms once, in priority order."""
+    return ", ".join(dict.fromkeys(term for group in groups for term in group.split(", ") if term))
+
+
+def banned_trait_terms(banned: Collection[str], *, male: bool = False) -> str:
+    traits = BANNABLE.keys() & banned
+    if male:
+        # These keys project to "petite", "tall female" and "muscular female".
+        traits -= {"short", "tall", "muscular"}
+        # Give the visually verified bans first use of the remaining photo budget.
+        ordered = sorted(traits, key=lambda t: (t not in {"freckles", "glasses"}, t))
+    else:
+        ordered = sorted(traits)
+    return _join(*(BANNABLE[t].words for t in ordered))
+
+
+def _anime_clip_tokens(text: str) -> int:
+    return sum(_ANIME_CLIP_SUBWORDS.get(word, 1) for word in re.findall(r"[a-z]+|[^a-z\s]", text))
+
+
+def anime_negative(
+    *,
+    male: bool = False,
+    headshot: bool = False,
+    skin: str = "",
+    youth: str = "",
+    wear: str = "",
+    banned: Collection[str] = (),
+    studio: bool = False,
+) -> str:
+    """Keep SDXL's pooled first chunk focused on quality, skin, subject and core safety."""
+    required = negative_terms(
+        QUALITY_NEGATIVE,
+        skin,
+        _ANIME_MAN_SUBJECT_NEGATIVE if male else _ANIME_WOMAN_SUBJECT_NEGATIVE,
+        _ANIME_CONTENT_CORE,
+        MAN_CONTENT_NEGATIVE if male else _ANIME_WOMAN_SAFETY,
+        STAFF_NEGATIVE if studio else "",
+        CONTENT_NEGATIVE,
+        wear,
+        youth,
+        banned_trait_terms(banned, male=male),
+    )
+    # A headshot with every club ban can exhaust two chunks. Spend the space left
+    # after content, age, wear and club restrictions on secondary framing and marks.
+    remaining = _ANIME_NEGATIVE_TOKEN_LIMIT - _anime_clip_tokens(
+        _join(required, _ANIME_ATTRIBUTION_NEGATIVE)
+    )
+    secondary = _join(
+        _ANIME_HEADSHOT_NEGATIVE if headshot else "",
+        "multiple girls" if male else "",
+        _ANIME_ARTIFACT_NEGATIVE,
+    )
+    kept = []
+    for term in secondary.split(", "):
+        cost = _anime_clip_tokens(term) + 1
+        if cost <= remaining:
+            kept.append(term)
+            remaining -= cost
+    return _join(required, *kept, _ANIME_ATTRIBUTION_NEGATIVE)
 
 
 def drawn_eye_shape(sheet: CharacterSheet, my_club: MyClubSettings | None = None) -> str:
@@ -217,7 +307,7 @@ def skin_tags(tone: int, mode: str, *, photo: bool = False) -> tuple[str, str]:
         tags = f"{skin_shade(tone, mode=mode)} skin"
     # Danbooru's tan co-occurs with bikini and one-piece tan lines (user, 2026-12-07).
     tanned = bool({"tan", "tanned"}.intersection(tags.replace(",", " ").split()))
-    return tags, _join("pale skin, fair skin" if dark else "", "tanlines" if tanned else "")
+    return tags, _join("pale skin" if dark else "", "tanlines" if tanned else "")
 
 
 def fallback_skin_tags(sheet: CharacterSheet) -> str:
@@ -595,8 +685,8 @@ def build_prompt(
         skin, skin_negative = skin_tags(
             sheet.skin_step, sheet.palette_mode or "faithful", photo=photo
         )
-    elif appearance and sheet.skin == "dark":
-        skin_negative = "pale skin, fair skin"
+    elif sheet.skin == "dark":
+        skin_negative = "pale skin"
 
     look = _join(
         hair,
@@ -622,14 +712,12 @@ def build_prompt(
         content,
         "studio photograph, natural skin texture" if photo else QUALITY,
     )
-    negative = _join(
-        CONTENT_NEGATIVE,
-        YOUNG_NEGATIVE if age.young else "",
-        _join(*(BANNABLE[t].words for t in sorted(banned))),
-        wear_negative,
-        COMPOSITION_NEGATIVE,
-        HEADSHOT_QUALITY_NEGATIVE if headshot else QUALITY_NEGATIVE,
-        skin_negative,
+    negative = anime_negative(
+        headshot=headshot,
+        skin=skin_negative,
+        youth=YOUNG_NEGATIVE if age.young else "",
+        wear=wear_negative,
+        banned=banned,
     )
     return Prompt(positive, negative)
 

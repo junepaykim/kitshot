@@ -43,6 +43,10 @@ GK = Kit(shirt=("yellow",), goalkeeper=True)
 MY_CLUB = MyClubSettings(banned_traits=frozenset({"freckles"}))
 
 
+def _terms(text: str) -> set[str]:
+    return set(text.split(", "))
+
+
 def test_prompt_order_matches_the_recipe() -> None:
     p = build_prompt(SHEET, "W06", KIT, "crossed", framing="varied")
     assert p.positive == (
@@ -54,7 +58,9 @@ def test_prompt_order_matches_the_recipe() -> None:
         "grey background, sportswear, soccer uniform, soccer, "
         "masterpiece, high score, great score, absurdres"
     )
-    assert p.negative == f"{CONTENT_NEGATIVE}, {COMPOSITION_NEGATIVE}, {QUALITY_NEGATIVE}"
+    assert _terms(
+        f"{CONTENT_NEGATIVE}, {COMPOSITION_NEGATIVE}, {QUALITY_NEGATIVE}, pale skin"
+    ) == _terms(p.negative)
 
 
 @pytest.mark.parametrize("wording", sorted(WORDINGS))
@@ -67,7 +73,7 @@ def test_content_terms_are_always_there(wording: str, pose: str, framing: str) -
             assert p.positive.startswith("1girl, safe, solo, ")
             assert CONTENT_POSITIVE in p.positive
             assert p.positive.endswith(QUALITY)
-            assert p.negative.startswith(CONTENT_NEGATIVE)
+            assert _terms(CONTENT_NEGATIVE) <= _terms(p.negative)
             young = YOUNG_NEGATIVE in p.negative
             assert young == WORDINGS[wording].young
 
@@ -78,7 +84,7 @@ def test_young_wordings_are_w01_to_w05() -> None:
     for adult in ("W06", "W10", "W11", "W12"):
         assert YOUNG_NEGATIVE not in build_prompt(SHEET, adult, KIT, "v").negative
     p = build_prompt(SHEET, "W01", KIT, "v")
-    assert p.negative.startswith(f"{CONTENT_NEGATIVE}, {YOUNG_NEGATIVE}, ")
+    assert _terms(YOUNG_NEGATIVE) <= _terms(p.negative)
 
 
 def test_negative_has_no_logo_or_lettering_terms() -> None:
@@ -98,19 +104,20 @@ def test_my_club_bans_freckles() -> None:
     mine = build_prompt(SHEET, "W07", KIT, "v", MY_CLUB)
     assert "freckles" in elsewhere.positive and "freckles" not in elsewhere.negative
     assert "freckles" not in mine.positive
-    # Banned traits sit after the content and young terms, before composition.
-    assert (
-        mine.negative == f"{CONTENT_NEGATIVE}, freckles, {COMPOSITION_NEGATIVE}, {QUALITY_NEGATIVE}"
-    )
+    assert _terms(mine.negative) == _terms(elsewhere.negative) | {"freckles"}
     # Other traits are unaffected.
     assert "dark skin, dark-skinned female" in mine.positive
     assert "hairband" in mine.positive
 
 
-def test_banned_trait_order_with_a_young_wording() -> None:
+def test_banned_traits_and_young_negative_work_together() -> None:
     mc = MyClubSettings(banned_traits=frozenset({"freckles", "glasses"}))
     p = build_prompt(SHEET, "W02", KIT, "v", mc)
-    assert p.negative == f"{CONTENT_NEGATIVE}, {YOUNG_NEGATIVE}, freckles, glasses, {COMPOSITION_NEGATIVE}, {QUALITY_NEGATIVE}"  # fmt: skip
+    assert _terms(p.negative) == _terms(build_prompt(SHEET, "W02", KIT, "v").negative) | {
+        "freckles",
+        "glasses",
+    }
+    assert _terms(YOUNG_NEGATIVE) <= _terms(p.negative)
 
 
 def test_banned_trait_the_sheet_lacks_still_goes_to_the_negative() -> None:
@@ -175,9 +182,7 @@ def test_muscular_is_banned_at_my_club_only() -> None:
     mine = build_prompt(sheet, "W08", KIT, "v", mc)
     assert "muscular female" in elsewhere.positive and "muscular" not in elsewhere.negative
     assert "muscular" not in mine.positive
-    assert mine.negative == (
-        f"{CONTENT_NEGATIVE}, freckles, muscular female, {COMPOSITION_NEGATIVE}, {QUALITY_NEGATIVE}"
-    )
+    assert _terms(mine.negative) == _terms(elsewhere.negative) | {"freckles", "muscular female"}
     # Every player at my club carries the ban, whatever their build.
     assert "muscular female" in build_prompt(SHEET, "W08", KIT, "v", mc).negative
 
@@ -186,12 +191,12 @@ def test_fm_skin_depth_at_my_club_matches_the_sheet() -> None:
     sheet = replace(SHEET, skin_tone=12, hair_shade="copper auburn")
     normal = build_prompt(sheet, "W07", KIT, "crossed")
     assert "dark skin, medium warm brown skin" in normal.positive
-    assert "pale skin, fair skin" in normal.negative
+    assert "pale skin" in _terms(normal.negative) and "fair skin" not in _terms(normal.negative)
     assert "brown hair, copper auburn hair" in normal.positive
 
     mine = build_prompt(sheet, "W07", KIT, "crossed", MY_CLUB)
     assert "dark skin, medium warm brown skin" in mine.positive
-    assert "pale skin, fair skin" in mine.negative
+    assert "pale skin" in _terms(mine.negative) and "fair skin" not in _terms(mine.negative)
 
 
 def test_anime_hair_wording_keeps_the_individual_dark_blonde_and_copper_variants() -> None:
@@ -222,7 +227,7 @@ def test_stylized_skin_in_final_tags_respects_all_source_bands(tone: int) -> Non
             assert all("fair" not in t and "pale" not in t for t in terms if "skin" in t)
         if sheet.skin_step >= 12:
             assert {"dark skin"} <= terms
-            assert {"pale skin", "fair skin"} <= set(p.negative.split(", "))
+            assert "pale skin" in _terms(p.negative) and "fair skin" not in _terms(p.negative)
 
 
 def test_composed_tags_use_painted_swatch_and_all_semantic_axes_once() -> None:

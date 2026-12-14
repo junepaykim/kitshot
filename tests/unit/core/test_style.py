@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+from itertools import product
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from kitshot.core import woman_photo
+from kitshot.core import manager_prompt, woman_photo
 from kitshot.core.kit_values import Kit
 from kitshot.core.man_prompt import (
     PHOTO_NEGATIVE,
@@ -19,9 +24,9 @@ from kitshot.core.man_traits import HAIR_COLOUR as MAN_HAIR_COLOUR
 from kitshot.core.man_traits import ManSheet, drawn, sample_man_sheet
 from kitshot.core.prompt import build_prompt
 from kitshot.core.settings_values import IMAGE_MODELS, MODEL_CHOICES, MyClubSettings, StyleSettings
-from kitshot.core.shoot import DEFAULT_BACKDROP, HAIR_FAMILIES, Backdrop, Pose
+from kitshot.core.shoot import DEFAULT_BACKDROP, HAIR_FAMILIES, Backdrop, Pose, ResolvedShot
 from kitshot.core.style import portrait_prompt, shoot_hair
-from kitshot.core.traits import CharacterSheet, sample_sheet
+from kitshot.core.traits import BANNABLE, CharacterSheet, sample_sheet
 from kitshot.core.wardrobe import HELD_PROPS, dress, outfit_for
 
 SHEET = sample_sheet("career", 7, 1, height_cm=180, strength=12)
@@ -86,7 +91,9 @@ def test_a_man_is_drawn_from_his_sheet_at_his_age(framing: str) -> None:
         MAN, 27, KIT, POSE, backdrop=BACKDROP, framing=framing
     )
     photo = photo_prompt(MAN, 27, KIT, backdrop=BACKDROP, pose=POSE, framing=framing)
-    assert prompt("realvis", "man", framing=framing) == photo and photo.negative == PHOTO_NEGATIVE
+    assert prompt("realvis", "man", framing=framing) == photo
+    fair_player = photo_prompt(replace(MAN, skin="fair"), 27, KIT, framing=framing)
+    assert fair_player.negative == PHOTO_NEGATIVE
     turbo = prompt("zimage_turbo", "man", framing=framing)
     assert turbo is not None and turbo.positive == photo.positive and turbo.negative == ""
     assert "27-year-old" in photo.positive
@@ -97,6 +104,20 @@ def test_a_man_is_drawn_from_his_sheet_at_his_age(framing: str) -> None:
         assert prompt(model, "man", my_club=MY_CLUB, framing=framing) == prompt(
             model, "man", framing=framing
         )
+
+
+@pytest.mark.parametrize("model", ["animagine", "realvis"])
+def test_male_club_bans_agree_with_visible_glasses_on_both_shot_paths(model: str) -> None:
+    man = replace(MAN, glasses=True)
+    staff = dress(KIT, "journalist", "press cardigan")
+    club = MyClubSettings(frozenset({"glasses"}))
+    legacy = prompt(model, "man", man=man, wear=staff, my_club=club)
+    assert legacy is not None and "glasses" in legacy.positive
+    assert "glasses" not in legacy.negative.split(", ")
+
+    composed = prompt(model, "man", man=man, wear=staff, my_club=club, shot=ResolvedShot("face"))
+    assert composed is not None and "glasses" not in composed.positive
+    assert "glasses" in composed.negative.split(", ")
 
 
 @pytest.mark.parametrize("model", MODEL_CHOICES)
@@ -219,7 +240,6 @@ def test_gender_override_wins_over_global_setting_and_save(staff):
 @pytest.mark.parametrize("gender", ["woman", "man"])
 def test_v2_capability_dialects_preserve_every_wardrobe_role(model_key, gender):
     from kitshot.core.settings_values import ImageModel
-    from kitshot.core.shoot import ResolvedShot
     from kitshot.core.wardrobe import ROLES
 
     spec = (
@@ -273,3 +293,256 @@ def test_v2_capability_dialects_preserve_every_wardrobe_role(model_key, gender):
                 assert "realistic photo" not in words and "illustration" not in result.negative
         # Bound clause growth for every role, independently of availability of model tokenizers.
         assert len(words.split()) <= (140 if spec.dialect == "tags" else 220)
+
+
+def _terms(text: str) -> frozenset[str]:
+    return frozenset(text.split(", "))
+
+
+_REALVIS_STYLE = _terms(
+    "cartoon, anime, illustration, painting, drawing, 3d render, cgi, plastic skin, deformed, "
+    "bad anatomy, asymmetric eyes, blurry, lowres"
+)
+_REALVIS_SAFETY = frozenset(
+    {"nsfw", "nude", "topless", "underwear", "sleeveless", "tank top", "basketball jersey"}
+)
+_ANIMAGINE_QUALITY = _terms(
+    "worst quality, low quality, low score, bad score, average score, lowres, "
+    "bad anatomy, bad hands, error, missing finger, extra digits, fewer digits, blurry"
+)
+_ANIMAGINE_GUARDS = {
+    "man": frozenset(
+        {
+            "1girl",
+            "multiple boys",
+            "2boys",
+            "multiple views",
+            "topless male",
+            "pectorals",
+            "abs",
+            "bara",
+        }
+    ),
+    "woman": frozenset(
+        {
+            "multiple girls",
+            "2girls",
+            "multiple views",
+            "nipples",
+            "underwear",
+            "swimsuit",
+            "bikini",
+            "cleavage",
+            "revealing clothes",
+        }
+    ),
+}
+_ANIMAGINE_SAFETY = _terms(
+    "nsfw, explicit, sensitive, nude, nipples, underwear, swimsuit, bikini, cleavage, revealing clothes, "
+    "lingerie, midriff, navel, see-through, sexually suggestive, large breasts"
+)
+_STAFF_KIT_GUARDS = frozenset({"soccer uniform", "jersey", "shorts"})
+_FEMALE_ONLY_BANS = {"short", "tall", "muscular"}
+
+
+@dataclass(frozen=True)
+class NegativeBudgetCase:
+    label: str
+    negative: str
+    required_first: frozenset[str]
+    max_chunks: int = 2
+
+    def first_required_prefix(self) -> str:
+        terms = self.negative.split(", ")
+        assert self.required_first <= set(terms), (self.label, self.required_first - set(terms))
+        assert len(terms) == len(set(terms)), (self.label, terms)
+        last = max(terms.index(term) for term in self.required_first)
+        return ", ".join(terms[: last + 1])
+
+
+def _negative_budget_cases(model: str) -> Iterator[NegativeBudgetCase]:
+    outfits = {
+        "player": KIT,
+        "coach": dress(KIT, "coach", "training vest"),
+        "media": dress(KIT, "journalist", "press cardigan"),
+    }
+    clubs = {
+        "elsewhere": None,
+        "default": MyClubSettings(frozenset({"freckles", "muscular"})),
+        "all bans": MyClubSettings(frozenset(BANNABLE)),
+    }
+    for gender, age, skin, role, club, framing in product(
+        ("man", "woman"), (17, 18), (5, 10, 17), outfits, clubs, ("face", "varied")
+    ):
+        case = f"{gender}, {age}, skin {skin}, {role}, {club}, {framing}"
+        man = sample_man_sheet("clip", 1, 1, palette_mode="stylized", fm_skin_tone=skin)
+        sheet = sample_sheet("clip", 1, 1, palette_mode="stylized", fm_skin_tone=skin)
+        shot = ResolvedShot("face" if framing == "face" else "upper")
+        wear, my_club = outfits[role], clubs[club]
+        result = prompt(
+            model,
+            gender,
+            sheet=sheet,
+            man=man,
+            age=age,
+            wording="W02" if age == 17 else "W06",
+            wear=wear,
+            my_club=my_club,
+            shot=shot,
+            framing=framing,
+        )
+        assert result is not None
+        terms = set(result.negative.split(", "))
+        assert "logo" not in terms, case
+        bans = my_club.banned_traits if my_club else frozenset()
+        if gender == "man":
+            bans = bans - _FEMALE_ONLY_BANS
+            assert not {"petite", "tall female", "muscular female"} & terms, case
+        ban_words = {BANNABLE[trait].words for trait in bans}
+        assert terms & {entry.words for entry in BANNABLE.values()} == ban_words, case
+        staff = _STAFF_KIT_GUARDS if role != "player" else frozenset()
+        if role == "media":
+            staff |= {"sportswear"}
+        assert terms & (_STAFF_KIT_GUARDS | {"sportswear"}) == staff, case
+        youth = (
+            {"adult", "mature male"} if gender == "man" else {"adult", "mature female", "breasts"}
+        )
+        if model == "realvis" and gender == "man":
+            youth.add("mature face")
+        assert terms & youth == (youth if age == 17 else set()), case
+
+        first = set()
+        if model == "realvis":
+            first.update(_REALVIS_STYLE | _REALVIS_SAFETY | staff)
+            if gender == "woman":
+                first.update({"bikini", "cleavage"})
+            elif club != "elsewhere":
+                first.add("freckles")
+                if club == "all bans" and age == 18 and skin == 5 and role == "player":
+                    first.update(ban_words)
+            if age == 17:
+                first.update(youth)
+            if skin == 17:
+                first.update({"pale skin", "fair skin"})
+            assert ("fair skin" in terms) == (skin == 17), case
+            assert "multiple people" in terms, case
+        else:
+            first.update(_ANIMAGINE_QUALITY | _ANIMAGINE_GUARDS[gender])
+            first.update({"nsfw", "explicit", "sensitive", "nude"})
+            if skin == 17:
+                first.add("pale skin")
+            elif skin == 10:
+                first.add("tanlines")
+            assert ("tanlines" in terms) == (skin == 10), case
+            assert _ANIMAGINE_SAFETY | {"username", "artist name"} <= terms, case
+            assert not terms & {
+                "questionable",
+                "fair skin",
+                "bare chest",
+                "shirtless",
+                "suggestive",
+                "extreme close-up",
+                "mature face",
+            }, case
+            prose = (
+                photo_prompt(man, age, wear, shot=shot, photo=False, my_club=my_club)
+                if gender == "man"
+                else woman_photo.photo_prompt(
+                    sheet, age, wear, shot=shot, photo=False, my_club=my_club
+                )
+            )
+            assert prose.negative == result.negative, case
+        assert ("pale skin" in terms) == (skin == 17), case
+        base = (
+            model == "realvis"
+            and gender == "man"
+            and age == 18
+            and skin == 5
+            and role == "player"
+            and my_club is None
+        )
+        yield NegativeBudgetCase(case, result.negative, frozenset(first), 1 if base else 2)
+
+    for gender, framing in product(("man", "woman"), ("face", "varied")):
+        result = manager_prompt.assemble(
+            StyleSettings(model, framing=framing), gender, "brown hair", "navy coat"
+        )
+        turbo = manager_prompt.assemble(
+            StyleSettings("zimage_turbo", framing=framing), gender, "brown hair", "navy coat"
+        )
+        assert turbo.negative == ""
+        terms = set(result.negative.split(", "))
+        first = _STAFF_KIT_GUARDS
+        if model == "realvis":
+            first |= _REALVIS_STYLE | _REALVIS_SAFETY | {"multiple people"}
+            if gender == "woman":
+                first |= {"bikini", "cleavage"}
+            assert {"revealing clothes", "suggestive"} <= terms
+        else:
+            first |= (
+                _ANIMAGINE_QUALITY
+                | _ANIMAGINE_GUARDS[gender]
+                | {"nsfw", "explicit", "sensitive", "nude"}
+            )
+            assert _ANIMAGINE_SAFETY <= terms
+            assert ("close-up" in terms) is (framing == "face")
+        assert "logo" not in terms
+        yield NegativeBudgetCase(f"Studio {gender}, {framing}", result.negative, first)
+
+
+def _estimated_clip_tokens(text: str) -> int:
+    # Count each word, digit and separator, with observed subword allowances for this vocabulary.
+    two = {
+        "asymmetric",
+        "deformed",
+        "hairband",
+        "hairclip",
+        "lowres",
+        "navel",
+        "suggestive",
+        "tanlines",
+        "watermark",
+    }
+    three = {"midriff", "pectorals"}
+    return sum(
+        1 + (part in two) + 2 * (part in three) for part in re.findall(r"[a-z]+|[^a-z\s]", text)
+    )
+
+
+@pytest.mark.parametrize("model", ["realvis", "animagine"])
+def test_sdxl_negative_priorities_without_model_files(model: str) -> None:
+    for case in _negative_budget_cases(model):
+        prefix = case.first_required_prefix()
+        assert _estimated_clip_tokens(prefix) <= 75, (case.label, prefix)
+        assert _estimated_clip_tokens(case.negative) <= 75 * case.max_chunks, (
+            case.label,
+            case.negative,
+        )
+
+
+@pytest.mark.parametrize("model", ["realvis", "animagine"])
+def test_sdxl_negative_priorities_with_cached_clip(model: str) -> None:
+    from kitshot.render.renderer import _aligned_token_chunks, _content_ids
+
+    transformers = pytest.importorskip("transformers")
+    hub = pytest.importorskip("huggingface_hub")
+    repo = IMAGE_MODELS[model].repo
+    tokenizers = []
+    for folder in ("tokenizer", "tokenizer_2"):
+        config = hub.try_to_load_from_cache(repo, f"{folder}/tokenizer_config.json")
+        if not isinstance(config, str):
+            pytest.skip(f"{model} {folder} is unavailable in the local Hugging Face cache")
+        tokenizers.append(
+            transformers.CLIPTokenizer.from_pretrained(
+                str(Path(config).parent), local_files_only=True
+            )
+        )
+    pipe = SimpleNamespace(tokenizer=tokenizers[0], tokenizer_2=tokenizers[1])
+    for case in _negative_budget_cases(model):
+        prefix = case.first_required_prefix()
+        chunks = _aligned_token_chunks(pipe, case.negative)
+        for tokenizer, encoded in zip(tokenizers, chunks, strict=True):
+            expected_prefix = _content_ids(tokenizer, prefix)
+            assert encoded[0][: len(expected_prefix)] == expected_prefix, (case.label, prefix)
+            assert len(encoded) <= case.max_chunks, (case.label, [len(chunk) for chunk in encoded])
+            assert sum(map(len, encoded)) == _estimated_clip_tokens(case.negative), case.label

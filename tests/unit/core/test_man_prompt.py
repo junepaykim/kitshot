@@ -12,6 +12,7 @@ from kitshot.core.kit_values import Kit
 from kitshot.core.man_prompt import (
     ADULT_FROM_AGE,
     BOY_NEGATIVE,
+    DARK_SKIN_NEGATIVE,
     MAN_COMPOSITION_NEGATIVE,
     MAN_CONTENT_NEGATIVE,
     MAN_SUBJECT,
@@ -31,7 +32,7 @@ from kitshot.core.man_prompt import (
 )
 from kitshot.core.man_traits import LOOKS as MAN_LOOKS
 from kitshot.core.man_traits import ManSheet, ManSheetV2, sample_man_sheet
-from kitshot.core.prompt import CONTENT_NEGATIVE, CONTENT_POSITIVE, QUALITY
+from kitshot.core.prompt import CONTENT_NEGATIVE, CONTENT_POSITIVE, QUALITY, content_terms
 from kitshot.core.settings_values import MyClubSettings
 from kitshot.core.shoot import LOOKS as KIT_LOOKS
 from kitshot.core.shoot import Backdrop, KitLook, Pose, ResolvedShot
@@ -53,7 +54,7 @@ SHEET = ManSheet(
 HOME = Kit(shirt=("red", "white"), pattern="stripes", shorts="black", trim="navy")
 KEEPER = Kit(shirt=("green",), goalkeeper=True)
 APPROVED_PHOTO_CONTENT = (
-    "nsfw", "nude", "naked", "shirtless", "bare chest", "topless", "underwear", "swimwear",
+    "nsfw", "nude", "shirtless", "topless", "underwear", "swimwear",
     "revealing clothes", "suggestive",
 )  # fmt: skip
 SHOWS_SKIN = (
@@ -81,13 +82,13 @@ def test_photo_prompt_follows_the_measured_template() -> None:
         "even lighting, sharp focus, natural skin texture, realistic photo. He is the only "
         "person in the picture."
     )
-    assert p.negative == PHOTO_NEGATIVE
+    assert set(terms(p.negative)) == set(terms(PHOTO_NEGATIVE)) | set(terms(DARK_SKIN_NEGATIVE))
 
 
-def test_photo_negative_preserves_the_approved_prefix_and_discourages_sleeveless_shirts() -> None:
+def test_photo_negative_preserves_content_and_discourages_sleeveless_shirts() -> None:
     content = (*APPROVED_PHOTO_CONTENT, "sleeveless", "tank top", "basketball jersey")
-    assert terms(PHOTO_NEGATIVE)[: len(content)] == list(content)
-    assert "logo" not in PHOTO_NEGATIVE  # kit logos are accepted (decisions, 2026-11-10)
+    assert set(content) <= set(terms(PHOTO_NEGATIVE))
+    assert not {"naked", "bare chest", "two people", "logo"}.intersection(terms(PHOTO_NEGATIVE))
 
 
 @pytest.mark.parametrize("age", [15, 16, 17, 18, 24, 35, 52, 70])
@@ -97,7 +98,12 @@ def test_every_photo_states_the_clothing_and_one_person(age: int) -> None:
         for wear in (KitLook(HOME, "track jacket"), outfit_for(HOME, "coach", age, uid, 1)):
             p = photo_prompt(s, age, wear, backdrop=Backdrop("gradient", ("blue",)))
             assert ", fully clothed." in p.positive and p.positive.endswith(ONLY_PERSON)
-            assert f" {age}-year-old " in p.positive and p.negative == PHOTO_NEGATIVE
+            assert f" {age}-year-old " in p.positive
+            negative = set(terms(p.negative))
+            assert set(terms(PHOTO_NEGATIVE)) <= negative
+            assert (set(terms(BOY_NEGATIVE)) <= negative) == (age < ADULT_FROM_AGE)
+            if wear_negative := content_terms(wear)[1]:
+                assert set(terms(wear_negative)) <= negative
             assert not re.search(r"\b(woman|girl|female|she|her)\b", p.positive, re.IGNORECASE)
             assert len(p.positive.split()) < 130  # well under Z-Image-Turbo's 512 tokens
 
@@ -249,8 +255,8 @@ def test_anime_negative_keeps_every_content_term_and_adds_the_mens(age: int) -> 
             assert term in negative, term
         for term in terms(MAN_COMPOSITION_NEGATIVE):
             assert term in negative, term
-        young = all(t in negative for t in terms(BOY_NEGATIVE))
-        assert young is (age < ADULT_FROM_AGE)
+        assert ({"adult", "mature male"} <= set(negative)) is (age < ADULT_FROM_AGE)
+        assert "mature face" not in negative
         assert p.positive.startswith(f"{MAN_SUBJECT}, {anime_age_words(age)}, ")
         assert p.positive.endswith(QUALITY)
         assert not re.search(r"\b(1girl|girl|woman|female)\b", p.positive)
@@ -386,13 +392,15 @@ def test_v2_male_skin_uses_one_catalog_projection_in_both_dialects(tone: int) ->
         assert terms(tags.positive).count(token) == 1
     assert ("pale skin" in terms(tags.positive)) == (tone <= 1)
     assert ("lightly tanned skin" in tags.positive) == (tone in (8, 9))
-    assert ("pale skin, fair skin" in tags.negative) == (tone >= 12)
+    assert ("pale skin" in terms(tags.negative)) == (tone >= 12)
+    assert "fair skin" not in terms(tags.negative)
     if 2 <= tone <= 7:
         assert "fair skin" not in tags.positive
     for photo, sentence in ((True, expected.photo), (False, expected.illustration)):
         prose = photo_prompt(man, 35, HOME, shot=OFF_CAMERA, photo=photo)
         assert sentence in prose.positive
-        assert ("pale skin, fair skin" in prose.negative) == (not photo and tone >= 12)
+        assert ("pale skin" in terms(prose.negative)) == (tone >= 12)
+        assert ("fair skin" in terms(prose.negative)) == (photo and tone >= 12)
 
 
 @pytest.mark.parametrize(
@@ -403,7 +411,8 @@ def test_illustration_skin_negative_uses_fallback_when_fm_tone_is_missing(
 ) -> None:
     man = replace(SHEET, skin=skin)
     prose = photo_prompt(man, 35, HOME, shot=OFF_CAMERA, photo=False)
-    assert ("pale skin, fair skin" in prose.negative) == dark
+    assert ("pale skin" in terms(prose.negative)) == dark
+    assert "fair skin" not in terms(prose.negative)
 
 
 @pytest.mark.parametrize("mode", ["faithful", "stylized", "free"])

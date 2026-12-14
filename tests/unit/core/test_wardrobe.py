@@ -374,7 +374,7 @@ def test_staff_prompts_keep_the_content_rule(wording: str) -> None:
             assert p.positive.endswith(QUALITY)
             assert STAFF_POSITIVE in p.positive
             assert CONTENT_POSITIVE not in p.positive and "soccer" not in p.positive
-            assert p.negative.startswith(CONTENT_NEGATIVE)
+            assert set(CONTENT_NEGATIVE.split(", ")) <= set(p.negative.split(", "))
             assert STAFF_NEGATIVE in p.negative
             assert (YOUNG_NEGATIVE in p.negative) == WORDINGS[wording].young
             # Sportswear is asked for in club sportswear and kept out of smart wear.
@@ -402,7 +402,9 @@ def test_staff_prompt_order(framing: str, composition: str, props_and_pose: str)
         f"{props_and_pose}serious, closed mouth, simple background, grey background, long sleeves, "
         "masterpiece, high score, great score, absurdres"
     )
-    assert f"{CONTENT_NEGATIVE}, {STAFF_NEGATIVE}, sportswear, multiple girls" in p.negative
+    assert set(
+        f"{CONTENT_NEGATIVE}, {STAFF_NEGATIVE}, sportswear, multiple girls".split(", ")
+    ) <= set(p.negative.split(", "))
 
 
 def test_quality_check_ranks_on_the_outfit() -> None:
@@ -494,7 +496,7 @@ def test_media_prompts_keep_the_content_rule() -> None:
             p = build_prompt(SHEET, wording, outfit, media_pose(outfit, seed, 1))
             assert p.positive.startswith("1girl, safe, solo, ")
             assert STAFF_POSITIVE in p.positive and STAFF_NEGATIVE in p.negative
-            assert p.negative.startswith(CONTENT_NEGATIVE)
+            assert set(CONTENT_NEGATIVE.split(", ")) <= set(p.negative.split(", "))
             assert "soccer" not in p.positive and ", ," not in p.positive
 
 

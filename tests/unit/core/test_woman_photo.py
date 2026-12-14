@@ -1,6 +1,6 @@
 """Women's photo prompts in sentences (user, 2026-12-01). The content-rule tests here guard
-AGENTS.md hard rule 3: every term of the women's content negative, "fully clothed" and one
-person, and the young-look negative under 18."""
+AGENTS.md hard rule 3: the women's content safeguards, "fully clothed" and one person,
+and the young-look negative under 18."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import pytest
 
 from kitshot.core import traits
 from kitshot.core.kit_values import Kit
-from kitshot.core.man_prompt import PHOTO_CONTENT_NEGATIVE
 from kitshot.core.prompt import CONTENT_NEGATIVE, STAFF_NEGATIVE, YOUNG_NEGATIVE
 from kitshot.core.settings_values import MyClubSettings
 from kitshot.core.shoot import Backdrop, KitLook, Pose, ResolvedShot
@@ -72,15 +71,20 @@ def test_she_is_drawn_at_her_age_in_years_in_sentences() -> None:
 
 
 def test_every_negative_keeps_the_content_terms() -> None:
-    assert {"sleeveless", "tank top", "basketball jersey"} <= terms(PHOTO_WOMAN_CONTENT_NEGATIVE)
-    assert PHOTO_WOMAN_CONTENT_NEGATIVE.startswith(PHOTO_CONTENT_NEGATIVE + ", ")
-    assert "logo" not in PHOTO_WOMAN_CONTENT_NEGATIVE
+    safeguards = terms(
+        "nsfw, explicit, nude, topless, underwear, swimsuit, bikini, cleavage, revealing clothes, "
+        "sleeveless, tank top, basketball jersey, nipples, lingerie, midriff, navel, see-through, "
+        "suggestive, large breasts"
+    )
+    aliases = terms(
+        "naked, swimwear, shirtless, bare chest, two people, questionable, sensitive, logo"
+    )
+    assert terms(PHOTO_WOMAN_CONTENT_NEGATIVE) == safeguards
     for wear in (HOME, KitLook(HOME, "open jacket"), dress(HOME, "manager", "suit and tie")):
         for age in (16, 22, 64):
             negative = terms(photo_prompt(SHEET, age, wear, my_club=MY_CLUB).negative)
-            assert terms(CONTENT_NEGATIVE) <= negative
-            assert terms(PHOTO_CONTENT_NEGATIVE) <= negative
-            assert {"multiple people", "two people", "anime"} <= negative
+            assert safeguards | {"multiple people", "anime"} <= negative
+            assert not negative & aliases
 
 
 def test_under_18_she_is_a_girl_with_the_young_negative() -> None:
@@ -215,9 +219,9 @@ def test_expanded_woman_shares_identity_shot_content_and_wardrobe(photo: bool) -
     assert p.positive.count("microphone") == 1
     assert "realistic photo" in p.positive if photo else "illustration" in p.positive
     assert ("anime" in terms(p.negative)) == photo
-    assert {"pale skin", "fair skin"} | terms(YOUNG_NEGATIVE) | terms(CONTENT_NEGATIVE) <= terms(
-        p.negative
-    )
+    content = PHOTO_WOMAN_CONTENT_NEGATIVE if photo else CONTENT_NEGATIVE
+    assert {"pale skin"} | terms(YOUNG_NEGATIVE) | terms(content) <= terms(p.negative)
+    assert ("fair skin" in terms(p.negative)) is photo
     for excluded in (
         "Pose:",
         "looking at viewer",

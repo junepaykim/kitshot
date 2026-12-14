@@ -22,14 +22,15 @@ from kitshot.core.man_traits import (
     drawn,
 )
 from kitshot.core.prompt import (
-    CONTENT_NEGATIVE,
-    HEADSHOT_QUALITY_NEGATIVE,
+    MAN_COMPOSITION_NEGATIVE,  # noqa: F401 - re-export for callers
+    MAN_CONTENT_NEGATIVE,  # noqa: F401 - re-export for callers
     QUALITY,
-    QUALITY_NEGATIVE,
     RATING,
     ROLE_NOUNS,
     Prompt,
     Wear,
+    anime_negative,
+    banned_trait_terms,
     clothing_tags,
     content_terms,
     drawn_appearance,
@@ -40,6 +41,7 @@ from kitshot.core.prompt import (
     grounded_features,
     hair_sentence_parts,
     hair_tags,
+    negative_terms,
     pose_words,
     resolved_pose,
     role_words,
@@ -55,14 +57,9 @@ from kitshot.core.wardrobe import HELD_PROPS, Outfit, accent_colour
 # --- Animagine ---------------------------------------------------------------------------------
 
 MAN_SUBJECT = f"1boy, {RATING}, solo, male focus"
-MAN_CONTENT_NEGATIVE = "shirtless, topless male, bare chest, pectorals, abs, bara"
-"""Added to every term of prompt.CONTENT_NEGATIVE for a man (user, 2026-11-20)."""
-BOY_NEGATIVE = "adult, mature male, mature face"
-"""Under ADULT_FROM_AGE: part of the content rule, as prompt.YOUNG_NEGATIVE is for girls."""
-MAN_COMPOSITION_NEGATIVE = (
-    "1girl, multiple girls, multiple boys, 2boys, multiple views, text, watermark, signature, "
-    "username, artist name"
-)
+_ANIME_BOY_NEGATIVE = "adult, mature male"
+BOY_NEGATIVE = f"{_ANIME_BOY_NEGATIVE}, mature face"
+"""RealVisXL's age safeguards below ADULT_FROM_AGE. Animagine omits the mature face alias."""
 ADULT_FROM_AGE = 18
 DARK_SKIN_KEYS = ("brown", "dark brown", "deep")
 DARK_SKIN_NEGATIVE = "pale skin, fair skin"
@@ -129,16 +126,15 @@ def anime_prompt(
     now = drawn(sheet, age)
     banned = my_club.banned_traits if my_club and shot is not None else ()
     skin = SKIN[sheet.skin].anime
-    skin_negative = ""
+    skin_negative = "pale skin" if sheet.skin in DARK_SKIN_KEYS else ""
     if sheet.skin_step is not None:
+        projected_skin, skin_negative = skin_tags(
+            sheet.skin_step, sheet.palette_mode or "faithful", photo=photo
+        )
         if shot is None and sheet.appearance is None:
             skin = _join(skin, f"{skin_shade(sheet.skin_step)} skin")
         else:
-            skin, skin_negative = skin_tags(
-                sheet.skin_step, sheet.palette_mode or "faithful", photo=photo
-            )
-    elif shot and sheet.skin in DARK_SKIN_KEYS:
-        skin_negative = DARK_SKIN_NEGATIVE
+            skin = projected_skin
 
     if appearance := sheet.appearance:
         grounded = grounded_features(photo=photo, male=True, mode=appearance.palette_mode)
@@ -197,33 +193,59 @@ def anime_prompt(
         content,
         "studio photograph, natural skin texture" if photo else QUALITY,
     )
-    negative = _join(
-        CONTENT_NEGATIVE,
-        MAN_CONTENT_NEGATIVE,
-        BOY_NEGATIVE if age < ADULT_FROM_AGE else "",
-        wear_negative,
-        MAN_COMPOSITION_NEGATIVE,
-        HEADSHOT_QUALITY_NEGATIVE if headshot else QUALITY_NEGATIVE,
-        skin_negative,
+    negative = anime_negative(
+        male=True,
+        headshot=headshot,
+        skin=skin_negative,
+        youth=_ANIME_BOY_NEGATIVE if age < ADULT_FROM_AGE else "",
+        wear=wear_negative,
+        banned=banned,
     )
     return Prompt(positive, negative)
 
 
 # --- Photo -------------------------------------------------------------------------------------
 
-PHOTO_CONTENT_NEGATIVE = (
-    "nsfw, nude, naked, shirtless, bare chest, topless, underwear, swimwear, revealing clothes, "
-    "suggestive, sleeveless, tank top, basketball jersey"
-)
-"""RealVisXL's content negative from run `realistic`, approved for men (user, 2026-11-20)."""
-PHOTO_COMPOSITION_NEGATIVE = "multiple people, two people, text, watermark, signature, frame"
-"""Run `realistic`'s, without "logo": kit logos and lettering are accepted (2026-11-10)."""
+PHOTO_CORE_NEGATIVE = "nsfw, nude, topless, underwear, sleeveless, tank top, basketball jersey"
+_PHOTO_MAN_SAFETY_TAIL = "shirtless, swimwear, revealing clothes, suggestive"
+PHOTO_CONTENT_NEGATIVE = f"{PHOTO_CORE_NEGATIVE}, {_PHOTO_MAN_SAFETY_TAIL}"
+"""The complete RealVisXL men's content safeguards, with strict synonyms removed."""
+_PHOTO_SUBJECT_NEGATIVE = "multiple people"
+_PHOTO_ARTIFACT_NEGATIVE = "text, watermark, signature, frame"
+PHOTO_COMPOSITION_NEGATIVE = f"{_PHOTO_SUBJECT_NEGATIVE}, {_PHOTO_ARTIFACT_NEGATIVE}"
+"""Kit logos and lettering are accepted (2026-11-10)."""
 PHOTO_STYLE_NEGATIVE = (
     "cartoon, anime, illustration, painting, drawing, 3d render, cgi, plastic skin, deformed, "
     "bad anatomy, asymmetric eyes, blurry, lowres"
 )
-PHOTO_NEGATIVE = _join(PHOTO_CONTENT_NEGATIVE, PHOTO_COMPOSITION_NEGATIVE, PHOTO_STYLE_NEGATIVE)
-"""Z-Image-Turbo draws without guidance and ignores it; RealVisXL uses it."""
+
+
+def photo_negative(
+    *,
+    youth: str = "",
+    dark: bool = False,
+    wear: str = "",
+    bans: str = "",
+    extra_core: str = "",
+    safety_tail: str = _PHOTO_MAN_SAFETY_TAIL,
+) -> str:
+    """Reserve the first CLIP chunk for style, core clothing safety and proven conditionals."""
+    return negative_terms(
+        youth,
+        DARK_SKIN_NEGATIVE if dark else "",
+        PHOTO_STYLE_NEGATIVE,
+        PHOTO_CORE_NEGATIVE,
+        extra_core,
+        wear,
+        bans,
+        _PHOTO_SUBJECT_NEGATIVE,
+        safety_tail,
+        _PHOTO_ARTIFACT_NEGATIVE,
+    )
+
+
+PHOTO_NEGATIVE = photo_negative()
+"""The single-chunk RealVisXL negative for an adult player without conditionals."""
 
 FULLY_CLOTHED = "fully clothed"
 ONLY_PERSON = "He is the only person in the picture."
@@ -569,17 +591,25 @@ def photo_prompt(
         )
         if p
     )
-    negative = (
-        PHOTO_NEGATIVE
-        if photo
-        else _join(
-            CONTENT_NEGATIVE,
-            MAN_CONTENT_NEGATIVE,
-            BOY_NEGATIVE if age < ADULT_FROM_AGE else "",
-            content_terms(wear)[1],
-            MAN_COMPOSITION_NEGATIVE,
-            HEADSHOT_QUALITY_NEGATIVE if shot and shot.crop == "face" else QUALITY_NEGATIVE,
-            DARK_SKIN_NEGATIVE if dark else "",
+    wear_negative = content_terms(wear)[1]
+    young = age < ADULT_FROM_AGE
+    if photo:
+        negative = photo_negative(
+            youth=BOY_NEGATIVE if young else "",
+            dark=dark,
+            wear=wear_negative,
+            bans=banned_trait_terms(banned, male=True),
         )
-    )
+    else:
+        skin_negative = "pale skin" if dark else ""
+        if sheet.skin_step is not None:
+            _, skin_negative = skin_tags(sheet.skin_step, sheet.palette_mode or "faithful")
+        negative = anime_negative(
+            male=True,
+            headshot=shot.crop == "face" if shot else framing == "face",
+            skin=skin_negative,
+            youth=_ANIME_BOY_NEGATIVE if young else "",
+            wear=wear_negative,
+            banned=banned,
+        )
     return Prompt(positive, negative)

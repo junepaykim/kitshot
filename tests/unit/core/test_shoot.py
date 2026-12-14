@@ -120,7 +120,7 @@ def test_player_prompts_keep_the_content_terms(wording: str) -> None:
             p = build_prompt(SHEET, wording, shoot.wear, shoot.pose, backdrop=shoot.backdrop)
             assert p.positive.startswith("1girl, safe, solo, ")
             assert CONTENT_POSITIVE in p.positive and p.positive.endswith(QUALITY)
-            assert p.negative.startswith(CONTENT_NEGATIVE)
+            assert set(CONTENT_NEGATIVE.split(", ")) <= set(p.negative.split(", "))
             assert "simple background" in p.positive
 
 
@@ -922,7 +922,8 @@ def test_face_prompts_keep_the_default_grey_backdrop() -> None:
         prompt = build_prompt(SHEET, "W07", wear, "crossed", framing="face")
         assert "upper body, portrait, head and shoulders" in prompt.positive
         assert "close-up" not in prompt.positive
-        assert "close-up, extreme close-up" in prompt.negative
+        assert "close-up" in prompt.negative.split(", ")
+        assert "extreme close-up" not in prompt.negative
         # Every portrait is a crop: Animagine drops "cropped" from its negative (FEAT-016).
         assert "cropped" not in prompt.negative
         assert "crossed arms" not in prompt.positive and "standing" not in prompt.positive

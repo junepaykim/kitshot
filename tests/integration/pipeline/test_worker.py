@@ -492,7 +492,7 @@ def test_my_club_run_generates_publishes_and_a_rerun_changes_nothing(env: Env) -
             and img["group_name"] == "a"
         )
         assert img["prompt"].startswith("1girl, safe, solo, ")
-        assert img["negative_prompt"].startswith(CONTENT_NEGATIVE)
+        assert set(CONTENT_NEGATIVE.split(", ")) <= set(img["negative_prompt"].split(", "))
         master = env.data / img["master_path"]
         assert master.is_file() and master.parent.name == str(uid)
         assert master.parent.parent.name == env.pack.name  # data/masters/<career>/<uid>/
@@ -1820,7 +1820,7 @@ def test_my_clubs_staff_are_drawn_at_a_quality_in_club_wear_for_their_job(
     # The content rule holds for staff: `safe`, long sleeves, the fixed negative, the
     # under-18 negatives for W03, and the playing kit kept out.
     assert "safe" in prompt and STAFF_POSITIVE in prompt
-    assert CONTENT_NEGATIVE in image["negative_prompt"]
+    assert set(CONTENT_NEGATIVE.split(", ")) <= set(image["negative_prompt"].split(", "))
     assert YOUNG_NEGATIVE in image["negative_prompt"]
     assert STAFF_NEGATIVE in image["negative_prompt"]
     assert render["shoot"] is None and render["framing"] == "varied"
@@ -1846,7 +1846,7 @@ def test_a_players_picture_is_a_shoot_recorded_with_it(env: Env) -> None:
         assert "simple background" in image["prompt"]
         colours = [c for c in BACKDROP_COLOURS if f"{c} background" in image["prompt"]]
         assert colours and set(colours) <= set(render["backdrop"].split())
-        assert CONTENT_NEGATIVE in image["negative_prompt"]
+        assert set(CONTENT_NEGATIVE.split(", ")) <= set(image["negative_prompt"].split(", "))
     keeper = env.current(KEEPER)
     shot = json.loads(keeper["render"])["shot"]
     assert shot["crop"] == "bust" and "goalkeeper" in keeper["prompt"]
@@ -1900,7 +1900,7 @@ def test_a_man_on_the_staff_is_drawn_and_checked_as_a_woman(
     image = env.current(scout)
     assert image is not None and image["age_band"] == "W07"
     assert image["prompt"].startswith(SUBJECT + ", ")
-    assert COMPOSITION_NEGATIVE in image["negative_prompt"]
+    assert set(COMPOSITION_NEGATIVE.split(", ")) <= set(image["negative_prompt"].split(", "))
     assert json.loads(image["check_result"])["attempts"] == 1
     assert "male" not in json.loads(image["render"])
 
@@ -2405,7 +2405,7 @@ def test_fm_colours_apply_to_a_new_face_while_redraw_keeps_the_stored_sheet(
 def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env) -> None:
     """A man's sheet is stored with his sheet version before GPU work; the picture records
     its gender and its band, and the photo prompt states his age in years."""
-    from kitshot.core.man_prompt import PHOTO_NEGATIVE
+    from kitshot.core.man_prompt import BOY_NEGATIVE, PHOTO_NEGATIVE
     from kitshot.core.man_traits import ManSheet, sample_man_sheet
 
     env.conn.execute("UPDATE players SET nation = 765 WHERE unique_id = ?", (OLD_HAND,))
@@ -2429,7 +2429,11 @@ def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env) ->
         assert image is not None and image["gender"] == "man" and image["age_band"] == band
         assert f"{age}-year-old" in image["prompt"] and "male athlete" in image["prompt"]
         assert garment in image["prompt"]  # FEAT-017: the keeper is in his jersey
-        assert image["negative_prompt"] == PHOTO_NEGATIVE
+        terms = set(image["negative_prompt"].split(", "))
+        assert set(PHOTO_NEGATIVE.split(", ")) <= terms
+        young = set(BOY_NEGATIVE.split(", "))
+        assert terms & young == (young if age < 18 else set())
+        assert "freckles" in terms and "muscular female" not in terms
         row = env.conn.execute(
             "SELECT base_seed, man_sheet FROM traits WHERE unique_id = ?", (uid,)
         ).fetchone()
@@ -2541,7 +2545,7 @@ def test_an_interrupted_man_is_drawn_again_from_the_same_sheet(env: Env) -> None
 
 
 def test_animagine_draws_a_man_with_the_approved_negative(env: Env) -> None:
-    from kitshot.core.man_prompt import BOY_NEGATIVE, MAN_CONTENT_NEGATIVE, MAN_SUBJECT
+    from kitshot.core.man_prompt import MAN_CONTENT_NEGATIVE, MAN_SUBJECT
 
     w, _, _ = env.worker(settings=_style(env.settings, "animagine", "man"))
     w.run(MINE, publish=False)
@@ -2549,8 +2553,13 @@ def test_animagine_draws_a_man_with_the_approved_negative(env: Env) -> None:
         image = env.current(uid)
         assert image is not None and image["gender"] == "man"
         assert image["prompt"].startswith(MAN_SUBJECT + ", ")
-        assert image["negative_prompt"].startswith(CONTENT_NEGATIVE + ", " + MAN_CONTENT_NEGATIVE)
-        assert (BOY_NEGATIVE in image["negative_prompt"]) is (uid == KEEPER)  # 17
+        terms = set(image["negative_prompt"].split(", "))
+        assert (
+            set(f"{CONTENT_NEGATIVE}, {MAN_CONTENT_NEGATIVE}, multiple views".split(", ")) <= terms
+        )
+        assert terms & {"adult", "mature male"} == (
+            {"adult", "mature male"} if uid == KEEPER else set()
+        )
 
 
 @pytest.mark.parametrize("photo_model", ["realvis", "zimage_turbo"])
@@ -2572,7 +2581,17 @@ def test_photo_women_are_drawn_in_sentences_at_their_age(env: Env, photo_model: 
         assert "fully clothed" in image["prompt"] and "1girl" not in image["prompt"]
         negative = image["negative_prompt"] or ""
         if IMAGE_MODELS[photo_model].negative:
-            assert negative.startswith("nsfw, nude, naked, ")
+            terms = set(negative.split(", "))
+            assert {
+                "nsfw",
+                "nude",
+                "blurry",
+                "lowres",
+                "sleeveless",
+                "tank top",
+                "basketball jersey",
+            } <= terms
+            assert not terms & {"naked", "logo"}
             assert (YOUNG_NEGATIVE in negative) is (uid == KEEPER)  # 17
         else:
             assert negative == ""

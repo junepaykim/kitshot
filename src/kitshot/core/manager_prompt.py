@@ -282,14 +282,6 @@ def assemble(
             )
             if s
         )
-        content = (
-            man_prompt.PHOTO_CONTENT_NEGATIVE if man else woman_photo.PHOTO_WOMAN_CONTENT_NEGATIVE
-        )
-        negative = (
-            content,
-            man_prompt.PHOTO_COMPOSITION_NEGATIVE,
-            man_prompt.PHOTO_STYLE_NEGATIVE if model.photo else prompt.QUALITY_NEGATIVE,
-        )
     else:
         if headshot:
             portrait_tags = (appearance, outfit, prompt.HEADSHOT)
@@ -315,12 +307,11 @@ def assemble(
             )
             if s
         )
-        negative = (
-            prompt.CONTENT_NEGATIVE,
-            man_prompt.MAN_CONTENT_NEGATIVE if man else "",
-            man_prompt.MAN_COMPOSITION_NEGATIVE if man else prompt.COMPOSITION_NEGATIVE,
-            prompt.HEADSHOT_QUALITY_NEGATIVE if headshot else prompt.QUALITY_NEGATIVE,
-            man_prompt.PHOTO_STYLE_NEGATIVE if model.photo else "",
-        )
-    terms = (*negative, prompt.STAFF_NEGATIVE)
-    return prompt.Prompt(positive, ", ".join(s for s in terms if s) if model.negative else "")
+    if not model.negative:
+        return prompt.Prompt(positive, "")
+    if model.photo:
+        builder = man_prompt.photo_negative if man else woman_photo.photo_negative
+        negative = builder(wear=prompt.STAFF_NEGATIVE)
+    else:
+        negative = prompt.anime_negative(male=man, headshot=headshot, studio=True)
+    return prompt.Prompt(positive, negative)

@@ -2,7 +2,7 @@
 
 State the real age, role, clothing and a single subject. Keep the photographic or
 illustrated treatment of the same assigned identity, the prepared shot, and all
-women's content negatives plus the under-18 safeguards. Legacy callers retain their
+content negatives plus the under-18 safeguards. Legacy callers retain their
 original wording. The model router discards negatives for a positive-only model.
 """
 
@@ -13,12 +13,11 @@ from typing import TYPE_CHECKING
 from kitshot.core.face_structure import structure_sentence
 from kitshot.core.man_prompt import (
     ADULT_FROM_AGE,
+    DARK_SKIN_NEGATIVE,  # noqa: F401 - re-export for callers
     FULLY_CLOTHED,
     ILLUSTRATION_LIGHTING,
     LIGHTING,
-    PHOTO_COMPOSITION_NEGATIVE,
-    PHOTO_CONTENT_NEGATIVE,
-    PHOTO_STYLE_NEGATIVE,
+    PHOTO_CORE_NEGATIVE,
     age_phrase,
     backdrop_sentence,
     clothes_sentence,
@@ -26,15 +25,17 @@ from kitshot.core.man_prompt import (
     outfit_sentence,
     prop_sentence,
 )
+from kitshot.core.man_prompt import (
+    photo_negative as _photo_negative,
+)
 from kitshot.core.man_traits import EXPRESSION as PHOTO_EXPRESSION
 from kitshot.core.prompt import (
-    CONTENT_NEGATIVE,
-    HEADSHOT_QUALITY_NEGATIVE,
-    QUALITY_NEGATIVE,
     YOUNG_NEGATIVE,
     Prompt,
     ShotPose,
     Wear,
+    anime_negative,
+    banned_trait_terms,
     content_terms,
     drawn_appearance,
     drawn_eye_shape,
@@ -46,6 +47,7 @@ from kitshot.core.prompt import (
     pose_words,
     resolved_pose,
     role_words,
+    skin_tags,
 )
 from kitshot.core.shoot import DEFAULT_BACKDROP, Backdrop, ResolvedShot
 from kitshot.core.swatch import skin_key, skin_presentation, skin_shade
@@ -84,21 +86,28 @@ ACCESSORY = {
 }
 MARK = {"none": "", "freckles": "light freckles", "mole": "a small mole under one eye"}
 ONLY_PERSON = "She is the only person in the picture."
-DARK_SKIN_NEGATIVE = "pale skin, fair skin"
+_PHOTO_WOMAN_CORE = "bikini, cleavage"
+_PHOTO_WOMAN_SAFETY_TAIL = (
+    "swimsuit, revealing clothes, explicit, nipples, lingerie, midriff, navel, "
+    "see-through, suggestive, large breasts"
+)
+PHOTO_WOMAN_CONTENT_NEGATIVE = (
+    f"{PHOTO_CORE_NEGATIVE}, {_PHOTO_WOMAN_CORE}, {_PHOTO_WOMAN_SAFETY_TAIL}"
+)
+"""The complete RealVisXL women's content safeguards in priority order."""
 
 
-def _terms(*groups: str) -> str:
-    """The groups' comma-separated terms, each once, in order."""
-    seen: list[str] = []
-    for group in groups:
-        for term in group.split(", "):
-            if term and term not in seen:
-                seen.append(term)
-    return ", ".join(seen)
-
-
-PHOTO_WOMAN_CONTENT_NEGATIVE = _terms(PHOTO_CONTENT_NEGATIVE, CONTENT_NEGATIVE)
-"""The men's photo content negative with every term of the women's (prompt.py)."""
+def photo_negative(
+    *, young: bool = False, dark: bool = False, wear: str = "", bans: str = ""
+) -> str:
+    return _photo_negative(
+        youth=YOUNG_NEGATIVE if young else "",
+        dark=dark,
+        wear=wear,
+        bans=bans,
+        extra_core=_PHOTO_WOMAN_CORE,
+        safety_tail=_PHOTO_WOMAN_SAFETY_TAIL,
+    )
 
 
 def _face(
@@ -225,17 +234,20 @@ def photo_prompt(
         )
         if p
     )
-    negative = _terms(
-        PHOTO_WOMAN_CONTENT_NEGATIVE,
-        YOUNG_NEGATIVE if young else "",
-        ", ".join(BANNABLE[t].words for t in sorted(banned)),
-        content_terms(wear)[1],
-        DARK_SKIN_NEGATIVE if dark else "",
-        PHOTO_COMPOSITION_NEGATIVE,
-        PHOTO_STYLE_NEGATIVE
-        if photo
-        else HEADSHOT_QUALITY_NEGATIVE
-        if headshot
-        else QUALITY_NEGATIVE,
-    )
+    wear_negative = content_terms(wear)[1]
+    if photo:
+        negative = photo_negative(
+            young=young, dark=dark, wear=wear_negative, bans=banned_trait_terms(banned)
+        )
+    else:
+        skin_negative = "pale skin" if dark else ""
+        if sheet.skin_step is not None:
+            _, skin_negative = skin_tags(sheet.skin_step, sheet.palette_mode or "faithful")
+        negative = anime_negative(
+            headshot=headshot,
+            skin=skin_negative,
+            youth=YOUNG_NEGATIVE if young else "",
+            wear=wear_negative,
+            banned=banned,
+        )
     return Prompt(positive, negative)

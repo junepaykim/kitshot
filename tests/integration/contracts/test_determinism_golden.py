@@ -27,7 +27,7 @@ from kitshot.platform import procs
 SOURCE = ROOT / "src"
 CORE = SOURCE / "kitshot" / "core"
 
-GOLDEN_SHA256 = "1beabb9e7a432b7378cb2ce0176790fca163060976f3541830d08f58a42c30d9"
+GOLDEN_SHA256 = "754691a3d9fc0d70409144fc9db32286779af9e6fa60de85ca1b12aba419fcbf"
 """The canonical JSON of the matrix, measured at 13e0b96 before any refactoring; updated with
 the user's approval on 2026-12-01 for the photo women's sentence prompt (woman_photo.py),
 which changed the 48 photo-women cases only, on 2026-12-07 for Animagine tag hygiene
@@ -48,7 +48,11 @@ BUG-042 (2026-12-13): the per-case audit confirmed separated stripe and colour t
 Animagine player positives, earlier clothing in all 96 photo positives (8 also use "sports
 shirt"), and the added terms in all 48 RealVisXL negatives. The audit preserved the other
 prompt text, sheets, seeds, wear summaries, poses, and backdrops across all 144 cases.
-Z-Image-Turbo negatives stayed empty."""
+Z-Image-Turbo negatives stayed empty.
+BUG-045 (2026-12-14): the 144-case audit against c9ee543 found changes only in the
+negative field of all 48 Animagine and 48 RealVisXL cases. Positive prompts, both
+sheets and their traits, seeds, wear, poses and backdrops match byte for byte.
+All 48 Z-Image-Turbo cases match in full, including the empty negatives."""
 GOLDEN_CASES = 144
 
 ONLY_CORE = """

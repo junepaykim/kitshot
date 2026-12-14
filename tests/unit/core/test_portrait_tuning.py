@@ -272,12 +272,15 @@ def test_about_thirty_percent_of_z_image_turbo_pictures_are_mirrored() -> None:
 
 def test_animagine_negatives_no_longer_reject_a_crop() -> None:
     assert "cropped" not in QUALITY_NEGATIVE and "cropped" not in HEADSHOT_QUALITY_NEGATIVE
-    for term in ("close-up", "extreme close-up", "head out of frame", "full body", "wide shot"):
-        assert term in HEADSHOT_QUALITY_NEGATIVE
+    framing_tags = {"close-up", "head out of frame", "full body", "wide shot"}
+    assert framing_tags <= set(HEADSHOT_QUALITY_NEGATIVE.split(", "))
+    assert "extreme close-up" not in HEADSHOT_QUALITY_NEGATIVE
     sheet = _woman(5)
     for framing in ("face", "varied"):
         negative = build_prompt(sheet, "W07", HOME, "", framing=framing).negative
-        assert "cropped" not in negative
+        assert "cropped" not in negative and "extreme close-up" not in negative
+        tags = set(negative.split(", "))
+        assert (tags & framing_tags) == (framing_tags if framing == "face" else set())
 
 
 # --- journalist props -------------------------------------------------------------------------
