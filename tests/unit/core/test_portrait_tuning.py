@@ -244,7 +244,7 @@ def test_no_sentence_prompt_says_football(gender: str, role: str) -> None:
             )  # fmt: skip
             assert prompt is not None
             assert "football" not in prompt.positive.lower()
-            # Players and keepers are athletes in sports jerseys (FEAT-017), holding at most
+            # Players and keepers are athletes in match kits, holding at most
             # a soccer ball; a journalist is a sports journalist.
             text = prompt.positive.replace("soccer ball", "ball")
             assert ("soccer" in text) == (role == "manager")

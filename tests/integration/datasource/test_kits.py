@@ -53,7 +53,7 @@ def test_kit_words_per_pattern() -> None:
     assert home(shirt=("red",), shorts="white") == "red shirt, short sleeves, white shorts"
     assert (
         home(shirt=("blue", "white"), pattern="stripes", shorts="blue")
-        == "blue and white vertical-striped shirt, short sleeves, blue shorts"
+        == "vertical-striped shirt, blue shirt, white shirt, short sleeves, blue shorts"
     )
     assert (
         home(shirt=("yellow", "green"), pattern="hoops", shorts="green")

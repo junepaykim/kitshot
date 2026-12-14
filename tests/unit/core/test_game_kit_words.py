@@ -114,24 +114,24 @@ def test_the_goalkeeper_wears_the_body_of_fm27s_keeper_shirt() -> None:
 
 NEW = {
     "stripes": (("navy", "claret", "blue"),
-                "navy blue and dark red and blue vertical-striped shirt",
-                "a sports jersey with navy blue, dark red and blue vertical stripes"),
-    "pinstripes": (("blue", "white"), "blue and white pinstripe shirt",
-                   "a blue sports jersey with thin white pinstripes"),
+                "vertical-striped shirt, navy blue shirt, dark red shirt, blue shirt",
+                "a sports shirt with navy blue, dark red and blue vertical stripes"),
+    "pinstripes": (("blue", "white"), "pinstripe shirt, pinstripe pattern, blue shirt, white shirt",
+                   "a blue sports shirt with vertical white pinstripes"),
     "thin-hoops": (("white", "blue"), "white shirt, thin blue horizontal stripes",
-                   "a white sports jersey with thin blue horizontal stripes"),
+                   "a white sports shirt with thin blue horizontal stripes"),
     "checks": (("red", "white"), "red and white checkered shirt",
-               "a sports jersey with a red and white checkered pattern"),
+               "a sports shirt with a red and white checkered pattern"),
     "centre-stripe": (("white", "red"), "white shirt, wide red vertical stripe down the middle",
-                      "a white sports jersey with a wide red vertical stripe down the middle"),
+                      "a white sports shirt with a wide red vertical stripe down the middle"),
     "sash": (("white", "blue", "red"), "white shirt, blue and red diagonal sash",
-             "a white sports jersey with a blue and red diagonal sash"),
+             "a white sports shirt with a blue and red diagonal sash"),
     "band": (("white", "red"), "white shirt, red band across the chest",
-             "a white sports jersey with a red band across the chest"),
+             "a white sports shirt with a red band across the chest"),
     "chevron": (("navy", "white"), "navy blue shirt, white V-shaped band across the chest",
-                "a navy blue sports jersey with a white V-shaped band across the chest"),
+                "a navy blue sports shirt with a white V-shaped band across the chest"),
     "cross": (("white", "black"), "white shirt, black cross on the chest",
-              "a white sports jersey with a black cross on the chest"),
+              "a white sports shirt with a black cross on the chest"),
 }  # fmt: skip
 
 
@@ -143,6 +143,19 @@ def test_new_pattern_words(pattern: str) -> None:
     assert shirt_sentence(kit) == sentence
     for word in tags.replace(",", " ").split():
         assert word not in CONTENT_NEGATIVE.split(", ")
+
+
+@pytest.mark.parametrize(
+    "pattern,tags",
+    [
+        ("stripes", "vertical-striped shirt, blue shirt, white shirt"),
+        ("pinstripes", "pinstripe shirt, pinstripe pattern, blue shirt, white shirt"),
+    ],
+)
+def test_separated_pattern_and_colour_tags_keep_optional_trim(pattern: str, tags: str) -> None:
+    kit = Kit(("blue", "white"), pattern, trim="red")
+    assert kit.shirt_words() == f"{tags}, red trim"
+    assert kit.shirt_words(include_trim=False) == tags
 
 
 def test_three_colour_jackets_and_descriptions() -> None:

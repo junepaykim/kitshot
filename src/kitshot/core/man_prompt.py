@@ -213,7 +213,7 @@ def anime_prompt(
 
 PHOTO_CONTENT_NEGATIVE = (
     "nsfw, nude, naked, shirtless, bare chest, topless, underwear, swimwear, revealing clothes, "
-    "suggestive"
+    "suggestive, sleeveless, tank top, basketball jersey"
 )
 """RealVisXL's content negative from run `realistic`, approved for men (user, 2026-11-20)."""
 PHOTO_COMPOSITION_NEGATIVE = "multiple people, two people, text, watermark, signature, frame"
@@ -250,13 +250,10 @@ def _colour(name: str) -> str:
 
 
 def shirt_sentence(kit: Kit, sleeves: str = "") -> str:
-    """The shirt in words: "a sports jersey with blue and white vertical stripes and a red
-    collar". `sleeves` ("long-sleeved", "short-sleeved", "collared") goes before the garment.
-
-    Neither "football" (American football or rugby, FEAT-016) nor "soccer shirt" (famous
-    players' faces and clubs, FEAT-017): a jersey keeps the sportswear cut and fabric."""
+    """The shirt in words: "a sports shirt with blue and white vertical stripes and a red
+    collar". `sleeves` ("long-sleeved", "short-sleeved", "collared") goes before the garment."""
     c = [_colour(x) for x in kit.shirt]
-    garment = _join_words(sleeves, "goalkeeper jersey" if kit.goalkeeper else "sports jersey")
+    garment = _join_words(sleeves, "goalkeeper jersey" if kit.goalkeeper else "sports shirt")
     body = _a(f"{c[0]} {garment}")
     match kit.pattern:
         case "plain":
@@ -264,13 +261,13 @@ def shirt_sentence(kit: Kit, sleeves: str = "") -> str:
         case "stripes":
             text, extras = _a(garment), [f"{join_and(c)} vertical stripes"]
         case "hoops":
-            text, extras = _a(garment), [f"{c[0]} and {c[1]} horizontal hoops"]
+            text, extras = _a(garment), [f"{c[0]} and {c[1]} horizontal stripes"]
         case "sleeves":
             text, extras = body, [f"{c[1]} sleeves"]
         case "two-tone":
             text, extras = _a(f"{c[0]} and {c[1]} two-tone {garment}"), []
         case "pinstripes":
-            text, extras = body, [f"thin {c[1]} pinstripes"]
+            text, extras = body, [f"vertical {c[1]} pinstripes"]
         case "thin-hoops":
             text, extras = body, [f"thin {c[1]} horizontal stripes"]
         case "checks":
@@ -316,12 +313,11 @@ def _without_article(phrase: str) -> str:
 def kit_sentence(wear: Kit | KitLook) -> str:
     """A player's clothes in words, in the shoot's look (shoot.LOOKS) or as a match kit."""
     if isinstance(wear, Kit):
-        return shirt_sentence(wear, "long-sleeved" if wear.goalkeeper else "")
+        return shirt_sentence(wear, "long-sleeved" if wear.goalkeeper else "short-sleeved")
     kit = wear.kit
-    keeper_sleeves = "short-sleeved" if kit.goalkeeper else ""
     match wear.look:
         case "short sleeves":
-            return shirt_sentence(kit, keeper_sleeves)
+            return shirt_sentence(kit, "short-sleeved")
         case "long sleeves":
             return shirt_sentence(kit, "long-sleeved")
         case "layered sleeves":
@@ -530,6 +526,7 @@ def photo_prompt(
     subject = f"{age_phrase(age)} {subject_look} male {role_words(wear)}"
     held = ""
     posture = ""
+    legacy_posture = ""
     if shot is not None:
         clothes = clothes_sentence(wear, shot)
         crop, _, posture = shot.sentence_words("he").partition(". ")
@@ -555,16 +552,17 @@ def photo_prompt(
             frame = framing_words(framing, sheet.base_seed, image_version)
             subject = f"Professional studio photograph of {subject}, {frame}."
             if legacy_pose := pose_words(pose):
-                subject += f" Pose: {legacy_pose}."
+                legacy_posture = f"Pose: {legacy_pose}."
     glasses = visible_glasses(sheet, staff=isinstance(wear, Outfit), banned_traits=banned)
     positive = " ".join(
         p
         for p in (
             subject,
+            f"He wears {clothes}, {FULLY_CLOTHED}.",
+            legacy_posture,
             face,
             "He wears glasses." if glasses else "",
             posture,
-            f"He wears {clothes}, {FULLY_CLOTHED}.",
             held,
             f"{backdrop_sentence(backdrop)}, {LIGHTING if photo else ILLUSTRATION_LIGHTING}.",
             ONLY_PERSON,

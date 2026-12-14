@@ -49,7 +49,7 @@ def test_prompt_order_matches_the_recipe() -> None:
         "1girl, safe, solo, young adult woman, upper body, looking at viewer, standing, "
         "black hair, long hair, straight hair, "
         "blunt bangs, brown eyes, tareme, dark skin, dark-skinned female, hairband, freckles, "
-        "blue and white vertical-striped shirt, short sleeves, blue shorts, crossed arms, "
+        "vertical-striped shirt, blue shirt, white shirt, short sleeves, blue shorts, crossed arms, "
         "smile, open mouth, simple background, "
         "grey background, sportswear, soccer uniform, soccer, "
         "masterpiece, high score, great score, absurdres"
@@ -160,8 +160,9 @@ def test_some_sharp_eyes_are_drawn_round_at_my_club_only() -> None:
 def test_height_and_build_words_follow_the_skin() -> None:
     sheet = replace(SHEET, height="tall", build="slim", skin="light")
     p = build_prompt(sheet, "W07", KIT, "v")
-    assert "brown eyes, tareme, tall female, skinny, hairband, freckles, blue and white" in (
-        p.positive
+    assert (
+        "brown eyes, tareme, tall female, skinny, hairband, freckles, vertical-striped shirt"
+        in (p.positive)
     )
     short = build_prompt(replace(SHEET, height="short", build="average"), "W02", KIT, "v")
     assert "petite" in short.positive and "petite" not in short.negative

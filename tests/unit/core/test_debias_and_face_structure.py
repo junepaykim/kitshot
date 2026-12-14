@@ -28,7 +28,7 @@ from kitshot.core.man_prompt import photo_prompt as man_photo
 from kitshot.core.man_traits import ManSheet, drawn, sample_man_sheet
 from kitshot.core.prompt import build_prompt
 from kitshot.core.settings_values import IMAGE_MODELS
-from kitshot.core.shoot import ResolvedShot, gesture_weights, resolve_shot
+from kitshot.core.shoot import KitLook, ResolvedShot, gesture_weights, resolve_shot
 from kitshot.core.style import portrait_prompt
 from kitshot.core.traits import CharacterSheet, sample_sheet
 from kitshot.core.woman_photo import photo_prompt as woman_photo
@@ -101,13 +101,26 @@ def test_faithful_v_sign_weight_is_unchanged_on_z_image_turbo() -> None:
 
 @pytest.mark.parametrize("model", PHOTO_MODELS)
 @pytest.mark.parametrize("gender", ["man", "woman"])
-@pytest.mark.parametrize("keeper", [False, True])
-def test_players_and_keepers_are_athletes_described_face_first(
-    model: str, gender: str, keeper: bool
+@pytest.mark.parametrize(
+    "kit, garment",
+    [
+        (HOME, "a short-sleeved sports shirt with red and white vertical stripes"),
+        (
+            Kit(("blue", "white"), "pinstripes"),
+            "a blue short-sleeved sports shirt with vertical white pinstripes",
+        ),
+        (
+            KitLook(Kit(("green", "white"), "hoops"), "short sleeves"),
+            "a short-sleeved sports shirt with green and white horizontal stripes",
+        ),
+        (KEEPER, "a green long-sleeved goalkeeper jersey"),
+    ],
+)
+def test_players_and_keepers_are_athletes_described_clothing_first(
+    model: str, gender: str, kit: Kit | KitLook, garment: str
 ) -> None:
     pronoun = "He" if gender == "man" else "She"
     noun = "male athlete" if gender == "man" else "female athlete"
-    kit = KEEPER if keeper else HOME
     for uid in range(12):
         sheet, man = _woman(uid), _man(uid)
         for version in (1, 2, 3):
@@ -125,9 +138,16 @@ def test_players_and_keepers_are_athletes_described_face_first(
                     assert word not in opening
                 for banned in ("soccer player", "soccer goalkeeper", "soccer shirt", "club track"):
                     assert banned not in text
-                clothes = text.index(f" {pronoun} wears ")
-                assert text.index("The face has") < clothes
-                assert ("goalkeeper jersey" in text[clothes:]) == keeper
+                clothes = text.index(f" {pronoun} wears {garment}")
+                clothed = text.index(", fully clothed.", clothes)
+                assert clothes < clothed < text.index("The face has")
+                assert ("goalkeeper jersey" in text[clothes:]) == (kit == KEEPER)
+                if model == "zimage_turbo":
+                    assert prompt.negative == ""
+                else:
+                    assert {"sleeveless", "tank top", "basketball jersey"} <= set(
+                        prompt.negative.split(", ")
+                    )
 
 
 def test_a_keeper_wears_his_gloves_when_the_crop_shows_them() -> None:
@@ -139,7 +159,7 @@ def test_a_keeper_wears_his_gloves_when_the_crop_shows_them() -> None:
 
 
 def test_garments_avoid_club_and_soccer_words_but_stay_sportswear() -> None:
-    assert shirt_sentence(Kit(("blue",))) == "a blue sports jersey"
+    assert shirt_sentence(Kit(("blue",))) == "a blue sports shirt"
     assert shirt_sentence(KEEPER, "long-sleeved") == "a green long-sleeved goalkeeper jersey"
     assert jacket_sentence(HOME) == "a red and white athletic track jacket with a white collar"
 
@@ -222,7 +242,8 @@ def test_photo_prompts_place_the_structure_after_the_eyes(photo: bool) -> None:
                 assert text.count(sentence) == 1
                 after_eyes = text.index(". ", text.index("The face has")) + 2
                 assert text.startswith(sentence, after_eyes)
-                assert text.index(sentence) < text.index(f" {pronoun} wears ")
+                clothes = text.index(f" {pronoun} wears ")
+                assert text.index(", fully clothed.", clothes) < text.index("The face has")
                 if age < ADULT_STRUCTURE_FROM_AGE:
                     assert "jaw" not in sentence
     assert found > 40

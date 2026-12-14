@@ -116,3 +116,57 @@ def test_tokenizers_that_disagree_on_chunks_are_refused() -> None:
     pipe.tokenizer_2 = Short(pad=0)  # 38-token chunks against the first one's 75
     with torch.no_grad(), pytest.raises(RuntimeError, match="chunks"):
         _encode_text(pipe, _words("p", 100))
+
+
+def _embed_expected_parts(pipe: Any, parts: tuple[str, ...]) -> tuple[Any, Any]:
+    """Build the known token rows independently of the production splitter."""
+    hidden = []
+    for tokenizer, encoder in (
+        (pipe.tokenizer, pipe.text_encoder),
+        (pipe.tokenizer_2, pipe.text_encoder_2),
+    ):
+        outputs = []
+        for part in (*parts, *[""] * (2 - len(parts))):
+            ids = tokenizer(part, add_special_tokens=False, verbose=False).input_ids
+            row = [BOS, *ids, EOS, *[tokenizer.pad_token_id] * (75 - len(ids))]
+            outputs.append(encoder(torch.tensor([row]), output_hidden_states=True))
+        hidden.append(torch.cat([out.hidden_states[-2] for out in outputs], dim=1))
+    return torch.cat(hidden, dim=-1), outputs[0][0]
+
+
+@pytest.mark.parametrize(
+    "separator,long_first",
+    [(",", True), (".", False), ("", True)],
+)
+def test_paired_encoding_uses_the_planned_rows_and_pools_only_the_first_chunk(
+    separator: str, long_first: bool
+) -> None:
+    class PunctuationTokenizer(Tokenizer):
+        def __call__(self, text: str, add_special_tokens: bool, verbose: bool) -> Any:
+            text = text.replace(",", " COMMA ").replace(".", " PERIOD ")
+            return super().__call__(text, add_special_tokens, verbose)
+
+    pipe = _pipe()
+    pipe.tokenizer = PunctuationTokenizer(pad=EOS)
+    pipe.tokenizer_2 = PunctuationTokenizer(pad=0)
+    first = " ".join(["subject"] * (69 if separator else 75)) + separator
+    second = "wearing a light blue soccer uniform in subtle portrait lighting"
+    parts = [(first, second), ("cropped torso",)]
+    if not long_first:
+        parts.reverse()
+
+    texts = [" ".join(prompt_parts) for prompt_parts in parts]
+    with torch.no_grad():
+        expected_positive, expected_positive_pool = _embed_expected_parts(pipe, parts[0])
+        expected_negative, expected_negative_pool = _embed_expected_parts(pipe, parts[1])
+        encoded = [_encode_text(pipe, text) for text in texts]
+        empty = _encode_text(pipe, "")
+        positive, positive_pool, negative, negative_pool, count = pair_embeddings(*encoded, empty)
+
+    assert [text.chunks for text in encoded] == [len(prompt_parts) for prompt_parts in parts]
+    assert positive.shape == negative.shape == (1, 154, 64)
+    assert count == 2
+    assert torch.equal(positive, expected_positive)
+    assert torch.equal(negative, expected_negative)
+    assert torch.equal(positive_pool, expected_positive_pool)
+    assert torch.equal(negative_pool, expected_negative_pool)

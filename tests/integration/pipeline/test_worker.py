@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import sys
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 from unittest.mock import Mock
 
 import pytest
@@ -38,7 +41,7 @@ from kitshot.core.job_records import JobFilter
 from kitshot.core.prompt import CONTENT_NEGATIVE, YOUNG_NEGATIVE, Prompt
 from kitshot.core.records import Appointment
 from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
-from kitshot.core.traits import personality_to_json, sample_sheet
+from kitshot.core.traits import personality_to_json, picture_seed, sample_sheet
 from kitshot.datasource.kits import load_kits
 from kitshot.persistence import db
 from kitshot.persistence.jobs import JobGone, load_career
@@ -53,7 +56,7 @@ from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
 from kitshot.pipeline import manual, settings_history
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import MAX_ATTEMPTS, Preview, Worker
-from kitshot.render.renderer import ANIMAGINE
+from kitshot.render.renderer import ANIMAGINE, REALVIS, SdxlModel
 from kitshot.runtime.locks import WorkerBusy, worker_lock
 from kitshot.web import queries
 
@@ -2021,6 +2024,192 @@ def test_sdxl_detail_metadata_is_persisted_after_tiling_is_restored(
     assert recorded["detail"]["vae_tiling"] is detail_tiles
 
 
+@pytest.mark.parametrize(
+    ("model_key", "spec", "separator"),
+    [("animagine", ANIMAGINE, ","), ("realvis", REALVIS, ".")],
+    ids=["animagine-tags", "realvis-sentences"],
+)
+def test_worker_reuses_punctuation_split_sdxl_conditioning_and_records_chunk_count(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    model_key: str,
+    spec: SdxlModel,
+    separator: str,
+) -> None:
+    from kitshot.pipeline import portrait_setup
+
+    def clause(opening: str, filler: str) -> str:
+        return f"{opening}{(' ' + filler) * 70}{separator}"
+
+    # Each separator ends a 72-token clause. A fixed 75-token cut would split the
+    # next clause. The second job shares the two-chunk negative with the first.
+    positives = {
+        29: [
+            clause("Adult", "studio"),
+            clause("Fully", "clothed"),
+            "Soft lighting on the face and shoulders",
+        ],
+        17: [
+            clause("Keeper", "stadium"),
+            clause("Soccer", "uniform"),
+            "Clean background with soft light on the face",
+        ],
+    }
+    negative = [clause("Unsafe", "shirtless"), "Multiple people and poor framing"]
+    prompts = {age: Prompt(" ".join(parts), " ".join(negative)) for age, parts in positives.items()}
+    monkeypatch.setattr(
+        portrait_setup, "portrait_prompt", lambda _model, _gender, *, age, **kw: prompts[age]
+    )
+
+    # Construct the actual renderer through the checkpoint double. Use its normal prompt
+    # and cache methods by limiting the lifetime of the VAE tests' prompt stubs.
+    with monkeypatch.context() as model:
+        renderer, _ = fake_sdxl(model, spec, platform="linux", torch_version="2.11.0+cpu")
+
+    class Tokenizer:
+        model_max_length = 77
+        bos_token_id = 900
+        eos_token_id = 901
+
+        def __init__(self, pad_token_id: int) -> None:
+            self.pad_token_id = pad_token_id
+            self.vocab: dict[str, int] = {}
+
+        def __call__(self, text: str, **kwargs: object) -> SimpleNamespace:
+            matches = list(re.finditer(r"[a-zA-Z]+|[,.]", text))
+            return SimpleNamespace(
+                input_ids=[
+                    self.vocab.setdefault(match[0], len(self.vocab) + 1) for match in matches
+                ],
+                offset_mapping=[match.span() for match in matches],
+            )
+
+        def convert_ids_to_tokens(self, ids: list[int]) -> list[str]:
+            vocab = {value: f"{word}</w>" for word, value in self.vocab.items()}
+            return [vocab[token] for token in ids]
+
+        def row(self, text: str) -> list[int]:
+            ids = self(text).input_ids
+            return [
+                self.bos_token_id,
+                *ids,
+                self.eos_token_id,
+                *[self.pad_token_id] * (75 - len(ids)),
+            ]
+
+    class Tensor(tuple):
+        def cpu(self) -> Tensor:
+            return self
+
+        def to(self, device: str) -> Tensor:
+            assert device == "cuda"
+            return self
+
+    def cat(tensors: list[Tensor], *, dim: int) -> Tensor:
+        if dim == 1:  # extend the sequence
+            return Tensor(item for tensor in tensors for item in tensor)
+        assert dim == -1  # join the two encoders' features at each sequence position
+        return Tensor(left + right for left, right in zip(*tensors, strict=True))
+
+    class EncoderOutput(NamedTuple):
+        pooled: Tensor
+        hidden_states: tuple[Tensor, None]
+
+    def encode(row: list[int], *, output_hidden_states: bool) -> EncoderOutput:
+        assert output_hidden_states and len(row) == 77
+        return EncoderOutput(Tensor([row[1]]), (Tensor((token,) for token in row), None))
+
+    tok_l, tok_g = Tokenizer(901), Tokenizer(0)
+    enc_l, enc_g = (Mock(side_effect=encode, device="cpu") for _ in range(2))
+    renderer.pipe.tokenizer = tok_l
+    renderer.pipe.tokenizer_2 = tok_g
+    load = Mock(return_value=(enc_l, enc_g))
+    monkeypatch.setattr(renderer, "_load_text_encoders", load)
+    torch = renderer._torch
+    torch.tensor = lambda rows, **kw: rows[0]
+    torch.cat = cat
+    torch.cuda = SimpleNamespace(empty_cache=Mock())
+    torch.Generator.return_value.manual_seed.side_effect = lambda seed: seed
+    monkeypatch.setitem(sys.modules, "torch", torch)
+
+    renderer.pipe.side_effect = lambda width, height, **kw: SimpleNamespace(
+        images=[figure(width // 16, height // 16)]
+    )
+    renderer.img2img.side_effect = lambda image, **kw: SimpleNamespace(
+        images=[figure(image.width // 16, image.height // 16)]
+    )
+    worker, _, _ = env.worker(
+        settings=_style(env.settings, model_key), tagger=FakeTagger(["sensitive"])
+    )
+    monkeypatch.setattr(worker, "_renderer_factory", Mock(return_value=renderer))
+
+    previews = {p.job.unique_id: p.prompt for p in worker.preview(MINE)}
+    summary = worker.run(MINE, publish=False)
+    assert {outcome.job.unique_id for outcome in summary.done} == {OLD_HAND, KEEPER}
+    assert not summary.failed
+
+    load.assert_called_once_with()
+    assert enc_l.call_count == enc_g.call_count == 9  # empty + 3 + 2 + 3
+    base_by_seed = {call.kwargs["generator"]: call.kwargs for call in renderer.pipe.call_args_list}
+    detail_by_seed = {
+        call.kwargs["generator"]: call.kwargs for call in renderer.img2img.call_args_list
+    }
+    assert len(base_by_seed) == 6
+    assert len(detail_by_seed) == 2
+
+    def sequence(parts: list[str]) -> Tensor:
+        return Tensor(
+            (one, two)
+            for part in parts
+            for one, two in zip(tok_l.row(part), tok_g.row(part), strict=True)
+        )
+
+    for index, outcome in enumerate(summary.done):
+        job = outcome.job
+        row = env.current(job.unique_id)
+        assert row is not None
+        prompt = prompts[job.age]
+        assert previews[job.unique_id] == prompt
+        assert (row["model"], row["prompt"], row["negative_prompt"]) == (
+            spec.repo,
+            prompt.positive,
+            prompt.negative,
+        )
+        check = json.loads(row["check_result"])
+        assert check["passed"] and check["attempts"] == 1
+        if index == 0:
+            assert check["candidates"][0]["failures"][0].startswith("rated sensitive")
+            assert check["chosen"]["index"] != 0
+
+        _, sheet = load_sheet(env.conn, worker.career.id, job.unique_id, row["traits_version"])
+        seeds = [picture_seed(sheet.base_seed, row["version"], 0, i) for i in range(3)]
+        assert row["seed"] == seeds[check["chosen"]["index"]] == check["chosen"]["seed"]
+        detail = detail_by_seed[row["seed"]]
+        signed_embeddings = {
+            "prompt_embeds": sequence(positives[job.age]),
+            "pooled_prompt_embeds": Tensor([tok_g.row(positives[job.age][0])[1]]),
+            "negative_prompt_embeds": sequence([*negative, ""]),
+            "negative_pooled_prompt_embeds": Tensor([tok_g.row(negative[0])[1]]),
+        }
+        for seed in seeds:
+            for key, expected in signed_embeddings.items():
+                assert base_by_seed[seed][key] == expected
+                assert detail[key] is base_by_seed[seed][key]
+
+        recorded = json.loads(row["render"])
+        assert recorded["qc_content_enforced"] and recorded["detail"]["used"]
+        assert recorded["prompt_chunks"] == len(detail["prompt_embeds"]) // 77 == 3
+        assert len(detail["negative_prompt_embeds"]) == 3 * 77
+        with Image.open(env.data / row["master_path"]) as master:
+            meta = json.loads(master.info["facegen"])
+        assert (meta["model"], meta["prompt"], meta["negative"], meta["seed"]) == (
+            spec.repo,
+            prompt.positive,
+            prompt.negative,
+            row["seed"],
+        )
+
+
 def test_unet_offloading_follows_the_setting_before_batch_encoding(env: Env) -> None:
     low = replace(env.settings, render=replace(env.settings.render, unet_cpu_offload=True))
     w, r, _ = env.worker(settings=low)
@@ -2232,14 +2421,14 @@ def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env) ->
     ]
     career = load_career(env.conn)
     assert career is not None
-    for uid, band, age, wears in (
-        (OLD_HAND, "W08", 29, "sports"),
-        (KEEPER, "W02", 17, "goalkeeper"),
+    for uid, band, age, garment in (
+        (OLD_HAND, "W08", 29, "sports shirt"),
+        (KEEPER, "W02", 17, "goalkeeper jersey"),
     ):
         image = env.current(uid)
         assert image is not None and image["gender"] == "man" and image["age_band"] == band
         assert f"{age}-year-old" in image["prompt"] and "male athlete" in image["prompt"]
-        assert f"{wears} jersey" in image["prompt"]  # FEAT-017: the keeper is in his jersey
+        assert garment in image["prompt"]  # FEAT-017: the keeper is in his jersey
         assert image["negative_prompt"] == PHOTO_NEGATIVE
         row = env.conn.execute(
             "SELECT base_seed, man_sheet FROM traits WHERE unique_id = ?", (uid,)

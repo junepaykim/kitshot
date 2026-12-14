@@ -185,6 +185,7 @@ def photo_prompt(
     medium = "photograph" if photo else "illustration"
     studio = "Professional studio" if photo else "Detailed studio"
     posture = ""
+    legacy_posture = ""
     if shot:
         frame, _, posture = shot.sentence_words("she").partition(". ")
         prefix = f"{studio} headshot" if headshot else studio
@@ -200,7 +201,7 @@ def photo_prompt(
         frame = framing_words(framing, sheet.base_seed, image_version)
         subject = f"Professional studio photograph of {who}, {frame}."
         if legacy_pose := pose_words(pose):
-            subject += f" Pose: {legacy_pose}."
+            legacy_posture = f"Pose: {legacy_pose}."
     held = ""
     if shot:
         clothes = clothes_sentence(wear, shot, woman=True)
@@ -214,9 +215,10 @@ def photo_prompt(
         p
         for p in (
             subject,
+            f"She wears {clothes}, {FULLY_CLOTHED}.",
+            legacy_posture,
             _face(sheet, banned, my_club, photo=photo, age=age),
             posture,
-            f"She wears {clothes}, {FULLY_CLOTHED}.",
             held,
             f"{backdrop_sentence(backdrop)}, {LIGHTING if photo else ILLUSTRATION_LIGHTING}.",
             ONLY_PERSON,

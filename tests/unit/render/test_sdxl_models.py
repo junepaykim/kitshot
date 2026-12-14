@@ -8,7 +8,9 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from support.sdxl import fake_sdxl
 
+from kitshot.core.prompt import Prompt
 from kitshot.render import gpu
 from kitshot.render.renderer import ANIMAGINE, REALVIS, SdxlModel, SdxlRenderer
 
@@ -55,6 +57,36 @@ def test_checkpoint_and_text_encoder_loads_are_offline(
     for request in load.call_args_list:
         assert request.args == (spec.repo,)
         assert request.kwargs["local_files_only"] is True
+
+
+@pytest.mark.parametrize("spec", [ANIMAGINE, REALVIS], ids=["animagine", "realvis"])
+def test_prompt_chunks_checks_both_tokenizers_without_loading_encoders(
+    spec: SdxlModel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Use the real public method and replace only the checkpoint dependencies.
+    with monkeypatch.context() as model:
+        renderer, _ = fake_sdxl(model, spec, platform="linux", torch_version="2.11.0+cpu")
+
+    def tokens(text: str, **kwargs: object) -> Any:
+        ids = [1] * len(text.split())
+        return SimpleNamespace(input_ids=ids)
+
+    encoder_load = Mock()
+    renderer.pipe.tokenizer = Mock(side_effect=tokens, model_max_length=77)
+    renderer.pipe.tokenizer_2 = Mock(side_effect=tokens, model_max_length=77)
+    for tokenizer in (renderer.pipe.tokenizer, renderer.pipe.tokenizer_2):
+        tokenizer.convert_ids_to_tokens.side_effect = lambda ids: ["word</w>"] * len(ids)
+    monkeypatch.setattr(renderer, "_load_text_encoders", encoder_load)
+
+    prompt = Prompt("player", "unsafe " * 76)
+    assert renderer.prompt_chunks(prompt) == 2
+    assert prompt.negative in [call.args[0] for call in renderer.pipe.tokenizer_2.call_args_list]
+
+    # Both still require two chunks. A different capacity is an incompatible layout.
+    renderer.pipe.tokenizer_2.model_max_length = 76
+    with pytest.raises(RuntimeError, match="chunks|layout|tokenizer"):
+        renderer.prompt_chunks(prompt)
+    encoder_load.assert_not_called()
 
 
 @pytest.mark.parametrize("fail_at", ["load", "offload"])

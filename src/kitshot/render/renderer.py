@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import re
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from string import punctuation
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kitshot.core.prompt import Prompt
@@ -147,11 +149,117 @@ class Tagger(Protocol):
     def __call__(self, images: Sequence[Image]) -> list[qc.TagResult]: ...
 
 
+_PUNCTUATION = re.compile(r"[,.]")
+_SENTENCE_END = re.compile(r"""[!?]*["'”’)\]}]*(?:\s|$)""")
+_ABBREVIATION = re.compile(r"(?i)\b(?:(?:[a-z]\.)+[a-z]|mr|mrs|ms|mx|dr|prof|sr|jr|st|vs)$")
+
+
+def _content_ids(tokenizer: Any, text: str) -> list[int]:
+    # The tokenizer's "longer than 77 tokens" warning is expected here.
+    return tokenizer(text, add_special_tokens=False, verbose=False).input_ids
+
+
+def _token_names(tokenizer: Any, ids: list[int]) -> list[str] | None:
+    convert = getattr(tokenizer, "convert_ids_to_tokens", None)
+    if convert is None:
+        return None
+    # Slow CLIP's second tokenizer treats the "!" pad token specially in the
+    # content. It can move the end-of-word marker to the preceding punctuation
+    # without changing the fragments or positions that the two encoders see.
+    names = []
+    for name in convert(ids):
+        fragment = name.removesuffix("</w>")
+        names.append(fragment if not fragment.strip(punctuation) else name)
+    return names
+
+
+def _separator_cuts(
+    tokenizer: Any, text: str, ids: list[int], names: list[str] | None
+) -> tuple[set[int], set[int]]:
+    """Token cuts before and after commas and sentence-ending periods."""
+    marks = list(_PUNCTUATION.finditer(text))
+    separators = [
+        mark.group() == ","
+        or (
+            _SENTENCE_END.match(text, mark.end()) is not None
+            and _ABBREVIATION.search(text, 0, mark.start()) is None
+        )
+        for mark in marks
+    ]
+    if not any(separators):
+        return set(), set()
+
+    if names is not None:
+        # CLIP's byte encoding leaves ASCII punctuation intact. There can be several
+        # marks in one token or a punctuation run can straddle several tokens. Match
+        # the marks from the source since CLIP drops the whitespace after a period.
+        token_marks = [
+            (char, index) for index, name in enumerate(names) for char in name if char in ",."
+        ]
+        if [char for char, _ in token_marks] == [mark.group() for mark in marks]:
+            tokens = {index for (_, index), usable in zip(token_marks, separators) if usable}
+            return tokens, {index + 1 for index in tokens}
+
+    # Normalization may have changed the punctuation or the tokenizer may omit token
+    # names. Only accept source cuts whose two sides reconstruct the original IDs.
+    before, after = set(), set()
+    for mark, usable in zip(marks, separators):
+        if usable:
+            for offset, cuts in ((mark.start(), before), (mark.end(), after)):
+                prefix = _content_ids(tokenizer, text[:offset])
+                if ids[: len(prefix)] == prefix and ids[len(prefix) :] == _content_ids(
+                    tokenizer, text[offset:]
+                ):
+                    cuts.add(len(prefix))
+    return before, after
+
+
+def _chunk_ends(tokenizer: Any, text: str, ids: list[int], names: list[str] | None) -> list[int]:
+    capacity = tokenizer.model_max_length - 2
+    if capacity < 1:
+        raise RuntimeError("the SDXL tokenizer has no capacity for content in its chunks")
+    size = len(ids)
+    if size <= capacity:
+        return [size]
+
+    before, after = _separator_cuts(tokenizer, text, ids, names)
+    remaining = (size - 1) // capacity
+    ends = []
+    start = 0
+    while remaining:
+        end = start + capacity
+        if end not in before and end not in after:
+            # Leave just enough room for the remaining content without adding a chunk.
+            earliest = max(start + 1, size - remaining * capacity)
+            end = max((cut for cut in after if earliest <= cut <= end), default=end)
+        ends.append(end)
+        start = end
+        remaining -= 1
+    return [*ends, size]
+
+
+def _slice_chunks(ids: list[int], ends: list[int]) -> list[list[int]]:
+    return [ids[start:end] for start, end in zip([0, *ends[:-1]], ends, strict=True)]
+
+
 def _token_chunks(tokenizer: Any, text: str) -> list[list[int]]:
-    # verbose=False: the "longer than 77 tokens" warning is expected; we chunk on purpose.
-    ids = tokenizer(text, add_special_tokens=False, verbose=False).input_ids
-    size = tokenizer.model_max_length - 2
-    return [ids[i : i + size] for i in range(0, len(ids), size)] or [[]]
+    ids = _content_ids(tokenizer, text)
+    return _slice_chunks(ids, _chunk_ends(tokenizer, text, ids, _token_names(tokenizer, ids)))
+
+
+def _aligned_token_chunks(pipe: Any, text: str) -> tuple[list[list[int]], list[list[int]]]:
+    first, second = pipe.tokenizer, pipe.tokenizer_2
+    ids_1, ids_2 = _content_ids(first, text), _content_ids(second, text)
+    names_1, names_2 = _token_names(first, ids_1), _token_names(second, ids_2)
+    layout_1, layout_2 = (
+        (ids_1, ids_2) if names_1 is None or names_2 is None else (names_1, names_2)
+    )
+    if first.model_max_length != second.model_max_length or layout_1 != layout_2:
+        raise RuntimeError(
+            "the SDXL tokenizers have incompatible layouts for aligned prompt chunks"
+        )
+    ends = _chunk_ends(first, text, ids_1, names_1)
+    return _slice_chunks(ids_1, ends), _slice_chunks(ids_2, ends)
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,18 +276,19 @@ class TextEmbedding:
 def _encode_text(pipe: Any, text: str) -> TextEmbedding:
     """SDXL prompt embedding without the 77-token cut-off, copied to system memory.
 
-    Encode 75-token chunks independently through both encoders to retain kit and content
-    terms beyond token 77. Embeddings do not depend on the paired text; `pair_embeddings`
-    pads the shorter prompt with empty-text chunks afterwards.
+    Encode aligned chunks of up to 75 content tokens through both encoders. Embeddings
+    do not depend on the paired text. `pair_embeddings` pads the shorter prompt
+    with empty-text chunks afterwards.
     """
     import torch
 
+    first, second = _aligned_token_chunks(pipe, text)
     per_encoder = []
     pooled = None
-    counts = []
-    for tok, enc in ((pipe.tokenizer, pipe.text_encoder), (pipe.tokenizer_2, pipe.text_encoder_2)):
-        chunks = _token_chunks(tok, text)
-        counts.append(len(chunks))
+    for tok, enc, chunks in (
+        (pipe.tokenizer, pipe.text_encoder, first),
+        (pipe.tokenizer_2, pipe.text_encoder_2, second),
+    ):
         hidden = []
         for k, chunk in enumerate(chunks):
             row = [tok.bos_token_id, *chunk, tok.eos_token_id]
@@ -189,9 +298,7 @@ def _encode_text(pipe: Any, text: str) -> TextEmbedding:
             if enc is pipe.text_encoder_2 and k == 0:
                 pooled = out[0]
         per_encoder.append(torch.cat(hidden, dim=1))
-    if counts[0] != counts[1]:
-        raise RuntimeError(f"the tokenizers split the prompt into {counts} chunks")
-    return TextEmbedding(torch.cat(per_encoder, dim=-1).cpu(), pooled.cpu(), counts[0])
+    return TextEmbedding(torch.cat(per_encoder, dim=-1).cpu(), pooled.cpu(), len(first))
 
 
 def pair_embeddings(
@@ -417,9 +524,10 @@ class SdxlRenderer:
         return self._embeds[key]
 
     def prompt_chunks(self, prompt: Prompt) -> int:
-        """How many 75-token chunks the prompt is encoded in; needs no encoder."""
+        """How many aligned chunks the prompt is encoded in; needs no encoder."""
         return max(
-            len(_token_chunks(self.pipe.tokenizer, t)) for t in (prompt.positive, prompt.negative)
+            len(_aligned_token_chunks(self.pipe, text)[0])
+            for text in (prompt.positive, prompt.negative)
         )
 
     def _load_adapter(self) -> None:

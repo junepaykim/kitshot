@@ -24,6 +24,7 @@ from kitshot.core.woman_photo import (
     HAIR_STYLE,
     MARK,
     ONLY_PERSON,
+    PHOTO_WOMAN_CONTENT_NEGATIVE,
     SKIN,
     photo_prompt,
 )
@@ -57,9 +58,10 @@ def test_she_is_drawn_at_her_age_in_years_in_sentences() -> None:
     assert p.positive == (
         "Professional studio headshot photograph of a 22-year-old woman, a female athlete, "
         "head and shoulders, centred, facing the camera and looking into the lens. "
-        "She has light skin, short brown hair with side-swept bangs, droopy green eyes, light "
-        "freckles and a warm smile. She wears a sports jersey with red and white vertical "
-        "stripes and a navy blue collar, fully clothed. A plain grey studio background, soft "
+        "She wears a short-sleeved sports shirt with red and white vertical stripes and a "
+        "navy blue collar, fully clothed. She has light skin, short brown hair with side-swept "
+        "bangs, droopy green eyes, light freckles and a warm smile. "
+        "A plain grey studio background, soft "
         "even lighting, sharp focus, natural skin texture, realistic photo. "
         f"{ONLY_PERSON}"
     )
@@ -70,6 +72,9 @@ def test_she_is_drawn_at_her_age_in_years_in_sentences() -> None:
 
 
 def test_every_negative_keeps_the_content_terms() -> None:
+    assert {"sleeveless", "tank top", "basketball jersey"} <= terms(PHOTO_WOMAN_CONTENT_NEGATIVE)
+    assert PHOTO_WOMAN_CONTENT_NEGATIVE.startswith(PHOTO_CONTENT_NEGATIVE + ", ")
+    assert "logo" not in PHOTO_WOMAN_CONTENT_NEGATIVE
     for wear in (HOME, KitLook(HOME, "open jacket"), dress(HOME, "manager", "suit and tie")):
         for age in (16, 22, 64):
             negative = terms(photo_prompt(SHEET, age, wear, my_club=MY_CLUB).negative)
@@ -137,7 +142,10 @@ def test_props_are_hers(framing: str) -> None:
 def test_varied_framing_has_her_pose() -> None:
     varied = photo_prompt(SHEET, 24, HOME, framing="varied", pose=Pose("crossed"))
     assert "Professional studio photograph of a 24-year-old woman" in varied.positive
-    assert "standing" in varied.positive and "Pose: crossed arms" in varied.positive
+    assert (
+        "standing. She wears a short-sleeved sports shirt with red and white vertical stripes "
+        "and a navy blue collar, fully clothed. Pose: crossed arms. She has light skin,"
+    ) in varied.positive
     assert "head and shoulders" not in varied.positive
 
 
@@ -177,6 +185,13 @@ def test_expanded_woman_shares_identity_shot_content_and_wardrobe(photo: bool) -
     shot = ResolvedShot("bust", "away", "above", "three_quarter", prop="microphone", role="media")
     wear = dress(HOME, "journalist", "press cardigan", "microphone", "grey")
     p = photo_prompt(sheet, 17, wear, framing="varied", shot=shot, photo=photo)
+    subject, _, after_subject = p.positive.partition(". ")
+    assert "female sports journalist" in subject
+    assert after_subject.startswith(
+        "The frame starts at mid-chest. She wears a grey cardigan over a white collared shirt, "
+        "fully clothed. "
+    )
+    assert p.positive.index("fully clothed.") < p.positive.index("Her gaze turns")
     swatch = swatch_by_id(appearance.swatch_id)
     skin = skin_presentation(appearance.skin_step, mode="free")
     assert (swatch.photo if photo else swatch.illustration) in p.positive

@@ -27,7 +27,7 @@ from kitshot.platform import procs
 SOURCE = ROOT / "src"
 CORE = SOURCE / "kitshot" / "core"
 
-GOLDEN_SHA256 = "e92967298161dfa3dde1048f03756dc339a7d4846df31d54d762da57826d1c9e"
+GOLDEN_SHA256 = "1beabb9e7a432b7378cb2ce0176790fca163060976f3541830d08f58a42c30d9"
 """The canonical JSON of the matrix, measured at 13e0b96 before any refactoring; updated with
 the user's approval on 2026-12-01 for the photo women's sentence prompt (woman_photo.py),
 which changed the 48 photo-women cases only, on 2026-12-07 for Animagine tag hygiene
@@ -43,7 +43,12 @@ active-voice held props), which changed the 12 journalist cases only (positive a
 BUG-041 (2026-12-12): of 144 cases, only HOME "white collar" became "white trim" in
 12 Animagine positives (8 player, 4 manager) and 12 model-independent manager wear
 summaries (4 per model). Photo prompts, negatives, sheets, seeds, poses and backdrops
-were identical."""
+were identical.
+BUG-042 (2026-12-13): the per-case audit confirmed separated stripe and colour tags in 4
+Animagine player positives, earlier clothing in all 96 photo positives (8 also use "sports
+shirt"), and the added terms in all 48 RealVisXL negatives. The audit preserved the other
+prompt text, sheets, seeds, wear summaries, poses, and backdrops across all 144 cases.
+Z-Image-Turbo negatives stayed empty."""
 GOLDEN_CASES = 144
 
 ONLY_CORE = """
@@ -175,6 +180,38 @@ def test_sheets_seeds_and_prompts_match_the_golden_digest(tmp_path: Path) -> Non
     # The model drawing without guidance stores no negative prompt (core/style.py).
     assert {bool(c["negative"]) for c in cases if c["case"][0] == "zimage_turbo"} == {False}
     assert hashlib.sha256(one.strip().encode("ascii")).hexdigest() == GOLDEN_SHA256
+
+
+def test_photo_clothing_prefixes_match_the_measured_first_sdxl_chunk(tmp_path: Path) -> None:
+    """Both RealVisXL V5.0 CLIP tokenizers at ac93e0dd measured the same ends for these
+    96 prompts, excluding BOS and EOS. Pin the case, text and token end together so
+    CI can check the measured first-chunk coverage without a model cache.
+    """
+    # Each row follows the golden matrix's role, version, and FM-value order.
+    token_ends_by_group = {
+        ("realvis", "woman"): (58, 58, 50, 53, 48, 48, 41, 44, 54, 54, 51, 54, 58, 61, 50, 53, 58, 61, 44, 47, 55, 58, 58, 61),
+        ("realvis", "man"): (55, 57, 49, 52, 47, 50, 40, 43, 50, 53, 50, 53, 57, 60, 49, 52, 59, 60, 43, 46, 54, 57, 57, 60),
+        ("zimage_turbo", "woman"): (58, 58, 50, 53, 48, 48, 41, 44, 54, 54, 51, 54, 58, 61, 50, 53, 58, 61, 44, 47, 55, 58, 58, 61),
+        ("zimage_turbo", "man"): (55, 57, 49, 52, 47, 50, 40, 43, 50, 53, 50, 53, 57, 60, 49, 52, 59, 60, 43, 46, 54, 57, 57, 60),
+    }  # fmt: skip
+    cases = json.loads(_run(GOLDEN, tmp_path))
+    groups = {group: iter(ends) for group, ends in token_ends_by_group.items()}
+    measured = []
+    for row in cases:
+        case = row["case"]
+        group = tuple(case[:2])
+        if group in groups:
+            through_clothing, end, _ = row["positive"].partition(", fully clothed. ")
+            assert end, case
+            token_end = next(groups[group])
+            assert 1 <= token_end <= 75, (case, token_end)
+            measured.append([case, through_clothing + end.rstrip(), token_end])
+    assert len(measured) == 96
+    assert all(next(ends, None) is None for ends in groups.values())
+    measured_text = json.dumps(measured, ensure_ascii=True).encode("ascii")
+    assert hashlib.sha256(measured_text).hexdigest() == (
+        "7698ee1275c0cdb359b0953329347d8a67d0701ac9329a7d85e162e52df7d32b"
+    ), "Remeasure the changed photo prefixes with both RealVisXL CLIP tokenizers."
 
 
 def test_every_core_module_loads_only_the_standard_library_and_core(tmp_path: Path) -> None:

@@ -74,17 +74,19 @@ def test_photo_prompt_follows_the_measured_template() -> None:
     assert p.positive == (
         "Professional studio headshot photograph of a 27-year-old West African male athlete, "
         "head and shoulders, centred, facing the camera and looking into the lens. "
-        "He has dark brown skin, a close-cropped black fade, a short trimmed beard, dark brown "
-        "eyes and a confident smile. He wears a sports jersey with red and white vertical "
-        "stripes and a navy blue collar, fully clothed. A plain grey studio background, soft "
+        "He wears a short-sleeved sports shirt with red and white vertical stripes and a "
+        "navy blue collar, fully clothed. He has dark brown skin, a close-cropped black fade, "
+        "a short trimmed beard, dark brown eyes and a confident smile. "
+        "A plain grey studio background, soft "
         "even lighting, sharp focus, natural skin texture, realistic photo. He is the only "
         "person in the picture."
     )
     assert p.negative == PHOTO_NEGATIVE
 
 
-def test_photo_negative_is_the_approved_one_without_logos() -> None:
-    assert terms(PHOTO_NEGATIVE)[: len(APPROVED_PHOTO_CONTENT)] == list(APPROVED_PHOTO_CONTENT)
+def test_photo_negative_preserves_the_approved_prefix_and_discourages_sleeveless_shirts() -> None:
+    content = (*APPROVED_PHOTO_CONTENT, "sleeveless", "tank top", "basketball jersey")
+    assert terms(PHOTO_NEGATIVE)[: len(content)] == list(content)
     assert "logo" not in PHOTO_NEGATIVE  # kit logos are accepted (decisions, 2026-11-10)
 
 
@@ -135,23 +137,23 @@ def test_who_he_is_follows_the_wear() -> None:
 
 def test_shirts_in_words() -> None:
     plain = Kit(shirt=("orange",), shorts="black")
-    assert shirt_sentence(plain) == "an orange sports jersey"
+    assert shirt_sentence(plain) == "an orange sports shirt"
     assert (
-        shirt_sentence(replace(plain, trim="white"))
-        == "an orange sports jersey with a white collar"
+        shirt_sentence(replace(plain, trim="white")) == "an orange sports shirt with a white collar"
     )
     assert shirt_sentence(Kit(shirt=("blue", "white"), pattern="hoops")) == (
-        "a sports jersey with blue and white horizontal hoops"
+        "a sports shirt with blue and white horizontal stripes"
     )
     assert shirt_sentence(Kit(shirt=("red", "white"), pattern="sleeves", trim="black")) == (
-        "a red sports jersey with white sleeves and a black collar"
+        "a red sports shirt with white sleeves and a black collar"
     )
     assert shirt_sentence(Kit(shirt=("sky", "navy"), pattern="two-tone"), "long-sleeved") == (
-        "a light blue and navy blue two-tone long-sleeved sports jersey"
+        "a light blue and navy blue two-tone long-sleeved sports shirt"
     )
     assert shirt_sentence(Kit(shirt=("yellow", "black"), pattern="mixed")) == (
-        "a yellow and black sports jersey"
+        "a yellow and black sports shirt"
     )
+    assert kit_sentence(plain) == "an orange short-sleeved sports shirt"
     assert kit_sentence(KEEPER) == "a green long-sleeved goalkeeper jersey"
     assert jacket_sentence(HOME) == "a red and white athletic track jacket with a navy blue collar"
 
@@ -163,8 +165,26 @@ def test_every_kit_look_has_words_that_cover_him() -> None:
             assert "shirt" in text or "jersey" in text or "jacket" in text, (look, text)
             for word in ("sleeveless", "shirtless", "bare", "unzipped", "crop"):
                 assert word not in text
+    assert kit_sentence(KitLook(Kit(("orange",)), "short sleeves")) == (
+        "an orange short-sleeved sports shirt"
+    )
+    assert kit_sentence(KitLook(Kit(("orange",)), "long sleeves")) == (
+        "an orange long-sleeved sports shirt"
+    )
+    assert kit_sentence(KitLook(Kit(("orange",)), "layered sleeves")) == (
+        "an orange sports shirt over a long-sleeved base layer"
+    )
+    assert kit_sentence(KitLook(Kit(("orange",)), "collared shirt")) == (
+        "an orange collared sports shirt"
+    )
+    assert kit_sentence(KitLook(HOME, "track jacket")) == (
+        "a red and white athletic track jacket with a navy blue collar, zipped up"
+    )
+    assert kit_sentence(KitLook(HOME, "high collar")) == (
+        "a red and white athletic track jacket with a navy blue collar, zipped up to its high collar"
+    )
     assert kit_sentence(KitLook(HOME, "open jacket")) == (
-        "an open red and white athletic track jacket with a navy blue collar over a sports jersey "
+        "an open red and white athletic track jacket with a navy blue collar over a sports shirt "
         "with red and white vertical stripes and a navy blue collar"
     )
 
@@ -187,11 +207,12 @@ def test_every_outfit_and_prop_has_words_that_show_no_skin() -> None:
 
 def test_a_held_prop_is_its_own_sentence_in_varied_portraits() -> None:
     outfit = dress(HOME, "journalist", "press cardigan", "notebook", "grey")
-    varied = photo_prompt(SHEET, 40, outfit, framing="varied")
+    varied = photo_prompt(SHEET, 40, outfit, framing="varied", pose=Pose("crossed")).positive
     assert (
-        "He wears a grey cardigan over a white collared shirt, fully clothed. "
-        "He is holding a notebook and a pen."
-    ) in varied.positive
+        ". He wears a grey cardigan over a white collared shirt, fully clothed. "
+        "Pose: crossed arms. He has dark brown skin,"
+    ) in varied
+    assert ". He is holding a notebook and a pen. A plain grey studio background" in varied
     face = photo_prompt(SHEET, 40, outfit, framing="face")
     assert "He wears a grey cardigan over a white collared shirt, fully clothed." in face.positive
     assert "notebook" not in face.positive
@@ -312,9 +333,9 @@ OFF_CAMERA = ResolvedShot(
 )
 
 
-def test_subject_crop_and_identity_in_the_first_sdxl_chunk() -> None:
-    # Both CLIP tokenizers on Animagine and RealVis encode these exact prefixes in
-    # 66 and 68 tokens respectively, excluding BOS/EOS. Pin their placement offline.
+def test_first_sdxl_chunk_includes_anime_identity_and_photo_clothing() -> None:
+    # These exact prefixes use 63 Animagine identity tokens and 51 RealVisXL clothing
+    # tokens on both of their respective CLIP tokenizers, excluding BOS and EOS.
     sheet = v2_man()
     ani = anime_prompt(sheet, 32, COACH, OFF_CAMERA)
     first_tags = (
@@ -324,13 +345,21 @@ def test_subject_crop_and_identity_in_the_first_sdxl_chunk() -> None:
     )
     assert ani.positive.startswith(first_tags)
     prose = photo_prompt(sheet, 32, COACH, shot=OFF_CAMERA)
-    first_sentences = (
+    clothing_prefix = (
         "Professional studio photograph of a 32-year-old dark-skinned Central African male "
-        "soccer coach. The frame starts at mid-chest. The skin appears medium-dark brown "
-        "in neutral light. Beneath natural roots the hair is dyed clear aqua on the left and "
+        "soccer coach. The frame starts at mid-chest. "
+        "He wears a red and white athletic track jacket with a navy blue collar, zipped up, "
+        "fully clothed."
+    )
+    through_clothing, marker, after_clothing = prose.positive.partition("fully clothed. ")
+    assert marker and through_clothing + marker.rstrip() == clothing_prefix
+
+    face_prefix = (
+        "The skin appears medium-dark brown in neutral light. "
+        "Beneath natural roots the hair is dyed clear aqua on the left and "
         "violet on the right. The irises are grey with a violet undertone."
     )
-    assert prose.positive.startswith(first_sentences)
+    assert after_clothing.startswith(face_prefix)
     for prompt in (ani, prose):
         assert "wristwatch" not in prompt.positive
         assert "looking at viewer" not in prompt.positive and "Pose:" not in prompt.positive
@@ -343,8 +372,9 @@ def test_subject_crop_and_identity_in_the_first_sdxl_chunk() -> None:
         "adjusting eyewear",
     ):
         assert direction in terms(ani.positive)
-    for sentence in OFF_CAMERA.sentence_words("he").split(". "):
-        assert sentence in prose.positive
+    frame, _, posture = OFF_CAMERA.sentence_words("he").partition(". ")
+    assert frame in clothing_prefix
+    assert posture in after_clothing[len(face_prefix) :]
 
 
 @pytest.mark.parametrize("tone", range(20))

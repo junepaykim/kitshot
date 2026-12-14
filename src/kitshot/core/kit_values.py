@@ -183,7 +183,7 @@ class Kit:
             case "plain":
                 parts = [f"{c[0]} shirt"]
             case "stripes":
-                parts = [f"{colour_run(c)} vertical-striped shirt"]
+                parts = ["vertical-striped shirt", *(f"{colour} shirt" for colour in c)]
             case "hoops":
                 parts = [f"{c[0]} and {c[1]} horizontal-striped shirt"]
             case "sleeves":
@@ -193,7 +193,7 @@ class Kit:
             case "mixed":
                 parts = [f"{c[0]} and {c[1]} shirt"]
             case "pinstripes":
-                parts = [f"{c[0]} and {c[1]} pinstripe shirt"]
+                parts = ["pinstripe shirt", "pinstripe pattern", f"{c[0]} shirt", f"{c[1]} shirt"]
             case "thin-hoops":
                 parts = [f"{c[0]} shirt", f"thin {c[1]} horizontal stripes"]
             case "checks":

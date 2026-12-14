@@ -134,10 +134,10 @@ def test_the_classic_looks_are_the_kit_words_of_before() -> None:
 
 def test_look_words() -> None:
     assert KitLook(COLCHESTER, "layered sleeves", "armband").words() == (
-        "blue and white vertical-striped shirt, layered sleeves, blue shorts, armband"
+        "vertical-striped shirt, blue shirt, white shirt, layered sleeves, blue shorts, armband"
     )
     assert KitLook(COLCHESTER, "collared shirt").words() == (
-        "blue and white vertical-striped shirt, collared shirt, short sleeves, blue shorts"
+        "vertical-striped shirt, blue shirt, white shirt, collared shirt, short sleeves, blue shorts"
     )
     assert KitLook(KEEPER, "collared shirt").words() == (
         "goalkeeper, yellow shirt, collared shirt, long sleeves, black gloves"
@@ -147,7 +147,7 @@ def test_look_words() -> None:
         "blue and white track jacket, long sleeves"
     )
     assert KitLook(COLCHESTER, "open jacket").words() == (
-        "blue and white track jacket, open jacket, blue and white vertical-striped shirt"
+        "blue and white track jacket, open jacket, vertical-striped shirt, blue shirt, white shirt"
     )
     assert KitLook(RED, "high collar").words() == "red track jacket, high collar, zipper"
 

@@ -48,15 +48,15 @@ def test_tag_prompts_name_no_football_role_and_put_the_rating_second() -> None:
     assert tags.startswith("1boy, safe, solo, male focus, ")
     assert "football" not in tags
     # Sentence models drew American football or rugby for "football" (FEAT-016) and famous
-    # players for "soccer player" (FEAT-017): a player is an athlete in a sports jersey.
+    # players for "soccer player" (FEAT-017): a player is an athlete in a sports shirt.
     sentences = photo_prompt(man, 30, HOME, shot=SHOT).positive
     assert "football" not in sentences and "soccer player" not in sentences
-    assert "male athlete" in sentences and "sports jersey" in sentences
+    assert "male athlete" in sentences and "sports shirt" in sentences
 
 
-def test_three_colour_kits_keep_every_colour_inside_one_tag() -> None:
-    assert HOME.shirt_words() == "red and white and blue vertical-striped shirt"
-    assert "red" not in _terms(HOME.words(crop="upper"))
+def test_three_colour_kits_bind_every_colour_to_a_garment() -> None:
+    assert HOME.shirt_words() == "vertical-striped shirt, red shirt, white shirt, blue shirt"
+    assert not {"red", "white", "blue"}.intersection(_terms(HOME.words(crop="upper")))
     jacket = Kit(("navy", "white", "red"), "sash")
     assert jacket.shirt_words() == "navy blue shirt, white and red diagonal sash"
 
