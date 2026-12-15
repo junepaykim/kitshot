@@ -253,11 +253,32 @@ def _count_club_changes(
         counts["loan_arrivals"] += 1
 
 
+def _pending_id_recovery(conn: sqlite3.Connection, career_id: int) -> tuple[bool, bool]:
+    """Which rosters still have a pre-0.18.5 baseline, players then staff.
+
+    The first successful read records a count even when zero IDs were recovered.
+    Look past optional staff failures for staff only. A new career has no legacy
+    baseline, and a failed or rolled-back sync cannot consume the upgrade.
+    """
+    rows = conn.execute(
+        "SELECT counts FROM sync_runs WHERE career_id = ? AND finished_at IS NOT NULL"
+        " AND error IS NULL ORDER BY id DESC",
+        (career_id,),
+    )
+    for index, (counts,) in enumerate(rows):
+        facts = json.loads(counts or "{}")
+        if "recovered_player_ids" not in facts:
+            return index == 0, True
+        if "recovered_staff_ids" in facts:
+            break
+    return False, False
+
+
 def _identity(
     career: Career,
     unique_id: int,
     old: _PlayerRow | None,
-    first_sync: bool,
+    initial_record: bool,
     elig: Eligibility,
     club: ClubRecord | None,
 ) -> tuple[int, int]:
@@ -265,7 +286,7 @@ def _identity(
         unique_id,
         career.newgen_min_id,
         previously_newgen=bool(old and old.is_newgen),
-        first_seen_mid_career=old is None and not first_sync,
+        first_seen_mid_career=old is None and not initial_record,
     )
     # Without a known club (for example, a free agent), keep the last scope.
     in_scope = elig.counts(club.gender) if club is not None else bool(old and old.in_scope)
@@ -379,6 +400,7 @@ def prepare_ingest(
         )
     }
     first_sync = not prev
+    recover_players, recover_staff = _pending_id_recovery(conn, cid)
     my_club = snapshot.managed_club_id
     elig = settings.eligibility
     leagues = (
@@ -455,14 +477,16 @@ def prepare_ingest(
     for p in snapshot.players:
         old = prev.get(p.unique_id)
         club = snapshot.clubs.get(p.club_id) if p.club_id is not None else None
-        newgen, in_scope = _identity(career, p.unique_id, old, first_sync, elig, club)
+        # An ID missed by an earlier reader is not evidence of a mid-career debut.
+        initial_record = first_sync or (recover_players and old is None and p.recovered_database_id)
+        newgen, in_scope = _identity(career, p.unique_id, old, initial_record, elig, club)
         at_my_club = my_club is not None and (
             p.club_id == my_club
             or (elig.loaned_out_at_my_club and p.loan_parent_club_id == my_club)
         )
-        # "First seen at my club" only counts for players who appear after the first sync;
-        # on the first sync, only home-grown data establishes academy membership.
-        first_club = old.first_club_id if old else (None if first_sync else p.club_id)
+        # A newly readable player may have joined long ago. Only home-grown
+        # evidence can establish their academy membership on this read.
+        first_club = old.first_club_id if old else (None if initial_record else p.club_id)
         academy = bool(old and old.academy) or (
             newgen
             and my_club is not None
@@ -470,7 +494,7 @@ def prepare_ingest(
         )
         if (
             at_my_club
-            and not first_sync
+            and not initial_record
             and not (old and old.present and old.at_my_club and not old.is_staff)
         ):
             arrivals += 1
@@ -478,7 +502,7 @@ def prepare_ingest(
         # FM may reuse a retired player's ID after an intake.
         dob = _iso(p.birth_date)
         same_person = old is not None and _same_person(old, dob, p.name)
-        if my_club is not None and compare_roster:
+        if my_club is not None and compare_roster and not initial_record:
             previous = (
                 old
                 if same_person
@@ -546,11 +570,29 @@ def prepare_ingest(
             archive_player(p, my_club),
         )
     staff_arrivals = 0
+    restored_staff = {
+        s.unique_id
+        for s in snapshot.staff
+        if recover_staff and s.unique_id not in prev and s.recovered_database_id
+    }
     for row in _staff_rows(
-        career, snapshot, elig, prev, first_sync, league_clubs, continental_clubs, seen_uids
+        career,
+        snapshot,
+        elig,
+        prev,
+        first_sync,
+        league_clubs,
+        continental_clubs,
+        seen_uids,
+        restored_staff,
     ):
         old = prev.get(row.unique_id)
-        if not first_sync and row.at_my_club and not (old and old.present and old.at_my_club):
+        if (
+            not first_sync
+            and row.unique_id not in restored_staff
+            and row.at_my_club
+            and not (old and old.present and old.at_my_club)
+        ):
             staff_arrivals += 1
         compare(row, old, archive_outfit(row.outfit_cadence))
     league_ids = leagues.scopes.get("league", ())
@@ -648,6 +690,7 @@ def _staff_rows(
     league_clubs: Collection[int],
     continental_clubs: Collection[int],
     players: set[int],
+    restored_staff: set[int],
 ) -> list[_PlayerRow]:
     """Snapshot facts for my staff and league managers."""
     my_club = snapshot.managed_club_id
@@ -657,7 +700,8 @@ def _staff_rows(
             continue  # a player-coach is drawn as a player
         old = prev.get(s.unique_id)
         club = snapshot.clubs.get(s.club_id)
-        newgen, in_scope = _identity(career, s.unique_id, old, first_sync, elig, club)
+        initial_record = first_sync or s.unique_id in restored_staff
+        newgen, in_scope = _identity(career, s.unique_id, old, initial_record, elig, club)
         # Without the people reader this time, keep what an earlier sync read.
         female = s.female
         if female is None and not snapshot.media_read and old and old.female is not None:
@@ -696,7 +740,7 @@ def _staff_rows(
                 at_my_club=int(my_club is not None and s.club_id == my_club),
                 in_my_league=int(s.club_id in league_clubs),
                 in_continental=int(s.club_id in continental_clubs),
-                first_club_id=old.first_club_id if old else (None if first_sync else s.club_id),
+                first_club_id=old.first_club_id if old else (None if initial_record else s.club_id),
                 academy=0,
                 present=1,
                 is_staff=1,

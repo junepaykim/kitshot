@@ -305,6 +305,7 @@ def _counts(conn: sqlite3.Connection, career_id: int, snapshot: Snapshot) -> dic
     counts.update(photo_index.player_counts(conn, career_id))
     counts.update(
         players=len(snapshot.players),
+        recovered_player_ids=sum(p.recovered_database_id for p in snapshot.players),
         fm_appearance_players=sum(
             p.fm_skin_tone is not None or p.fm_hair_colour is not None for p in snapshot.players
         ),
@@ -314,6 +315,9 @@ def _counts(conn: sqlite3.Connection, career_id: int, snapshot: Snapshot) -> dic
         no_club=genders.get("no club", 0),
         skipped=snapshot.meta.skipped_players,
     )
+    # A missing staff count leaves the upgrade pending after an optional reader failure.
+    if snapshot.staff_read:
+        counts["recovered_staff_ids"] = sum(s.recovered_database_id for s in snapshot.staff)
     return counts
 
 
@@ -671,7 +675,7 @@ def record_failed_sync(
 def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) -> sqlite3.Row | None:
     """The latest sync, successful or not, that dealt with this version of a save, if any.
 
-    Older successful syncs missing FM colour or youth coach facts get one new read after upgrading.
+    Older successes missing colour, youth coach or ID recovery counts get one new read.
     A failure recorded without a save time (the save was still being written) does not count.
     """
     return conn.execute(
@@ -679,6 +683,7 @@ def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) ->
         " SELECT id, error, unsupported, counts FROM sync_runs"
         " WHERE save_file = ? AND save_mtime BETWEEN ? AND ? ORDER BY id DESC LIMIT 1"
         ") WHERE error IS NOT NULL OR (json_type(counts, '$.fm_appearance_players') = 'integer'"
-        " AND json_type(counts, '$.youth_coaches') = 'integer')",
+        " AND json_type(counts, '$.youth_coaches') = 'integer'"
+        " AND json_type(counts, '$.recovered_player_ids') = 'integer')",
         (save_file, save_mtime - 0.001, save_mtime + 0.001),
     ).fetchone()

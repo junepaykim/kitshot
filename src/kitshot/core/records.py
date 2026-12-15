@@ -95,6 +95,8 @@ class PlayerRecord:
     """The FM27 person block's raw skin tone, 0 (Skin Tone 1) through 19 (Skin Tone 20)."""
     fm_hair_colour: int | None = None
     """The FM27 person block's raw match-engine hair colour, 1 through 18."""
+    recovered_database_id: bool = False
+    """The reader recovered a database ID that earlier versions could not resolve."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +136,8 @@ class StaffRecord:
     """Team slot of the first selected appointment, the row that supplies `job`."""
     appointments: tuple[Appointment, ...] = ()
     """All appointments at the managed club, in save order."""
+    recovered_database_id: bool = False
+    """The reader recovered a database ID that earlier versions could not resolve."""
 
 
 @dataclass(frozen=True, slots=True)

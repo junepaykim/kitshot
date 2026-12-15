@@ -596,7 +596,9 @@ def test_each_persons_nation_is_stored_and_kept_when_not_read(
     ]  # fmt: skip
 
 
-@pytest.mark.parametrize("missing", ["fm_appearance_players", "youth_coaches"])
+@pytest.mark.parametrize(
+    "missing", ["fm_appearance_players", "youth_coaches", "recovered_player_ids"]
+)
 def test_unchanged_save_missing_new_facts_is_synced_once(
     conn: sqlite3.Connection, settings: Settings, missing: str
 ) -> None:
@@ -668,6 +670,84 @@ def test_player_appearing_mid_career_is_a_newgen(
     assert row["first_club_id"] == MY_CLUB
     assert row["academy"] == 1
     assert row["group_name"] == "a" and row["tracked"] == 1
+
+
+def _legacy_reader_sync(
+    conn: sqlite3.Connection, settings: Settings, *extra: PlayerRecord
+) -> SyncReport:
+    report = sync(conn, snapshot([*world(), *extra]), settings)
+    conn.execute(
+        "UPDATE sync_runs SET counts = json_remove(counts, '$.recovered_player_ids',"
+        " '$.recovered_staff_ids') WHERE career_id = ?",
+        (report.career.id,),
+    )
+    return report
+
+
+def test_reader_upgrade_recovers_existing_people_without_creating_newgens(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    first = _legacy_reader_sync(conn, settings)
+    # Neither another career nor a dry run consumes this career's upgrade.
+    sync(conn, snapshot(career="other"), settings)
+    star = replace(player(4242, ca=190, pa=195, club_id=ABROAD), recovered_database_id=True)
+    mine = replace(player(4243), recovered_database_id=True)
+    coach = replace(staff_member(4244), recovered_database_id=True)
+    recovered = snapshot([*world(), star, mine], staff=[coach])
+    # The preceding person can change in a later save. Keep the classification.
+    later = snapshot(
+        [*world(), replace(star, recovered_database_id=False), player(4243)],
+        staff=[staff_member(4244)],
+    )
+    sync(conn, recovered, settings, dry_run=True)
+    for snap in (recovered, later):
+        report = sync(conn, snap, settings)
+        assert report.career.id == first.career.id
+        assert report.new_at_my_club == report.new_staff == 0
+        assert not any(report.club_changes.values())
+        for uid in (4242, 4243, 4244):
+            row = player_row(conn, uid)
+            assert (row["is_newgen"], row["academy"], row["first_club_id"]) == (0, 0, None)
+        assert 4242 not in groups(conn) and 4242 not in queued(conn)
+        assert groups(conn)[4243] == "a"  # still at my club
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_recovered_header_after_upgrade_does_not_hide_a_youth_intake(
+    conn: sqlite3.Connection, settings: Settings, legacy: bool
+) -> None:
+    if legacy:
+        _legacy_reader_sync(conn, settings)
+    sync(conn, snapshot(world()), settings)  # Zero recovered IDs still completes the upgrade.
+    youth = replace(player(4250, age=15), recovered_database_id=True)
+    report = sync(conn, snapshot([*world(), youth]), settings)
+    row = player_row(conn, 4250)
+    assert (row["is_newgen"], row["academy"], row["first_club_id"]) == (1, 1, MY_CLUB)
+    assert report.new_at_my_club == 1
+
+
+def test_reader_upgrade_waits_for_staff_without_repeating_player_recovery(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    _legacy_reader_sync(conn, settings)
+    sync(conn, snapshot(world(), staff_read=False), settings)
+    youth = replace(player(4250, age=15), recovered_database_id=True)
+    coach = replace(staff_member(4251), recovered_database_id=True)
+    report = sync(conn, snapshot([*world(), youth], staff=[coach]), settings)
+    assert player_row(conn, 4250)["is_newgen"] == 1
+    assert player_row(conn, 4251)["is_newgen"] == 0
+    assert report.new_staff == 0
+
+
+def test_recovered_header_preserves_an_established_newgen(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    sync(conn, snapshot(world()), settings)
+    youth = player(4242, age=15)
+    _legacy_reader_sync(conn, settings, youth)
+    sync(conn, snapshot([*world(), replace(youth, recovered_database_id=True)]), settings)
+    row = player_row(conn, 4242)
+    assert (row["is_newgen"], row["academy"], row["first_club_id"]) == (1, 1, MY_CLUB)
 
 
 def test_first_sync_uses_home_grown_data_for_the_academy(

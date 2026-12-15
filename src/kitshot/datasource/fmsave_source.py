@@ -48,6 +48,7 @@ from kitshot.datasource.base import SaveReadError, UnsupportedSaveError
 
 _GENDERS = {"MEN": Gender.MEN, "WOMEN": Gender.WOMEN}
 _FIRST_TEAM_SLOTS = (0, None)
+_FMSAVE_ALLOCATION_FLOOR = 2_000_000_000  # Player and staff layouts in 0.18.5 (#183).
 _PERSONALITY_BYTES = attrgetter(*(f.name for f in fields(Personality)))
 _APPEARANCE_BUILDS = {
     "27.0.0+2486695",
@@ -113,6 +114,16 @@ def nation_of(local_id: int | None, nations: Mapping[int, int] | None) -> int | 
     return nations.get(local_id)
 
 
+def _recovered_database_id(person: Any) -> bool:
+    """Recognize the closing-header fallback added in fmsave 0.18.5 (#183).
+
+    The opening uid belongs to the preceding person. Only the new fallback can
+    return a database ID below the layout's allocation floor after an allocated
+    opening uid. This floor is independent of our career's newgen boundary.
+    """
+    return person.unique_id < _FMSAVE_ALLOCATION_FLOOR <= person.uid
+
+
 def convert_player(
     p: Any,
     uid_map: Mapping[int, int],
@@ -151,6 +162,7 @@ def convert_player(
         nation=nation_of(getattr(p, "nation_id", None), nations),
         fm_hair_colour=colours[0],
         fm_skin_tone=colours[1],
+        recovered_database_id=_recovered_database_id(p),
     )
 
 
@@ -286,6 +298,7 @@ def convert_staff(
             pa=ability.potential if ability is not None else None,
             club_join_date=s.contract_start,
             is_human_manager=bool(s.is_human_manager),
+            recovered_database_id=_recovered_database_id(s),
             personality=convert_personality(s.personality),
             nation=nation_of(getattr(s, "nation_id", None), nations),
         )

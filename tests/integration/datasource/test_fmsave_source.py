@@ -94,6 +94,25 @@ def test_clubs_are_keyed_on_their_stable_unique_id() -> None:
     assert records[1010].nation_id == 1
 
 
+@pytest.mark.parametrize(
+    ("opening_uid", "unique_id", "recovered"),
+    [
+        (2_000_000_000, 1_999_999_999, True),
+        (2_002_000_123, 42, True),
+        (2_002_000_123, 2_000_000_000, False),
+        (1_999_999_998, 1_999_999_999, False),
+    ],
+)
+def test_recovered_database_id_uses_both_headers(
+    opening_uid: int, unique_id: int, recovered: bool
+) -> None:
+    player = convert_player(fm_player(unique_id, uid=opening_uid), UID_MAP, None)
+    (staff,) = convert_staff([fm_staff(unique_id, uid=opening_uid)], UID_MAP, 10, None)
+    for person in (player, staff):
+        assert person.unique_id == unique_id
+        assert person.recovered_database_id is recovered
+
+
 def test_player_conversion() -> None:
     p = convert_player(fm_player(2_002_070_000), UID_MAP, date(2026, 3, 1))
     assert p.unique_id == 2_002_070_000
