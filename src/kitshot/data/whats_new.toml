@@ -4,6 +4,31 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "0.6.1"
+
+[release.en]
+improved = [
+  "Improved how portraits show kit colours, stripes and sleeves.",
+  "Portraits now better reflect the selected appearance settings and the character’s age.",
+  "Made Basic and Advanced settings more consistent and clarified the options.",
+]
+fixed = [
+  "Fixed an issue that caused some players and staff to be missed when reading saves.",
+  "Fixed an issue that classified existing players as new youth intake players.",
+]
+
+[release.ko]
+improved = [
+  "유니폼 색상, 줄무늬 및 소매 표현 개선",
+  "캐릭터의 외모와 연령이 설정에 맞게 반영되도록 개선",
+  "기본·고급 설정 UI 통일 및 옵션별 설명 보강",
+]
+fixed = [
+  "세이브 파일에서 일부 선수와 스태프가 누락되는 문제 수정",
+  "기존 선수가 유소년 입단 선수로 잘못 분류되는 문제 수정",
+]
+
+[[release]]
 version = "0.6.0"
 
 [release.en]
