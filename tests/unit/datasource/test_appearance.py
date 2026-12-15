@@ -42,7 +42,14 @@ def test_player_colours(db: bytes, expected: tuple[int | None, int | None]) -> N
 
 @pytest.mark.parametrize(
     "build",
-    ["27.0.0+2486695", "27.0.1+2503222", "27.1.0+2505117", "27.1.1+2511875", "27.2.0+2531741"],
+    [
+        "27.0.0+2486695",
+        "27.0.1+2503222",
+        "27.1.0+2505117",
+        "27.1.1+2511875",
+        "27.2.0+2531741",
+        "27.2.1+2536568",
+    ],
 )
 def test_read_selected_players_in_unrelated_order_with_partial_or_ambiguous_records(
     build: str,
@@ -82,5 +89,5 @@ def test_read_selected_players_in_unrelated_order_with_partial_or_ambiguous_reco
     source.info.section_schemas["game_db"] = 4001
     assert read_player_colours(source, [a]) == {}
     source.info.section_schemas["game_db"] = 4000
-    source.info.build = "27.2.0+unknown"
+    source.info.build = "27.2.1+2536569"
     assert read_player_colours(source, [a, b]) == {}

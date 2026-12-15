@@ -725,14 +725,14 @@ wheels = [
 
 [[package]]
 name = "fmsave"
-version = "0.18.5"
+version = "0.18.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14' or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1101') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1102') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1102') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1200' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1200' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1201' and extra == 'group-7-kitshot-gpu')" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/78/69/2ccd7caad61be7797b056754d06e789ab99dcc41c26d7844e0870ad429ad/fmsave-0.18.5.tar.gz", hash = "sha256:7a78f250c0619404d54a80333b1ba323f494675b95bf83bd0cd068c297871c0e", size = 545609, upload-time = "2026-12-13T21:10:57.165Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/21/40/98b0bf26a32530d5a9030d3346970de8b8aa425c0db23102bb35bf700a64/fmsave-0.18.6.tar.gz", hash = "sha256:6245a71f345604b314a444de482a356a6c68ad9eddce709eef456ad4fae745cf", size = 546715, upload-time = "2026-12-15T16:29:48.042Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c6/22/ac873d474024b6143282f79f15fd339190b7fa91496e59390cdb84b5b7ae/fmsave-0.18.5-py3-none-any.whl", hash = "sha256:3a83c66c9ea5a88ad77f11aab34594df0f7436b87464a3edacb6c4e067b7d861", size = 595588, upload-time = "2026-12-13T21:10:55.584Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/22/932ec7940b3928ae9d37ec6b804e325b7304515bf48baba18be199f4888d/fmsave-0.18.6-py3-none-any.whl", hash = "sha256:2da42a9c7654843b258dd0059abc0ed00a9f13f3ab2dcb7ede2c5a8efdf7619d", size = 596892, upload-time = "2026-12-15T16:29:46.557Z" },
 ]
 
 [[package]]
@@ -1046,7 +1046,7 @@ native = [
 requires-dist = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'", specifier = ">=1.8" },
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "fmsave", specifier = "==0.18.5" },
+    { name = "fmsave", specifier = "==0.18.6" },
     { name = "jinja2", specifier = ">=3.1" },
     { name = "pillow", specifier = ">=10" },
     { name = "python-multipart", specifier = ">=0.0.9" },

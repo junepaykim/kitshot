@@ -1,7 +1,7 @@
 {
   "about": "Home-shirt colours per FM27 club ID, estimated by Kitshot's kit colour probe from the game's 2D kit images. Colour names from Kitshot's vocabulary only. Made by scripts/build_kit_catalog.py; read by kitshot.kits.",
   "format": 1,
-  "source": {"catalog_sha256": "579176723df118f5ddc2b8ff4bfad4052c48b1f180811cd49902a95c7a48662c", "probe_version": 1, "made": "2026-11-13T07:24:21Z"},
+  "source": {"catalog_sha256": "d5f2d6782b99aa783fbd8a8d130a54cde4a22100865017d69fc47163da6ae708", "probe_version": 1, "made": "2026-12-15T22:44:40Z"},
   "clubs": {
     "82": ["blue"],
     "94": ["white", "red"],
@@ -26,7 +26,7 @@
     "280": ["white"],
     "288": ["yellow"],
     "289": ["yellow"],
-    "292": ["white"],
+    "292": ["green"],
     "298": ["purple"],
     "299": ["red", "green"],
     "432": ["blue"],
@@ -527,7 +527,7 @@
     "4001706": ["orange", "black"],
     "4002011": ["blue"],
     "4400014": ["white"],
-    "5100023": ["black", "white"],
+    "5100023": ["blue"],
     "5100031": ["blue"],
     "5100047": ["yellow", "black"],
     "5100066": ["yellow", "black"],

@@ -16,6 +16,7 @@ public static class FixtureTests
         SelectLocalMapping();
         LeaveUnmappedAndUnsupportedIdsVanilla();
         MatchOnlyVerifiedOverload();
+        MatchOnlySupportedBuilds();
         PreserveBothCompletionOrders();
         PreserveVanillaOnFailure();
         RecycleAndReleaseLeases();
@@ -85,16 +86,32 @@ public static class FixtureTests
                 .GetILGenerator().Emit(OpCodes.Ret);
         }
         Check(RuntimeContract.SelectHook(generator.CreateType(), typeof(Target), typeof(Lookup)) == null);
-        Check(RuntimeContract.Matches(true, RuntimeContract.LoaderIdentity,
-            RuntimeContract.GameAssemblySha256, RuntimeContract.FmExeSha256, RuntimeContract.GameMetadataSha256));
-        Check(!RuntimeContract.Matches(false, RuntimeContract.LoaderIdentity,
-            RuntimeContract.GameAssemblySha256, RuntimeContract.FmExeSha256, RuntimeContract.GameMetadataSha256));
-        Check(!RuntimeContract.Matches(true, "unexpected loader",
-            RuntimeContract.GameAssemblySha256, RuntimeContract.FmExeSha256, RuntimeContract.GameMetadataSha256));
-        Check(!RuntimeContract.Matches(true, RuntimeContract.LoaderIdentity,
-            "unexpected game", RuntimeContract.FmExeSha256, RuntimeContract.GameMetadataSha256));
-        Check(!RuntimeContract.Matches(true, RuntimeContract.LoaderIdentity,
-            RuntimeContract.GameAssemblySha256, RuntimeContract.FmExeSha256, "unexpected metadata"));
+    }
+
+    private static void MatchOnlySupportedBuilds()
+    {
+        const string loader = "6.0.0-be.793+dbc82f05b8ea34833de5b6a723eb60dd8398e0b1";
+        var steam27154886 = (
+            GameAssembly: "451A2B1DE7ECECEE94DB9031C1F607541C967D0876033F8BCAC907071C37A7CB",
+            Exe: "0F9E23144B3F79D28641A21090781C80960F9921E078ECC466850778A00C4547",
+            Metadata: "169A6769949FE20CCFD0DC82C22A665A5B9BD7F2BCE74B0B3801475992AF4068");
+        var steam27314995 = (
+            GameAssembly: "D37ABAE9AC7AFB94024D56F8268D754CA5BE002DA306DC368C976D3C53109F02",
+            Exe: "D843C9ECF27056198A91BEBC6037CC63E7EFF6D0B3CCA77DFF23C81C93F2014F",
+            Metadata: "E3AF42F015C7E189078E5F9918ABB00138D1B6A411150F945B721F0ADD30A78E");
+
+        foreach (var (build, other) in new[] { (steam27154886, steam27314995), (steam27314995, steam27154886) })
+        {
+            Check(RuntimeContract.Matches(true, loader, build.GameAssembly, build.Exe, build.Metadata));
+            Check(!RuntimeContract.Matches(false, loader, build.GameAssembly, build.Exe, build.Metadata));
+            Check(!RuntimeContract.Matches(true, "6.0.0-be.793", build.GameAssembly, build.Exe, build.Metadata));
+            Check(!RuntimeContract.Matches(true, loader, "unexpected game", build.Exe, build.Metadata));
+            Check(!RuntimeContract.Matches(true, loader, build.GameAssembly, "unexpected exe", build.Metadata));
+            Check(!RuntimeContract.Matches(true, loader, build.GameAssembly, build.Exe, "unexpected metadata"));
+            Check(!RuntimeContract.Matches(true, loader, other.GameAssembly, build.Exe, build.Metadata));
+            Check(!RuntimeContract.Matches(true, loader, build.GameAssembly, other.Exe, build.Metadata));
+            Check(!RuntimeContract.Matches(true, loader, build.GameAssembly, build.Exe, other.Metadata));
+        }
     }
 
     private static void PreserveBothCompletionOrders()

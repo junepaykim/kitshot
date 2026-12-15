@@ -261,10 +261,11 @@ def test_unreadable_eligible_event_breaks_pending_window() -> None:
     assert [e.slot for e in select_conferences(rows, faults, FIXTURES, IDS, DAY, (DAY, 6))] == [6]
 
 
+@pytest.mark.parametrize("build", ["27.2.0+2531741", "27.2.1+2536568"])
 @pytest.mark.parametrize("section", ["game_db", "humans", "press_conference_manager"])
-def test_managed_team_requires_verified_common_schemas(section: str) -> None:
+def test_managed_team_requires_verified_common_schemas(build: str, section: str) -> None:
     schemas = {"game_db": 4000, "humans": 24, "press_conference_manager": 10, "news": 2976}
-    info = NS(game="FM27", build="27.2.0+2531741", section_schemas=schemas)
+    info = NS(game="FM27", build=build, section_schemas=schemas)
     managers = [NS(club_uid=TEAM.club_uid, manager_staff_uid=TEAM.manager_uid)]
     clubs = [NS(uid=TEAM.club_uid, teams=[NS(team_id=TEAM.team_id, slot=0, is_affiliate=False)])]
     assert managed_team(info, managers, clubs) == TEAM

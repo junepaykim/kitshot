@@ -612,6 +612,56 @@ def test_unchanged_save_missing_new_facts_is_synced_once(
     assert sync_of_save(conn, "career.fm", 100) is not None
 
 
+@pytest.fixture
+def legacy_2721_save(conn: sqlite3.Connection, settings: Settings) -> Snapshot:
+    snap = snapshot(world())
+    snap = replace(snap, meta=replace(snap.meta, build="27.2.1+2536568", known_build=False))
+    legacy = sync(conn, snap, settings, save_mtime=100)
+    assert legacy.counts["fm_appearance_players"] == legacy.counts["youth_coaches"] == 0
+    conn.execute("UPDATE sync_runs SET counts = json_remove(counts, '$.save_reader_revision')")
+    return snap
+
+
+@pytest.mark.parametrize("staff_read", [True, False])
+def test_2721_unchanged_save_is_synced_once_after_reader_upgrade(
+    conn: sqlite3.Connection, settings: Settings, legacy_2721_save: Snapshot, staff_read: bool
+) -> None:
+    name = legacy_2721_save.meta.file_name
+    assert sync_of_save(conn, name, 100) is None
+    snap = replace(legacy_2721_save, staff_read=staff_read)
+    sync(conn, snap, settings, save_mtime=100, dry_run=True)
+    assert sync_of_save(conn, name, 100) is None
+    report = sync(conn, snap, settings, save_mtime=100)
+    assert report.counts["fm_appearance_players"] == report.counts["youth_coaches"] == 0
+    assert ("recovered_staff_ids" in report.counts) == staff_read
+    done = sync_of_save(conn, name, 100)
+    assert done is not None and done["error"] is None
+    assert done["id"] == conn.execute("SELECT MAX(id) FROM sync_runs").fetchone()[0]
+
+
+@pytest.mark.parametrize("build", ["27.2.0+2531741", "27.2.1+2536569"])
+def test_2721_reader_upgrade_does_not_replay_other_builds(
+    conn: sqlite3.Connection, settings: Settings, build: str
+) -> None:
+    snap = snapshot(world())
+    sync(conn, replace(snap, meta=replace(snap.meta, build=build)), settings, save_mtime=100)
+    conn.execute("UPDATE sync_runs SET counts = json_remove(counts, '$.save_reader_revision')")
+    assert sync_of_save(conn, snap.meta.file_name, 100) is not None
+
+
+def test_2721_reader_upgrade_preserves_failed_sync_handling(
+    conn: sqlite3.Connection, legacy_2721_save: Snapshot
+) -> None:
+    name = legacy_2721_save.meta.file_name
+    build = legacy_2721_save.meta.build
+    record_failed_sync(conn, name, "save still being written", build)
+    assert sync_of_save(conn, name, 100) is None
+
+    record_failed_sync(conn, name, "could not read save", build, save_mtime=100)
+    done = sync_of_save(conn, name, 100)
+    assert done is not None and done["error"] == "could not read save"
+
+
 def test_sync_refreshes_fm_colours_without_transferring_them_to_a_reused_id(
     conn: sqlite3.Connection, settings: Settings
 ) -> None:

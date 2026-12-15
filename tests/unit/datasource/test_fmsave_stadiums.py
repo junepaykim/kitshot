@@ -8,20 +8,27 @@ from types import SimpleNamespace
 import fmsave
 import pytest
 from fmsave._context import SaveContext
+from fmsave._layouts import known_builds
 from fmsave.readers.stadiums import find_stadium_layout, read_stadium_index
 
-BUILD = "27.2.0+2531741"
+BUILD = "27.2.1+2536568"
+PREVIOUS_BUILD = "27.2.0+2531741"
 OLDER_BUILD = "27.1.1+2511875"
+KNOWN_BUILD = "27.0.0+2486695"
+STADIUM_IDS = (101, 702, 107, 419, 112, 131, 162, 173, 189, 209, 330, 341, 370, 583)
 
 
 def _stadium_bytes(row_bytes: int, *, duplicate: bool = False, terminated: bool = True) -> bytes:
     shift = {181: 0, 184: 3}[row_bytes]
     name = b"Club Ground"
     rows = []
-    for ordinal in range(14):
+    for ordinal in range(len(STADIUM_IDS)):
         inline = ordinal == 12
         row = bytearray(row_bytes + (4 + len(name) if inline else 0))
-        uid = 100 + ordinal - (1 if duplicate and inline else 0)
+        # A row's opening words carry the preceding ground's ID.
+        uid = STADIUM_IDS[ordinal - 1] if ordinal else 100
+        if duplicate and ordinal == 13:
+            uid = STADIUM_IDS[11]
         pack_into("<III", row, 0, ordinal, uid, uid)
         pack_into("<HH", row, 38, 1050, 680)
         pack_into("<HHHH", row, 67 + shift, 1000, 640, 1150, 750)
@@ -33,11 +40,12 @@ def _stadium_bytes(row_bytes: int, *, duplicate: bool = False, terminated: bool 
     table = b"header" + b"".join(rows)
     if not terminated:
         return table
-    # The closing header is metadata and its allocation UID is not a stadium.
+    # The closing header confirms the last ground's ID with three copies.
     end = bytearray(21)
-    pack_into("<III", end, 0, len(rows), 500, 500)
+    uid = STADIUM_IDS[-1]
+    pack_into("<III", end, 0, len(rows), uid, uid)
     end[16] = 1
-    pack_into("<I", end, 17, 500)
+    pack_into("<I", end, 17, uid)
     return table + end + b"next table"
 
 
@@ -47,12 +55,15 @@ def _save(build: str, schema: int = 4000) -> fmsave.Save:
         build=build,
         section_schemas={"game_db": schema},
         file_name="synthetic.fm",
-        known_build=build == OLDER_BUILD,
+        known_build=build in known_builds(),
     )
     return fmsave.Save(None, info, strict=True)
 
 
-@pytest.mark.parametrize(("build", "row_bytes"), [(BUILD, 184), (OLDER_BUILD, 181)])
+@pytest.mark.parametrize(
+    ("build", "row_bytes"),
+    [(BUILD, 184), (PREVIOUS_BUILD, 184), (OLDER_BUILD, 181), (KNOWN_BUILD, 181)],
+)
 def test_layout_reads_named_and_unnamed_rows_to_the_terminator(
     build: str, row_bytes: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -64,12 +75,12 @@ def test_layout_reads_named_and_unnamed_rows_to_the_terminator(
     monkeypatch.setattr(SaveContext, "section", borrowed)
     with _save(build) as save:
         assert save._stadium_layout().row_bytes == row_bytes
-        assert save.info.known_build == (build == OLDER_BUILD)
+        assert save.info.known_build == (build == KNOWN_BUILD)
         assert save._strict
         index = save._context.stadium_index()
         assert index is save._context.stadium_index()
         assert index.reached_table_end
-        assert dict(index.uid_by_ordinal) == {i: 101 + i for i in range(14)}
+        assert dict(index.uid_by_ordinal) == dict(enumerate(STADIUM_IDS))
         assert index.rows[11].name is None
         named = index.rows[12]
         assert named.name == "Club Ground"
@@ -101,12 +112,32 @@ def test_malformed_stadium_data_remains_an_error(
 def test_missing_closing_header_leaves_the_stadium_table_incomplete() -> None:
     db = _stadium_bytes(184, terminated=False)
     index = read_stadium_index(db, find_stadium_layout(4000, BUILD), "synthetic.fm")
-    assert len(index.rows) == 14
+    assert dict(index.uid_by_ordinal) == dict(enumerate(STADIUM_IDS[:-1]))
+    assert not index.reached_table_end
+
+
+def test_mismatched_closing_uid_leaves_the_last_ground_unconfirmed() -> None:
+    db = bytearray(_stadium_bytes(184))
+    pack_into("<I", db, db.index(b"next table") - 4, 500)
+    index = read_stadium_index(bytes(db), find_stadium_layout(4000, BUILD), "synthetic.fm")
+    assert dict(index.uid_by_ordinal) == dict(enumerate(STADIUM_IDS[:-1]))
+    assert not index.reached_table_end
+
+
+@pytest.mark.parametrize(("word_offset", "value"), [(0, 14), (8, 999)])
+def test_invalid_following_boundary_ends_the_stadium_walk(word_offset: int, value: int) -> None:
+    db = bytearray(_stadium_bytes(184))
+    # Corrupt the boundary after the inline name, past the locator's required prefix.
+    next_row = len(b"header") + 13 * 184 + 4 + len(b"Club Ground")
+    pack_into("<I", db, next_row + word_offset, value)
+    index = read_stadium_index(bytes(db), find_stadium_layout(4000, BUILD), "synthetic.fm")
+    assert dict(index.uid_by_ordinal) == dict(enumerate(STADIUM_IDS[:12]))
     assert not index.reached_table_end
 
 
 def test_new_stadium_layout_does_not_change_the_shared_schema_fallback() -> None:
     assert find_stadium_layout(4000, BUILD).row_bytes == 184
+    assert find_stadium_layout(4000, "27.2.1+2536569").row_bytes == 181
     assert find_stadium_layout(4000, "27.2.0+2531742").row_bytes == 181
 
 

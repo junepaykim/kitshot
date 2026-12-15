@@ -34,6 +34,9 @@ from kitshot.persistence.jobs import QUEUE_ORDER
 from kitshot.pipeline import reclassification
 from kitshot.pipeline.sync_ingest import IngestPlan, _iso, prepare_ingest
 
+_FM_27_2_1_BUILD = "27.2.1+2536568"
+_FM_27_2_1_READER_REVISION = 1
+
 
 @dataclass(frozen=True, slots=True)
 class Career:
@@ -597,9 +600,13 @@ def run_sync(
         )
         result = _plan_ingested(conn, settings, prepared, candidates, worker_changes)
         counts = _counts(conn, career.id, snapshot)
+        stored_counts = {**counts, "club_changes": stats.club_changes}
+        if snapshot.meta.build == _FM_27_2_1_BUILD:
+            # A successful read settles the upgrade even when optional facts are unavailable.
+            stored_counts["save_reader_revision"] = _FM_27_2_1_READER_REVISION
         conn.execute(
             "UPDATE sync_runs SET finished_at = ?, counts = ? WHERE id = ?",
-            (jobs.now(), json.dumps({**counts, "club_changes": stats.club_changes}), sync_id),
+            (jobs.now(), json.dumps(stored_counts), sync_id),
         )
 
         managed_id = snapshot.managed_club_id
@@ -676,14 +683,22 @@ def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) ->
     """The latest sync, successful or not, that dealt with this version of a save, if any.
 
     Older successes missing colour, youth coach or ID recovery counts get one new read.
+    Successful 27.2.1 imports also need a read with the compatible reader.
     A failure recorded without a save time (the save was still being written) does not count.
     """
     return conn.execute(
         "SELECT id, error, unsupported FROM ("
-        " SELECT id, error, unsupported, counts FROM sync_runs"
+        " SELECT id, error, unsupported, build, counts FROM sync_runs"
         " WHERE save_file = ? AND save_mtime BETWEEN ? AND ? ORDER BY id DESC LIMIT 1"
         ") WHERE error IS NOT NULL OR (json_type(counts, '$.fm_appearance_players') = 'integer'"
         " AND json_type(counts, '$.youth_coaches') = 'integer'"
-        " AND json_type(counts, '$.recovered_player_ids') = 'integer')",
-        (save_file, save_mtime - 0.001, save_mtime + 0.001),
+        " AND json_type(counts, '$.recovered_player_ids') = 'integer'"
+        " AND (build IS NOT ? OR json_extract(counts, '$.save_reader_revision') = ?))",
+        (
+            save_file,
+            save_mtime - 0.001,
+            save_mtime + 0.001,
+            _FM_27_2_1_BUILD,
+            _FM_27_2_1_READER_REVISION,
+        ),
     ).fetchone()

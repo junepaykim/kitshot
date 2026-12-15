@@ -15,7 +15,12 @@ from kitshot.datasource import conference_recaps
 if TYPE_CHECKING:
     from kitshot.datasource.people import Outlet, PersonRecord
 
-_NEWS_SCHEMAS = {"27.1.0+2505117": 2964, "27.1.1+2511875": 2964, "27.2.0+2531741": 2976}
+_NEWS_SCHEMAS = {
+    "27.1.0+2505117": 2964,
+    "27.1.1+2511875": 2964,
+    "27.2.0+2531741": 2976,
+    "27.2.1+2536568": 2976,
+}
 _COMMON_SCHEMAS = {"game_db": 4000, "humans": 24, "press_conference_manager": 10}
 _PENDING_NEWS_SCHEMA = 2976
 _MATCH_KINDS = (1, 2)

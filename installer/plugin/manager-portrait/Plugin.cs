@@ -10,17 +10,18 @@ using BepInEx.Unity.IL2CPP;
 using HarmonyLib;
 
 [assembly: TargetFramework(".NETCoreApp,Version=v6.0", FrameworkDisplayName = ".NET 6.0")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyInformationalVersion(Kitshot.ManagerPortrait.Plugin.Version)]
 
 namespace Kitshot.ManagerPortrait;
 
-[BepInPlugin(Id, "Kitshot Manager Portrait", "1.0.0")]
+[BepInPlugin(Id, "Kitshot Manager Portrait", Version)]
 [BepInProcess("fm.exe")]
 public sealed class Plugin : BasePlugin
 {
     public const string Id = "kitshot.managerportrait";
+    internal const string Version = "1.0.1";
 
     private static Plugin active;
     private readonly Dictionary<IntPtr, Request> requests = new();

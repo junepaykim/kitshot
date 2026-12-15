@@ -54,7 +54,7 @@ def test_ambiguous_wrong_owner_unframed_and_malformed_teams_stay_unresolved():
     assert own_team_types(db, 25, set(range(704, 711))) == {}
 
 
-@pytest.mark.parametrize("build", ["27.1.1+2511875", "27.2.0+2531741"])
+@pytest.mark.parametrize("build", ["27.1.1+2511875", "27.2.0+2531741", "27.2.1+2536568"])
 def test_public_adapter_validates_game_schema_build_and_own_team_index(build):
     info = NS(game="FM27", build=build, section_schemas={"game_db": 4000})
     teams = [
@@ -96,7 +96,7 @@ def test_public_adapter_validates_game_schema_build_and_own_team_index(build):
     info.section_schemas["game_db"] = 4001
     assert read_team_types(save, 5) == {}
     info.section_schemas["game_db"] = 4000
-    info.build = "27.9.9"
+    info.build = "27.2.1+2536569"
     assert read_team_types(save, 5) == {}
 
 

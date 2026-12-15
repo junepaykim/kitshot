@@ -56,6 +56,7 @@ _APPEARANCE_BUILDS = {
     "27.1.0+2505117",
     "27.1.1+2511875",
     "27.2.0+2531741",
+    "27.2.1+2536568",
 }
 type Colours = tuple[int | None, int | None]
 

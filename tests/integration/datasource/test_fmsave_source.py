@@ -460,8 +460,10 @@ def test_squad_reader_failure_preserves_staff_and_marks_team_type_unknown(
     assert any("staff squad types unavailable" in w for w in snap.meta.warnings)
 
 
+@pytest.mark.parametrize("build", ["27.2.0+2531741", "27.2.1+2536568"])
 def test_load_keeps_independent_appearance_fields_by_local_uid(
     monkeypatch: pytest.MonkeyPatch,
+    build: str,
 ) -> None:
     from contextlib import nullcontext
     from struct import pack
@@ -480,7 +482,7 @@ def test_load_keeps_independent_appearance_fields_by_local_uid(
     second = person(4002, 13, 255, 0)
     records = NS(position_by_uid={1: 0, 2: 1}, pindexes=[11, 12], record_offsets=[0, len(first)])
     save = FakeSave(people=True)
-    save.info.build = "27.2.0+2531741"
+    save.info.build = build
     save.info.section_schemas = {"game_db": 4000}
     save._context.player_records = lambda: records
     monkeypatch.setattr(save._context, "section", lambda _: nullcontext(first + second))
@@ -937,6 +939,9 @@ def test_without_the_gender_table_the_people_stay_as_they_were(
         (1, 1, "27.2.0+2531741", 2976, True, True),
         (1, 1, "27.2.0+2531741", 2964, False, False),
         (1, 1, "27.2.0+2531742", 2976, False, False),
+        (1, 1, "27.2.1+2536568", 2976, True, True),
+        (1, 1, "27.2.1+2536568", 2964, False, False),
+        (1, 1, "27.2.1+2536569", 2976, False, False),
     ],
 )
 def test_match_conference_snapshot_reads_news_only_for_a_vacancy_under_one_manager(

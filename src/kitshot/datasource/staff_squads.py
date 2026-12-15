@@ -13,6 +13,7 @@ _BUILDS = {
     "27.1.0+2505117",
     "27.1.1+2511875",
     "27.2.0+2531741",
+    "27.2.1+2536568",
 }
 # Team types named in the installed Editor's db enums.xml (tmty).
 _EDITOR_TYPES = frozenset({0, 1, 3, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 30, 33, 36, 37})

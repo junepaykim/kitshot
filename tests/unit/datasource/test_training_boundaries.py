@@ -15,7 +15,7 @@ from fmsave.readers.training import (
     walk_training_blocks,
 )
 
-_BUILD = "27.2.0+2531741"
+_BUILDS_272 = ("27.2.0+2531741", "27.2.1+2536568")
 _OLDER = "27.1.1+2511875"
 _TEAMS = frozenset({532, 23724})
 
@@ -52,15 +52,14 @@ def _training(
     return bytes(result)
 
 
-def _walk(
-    section: bytes, build: str = _BUILD
-) -> tuple[tuple[RawTrainingBlock, ...], TrainingWalkCounts]:
+def _walk(section: bytes, build: str) -> tuple[tuple[RawTrainingBlock, ...], TrainingWalkCounts]:
     return walk_training_blocks(section, _TEAMS, find_training_layout(32, build), "synthetic.fm")
 
 
-def test_272_empty_groups_preserve_the_week_and_block_boundaries() -> None:
+@pytest.mark.parametrize("build", _BUILDS_272)
+def test_272_empty_groups_preserve_the_week_and_block_boundaries(build: str) -> None:
     section = _training(0x0C, 81, 33, 4)
-    blocks, counts = _walk(section + b"following tables")
+    blocks, counts = _walk(section + b"following tables", build)
     assert tuple(block.team_id for block in blocks) == (532, 23724)
     assert counts.blocks_end == len(section)
     assert (counts.weeks, counts.week_steps, counts.seven_day_steps) == (4, 2, 2)
@@ -72,7 +71,7 @@ def test_272_empty_groups_preserve_the_week_and_block_boundaries() -> None:
         )
         assert block.coach_entries == ((block.team_id + 1, (0, 8)),)
     with pytest.raises(fmsave.ReaderCheckError, match="block's trailer"):
-        _walk(section[:-1])
+        _walk(section[:-1], build)
 
 
 def test_2711_uses_its_previous_record_width() -> None:
@@ -84,16 +83,18 @@ def test_2711_uses_its_previous_record_width() -> None:
         _walk(_training(0x0C, 81, 33, 4), _OLDER)
 
 
-def test_272_rejects_moving_the_extra_byte_after_a_populated_group() -> None:
+@pytest.mark.parametrize("build", _BUILDS_272)
+def test_272_rejects_moving_the_extra_byte_after_a_populated_group(build: str) -> None:
     # With empty groups, both arrangements would be the same run of zeroes.
     with pytest.raises(fmsave.ReaderCheckError, match="mentoring group"):
-        _walk(_training(0x0C, 81, 32, 5, group_team=532))
+        _walk(_training(0x0C, 81, 32, 5, group_team=532), build)
 
 
 @pytest.mark.parametrize("group_team", [532, 23724])
-def test_272_populated_group_keeps_members_and_team_alignment(group_team: int) -> None:
+@pytest.mark.parametrize("build", _BUILDS_272)
+def test_272_populated_group_keeps_members_and_team_alignment(group_team: int, build: str) -> None:
     section = _training(0x0C, 81, 33, 4, group_team)
-    blocks, counts = _walk(section + b"following tables")
+    blocks, counts = _walk(section + b"following tables", build)
     assert tuple(block.team_id for block in blocks) == (532, 23724)
     assert counts.blocks_end == len(section)
     for block in blocks:

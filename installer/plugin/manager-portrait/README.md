@@ -1,11 +1,15 @@
 # Kitshot Manager Portrait
 
 This isolated BepInEx IL2CPP plugin applies FM's winning local 2D portrait to a
-human manager in the shared PersonPicture widget. The current candidate targets
-Windows x64 Steam FM27 27.2.0.2531741, Steam build 27154886, with BepInEx
-6.0.0-be.793. The vanilla FM path runs when the installed build or active
-binding cannot be verified. The distribution record stays unqualified until the
-stock Windows in-game acceptance matrix passes.
+human manager in the shared PersonPicture widget. Candidate 1.0.1 targets
+Windows x64 Steam FM27 27.2.0.2531741 (Steam build 27154886) and
+27.2.1+2536568 (Steam build 27314995) with BepInEx 6.0.0-be.793. Before hooking,
+the plugin verifies the loader's exact informational version and the complete
+SHA-256 triple for one supported build. The triple covers `GameAssembly.dll`,
+`fm.exe` and `fm_Data/il2cpp_data/Metadata/global-metadata.dat`. A mixed or
+unknown build or an unverified active binding uses FM's vanilla path.
+The distribution record stays unqualified pending stock Windows in-game
+acceptance for 27.2.1.
 
 ## Reproduce the candidate
 
