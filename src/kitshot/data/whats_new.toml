@@ -4,6 +4,27 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "0.6.2"
+
+[release.en]
+new = [
+  "My Club now lists the player liaison officer and supporter spokesperson under Staff.",
+]
+fixed = [
+  "Restored support for FM 27.2.1 saves. Kitshot automatically re-reads affected saves on the next sync.",
+  "Fixed an issue that marked existing rival managers as newgens when re-reading a save.",
+]
+
+[release.ko]
+new = [
+  "내 구단 스태프 목록에 선수 연락 담당자와 서포터 대변인 추가",
+]
+fixed = [
+  "FM 27.2.1 세이브 호환성 복구. 다음 동기화 시 영향을 받은 세이브를 자동으로 다시 읽습니다.",
+  "세이브를 다시 읽을 때 상대 팀의 기존 감독이 생성 인물로 잘못 분류되는 문제 수정",
+]
+
+[[release]]
 version = "0.6.1"
 
 [release.en]
