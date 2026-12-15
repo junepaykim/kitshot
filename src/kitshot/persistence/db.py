@@ -21,7 +21,7 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 39
+LATEST_VERSION = 40
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BASELINE_V18 = """
@@ -384,6 +384,44 @@ def _upgrade_23(conn: sqlite3.Connection) -> str:
     )
 
 
+def _upgrade_40(conn: sqlite3.Connection) -> str:
+    # No foreign key or external trigger/view references players. Rebuild with the same
+    # columns and rowids, including gaps used by the resumable retention backfill.
+    old_roles = "'journalist', 'press officer', 'personal assistant'"
+    contact_roles = "'player liaison officer', 'supporter spokesperson'"
+    table_sql = conn.execute(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'players'"
+    ).fetchone()[0]
+    if f"media_role IN ({old_roles})" not in table_sql:
+        raise RuntimeError("database schema 39 is missing the players media role constraint")
+    definition = table_sql.split("(", 1)[1]
+    expanded_roles = definition.replace(old_roles, f"{old_roles}, {contact_roles}", 1)
+    table_sql = f"CREATE TABLE players_v40 ({expanded_roles}"
+    columns = ", ".join(
+        ("rowid", *(f'"{row[1]}"' for row in conn.execute("PRAGMA table_info(players)")))
+    )
+    objects = []
+    for name, sql in conn.execute(
+        "SELECT name, sql FROM sqlite_schema WHERE tbl_name = 'players'"
+        " AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY rowid"
+    ):
+        if name == "players_my_club":
+            sql = sql.replace(
+                "'press officer', 'personal assistant'",
+                f"'press officer', 'personal assistant', {contact_roles}",
+            )
+        objects.append(sql + ";")
+    return "\n".join(
+        (
+            table_sql + ";",
+            f"INSERT INTO players_v40 ({columns}) SELECT {columns} FROM players;",
+            "DROP TABLE players;",
+            "ALTER TABLE players_v40 RENAME TO players;",
+            *objects,
+        )
+    )
+
+
 UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
     19: _V19,
     20: _upgrade_20,
@@ -703,6 +741,7 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
         UPDATE jobs SET drafts = legacy_drafts WHERE legacy_drafts IS NOT NULL;
         ALTER TABLE jobs DROP COLUMN legacy_drafts;
     """,
+    40: _upgrade_40,
 }
 
 # The active career: the one whose save was written last (spec section 8). A career synced

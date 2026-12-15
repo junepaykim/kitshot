@@ -22,6 +22,8 @@ from typing import Any
 from kitshot.core.journalists import regular_journalists
 from kitshot.core.leagues import UEFA_CLUB_COMPETITIONS, domestic_membership, uefa_season
 from kitshot.core.records import (
+    PLAYER_LIAISON_OFFICER,
+    SUPPORTER_SPOKESPERSON,
     Appointment,
     ClubRecord,
     CompetitionRules,
@@ -315,16 +317,21 @@ def convert_media(
     flags: bytes,
     game_date: date | None,
     club_id: int | None = None,
+    *,
+    require_name: bool = False,
 ) -> list[MediaRecord]:
     """Convert journalists and club contacts into MediaRecords."""
     out = []
     for r in found:
         age = _age_on(r.birth_date, game_date) if game_date is not None else None
         unique_id = r.game_unique_id
+        name = people.display_name(r, *names)
+        if require_name and name is None:
+            continue
         out.append(
             MediaRecord(
                 unique_id=unique_id,
-                name=people.display_name(r, *names) or f"{role.capitalize()} {unique_id}",
+                name=name or f"{role.capitalize()} {unique_id}",
                 birth_date=r.birth_date,
                 age=age,
                 role=role,
@@ -364,6 +371,34 @@ def convert_outlets(
     return tuple(records)
 
 
+def _read_support_contacts(
+    context: Any,
+    candidates: list[people.PersonRecord],
+    club_id: int | None,
+    names: tuple[people.NameAt, people.NameAt, people.NameAt],
+    flags: bytes,
+    game_date: date | None,
+) -> list[MediaRecord]:
+    if club_id is None:
+        raise ValueError("managed club ID unavailable")
+    with context.section("manager_manager") as manager:
+        contacts = people.resolve_support_contacts(candidates, manager)
+    if contacts is None:
+        raise ValueError("no unique liaison, spokesperson and press officer reference trio")
+    out = [
+        person
+        for record, role in zip(
+            contacts, (PLAYER_LIAISON_OFFICER, SUPPORTER_SPOKESPERSON), strict=True
+        )
+        for person in convert_media(
+            (record,), role, names, flags, game_date, club_id, require_name=True
+        )
+    ]
+    if len(out) != len(contacts):
+        raise ValueError("a support contact's name is unreadable")
+    return out
+
+
 def read_people(
     save: Any,
     managed_uid: int | None,
@@ -379,8 +414,9 @@ def read_people(
     dict[int, bool],
     tuple[OutletRecord, ...] | None,
     conference_source.ReporterLinks | None,
+    str | None,
 ]:
-    """Media records, staff genders, and unambiguous genders for players without a gendered club.
+    """Media records, genders, outlet and conference links, and any support-contact warning.
 
     fmsave exposes no media reader or staff gender field, so we read the game database's bytes
     through datasource/people.py. This borrows fmsave's decompressed section, its name pools and
@@ -391,6 +427,7 @@ def read_people(
     context = save._context
     pools = context.name_pools()
     latest_year = game_date.year if game_date is not None else date.today().year
+    support_warning = None
     with context.section("game_db") as db:
 
         def first(i: int) -> str | None:
@@ -425,12 +462,20 @@ def read_people(
         if managed_uid is not None:
             by_index = context.club_index().uid_by_club_index
             mine = [index for index, uid in by_index.items() if uid == managed_uid]
-            officers, assistants = people.club_contacts(db, mine, **sizes)
-            media += convert_media(officers, "press officer", names, flags, game_date, managed_id)
+            contacts = people.scan_club_contacts(db, mine, **sizes)
+            media += convert_media(
+                contacts.officers, "press officer", names, flags, game_date, managed_id
+            )
             if managed_id is not None:
                 media += convert_media(
-                    assistants, "personal assistant", names, flags, game_date, managed_id
+                    contacts.assistants, "personal assistant", names, flags, game_date, managed_id
                 )
+            try:
+                media += _read_support_contacts(
+                    context, contacts.support_candidates, managed_id, names, flags, game_date
+                )
+            except Exception as exc:  # noqa: BLE001 - keep other media and previously stored contacts
+                support_warning = f"club support contacts unavailable ({type(exc).__name__}: {exc})"
         by_text = people.female_by_text((n for n in staff_first_names.values() if n), first, flags)
         female = {uid: by_text[n] for uid, n in staff_first_names.items() if n and n in by_text}
         player_names = people.female_by_text(
@@ -441,7 +486,7 @@ def read_people(
             for uid, name in player_first_names.items()
             if name in player_names
         }
-    return tuple(media), female, player_female, outlets, links
+    return tuple(media), female, player_female, outlets, links, support_warning
 
 
 def convert_league_tables(
@@ -798,10 +843,11 @@ class FmsaveDataSource:
             # The byte reader fills gaps in fmsave; its failure must not stop a sync.
             media: tuple[MediaRecord, ...] = ()
             media_read = True
+            support_contacts_read = True
             outlets = None
             links = None
             try:
-                media, female, player_female, outlets, links = read_people(
+                media, female, player_female, outlets, links, support_warning = read_people(
                     save,
                     managed_uid,
                     managed_id,
@@ -812,6 +858,9 @@ class FmsaveDataSource:
                     leagues.editor_clubs,
                 )
                 del first_names, player_first_names
+                if support_warning is not None:
+                    support_contacts_read = False
+                    notes.append(support_warning)
                 if outlets is None:
                     notes.append(
                         "media outlets unreadable. Only previous outlet-based regulars are retained."
@@ -827,6 +876,7 @@ class FmsaveDataSource:
                 media = tuple(replace(m, nation=nation_of(m.nation_id, nations)) for m in media)
             except Exception as exc:  # noqa: BLE001 - experimental reader; the sync goes on
                 media_read = False
+                support_contacts_read = False
                 notes.append(
                     "journalists, club contacts and staff genders unavailable "
                     f"({type(exc).__name__}: {exc}); their pictures are left as they were"
@@ -880,6 +930,7 @@ class FmsaveDataSource:
             staff_read=staff_read,
             media=media,
             media_read=media_read,
+            support_contacts_read=support_contacts_read,
             outlets=outlets or (),
             match_conferences=conferences,
             # Without competitions the outlets' league coverage is unknown: keep the stored picks.

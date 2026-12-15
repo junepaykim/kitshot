@@ -276,7 +276,7 @@ def _counts(
     conn: sqlite3.Connection, settings: Settings, career_id: int, table: str
 ) -> dict[str, int]:
     """How many people of a counted table have each look now: my club's staff, or the
-    journalists and press officers who get a picture (in a group)."""
+    journalists and club contacts who get a picture (in a group)."""
     if table == "staff":
         rows = conn.execute(
             "SELECT age, 'a' AS grp, 1 AS mine FROM players INDEXED BY players_present_staff"

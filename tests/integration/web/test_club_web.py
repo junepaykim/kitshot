@@ -260,6 +260,77 @@ def test_assistant_is_listed_once_in_staff_and_all_after_resync(env: Env) -> Non
             assert "Sam Youngs" in row and f'<span class="tag">{label}</span>' in row
 
 
+def test_support_contacts_stay_in_localized_staff_rows_across_resyncs(env: Env) -> None:
+    liaison = replace(
+        media_person(1034, role="player liaison officer", club_id=MY_CLUB), name="Avery Lane"
+    )
+    spokesperson = replace(
+        media_person(1035, role="supporter spokesperson", club_id=MY_CLUB), name="Riley Reid"
+    )
+    base = club_snapshot()
+    snap = replace(base, media=(*base.media, liaison, spokesperson))
+    contact_labels = (
+        (liaison, "player liaison officer", "선수 연락 담당자", "Detailed", "정밀"),
+        (spokesperson, "supporter spokesperson", "서포터 대변인", "Standard", "표준"),
+    )
+    with closing(db.connect(env.db_path)) as conn:
+        for _ in range(2):
+            run_sync(conn, snap, env.settings, save_file="career.fm")
+        assert [
+            tuple(row)
+            for row in conn.execute(
+                "SELECT unique_id, media_role, club_id, local_media, group_name, tracked FROM players"
+                " WHERE career_id = ? AND unique_id IN (?, ?) ORDER BY unique_id",
+                (env.career_id, liaison.unique_id, spokesperson.unique_id),
+            )
+        ] == [
+            (liaison.unique_id, liaison.role, MY_CLUB, 1, "a", 1),
+            (spokesperson.unique_id, spokesperson.role, MY_CLUB, 1, "b", 1),
+        ]
+
+    for headers, language in (({}, 0), (KOREAN_WINDOWS, 1)):
+        for tab in ("staff", "all"):
+            route = f"/club?tab={tab}"
+            page = env.client.get(route, headers=headers)
+            assert page.status_code == 200
+            counts = _tab_counts(page.text)
+            assert counts["staff"] == (4, 5) and counts["all"] == (7, 10)
+            for person, en, ko, en_group, ko_group in contact_labels:
+                uid = person.unique_id
+                label = (en, ko)[language]
+                assert _row_uids(page.text).count(uid) == 1
+                row = _row(page.text, uid)
+                assert f'<span class="tag">{label}</span>' in row
+                assert (en_group, ko_group)[language] in row
+                assert RowControls(row).available() >= {"toggle", "group-a", "group-b", "group-c"}
+                for term in (str(uid), person.name.split()[0]):
+                    found = env.client.get(f"{route}&q={term}", headers=headers)
+                    assert _row_uids(found.text) == [uid]
+                card = env.client.get(f"/players/{uid}", headers=headers)
+                assert card.status_code == 200 and card.text.count(label) >= 2
+
+    staff = env.client.get("/players", params={"role": "staff", "shown": "everyone"})
+    media = env.client.get("/players", params={"role": "media", "shown": "everyone"})
+    for person, *_ in contact_labels:
+        link = f'href="/players/{person.unique_id}"'
+        assert link in staff.text and link not in media.text
+
+    next_page = "/club?tab=staff"
+    original = env.client.get(next_page).text
+    path, fields = RowControls(_row(original, spokesperson.unique_id)).native_post("group-c")
+    assert env.client.post(path, data=fields, follow_redirects=False).status_code == 303
+    assert env.one("SELECT pin FROM players WHERE unique_id=?", spokesperson.unique_id) == "c"
+
+    moved = replace(snap, managed_club_id=RIVAL, media=())
+    with closing(db.connect(env.db_path)) as conn:
+        run_sync(conn, moved, env.settings, save_file="career.fm")
+        assert load_career(conn).id == env.career_id
+    assert env.one("SELECT pin FROM players WHERE unique_id=?", spokesperson.unique_id) == "c"
+    for tab in ("staff", "all"):
+        rows = _row_uids(env.client.get(f"/club?tab={tab}").text)
+        assert not {liaison.unique_id, spokesperson.unique_id}.intersection(rows)
+
+
 def test_players_and_my_club_show_a_press_officers_photo_protection(env: Env) -> None:
     scan = PhotoScan(
         state={"catalog": "v2", "configs": [], "folders": {}},

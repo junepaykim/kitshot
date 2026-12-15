@@ -1,4 +1,4 @@
-"""Save readers for gender, journalists, press officers and the manager's personal assistant.
+"""Save readers for gender, journalists and club contacts.
 
 Experimental readers over the decompressed game database (`game_db`) of an FM27 save, found by
 reading copies of three careers' saves. See the journalist and press officer reader notes:
@@ -27,8 +27,8 @@ is the players' (first, surname and common name IDs, each followed by a zero byt
 legal name's length and text), then the birth date (day of year and year, as fmsave reads
 them), the save-local nation ID as a u16 at 14 bytes past it, and eight personality bytes from
 1 to 20 at 22. The repeated unique ID, a known name, a valid birth date and the personality
-run together tell a record from chance bytes. FM27 shows journalists and press officers under
-the next ID (`PersonRecord.game_unique_id`).
+run together tell a record from chance bytes. FM27 shows journalists, press officers and
+both support contacts under the next ID (`PersonRecord.game_unique_id`).
 
 **Media outlets.** A journalist's local ID plus one is their reporter reference. At offset
 3 of their header is the outlet index plus one (zero for no outlet). The outlet rows are
@@ -42,7 +42,7 @@ from __future__ import annotations
 import struct
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
 U32 = struct.Struct("<I")
@@ -58,7 +58,15 @@ JOURNALIST_HEADER_BYTES = 8
 CLUB_PERSON_TYPE = 8
 CLUB_PERSON_HEADER_BYTES = 6
 PRESS_OFFICER_ROLE = 52
+PLAYER_LIAISON_ROLE = 54
+SUPPORTER_SPOKESPERSON_ROLE = 56
 PERSONAL_ASSISTANT_ROLE = 82
+
+_SUPPORT_TRIO_ROLES = frozenset(
+    {PRESS_OFFICER_ROLE, PLAYER_LIAISON_ROLE, SUPPORTER_SPOKESPERSON_ROLE}
+)
+# From the liaison reference to the adjacent spokesperson and press officer references.
+_LIAISON_REFERENCE_GAPS = (94, 122)
 
 # From the birth date: the save-local nation ID, then the personality run.
 NATION_OFFSET = 14
@@ -146,14 +154,15 @@ class PersonRecord:
 
     @property
     def game_unique_id(self) -> int:
-        """FM27 uses the next ID for a journalist's or press officer's identity and portrait.
+        """FM27's identity and portrait ID for this person.
 
-        Checked in game for a press officer (2026-11-29) and a journalist (2026-12-01).
+        FM27 confirms +1 for journalists and press officers. In Colchester on FM27 27.2.1,
+        the in-game UID and portrait resource lookup also confirmed +1 for both support
+        contacts. The offset is still inferred for the personal assistant.
         """
-        # The same offset for role 82 is inferred from type 8, not yet checked in game.
-        if self.person_type == JOURNALIST_TYPE or self.role in (
-            PRESS_OFFICER_ROLE,
-            PERSONAL_ASSISTANT_ROLE,
+        if self.person_type == JOURNALIST_TYPE or (
+            self.person_type == CLUB_PERSON_TYPE
+            and (self.role in _SUPPORT_TRIO_ROLES or self.role == PERSONAL_ASSISTANT_ROLE)
         ):
             return self.unique_id + 1
         return self.unique_id
@@ -388,6 +397,47 @@ def media_sources(
     return None
 
 
+@dataclass(slots=True)
+class ClubPeople:
+    officers: list[PersonRecord]
+    assistants: list[PersonRecord]
+    support_candidates: list[PersonRecord]
+
+
+def scan_club_contacts(
+    db: bytes,
+    club_indexes: Iterable[int],
+    *,
+    start: int,
+    first_names: int,
+    surnames: int,
+    latest_year: int,
+) -> ClubPeople:
+    """Find local type-8 contacts and the sole unassigned personal assistant in one pass."""
+    clubs = set(club_indexes)
+    officers: dict[int, PersonRecord] = {}
+    assistants: dict[int, PersonRecord] = {}
+    support_candidates = []
+    for r in scan_people(
+        db,
+        CLUB_PERSON_TYPE,
+        CLUB_PERSON_HEADER_BYTES,
+        start=start,
+        first_names=first_names,
+        surnames=surnames,
+        latest_year=latest_year,
+    ):
+        if r.club_index in clubs and r.role in _SUPPORT_TRIO_ROLES:
+            support_candidates.append(r)
+            if r.role == PRESS_OFFICER_ROLE:
+                officers.setdefault(r.unique_id, r)
+        elif r.role == PERSONAL_ASSISTANT_ROLE and r.club_index == MISSING:
+            assistants.setdefault(r.unique_id, r)
+    # Multiple managers can have assistants. The record does not identify their manager.
+    sole_assistant = list(assistants.values()) if len(assistants) == 1 else []
+    return ClubPeople(list(officers.values()), sole_assistant, support_candidates)
+
+
 def club_contacts(
     db: bytes,
     club_indexes: Iterable[int],
@@ -398,24 +448,72 @@ def club_contacts(
     latest_year: int,
 ) -> tuple[list[PersonRecord], list[PersonRecord]]:
     """Press officers of the given clubs and the sole unassigned personal assistant, if any."""
-    clubs = set(club_indexes)
-    officers: dict[int, PersonRecord] = {}
-    assistants: dict[int, PersonRecord] = {}
-    for r in scan_people(
+    found = scan_club_contacts(
         db,
-        CLUB_PERSON_TYPE,
-        CLUB_PERSON_HEADER_BYTES,
+        club_indexes,
         start=start,
         first_names=first_names,
         surnames=surnames,
         latest_year=latest_year,
-    ):
-        if r.role == PRESS_OFFICER_ROLE and r.club_index in clubs:
-            officers.setdefault(r.unique_id, r)
-        elif r.role == PERSONAL_ASSISTANT_ROLE and r.club_index == MISSING:
-            assistants.setdefault(r.unique_id, r)
-    # Multiple managers can have assistants. The record does not identify their manager.
-    return list(officers.values()), list(assistants.values()) if len(assistants) == 1 else []
+    )
+    return found.officers, found.assistants
+
+
+def resolve_support_contacts(
+    candidates: Iterable[PersonRecord], manager: bytes
+) -> tuple[PersonRecord, PersonRecord] | None:
+    """The liaison and spokesperson from the unique club-contact trio in manager_manager.
+
+    The manager section refers to save-local IDs plus one. See the two observed layouts
+    in docs/research/fm-save-and-data.md#type-8-club-contacts-2026-12-15.
+    """
+    by_ref: dict[int, PersonRecord] = {}
+    for r in candidates:
+        if not 0 <= r.local_id < MISSING - 1:
+            continue
+        previous = by_ref.setdefault(r.local_id + 1, r)
+        if previous != r and replace(previous, position=r.position) != r:
+            return None
+
+    matches: set[tuple[PersonRecord, PersonRecord, PersonRecord]] = set()
+    word = U32.size
+    for ref, spokesperson in by_ref.items():
+        if spokesperson.role != SUPPORTER_SPOKESPERSON_ROLE:
+            continue
+        needle = U32.pack(ref)
+        at = -1
+        while (at := manager.find(needle, at + 1)) >= 0 and at + 2 * word <= len(manager):
+            officer = by_ref.get(U32.unpack_from(manager, at + word)[0])
+            if (
+                officer is None
+                or officer.role != PRESS_OFFICER_ROLE
+                or officer.club_index != spokesperson.club_index
+            ):
+                continue
+            for gap in _LIAISON_REFERENCE_GAPS:
+                if at < gap:
+                    continue
+                liaison = by_ref.get(U32.unpack_from(manager, at - gap)[0])
+                if (
+                    liaison is not None
+                    and liaison.role == PLAYER_LIAISON_ROLE
+                    and liaison.club_index == spokesperson.club_index
+                    and len(
+                        {
+                            liaison.game_unique_id,
+                            spokesperson.game_unique_id,
+                            officer.game_unique_id,
+                        }
+                    )
+                    == 3
+                ):
+                    matches.add((liaison, spokesperson, officer))
+                    if len(matches) > 1:
+                        return None
+    if not matches:
+        return None
+    liaison, spokesperson, _ = matches.pop()
+    return liaison, spokesperson
 
 
 def press_officers(

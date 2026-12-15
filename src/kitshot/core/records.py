@@ -26,6 +26,13 @@ HUMAN_MANAGER_JOB = "manager (you)"
 """Stored job title for a staff record flagged as the human manager by the save."""
 
 
+PLAYER_LIAISON_OFFICER = "player liaison officer"
+SUPPORTER_SPOKESPERSON = "supporter spokesperson"
+CLUB_SUPPORT_ROLES = (PLAYER_LIAISON_OFFICER, SUPPORTER_SPOKESPERSON)
+CLUB_MEDIA_ROLES = ("press officer", "personal assistant", *CLUB_SUPPORT_ROLES)
+"""Club contacts read as media records but drawn with the Staff model."""
+
+
 def is_first_team_manager(job: str | None) -> bool:
     """Manager title, excluding assistants; the adapter also checks the team's slot."""
     return (job or "").strip().lower() in {"manager", HUMAN_MANAGER_JOB, "head coach"}
@@ -142,7 +149,7 @@ class StaffRecord:
 
 @dataclass(frozen=True, slots=True)
 class MediaRecord:
-    """A journalist, my club's press officer or my manager's personal assistant."""
+    """A journalist or a contact attached to the managed club."""
 
     unique_id: int
     """The game's unique ID for the person; what FM27's config.xml maps, as for players."""
@@ -150,11 +157,11 @@ class MediaRecord:
     birth_date: date | None
     age: int | None
     role: str
-    """"journalist", "press officer" or "personal assistant"."""
+    """"journalist" or one of CLUB_MEDIA_ROLES."""
     nation_id: int | None
     """Save-local ID of the person's nation, as ClubRecord.nation_id."""
     club_id: int | None
-    """The managed club for a press officer or personal assistant; None for a journalist."""
+    """The managed club for a club contact; None for a journalist."""
     female: bool | None = None
     nation: int | None = None
     """The game's editor database ID of the person's nation (core/nations.py names it); None
@@ -258,7 +265,7 @@ class Snapshot:
     """False when the staff reader failed: the staff stored before are then left as they were,
     rather than counted as gone from my club."""
     media: tuple[MediaRecord, ...] = ()
-    """Every journalist, my club's press officers and my manager's personal assistant."""
+    """Journalists and contacts attached to the managed club."""
     media_read: bool = True
     """False when the media reader failed: the media people stored before are left as they
     were."""
@@ -278,6 +285,9 @@ class Snapshot:
 
     match_conferences: tuple[MatchConference, ...] = ()
     """Eligible conferences from this snapshot, including enough history to resolve ties."""
+
+    support_contacts_read: bool = True
+    """Whether this snapshot can replace both stored managed-club support contacts."""
 
     def __post_init__(self, read_domestic: DomesticMembership | None) -> None:
         from kitshot.core.leagues import domestic_membership

@@ -26,6 +26,7 @@ from factories import (
     WOMENS,
     club,
     manual_cutoffs,
+    media_person,
     player,
     snapshot,
     staff_member,
@@ -601,7 +602,8 @@ def test_each_persons_nation_is_stored_and_kept_when_not_read(
 
 
 @pytest.mark.parametrize(
-    "missing", ["fm_appearance_players", "youth_coaches", "recovered_player_ids"]
+    "missing",
+    ["fm_appearance_players", "youth_coaches", "recovered_player_ids", "support_contacts"],
 )
 def test_unchanged_save_missing_new_facts_is_synced_once(
     conn: sqlite3.Connection, settings: Settings, missing: str
@@ -2218,6 +2220,86 @@ def test_assistant_tracks_media_age_bands_and_keeps_player_and_staff_identity(
         sync(conn, replace(save, media=(replace(assistant, unique_id=other),)), settings)
         row = player_row(conn, other)
         assert row["media_role"] is None and row["is_staff"] == (other == COACH)
+
+
+def test_club_support_contact_protection_and_apply_follow_staff_policy(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    liaison, spokesperson = 7101, 7102
+    save = snapshot(
+        media=[
+            media_person(liaison, role="player liaison officer", club_id=MY_CLUB, age=55),
+            media_person(spokesperson, role="supporter spokesperson", club_id=MY_CLUB, age=55),
+        ],
+    )
+    settings = set_overrides(
+        conn,
+        {
+            "facepacks.ignore_at_my_club": False,
+            "media.journalists": False,
+            "media.press_officers": False,
+            "staff.include_human_manager": False,
+        },
+    )
+    report = sync(conn, save, settings, photos=photo_scan({liaison}, {spokesperson}))
+    for uid, reason in ((liaison, "game_photo"), (spokesperson, "facepack")):
+        assert uid not in jobs_of(conn)
+        assert json.loads(player_row(conn, uid)["why"]) == [{"code": reason}]
+
+    settings = set_override(conn, "facepacks.ignore_at_my_club", True)
+    reclassify(conn, report.career.id, settings)
+    assert jobs_of(conn) == {
+        liaison: ("initial", "a", "W10"),
+        spokesperson: ("initial", "b", "W10"),
+    }
+    for uid, group in ((liaison, "a"), (spokesperson, "b")):
+        row = player_row(conn, uid)
+        assert (row["group_name"], row["tracked"], row["at_my_club"], row["local_media"]) == (
+            group,
+            1,
+            1,
+            1,
+        )
+
+    settings = set_override(conn, "staff.enabled", False)
+    reclassify(conn, report.career.id, settings)
+    assert jobs_of(conn) == {}
+    settings = set_override(conn, "facepacks.ignore_at_my_club", False)
+    assert manual.apply_players(
+        conn, report.career.id, [liaison, spokesperson], settings
+    ).queued == [liaison, spokesperson]
+    assert {uid: player_row(conn, uid)["pin"] for uid in (liaison, spokesperson)} == {
+        liaison: "a",
+        spokesperson: "b",
+    }
+    manual.set_pin(conn, report.career.id, [liaison], "never", settings)
+    assert liaison not in jobs_of(conn)
+
+
+def test_incomplete_support_contacts_preserve_same_club_and_retire_old_club(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    liaison = media_person(7101, role="player liaison officer", club_id=MY_CLUB)
+    spokesperson = media_person(7102, role="supporter spokesperson", club_id=MY_CLUB)
+    journalist = media_person(7103)
+    save = snapshot(media=[liaison, spokesperson, journalist])
+    sync(conn, save, settings)
+
+    incomplete = replace(save, media=(), support_contacts_read=False)
+    report = sync(conn, incomplete, settings, save_mtime=100)
+    assert report.counts["support_contacts"] == 2
+    assert sync_of_save(conn, save.meta.file_name, 100) is not None
+    assert (
+        player_row(conn, spokesperson.unique_id)["present"],
+        player_row(conn, journalist.unique_id)["present"],
+    ) == (1, 0)
+    assert spokesperson.unique_id in jobs_of(conn)
+
+    switched = replace(incomplete, managed_club_id=RIVAL, media=(), media_read=False)
+    sync(conn, switched, settings)
+    for contact in (liaison, spokesperson):
+        assert not player_row(conn, contact.unique_id)["present"]
+        assert contact.unique_id not in jobs_of(conn)
 
 
 def test_a_regular_journalist_pinned_to_a_is_tracked(

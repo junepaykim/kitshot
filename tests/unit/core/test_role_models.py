@@ -73,6 +73,8 @@ def test_style_preserves_existing_positional_arguments() -> None:
         (True, "director", None, "animagine"),
         (False, None, "personal assistant", "animagine"),
         (False, None, "press officer", "animagine"),
+        (False, None, "player liaison officer", "animagine"),
+        (False, None, "supporter spokesperson", "animagine"),
         (False, None, "journalist", "zimage_turbo"),
         (False, None, "external commentator", "zimage_turbo"),
         (False, None, "", "zimage_turbo"),

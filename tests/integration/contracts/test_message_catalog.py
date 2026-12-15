@@ -217,10 +217,14 @@ def vocabulary_keys() -> list[str]:
     keys += [f"settings.choice.background.{k}" for k in PICTURE_BACKGROUNDS]
     keys += [f"settings.short_model.{k}" for k in ROLE_MODEL_CHOICES]
     keys += [f"settings.choice.personality_weight.{k}" for k in INT_CHOICES["personality_weight"]]
-    keys += [f"tag.media.{role}" for role in ("journalist", "press officer", "personal assistant")]
-    keys += [
-        f"gallery.role.{role}" for role in ("journalist", "press officer", "personal assistant")
-    ]
+    roles = (
+        "journalist",
+        "press officer",
+        "personal assistant",
+        "player liaison officer",
+        "supporter spokesperson",
+    )
+    keys += [f"{namespace}.{role}" for namespace in ("tag.media", "gallery.role") for role in roles]
     keys += [f"dash.sync.trigger.{k}" for k in ("poller", "sync now", "command")]
     keys += [f"dash.sync.chip.{k}" for k in SYNC_NUMBERS if k not in CLUB_CHANGE_NUMBERS]
     keys += [f"dash.sync.club.{k}" for k in CLUB_CHANGE_NUMBERS]

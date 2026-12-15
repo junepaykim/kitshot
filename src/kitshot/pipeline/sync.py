@@ -25,7 +25,7 @@ from kitshot.core.identity import (
     fingerprint,
     person_hash,
 )
-from kitshot.core.records import Snapshot
+from kitshot.core.records import CLUB_SUPPORT_ROLES, Snapshot
 from kitshot.core.settings_values import Settings
 from kitshot.datasource.photos import PhotoScan
 from kitshot.persistence import db, jobs, league_stats, photo_index, publication
@@ -301,9 +301,10 @@ def _counts(conn: sqlite3.Connection, career_id: int, snapshot: Snapshot) -> dic
         " SUM(media_role = 'journalist') AS journalists,"
         " SUM(media_role = 'journalist' AND local_media) AS local_journalists,"
         " SUM(media_role = 'press officer') AS press_officers,"
+        " SUM(media_role IN (?, ?)) AS support_contacts,"
         " SUM(media_role IS NOT NULL AND group_name IS NOT NULL) AS media_picked"
         " FROM players WHERE career_id = ? AND present = 1",
-        (career_id,),
+        (*CLUB_SUPPORT_ROLES, career_id),
     ).fetchone()
     counts = {k: v or 0 for k, v in dict(row).items()}
     counts.update(photo_index.player_counts(conn, career_id))
@@ -719,7 +720,8 @@ def record_failed_sync(
 def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) -> sqlite3.Row | None:
     """The latest sync, successful or not, that dealt with this version of a save, if any.
 
-    Older successes missing colour, youth coach or ID recovery counts get one new read.
+    Older successes missing colour, youth coach, ID recovery or support contact counts get
+    one new read.
     Successful 27.2.1 imports also need a read with the compatible reader.
     A failure recorded without a save time (the save was still being written) does not count.
     """
@@ -730,6 +732,7 @@ def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) ->
         ") WHERE error IS NOT NULL OR (json_type(counts, '$.fm_appearance_players') = 'integer'"
         " AND json_type(counts, '$.youth_coaches') = 'integer'"
         " AND json_type(counts, '$.recovered_player_ids') = 'integer'"
+        " AND json_type(counts, '$.support_contacts') = 'integer'"
         " AND (build IS NOT ? OR json_extract(counts, '$.save_reader_revision') = ?))",
         (
             save_file,

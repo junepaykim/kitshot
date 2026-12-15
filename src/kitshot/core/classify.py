@@ -6,8 +6,9 @@ above and below and the continental competitions my club plays in, and global nu
 share rules pick only candidates: newgens and, when enabled, known photo-less players (every
 pre-existing player while photos are ignored at all clubs, BUG-020); academy rules stay newgens'
 own. Own-club youth coaches are group B and other staff at my club are
-group A. Regular journalists and the personal assistant are tracked in group A; other eligible
-media are group B and untracked unless pinned to A. Players, staff and media keep existing
+group A. The player liaison officer and supporter spokesperson are tracked at my club in
+groups A and B respectively. Regular journalists and the personal assistant are tracked in
+group A; other media are group B and untracked unless pinned to A. Everyone keeps existing
 FM or external portraits unless a group pin, the club override or the all-club override applies.
 """
 
@@ -20,7 +21,14 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
 from kitshot.core.cutoffs import OFF, Cut, Cutoffs, Met
-from kitshot.core.records import HUMAN_MANAGER_JOB, is_first_team_manager
+from kitshot.core.records import (
+    CLUB_MEDIA_ROLES,
+    CLUB_SUPPORT_ROLES,
+    HUMAN_MANAGER_JOB,
+    PLAYER_LIAISON_OFFICER,
+    SUPPORTER_SPOKESPERSON,
+    is_first_team_manager,
+)
 
 if TYPE_CHECKING:
     from kitshot.core.settings_values import Settings
@@ -34,6 +42,10 @@ class Group(StrEnum):
     @property
     def label(self) -> str:
         return self.value.upper()
+
+
+CLUB_SUPPORT_GROUPS = {PLAYER_LIAISON_OFFICER: Group.A, SUPPORTER_SPOKESPERSON: Group.B}
+_STAFF_MEDIA_GROUPS = {"personal assistant": Group.A, **CLUB_SUPPORT_GROUPS}
 
 
 # Lower is better.
@@ -66,9 +78,9 @@ class PlayerFacts:
     youth: bool = False
     """A player at my club in one of its teams other than the first team."""
     media: str | None = None
-    """"journalist", "press officer" or "personal assistant"; None for players and staff."""
+    """"journalist" or a club contact role; None for players and ordinary staff."""
     local_media: bool = False
-    """A journalist from my club's country, or a press officer or assistant attached to my club."""
+    """A journalist from my club's country, or a contact attached to my club."""
     staff_job: str | None = None
     league_offset: int | None = None
     """How many levels their club's league is above mine (1: the league above, -1: below);
@@ -148,6 +160,8 @@ _TEXT = {
     "regular_journalist": "a regular journalist at my club",
     "press_officer": "my club's press officer",
     "personal_assistant": "my manager's personal assistant",
+    "player_liaison_officer": "my club's player liaison officer",
+    "supporter_spokesperson": "my club's supporter spokesperson",
     "academy": "came through my academy",
     "not_mens": "not in the chosen football",
     "outside_scope": "outside the automatic portrait scope",
@@ -351,9 +365,7 @@ def _automatic_photo_protection(f: PlayerFacts, rules: Rules) -> str | None:
 def _automatic_exclusion(f: PlayerFacts, cuts: Cutoffs, rules: Rules) -> str | None:
     if cuts.scope != "all":
         if f.media:
-            included = f.regular_journalist or (
-                f.media in ("press officer", "personal assistant") and f.local_media
-            )
+            included = f.regular_journalist or (f.media in CLUB_MEDIA_ROLES and f.local_media)
         else:
             included = f.at_my_club or (cuts.scope == "my_league" and f.in_my_league)
         if not included:
@@ -411,9 +423,9 @@ def rule_matches(
         elif f.local_media and rules.journalists:
             matches.append((Group.B, Why("journalist")))
         return matches
-    if f.media == "personal assistant":
+    if f.media is not None and (staff_group := _STAFF_MEDIA_GROUPS.get(f.media)) is not None:
         if f.local_media and rules.staff:
-            matches.append((Group.A, Why("personal_assistant")))
+            matches.append((staff_group, Why(f.media.replace(" ", "_"))))
         return matches
     if f.media == "press officer":
         if f.local_media and rules.press_officers:
@@ -500,7 +512,8 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
       hold the contract), and an academy newgen, for good.
     - My club's staff are tracked. Youth-only coaches receive group B and other staff and my
       manager's personal assistant receive group A while `rules.staff` is on.
-      My manager also needs `rules.include_human_manager`.
+      My manager also needs `rules.include_human_manager`. The player liaison officer and
+      supporter spokesperson use the same staff switch, with groups A and B respectively.
     - Players, staff and media keep FM photos and external facepack portraits. The club switch
       bypasses protection at my club, the all-club switch (BUG-020) at every club, and a
       positive pin bypasses it for that person.
@@ -532,10 +545,15 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
     elif f.is_staff and f.at_my_club:
         reason = "human_manager_off" if rules.staff else "staff_off"
         return classified(None, False, [Why(reason)])
+    elif f.media in CLUB_SUPPORT_ROLES and f.local_media and not rules.staff:
+        return classified(None, False, [Why("staff_off")])
     else:
         return classified(None, False, [])
 
     if f.media:
+        if f.media in CLUB_SUPPORT_ROLES and f.local_media:
+            whys.append(Why("tracked_at_club"))
+            return classified(group, True, whys)
         regular = group is Group.A
         if regular:
             whys.append(Why("tracked_regular"))

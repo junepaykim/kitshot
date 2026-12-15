@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 
 from kitshot.core.kit_values import COLOURS, HELD_PROPS, Kit, families, prop_visible
 from kitshot.core.manager_studio import fill_colours
-from kitshot.core.records import is_first_team_manager
+from kitshot.core.records import CLUB_MEDIA_ROLES, CLUB_SUPPORT_ROLES, is_first_team_manager
 from kitshot.core.shoot import MEDIA_ROLE, ResolvedShot, resolve_shot
 from kitshot.core.traits import POSE, Option, derive_seed, pick
 
@@ -293,6 +293,12 @@ class Role:
     """Percent of pictures with a press pass (lanyard) worn besides the prop (FEAT-020)."""
 
 
+_OFFICE_ROLE = Role(
+    {"blazer and shirt": 3, "shirt and knit": 2, "cardigan": 1},
+    {"none": 3, "lanyard": 1},
+)
+
+
 ROLES: dict[str, Role] = {
     "manager": Role(
         {
@@ -396,10 +402,8 @@ ROLES: dict[str, Role] = {
         },
         {"lanyard": 3, "none": 2, "clipboard": 1},
     ),
-    "personal assistant": Role(
-        {"blazer and shirt": 3, "shirt and knit": 2, "cardigan": 1},
-        {"none": 3, "lanyard": 1},
-    ),
+    "personal assistant": _OFFICE_ROLE,
+    **dict.fromkeys(CLUB_SUPPORT_ROLES, _OFFICE_ROLE),
     "staff": Role(  # a job the save does not name
         {
             "track jacket": 3,
@@ -412,7 +416,7 @@ ROLES: dict[str, Role] = {
     ),
 }
 
-MEDIA_ROLES = frozenset({"journalist", "press officer", "personal assistant"})
+MEDIA_ROLES = frozenset(("journalist", *CLUB_MEDIA_ROLES))
 """Wardrobe roles drawn with the media shot and backdrop (shoot.MEDIA_ROLE, FEAT-020)."""
 
 # First matching word in a lower-case job label wins: specific jobs must precede broad
@@ -446,6 +450,8 @@ def role_for(job: str | None) -> str:
     """The wardrobe role for a staff job in words; "staff" when the save names none."""
     if is_first_team_manager(job):
         return "manager"
+    if job is not None and job in CLUB_SUPPORT_ROLES:
+        return job
     if job:
         for word, role in _JOB_WORDS:
             if word in job:

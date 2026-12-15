@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from kitshot.persistence.role_filters import CLUB_SUPPORT_ROLES_SQL
+
 if TYPE_CHECKING:
     from kitshot.datasource.photos import PhotoScan
 
@@ -204,15 +206,17 @@ def status(conn: sqlite3.Connection) -> PhotoStatus | None:
     )
 
 
-_GROUP_COUNTS = """
+_GROUP_COUNTS = f"""
     COUNT(*) FILTER (WHERE group_name = 'a') AS a,
     COUNT(*) FILTER (WHERE group_name = 'a' AND at_my_club) AS a_my_club,
     COUNT(*) FILTER (WHERE group_name = 'b') AS b,
     COUNT(*) FILTER (WHERE group_name = 'c') AS c,
     SUM(tracked) AS tracked, COUNT(pin) AS pinned,
-    COUNT(*) FILTER (WHERE group_name = 'a' AND is_staff) AS a_staff,
+    COUNT(*) FILTER (WHERE group_name = 'a'
+                     AND (is_staff OR media_role IN ({CLUB_SUPPORT_ROLES_SQL}))) AS a_staff,
     SUM(youth_team) AS youth,
-    COUNT(*) FILTER (WHERE group_name IS NOT NULL AND media_role IS NOT NULL) AS media,
+    COUNT(*) FILTER (WHERE group_name IS NOT NULL
+                     AND media_role NOT IN ({CLUB_SUPPORT_ROLES_SQL})) AS media,
 """
 
 

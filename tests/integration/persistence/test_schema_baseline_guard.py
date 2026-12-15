@@ -19,6 +19,7 @@ from fixtures.db.schema_v20 import (
     SCHEMA_V30,
     SCHEMA_V31,
     SCHEMA_V38,
+    SCHEMA_V39,
     normalized_sql,
 )
 from fixtures.db.v18 import install_v18, populate_v18
@@ -26,7 +27,7 @@ from fixtures.db.v18 import install_v18, populate_v18
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.persistence import club_queries, db
 
-EXPECTED_USER_VERSION = 39
+EXPECTED_USER_VERSION = 40
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -387,3 +388,70 @@ def test_v38_upgrade_keeps_existing_three_draft_jobs_and_extends_the_constraint(
         for count in (0, 5):
             with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
                 upgraded.execute("UPDATE jobs SET drafts=?", (count,))
+
+
+def test_v39_upgrade_preserves_people_portraits_pins_and_dashboard_triggers(tmp_path):
+    path = tmp_path / "support-contacts.db"
+    with closing(sqlite3.connect(path)) as old:
+        old.executescript(SCHEMA_V39)
+        old.executescript("PRAGMA user_version=39; PRAGMA foreign_keys=ON;")
+        populate_v18(old)
+        old.executescript("""
+            UPDATE players SET rowid = 12, pin = 'b' WHERE unique_id = 2000000101;
+            INSERT INTO players (
+                rowid, career_id, unique_id, name, ca, is_newgen, in_scope, at_my_club,
+                in_my_league, in_continental, academy, media_role, local_media, pin, outfit_cadence
+            ) VALUES (21, 1, 201, 'Assistant', 0, 0, 1, 0, 0, 0, 0, 'personal assistant', 1, 'a', 2),
+                     (30, 1, 202, 'Press officer', 0, 0, 1, 0, 0, 0, 0, 'press officer', 1, NULL, 3),
+                     (45, 1, 203, 'Journalist', 0, 0, 1, 0, 0, 0, 0, 'journalist', 1, 'never', 3);
+            INSERT INTO portrait_retention_backfill VALUES (1, 'done', NULL, '{}');
+            INSERT INTO custom_portraits (career_id, unique_id, digest, published, png)
+                VALUES (1, 201, 'synthetic', 1, X'010203');
+            INSERT INTO portrait_locks (career_id, unique_id, image_id, locked_at)
+                VALUES (1, 2000000101, 1, '2026-01-02');
+        """)
+        tables = (
+            "careers",
+            "players",
+            "images",
+            "jobs",
+            "traits",
+            "settings",
+            "settings_history",
+            "custom_portraits",
+            "portrait_locks",
+            "dashboard_revisions",
+            "portrait_retention_backfill",
+        )
+        selects = {
+            table: f"SELECT {'rowid, ' if table == 'players' else ''}* FROM {table} ORDER BY 1"
+            for table in tables
+        }
+        before = {table: old.execute(query).fetchall() for table, query in selects.items()}
+        revision = old.execute(
+            "SELECT revision FROM dashboard_revisions WHERE scope='1'"
+        ).fetchone()[0]
+
+    with closing(db.connect(path)) as upgraded:
+        assert db.schema_version(upgraded) == EXPECTED_USER_VERSION
+        for table, saved in before.items():
+            rows = upgraded.execute(selects[table])
+            assert list(map(tuple, rows)) == saved, table
+        assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
+
+        upgraded.execute(
+            "UPDATE players SET media_role = 'player liaison officer' WHERE unique_id = 201"
+        )
+        upgraded.execute(
+            "UPDATE players SET media_role = 'supporter spokesperson' WHERE unique_id = 202"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+            upgraded.execute("UPDATE players SET media_role = 'unknown role' WHERE unique_id = 203")
+        assert (
+            upgraded.execute("SELECT revision FROM dashboard_revisions WHERE scope='1'").fetchone()[
+                0
+            ]
+            == revision + 2
+        )
+        assert club_queries.tab_uids(upgraded, 1, "staff") == [201, 202]

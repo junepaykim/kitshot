@@ -29,6 +29,7 @@ from kitshot.core.hair_catalog import (
     legacy_ornament,
 )
 from kitshot.core.kit_values import HELD_PROPS, Kit, join_and
+from kitshot.core.records import PLAYER_LIAISON_OFFICER, SUPPORTER_SPOKESPERSON
 from kitshot.core.shoot import (
     DEFAULT_BACKDROP,
     LOOKS,
@@ -575,6 +576,8 @@ ROLE_NOUNS = {
     "journalist": "sports journalist",
     "press officer": "soccer club press officer",
     "personal assistant": "personal assistant to a soccer club manager",
+    PLAYER_LIAISON_OFFICER: "player liaison officer at a soccer club",
+    SUPPORTER_SPOKESPERSON: "supporter spokesperson for a soccer club",
     "staff": "soccer club staff member",
 }
 

@@ -565,6 +565,8 @@ def test_regular_journalist_scopes_switch_and_pins(cuts: Cutoffs, scope: str) ->
         ("journalist", False, None),
         ("press officer", True, Group.B),
         ("personal assistant", True, Group.A),
+        ("player liaison officer", True, Group.A),
+        ("supporter spokesperson", True, Group.B),
     ],
 )
 def test_photo_protection_and_club_override_for_media(
@@ -592,6 +594,33 @@ def test_manager_assistant_uses_staff_switch_and_tracks_age(cuts: Cutoffs, scope
     pinned = classify(replace(person, pin="b"), cuts, Rules(staff=False))
     assert (pinned.group, pinned.tracked) == (Group.B, False)
     assert classify(replace(person, pin="never"), cuts).group is None
+
+
+@pytest.mark.parametrize("scope", ["all", "my_club", "my_league"])
+@pytest.mark.parametrize(
+    ("role", "group", "reason"),
+    [
+        ("player liaison officer", Group.A, "player_liaison_officer"),
+        ("supporter spokesperson", Group.B, "supporter_spokesperson"),
+    ],
+)
+def test_club_support_roles_follow_staff_rules(
+    cuts: Cutoffs, scope: str, role: str, group: Group, reason: str
+) -> None:
+    cuts = replace(cuts, scope=scope)
+    contact = media(role, local_media=True, at_my_club=True)
+    rules = Rules(journalists=False, press_officers=False, include_human_manager=False)
+    result = classify(contact, cuts, rules)
+    assert (result.group, result.tracked) == (group, True)
+    assert result.why == (Why(reason), Why("tracked_at_club"))
+    assert (
+        classify(replace(contact, local_media=False, at_my_club=False), cuts, rules).group is None
+    )
+    off = replace(rules, staff=False)
+    assert classify(contact, cuts, off).why == (Why("staff_off"),)
+    pinned = classify(replace(contact, pin="c", photo=True), cuts, off)
+    assert (pinned.group, pinned.tracked) == (Group.C, True)
+    assert classify(replace(contact, pin="never"), cuts, rules).why == (Why("pin_never"),)
 
 
 def test_other_journalists_only_by_a_pin(cuts: Cutoffs) -> None:

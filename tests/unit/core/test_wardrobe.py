@@ -440,10 +440,14 @@ def test_press_officers_wear_club_smart_wear() -> None:
     assert any(re.search(r"\bred\b", words) for words in colours)
 
 
-def test_assistant_wears_office_clothes_with_a_calm_pose() -> None:
+@pytest.mark.parametrize(
+    "role", ["personal assistant", "player liaison officer", "supporter spokesperson"]
+)
+def test_support_role_wears_office_clothes_with_a_calm_pose(role: str) -> None:
     for seed in range(50):
-        outfit = outfit_for(RED, "personal assistant", 38, seed, 1)
-        assert outfit.role == "personal assistant"
+        outfit = outfit_for(RED, role, 38, seed, 1)
+        assert outfit.role == role
+        assert outfit.look in ROLES["personal assistant"].looks
         assert not outfit.sporty and outfit.prop not in HELD_PROPS
         assert media_pose(outfit, seed, 1) in MEDIA_POSES
 
@@ -482,8 +486,14 @@ def test_resolved_shot_uses_the_same_frameable_prop_as_the_outfit(job: str) -> N
 
 
 def test_every_media_role_takes_the_media_shot() -> None:
-    assert MEDIA_ROLES == {"journalist", "press officer", "personal assistant"}
-    for job in ("journalist", "press officer", "personal assistant"):
+    assert MEDIA_ROLES == {
+        "journalist",
+        "press officer",
+        "personal assistant",
+        "player liaison officer",
+        "supporter spokesperson",
+    }
+    for job in MEDIA_ROLES:
         assert shot_role(role_for(job)) == "media"
     assert shot_role("manager", manager=True) == "manager"
     assert shot_role("coach") == shot_role("manager") == "staff"

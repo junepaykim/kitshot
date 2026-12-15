@@ -19,6 +19,7 @@ from support.people import (
     db,
     first_at,
     journalist,
+    manager_contacts,
     name_table,
     outlet,
     surname_at,
@@ -40,6 +41,8 @@ from kitshot.datasource.people import (
     media_sources,
     name_is_female,
     press_officers,
+    resolve_support_contacts,
+    scan_club_contacts,
 )
 
 
@@ -183,3 +186,70 @@ def test_personal_assistant_requires_an_unset_club_and_one_distinct_id() -> None
         (801, 802, PERSONAL_ASSISTANT_ROLE)
     ]
     assert assistants(assistant + other) == []
+
+
+@pytest.mark.parametrize("gap", [94, 122])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_active_support_contacts_use_the_local_reference_trio(gap: int, reverse: bool) -> None:
+    club = 12666
+    rows = [
+        club_person(101, club, 54, 0, 0),
+        club_person(102, club, 56, 1, 1),
+        club_person(103, club, 52, 2, 2),
+        club_person(201, club, 54, 3, 0),
+        club_person(202, club, 56, 4, 1),
+        club_person(203, club, 52, 5, 2),
+        club_person(301, 99, 54, 3, 0),
+        club_person(302, 99, 56, 4, 1),
+        club_person(303, 99, 52, 5, 2),
+    ]
+    if reverse:
+        rows.reverse()
+    # A repeated record for the same person is still one possible identity.
+    found = scan_club_contacts(b"".join([*rows, rows[0], bytes(300)]), [club], **SIZES)
+    assert {r.unique_id for r in found.officers} == {103, 203}
+    unrelated = manager_contacts(301, 302, 303, gap=gap) + manager_contacts(201, 202, 203, gap=50)
+    manager = unrelated + u32(280_203) + u32(280_204) + manager_contacts(101, 102, 103, gap=gap)
+    contacts = resolve_support_contacts(found.support_candidates, manager)
+    assert contacts is not None
+    assert [(r.unique_id, r.game_unique_id, r.role, r.club_index) for r in contacts] == [
+        (101, 102, 54, club),
+        (102, 103, 56, club),
+    ]
+
+
+@pytest.mark.parametrize(
+    "manager",
+    [
+        b"",
+        manager_contacts(101, 102, 103)[:-1],
+        manager_contacts(101, 102, 303),  # a press officer from a different club
+        manager_contacts(101, 103, 102),  # the adjacent roles are out of order
+        manager_contacts(101, 102, 103) + manager_contacts(201, 202, 203, gap=122),
+    ],
+)
+def test_missing_malformed_and_ambiguous_support_references(manager: bytes) -> None:
+    club = 12666
+    rows = (
+        club_person(101, club, 54, 0, 0)
+        + club_person(102, club, 56, 1, 1)
+        + club_person(103, club, 52, 2, 2)
+        + club_person(201, club, 54, 3, 0)
+        + club_person(202, club, 56, 4, 1)
+        + club_person(203, club, 52, 5, 2)
+        + club_person(303, 99, 52, 5, 2)
+    )
+    found = scan_club_contacts(rows + bytes(300), [club, 99], **SIZES)
+    assert resolve_support_contacts(found.support_candidates, manager) is None
+
+
+def test_conflicting_records_with_the_same_local_reference_are_unreadable() -> None:
+    clubs = [12666]
+    rows = b"".join(
+        club_person(uid, clubs[0], role, 0, 0)
+        for uid, role in [(101, 54), (102, 56), (103, 52), (1101, 54)]
+    )
+    found = scan_club_contacts(rows + bytes(300), clubs, **SIZES)
+    assert (
+        resolve_support_contacts(found.support_candidates, manager_contacts(101, 102, 103)) is None
+    )

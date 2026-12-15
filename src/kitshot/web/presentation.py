@@ -16,6 +16,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
 from kitshot.core.planner import reference_scale
+from kitshot.core.records import CLUB_SUPPORT_ROLES
 from kitshot.core.settings_values import Settings
 from kitshot.i18n import GROUPS, Translator
 from kitshot.locations import PROJECT_ROOT
@@ -161,6 +162,7 @@ def create_templates() -> Jinja2Templates:
     # Set KITSHOT_TEMPLATE_RELOAD=1 before startup in a source tree without Git metadata.
     env.auto_reload = os.environ.get("KITSHOT_TEMPLATE_RELOAD") == "1" or is_checkout(PROJECT_ROOT)
     env.globals.update(
+        club_support_roles=CLUB_SUPPORT_ROLES,
         gigabytes=gigabytes,
         model_repos=REPOS,
         uses_reference=uses_reference,

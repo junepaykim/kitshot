@@ -119,6 +119,11 @@ def club_person(uid: int, club_index: int, role: int, first: int, surname: int) 
     return person(uid, CLUB_PERSON_TYPE, header, first, surname)
 
 
+def manager_contacts(liaison: int, spokesperson: int, officer: int, *, gap: int = 94) -> bytes:
+    first, adjacent, last = (u32(280_001 + uid % 1000) for uid in (liaison, spokesperson, officer))
+    return first + bytes(gap - len(first)) + adjacent + last
+
+
 def db() -> bytes:
     return (
         b"\x00" * 64

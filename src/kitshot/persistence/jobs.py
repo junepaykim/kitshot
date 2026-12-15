@@ -17,7 +17,7 @@ from kitshot.core.domain import FinishedStatus, JobKind
 from kitshot.core.job_records import Career, Job, JobFilter
 from kitshot.core.man_traits import ManSheet, sample_man_sheet
 from kitshot.core.planner import TIER_MANUAL, Plan
-from kitshot.core.records import HUMAN_MANAGER_JOB, is_first_team_manager
+from kitshot.core.records import CLUB_MEDIA_ROLES, HUMAN_MANAGER_JOB, is_first_team_manager
 from kitshot.core.settings_values import Settings
 from kitshot.core.traits import CharacterSheet, personality_from_json, sample_sheet
 from kitshot.persistence.db import ACTIVE_CAREER_ORDER, active_career_id, transaction
@@ -145,13 +145,14 @@ def queued_jobs(
         players, staff, journalists = role_models
         order = "q.skipped, q.tier, q.resident DESC, q.head_rank, q.head_id, q.rank, q.id"
         # Rank only the filtered IDs and fetch portrait fields for the selected window.
-        # Staff flags and the two internal media roles follow StyleSettings.model_for.
+        # Staff flags and club contact roles follow StyleSettings.model_for.
+        staff_roles = ", ".join("?" for _ in CLUB_MEDIA_ROLES)
         rows = conn.execute(
             f"""
             WITH eligible AS (
                 SELECT j.id, j.skipped, j.tier, j.rank,
                     CASE
-                        WHEN p.is_staff <> 0 OR p.media_role IN ('personal assistant', 'press officer')
+                        WHEN p.is_staff <> 0 OR p.media_role IN ({staff_roles})
                             THEN ?
                         WHEN p.media_role IS NOT NULL THEN ?
                         ELSE ?
@@ -169,7 +170,15 @@ def queued_jobs(
             {fields} FROM picked q JOIN jobs j ON j.id = q.id {_PEOPLE_JOINS}
             ORDER BY {order}
             """,
-            (staff, journalists, players, *params, resident_model, -1 if limit is None else limit),
+            (
+                *CLUB_MEDIA_ROLES,
+                staff,
+                journalists,
+                players,
+                *params,
+                resident_model,
+                -1 if limit is None else limit,
+            ),
         )
     else:
         query += f" ORDER BY {QUEUE_ORDER}"

@@ -632,10 +632,21 @@ END;
 )
 
 
-GOLDEN_SCHEMA = (
+SCHEMA_V39 = (
     SCHEMA_V38
     + """
 ALTER TABLE jobs DROP COLUMN drafts;
 ALTER TABLE jobs ADD COLUMN drafts INTEGER CHECK (drafts IN (1, 2, 3, 4, 8));
 """
+)
+
+
+GOLDEN_SCHEMA = SCHEMA_V39.replace(
+    "media_role IN ('journalist', 'press officer', 'personal assistant')",
+    "media_role IN ('journalist', 'press officer', 'personal assistant',"
+    " 'player liaison officer', 'supporter spokesperson')",
+).replace(
+    "media_role IN ('press officer', 'personal assistant')",
+    "media_role IN ('press officer', 'personal assistant',"
+    " 'player liaison officer', 'supporter spokesperson')",
 )

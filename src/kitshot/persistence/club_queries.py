@@ -1,7 +1,7 @@
 """SQLite reads for the My Club workspace (`/club`, spec section 7).
 
 Each roster member belongs to one section: the first team, youth teams, players loaned
-out, staff (with my club's press officers) or academy alumni (newgens from my academy now
+out, staff (including local club contacts) or academy alumni (newgens from my academy now
 elsewhere). The All tab combines the four active sections.
 Every query covers the present, in-scope members of the career and
 never narrows to picture targets, so photo-protected and unapplied (`pin = 'never'`)
@@ -40,6 +40,7 @@ from kitshot.persistence.player_queries import (
     MY_CLUB_ROSTER as _BASE,
 )
 from kitshot.persistence.retention import current_job_sql, prior_manager_uploads
+from kitshot.persistence.role_filters import CLUB_MEDIA_ROLES_SQL
 
 MANAGED_TABS = ("first_team", "youth", "loans", "staff")
 """The sections included in the All tab and summary chips."""
@@ -132,7 +133,7 @@ def _entity_conditions(managed: int | None) -> dict[str, str]:
         "youth": f"({mine} AND p.youth_team = 1 AND NOT {loaned})",
         "loans": f"({mine} AND {loaned})",
         "staff": "((p.at_my_club = 1 AND p.is_staff = 1)"
-        " OR (p.media_role IN ('press officer', 'personal assistant') AND p.local_media = 1))",
+        f" OR (p.media_role IN ({CLUB_MEDIA_ROLES_SQL}) AND p.local_media = 1))",
         "alumni": f"(p.academy = 1 AND p.is_newgen = 1 AND p.at_my_club = 0 AND {_PLAYER})",
     }
 

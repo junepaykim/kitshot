@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from kitshot.core.body import BodyThresholds
+from kitshot.core.records import CLUB_MEDIA_ROLES
 
 CUTOUT_MODEL = "birefnet_lite_matting"
 
@@ -481,7 +482,7 @@ class StyleSettings:
     def model_for(self, *, staff: bool, media_role: str | None) -> str:
         """Resolve the model for a person, independently of their wardrobe and age table."""
         players, staff_model, journalists = self.role_models()
-        if staff or media_role in ("personal assistant", "press officer"):
+        if staff or media_role in CLUB_MEDIA_ROLES:
             return staff_model
         if media_role is not None:
             return journalists

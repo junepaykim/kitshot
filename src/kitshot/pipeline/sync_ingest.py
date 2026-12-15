@@ -19,6 +19,7 @@ from kitshot.core.leagues import (
 from kitshot.core.outfits import outfits_per_season, staff_outfit_cadence, youth_coach_only
 from kitshot.core.records import (
     CLUB_CHANGE_NUMBERS,
+    CLUB_SUPPORT_ROLES,
     HUMAN_MANAGER_JOB,
     ClubRecord,
     Gender,
@@ -630,8 +631,12 @@ def prepare_ingest(
             continue
         if not snapshot.staff_read and old.outfit_requires_youth_squad:
             deferred_manager_outfits.append(uid)
-        # An incomplete reader cannot report departures. Switching clubs still ends
-        # the previous staff's own-club eligibility when the new staff was unreadable.
+        # Confirmed club changes retire old local staff and support contacts even if the
+        # corresponding feed was incomplete.
+        if old.media_role in CLUB_SUPPORT_ROLES:
+            if old.club_id != my_club or (snapshot.media_read and snapshot.support_contacts_read):
+                vanished.append((cid, uid))
+            continue
         if (
             (snapshot.staff_read or not old.is_staff or (old.at_my_club and old.club_id != my_club))
             and (snapshot.media_read or old.media_role is None)
@@ -783,10 +788,10 @@ def _media_rows(
     league_key: int | None,
     owners: Mapping[int, sqlite3.Row],
 ) -> list[_PlayerRow]:
-    """Snapshot facts for journalists, press officers and the manager's personal assistant.
+    """Snapshot facts for journalists and contacts attached to the managed club.
 
-    They are never newgens or players: CA 0, no club for a journalist. A journalist from my
-    club's country is local, as are press officers and personal assistants attached to my club.
+    They are never newgens or players: CA 0, no club for a journalist. Journalists from my
+    club's country and contacts attached to my club are local.
     Someone who is also a player or on my club's staff is stored once, as that.
     """
     my_club = snapshot.managed_club_id
@@ -805,6 +810,8 @@ def _media_rows(
     media_seen: set[int] = set()
     rows = []
     for m in snapshot.media:
+        if m.role in CLUB_SUPPORT_ROLES and (my_club is None or m.club_id != my_club):
+            continue
         old = prev.get(m.unique_id)
         if (
             m.unique_id in players_and_staff

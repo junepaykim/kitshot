@@ -485,7 +485,7 @@ def setup_portrait(
         outfit_args = (home, job.media_role or job.staff_job, job.age, sheet.base_seed, version)
         outfit = outfit_for(*outfit_args, previous=previous)
         requested_prop = outfit.prop
-        # Every media role, a club's press officer or assistant included, shares one shot.
+        # Journalists and club contacts share the same shot.
         role = shot_role(outfit.role, manager=manager)
         crop = shot_crop(sheet.base_seed, version, framing=framing, role=role)
         if framing == "varied" and not prop_visible(requested_prop, crop):

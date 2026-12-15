@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import sqlite3
@@ -53,7 +54,7 @@ from kitshot.persistence.settings import (
     set_overrides,
 )
 from kitshot.persistence.sheet_store import load_man_sheet, load_sheet
-from kitshot.pipeline import manual, settings_history
+from kitshot.pipeline import custom_portraits, manual, settings_history
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import MAX_ATTEMPTS, Preview, Worker
 from kitshot.render.renderer import ANIMAGINE, REALVIS, SdxlModel
@@ -1780,6 +1781,143 @@ def test_season_outfits_survive_restart_and_settings_history(
         settings_history.save(conn, {"outfits.seasonal": True}, defaults_path=config_file)
         assert not worker.runnable(JobFilter())
         assert env.current(press)["outfit_period"] == "2027:0/3"
+
+
+def test_support_contacts_render_publish_and_follow_separate_update_rules(
+    conn: sqlite3.Connection, tmp_path: Path, config_file: Path
+) -> None:
+    from kitshot.core.wardrobe import ROLES
+
+    liaison, spokesperson = 7101, 7102
+    first = date(2026, 8, 1)
+    people = (
+        media_person(liaison, role="player liaison officer", club_id=MY_CLUB, age=55, female=False),
+        media_person(
+            spokesperson, role="supporter spokesperson", club_id=MY_CLUB, age=55, female=False
+        ),
+    )
+    snap = replace(
+        snapshot(game_date=first, media=people, fixture_seasons={MY_LEAGUE_COMP: 2026}),
+        fixture_bounds={MY_LEAGUE_COMP: (first, date(2027, 5, 28))},
+    )
+    settings = set_overrides(
+        conn,
+        {
+            "style.model": "animagine",
+            "style.staff_model": "realvis",
+            "style.journalist_model": "zimage_turbo",
+            "style.player_gender": "male",
+            "style.staff_gender": "female",
+            "style.framing": "varied",
+            "media.journalists": False,
+            "media.press_officers": False,
+        },
+        config_file,
+    )
+    env = Env(conn, settings, tmp_path / "fm", tmp_path / "data")
+
+    def sync_day(day: date, *, older_spokesperson: bool = False) -> None:
+        contacts = (people[0], replace(people[1], age=61)) if older_spokesperson else people
+        run_sync(
+            conn,
+            replace(snap, meta=replace(snap.meta, game_date=day), media=contacts),
+            settings,
+            save_file="career.fm",
+        )
+
+    sync_day(first)
+    renderer = FakeRenderer("realvis")
+    worker, _, _ = env.worker(renderer, tagger=FakeTagger())
+    jobs = worker.runnable(JobFilter())
+    assert [(j.unique_id, j.group, j.target_band, j.target_outfit) for j in jobs] == [
+        (liaison, "a", "W10", None),
+        (spokesperson, "b", "W10", None),
+    ]
+    result = worker.run(JobFilter())
+    assert {outcome.job.unique_id for outcome in result.done} == {liaison, spokesperson}
+    assert result.publish is not None and result.publish.written == 2
+    xml = (env.pack / "config.xml").read_text()
+    for uid, group, role in (
+        (liaison, "a", "player liaison officer"),
+        (spokesperson, "b", "supporter spokesperson"),
+    ):
+        current = env.current(uid)
+        assert current is not None and current["model"] == IMAGE_MODELS["realvis"].repo
+        assert role in current["prompt"] and "fully clothed" in current["prompt"]
+        assert current["group_name"] == group
+        render = json.loads(current["render"])
+        assert render["media"] == render["role"] == role
+        assert render["outfit"] in ROLES["personal assistant"].looks
+        assert render["gender"] == "woman" and render["shot"]["crop"] == "upper"
+        if group == "a":
+            assert render["detail"]["used"]
+        else:
+            assert render["detail"] is None
+        assert (
+            len(json.loads(current["check_result"])["candidates"])
+            == getattr(settings.groups, group).candidates
+        )
+        assert (env.pack / f"{uid}.png").is_file()
+        for prefix in ("", "r-"):
+            assert f'from="{uid}" to="graphics/pictures/person/{prefix}{uid}/portrait"' in xml
+
+    first_liaison = env.current(liaison)
+    assert first_liaison is not None
+    settings = settings_history.save(
+        conn, {"outfits.seasonal": True}, defaults_path=config_file
+    ).settings
+    worker, _, _ = env.worker(renderer, tagger=FakeTagger(), settings=settings)
+    current = env.current(liaison)
+    assert current is not None and current["id"] == first_liaison["id"]
+    assert current["outfit_period"] == "2026:0/2"
+    assert not worker.runnable(JobFilter())
+    sync_day(date(2027, 1, 31))
+    assert not worker.runnable(JobFilter())
+
+    second_period = date(2027, 2, 1)
+    sync_day(second_period)
+    (redraw,) = worker.runnable(JobFilter())
+    assert (redraw.unique_id, redraw.display_kind, redraw.target_outfit) == (
+        liaison,
+        "season_outfit",
+        "2026:1/2",
+    )
+    sync_day(second_period)
+    assert worker.runnable(JobFilter()) == [redraw]
+    assert worker.run_job(redraw).status == "done"
+    second = env.current(liaison)
+    assert second is not None and second["outfit_period"] == "2026:1/2"
+    assert second["traits_version"] == first_liaison["traits_version"]
+    assert json.loads(second["render"])["outfit"] != json.loads(first_liaison["render"])["outfit"]
+    for day in (second_period, date(2026, 8, 15), date(2027, 7, 31)):
+        sync_day(day)
+        assert not worker.runnable(JobFilter())
+
+    sync_day(second_period, older_spokesperson=True)
+    (age,) = worker.runnable(JobFilter())
+    assert (age.unique_id, age.kind, age.group, age.target_band, age.target_outfit) == (
+        spokesperson,
+        "age",
+        "b",
+        "W12",
+        None,
+    )
+    with io.BytesIO() as buffer:
+        Image.new("RGB", (20, 20), "red").save(buffer, format="PNG")
+        png = custom_portraits.normalize_picture(buffer.getvalue())
+    custom_portraits.set_portrait(conn, settings, worker.career.id, spokesperson, png)
+    assert not worker.runnable(JobFilter())
+    with pytest.raises(JobGone):
+        worker.run_job(age)
+    sync_day(second_period, older_spokesperson=True)
+    assert not worker.runnable(JobFilter())
+
+    settings = settings_history.save(
+        conn, {"outfits.seasonal": False}, defaults_path=config_file
+    ).settings
+    sync_day(date(2027, 8, 1), older_spokesperson=True)
+    assert not worker.runnable(JobFilter())
+    assert env.current(liaison)["id"] == second["id"]
 
 
 def test_my_clubs_staff_are_drawn_at_a_quality_in_club_wear_for_their_job(

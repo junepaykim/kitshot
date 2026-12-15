@@ -7,7 +7,7 @@ import time
 from collections.abc import Iterable
 
 from kitshot.core.age import age_wording, audience
-from kitshot.core.classify import GROUP_RANK, Group
+from kitshot.core.classify import CLUB_SUPPORT_GROUPS, GROUP_RANK, Group
 from kitshot.core.settings_values import Settings
 from kitshot.persistence import club_queries, jobs
 from kitshot.pipeline import manual_common
@@ -104,10 +104,11 @@ def apply_group(p: sqlite3.Row, settings: Settings, managed_club_id: int | None)
 
     A player at my club takes their part's configured tier (`cutoffs.my_club.*`), or, with
     that part set to Manual only, A for the first team and B for youth and loans. My club's
-    staff use their automatic quality, media B, anyone else the hand-pick default.
+    staff and support contacts use their role's quality, other media B, and anyone else
+    the hand-pick default.
     """
-    if p["media_role"]:
-        return "b"
+    if media_role := p["media_role"]:
+        return CLUB_SUPPORT_GROUPS.get(media_role, Group.B).value
     if p["at_my_club"]:
         if p["is_staff"]:
             return "b" if p["youth_coach_only"] else "a"

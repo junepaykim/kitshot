@@ -117,6 +117,8 @@ def test_only_youth_manager_duties_depend_on_squad_evidence():
     [
         ("press officer", 3),
         ("personal assistant", 2),
+        ("player liaison officer", 2),
+        ("supporter spokesperson", 0),
         ("journalist", 0),
     ],
 )

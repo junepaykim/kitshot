@@ -3,7 +3,7 @@
 from datetime import date
 from fractions import Fraction
 
-from kitshot.core.records import Appointment, MediaRecord, StaffRecord
+from kitshot.core.records import PLAYER_LIAISON_OFFICER, Appointment, MediaRecord, StaffRecord
 
 # The editor's team-type enum: U23, U21, and U18 respectively.
 _YOUTH_SQUAD_TYPES = {9, 10, 12}
@@ -18,6 +18,9 @@ _STAFF_CADENCE = {
     "head of youth development": 2,
     "head performance analyst": 2,
 }
+
+
+_MEDIA_CADENCE = {"press officer": 3, "personal assistant": 2, PLAYER_LIAISON_OFFICER: 2}
 
 
 def youth_coach_only(person: StaffRecord, managed_club_id: int | None) -> bool | None:
@@ -69,7 +72,7 @@ def outfits_per_season(
         return 3 if regular_journalist else 0
     if managed_club_id is None or person.club_id != managed_club_id:
         return 0
-    return {"press officer": 3, "personal assistant": 2}.get(person.role, 0)
+    return _MEDIA_CADENCE.get(person.role, 0)
 
 
 def outfit_period(game_date: date | None, start_month: int | None, n: int) -> str | None:

@@ -12,6 +12,7 @@ from fixtures.db.schema_v20 import SCHEMA_V20, SCHEMA_V22, SCHEMA_V36, SCHEMA_V3
 from fixtures.db.v18 import install_v18
 
 from kitshot.persistence import db, jobs
+from kitshot.persistence.player_queries import MY_CLUB_ROSTER
 from kitshot.persistence.settings import load_settings
 from kitshot.platform.locking import file_lock
 
@@ -67,9 +68,8 @@ def test_v21_to_v22_indexes_existing_club_members_and_preserves_rows(tmp_path: P
         indexes = {r["name"]: r["partial"] for r in upgraded.execute("PRAGMA index_list(players)")}
         assert indexes["players_my_club"] == 1
         members = upgraded.execute(
-            "SELECT unique_id FROM players INDEXED BY players_my_club"
-            " WHERE career_id = 1 AND present = 1 AND in_scope = 1"
-            " AND (at_my_club = 1 OR academy = 1 OR media_role IN ('press officer', 'personal assistant'))"
+            f"SELECT unique_id FROM players p INDEXED BY players_my_club WHERE {MY_CLUB_ROSTER}",
+            (1,),
         )
         assert [r[0] for r in members] == [7]
         assert [tuple(r) for r in upgraded.execute("SELECT * FROM players ORDER BY unique_id")] == [

@@ -40,6 +40,7 @@ from kitshot.datasource import custom_kits, kits
 from kitshot.persistence import club_queries, image_checks, photo_index, player_queries, review_seen
 from kitshot.persistence.jobs import QUEUE_ORDER
 from kitshot.persistence.retention import REVIEWABLE_FAILURE_SQL, current_job_sql
+from kitshot.persistence.role_filters import MEDIA_ROLE_FILTER, STAFF_ROLE_FILTER
 from kitshot.pipeline import manager_portrait
 from kitshot.web.filters import GALLERY_SORTS, GalleryFilter
 
@@ -514,9 +515,9 @@ def gallery_page(
         case "youth":
             clauses.append("p.youth_team = 1")
         case "staff":
-            clauses.append("p.is_staff = 1")
+            clauses.append(STAFF_ROLE_FILTER)
         case "media":
-            clauses.append("p.media_role IS NOT NULL")
+            clauses.append(MEDIA_ROLE_FILTER)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     joins = " FROM portraits i LEFT JOIN players p ON p.career_id = ? AND p.unique_id = i.unique_id"
     total = conn.execute(f"{portraits} SELECT COUNT(*){joins}{where}", args).fetchone()[0]

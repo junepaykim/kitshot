@@ -19,6 +19,11 @@ from kitshot.core.classify import whys_from_json
 from kitshot.core.domain import display_job_kind
 from kitshot.persistence import photo_index
 from kitshot.persistence.retention import current_job_sql
+from kitshot.persistence.role_filters import (
+    CLUB_MEDIA_ROLES_SQL,
+    MEDIA_ROLE_FILTER,
+    STAFF_ROLE_FILTER,
+)
 
 PER_PAGE = 100
 
@@ -104,10 +109,10 @@ class PlayerFilter:
     page: int = 1
 
 
-# Keep this predicate aligned with the players_my_club partial index (migration 23).
+# Keep this predicate aligned with the players_my_club partial index (migration 40).
 MY_CLUB_ROSTER = (
     "p.career_id = ? AND p.present = 1 AND p.in_scope = 1"
-    " AND (p.at_my_club = 1 OR p.academy = 1 OR p.media_role IN ('press officer', 'personal assistant'))"
+    f" AND (p.at_my_club = 1 OR p.academy = 1 OR p.media_role IN ({CLUB_MEDIA_ROLES_SQL}))"
 )
 
 _KIT_SOURCE = "json_extract(i.render, '$.kit_source')"
@@ -258,9 +263,9 @@ def _where(f: PlayerFilter, career_id: int, kit_ranks: KitRanks = None) -> tuple
         case "youth":
             clauses.append("p.youth_team = 1")
         case "staff":
-            clauses.append("p.is_staff = 1")
+            clauses.append(STAFF_ROLE_FILTER)
         case "media":
-            clauses.append("p.media_role IS NOT NULL")
+            clauses.append(MEDIA_ROLE_FILTER)
     match f.group:
         case "grouped":
             clauses.append("p.group_name IS NOT NULL")

@@ -194,6 +194,8 @@ def test_sql_queue_groups_match_the_role_resolver_when_roles_share_keys(
         Pending(6, rank=5, media_role="press officer"),
         Pending(7, rank=6, staff=True, media_role="journalist"),
         Pending(8, rank=7, media_role="journalist"),
+        Pending(9, rank=8, media_role="player liaison officer"),
+        Pending(10, rank=9, media_role="supporter spokesperson"),
     )
     style = StyleSettings("realvis", staff_model=staff_model, journalist_model=journalist_model)
     eligible = jobs.queued_jobs(queue, 1, JobFilter())

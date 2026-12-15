@@ -349,8 +349,7 @@ class FakeContext:
     def section(self, name: str) -> Iterator[bytes]:
         from support.people import db
 
-        assert name == "game_db"
-        yield db()
+        yield {"game_db": db, "manager_manager": bytes}[name]()
 
     def club_index(self) -> NS:
         return NS(uid_by_club_index={12666: 10, 99: 11})
@@ -671,18 +670,28 @@ def test_an_unknown_build_that_reads_cleanly_is_only_logged(
     import warnings
 
     import fmsave
+    from support.people import db, manager_contacts
 
     save = FakeSave(known_build=False, people=True)
     players = save.players
+
+    @contextmanager
+    def section(name: str) -> Iterator[bytes]:
+        yield {
+            "game_db": db(),
+            "manager_manager": manager_contacts(2002071000, 2002070998, 2002070999),
+        }[name]
 
     def warn_then_read() -> list[NS]:
         warnings.warn(fmsave.UnknownBuildWarning("Career.fm: FM27 build is unverified"))
         return players()
 
     monkeypatch.setattr(save, "players", warn_then_read)
+    monkeypatch.setattr(save._context, "section", section)
     _patch_open(monkeypatch, save)
     with caplog.at_level(logging.WARNING, logger="kitshot"):
         snap = FmsaveDataSource().load(Path("Career.fm"))
+    assert snap.support_contacts_read
     assert snap.meta.warnings == ()
     assert not snap.meta.known_build and snap.players
     logged = [r.getMessage() for r in caplog.records if r.name == "kitshot"]
@@ -827,6 +836,72 @@ def test_journalists_press_officers_and_genders(monkeypatch: pytest.MonkeyPatch)
     assert [p.nation for p in snap.players] == [1651]
 
 
+@pytest.mark.parametrize("case", ["complete", "missing", "ambiguous", "unreadable", "unnamed"])
+def test_support_contact_read_preserves_other_people(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from support.people import club_person, db, manager_contacts
+
+    from kitshot.datasource.people import MISSING
+
+    save = FakeSave(people=True)
+    liaison, spokesperson, officer = 2002071000, 2002070998, 2002070999
+    raw = db() + bytes(300)
+    hits = manager_contacts(liaison, spokesperson, officer)
+    if case == "unnamed":
+        raw = raw.replace(
+            club_person(liaison, 12666, 54, 0, 0),
+            club_person(liaison, 12666, 54, MISSING, 0),
+        )
+        original_pools = save._context.name_pools
+
+        def pools() -> NS:
+            result = original_pools()
+            result.surnames.names = ["", *result.surnames.names[1:]]
+            return result
+
+        monkeypatch.setattr(save._context, "name_pools", pools)
+    elif case == "missing":
+        hits = hits[:-1]
+    elif case == "ambiguous":
+        raw += b"".join(
+            club_person(uid, 12666, role, 0, 1) for uid, role in [(201, 54), (202, 56), (203, 52)]
+        ) + bytes(300)
+        hits += manager_contacts(201, 202, 203, gap=122)
+
+    @contextmanager
+    def section(name: str) -> Iterator[bytes]:
+        if name == "manager_manager" and case == "unreadable":
+            raise ValueError("fixture section unavailable")
+        yield {"game_db": raw, "manager_manager": hits}[name]
+
+    monkeypatch.setattr(save._context, "section", section)
+    monkeypatch.setattr(save, "clubs", lambda: [fm_club(10, 1010), fm_club(11, None)])
+    monkeypatch.setattr(save, "competitions", lambda: [NS(id=7, database_id=825)])
+    _patch_open(monkeypatch, save)
+    snap = FmsaveDataSource().load(Path("Career.fm"))
+
+    assert snap.media_read and snap.outlets_read
+    assert [m.unique_id for m in snap.media if m.role == "journalist"] == [2002097913, 2002097940]
+    assert any(m.role == "press officer" and m.unique_id == officer + 1 for m in snap.media)
+    assert any(m.role == "personal assistant" and m.unique_id == 2002078001 for m in snap.media)
+    assert [s.female for s in snap.staff] == [True, False]
+    assert snap.support_contacts_read is (case == "complete")
+    contacts = [
+        m for m in snap.media if m.role in ("player liaison officer", "supporter spokesperson")
+    ]
+    assert any("club support contacts unavailable" in w for w in snap.meta.warnings) is (
+        case != "complete"
+    )
+    if case == "complete":
+        assert [(m.role, m.unique_id, m.name, m.club_id, m.female) for m in contacts] == [
+            ("player liaison officer", liaison + 1, "Jake Diaz", 1010, False),
+            ("supporter spokesperson", spokesperson + 1, "Sam Rouse", 1010, False),
+        ]
+    else:
+        assert contacts == []
+
+
 def test_outlets_wait_for_readable_competitions(monkeypatch: pytest.MonkeyPatch) -> None:
     save = FakeSave(people=True)
     monkeypatch.setattr(save, "competitions", _fail("competitions: checks failed"))
@@ -846,8 +921,7 @@ def test_an_unknown_outlet_reporter_preserves_media_and_reports_the_failure(
 
     @contextmanager
     def section(name: str) -> Iterator[bytes]:
-        assert name == "game_db"
-        yield raw
+        yield {"game_db": raw, "manager_manager": b""}[name]
 
     monkeypatch.setattr(save._context, "section", section)
     _patch_open(monkeypatch, save)
@@ -862,7 +936,7 @@ def test_without_a_managed_club_the_assistant_is_omitted(monkeypatch: pytest.Mon
     monkeypatch.setattr(save, "managed_clubs", list)
     _patch_open(monkeypatch, save)
     snap = FmsaveDataSource().load(Path("Career.fm"))
-    assert snap.media_read and snap.managed_club_id is None
+    assert snap.media_read and snap.support_contacts_read and snap.managed_club_id is None
     assert [m.role for m in snap.media] == ["journalist", "journalist"]
 
 
@@ -923,7 +997,7 @@ def test_without_the_gender_table_the_people_stay_as_they_were(
     save._context.name_pools = pools  # type: ignore[method-assign]
     _patch_open(monkeypatch, save)
     snap = FmsaveDataSource().load(Path("Career.fm"))
-    assert not snap.media_read and snap.media == ()
+    assert not snap.media_read and not snap.support_contacts_read and snap.media == ()
     assert any("gender table was not found" in w for w in snap.meta.warnings)
 
 
@@ -996,6 +1070,7 @@ def test_match_conference_snapshot_reads_news_only_for_a_vacancy_under_one_manag
     humans = b"\x03\x01tad.\x18\0" + struct.pack("<HI", human_count, 135)
     sections = {
         "game_db": raw,
+        "manager_manager": b"",
         "humans": humans,
         "news": b"news",
         "press_conference_manager": b"pcm",
@@ -1113,7 +1188,7 @@ def test_conversion_drops_owned_rows_after_name_and_appearance_consumers(monkeyp
         events.append("media")
         if fail_media:
             raise ValueError("fixture partial read")
-        return (), {72: True}, {700: True}, None, None
+        return (), {72: True}, {700: True}, None, None, None
 
     def fixtures():
         assert depth == 0
