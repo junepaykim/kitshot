@@ -36,6 +36,7 @@ from kitshot.pipeline.sync_ingest import IngestPlan, _iso, prepare_ingest
 
 _FM_27_2_1_BUILD = "27.2.1+2536568"
 _FM_27_2_1_READER_REVISION = 1
+_SAVE_MTIME_TOLERANCE = 0.001
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,6 +407,25 @@ def _worker_watermark(conn: sqlite3.Connection) -> tuple[Any, ...]:
     )
 
 
+def _legacy_league_replay(
+    conn: sqlite3.Connection, career_id: int, save_file: str, save_mtime: float
+) -> bool:
+    """Whether the last successful import of this save version predates 27.2.1 support."""
+    row = conn.execute(
+        "SELECT json_type(counts, '$.save_reader_revision') IS NULL FROM sync_runs"
+        " WHERE save_file = ? AND save_mtime BETWEEN ? AND ? AND career_id = ? AND build = ?"
+        " AND finished_at IS NOT NULL AND error IS NULL ORDER BY id DESC LIMIT 1",
+        (
+            save_file,
+            save_mtime - _SAVE_MTIME_TOLERANCE,
+            save_mtime + _SAVE_MTIME_TOLERANCE,
+            career_id,
+            _FM_27_2_1_BUILD,
+        ),
+    ).fetchone()
+    return row is not None and bool(row[0])
+
+
 @contextmanager
 def _sync_transaction(
     conn: sqlite3.Connection,
@@ -414,6 +434,8 @@ def _sync_transaction(
     photos: PhotoScan | None,
     read_settings: Callable[[], Settings] | None,
     dry_run: bool,
+    save_file: str,
+    save_mtime: float | None,
 ) -> Iterator[
     tuple[Settings, Career, list[str], IngestPlan, reclassification.SyncCandidates | None, set[int]]
 ]:
@@ -424,6 +446,21 @@ def _sync_transaction(
     """
     identity = _SaveIdentity.of(snapshot)
     display = snapshot.meta.save_name or snapshot.meta.file_name
+
+    def prepare(career: Career, current: Settings) -> IngestPlan:
+        restore_league_managers = (
+            not career.is_new
+            and save_mtime is not None
+            and snapshot.meta.build == _FM_27_2_1_BUILD
+            and snapshot.competitions_read
+            and snapshot.staff_read
+            and bool(snapshot.domestic.club_ids)
+            and _legacy_league_replay(conn, career.id, save_file, save_mtime)
+        )
+        return prepare_ingest(
+            conn, career, snapshot, current, restore_league_managers=restore_league_managers
+        )
+
     for attempt in range(2):
         # One WAL read snapshot keeps the watermarks, roster and worker inputs at the same
         # instant even when a worker commits halfway through preparation. It takes no writer lock.
@@ -435,7 +472,7 @@ def _sync_transaction(
             if existing:
                 roster_before = _roster_watermark(conn, existing.id)
                 worker_before = _worker_watermark(conn)
-                prepared = prepare_ingest(conn, existing, snapshot, settings)
+                prepared = prepare(existing, settings)
                 if existing.previous_managed_club_id == snapshot.managed_club_id and (
                     photos is None or photos.index is None
                 ):
@@ -470,7 +507,7 @@ def _sync_transaction(
                     prepared = None
             career, warnings = _store_career(conn, snapshot, current, identity, existing)
             if prepared is None:
-                prepared = prepare_ingest(conn, career, snapshot, current)
+                prepared = prepare(career, current)
             yield current, career, warnings, prepared, candidates, worker_changes
             return
 
@@ -542,7 +579,7 @@ def run_sync(
     """
     scanned_paths = settings.paths
     with _sync_transaction(
-        conn, snapshot, settings, photos, read_settings, dry_run
+        conn, snapshot, settings, photos, read_settings, dry_run, save_file, save_mtime
     ) as prepared_sync:
         settings, career, warnings, prepared, candidates, worker_changes = prepared_sync
         if photos is not None and settings.paths == scanned_paths:
@@ -696,8 +733,8 @@ def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) ->
         " AND (build IS NOT ? OR json_extract(counts, '$.save_reader_revision') = ?))",
         (
             save_file,
-            save_mtime - 0.001,
-            save_mtime + 0.001,
+            save_mtime - _SAVE_MTIME_TOLERANCE,
+            save_mtime + _SAVE_MTIME_TOLERANCE,
             _FM_27_2_1_BUILD,
             _FM_27_2_1_READER_REVISION,
         ),

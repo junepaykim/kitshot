@@ -24,6 +24,7 @@ from kitshot.core.records import (
     Gender,
     PlayerRecord,
     Snapshot,
+    is_first_team_manager,
 )
 from kitshot.core.retention import archive_outfit, archive_player
 from kitshot.core.settings_values import Eligibility, Settings
@@ -372,7 +373,12 @@ def ingest(
 
 
 def prepare_ingest(
-    conn: sqlite3.Connection, career: Career, snapshot: Snapshot, settings: Settings
+    conn: sqlite3.Connection,
+    career: Career,
+    snapshot: Snapshot,
+    settings: Settings,
+    *,
+    restore_league_managers: bool = False,
 ) -> IngestPlan:
     """Find changes to the club and person facts classification needs.
 
@@ -573,7 +579,18 @@ def prepare_ingest(
     restored_staff = {
         s.unique_id
         for s in snapshot.staff
-        if recover_staff and s.unique_id not in prev and s.recovered_database_id
+        if s.unique_id not in prev
+        and (
+            (recover_staff and s.recovered_database_id)
+            # Restoring the league from this same save reveals incumbents omitted by the old reader.
+            or (
+                restore_league_managers
+                and s.club_id != my_club
+                and s.club_id in league_clubs
+                and s.team_slot == 0
+                and is_first_team_manager(s.job)
+            )
+        )
     }
     for row in _staff_rows(
         career,

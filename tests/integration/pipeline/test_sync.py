@@ -415,9 +415,13 @@ def test_repeat_sync_reduces_write_lock_time_and_wal_growth(
     prepare = sync_module.prepare_ingest
 
     def measured_prepare(
-        conn: sqlite3.Connection, career: Career, snap: Snapshot, current: Settings
+        conn: sqlite3.Connection,
+        career: Career,
+        snap: Snapshot,
+        current: Settings,
+        **kwargs: bool,
     ) -> IngestPlan:
-        plan = prepare(conn, career, snap, current)
+        plan = prepare(conn, career, snap, current, **kwargs)
         stats = plan.stats
         writes.append((stats.players_upserted, stats.clubs_upserted, stats.players_marked_absent))
         return plan
@@ -616,7 +620,8 @@ def test_unchanged_save_missing_new_facts_is_synced_once(
 def legacy_2721_save(conn: sqlite3.Connection, settings: Settings) -> Snapshot:
     snap = snapshot(world())
     snap = replace(snap, meta=replace(snap.meta, build="27.2.1+2536568", known_build=False))
-    legacy = sync(conn, snap, settings, save_mtime=100)
+    unread_league = replace(snap, competitions_read=False, league_tables=(), fixture_counts={})
+    legacy = sync(conn, unread_league, settings, save_mtime=100)
     assert legacy.counts["fm_appearance_players"] == legacy.counts["youth_coaches"] == 0
     conn.execute("UPDATE sync_runs SET counts = json_remove(counts, '$.save_reader_revision')")
     return snap
@@ -660,6 +665,99 @@ def test_2721_reader_upgrade_preserves_failed_sync_handling(
     record_failed_sync(conn, name, "could not read save", build, save_mtime=100)
     done = sync_of_save(conn, name, 100)
     assert done is not None and done["error"] == "could not read save"
+
+
+def test_2721_replay_restores_rival_manager_origins_like_a_fresh_import(
+    conn: sqlite3.Connection, settings: Settings, legacy_2721_save: Snapshot
+) -> None:
+    low = replace(staff_member(4252, club_id=RIVAL, job="manager"), team_slot=0)
+    high = replace(staff_member(NEWGEN + 151, club_id=RIVAL_2, job="head coach"), team_slot=0)
+    snap = replace(legacy_2721_save, staff=(low, high))
+
+    def origins(connection: sqlite3.Connection) -> list[tuple[int, int | None]]:
+        return [
+            (row["is_newgen"], row["first_club_id"])
+            for manager in snap.staff
+            if (row := player_row(connection, manager.unique_id)) is not None
+        ]
+
+    with closing(connect(":memory:")) as fresh:
+        initial = sync(fresh, snap, settings, save_mtime=100)
+        assert origins(fresh) == [(0, None), (1, None)]
+        expected_jobs = queued(fresh)
+
+    sync(conn, snap, settings, save_mtime=100, dry_run=True)
+    assert origins(conn) == []
+    assert sync_of_save(conn, snap.meta.file_name, 100) is None
+
+    # An explicit retry after a read error can still use the prior successful import.
+    record_failed_sync(conn, snap.meta.file_name, "could not read save", save_mtime=100)
+    for mtime in (100.0005, 100):
+        report = sync(conn, snap, settings, save_mtime=mtime)
+        assert origins(conn) == [(0, None), (1, None)]
+        assert report.counts["newgens"] == initial.counts["newgens"]
+        assert queued(conn) == expected_jobs
+
+
+@pytest.mark.parametrize("changed", ["build", "file", "mtime", "career", "current", "failed"])
+def test_2721_rival_managers_need_matching_legacy_success(
+    conn: sqlite3.Connection, settings: Settings, legacy_2721_save: Snapshot, changed: str
+) -> None:
+    snap = legacy_2721_save
+    mtime = 100.0
+    if changed == "build":
+        snap = replace(snap, meta=replace(snap.meta, build="27.2.1+2536569"))
+    elif changed == "file":
+        snap = replace(snap, meta=replace(snap.meta, file_name="renamed.fm"))
+    elif changed == "mtime":
+        mtime = 101.0
+    elif changed == "career":
+        snap = snapshot(world(), career="other", file_name="other.fm")
+        sync(conn, snap, settings, save_mtime=100)
+        snap = replace(snap, meta=legacy_2721_save.meta)
+    elif changed == "current":
+        sync(conn, replace(snap, staff_read=False), settings, save_mtime=100)
+    elif changed == "failed":
+        conn.execute("UPDATE sync_runs SET save_mtime = 99")
+        record_failed_sync(conn, snap.meta.file_name, "could not read save", save_mtime=100)
+
+    rival = replace(staff_member(4252, club_id=RIVAL, job="manager"), team_slot=0)
+    report = sync(conn, replace(snap, staff=(rival,)), settings, save_mtime=mtime)
+    assert not report.career.is_new
+    row = player_row(conn, rival.unique_id)
+    assert (row["is_newgen"], row["first_club_id"]) == (1, RIVAL)
+
+
+def test_2721_replay_leaves_known_newgens_own_staff_and_players_under_normal_rules(
+    conn: sqlite3.Connection, settings: Settings, legacy_2721_save: Snapshot
+) -> None:
+    snap = legacy_2721_save
+    known = staff_member(4253)
+    unread_league = replace(
+        snap, staff=(known,), competitions_read=False, league_tables=(), fixture_counts={}
+    )
+    sync(conn, unread_league, settings, save_mtime=101)
+    assert player_row(conn, known.unique_id)["is_newgen"] == 1
+    conn.execute(
+        "UPDATE sync_runs SET counts = json_remove(counts, '$.save_reader_revision')"
+        " WHERE save_mtime = 101"
+    )
+
+    opposing_manager = replace(known, club_id=RIVAL, job="manager", team_slot=0)
+    own_manager = replace(staff_member(4254, job="manager"), team_slot=0)
+    rival_youth_manager = replace(staff_member(4255, club_id=RIVAL_2, job="manager"), team_slot=1)
+    intake = player(4256, age=15)
+    snap = replace(
+        snap,
+        players=(*snap.players, intake),
+        staff=(opposing_manager, own_manager, rival_youth_manager),
+    )
+    report = sync(conn, snap, settings, save_mtime=101)
+    assert report.new_at_my_club == report.new_staff == 1
+    assert player_row(conn, known.unique_id)["first_club_id"] == MY_CLUB
+    for person in (known, own_manager, rival_youth_manager, intake):
+        assert player_row(conn, person.unique_id)["is_newgen"] == 1
+    assert player_row(conn, intake.unique_id)["academy"] == 1
 
 
 def test_sync_refreshes_fm_colours_without_transferring_them_to_a_reused_id(
@@ -2817,14 +2915,14 @@ def test_worker_progress_keeps_off_lock_ingest_and_replans_only_changed_people(
         attempts = 0
         replanned = []
 
-        def prepare_with_worker(*args):
+        def prepare_with_worker(*args, **kwargs):
             nonlocal attempts
             attempts += 1
             with db.transaction(worker):  # Would fail if prepare_ingest held BEGIN IMMEDIATE.
                 pass
             if worker_during == "ingest":
                 worker_progress(worker)
-            return prepare(*args)
+            return prepare(*args, **kwargs)
 
         def candidates_with_worker(*args):
             result = candidates(*args)
