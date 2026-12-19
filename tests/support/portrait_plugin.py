@@ -13,9 +13,22 @@ from kitshot.platform.portrait_plugin import (
     PLUGIN_PATH,
     PortraitPluginDetector,
 )
-from kitshot.setup.portrait_plugin_payload import PortraitPluginPayload, SupportedEnvironment
+from kitshot.setup import portrait_plugin_payload
+from kitshot.setup.portrait_plugin_payload import (
+    PROBE_LOADER,
+    PortraitPluginPayload,
+    SupportedEnvironment,
+)
 
-LOADER_VERSION = "6.0.0-be.793+abc123"
+LOADER_VERSION = PROBE_LOADER
+SYNTHETIC_ASSEMBLY = b"offline loader fixture"
+
+
+def pin_synthetic_loader(monkeypatch) -> None:
+    """Exercise the digest check using a small test assembly instead of a vendor binary."""
+    monkeypatch.setattr(
+        portrait_plugin_payload, "PROBE_LOADER_SHA", hashlib.sha256(SYNTHETIC_ASSEMBLY).hexdigest()
+    )
 
 
 def bundle(
@@ -105,7 +118,7 @@ corlib_dir = dotnet
         write(self.root / "dotnet" / "System.Private.CoreLib.dll")
         core = self.root / "BepInEx" / "core"
         for name in ("BepInEx.Unity.IL2CPP", "BepInEx.Core", "BepInEx.Preloader.Core"):
-            path = write(core / (name + ".dll"))
+            path = write(core / (name + ".dll"), SYNTHETIC_ASSEMBLY)
             self.metadata[path] = {"ProductName": name, "ProductVersion": LOADER_VERSION}
         for name in (
             "BepInEx.Unity.Common.dll",

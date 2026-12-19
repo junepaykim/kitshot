@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -20,7 +20,7 @@ from kitshot.platform.portrait_plugin import (
     read_small,
     validate_path,
 )
-from kitshot.platform.portrait_plugin_files import MAX_DLL_BYTES, FileEvidence
+from kitshot.platform.portrait_plugin_files import MAX_DLL_BYTES, FileEvidence, mutation_file
 from kitshot.platform.portrait_plugin_windows import ntfs_volume, replace_local_record
 
 ACTIONS = ("install", "update", "uninstall")
@@ -46,6 +46,7 @@ class Receipt:
     root_id: FileId
     dll: DllIdentity
     file_id: FileId
+    owner: str = ""
 
     def owns(self, evidence: FileEvidence | None) -> bool:
         return (
@@ -64,6 +65,8 @@ class Journal:
     offered: DllIdentity | None
     staged_id: FileId | None = None
     discarding: bool = False
+    owner: str = ""
+    automatic: str = ""
 
     @property
     def target(self) -> Path:
@@ -85,7 +88,24 @@ class Journal:
     def expected_receipt(self) -> Receipt | None:
         if self.offered is None or self.staged_id is None:
             return None
-        return Receipt(self.root, self.root_id, self.offered, self.staged_id)
+        return Receipt(self.root, self.root_id, self.offered, self.staged_id, self.owner)
+
+
+@dataclass(frozen=True)
+class Consent:
+    root: str
+    root_id: FileId
+    directory_id: FileId
+    owner: str
+    token: str
+    enabled: bool
+    trial: DllIdentity | None = None
+    previous: DllIdentity | None = None
+    quarantine: tuple[tuple[str, str], ...] = ()
+    trial_combination: str = ""
+
+    def without_trial(self) -> Consent:
+        return replace(self, trial=None, previous=None, trial_combination="")
 
 
 @dataclass(frozen=True)
@@ -93,6 +113,25 @@ class RecordPaths:
     receipt: Path
     journal: Path
     lock: Path
+
+    @property
+    def consent(self) -> Path:
+        return self.receipt.with_name("automatic.json")
+
+    @property
+    def backup(self) -> Path:
+        return self.receipt.with_name("previous.bin")
+
+    def clear_backup(self, previous: DllIdentity | None) -> None:
+        """Under the mutation lock, never delete a changed or redirected copy."""
+        if previous:
+            try:
+                with mutation_file(self.backup) as saved:
+                    if previous.matches(saved.evidence()):
+                        saved.remove()
+            except OSError:
+                # A locked or inaccessible backup no longer conveys rollback authority.
+                pass
 
     @classmethod
     def for_root(cls, data_dir: Path, root: Path) -> RecordPaths:
@@ -133,18 +172,37 @@ def _dll(value: Any) -> DllIdentity:
     return DllIdentity(version, size, digest)
 
 
+def _owner(value: dict) -> str:
+    owner = value.get("owner", "")
+    if owner != "" and not re.fullmatch(r"[0-9a-f]{64}", owner):
+        raise ValueError("Invalid Kitshot installation")
+    return owner
+
+
 def _receipt(value: Any, root: Path, root_id: FileId) -> Receipt:
     if Path(value["root"]) != root or _id(value["root_id"]) != root_id:
         raise ValueError("Ownership record belongs to a different FM installation")
-    return Receipt(str(root), root_id, _dll(value["dll"]), _id(value["file_id"]))
+    return Receipt(str(root), root_id, _dll(value["dll"]), _id(value["file_id"]), _owner(value))
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict:
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("Duplicate local record field")
+    return values
 
 
 def _read(path: Path) -> dict[str, Any] | None:
     try:
-        value = json.loads(read_small(path).decode("utf-8"))
+        value = json.loads(read_small(path).decode("utf-8"), object_pairs_hook=_unique)
     except FileNotFoundError:
         return None
-    if not isinstance(value, dict) or value.get("schema") != 1 or value.get("plugin") != PLUGIN_ID:
+    if (
+        not isinstance(value, dict)
+        or type(value.get("schema")) is not int
+        or value.get("schema") != 1
+        or value.get("plugin") != PLUGIN_ID
+    ):
         raise ValueError("Invalid Kitshot plug-in record")
     return value
 
@@ -166,6 +224,7 @@ def read_journal(path: Path, root: Path, root_id: FileId) -> Journal | None:
     offered = _dll(value["offered"]) if value["offered"] is not None else None
     staged_id = _id(value["staged_id"]) if value["staged_id"] is not None else None
     discarding = value.get("discarding", False)
+    automatic = value.get("automatic", "")
     if (
         action not in ACTIONS
         or not TOKEN.fullmatch(token)
@@ -173,22 +232,81 @@ def read_journal(path: Path, root: Path, root_id: FileId) -> Journal | None:
         or (action != "uninstall") != (offered is not None)
         or (offered is not None and directory is None)
         or (staged_id is not None and offered is None)
+        or (automatic != "" and (action != "update" or not TOKEN.fullmatch(automatic)))
         or type(discarding) is not bool
         or (discarding and action != "update")
     ):
         raise ValueError("Invalid FM plug-in journal")
     return Journal(
-        str(root), root_id, directory, action, token, previous, offered, staged_id, discarding
+        str(root),
+        root_id,
+        directory,
+        action,
+        token,
+        previous,
+        offered,
+        staged_id,
+        discarding,
+        _owner(value),
+        automatic,
     )
 
 
-def write_record(path: Path, record: Receipt | Journal) -> None:
+def read_consent(path: Path) -> Consent | None:
+    value = _read(path)
+    if value is None:
+        return None
+    root, token, enabled = value["root"], value["token"], value["enabled"]
+    owner = _owner(value)
+    if (
+        not owner
+        or not isinstance(root, str)
+        or not TOKEN.fullmatch(token)
+        or type(enabled) is not bool
+    ):
+        raise ValueError("Invalid update consent")
+    validate_path(Path(root))
+    trial = _dll(value["trial"]) if value["trial"] is not None else None
+    previous = _dll(value["previous"]) if value["previous"] is not None else None
+    quarantine = value["quarantine"]
+    combination = value.get("trial_combination", "")
+    if (
+        (trial is None) != (previous is None)
+        or (combination != "" and (not trial or not re.fullmatch(r"[0-9a-f]{64}", combination)))
+        or not isinstance(quarantine, list)
+        or any(
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in pair)
+            for pair in quarantine
+        )
+    ):
+        raise ValueError("Invalid update history")
+    return Consent(
+        root,
+        _id(value["root_id"]),
+        _id(value["directory_id"]),
+        owner,
+        token,
+        enabled,
+        trial,
+        previous,
+        tuple((dll, key) for dll, key in quarantine),
+        combination,
+    )
+
+
+def write_record(path: Path, record: Receipt | Journal | Consent) -> None:
     """Durably write the temporary contents before replacing the local record."""
     data = json.dumps({"schema": 1, "plugin": PLUGIN_ID, **asdict(record)}, sort_keys=True)
+    write_local(path, data.encode("utf-8"))
+
+
+def write_local(path: Path, data: bytes) -> None:
     with NamedTemporaryFile(dir=path.parent, prefix=".portrait-plugin-", delete=False) as stream:
         staging = Path(stream.name)
         try:
-            stream.write(data.encode("utf-8"))
+            stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
             stream.close()

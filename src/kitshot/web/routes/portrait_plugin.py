@@ -185,6 +185,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     async def confirm(request: Request) -> Response:
         form = await form_of(request)
         preview_id = str(form.get("preview_id") or "")
+        opt_in = form.get("auto_update") == "1"
 
         def apply() -> Response:
             nonlocal generation
@@ -194,7 +195,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             if not preview_id:
                 return _redirect(CONTROL_URL, err=t("portrait_plugin.error.stale_preview"))
             try:
-                service.confirm(preview_id)
+                service.confirm(preview_id, auto_update=opt_in)
                 with lock:
                     generation += 1
             except PluginError as exc:
@@ -202,6 +203,31 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             return _redirect(CONTROL_URL, msg=t("portrait_plugin.confirmed"))
 
         return await run_in_threadpool(apply)
+
+    @router.post("/local")
+    async def local(request: Request) -> Response:
+        form = await form_of(request)
+        action = str(form.get("local_action") or "")
+        scope = str(form.get("scope") or "")
+
+        def change() -> Response:
+            nonlocal generation
+            with closing(deps.connect()) as conn:
+                t = deps.translator(request, conn)
+                configured = configured_root(deps.settings_now(conn))
+            if service is None or action not in ("enable", "disable", "recheck"):
+                return _redirect(CONTROL_URL, err=t("portrait_plugin.error.ineligible"))
+            with lock:
+                manual = deps.portrait_plugin_root
+            try:
+                service.local_action(action, scope, manual_root=manual, configured_root=configured)
+                with lock:
+                    generation += 1
+            except PluginError as exc:
+                return _redirect(CONTROL_URL, err=_action_error(t, exc.code))
+            return _redirect(CONTROL_URL, msg=t("portrait_plugin.done." + action))
+
+        return await run_in_threadpool(change)
 
     return router
 

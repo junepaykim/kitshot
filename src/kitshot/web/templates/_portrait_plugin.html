@@ -1,3 +1,16 @@
+{% macro probe_details(probe) %}
+  {% if probe %}
+    <p>{{ t("portrait_plugin.probe." ~ probe.state) }}
+      {% if probe.state in ("incompatible", "failed") %}
+      <code>{{ probe.stage }}</code>
+      {% if probe.stage == "hook.platform" %}{{ t("portrait_plugin.repair.platform") }}
+      {% elif probe.stage == "session.interrupted" %}{{ t("portrait_plugin.repair.interrupted") }}
+      {% elif probe.stage.startswith("interop.") or probe.stage == "hook.interop" %}{{ t("portrait_plugin.repair.cache") }}
+      {% else %}{{ t("portrait_plugin.repair.retry") }}{% endif %}
+      {% endif %}
+    </p>
+  {% endif %}
+{% endmacro %}
 {% macro manager_status_url(m) -%}
 /settings/portrait-plugin/status?uid={{ m.unique_id }}&amp;career_id={{ m.career_id }}&amp;selection={{ m.publication.selection }}
 {%- endmacro %}
@@ -15,6 +28,9 @@
       {% if plugin_state %}
         {% set state = t("portrait_plugin.plugin." ~ plugin_state) %}
         <span class="small muted">{{ t("manager.plugin.dll_state", state=state) }}</span>
+        {% if plugin_status and plugin_status.probe %}
+          <span class="small">{{ t("portrait_plugin.state." ~ plugin_status.probe.state) }}</span>
+        {% endif %}
       {% elif notice == "checking" %}<span class="small muted">{{ t("manager.plugin.dll_pending") }}</span>{% endif %}
     </span>
     <span class="manager-disclosure" data-plugin-guide-label>{% if notice %}{{ t("manager.plugin.guide") }}{% else %}{{ t("manager.plugin.fm27_guide") }}{% endif %}</span>
@@ -22,7 +38,12 @@
   <div class="manager-plugin-guide small muted">
     {% if notice == "checking" %}<p>{{ t("portrait_plugin.waiting") }}</p>{% endif %}
     {% if notice and notice != "checking" %}
-      <p>{{ t("manager.plugin." ~ notice) }}{% if installed %} {{ t("manager.plugin.installed") }}{% endif %}</p>
+      <p>{{ t("manager.plugin." ~ notice) }}{% if installed and not plugin_status.probe %} {{ t("manager.plugin.installed") }}{% endif %}</p>
+      {{ probe_details(plugin_status.probe) }}
+      {% for reason in plugin_status.reasons if reason not in ("game_running", "process_unknown", "payload_unavailable") %}
+        {% set key = "portrait_plugin.reason." ~ reason %}
+        <p>{{ t(key if tr.has(key) else "portrait_plugin.reason.unavailable") }}</p>
+      {% endfor %}
     {% else %}<p>{{ t("manager.guidance") }} {{ t("manager.places") }}</p>{% endif %}
     {% if url %}<a href="{{ url }}">{{ t("portrait_plugin.title") }}</a>{% endif %}
     {% if status_url %}<a href="{{ status_url }}" data-plugin-retry>{{ t("portrait_plugin.check_status") }}</a>{% endif %}
@@ -66,6 +87,10 @@
     </ul>
     {% endif %}
   </div>
+  {% if plugin_status.probe %}
+    <strong>{{ t("portrait_plugin.state." ~ plugin_status.probe.state) }}</strong>
+    {{ probe_details(plugin_status.probe) }}
+  {% endif %}
   <table class="kv">
     <tr>
       <th>{{ t("portrait_plugin.folder") }}</th>
@@ -77,6 +102,22 @@
     <tr><th>{{ t("portrait_plugin.plugin_label") }}</th><td>{{ t("portrait_plugin.plugin." ~ plugin_status.plugin) }}{% if plugin_status.installed_version %} · {{ plugin_status.installed_version }}{% endif %}</td></tr>
     <tr><th>{{ t("portrait_plugin.offered_version") }}</th><td>{{ plugin_status.offered_version or t("portrait_plugin.not_bundled") }}</td></tr>
   </table>
+  {% if plugin_status.scope %}
+    <form method="post" action="/settings/portrait-plugin/local">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="scope" value="{{ plugin_status.scope }}">
+      {% if plugin_status.can_recheck %}
+      <p class="small">{{ t("portrait_plugin.reset_help") }}</p>
+      <button name="local_action" value="recheck">{{ t("portrait_plugin.reset") }}</button>
+      {% endif %}
+      <p class="small">{{ t("portrait_plugin.consent") }}</p>
+      {% if plugin_status.auto_update %}
+      <button name="local_action" value="disable">{{ t("portrait_plugin.disable") }}</button>
+      {% else %}
+      <button name="local_action" value="enable">{{ t("portrait_plugin.enable") }}</button>
+      {% endif %}
+    </form>
+  {% endif %}
   {% if plugin_status.show_loader_guide %}
   <p class="small">
     <a href="https://docs.bepinex.dev/master/articles/user_guide/installation/unity_il2cpp.html" target="_blank" rel="noopener noreferrer">{{ t("portrait_plugin.loader_guide") }}</a>

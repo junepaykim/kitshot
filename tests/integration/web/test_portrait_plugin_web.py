@@ -82,11 +82,12 @@ class FakePlugin:
             offered_sha256=OFFERED_DIGEST if action != "uninstall" else None,
             offered_size=2000 if action != "uninstall" else None,
             restart_required=True,
+            other_installation="other_installation" in status.reasons,
         )
         self.plans[plan.id] = plan
         return plan
 
-    def confirm(self, preview_id):
+    def confirm(self, preview_id, *, auto_update=False):
         self.confirmations.append(preview_id)
         plan = self.plans.pop(preview_id, None)
         if (
@@ -517,4 +518,107 @@ def test_discard_update_preview_separates_removed_and_preserved_files(
         assert (OFFERED_DIGEST in page) == staged
         assert (CURRENT_DIGEST in page) == (current or backup)
         assert (t("portrait_plugin.restart") in page) == current
+        assert plugin.confirmations == plugin.writes == []
+
+
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_portrait_plugin_scoped_consent_and_explicit_retry(
+    config_file, tmp_path, opt_in, monkeypatch
+):
+    from support.portrait_plugin import FmFixture, bundle, files_under, pin_synthetic_loader, write
+
+    from kitshot.platform.portrait_plugin_evidence import installation_key
+    from kitshot.setup.portrait_plugin import PortraitPluginService
+
+    pin_synthetic_loader(monkeypatch)
+    fm = FmFixture.create(tmp_path)
+    fm.set_loader()
+    local = tmp_path / "local"
+    service = PortraitPluginService(
+        tmp_path / "store",
+        detector=fm.detector(),
+        load_bundle=lambda: bundle("1.1.0"),
+        process_state=lambda: "closed",
+        local_app_data=local,
+    )
+    with settings_client(config_file, portrait_plugin=service) as client:
+        select_target(client, fm.root)
+        preview = client.post(
+            ROUTE + "/preview", data={"action": "install", "fm_install": str(fm.root)}
+        )
+        box = re.search(r'<input type="checkbox" name="auto_update"[^>]*>', preview.text)[0]
+        assert "checked" not in box and 'value="1"' in box
+        assert not fm.target.exists()
+        fields = {"preview_id": preview_id(preview.text)}
+        if opt_in:
+            fields["auto_update"] = "1"
+        control_url(client.post(ROUTE + "/confirm", data=fields))
+        assert service.status().auto_update is opt_in
+        before = files_under(fm.root)
+        path = write(
+            local / "Kitshot" / "manager-portrait" / f"{installation_key(fm.root)}.json", b"bad"
+        )
+        checkpoint = write(path.with_suffix(".json.lock"), b"interrupted")
+
+        def action(name):
+            status = client.get(ROUTE + "/status", headers={"X-Kitshot-Recheck": "1"})
+            assert response_form_token(status) == client.headers["X-CSRF-Token"]
+            assert f'name="local_action" value="{name}"' in status.text
+            scope = re.search(r'name="scope" value="([^"]+)"', status.text)[1]
+            return {"scope": scope, "local_action": name}
+
+        change = "disable" if opt_in else "enable"
+        params = action(change)
+        assert client.get(ROUTE + "/local", params=params).status_code == 405
+        assert (
+            client.post(
+                ROUTE + "/local", data=params, headers={"X-CSRF-Token": "wrong"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                ROUTE + "/local", data=params, headers={"Origin": "https://example.invalid"}
+            ).status_code
+            == 403
+        )
+        select_target(client, tmp_path / "another")
+        stale = client.post(ROUTE + "/local", data=params | {"fm_install": str(fm.root)})
+        assert (
+            Translator("en")("portrait_plugin.error.stale_preview")
+            in client.get(control_url(stale)).text
+        )
+        assert service.status().auto_update is opt_in
+        select_target(client, fm.root)
+        control_url(client.post(ROUTE + "/local", data=action(change)))
+        assert service.status().auto_update is not opt_in
+        if not opt_in:
+            control_url(client.post(ROUTE + "/local", data=action("disable")))
+        assert not service.status().auto_update
+        replay = client.post(ROUTE + "/local", data=params)
+        assert (
+            Translator("en")("portrait_plugin.error.stale_preview")
+            in client.get(control_url(replay)).text
+        )
+        retry = action("recheck")
+        assert path.read_bytes() == b"bad" and checkpoint.read_bytes() == b"interrupted"
+        control_url(client.post(ROUTE + "/local", data=retry))
+        assert not path.exists() and checkpoint.read_bytes() == b""
+        assert files_under(fm.root) == before
+
+
+@pytest.mark.parametrize("language", ["en", "ko"])
+def test_relocated_installation_warning_in_status_and_removal_confirmation(
+    config_file, plugin, language
+):
+    plugin.reasons = ("other_installation",)
+    plugin.actions = ("uninstall",)
+    message = Translator(language)("portrait_plugin.reason.other_installation")
+    headers = KOREAN_WINDOWS if language == "ko" else {}
+    with settings_client(config_file, portrait_plugin=plugin) as client:
+        status = client.get(ROUTE + "/status", headers=headers)
+        assert message in status.text
+        assert '<button name="action" value="update">' not in status.text
+        review = client.post(ROUTE + "/preview", data={"action": "uninstall"}, headers=headers)
+        assert message in review.text and CURRENT_DIGEST in review.text
         assert plugin.confirmations == plugin.writes == []

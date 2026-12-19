@@ -39,6 +39,10 @@ $inputs = [ordered]@{
     'dotnet/System.Runtime.dll' = '5EE7ED5290D8B1F8E47854D4A9CAEFF68A503DEEACE7B36451988F80B5141504'
     'dotnet/System.Runtime.InteropServices.RuntimeInformation.dll' = '00B0F34E391F998E0DF534D32E7ABCB62D524E84BD3276C8526924231EE22D6A'
     'dotnet/System.Collections.dll' = '628A180F7C368A1011608B422DD1C8DE37064F21B59CBC26BD62E9B065C2E7BE'
+    'dotnet/System.Memory.dll' = '108F424CA216F2D057C722F686BCC25DBC02B221B2CBCEEAE21DDB456FD97EAF'
+    'dotnet/System.Text.Json.dll' = 'B1F14F11DD6F2BDF15705FAE316A945C9B97C5CE5DA67C29BF998353287B76DF'
+    'dotnet/System.Diagnostics.FileVersionInfo.dll' = 'B9E7B0073C546037A4F28439E8C3800C93F442E22CA706790D90AD71E7C319B6'
+    'dotnet/System.Text.RegularExpressions.dll' = '581EE84E5CA9E283BF1B61B94C495732153B5FBEC98A51FC5D35C9865604ED0C'
     'dotnet/netstandard.dll' = '2666C3D2972E95B2306CFAB72DFF26704CE89F1A25B55BA05DAEFAC2F7654575'
     'dotnet/System.Security.Cryptography.Algorithms.dll' = '667EF15B3831A6D7BC1A940911E428FE1344182D9FB14EFB5D429107BDA57D85'
     'dotnet/System.Security.Cryptography.Primitives.dll' = 'A65F2DC2405B377AA9AECDB3E892ADF3C8569CEB4452ADDC924C9B16045B0DA6'
@@ -53,7 +57,7 @@ $inputs = [ordered]@{
 $parseOptions = [Microsoft.CodeAnalysis.CSharp.CSharpParseOptions]::new(
     [Microsoft.CodeAnalysis.CSharp.LanguageVersion]::CSharp10
 )
-[Microsoft.CodeAnalysis.SyntaxTree[]] $trees = foreach ($name in 'PortraitBinding.cs', 'RetirementQueue.cs', 'MappingTracker.cs', 'RuntimeContract.cs', 'Fm27.cs', 'Plugin.cs') {
+[Microsoft.CodeAnalysis.SyntaxTree[]] $trees = foreach ($name in 'PortraitBinding.cs', 'RetirementQueue.cs', 'MappingTracker.cs', 'RuntimeContract.cs', 'RuntimeProbe.cs', 'ProbeEvidence.cs', 'ProbeSession.cs', 'Fm27.cs', 'Plugin.cs') {
     $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $name))
     [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText($source, $parseOptions, $name)
 }

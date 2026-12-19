@@ -4,14 +4,13 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using BepInEx;
 using BepInEx.Unity.IL2CPP;
 using HarmonyLib;
 
 [assembly: TargetFramework(".NETCoreApp,Version=v6.0", FrameworkDisplayName = ".NET 6.0")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 [assembly: AssemblyInformationalVersion(Kitshot.ManagerPortrait.Plugin.Version)]
 
 namespace Kitshot.ManagerPortrait;
@@ -21,7 +20,7 @@ namespace Kitshot.ManagerPortrait;
 public sealed class Plugin : BasePlugin
 {
     public const string Id = "kitshot.managerportrait";
-    internal const string Version = "1.0.1";
+    internal const string Version = "1.1.0";
 
     private static Plugin active;
     private readonly Dictionary<IntPtr, Request> requests = new();
@@ -30,35 +29,80 @@ public sealed class Plugin : BasePlugin
     private Harmony harmony;
     private int uiThread;
     private bool restoring;
+    private ProbeSession session;
+    private ProbeEvidence evidence;
     private readonly OutcomeThrottle outcomes = new();
 
     public override void Load()
     {
-        string stage = "hook.compatibility";
         try
         {
-            if (!IsCompatible())
+            if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+                return;
+            Assembly loader = typeof(BasePlugin).Assembly;
+            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Paths.GameRootPath));
+            ProbeIdentity identity = RuntimeProbe.Identify(root, loader, typeof(Plugin).Assembly);
+            evidence = ProbeEvidence.Open(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                RuntimeProbe.CanonicalRoot(root), identity);
+            session = new ProbeSession(evidence, RestoreAll, (stage, error) => Warn(stage, 0, error));
+            if (!session.Start(checkpoint => StartHook(root, loader, identity, checkpoint)))
             {
-                Trace("hook.incompatible-build", 0);
+                if (evidence.IsBlocked)
+                    Trace("session.blocked", 0);
+                Unload();
                 return;
             }
-            stage = "hook.interop";
-            fm = new Fm27(Trace);
-            retirement = new RetirementQueue(
-                requests.ContainsKey, TryRetire, WatchRetirement,
-                () => Environment.CurrentManagedThreadId == uiThread,
-                () => Environment.TickCount64, Warn);
-            harmony = new Harmony(Id);
-            stage = "hook.patch";
-            harmony.Patch(fm.Hook, prefix: new HarmonyMethod(typeof(Plugin), nameof(Prefix)));
             uiThread = Environment.CurrentManagedThreadId;
             active = this;
             Trace("hook.active", 0);
         }
         catch (Exception error)
         {
-            Warn(stage, 0, error);
+            Warn(error is ProbeFault fault ? fault.Stage : "hook.identity", 0, error);
             Unload();
+        }
+    }
+
+    private void StartHook(string root, Assembly loader, ProbeIdentity identity, Action checkpoint)
+    {
+        if (!RuntimeProbe.IsSupportedPlatform(true, identity.loader_identity, identity.loader_sha256)
+            || !RuntimeProbe.IsFm27Steam(root))
+            throw new ProbeFault("hook.platform");
+
+        string cache = RuntimeProbe.ValidateInterop(root, Paths.BepInExRootPath, Paths.GameDataPath,
+            Paths.ProcessName, loader);
+        if (identity.interop_stamp == 0 || RuntimeProbe.InteropStamp(root) != identity.interop_stamp)
+            throw new ProbeFault("interop.stale-cache");
+        fm = new Fm27(name => RuntimeProbe.LoadInterop(name, cache, Path.GetDirectoryName(loader.Location)), Trace);
+        checkpoint();
+        try
+        {
+            fm.Initialize();
+            retirement = new RetirementQueue(
+                requests.ContainsKey, TryRetire, WatchRetirement,
+                () => Environment.CurrentManagedThreadId == uiThread,
+                () => Environment.TickCount64, Warn);
+            harmony = new Harmony(Id);
+            harmony.Patch(fm.Hook, prefix: new HarmonyMethod(typeof(Plugin), nameof(Prefix)));
+        }
+        catch (Exception error) when (error is not ProbeFault)
+        {
+            throw new ProbeFault("hook.patch", error);
+        }
+    }
+
+    private void RestoreAll()
+    {
+        foreach (Request request in new List<Request>(requests.Values))
+        {
+            try
+            {
+                Finish(request, RetirementMode.RestoreOrRestartVanilla);
+            }
+            catch (Exception error)
+            {
+                Warn(error);
+            }
         }
     }
 
@@ -70,12 +114,12 @@ public sealed class Plugin : BasePlugin
             && Environment.CurrentManagedThreadId != uiThread)
             return false;
 
-        foreach (Request request in new List<Request>(requests.Values))
-            Finish(request, RetirementMode.RestoreOrRestartVanilla);
+        RestoreAll();
         if (retirement != null && !retirement.TryDrainForUnload())
             return false;
 
-        active = null;
+        if (ReferenceEquals(active, this))
+            active = null;
         try
         {
             harmony?.UnpatchSelf();
@@ -85,13 +129,16 @@ public sealed class Plugin : BasePlugin
             Warn(error);
         }
 
+        evidence?.Dispose();
+        evidence = null;
+
         return true;
     }
 
     private static bool Prefix(object[] __args)
     {
         Plugin plugin = active;
-        if (plugin == null || plugin.restoring)
+        if (plugin == null || plugin.session.Disabled || plugin.restoring)
             return true;
         if (Environment.CurrentManagedThreadId != plugin.uiThread)
         {
@@ -103,23 +150,16 @@ public sealed class Plugin : BasePlugin
 
     private bool TryBind(object[] arguments)
     {
-        Request request = null;
-        int uid = 0;
         string stage = "hook.arguments";
-        return RuntimeContract.RunOrUseVanilla(() =>
+        return session.Bind(() =>
         {
-            if (arguments == null || arguments.Length != 3 || arguments[2] is not int hookUid)
-            {
-                Trace("hook.unexpected-arguments", 0);
-                return true;
-            }
-            uid = hookUid;
+            if (arguments == null || arguments.Length != 3 || arguments[2] is not int uid)
+                throw new ProbeFault("hook.arguments");
             Trace("hook.entered", uid);
             stage = "target.describe";
             retirement.Sweep();
             IntPtr pointer = Fm27.Pointer(arguments[0]);
             if (requests.TryGetValue(pointer, out Request old))
-                // The incoming native bind can reuse the image even when Kitshot declines it.
                 Finish(old, RetirementMode.ObserveOnly);
 
             Fm27.Target target = fm.Describe(arguments[0], arguments[1], uid);
@@ -127,7 +167,7 @@ public sealed class Plugin : BasePlugin
                 return true;
             Trace("target.accepted", uid);
             stage = "resource.subsystem";
-            Fm27.Lookup lookup = fm.OpenLookup();
+            Fm27.Lookup lookup = fm.OpenLookup(session.BeforeResourceOpen);
             if (lookup == null)
             {
                 Trace("resource.subsystem-unavailable", uid);
@@ -135,55 +175,46 @@ public sealed class Plugin : BasePlugin
             }
 
             stage = "resource.open";
-            PortraitBinding binding = PortraitBinding.Open(target, lookup, uid);
+            PortraitBinding binding = PortraitBinding.Open(target, lookup, uid, session.BeforeAssignment);
             if (binding == null)
             {
                 Trace("resource.no-usable-local-mapping", uid);
                 return true;
             }
 
-            request = new Request(pointer, target, binding);
+            var request = new Request(pointer, target, binding);
             requests.Add(pointer, request);
-            Request installed = request;
             stage = "binding.watch";
-            target.StartWatching(() => Poll(installed), () => Finish(installed, RetirementMode.RestoreVanilla));
+            target.StartWatching(() => Poll(request), () => Detach(request));
             stage = "assign.warm";
             if (binding.CanReplaceVanilla())
+            {
+                session.RecordAssignment();
                 return false;
+            }
             Trace("assign.waiting-with-vanilla", uid);
             return true;
-        }, error =>
-        {
-            Warn(stage, uid, error);
-            if (request != null)
-                Finish(request, RetirementMode.RestoreVanilla);
-        });
+        }, () => stage);
     }
 
     private void Poll(Request request)
     {
-        try
+        if (!requests.TryGetValue(request.Pointer, out Request current) || current != request)
+            return;
+        bool timedOut = !request.Binding.HasPresented && Environment.TickCount64 - request.Started > 10_000;
+        if (timedOut)
+            Trace("binding.timeout", request.Target.UniqueId);
+        session.PollBinding(request.Binding, timedOut, () => Finish(request, RetirementMode.RestoreOrRestartVanilla), () =>
         {
-            if (!requests.TryGetValue(request.Pointer, out Request current) || current != request)
+            if (request.SlowWatching)
                 return;
-            bool timedOut = !request.Binding.HasPresented && Environment.TickCount64 - request.Started > 10_000;
-            if (timedOut || !request.Binding.Poll())
-            {
-                Trace(timedOut ? "binding.timeout" : "binding.invalidated-or-load-failed", request.Target.UniqueId);
-                Finish(request, RetirementMode.RestoreOrRestartVanilla);
-            }
-            else if (request.Binding.HasPresented && !request.SlowWatching)
-            {
-                request.Target.SlowWatch();
-                request.SlowWatching = true;
-            }
-        }
-        catch (Exception error)
-        {
-            Warn("binding.poll", request.Target.UniqueId, error);
-            Finish(request, RetirementMode.RestoreOrRestartVanilla);
-        }
+            request.Target.SlowWatch();
+            request.SlowWatching = true;
+        });
     }
+
+    private void Detach(Request request) =>
+        session.Poll(() => Finish(request, RetirementMode.RestoreVanilla), () => "binding.detach");
 
     private void Finish(Request request, RetirementMode mode)
     {
@@ -254,29 +285,6 @@ public sealed class Plugin : BasePlugin
         {
             // Diagnostics must never interrupt the game or a texture lease.
         }
-    }
-
-    private static bool IsCompatible()
-    {
-        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
-            return false;
-
-        Assembly loader = typeof(BasePlugin).Assembly;
-        string identity = loader.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        if (identity != RuntimeContract.LoaderIdentity)
-            return false;
-
-        string root = Paths.GameRootPath;
-        return RuntimeContract.Matches(true, identity, Digest(Path.Combine(root, "GameAssembly.dll")),
-            Digest(Path.Combine(root, "fm.exe")),
-            Digest(Path.Combine(root, "fm_Data", "il2cpp_data", "Metadata", "global-metadata.dat")));
-    }
-
-    private static string Digest(string path)
-    {
-        using var hash = SHA256.Create();
-        using var file = File.OpenRead(path);
-        return Convert.ToHexString(hash.ComputeHash(file));
     }
 
     private sealed record Request(IntPtr Pointer, Fm27.Target Target, PortraitBinding Binding)

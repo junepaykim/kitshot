@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import urllib.request
+import zipfile
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -275,6 +276,42 @@ def run_update(
         sleep(1.0)
 
 
+def _check_portrait_bundle(root: Path, staged: Path, archive: Path) -> None:
+    """The tagged decision is an installer input. Never ship it or change FM here."""
+    from kitshot.setup.portrait_plugin_payload import (
+        QUALIFICATION_PATH,
+        RESOURCE_PATH,
+        read_payload,
+        read_qualified_payload,
+    )
+
+    errors = (ValueError, TypeError, KeyError, RecursionError, OSError, zipfile.BadZipFile)
+    try:
+        previous = read_payload(root / RESOURCE_PATH)
+    except errors:
+        previous = None
+    try:
+        with zipfile.ZipFile(archive) as package:
+            decisions = [
+                member
+                for member in package.infolist()
+                if member.filename.partition("/")[2] == QUALIFICATION_PATH.as_posix()
+            ]
+            if not decisions and not previous and not (staged / RESOURCE_PATH).exists():
+                return
+            if len(decisions) != 1 or decisions[0].file_size > 65536:
+                raise ValueError("missing or ambiguous qualification")
+            offered = read_qualified_payload(staged, decision_bytes=package.read(decisions[0]))
+        if previous and (
+            not offered
+            or parse_version(offered.version) < parse_version(previous.version)
+            or (offered.version == previous.version and offered.sha256 != previous.sha256)
+        ):
+            raise ValueError("absent, stale or conflicting replacement")
+    except errors as exc:
+        raise UpdateError("Invalid manager portrait plugin in the tagged release") from exc
+
+
 def _update_locked(steps: Updater, data_dir: Path, say: Callable[[str], None]) -> int:
     import time
 
@@ -313,6 +350,7 @@ def _update_locked(steps: Updater, data_dir: Path, say: Callable[[str], None]) -
         found = project_version((staged / "pyproject.toml").read_text(encoding="utf-8"))
         if found != latest.version:
             raise UpdateError(f"the {latest.tag} archive says it is version {found}")
+        _check_portrait_bundle(root, staged, archive)
         applied: Applied = apply_payload(root, staged, files, backup)
     except (UpdateError, OSError) as exc:
         say(f"The update did not finish: {exc}")

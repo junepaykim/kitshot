@@ -29,6 +29,7 @@ internal interface IPortraitTarget
     bool HasPendingVanilla { get; }
     bool HasVanillaImage { get; }
     bool IsPresenting(object texture);
+    // False declines this request. A confirmed unsafe assignment raises a fault.
     bool TryPresent(object texture, bool completeBinding);
     void RestoreVanilla(bool restart);
     bool TryAcceptLease(ILocalPortrait portrait);
@@ -40,21 +41,23 @@ internal sealed class PortraitBinding : IDisposable
     private ILocalPortrait portrait;
     private bool displayed;
     private object attemptedTexture;
+    private readonly Action beforeAssignment;
 
-    private PortraitBinding(IPortraitTarget target, ILocalPortrait portrait)
+    private PortraitBinding(IPortraitTarget target, ILocalPortrait portrait, Action beforeAssignment)
     {
         this.target = target;
         this.portrait = portrait;
+        this.beforeAssignment = beforeAssignment;
     }
 
-    public static PortraitBinding Open(IPortraitTarget target, IPortraitLookup lookup, int uid)
+    public static PortraitBinding Open(IPortraitTarget target, IPortraitLookup lookup, int uid, Action beforeAssignment = null)
     {
         if (uid <= 0)
             return null;
 
         string id = uid.ToString(CultureInfo.InvariantCulture);
         ILocalPortrait portrait = lookup.Open("newgen_" + id) ?? lookup.Open("person_" + id);
-        return portrait == null ? null : new PortraitBinding(target, portrait);
+        return portrait == null ? null : new PortraitBinding(target, portrait, beforeAssignment);
     }
 
     public bool HasPresented => displayed;
@@ -97,6 +100,7 @@ internal sealed class PortraitBinding : IDisposable
     {
         // The setter can throw after changing the UI. Remember the texture before
         // entering it so retirement can verify ownership even after partial assignment.
+        beforeAssignment?.Invoke();
         attemptedTexture = texture;
         displayed = target.TryPresent(texture, completeBinding);
         return displayed;

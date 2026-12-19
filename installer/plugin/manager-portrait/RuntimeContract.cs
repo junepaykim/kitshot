@@ -9,19 +9,6 @@ internal static class RuntimeContract
 {
     public const string LoaderIdentity = "6.0.0-be.793+dbc82f05b8ea34833de5b6a723eb60dd8398e0b1";
 
-    public static bool Matches(bool isWindowsX64, string loaderIdentity, string gameAssemblyHash,
-        string fmExeHash, string metadataHash)
-        => isWindowsX64 && loaderIdentity == LoaderIdentity
-            && (gameAssemblyHash, fmExeHash, metadataHash) is
-                // Steam 27154886 (27.2.0.2531741)
-                ("451A2B1DE7ECECEE94DB9031C1F607541C967D0876033F8BCAC907071C37A7CB",
-                 "0F9E23144B3F79D28641A21090781C80960F9921E078ECC466850778A00C4547",
-                 "169A6769949FE20CCFD0DC82C22A665A5B9BD7F2BCE74B0B3801475992AF4068")
-                // Steam 27314995 (27.2.1+2536568)
-                or ("D37ABAE9AC7AFB94024D56F8268D754CA5BE002DA306DC368C976D3C53109F02",
-                    "D843C9ECF27056198A91BEBC6037CC63E7EFF6D0B3CCA77DFF23C81C93F2014F",
-                    "E3AF42F015C7E189078E5F9918ABB00138D1B6A411150F945B721F0ADD30A78E");
-
     public static bool TryLocalPath(string location, out string path, out string rejection)
     {
         path = null;
@@ -66,25 +53,22 @@ internal static class RuntimeContract
         }
     }
 
-    public static bool RunOrUseVanilla(Func<bool> run, Action<Exception> handleError)
+    internal static bool CheckAssignment(bool widgetHoldsPortrait, bool sameBinding)
     {
-        try
+        if (sameBinding)
         {
-            return run();
-        }
-        catch (Exception error)
-        {
-            try
-            {
-                handleError(error);
-            }
-            catch (Exception)
-            {
-                // The original must run even when diagnostics or cleanup fail.
-            }
+            if (!widgetHoldsPortrait)
+                throw new ProbeFault("assign.widget-rejected");
             return true;
         }
+
+        // An ordinary rebind can displace the local image during the setter.
+        // It is unsafe only if the old portrait still sits on the new binding.
+        if (widgetHoldsPortrait)
+            throw new ProbeFault("assign.binding-changed");
+        return false;
     }
+
 
     public static MethodInfo SelectNativeMethod(Type type, string name, Func<MethodInfo, bool> matches,
         int parameterCount)
@@ -139,6 +123,33 @@ internal static class RuntimeContract
         return true;
     }
 
+    public static void RequireSignature(MethodInfo method, Type returnType, bool isStatic)
+    {
+        if (method.ReturnType != returnType || method.IsStatic != isStatic
+            || (method.CallingConvention & CallingConventions.VarArgs) != 0)
+            throw new MissingMethodException(method.DeclaringType.FullName, method.Name);
+    }
+
+
+    internal static void RequireNativeHook(Func<IntPtr> next, Func<IntPtr, bool> matches, Func<IntPtr> generated)
+    {
+        IntPtr hook = IntPtr.Zero;
+        for (IntPtr pointer = next(); pointer != IntPtr.Zero; pointer = next())
+        {
+            if (!matches(pointer))
+                continue;
+            if (hook != IntPtr.Zero)
+                throw new ProbeFault("interop.ambiguous-native-hook");
+            hook = pointer;
+        }
+
+        // A stale wrapper can expose the expected managed signature while
+        // resolving an old token to a completely different native method.
+        if (hook == IntPtr.Zero || generated() != hook)
+            throw new ProbeFault("interop.native-hook");
+    }
+
+
     public static MethodInfo SelectHook(Type generator, Type image, Type settings)
     {
         MethodInfo target = null;
@@ -153,7 +164,7 @@ internal static class RuntimeContract
             if (parameters.Length != 3 || parameters[0].ParameterType != image
                 || parameters[1].ParameterType != settings || parameters[2].ParameterType != typeof(int))
                 continue;
-            if (target != null)
+            if (target != null || (method.CallingConvention & CallingConventions.VarArgs) != 0)
                 return null;
             target = method;
         }

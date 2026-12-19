@@ -180,3 +180,28 @@ def test_native_directory_pin_and_unrecorded_stage_cleanup(tmp_path):
             assert entry.evidence() == expected
             entry.remove()
         assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    ("path", "key"),
+    [
+        (
+            "C:/Program Files (x86)/Steam/steamapps/common/Football Manager 27/",
+            "d360e45b8e5b6f1195c19b91a0b6802806944fcecd7aced954c0f612c379f763",
+        ),
+        (
+            "E:/SteamLibrary/steamapps/common/Football Manager 27",
+            "2024d73ab46fd06aafe4ef6c6a83bba71015127ca1b0d01a85b46437a661bb76",
+        ),
+        (
+            "C:/İstanbul/ＦＭ/Équipe/Football Manager 27",
+            "b94e7e1a587828cc4c630046257f6dbfa939cc81224508748fc4f66c4f41e6c5",
+        ),
+    ],
+)
+def test_runtime_installation_keys(path, key):
+    from pathlib import PureWindowsPath
+
+    from kitshot.platform.portrait_plugin_evidence import installation_key
+
+    assert installation_key(PureWindowsPath(path)) == key

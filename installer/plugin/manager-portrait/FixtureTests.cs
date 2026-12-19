@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
 
@@ -13,24 +14,58 @@ public static class FixtureTests
 
     public static string Run()
     {
-        SelectLocalMapping();
-        LeaveUnmappedAndUnsupportedIdsVanilla();
-        MatchOnlyVerifiedOverload();
-        MatchOnlySupportedBuilds();
-        PreserveBothCompletionOrders();
-        PreserveVanillaOnFailure();
-        RecycleAndReleaseLeases();
-        TrackResourceReloadInMemory();
-        TransferDisplayedLease();
-        RetainDisplayedLeaseUntilDisplaced();
-        RetiredQueueObservesTheNewBindWithoutRestoring();
-        RetiredQueueReleasesCollectedTargetsAndReinstallsWatch();
-        RetiredQueueRetainsLeaseWhenWatchRegistrationFails();
-        RetiredQueueRefusesUnsafeUnloadAndRetriesUnregistration();
-        ExceptionsLeaveOriginalActive();
-        MappingTrackerTests.Run();
-        ReflectionFixtures.Run();
-        return "Manager portrait fixture groups passed.";
+        Action[] groups =
+        {
+            SelectLocalMapping,
+            LeaveUnmappedAndUnsupportedIdsVanilla,
+            MatchOnlyVerifiedOverload,
+            ProbeFingerprintAndSessionOutcomes,
+            RewriteCheckpointAfterTruncationFailure,
+            InstallationKeyVectors,
+            ProbeRetriesTransientPreflightIo,
+            ProbeReportsPersistentPreflightIo,
+            ProbeRunsAssignmentAndRestoresVanilla,
+            ProbeKeepsOrdinaryDeclinesLocal,
+            ProbeBlocksConfirmedWidgetRejection,
+            ProbeSurvivesConcurrentEvidenceReader,
+            VerifyCacheGeneration,
+            PreserveBothCompletionOrders,
+            PreserveVanillaOnFailure,
+            RecycleAndReleaseLeases,
+            TrackResourceReloadInMemory,
+            TransferDisplayedLease,
+            RetainDisplayedLeaseUntilDisplaced,
+            RetiredQueueObservesTheNewBindWithoutRestoring,
+            RetiredQueueReleasesCollectedTargetsAndReinstallsWatch,
+            RetiredQueueRetainsLeaseWhenWatchRegistrationFails,
+            RetiredQueueRefusesUnsafeUnloadAndRetriesUnregistration,
+            ProbeKeepsVanillaWhenFaultReportingThrows,
+            MappingTrackerTests.Run,
+            ReflectionFixtures.Run,
+        };
+        foreach (Action group in groups)
+        {
+            group();
+            Console.WriteLine("PASS " + group.Method.DeclaringType.Name + "." + group.Method.Name);
+        }
+        return $"Manager portrait fixture groups passed ({groups.Length} groups).";
+    }
+
+    public static string VerifyCanonicalAlias(string alias, string actual)
+    {
+        string canonicalAlias = RuntimeProbe.CanonicalRoot(alias);
+        Check(canonicalAlias == actual);
+        Check(ProbeEvidence.InstallationKey(canonicalAlias) == ProbeEvidence.InstallationKey(actual));
+        string key = ProbeEvidence.InstallationKey(actual);
+        var identity = new ProbeIdentity(key, new string('a', 64), new string('b', 64), new string('c', 64),
+            RuntimeContract.LoaderIdentity, RuntimeProbe.LoaderSha, new string('d', 64), 0);
+        try
+        {
+            using var probe = ProbeEvidence.Open(alias, actual, identity);
+            throw new InvalidOperationException("Evidence accepted a redirected path.");
+        }
+        catch (IOException) { }
+        return "PASS FixtureTests.VerifyCanonicalAlias";
     }
 
     private static void SelectLocalMapping()
@@ -88,30 +123,559 @@ public static class FixtureTests
         Check(RuntimeContract.SelectHook(generator.CreateType(), typeof(Target), typeof(Lookup)) == null);
     }
 
-    private static void MatchOnlySupportedBuilds()
+    // Invoked explicitly against an installed game's generated wrappers. This resolves
+    // managed metadata only and leaves the game and loader files read-only.
+    public static string ValidateInteropSurface(string root)
+    {
+        Check(RuntimeProbe.IsFm27Steam(root));
+        string bepInEx = Path.Combine(root, "BepInEx");
+        string core = Path.Combine(bepInEx, "core");
+        string loaderPath = Path.Combine(core, "BepInEx.Unity.IL2CPP.dll");
+        Check(ProbeEvidence.Digest(loaderPath) == RuntimeProbe.LoaderSha);
+        string cache = Path.Combine(bepInEx, "interop");
+        Assembly Resolve(object sender, ResolveEventArgs args)
+        {
+            string file = new AssemblyName(args.Name).Name + ".dll";
+            string path = Path.Combine(cache, file);
+            if (!File.Exists(path))
+                path = Path.Combine(core, file);
+            return File.Exists(path) ? Assembly.LoadFrom(path) : null;
+        }
+        AppDomain.CurrentDomain.AssemblyResolve += Resolve;
+        try
+        {
+            var fm = new Fm27(name => RuntimeProbe.LoadInterop(name, cache, core), (_, _) => { });
+            Check(fm.Hook.ReturnType == typeof(void));
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.AssemblyResolve -= Resolve;
+        }
+        string version = System.Diagnostics.FileVersionInfo.GetVersionInfo(
+            Path.Combine(root, "fm_Data", "Plugins", "x86_64", "game_plugin.dll")).ProductVersion;
+        return $"FM27 {version} generated interop surface passed at {root} (read-only). Loader {RuntimeContract.LoaderIdentity} digest matched.";
+    }
+
+    private static void ProbeFingerprintAndSessionOutcomes()
     {
         const string loader = "6.0.0-be.793+dbc82f05b8ea34833de5b6a723eb60dd8398e0b1";
-        var steam27154886 = (
-            GameAssembly: "451A2B1DE7ECECEE94DB9031C1F607541C967D0876033F8BCAC907071C37A7CB",
-            Exe: "0F9E23144B3F79D28641A21090781C80960F9921E078ECC466850778A00C4547",
-            Metadata: "169A6769949FE20CCFD0DC82C22A665A5B9BD7F2BCE74B0B3801475992AF4068");
-        var steam27314995 = (
-            GameAssembly: "D37ABAE9AC7AFB94024D56F8268D754CA5BE002DA306DC368C976D3C53109F02",
-            Exe: "D843C9ECF27056198A91BEBC6037CC63E7EFF6D0B3CCA77DFF23C81C93F2014F",
-            Metadata: "E3AF42F015C7E189078E5F9918ABB00138D1B6A411150F945B721F0ADD30A78E");
+        const string digest = "bd556379b6ad83f5fdc57b768776c1138bad45eef491d18f832806d5f1ffecae";
+        Check(RuntimeProbe.IsSupportedPlatform(true, loader, digest));
+        Check(!RuntimeProbe.IsSupportedPlatform(false, loader, digest));
+        Check(!RuntimeProbe.IsSupportedPlatform(true, "6.0.0-be.793", digest));
+        Check(!RuntimeProbe.IsSupportedPlatform(true, loader, "changed"));
+        Check(RuntimeProbe.ReadSteamField("\"appid\" \"4530370\"", "appid") == "4530370");
+        Check(RuntimeProbe.ReadSteamField("\"appid\" \"4530370\" \"appid\" \"999\"", "appid") == null);
 
-        foreach (var (build, other) in new[] { (steam27154886, steam27314995), (steam27314995, steam27154886) })
+        string temp = Directory.CreateTempSubdirectory("kitshot-probe-").FullName;
+        try
         {
-            Check(RuntimeContract.Matches(true, loader, build.GameAssembly, build.Exe, build.Metadata));
-            Check(!RuntimeContract.Matches(false, loader, build.GameAssembly, build.Exe, build.Metadata));
-            Check(!RuntimeContract.Matches(true, "6.0.0-be.793", build.GameAssembly, build.Exe, build.Metadata));
-            Check(!RuntimeContract.Matches(true, loader, "unexpected game", build.Exe, build.Metadata));
-            Check(!RuntimeContract.Matches(true, loader, build.GameAssembly, "unexpected exe", build.Metadata));
-            Check(!RuntimeContract.Matches(true, loader, build.GameAssembly, build.Exe, "unexpected metadata"));
-            Check(!RuntimeContract.Matches(true, loader, other.GameAssembly, build.Exe, build.Metadata));
-            Check(!RuntimeContract.Matches(true, loader, build.GameAssembly, other.Exe, build.Metadata));
-            Check(!RuntimeContract.Matches(true, loader, build.GameAssembly, build.Exe, other.Metadata));
+            string game = Directory.CreateDirectory(Path.Combine(temp, "fm")).FullName;
+            string app = Directory.CreateDirectory(Path.Combine(temp, "app")).FullName;
+            string key = ProbeEvidence.InstallationKey(game);
+            string file = Path.Combine(app, "Kitshot", "manager-portrait", key + ".json");
+            var known = new ProbeIdentity(key,
+                "d37abae9ac7afb94024d56f8268d754ca5be002da306dc368c976d3c53109f02",
+                "d843c9ecf27056198a91bebc6037cc63e7eff6d0b3cca77dff23c81c93f2014f",
+                "e3af42f015c7e189078e5f9918abb00138d1b6a411150f945b721f0add30a78e", loader, digest, new string('a', 64), 24);
+            using (var probe = ProbeEvidence.Open(app, game, known))
+            {
+                Check(!probe.IsAssigned && !probe.IsBlocked && !probe.IsChecking);
+                probe.Write("checking", "hook.patch");
+                probe.Write("pending", "binding.awaiting-opportunity");
+                Check(!probe.IsAssigned && !probe.IsBlocked && !probe.IsChecking);
+                probe.Begin("checking", "assign.widget");
+                probe.Write("checking", "assign.widget");
+                Check(probe.IsChecking && !probe.IsAssigned);
+            }
+            using (var restarted = ProbeEvidence.Open(app, game, known))
+            {
+                Check(restarted.IsChecking);
+                Check(!restarted.Prepare());
+                Check(restarted.IsBlocked && !restarted.IsAssigned);
+            }
+            using (var unchanged = ProbeEvidence.Open(app, game, known))
+                Check(!unchanged.Prepare());
+            var updated = known with { game_assembly_sha256 = new string('b', 64) };
+            using (var retry = ProbeEvidence.Open(app, game, updated))
+            {
+                Check(retry.Prepare() && !retry.IsChecking && !retry.IsAssigned);
+                retry.Write("checking", "resource.open");
+                retry.Write("assigned", "binding.assigned");
+                Check(retry.IsAssigned);
+            }
+            using (var unchanged = ProbeEvidence.Open(app, game, updated))
+                Check(unchanged.IsAssigned);
+            foreach (ProbeIdentity changed in new[] {
+                updated with { fm_exe_sha256 = new string('c', 64) },
+                updated with { metadata_sha256 = new string('d', 64) },
+                updated with { loader_identity = "changed" },
+                updated with { loader_sha256 = new string('e', 64) },
+                updated with { dll_sha256 = new string('f', 64) },
+                updated with { interop_stamp = 25 }
+            })
+            {
+                using var retry = ProbeEvidence.Open(app, game, changed);
+                Check(!retry.IsAssigned && !retry.IsBlocked);
+            }
+            var written = File.ReadAllText(file);
+            foreach (string invalid in new[] {
+                written.Replace("binding.assigned", "hook.patch"),
+                written.Replace("\"probe_revision\":1", "\"probe_revision\":3"),
+                written.Insert(1, "\"stage\":\"binding.assigned\","),
+                written.Substring(0, written.Length - 1),
+                new string('z', 4100)
+            })
+            {
+                File.WriteAllText(file, invalid);
+                using var retry = ProbeEvidence.Open(app, game, updated);
+                Check(!retry.IsAssigned && !retry.IsBlocked && !retry.IsChecking);
+            }
+            try
+            {
+                using var unsafeProbe = ProbeEvidence.Open(game, game, known);
+                throw new InvalidOperationException("Evidence was created in the game.");
+            }
+            catch (IOException) { }
+            Check(Directory.GetFileSystemEntries(game).Length == 0);
         }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    private sealed class FailingCheckpoint : FileStream
+    {
+        internal bool FailAfterTruncate;
+
+        internal FailingCheckpoint(string path)
+            : base(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None) { }
+
+        public override void SetLength(long value)
+        {
+            base.SetLength(value);
+            if (FailAfterTruncate)
+            {
+                FailAfterTruncate = false;
+                throw new IOException("Injected checkpoint failure after truncation.");
+            }
+        }
+    }
+
+    private static void RewriteCheckpointAfterTruncationFailure()
+    {
+        foreach (bool failDuringClear in new[] { false, true })
+        {
+            string temp = Directory.CreateTempSubdirectory("kitshot-checkpoint-").FullName;
+            try
+            {
+                string game = Directory.CreateDirectory(Path.Combine(temp, "fm")).FullName;
+                string key = ProbeEvidence.InstallationKey(game);
+                var identity = new ProbeIdentity(key, new string('a', 64), new string('b', 64), new string('c', 64),
+                    RuntimeContract.LoaderIdentity, RuntimeProbe.LoaderSha, new string('d', 64), 123);
+                string folder = Directory.CreateDirectory(Path.Combine(temp, "Kitshot", "manager-portrait")).FullName;
+                string path = Path.Combine(folder, key + ".json");
+                // Substitute only the file handle. Use the real exclusive lock, writer and recovery path.
+                using (var file = new FailingCheckpoint(path + ".lock"))
+                using (var probe = (ProbeEvidence)Activator.CreateInstance(typeof(ProbeEvidence),
+                    BindingFlags.NonPublic | BindingFlags.Instance, null, new object[] { path, identity, file }, null))
+                {
+                    probe.Begin("checking", "resource.open");
+                    Check(file.Length > 0);
+                    file.FailAfterTruncate = true;
+                    try
+                    {
+                        if (failDuringClear)
+                            probe.ClearCheckpoint();
+                        else
+                            probe.Begin("checking", "assign.widget");
+                        throw new InvalidOperationException("Expected checkpoint write failure.");
+                    }
+                    catch (IOException) { }
+                    Check(!file.FailAfterTruncate && file.Length == 0);
+                    probe.Begin("checking", "resource.open");
+                    Check(file.Length > 0);
+                }
+                using var restarted = ProbeEvidence.Open(temp, game, identity);
+                Check(!restarted.Prepare() && restarted.IsBlocked);
+                var written = System.Text.Json.JsonSerializer.Deserialize<ProbeResult>(File.ReadAllText(path));
+                Check(written.Matches(identity) && written.state == "failed" && written.stage == "session.interrupted");
+            }
+            finally
+            {
+                Directory.Delete(temp, recursive: true);
+            }
+        }
+    }
+
+    private static void InstallationKeyVectors()
+    {
+        Check(ProbeEvidence.InstallationKey(@"C:/Program Files (x86)/Steam/steamapps/common/Football Manager 27/")
+            == "d360e45b8e5b6f1195c19b91a0b6802806944fcecd7aced954c0f612c379f763");
+        Check(ProbeEvidence.InstallationKey(@"E:\SteamLibrary\steamapps\common\Football Manager 27")
+            == "2024d73ab46fd06aafe4ef6c6a83bba71015127ca1b0d01a85b46437a661bb76");
+        Check(ProbeEvidence.InstallationKey(@"C:\İstanbul\ＦＭ\Équipe\Football Manager 27")
+            == "b94e7e1a587828cc4c630046257f6dbfa939cc81224508748fc4f66c4f41e6c5");
+    }
+
+    private static void ProbeRetriesTransientPreflightIo()
+    {
+        foreach (Exception error in new Exception[] {
+            new IOException("Injected Steam sharing violation.", unchecked((int)0x80070020)),
+            new TargetInvocationException(new TypeInitializationException("Loader",
+                new IOException("Injected cache lock violation.", unchecked((int)0x80070021)))),
+        })
+        {
+            foreach (bool previouslyAssigned in new[] { false, true })
+            {
+                WithProbe((probe, path) =>
+                {
+                    if (previouslyAssigned)
+                        probe.Write("assigned", "binding.assigned");
+                    var stages = new List<string>();
+                    var session = new ProbeSession(probe, () => throw new InvalidOperationException("Restored before patch"),
+                        (stage, _) => stages.Add(stage));
+                    Check(!session.Start(_ => throw error));
+                    Check(session.Disabled && !probe.IsBlocked && !probe.IsChecking);
+                    Check(previouslyAssigned == probe.IsAssigned && previouslyAssigned == File.Exists(path));
+                    Check(new FileInfo(path + ".lock").Length == 0);
+                    Check(stages.Count == 1 && stages[0] == "hook.preflight-io");
+                }, restarted =>
+                {
+                    Check(restarted.Prepare() && !restarted.IsBlocked && restarted.IsAssigned == previouslyAssigned);
+                    var retry = new ProbeSession(restarted, () => { }, (_, _) => { });
+                    Check(retry.Start(checkpoint => checkpoint()) && !retry.Disabled);
+                });
+            }
+        }
+
+        WithProbe((probe, _) =>
+        {
+            var session = new ProbeSession(probe, () => { }, (_, _) => { });
+            Check(!session.Start(checkpoint =>
+            {
+                checkpoint();
+                throw new ProbeFault("hook.patch", new IOException("Injected native sharing violation.", unchecked((int)0x80070020)));
+            }));
+            Check(session.Disabled && probe.IsBlocked);
+        }, restarted => Check(!restarted.Prepare()));
+    }
+
+    private static void ProbeReportsPersistentPreflightIo()
+    {
+        string temp = Directory.CreateTempSubdirectory("kitshot-preflight-").FullName;
+        try
+        {
+            string steam = Directory.CreateDirectory(Path.Combine(temp, "steamapps")).FullName;
+            string root = Directory.CreateDirectory(Path.Combine(steam, "common", "Football Manager 27")).FullName;
+            string cache = Directory.CreateDirectory(Path.Combine(root, "BepInEx", "interop")).FullName;
+            string stamp = Path.Combine(cache, "assembly-hash.txt");
+            string manifest = Path.Combine(steam, "appmanifest_4530370.acf");
+            string build = Path.Combine(root, "fm_Data", "Plugins", "x86_64", "game_plugin.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(build));
+            string assembly = Path.Combine(root, "GameAssembly.dll");
+            string metadata = RuntimeProbe.MetadataPath(root);
+            Directory.CreateDirectory(Path.GetDirectoryName(metadata));
+            File.WriteAllText(assembly, "fixture");
+            File.WriteAllText(metadata, "fixture");
+            string checksum = new string('f', 32);
+            File.WriteAllText(stamp, checksum);
+            File.WriteAllText(manifest, "\"appid\" \"4530370\" \"name\" \"Football Manager 27\" "
+                + "\"installdir\" \"Football Manager 27\"");
+            File.WriteAllText(build, "fixture");
+            string key = ProbeEvidence.InstallationKey(root);
+            var original = new ProbeIdentity(key, new string('a', 64), new string('b', 64), new string('c', 64),
+                RuntimeContract.LoaderIdentity, RuntimeProbe.LoaderSha, new string('d', 64), RuntimeProbe.InteropStamp(root));
+            Check(original.interop_stamp > 0);
+            string result = Path.Combine(temp, "Kitshot", "manager-portrait", key + ".json");
+
+            void AssertFailure(string stage, Action read, long expectedStamp)
+            {
+                using (var prior = ProbeEvidence.Open(temp, root, original))
+                    prior.Write("assigned", "binding.assigned");
+                var current = original with { interop_stamp = RuntimeProbe.InteropStamp(root) };
+                Check(current.interop_stamp == expectedStamp);
+                using (var probe = ProbeEvidence.Open(temp, root, current))
+                {
+                    var diagnostics = new List<string>();
+                    var session = new ProbeSession(probe, () => { }, (name, _) => diagnostics.Add(name));
+                    Check(!session.Start(_ => read()));
+                    Check(session.Disabled && probe.IsBlocked && !probe.IsAssigned);
+                    Check(diagnostics.Count == 1 && diagnostics[0] == stage);
+                }
+                var written = System.Text.Json.JsonSerializer.Deserialize<ProbeResult>(File.ReadAllText(result));
+                Check(written.Matches(current) && written.state == "incompatible" && written.stage == stage);
+                using var restart = ProbeEvidence.Open(temp, root, current);
+                bool attempted = false;
+                var retry = new ProbeSession(restart, () => { }, (_, _) => { });
+                Check(!retry.Start(_ => attempted = true) && !attempted && retry.Disabled && !restart.IsAssigned);
+            }
+
+            foreach (string path in new[] { manifest, build })
+            {
+                File.Move(path, path + ".held");
+                AssertFailure("hook.platform", () => RuntimeProbe.IsFm27Steam(root), original.interop_stamp);
+                File.Move(path + ".held", path);
+            }
+            AssertFailure("hook.platform", () => RuntimeProbe.IsFm27Steam(root,
+                _ => throw new UnauthorizedAccessException()), original.interop_stamp);
+            foreach (Exception error in new Exception[] { new IOException(), new UnauthorizedAccessException() })
+                AssertFailure("interop.stale-cache", () => RuntimeProbe.ValidateInteropFiles(root, assembly, metadata,
+                    cache, stamp, () => throw new TargetInvocationException(new TypeInitializationException("Loader", error))),
+                    original.interop_stamp);
+
+            File.Move(stamp, stamp + ".held");
+            AssertFailure("interop.stale-cache", () =>
+                RuntimeProbe.ValidateInteropFiles(root, assembly, metadata, cache, stamp, () => checksum), 0);
+            File.Move(stamp + ".held", stamp);
+            Check(RuntimeProbe.InteropStamp(root) == original.interop_stamp);
+            using var recovered = ProbeEvidence.Open(temp, root, original);
+            Check(!recovered.IsAssigned && !recovered.IsBlocked);
+            var fresh = new ProbeSession(recovered, () => { }, (_, _) => { });
+            Check(fresh.Start(checkpoint =>
+            {
+                RuntimeProbe.ValidateInteropFiles(root, assembly, metadata, cache, stamp, () => checksum);
+                checkpoint();
+            }));
+            Check(!recovered.IsAssigned);
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    private static void ProbeRunsAssignmentAndRestoresVanilla()
+    {
+        WithProbe((probe, evidencePath) =>
+        {
+            PortraitBinding binding = null;
+            var target = new Target();
+            var stages = new List<string>();
+            var session = new ProbeSession(probe, () =>
+            {
+                if (binding != null)
+                    Check(binding.TryRetire(canRestore: true, restartVanilla: true, error => throw error));
+            }, (stage, _) => stages.Add(stage));
+            Check(session.Start(checkpoint =>
+            {
+                checkpoint();
+                Check(probe.IsChecking);
+            }));
+            Check(!probe.IsChecking && !probe.IsAssigned);
+            var lookup = new Lookup();
+            Check(session.Bind(() => PortraitBinding.Open(target, lookup, ManagerUid) == null, () => "resource.open"));
+            Check(!probe.IsChecking && !probe.IsAssigned);
+
+            var portrait = lookup.Add($"newgen_{ManagerUid}", LoadState.Pending, new object());
+            Check(session.Bind(() =>
+            {
+                session.BeforeResourceOpen();
+                Check(probe.IsChecking);
+                binding = PortraitBinding.Open(target, lookup, ManagerUid, session.BeforeAssignment);
+                return !binding.CanReplaceVanilla();
+            }, () => "assign.warm"));
+            Check(!probe.IsChecking && new FileInfo(evidencePath + ".lock").Length == 0);
+            target.FinishVanilla();
+            object vanilla = target.Presented;
+            session.PollBinding(binding, false, () => throw new InvalidOperationException("retired pending binding"), () => { });
+            Check(!probe.IsAssigned && ReferenceEquals(vanilla, target.Presented));
+
+            portrait.State = LoadState.Ready;
+            session.PollBinding(binding, false, () => throw new InvalidOperationException("retired ready binding"),
+                () => Check(binding.HasPresented));
+            Check(probe.IsAssigned && ReferenceEquals(portrait.Texture, target.Presented));
+
+            target.RenderLateVanilla();
+            target.LeavePortraitOnRebind = true;
+            session.PollBinding(binding, false, () => throw new InvalidOperationException("treated fault as decline"), () => { });
+            Check(session.Disabled && probe.IsBlocked && !probe.IsAssigned);
+            Check(ReferenceEquals(vanilla, target.Presented) && portrait.Releases == 1);
+            Check(stages.Count == 1 && stages[0] == "assign.binding-changed");
+            Check(session.Bind(() => throw new InvalidOperationException("retry"), () => "binding.poll"));
+        });
+
+        WithProbe((probe, _) =>
+        {
+            bool restored = false;
+            var session = new ProbeSession(probe, () => restored = true, (_, _) => { });
+            Check(!session.Start(_ => throw new ProbeFault("interop.stale-cache")));
+            Check(session.Disabled && probe.IsBlocked && restored && !probe.IsAssigned);
+        });
+
+        WithProbe((probe, _) =>
+        {
+            probe.Write("assigned", "binding.assigned");
+            var session = new ProbeSession(probe, () => { }, (_, _) => { });
+            Check(session.Start(checkpoint =>
+            {
+                checkpoint();
+                Check(probe.IsAssigned && !probe.IsChecking);
+            }));
+            var target = new Target();
+            var lookup = new Lookup();
+            var portrait = lookup.Add($"newgen_{ManagerUid}", LoadState.Ready, new object());
+            var binding = PortraitBinding.Open(target, lookup, ManagerUid, session.BeforeAssignment);
+            Check(!session.Bind(() => !binding.CanReplaceVanilla(), () => "assign.warm"));
+            Check(ReferenceEquals(target.Presented, portrait.Texture));
+            session.Poll(() => Check(binding.TryRetire(true, false, error => throw error)), () => "binding.detach");
+            Check(probe.IsAssigned && portrait.Releases == 1 && !session.Disabled
+                && !ReferenceEquals(target.Presented, portrait.Texture));
+        });
+    }
+
+    private static void ProbeKeepsOrdinaryDeclinesLocal()
+    {
+        foreach (bool priorAssignment in new[] { false, true })
+        {
+            Action<Target, Local>[] declines =
+            {
+                (target, _) => target.DeclineAssignment = true,  // texture or verified vanilla unavailable
+                (target, _) => target.IsCurrent = false,         // row rebound before the setter
+                (target, _) => target.RebindAndDisplace = true,  // row rebound during the setter
+                (_, portrait) => portrait.State = LoadState.Failed,
+                (_, portrait) => portrait.IsStillSelected = false,
+            };
+            foreach (var decline in declines)
+            {
+                WithProbe((probe, _) =>
+                {
+                    if (priorAssignment)
+                        probe.Write("assigned", "binding.assigned");
+                    var stages = new List<string>();
+                    var session = new ProbeSession(probe, () => throw new InvalidOperationException("restored all bindings"),
+                        (stage, _) => stages.Add(stage));
+                    Check(session.Start(checkpoint => checkpoint()));
+
+                    var target = new Target();
+                    target.FinishVanilla();
+                    object vanilla = target.Presented;
+                    var lookup = new Lookup();
+                    var portrait = lookup.Add($"newgen_{ManagerUid}", LoadState.Ready, new object());
+                    var binding = PortraitBinding.Open(target, lookup, ManagerUid, session.BeforeAssignment);
+                    decline(target, portrait);
+
+                    session.PollBinding(binding, false,
+                        () => Check(binding.TryRetire(true, true, error => throw error)),
+                        () => throw new InvalidOperationException("certified a declined assignment"));
+                    Check(!session.Disabled && !probe.IsBlocked && !probe.IsChecking && probe.IsAssigned == priorAssignment);
+                    Check(portrait.Releases == 1 && ReferenceEquals(vanilla, target.Presented));
+                    Check(stages.Count == 0);
+
+                    // An unrelated manager with a usable mapping can still be bound.
+                    lookup.Add($"newgen_{OtherManagerUid}", LoadState.Ready, new object());
+                    var usable = new Target();
+                    usable.FinishVanilla();
+                    using var retry = PortraitBinding.Open(usable, lookup, OtherManagerUid, session.BeforeAssignment);
+                    session.PollBinding(retry, false,
+                        () => throw new InvalidOperationException("declined usable assignment"),
+                        () => Check(retry.HasPresented));
+                    Check(probe.IsAssigned && !session.Disabled);
+                });
+            }
+        }
+    }
+
+    private static void ProbeBlocksConfirmedWidgetRejection()
+    {
+        WithProbe((probe, _) =>
+        {
+            var target = new Target { WidgetRejectsAssignment = true };
+            target.FinishVanilla();
+            object vanilla = target.Presented;
+            var lookup = new Lookup();
+            var portrait = lookup.Add($"newgen_{ManagerUid}", LoadState.Ready, new object());
+            PortraitBinding binding = null;
+            var stages = new List<string>();
+            var session = new ProbeSession(probe,
+                () => Check(binding.TryRetire(true, true, error => throw error)), (stage, _) => stages.Add(stage));
+            Check(session.Start(checkpoint => checkpoint()));
+            binding = PortraitBinding.Open(target, lookup, ManagerUid, session.BeforeAssignment);
+
+            session.PollBinding(binding, false, () => throw new InvalidOperationException("treated fault as decline"), () => { });
+            Check(session.Disabled && probe.IsBlocked && !probe.IsAssigned);
+            Check(stages.Count == 1 && stages[0] == "assign.widget-rejected");
+            Check(portrait.Releases == 1 && ReferenceEquals(vanilla, target.Presented));
+        });
+    }
+
+    private static void ProbeSurvivesConcurrentEvidenceReader()
+    {
+        WithProbe((probe, path) =>
+        {
+            var stages = new List<string>();
+            var session = new ProbeSession(probe, () => throw new InvalidOperationException("unexpected restore"),
+                (stage, _) => stages.Add(stage));
+            probe.Write("pending", "binding.awaiting-opportunity");
+
+            // Match a normal reader that grants read/write access but omits
+            // FILE_SHARE_DELETE. Replacement must hit the Windows sharing failure.
+            using (var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                Check(session.Start(checkpoint => checkpoint()));
+                Check(session.Bind(() =>
+                {
+                    session.BeforeResourceOpen();
+                    return true;
+                }, () => "resource.open"));
+                session.Poll(() => { session.BeforeAssignment(); session.RecordAssignment(); }, () => "assign.widget");
+                Check(!session.Disabled && !probe.IsBlocked && !probe.IsChecking && !probe.IsAssigned);
+                Check(new FileInfo(path + ".lock").Length == 0);
+                Check(stages.Count >= 4 && stages.TrueForAll(stage => stage == "session.evidence"));
+            }
+
+            session.Poll(() => { }, () => "binding.poll");
+            Check(probe.IsAssigned && !session.Disabled);
+        });
+
+    }
+
+    private static void WithProbe(Action<ProbeEvidence, string> test, Action<ProbeEvidence> afterRestart = null)
+    {
+        string temp = Directory.CreateTempSubdirectory("kitshot-session-").FullName;
+        try
+        {
+            string game = Directory.CreateDirectory(Path.Combine(temp, "fm")).FullName;
+            string app = Directory.CreateDirectory(Path.Combine(temp, "app")).FullName;
+            string key = ProbeEvidence.InstallationKey(game);
+            var identity = new ProbeIdentity(key, new string('a', 64), new string('b', 64), new string('c', 64),
+                RuntimeContract.LoaderIdentity, RuntimeProbe.LoaderSha, new string('d', 64), 123);
+            using (var probe = ProbeEvidence.Open(app, game, identity))
+            {
+                try
+                {
+                    using var competitor = ProbeEvidence.Open(app, game, identity);
+                    throw new InvalidOperationException("Two sessions acquired the same writer lock.");
+                }
+                catch (IOException) { }
+                test(probe, Path.Combine(app, "Kitshot", "manager-portrait", key + ".json"));
+            }
+            if (afterRestart != null)
+            {
+                using var restarted = ProbeEvidence.Open(app, game, identity);
+                afterRestart(restarted);
+            }
+
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    private static void VerifyCacheGeneration()
+    {
+        string expected = new string('a', 32);
+        DateTime metadata = new DateTime(2026, 12, 15, 2, 35, 17, DateTimeKind.Utc);
+        DateTime generated = metadata.AddSeconds(45);
+        DateTime stamp = generated.AddSeconds(3);
+        Check(RuntimeProbe.CacheMatches(expected, expected, metadata, stamp));
+        Check(!RuntimeProbe.CacheMatches(expected, new string('b', 32), metadata, stamp));
+        Check(!RuntimeProbe.CacheMatches(expected, expected, stamp, metadata));
+        Check(RuntimeProbe.InGeneration(generated, metadata, stamp));
+        Check(!RuntimeProbe.InGeneration(metadata.AddSeconds(-1), metadata, stamp));
+        Check(!RuntimeProbe.InGeneration(stamp.AddSeconds(1), metadata, stamp));
     }
 
     private static void PreserveBothCompletionOrders()
@@ -172,7 +736,7 @@ public static class FixtureTests
             Check(lookup.Queries.Count == 1 && target.Completions == 1);
         }
 
-        var failedTarget = new Target { RejectAssignment = true };
+        var failedTarget = new Target { DeclineAssignment = true };
         var nextLookup = new Lookup();
         nextLookup.Add($"newgen_{ManagerUid}", LoadState.Ready, new object());
         using var failed = PortraitBinding.Open(failedTarget, nextLookup, ManagerUid);
@@ -472,27 +1036,63 @@ public static class FixtureTests
         }
     }
 
-    private static void ExceptionsLeaveOriginalActive()
+    private static void ProbeKeepsVanillaWhenFaultReportingThrows()
     {
-        int failures = 0;
-        var target = new Target { ThrowOnAssignment = true };
-        var lookup = new Lookup();
-        var local = lookup.Add($"newgen_{ManagerUid}", LoadState.Ready, new object());
-        using var binding = PortraitBinding.Open(target, lookup, ManagerUid);
-        Check(RuntimeContract.RunOrUseVanilla(() => !binding.CanReplaceVanilla(), _ => failures++));
-        Check(!binding.HasPresented && target.Completions == 0 && failures == 1);
-        target.FinishVanilla();
-        object vanilla = target.Presented;
-        Check(RuntimeContract.RunOrUseVanilla(() => !binding.Poll(), _ => failures++));
-        Check(ReferenceEquals(vanilla, target.Presented) && target.Completions == 1 && failures == 2);
-        var missing = new Lookup { ThrowOnOpen = true };
-        Check(RuntimeContract.RunOrUseVanilla(() => PortraitBinding.Open(target, missing, ManagerUid) == null,
-            _ => failures++));
-        Check(failures == 3 && target.Completions == 1);
-        Check(RuntimeContract.RunOrUseVanilla(() => throw new InvalidOperationException(),
-            _ => throw new InvalidOperationException("Injected diagnostics failure.")));
-        binding.Dispose();
-        Check(local.Releases == 1);
+        WithProbe((probe, path) =>
+        {
+            var target = new Target { ThrowOnAssignment = true };
+            var lookup = new Lookup();
+            var portrait = lookup.Add($"newgen_{ManagerUid}", LoadState.Ready, new object());
+            PortraitBinding binding = null;
+            var session = new ProbeSession(probe,
+                () => Check(binding.TryRetire(true, true, error => throw error)),
+                (_, _) => throw new InvalidOperationException("Injected diagnostics failure."));
+            Check(session.Start(checkpoint => checkpoint()));
+            binding = PortraitBinding.Open(target, lookup, ManagerUid, session.BeforeAssignment);
+
+            Check(session.Bind(() => !binding.CanReplaceVanilla(), () => "assign.warm"));
+            Check(session.Disabled && probe.IsBlocked && portrait.Releases == 1 && target.Completions == 0);
+            Check(File.ReadAllText(path).Contains("\"stage\":\"assign.warm\""));
+        });
+
+        WithProbe((probe, path) =>
+        {
+            var target = new Target { ThrowOnAssignment = true };
+            target.FinishVanilla();
+            object vanilla = target.Presented;
+            var lookup = new Lookup();
+            var portrait = lookup.Add($"newgen_{ManagerUid}", LoadState.Ready, new object());
+            PortraitBinding binding = null;
+            var session = new ProbeSession(probe,
+                () => Check(binding.TryRetire(true, true, error => throw error)), (_, _) => { });
+            Check(session.Start(checkpoint => checkpoint()));
+            binding = PortraitBinding.Open(target, lookup, ManagerUid, session.BeforeAssignment);
+
+            session.PollBinding(binding, false, () => throw new InvalidOperationException("retired without a fault"), () => { });
+            Check(session.Disabled && probe.IsBlocked && portrait.Releases == 1 && target.Completions == 1);
+            Check(ReferenceEquals(vanilla, target.Presented));
+            Check(File.ReadAllText(path).Contains("\"stage\":\"binding.poll\""));
+        });
+
+        WithProbe((probe, path) =>
+        {
+            var target = new Target();
+            var missing = new Lookup { ThrowOnOpen = true };
+            var session = new ProbeSession(probe, () => { }, (_, _) => { });
+            Check(session.Start(checkpoint => checkpoint()));
+            Check(session.Bind(() => PortraitBinding.Open(target, missing, ManagerUid) == null, () => "resource.open"));
+            Check(session.Disabled && probe.IsBlocked && target.Completions == 0);
+            Check(File.ReadAllText(path).Contains("\"stage\":\"resource.open\""));
+        });
+
+        WithProbe((probe, path) =>
+        {
+            var session = new ProbeSession(probe, () => { }, (_, _) => { });
+            Check(session.Start(checkpoint => checkpoint()));
+            Check(session.Bind(() => throw new ProbeFault("interop.native-hook"), () => "resource.open"));
+            Check(session.Disabled && probe.IsBlocked);
+            Check(File.ReadAllText(path).Contains("\"stage\":\"resource.open\""));
+        });
     }
 
     private static void Check(bool successful)
@@ -523,7 +1123,10 @@ public static class FixtureTests
         public int PendingChecks { get; private set; }
         public int ObservationCalls { get; private set; }
         public bool HasVanillaImage => vanilla != null && ReferenceEquals(Presented, vanilla);
-        public bool RejectAssignment { get; set; }
+        public bool DeclineAssignment { get; set; }
+        public bool WidgetRejectsAssignment { get; set; }
+        public bool RebindAndDisplace { get; set; }
+        public bool LeavePortraitOnRebind { get; set; }
         public bool ThrowOnAssignment { get; set; }
         public bool ThrowOnObservation { get; set; }
         public bool ThrowOnRestore { get; set; }
@@ -581,9 +1184,21 @@ public static class FixtureTests
         {
             if (ThrowOnAssignment)
                 throw new InvalidOperationException("Injected assignment failure.");
-            if (RejectAssignment)
+            if (DeclineAssignment)
                 return false;
+            if (WidgetRejectsAssignment)
+                return RuntimeContract.CheckAssignment(widgetHoldsPortrait: false, sameBinding: true);
+            if (RebindAndDisplace)
+            {
+                IsCurrent = false;
+                return RuntimeContract.CheckAssignment(widgetHoldsPortrait: false, sameBinding: false);
+            }
             visual.Presented = texture;
+            if (LeavePortraitOnRebind)
+            {
+                IsCurrent = false;
+                return RuntimeContract.CheckAssignment(widgetHoldsPortrait: true, sameBinding: false);
+            }
             if (completeBinding)
                 Completions++;
             Assignments++;

@@ -323,6 +323,23 @@ def vocabulary_keys() -> list[str]:
         f"manager.status.{state}"
         for state in ("never", "empty", "history", "pending", "repair", "no_folder", "published")
     ]
+    keys += [f"manager.plugin.{notice}" for notice in ("affected", "local")]
+    keys += [f"portrait_plugin.done.{action}" for action in ("enable", "disable", "recheck")]
+    keys += [
+        f"portrait_plugin.{part}.{state}"
+        for part in ("probe", "state")
+        for state in (
+            "pending",
+            "checking",
+            "assigned",
+            "incompatible",
+            "failed",
+            "identity",
+            "storage",
+            "cache",
+            "legacy",
+        )
+    ]
     keys += [
         f"manager.done.{action}"
         for action in (

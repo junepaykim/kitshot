@@ -183,6 +183,7 @@ def test_http_surface_and_slash_redirects(config_file: Path) -> None:
         (("POST",), "/settings/portrait-plugin/browse", "browse", "JSONResponse"),
         (("POST",), "/settings/portrait-plugin/preview", "preview", "HTMLResponse"),
         (("POST",), "/settings/portrait-plugin/confirm", "confirm", "JSONResponse"),
+        (("POST",), "/settings/portrait-plugin/local", "local", "JSONResponse"),
         (("POST",), "/update/check", "check", "JSONResponse"),
         (("POST",), "/update/later", "later", "JSONResponse"),
         (("POST",), "/update/reveal", "reveal", "JSONResponse"),

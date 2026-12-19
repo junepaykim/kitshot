@@ -9,12 +9,17 @@ import struct
 from dataclasses import dataclass
 from importlib import resources
 from importlib.resources.abc import Traversable
+from pathlib import Path
 
 PLUGIN_ID = "kitshot.managerportrait"
 DLL_NAME = "Kitshot.ManagerPortrait.dll"
 DESTINATION = f"BepInEx/plugins/{DLL_NAME}"
 MANIFEST_NAME = "manifest.json"
 RESOURCE_DIR = "manager_portrait"
+PROBE_LOADER = "6.0.0-be.793+dbc82f05b8ea34833de5b6a723eb60dd8398e0b1"
+PROBE_LOADER_SHA = "bd556379b6ad83f5fdc57b768776c1138bad45eef491d18f832806d5f1ffecae"
+RESOURCE_PATH = Path("src/kitshot/data") / RESOURCE_DIR
+QUALIFICATION_PATH = Path("installer/plugin/manager-portrait/distribution.json")
 
 
 @dataclass(frozen=True)
@@ -31,6 +36,11 @@ class PortraitPluginPayload:
     sha256: str
     data: bytes
     tested: tuple[SupportedEnvironment, ...]
+
+
+def probe_revision(version: str) -> int:
+    """Return the runtime contract for a validated DLL version. Zero predates probing."""
+    return 1 if tuple(map(int, version.split("."))) >= (1, 1, 0) else 0
 
 
 def _managed_x64_dll(data: bytes) -> bool:
@@ -73,7 +83,12 @@ def _supported(row: object) -> SupportedEnvironment:
 
 def read_payload(directory: Traversable) -> PortraitPluginPayload:
     """Verify the entire resource directory. A partial or unqualified bundle is unusable."""
-    if {p.name for p in directory.iterdir()} != {DLL_NAME, MANIFEST_NAME}:
+    if isinstance(directory, Path) and (directory.is_symlink() or directory.is_junction()):
+        raise ValueError("redirected plugin resource directory")
+    entries = list(directory.iterdir())
+    if sorted(p.name for p in entries) != sorted((DLL_NAME, MANIFEST_NAME)) or any(
+        not p.is_file() or (isinstance(p, Path) and p.is_symlink()) for p in entries
+    ):
         raise ValueError("expected exactly the manager portrait DLL and manifest")
     info = json.loads(directory.joinpath(MANIFEST_NAME).read_text(encoding="utf-8"))
     if (
@@ -88,6 +103,8 @@ def read_payload(directory: Traversable) -> PortraitPluginPayload:
     if not isinstance(info["tested"], list) or not info["tested"]:
         raise ValueError("no tested FM/loader combination")
     tested = tuple(_supported(row) for row in info["tested"])
+    if probe_revision(version) and any(row.loader_version != PROBE_LOADER for row in tested):
+        raise ValueError("loader differs from the plugin runtime contract")
     data = directory.joinpath(DLL_NAME).read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     if (
@@ -98,6 +115,29 @@ def read_payload(directory: Traversable) -> PortraitPluginPayload:
     ):
         raise ValueError("invalid manager portrait DLL")
     return PortraitPluginPayload(version, digest, data, tested)
+
+
+def read_qualified_payload(
+    source: Path, *, decision_bytes: bytes | None = None
+) -> PortraitPluginPayload | None:
+    """Check a complete source tree against its independent build-time release decision."""
+    directory = source / RESOURCE_PATH
+    decision = json.loads(
+        (source / QUALIFICATION_PATH).read_bytes() if decision_bytes is None else decision_bytes
+    )
+    if decision["qualified_version"] is None:
+        if directory.exists():
+            raise ValueError("unqualified manager portrait plugin in app distribution")
+        return None
+    payload = read_payload(directory)
+    manifest = json.loads((directory / MANIFEST_NAME).read_bytes())
+    if (
+        payload.version != decision["qualified_version"]
+        or payload.sha256 != decision["sha256"]
+        or manifest["tested"] != decision["tested"]
+    ):
+        raise ValueError("plugin identity or support matrix differs from qualification")
+    return payload
 
 
 def load_payload() -> PortraitPluginPayload | None:

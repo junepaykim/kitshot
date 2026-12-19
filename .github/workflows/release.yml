@@ -86,7 +86,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $wheel = @(Get-ChildItem build/wheels/*.whl)
           if ($wheel.Count -ne 1) { throw "Expected one Kitshot wheel" }
-          $checkArgs = @('--source', '.', '--stage', 'build/stage', '--wheel', $wheel[0].FullName)
+          $checkArgs = @('--source', '.', '--archive', 'build/source.zip', '--stage', 'build/stage', '--wheel', $wheel[0].FullName)
           $record = Get-Content installer/plugin/manager-portrait/distribution.json -Raw | ConvertFrom-Json
           if ($null -ne $record.qualified_version) {
             $refs = "$env:RUNNER_TEMP/portrait-refs"

@@ -17,20 +17,23 @@ internal sealed class Fm27
     private const string Elements = "UnityEngine.UIElementsModule";
     private const string Scripting = "SI.VisualScripting";
 
-    private readonly Type imageType = TypeIn(Bindable, "SI.Bindable.SIImage");
-    private readonly Type dynamicReference = TypeIn(Bindable, "SI.Bindable.DynamicReference");
-    private readonly Type managerNode = TypeIn("FM.UI", "FM.UI.ManagerCloseupShotGenerator_SetManagerCloseupImage");
-    private readonly Type resourceType = TypeIn(Core, "SI.Core.ResourcesSubsystem");
-    private readonly Type delegateType = TypeIn("Il2Cppmscorlib", "Il2CppSystem.Action");
-    private readonly Type weakReferenceType = TypeIn("Il2Cppmscorlib", "Il2CppSystem.WeakReference");
-    private readonly Type textureType = TypeIn("UnityEngine.CoreModule", "UnityEngine.Texture2D");
-    private readonly Type unityObject = TypeIn("UnityEngine.CoreModule", "UnityEngine.Object");
-    private readonly Type application = TypeIn("UnityEngine.CoreModule", "UnityEngine.Application");
-    private readonly Type renderAction = TypeIn("UnityEngine.CoreModule", "UnityEngine.Events.UnityAction");
-    private readonly Type switchType = TypeIn(Bindable, "SI.Bindable.BindableSwitchElement");
-    private readonly Type detachType = TypeIn(Elements, "UnityEngine.UIElements.DetachFromPanelEvent");
-    private readonly Type trickleDownType = TypeIn(Elements, "UnityEngine.UIElements.TrickleDown");
+    private readonly Type imageType;
+    private readonly Type dynamicReference;
+    private readonly Type managerNode;
+    private readonly Type resourceType;
+    private readonly Type delegateType;
+    private readonly Type weakReferenceType;
+    private readonly Type textureType;
+    private readonly Type unityObject;
+    private readonly Type application;
+    private readonly Type renderAction;
+    private readonly Type switchType;
+    private readonly Type detachType;
+    private readonly Type trickleDownType;
 
+    private readonly Func<string, Assembly> assemblyFor;
+    private readonly Type il2CppObject;
+    private readonly NativeHook nativeHook;
     private readonly Type generatorType;
     private readonly Type bindingHandlerType;
     private readonly MethodInfo tryCast;
@@ -47,21 +50,36 @@ internal sealed class Fm27
     private readonly MethodInfo registerDetach;
     private readonly MethodInfo unregisterDetach;
     private readonly MethodInfo execute;
-    private readonly object textureIl2CppType;
-    private readonly object resourceIl2CppType;
+    private readonly MethodInfo toIl2CppType;
+    private object textureIl2CppType;
+    private object resourceIl2CppType;
     private readonly object personTable;
     private object resources;
     private readonly Action<string, int> trace;
 
-    public Fm27(Action<string, int> trace)
+    public Fm27(Func<string, Assembly> assemblyFor, Action<string, int> trace)
     {
         this.trace = trace;
+        this.assemblyFor = assemblyFor;
+        imageType = TypeIn(Bindable, "SI.Bindable.SIImage");
+        dynamicReference = TypeIn(Bindable, "SI.Bindable.DynamicReference");
+        managerNode = TypeIn("FM.UI", "FM.UI.ManagerCloseupShotGenerator_SetManagerCloseupImage");
+        resourceType = TypeIn(Core, "SI.Core.ResourcesSubsystem");
+        delegateType = TypeIn("Il2Cppmscorlib", "Il2CppSystem.Action");
+        weakReferenceType = TypeIn("Il2Cppmscorlib", "Il2CppSystem.WeakReference");
+        textureType = TypeIn("UnityEngine.CoreModule", "UnityEngine.Texture2D");
+        unityObject = TypeIn("UnityEngine.CoreModule", "UnityEngine.Object");
+        application = TypeIn("UnityEngine.CoreModule", "UnityEngine.Application");
+        renderAction = TypeIn("UnityEngine.CoreModule", "UnityEngine.Events.UnityAction");
+        switchType = TypeIn(Bindable, "SI.Bindable.BindableSwitchElement");
+        detachType = TypeIn(Elements, "UnityEngine.UIElements.DetachFromPanelEvent");
+        trickleDownType = TypeIn(Elements, "UnityEngine.UIElements.TrickleDown");
         generatorType = TypeIn("FM.UI", "FM.UI.ManagerCloseupShotGenerator");
         Hook = RuntimeContract.SelectHook(generatorType, imageType, dynamicReference);
         if (Hook == null)
             throw new MissingMethodException("FM manager closeup overload");
 
-        Type il2CppObject = TypeIn("Il2Cppmscorlib", "Il2CppSystem.Object");
+        il2CppObject = TypeIn("Il2Cppmscorlib", "Il2CppSystem.Object");
         Type objectBase = TypeIn(Interop, "Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase");
         Type il2CppType = TypeIn("Il2Cppmscorlib", "Il2CppSystem.Type");
         Type location = TypeIn("Unity.ResourceManager", "UnityEngine.ResourceManagement.ResourceLocations.IResourceLocation");
@@ -79,10 +97,8 @@ internal sealed class Fm27
         resourcesInitialised = Property(resourceType, "IsInitialised", isStatic: true);
         resourcesShuttingDown = Property(resourceType, "IsShuttingDown", isStatic: true);
         branchIsVisible = Method(switchType, "IsVisible", typeof(int));
-        MethodInfo toIl2CppType = Method(TypeIn(Interop, "Il2CppInterop.Runtime.Il2CppType"),
+        toIl2CppType = Method(TypeIn(Interop, "Il2CppInterop.Runtime.Il2CppType"),
             "From", typeof(Type));
-        textureIl2CppType = toIl2CppType.Invoke(null, new object[] { textureType });
-        resourceIl2CppType = toIl2CppType.Invoke(null, new object[] { resourceType });
 
         tryLocate = Method(resourceType, "TryLocate", il2CppObject, il2CppType,
             location.MakeByRefType(), il2CppObject);
@@ -101,6 +117,246 @@ internal sealed class Fm27
         unregisterDetach = Callback(handler, "UnregisterCallback");
         execute = Method(TypeIn(Elements, "UnityEngine.UIElements.IVisualElementScheduler"),
             "Execute", delegateType);
+        ValidateMembers(objectBase, location, il2CppType);
+        nativeHook = new NativeHook(Hook, TypeIn(Interop, "Il2CppInterop.Runtime.IL2CPP"),
+            TypeIn("Il2CppInterop.Common", "Il2CppInterop.Common.Il2CppInteropUtils"));
+    }
+
+    private void ValidateMembers(Type objectBase, Type location, Type il2CppType)
+    {
+        CheckRead(objectBase, "Pointer", typeof(IntPtr));
+        CheckMethod(tryCast, tryCast.GetGenericArguments()[0], isStatic: false);
+        CheckMethod(convertDelegate, convertDelegate.GetGenericArguments()[0], isStatic: true);
+        CheckMethod(toNativeString, typeof(IntPtr), isStatic: true);
+        CheckMethod(toIl2CppType, il2CppType, isStatic: true);
+        CheckMethod(tryLocate, typeof(bool), isStatic: false);
+        CheckMethod(branchIsVisible, typeof(bool), isStatic: false);
+        CheckMethod(setTexture, typeof(void), isStatic: false);
+        CheckMethod(convertPersonKey, typeof(string), isStatic: true);
+        CheckMethod(registerDetach, typeof(void), isStatic: false);
+        CheckMethod(unregisterDetach, typeof(void), isStatic: false);
+        CheckMethod(Method(unityObject, "op_Implicit", unityObject), typeof(bool), isStatic: true);
+        CheckMethod(Method(application, "add_onBeforeRender", renderAction), typeof(void), isStatic: true);
+        CheckMethod(Method(application, "remove_onBeforeRender", renderAction), typeof(void), isStatic: true);
+
+        Type visualElement = TypeIn(Elements, "UnityEngine.UIElements.VisualElement");
+        Type panel = TypeIn(Elements, "UnityEngine.UIElements.IPanel");
+        Type texture = TypeIn("UnityEngine.CoreModule", "UnityEngine.Texture");
+        Type scheduled = TypeIn(Elements, "UnityEngine.UIElements.IVisualElementScheduledItem");
+        Type handle = TypeIn(Core, "SI.Core.ResourceHandle`1").MakeGenericType(textureType);
+        Type loadComplete = TypeIn(Core, "SI.Core.ResourcesSubsystem+LoadComplete`1").MakeGenericType(textureType);
+        CheckMethod(load, handle, isStatic: true);
+        Type detachCallback = TypeIn(Elements, "UnityEngine.UIElements.EventCallback`1").MakeGenericType(detachType);
+        if (load.GetParameters()[1].ParameterType != loadComplete
+            || load.GetParameters()[2].ParameterType != il2CppObject
+            || registerDetach.GetParameters()[0].ParameterType != detachCallback
+            || unregisterDetach.GetParameters()[0].ParameterType != detachCallback)
+            throw new ProbeFault("interop.signature");
+
+        ValidateWidgetSurface(imageType, TypeIn(Bindable, "SI.Bindable.IBindingHandler"), panel, visualElement,
+            texture, handle, execute.DeclaringType);
+
+        CheckMethod(execute, scheduled, isStatic: false);
+        CheckMethod(Method(scheduled, "Every", typeof(long)), scheduled, isStatic: false);
+        CheckMethod(Method(scheduled, "Pause"), typeof(void), isStatic: false);
+
+        CheckRead(bindingHandlerType, "IsBound", typeof(bool));
+        Type state = MemberType(MemberType(bindingHandlerType, "m_state"), "VisualFunction");
+        Type context = MemberType(state, "Context");
+        Type graphHandle = MemberType(state, "m_handle");
+        CheckRead(graphHandle, "IsValid", typeof(bool));
+        Type graph = MemberType(graphHandle, "Result");
+        CheckRead(graph, "Name", typeof(string));
+        CheckRead(graph, "Id", TypeIn("Il2Cppmscorlib", "Il2CppSystem.Guid"));
+        CheckItems(MemberType(graph, "Nodes"), managerNode.BaseType);
+        foreach (var (property, result) in new[] {
+            ("m_dataInImage", imageType), ("m_dataInCharacterSettings", dynamicReference), ("m_dataInUniqueId", typeof(int))
+        })
+        {
+            CheckMethod(Method(MemberType(managerNode, property), "Get", m => !m.IsGenericMethod
+                && m.GetParameters()[0].ParameterType == context, 1), result, isStatic: false);
+        }
+
+        CheckRead(generatorType, "Instance", generatorType, isStatic: true);
+        Type request = MemberType(generatorType, "m_currentRequest");
+        CheckRead(request, "IsDefault", typeof(bool));
+        CheckRead(MemberType(request, "OnTextureAvailable"), "Target", il2CppObject);
+        Type queue = MemberType(generatorType, "m_closeupRequests");
+        MethodInfo toArray = Method(queue, "ToArray");
+        CheckMethod(toArray, toArray.ReturnType, isStatic: false);
+        CheckItems(toArray.ReturnType, request);
+        CheckFind(MemberType(generatorType, "m_closeupCache"), typeof(int), textureType);
+        CheckRead(weakReferenceType, "Target", il2CppObject);
+        foreach (var (type, parameter) in new[] { (weakReferenceType, il2CppObject), (il2CppObject, typeof(IntPtr)) })
+        {
+            if (type.GetConstructor(new[] { parameter }) == null)
+                throw new MissingMethodException(type.FullName, ".ctor");
+        }
+
+        CheckRead(resourceType, "IsInitialised", typeof(bool), isStatic: true);
+        CheckRead(resourceType, "IsShuttingDown", typeof(bool), isStatic: true);
+        CheckRead(resourceType, "s_localAssetProviderId", typeof(string), isStatic: true);
+        CheckMethod(getResources, getResources.ReturnType, isStatic: true);
+        CheckItems(getResources.ReturnType, unityObject);
+        Type localPaths = MemberType(resourceType, "m_localPaths");
+        Type registration = localPaths.GetGenericArguments()[0];
+        CheckItems(localPaths, registration);
+        CheckRead(registration, "IsScanning", typeof(bool));
+        CheckRead(registration, "ScanGeneration", typeof(int));
+        if (!objectBase.IsAssignableFrom(MemberType(registration, "Index")))
+            throw new ProbeFault("interop.signature");
+        Type map = MemberType(resourceType, "m_resourceMap");
+        Type locations = map.GetGenericArguments()[1];
+        CheckFind(map, il2CppObject, locations);
+        CheckRead(locations, "_version", typeof(int));
+        CheckRead(location, "ProviderId", typeof(string));
+        CheckRead(location, "InternalId", typeof(string));
+        CheckRead(handle, "IsValid", typeof(bool));
+        CheckRead(handle, "IsCompleted", typeof(bool));
+        CheckRead(handle, "IsLocalFile", typeof(bool));
+        CheckRead(handle, "Result", textureType);
+        Type status = MemberType(handle, "Status");
+        if (!status.IsEnum || !Enum.IsDefined(status, "Succeeded"))
+            throw new ProbeFault("interop.signature");
+        CheckMethod(Method(handle, "Release"), typeof(void), isStatic: false);
+        CheckMethod(Method(handle, "Equals", handle), typeof(bool), isStatic: false);
+        CheckRead(textureType, "width", typeof(int));
+        CheckRead(textureType, "height", typeof(int));
+    }
+
+    internal static void ValidateWidgetSurface(Type imageType, Type bindingHandler, Type panel, Type visualElement,
+        Type texture, Type handle, Type scheduler)
+    {
+
+        CheckRead(imageType, "name", typeof(string));
+        CheckRead(imageType, "m_bindingHandler", bindingHandler);
+        CheckRead(imageType, "panel", panel);
+        CheckRead(imageType, "parent", visualElement);
+        CheckRead(imageType, "image", texture, writable: true);
+        CheckRead(imageType, "m_imageLoadingHandle", handle, writable: true);
+        CheckRead(imageType, "schedule", scheduler);
+        CheckRead(MemberType(imageType, "m_binder"), "IsReady", typeof(bool));
+    }
+
+    private static Type MemberType(Type type, string name)
+    {
+        PropertyInfo property = Property(type, name);
+        if (property.GetMethod?.IsPublic != true)
+            throw new MissingMethodException(type.FullName, "get_" + name);
+        return property.PropertyType;
+    }
+
+    private static void CheckRead(Type type, string name, Type expected, bool writable = false, bool isStatic = false)
+    {
+        PropertyInfo property = Property(type, name, isStatic);
+        if (property.PropertyType != expected || property.GetMethod?.IsPublic != true
+            || (writable && property.SetMethod?.IsPublic != true))
+            throw new MissingMemberException(type.FullName, name);
+    }
+
+    private static void CheckMethod(MethodInfo method, Type result, bool isStatic) =>
+        RuntimeContract.RequireSignature(method, result, isStatic);
+
+    private static void CheckFind(Type map, Type key, Type result) =>
+        CheckMethod(Method(map, "TryGetValue", key, result.MakeByRefType()), typeof(bool), isStatic: false);
+
+    private static void CheckItems(Type collection, Type item)
+    {
+        PropertyInfo count = RuntimeContract.SelectNativeProperty(collection, "Count", false) ?? Property(collection, "Length");
+        PropertyInfo indexer = Property(collection, "Item", false, typeof(int));
+        if (count.GetMethod?.IsPublic != true || count.PropertyType != typeof(int)
+            || indexer.GetMethod?.IsPublic != true || indexer.PropertyType != item)
+            throw new ProbeFault("interop.collection-signature");
+    }
+
+    public void Initialize()
+    {
+        nativeHook.Validate();
+        textureIl2CppType = toIl2CppType.Invoke(null, new object[] { textureType });
+        resourceIl2CppType = toIl2CppType.Invoke(null, new object[] { resourceType });
+        if (Pointer(textureIl2CppType) == IntPtr.Zero || Pointer(resourceIl2CppType) == IntPtr.Zero)
+            throw new ProbeFault("interop.native-type");
+    }
+
+    private sealed class NativeHook
+    {
+        private readonly MethodInfo hook;
+        private readonly FieldInfo generatedPointer;
+        private readonly MethodInfo getClass;
+        private readonly MethodInfo getMethod;
+        private readonly MethodInfo methodName;
+        private readonly MethodInfo returnType;
+        private readonly MethodInfo parameterCount;
+        private readonly MethodInfo parameterType;
+        private readonly MethodInfo typeName;
+        private readonly MethodInfo flags;
+        private readonly MethodInfo isGeneric;
+
+        internal NativeHook(MethodInfo hook, Type il2cpp, Type utils)
+        {
+            this.hook = hook;
+            MethodInfo getPointer = Method(utils, "GetIl2CppMethodInfoPointerFieldForGeneratedMethod", typeof(MethodBase));
+            CheckMethod(getPointer, typeof(FieldInfo), isStatic: true);
+            generatedPointer = (FieldInfo)getPointer.Invoke(null, new object[] { hook });
+            if (generatedPointer == null || !generatedPointer.IsStatic || generatedPointer.FieldType != typeof(IntPtr)
+                || generatedPointer.DeclaringType != hook.DeclaringType)
+                throw new ProbeFault("interop.hook-pointer");
+
+            MethodInfo Find(string name, Type result, params Type[] parameters)
+            {
+                MethodInfo method = Method(il2cpp, name, parameters);
+                CheckMethod(method, result, isStatic: true);
+                return method;
+            }
+
+            getClass = Find("GetIl2CppClass", typeof(IntPtr), typeof(string), typeof(string), typeof(string));
+            getMethod = Find("il2cpp_class_get_methods", typeof(IntPtr), typeof(IntPtr), typeof(IntPtr).MakeByRefType());
+            methodName = Find("il2cpp_method_get_name_", typeof(string), typeof(IntPtr));
+            returnType = Find("il2cpp_method_get_return_type", typeof(IntPtr), typeof(IntPtr));
+            parameterCount = Find("il2cpp_method_get_param_count", typeof(uint), typeof(IntPtr));
+            parameterType = Find("il2cpp_method_get_param", typeof(IntPtr), typeof(IntPtr), typeof(uint));
+            typeName = Find("il2cpp_type_get_name_", typeof(string), typeof(IntPtr));
+            flags = Find("il2cpp_method_get_flags", typeof(uint), typeof(IntPtr), typeof(uint).MakeByRefType());
+            isGeneric = Find("il2cpp_method_is_generic", typeof(bool), typeof(IntPtr));
+        }
+
+        internal void Validate()
+        {
+            Type owner = hook.DeclaringType;
+            IntPtr nativeClass = (IntPtr)getClass.Invoke(null,
+                new object[] { owner.Assembly.GetName().Name + ".dll", owner.Namespace, owner.Name });
+            if (nativeClass == IntPtr.Zero)
+                throw new ProbeFault("interop.native-hook");
+
+            object[] iterator = { nativeClass, IntPtr.Zero };
+            ParameterInfo[] parameters = hook.GetParameters();
+            bool Matches(IntPtr pointer)
+            {
+                object[] method = { pointer };
+                if ((string)methodName.Invoke(null, method) != hook.Name
+                    || (uint)parameterCount.Invoke(null, method) != parameters.Length
+                    || (bool)isGeneric.Invoke(null, method))
+                    return false;
+                var access = (MethodAttributes)(uint)flags.Invoke(null, new object[] { pointer, 0U });
+                if ((access & (MethodAttributes.MemberAccessMask | MethodAttributes.Static))
+                        != (MethodAttributes.Public | MethodAttributes.Static)
+                    || NativeTypeName(returnType.Invoke(null, method)) != hook.ReturnType.FullName)
+                    return false;
+                for (uint i = 0; i < parameters.Length; i++)
+                {
+                    if (NativeTypeName(parameterType.Invoke(null, new object[] { pointer, i }))
+                        != parameters[i].ParameterType.FullName)
+                        return false;
+                }
+                return true;
+            }
+
+            RuntimeContract.RequireNativeHook(() => (IntPtr)getMethod.Invoke(null, iterator), Matches,
+                () => (IntPtr)generatedPointer.GetValue(null));
+        }
+
+        private string NativeTypeName(object type) => (IntPtr)type == IntPtr.Zero ? null
+            : (string)typeName.Invoke(null, new[] { type });
     }
 
     public MethodInfo Hook { get; }
@@ -153,7 +409,7 @@ internal sealed class Fm27
     private bool ResourcesReady => (bool)resourcesInitialised.GetValue(null)
         && !(bool)resourcesShuttingDown.GetValue(null);
 
-    public Lookup OpenLookup()
+    public Lookup OpenLookup(Action beforeLoad)
     {
         if (!ResourcesReady)
             return null;
@@ -165,7 +421,7 @@ internal sealed class Fm27
             });
             resources = Count(found) == 1 ? Cast(Item(found, 0), resourceType) : null;
         }
-        return Alive(resources) ? new Lookup(this, resources) : null;
+        return Alive(resources) ? new Lookup(this, resources, beforeLoad) : null;
     }
 
     private object Locate(object owner, object key, string alias = null)
@@ -308,7 +564,9 @@ internal sealed class Fm27
         if (handle == null || !(bool)Read(handle, "IsValid"))
             return Skip("binding.graph-unavailable");
         object graph = Read(handle, "Result");
-        if (graph == null || Read(graph, "Name") is not "BindManagerIconFromSettings"
+        if (graph == null)
+            return Skip("binding.graph-unavailable");
+        if (Read(graph, "Name") is not "BindManagerIconFromSettings"
             || !string.Equals(Read(graph, "Id")?.ToString(), ManagerGraph, StringComparison.OrdinalIgnoreCase))
             return Skip("binding.unrecognized-graph");
 
@@ -529,47 +787,65 @@ internal sealed class Fm27
                 fm.trace("assign.texture-unavailable", UniqueId);
                 return false;
             }
-            object previous = Read(Image, "image");
+            if (!fm.IsBoundPortrait(this, entering: completeBinding))
+                return false;
+            object widget = Image;
+            object previous = Read(widget, "image");
             // Retain a same-person vanilla fallback before skipping any native work.
             object fallback = completeBinding ? fm.CachedVanilla(this) : previous;
-            if (fallback == null)
+            if (!fm.IsCurrentVanillaImage(this, fallback))
             {
                 fm.trace("assign.waiting-for-vanilla-cache", UniqueId);
                 return false;
             }
-            var imageProperty = Property(Image.GetType(), "image");
+            var imageProperty = Property(widget.GetType(), "image");
+            vanillaImage = fallback;
             displayed = texture;
             try
             {
                 // The native overload sets the image and calls Binder.SetElementReady.
                 // On the cold path vanilla has already completed the binder.
                 if (completeBinding)
-                    fm.setTexture.Invoke(Image, new[] { texture });
+                    fm.setTexture.Invoke(widget, new[] { texture });
                 else
-                    imageProperty.SetValue(Image, texture);
-                if (!Same(Read(Image, "image"), texture))
-                {
-                    fm.trace("assign.widget-rejected", UniqueId);
+                    imageProperty.SetValue(widget, texture);
+
+                if (!RuntimeContract.CheckAssignment(Same(Read(widget, "image"), texture),
+                    fm.IsBoundPortrait(this, entering: completeBinding)))
                     return false;
-                }
             }
             catch
             {
-                if (Same(Read(Image, "image"), texture))
-                    imageProperty.SetValue(Image, fallback);
+                try
+                {
+                    if (Same(Read(widget, "image"), texture))
+                    {
+                        // Clear a stale portrait on a rebound widget. Its old UID's
+                        // fallback is valid only while the original binding survives.
+                        object safeImage = Image != null && fm.IsBoundPortrait(this, entering: true) ? fallback : null;
+                        imageProperty.SetValue(widget, safeImage);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Retirement can retry. Preserve the original binding fault.
+                    fm.trace("assign.rollback-failed", UniqueId);
+                }
                 throw;
             }
-            vanillaImage = fallback;
-            displayed = texture;
             fm.trace(completeBinding ? "assign.warm-success" : "assign.after-vanilla-success", UniqueId);
             return true;
         }
 
         public void RestoreVanilla(bool restart)
         {
-            if (weakImage != null || !Same(Read(Image, "image"), displayed)
-                || !fm.IsBoundPortrait(this, entering: true, allowDetached: true))
+            if (weakImage != null || !Same(Read(Image, "image"), displayed))
                 return;
+            if (!fm.IsBoundPortrait(this, entering: true, allowDetached: true))
+            {
+                Property(Image.GetType(), "image").SetValue(Image, null);
+                return;
+            }
 
             // Detach can be followed by reattachment without a fresh data bind. Restore
             // the verified vanilla picture even on a detached widget with the same context.
@@ -590,11 +866,13 @@ internal sealed class Fm27
     {
         private readonly Fm27 fm;
         private readonly object resourceOwner;
+        private readonly Action beforeLoad;
 
-        internal Lookup(Fm27 fm, object resourceOwner)
+        internal Lookup(Fm27 fm, object resourceOwner, Action beforeLoad)
         {
             this.fm = fm;
             this.resourceOwner = resourceOwner;
+            this.beforeLoad = beforeLoad;
         }
 
         public ILocalPortrait Open(string key)
@@ -612,6 +890,7 @@ internal sealed class Fm27
                 fm.ReportAlias(key, "mapping-unconfirmed");
                 return null;
             }
+            beforeLoad();
             var handle = fm.load.Invoke(null, new[] { nativeKey, null, null });
             return new LocalPortrait(fm, resourceOwner, nativeKey, preferredKey, mapping, selected, handle);
         }
@@ -620,7 +899,7 @@ internal sealed class Fm27
     private object NativeKey(string key)
     {
         IntPtr ptr = (IntPtr)toNativeString.Invoke(null, new object[] { key });
-        return Activator.CreateInstance(TypeIn("Il2Cppmscorlib", "Il2CppSystem.Object"), ptr);
+        return Activator.CreateInstance(il2CppObject, ptr);
     }
 
     private sealed record PortraitFile(string PathName, long Size, DateTime Modified)
@@ -739,8 +1018,8 @@ internal sealed class Fm27
             yield return Item(collection, i);
     }
 
-    private static Type TypeIn(string assembly, string name) =>
-        Assembly.Load(new AssemblyName(assembly)).GetType(name, throwOnError: true);
+    private Type TypeIn(string assembly, string name) =>
+        assemblyFor(assembly).GetType(name, throwOnError: true);
 
     private static object Read(object value, string property) =>
         value == null ? null : Property(value.GetType(), property).GetValue(value);

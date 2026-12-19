@@ -80,6 +80,8 @@ def config_file(tmp_path: Path) -> Path:
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Assign one tier from the path, plus the architecture contract selector."""
     for item in items:
+        if not item.path.is_relative_to(TESTS):
+            continue
         parts = item.path.relative_to(TESTS).parts
         tier = parts[0]
         if tier not in {"unit", "integration", "parity", "opt_in"}:

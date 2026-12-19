@@ -25,18 +25,19 @@ def configured_root(settings: Settings) -> Path | None:
     return settings.paths.fm_install_dir
 
 
-def manager_plugin_view(status: PluginStatus) -> dict[str, str | bool]:
+def manager_plugin_view(status: PluginStatus) -> dict[str, object]:
     """Localized guidance is based on the inspected build and verified pack selection."""
-    if not status.build or not re.fullmatch(
+    probe = getattr(status, "probe", None)
+    recognized = status.build and re.fullmatch(
         r"27\.[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,10}", status.build
-    ):
-        return {}
-    build = tuple(map(int, status.build.split(".")))
-    if build < _AFFECTED_VERSION:
+    )
+    build = tuple(map(int, status.build.split("."))) if recognized else ()
+    if not probe and build < _AFFECTED_VERSION and status.plugin != "conflict":
         return {}
     return {
-        "manager_plugin_notice": "affected" if build == _AFFECTED_VERSION else "unverified",
+        "manager_plugin_notice": "affected" if build == _AFFECTED_VERSION else "local",
         "manager_plugin_installed": status.plugin in INSTALLED_STATES,
         "manager_plugin_state": status.plugin,
         "manager_plugin_url": CONTROL_URL,
+        "plugin_status": status,
     }

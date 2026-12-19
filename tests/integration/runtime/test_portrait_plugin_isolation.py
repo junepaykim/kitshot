@@ -7,7 +7,7 @@ from pathlib import Path
 
 from factories import player, snapshot
 from fastapi.testclient import TestClient
-from support.portrait_plugin import FmFixture, bundle, files_under
+from support.portrait_plugin import FmFixture, bundle, files_under, pin_synthetic_loader
 
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings
@@ -23,6 +23,7 @@ def test_runtime_settings_sync_and_publish_preserve_managed_mod(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    pin_synthetic_loader(monkeypatch)
     fm = FmFixture.create(tmp_path)
     fm.set_loader()
     config_file.write_text(
@@ -75,5 +76,46 @@ def test_runtime_settings_sync_and_publish_preserve_managed_mod(
     finally:
         for _, stop in rt.stop_steps():
             stop()
+    assert service._thread is not None and not service._thread.is_alive()
     assert files_under(fm.root) == before
     assert service.status().plugin == "update_available"
+
+
+def test_standard_tagged_portrait_plugin_update_then_launch(tmp_path, monkeypatch):
+    import io
+    import zipfile
+
+    from support.portrait_distribution import qualified_source, write_pair
+    from support.portrait_launch import exercise_launch
+
+    from kitshot.setup import update
+
+    installed = tmp_path / "standard"
+    write_pair(installed)
+    (installed / "pyproject.toml").write_text('[project]\nversion = "3.0.0"\n')
+    source = tmp_path / "release"
+    qualified_source(source)
+    (source / "pyproject.toml").write_text('[project]\nversion = "3.0.1"\n')
+    (source / "Start.bat").write_text("@echo off")
+    monkeypatch.delenv("KITSHOT_PERSONAL_INSTALLATION", raising=False)
+    monkeypatch.setattr("kitshot.setup.portrait_plugin.PROJECT_ROOT", installed)
+
+    def archive(_url, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(path, "w") as output:
+            for name, data in files_under(source).items():
+                output.writestr("kitshot-3.0.1/" + name, data)
+
+    def refresh():
+        steps = update.Updater(
+            root=installed,
+            fetch=lambda _: [{"tag_name": "v3.0.1"}],
+            fetch_archive=archive,
+            running=lambda _: False,
+        )
+        out = io.StringIO()
+        assert update.run_update(out, tmp_path / "data", steps=steps) == update.UPDATED, (
+            out.getvalue()
+        )
+
+    exercise_launch(tmp_path, monkeypatch, active=lambda: installed, refresh=refresh)

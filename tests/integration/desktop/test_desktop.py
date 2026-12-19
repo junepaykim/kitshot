@@ -278,7 +278,7 @@ def test_the_app_from_start_to_quit(
     assert app.code == 0
     # The real worker's model check is in use, so there is a model download to stop too.
     assert controller.steps_run == [
-        "drawing", "model download", "sync", "save watcher", "worker", "portrait cleanup", "web server",
+        "drawing", "model download", "sync", "save watcher", "worker", "portrait cleanup", "portrait plugin", "web server",
     ]  # fmt: skip
     assert tray.stopped.is_set() and window.closed.is_set()
     assert not port_answers("127.0.0.1", port)
@@ -341,6 +341,7 @@ def test_the_tray_alone_opens_the_dashboard_in_the_browser(config_file: Path) ->
         "save watcher",
         "worker",
         "portrait cleanup",
+        "portrait plugin",
         "web server",
     ]
 
@@ -845,3 +846,20 @@ def test_minimized_first_open_reports_one_failure_and_ignores_late_callbacks(
     app.controller.open()
     calls[0](NO_WEBVIEW2)
     assert len(calls) == len(record.browser) == len(app.started.notices) == 1
+
+
+def test_portrait_plugin_watcher_stops_on_desktop_quit(config_file, tmp_path, monkeypatch):
+    from support.portrait_plugin import FmFixture
+
+    from kitshot.runtime import composition
+    from kitshot.setup.portrait_plugin import PortraitPluginService
+
+    fm = FmFixture.create(tmp_path)
+    service = PortraitPluginService(tmp_path / "preferences", detector=fm.detector())
+    monkeypatch.setattr(composition, "PortraitPluginService", lambda _: service)
+    app = Running("app", args_for(config_file, free_port()), Record(), fake_gpu())
+    try:
+        assert service._thread is not None and service._thread.is_alive()
+    finally:
+        app.quit()
+    assert app.code == 0 and not service._thread.is_alive()

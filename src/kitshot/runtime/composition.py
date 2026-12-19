@@ -109,9 +109,13 @@ class Runtime:
         if self.updates is not None:
             self.updates.start()
         self.retention.start()
+        if self.context.portrait_plugin is not None:
+            self.context.portrait_plugin.start()
 
     def stop_updates(self) -> None:
-        """End the update check's thread (at once: it only waits between checks)."""
+        """End the app update check. Also cover a failed or timed-out quit sequence."""
+        if self.context.portrait_plugin is not None:
+            self.context.portrait_plugin.stop()
         if self.updates is not None:
             self.updates.stop()
 
@@ -131,6 +135,8 @@ class Runtime:
             worker = self.worker
             steps.append(("worker", lambda: worker.stop(timeout=None)))
         steps.append(("portrait cleanup", self.retention.stop))
+        if self.context.portrait_plugin is not None:
+            steps.append(("portrait plugin", self.context.portrait_plugin.stop))
         return steps
 
 

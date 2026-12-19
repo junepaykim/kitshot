@@ -1,15 +1,13 @@
 # Kitshot Manager Portrait
 
 This isolated BepInEx IL2CPP plugin applies FM's winning local 2D portrait to a
-human manager in the shared PersonPicture widget. Candidate 1.0.1 targets
-Windows x64 Steam FM27 27.2.0.2531741 (Steam build 27154886) and
-27.2.1+2536568 (Steam build 27314995) with BepInEx 6.0.0-be.793. Before hooking,
-the plugin verifies the loader's exact informational version and the complete
-SHA-256 triple for one supported build. The triple covers `GameAssembly.dll`,
-`fm.exe` and `fm_Data/il2cpp_data/Metadata/global-metadata.dat`. A mixed or
-unknown build or an unverified active binding uses FM's vanilla path.
-The distribution record stays unqualified pending stock Windows in-game
-acceptance for 27.2.1.
+human manager in the shared PersonPicture widget. Candidate 1.1.0 checks Windows
+x64 Steam FM27 and BepInEx 6.0.0-be.793. A later FM27 patch can use the same
+DLL if its generated and native interop and the live portrait binding pass
+the checks below. Local success is specific to the installation and the exact
+game, loader and plugin bytes. The distribution record remains unqualified
+pending separate Windows in-game acceptance and release qualification.
+
 
 ## Reproduce the candidate
 
@@ -20,8 +18,9 @@ digest in the build script. The public archive is from BepInEx commit
 dbc82f05b8ea34833de5b6a723eb60dd8398e0b1 and has SHA-256
 5b63d7d0e92a2448ccd13b738ff95ff1cc1026c6d718555d4df8e6c824953ac4.
 FM and Unity types are resolved from the running game's generated interop
-assemblies when the plugin loads. Run the scripts from a local Windows checkout
-or a scratch copy on a Windows volume.
+assemblies when the plugin loads. Run both scripts in native Windows PowerShell.
+A Windows checkout or a Windows-accessible WSL UNC checkout works with the
+same pinned references.
 
 ```powershell
 .\installer\plugin\manager-portrait\test.ps1
@@ -31,10 +30,33 @@ or a scratch copy on a Windows volume.
 The build also accepts KITSHOT_BEPINEX_BUILD_ROOT for the reference root. It
 emits the AMD64 .NET 6 DLL and its SHA-256. The fixture suite requires PowerShell
 and compiles the portrait binding and hook-selection code against synthetic
-adapters. Candidate output belongs in the ignored dist directory during
+adapters. Pass `-Fm27ReadOnlyFixture <steam-install>` to the test script to verify
+the managed surface against a stock generated interop directory without running FM.
+Candidate output belongs in the ignored dist directory during
 qualification.
 
 ## Runtime contract
+
+- Before patching, the plugin checks Steam app identity, the FM27 product
+  version, the pinned loader and the loader's generated-interop cache. It also
+  verifies assembly origin, exact managed member signatures and the native
+  hook pointer against the unique native overload. Unexpected or stale
+  interop stops the probe.
+- The first verified assignment records local success. An unopened page or a
+  binding without a usable local resource stays pending. Unreadable portraits
+  and ordinary rebinds preserve any prior success. A confirmed binding
+  fault disables further substitution and returns existing leases to the
+  vanilla path when possible. An interrupted provisional check stays blocked
+  for the same fingerprint until the user rechecks. A deferred resource load
+  stays pending between callbacks. A changed fingerprint or regenerated
+  interop cache allows another probe. The checkpoint covers synchronous
+  provisional operations through assignment. It cannot detect a crash in
+  a later render after the assignment returns.
+- A Windows sharing or lock violation during preflight preserves previous
+  evidence and retries on the next launch. A missing or inaccessible Steam
+  manifest or version DLL records `hook.platform`. Repair the file and
+  request a recheck. A missing or unreadable interop stamp records
+  `interop.stale-cache`. Regenerating that cache allows a fresh probe.
 
 - The sole patch is a Harmony prefix for the static
   FM.UI.ManagerCloseupShotGenerator.SetManagerCloseupImage(SI.Bindable.SIImage,

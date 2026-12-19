@@ -46,7 +46,7 @@ def test_the_parts_stop_in_order(config_file: Path) -> None:
         settings, fake_gpu(), inline_source=NoSource, config=config_file, paused=True
     )
     assert [name for name, _ in rt.stop_steps()] == [
-        "drawing", "sync", "save watcher", "worker", "portrait cleanup",
+        "drawing", "sync", "save watcher", "worker", "portrait cleanup", "portrait plugin",
     ]  # fmt: skip
     assert rt.url == f"http://127.0.0.1:{settings.ui.port}/"
     assert rt.context.browse is None or callable(rt.context.browse)
@@ -59,12 +59,12 @@ def test_the_parts_stop_in_order(config_file: Path) -> None:
         paused=True,
     )
     assert [name for name, _ in rt.stop_steps()] == [
-        "drawing", "model download", "sync", "save watcher", "worker", "portrait cleanup",
+        "drawing", "model download", "sync", "save watcher", "worker", "portrait cleanup", "portrait plugin",
     ]  # fmt: skip
     rt = build_runtime(
         settings, fake_gpu(), inline_source=NoSource, worker=False, watch=False, browse=None
     )
-    assert [name for name, _ in rt.stop_steps()] == ["sync", "portrait cleanup"]
+    assert [name for name, _ in rt.stop_steps()] == ["sync", "portrait cleanup", "portrait plugin"]
     assert rt.context.browse is None
 
 

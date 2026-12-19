@@ -9,11 +9,173 @@ internal static class ReflectionFixtures
 {
     public static void Run()
     {
+        ReplayKnownAndNewRuntimePreflight();
+        RejectMissingOrRetypedMember();
+        RejectStaleOrAmbiguousNativeHook();
+        RejectOtherInteropAssemblyOrigins();
         ResolveHiddenSwitchMethod();
         ResolvePropertyAndTypedIndexer();
         RejectSameTypeAmbiguity();
         RateLimitPerOutcome();
         NormalizeLocalResourcePaths();
+    }
+
+    private static void ReplayKnownAndNewRuntimePreflight()
+    {
+        string temp = Directory.CreateTempSubdirectory("kitshot-interop-").FullName;
+        try
+        {
+            string steam = Directory.CreateDirectory(Path.Combine(temp, "steamapps")).FullName;
+            string root = Directory.CreateDirectory(Path.Combine(steam, "common", "Football Manager 27")).FullName;
+            string cache = Directory.CreateDirectory(Path.Combine(root, "BepInEx", "interop")).FullName;
+            string metadata = RuntimeProbe.MetadataPath(root);
+            Directory.CreateDirectory(Path.GetDirectoryName(metadata));
+            string assembly = Path.Combine(root, "GameAssembly.dll");
+            string stub = Path.Combine(cache, "FM.UI.dll");
+            string stamp = Path.Combine(cache, "assembly-hash.txt");
+            string gamePlugin = Path.Combine(root, "fm_Data", "Plugins", "x86_64", "game_plugin.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(gamePlugin));
+            File.WriteAllText(gamePlugin, "synthetic version resource");
+            const string manifest = "\"appid\" \"4530370\" \"name\" \"Football Manager 27\" "
+                + "\"installdir\" \"Football Manager 27\"";
+            string manifestFile = Path.Combine(steam, "appmanifest_4530370.acf");
+            File.WriteAllText(manifestFile, manifest);
+            DateTime date = new DateTime(2026, 12, 19, 0, 0, 0, DateTimeKind.Utc);
+            foreach (var (version, checksum, day) in new[] {
+                ("27.2.1+2536568", new string('a', 32), date),
+                ("27.3.0+2700000", new string('b', 32), date.AddDays(1))
+            })
+            {
+                File.WriteAllText(assembly, version);
+                File.WriteAllText(metadata, version);
+                File.WriteAllText(stub, version);
+                File.WriteAllText(stamp, checksum);
+                File.SetLastWriteTimeUtc(assembly, day);
+                File.SetLastWriteTimeUtc(metadata, day);
+                File.SetLastWriteTimeUtc(stub, day.AddSeconds(10));
+                File.SetLastWriteTimeUtc(stamp, day.AddSeconds(11));
+                Check(RuntimeProbe.IsFm27Steam(root, _ => ("Football Manager 27", version)));
+                Check(RuntimeProbe.ValidateInteropFiles(root, assembly, metadata, cache, stamp, () => checksum) == cache);
+                Check(RuntimeProbe.InteropStamp(root) == day.AddSeconds(11).ToFileTimeUtc());
+                Reject("interop.redirected", () =>
+                    RuntimeProbe.ValidateInteropFiles(root, assembly, temp, cache, stamp, () => checksum));
+                Reject("interop.stale-cache", () =>
+                    RuntimeProbe.ValidateInteropFiles(root, assembly, metadata, cache, stamp, () => new string('c', 32)));
+                File.SetLastWriteTimeUtc(stub, day.AddSeconds(-1));
+                Reject("interop.mixed-cache", () =>
+                    RuntimeProbe.ValidateInteropFiles(root, assembly, metadata, cache, stamp, () => checksum));
+                File.SetLastWriteTimeUtc(stub, day.AddSeconds(10));
+                File.SetLastWriteTimeUtc(metadata, day.AddSeconds(12));
+                Reject("interop.stale-cache", () =>
+                    RuntimeProbe.ValidateInteropFiles(root, assembly, metadata, cache, stamp, () => checksum));
+            }
+            using (var updater = new FileStream(manifestFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                try
+                {
+                    RuntimeProbe.IsFm27Steam(root, _ => ("Football Manager 27", "27.3.0+2700000"));
+                    throw new InvalidOperationException("Expected transient manifest sharing failure.");
+                }
+                catch (IOException) { }
+            }
+
+            Check(!RuntimeProbe.IsFm27Steam(root, _ => ("Football Manager 28", "28.1.0+2899999")));
+            File.WriteAllText(manifestFile, manifest + " \"appid\" \"4530370\"");
+            Check(!RuntimeProbe.IsFm27Steam(root, _ => ("Football Manager 27", "27.3.0+2700000")));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    private static void RejectMissingOrRetypedMember()
+    {
+        void CheckWidget(Type type) =>
+            Fm27.ValidateWidgetSurface(type, typeof(object), typeof(object), typeof(object), typeof(object),
+                typeof(object), typeof(object));
+
+        CheckWidget(typeof(WidgetSurface));
+        foreach (Type type in new[] { typeof(RetypedWidget), typeof(ReadOnlyWidget), typeof(MissingWidget) })
+        {
+            try
+            {
+                CheckWidget(type);
+                throw new InvalidOperationException("An incompatible widget surface passed preflight.");
+            }
+            catch (MissingMemberException) { }
+        }
+    }
+
+    private static void RejectStaleOrAmbiguousNativeHook()
+    {
+        void Apply(int[] native, int wrapper)
+        {
+            int index = 0;
+            RuntimeContract.RequireNativeHook(() => index < native.Length ? (IntPtr)native[index++] : IntPtr.Zero,
+                method => method == (IntPtr)12 || method == (IntPtr)20, () => (IntPtr)wrapper);
+        }
+        Apply(new[] { 7, 12, 14 }, wrapper: 12);
+        Reject("interop.native-hook", () => Apply(new[] { 7, 14 }, wrapper: 12));
+        Reject("interop.native-hook", () => Apply(new[] { 7, 12, 14 }, wrapper: 20));
+        Reject("interop.ambiguous-native-hook", () => Apply(new[] { 7, 12, 14, 20 }, wrapper: 12));
+    }
+
+    private static void RejectOtherInteropAssemblyOrigins()
+    {
+        Assembly target = typeof(string).Assembly;
+        var name = target.GetName();
+        Assembly duplicate = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(name.Name), AssemblyBuilderAccess.Run);
+        RuntimeProbe.VerifyAssemblyOrigin(name.Name, target.Location, target, new[] { target });
+        Reject("interop.assembly-origin", () => RuntimeProbe.VerifyAssemblyOrigin(name.Name,
+            Path.Combine(Path.GetTempPath(), name.Name + ".dll"), target, new[] { target }));
+        Reject("interop.mixed-assemblies", () =>
+            RuntimeProbe.VerifyAssemblyOrigin(name.Name, target.Location, target, new[] { target, duplicate }));
+    }
+
+    private static void Reject(string stage, Action run)
+    {
+        try
+        {
+            run();
+        }
+        catch (ProbeFault error)
+        {
+            Check(error.Stage == stage);
+            return;
+        }
+        throw new InvalidOperationException("Expected probe fault " + stage);
+    }
+
+    private class MissingWidget
+    {
+        public string name => "PersonImage";
+        public object m_bindingHandler => null;
+        public object panel => null;
+        public object parent => null;
+        public object m_imageLoadingHandle { get; set; }
+        public object schedule => null;
+        public WidgetBinder m_binder => new();
+    }
+
+    private sealed class WidgetSurface : MissingWidget
+    {
+        public object image { get; set; }
+    }
+
+    private sealed class RetypedWidget : MissingWidget
+    {
+        public string image { get; set; }
+    }
+
+    private sealed class ReadOnlyWidget : MissingWidget
+    {
+        public object image => null;
+    }
+
+    private sealed class WidgetBinder
+    {
+        public bool IsReady => true;
     }
 
     private static void ResolveHiddenSwitchMethod()

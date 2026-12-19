@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
 import time
 import uuid
@@ -11,15 +12,21 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from kitshot.locations import PROJECT_ROOT
 from kitshot.platform.locking import LockBusy, file_lock
 from kitshot.platform.portrait_plugin import (
-    AFFECTED_BUILD,
     PLUGIN_PATH,
     FileId,
     GameObservation,
     PortraitPluginDetector,
     UnsafePath,
     checked_stat,
+)
+from kitshot.platform.portrait_plugin_evidence import (
+    ProbeResult,
+    clear_result,
+    current_combination,
+    read_result,
 )
 from kitshot.platform.portrait_plugin_files import (
     MAX_DLL_BYTES,
@@ -30,13 +37,21 @@ from kitshot.platform.portrait_plugin_files import (
     mutation_file,
 )
 from kitshot.platform.portrait_plugin_windows import UnsafeHandle, game_process_state
-from kitshot.setup.portrait_plugin_payload import PortraitPluginPayload, load_payload
+from kitshot.setup import portrait_plugin_payload
+from kitshot.setup.portrait_plugin_payload import (
+    PROBE_LOADER,
+    PortraitPluginPayload,
+    load_payload,
+    probe_revision,
+)
 from kitshot.setup.portrait_plugin_records import (
     VERSION,
+    Consent,
     DllIdentity,
     Journal,
     Receipt,
     RecordPaths,
+    read_consent,
     read_journal,
     read_receipt,
     write_record,
@@ -69,6 +84,10 @@ class PluginStatus:
     actions: tuple[str, ...] = ()
     reasons: tuple[str, ...] = ()
     show_loader_guide: bool = False
+    probe: ProbeResult | None = None
+    scope: str = ""
+    auto_update: bool = False
+    can_recheck: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,6 +113,7 @@ class PluginPreview:
     rollback_sha256: str | None = None
     rollback_size: int | None = None
     preserved_staging: Path | None = None
+    other_installation: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,6 +129,7 @@ class _Inspection:
     staged: FileEvidence | None = None
     rollback: FileEvidence | None = None
     stage_unreadable: bool = False
+    consent: Consent | None = None
 
 
 @dataclass(frozen=True)
@@ -151,21 +172,37 @@ def _version(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
+def _pinned_loader(game: GameObservation) -> bool:
+    if not game.root or game.loader_version != PROBE_LOADER or game.loader != "ready":
+        return False
+    try:
+        assembly = inspect_file(game.root / "BepInEx/core/BepInEx.Unity.IL2CPP.dll")
+    except OSError:
+        return False
+    return assembly is not None and assembly.sha256 == portrait_plugin_payload.PROBE_LOADER_SHA
+
+
 def _compatibility(
     game: GameObservation,
     payload: PortraitPluginPayload | None,
 ) -> tuple[bool, bool]:
-    rows = (
-        tuple(
-            row
-            for row in payload.tested
-            if (row.fm_build, row.storefront, row.arch) == (game.build, game.storefront, game.arch)
-        )
-        if payload is not None
-        else ()
+    if payload is None or not game.build or not game.build.startswith("27.") or game.reasons:
+        return False, False
+    revision = probe_revision(payload.version)
+    rows = tuple(
+        row
+        for row in payload.tested
+        if (row.storefront, row.arch) == (game.storefront, game.arch)
+        and (row.fm_build == game.build or revision)
     )
+    if not rows:
+        return False, False
     observed = game.loader_version
-    return bool(rows) and not game.reasons, observed is not None and any(
+    if revision:
+        return True, all(
+            row.loader_version == PROBE_LOADER for row in payload.tested
+        ) and _pinned_loader(game)
+    return True, observed is not None and any(
         row.loader_version == observed or row.loader_version == observed.split("+", 1)[0]
         for row in rows
     )
@@ -219,12 +256,24 @@ class PortraitPluginService:
         load_bundle: Callable[[], PortraitPluginPayload | None] = load_payload,
         process_state: Callable[[], str] = game_process_state,
         clock: Callable[[], float] = time.monotonic,
+        local_app_data: Path | None = None,
     ) -> None:
         self.data_dir = data_dir.absolute()
         self.detector = detector or PortraitPluginDetector()
         self.load_bundle = load_bundle
         self.process_state = process_state
         self.clock = clock
+        self.local_app_data = local_app_data
+        # The private launcher rotates snapshots. Only its installation root is stable.
+        personal = os.environ.get("KITSHOT_PERSONAL_INSTALLATION")
+        edition = "personal" if personal else "standard"
+        installation = os.path.normcase(personal or str(PROJECT_ROOT))
+        self.owner = hashlib.sha256(
+            repr((edition, installation, os.path.normcase(str(self.data_dir)))).encode()
+        ).hexdigest()
+        self._stopping = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._scope_nonce = uuid.uuid4().hex
         self._plans: dict[str, _Plan] = {}
         self._plans_lock = threading.Lock()
 
@@ -232,7 +281,7 @@ class PortraitPluginService:
         try:
             payload = self.load_bundle()
             return payload if _offer(payload) is not None else None
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
             return None
 
     def _process_reason(self) -> str | None:
@@ -244,12 +293,196 @@ class PortraitPluginService:
             return "game_running"
         return None if state == "closed" else "process_unknown"
 
+    @staticmethod
+    def _matching_quarantine(
+        inspected: _Inspection, probe: ProbeResult | None = None
+    ) -> set[tuple[str, str]]:
+        consent = inspected.consent
+        if not consent or not consent.quarantine:
+            return set()
+        matches = set()
+        digests = {item.sha256 for item in (inspected.target, inspected.offered) if item}
+        for digest in digests.intersection(dll for dll, _ in consent.quarantine):
+            # The status fragment has already verified the installed fingerprint.
+            # An explicit reset must revalidate it under the mutation lock.
+            key = (
+                probe.combination
+                if probe
+                and probe.combination
+                and inspected.target
+                and inspected.target.sha256 == digest
+                else current_combination(inspected.game, digest)
+            )
+            if key and (digest, key) in consent.quarantine:
+                matches.add((digest, key))
+        return matches
+
     def status(
         self,
         manual_root: str | Path | None = None,
         configured_root: Path | None = None,
     ) -> PluginStatus:
-        return self._inspect(manual_root, configured_root, self._payload()).status
+        inspected = self._inspect(manual_root, configured_root, self._payload())
+        status = replace(inspected.status, scope=self._scope(inspected))
+        if not status.installed_version or inspected.journal:
+            return status
+        assert inspected.target and inspected.paths
+        if not probe_revision(status.installed_version):
+            probe = ProbeResult("legacy")
+        else:
+            probe = read_result(inspected.game, inspected.target.sha256, self.local_app_data)
+        quarantined = self._matching_quarantine(inspected, probe)
+        return replace(
+            status,
+            probe=probe,
+            reasons=(*status.reasons, "quarantined") if quarantined else status.reasons,
+            can_recheck=bool(status.scope)
+            and (probe.state != "legacy" or bool(quarantined))
+            and "uninstall" in status.actions,
+        )
+
+    @staticmethod
+    def _interrupted(inspected: _Inspection) -> bool:
+        return bool(
+            inspected.consent
+            and inspected.journal
+            and inspected.status.plugin == "interrupted"
+            and inspected.journal.automatic == inspected.consent.token
+        )
+
+    def _scope(self, inspected: _Inspection) -> str:
+        # Only a displayed, still-owned installation may receive a preference or reset.
+        if (
+            "other_installation" in inspected.status.reasons
+            or (
+                not inspected.status.auto_update
+                and not self._interrupted(inspected)
+                and (not inspected.status.installed_version or inspected.journal)
+            )
+            or self.detector.host() != "windows"
+            or "unsupported_filesystem" in inspected.game.reasons
+        ):
+            return ""
+        token = (self._scope_nonce, inspected.receipt, inspected.consent)
+        return hashlib.sha256(repr(token).encode()).hexdigest()
+
+    def _set_auto_update(self, inspected: _Inspection, enabled: bool) -> None:
+        paths, game, directory = inspected.paths, inspected.game, inspected.directory
+        assert paths and game.root and game.root_id
+        consent = inspected.consent
+        if enabled and not self._interrupted(inspected):
+            if not directory:
+                raise PluginError("ineligible")
+            # Claim a pre-upgrade receipt for this edition only on explicit enrollment.
+            receipt = read_receipt(paths.receipt, game.root, game.root_id)
+            if (
+                not receipt
+                or receipt.owner not in ("", self.owner)
+                or not receipt.owns(inspect_file(game.root / PLUGIN_PATH))
+            ):
+                raise PluginError("conflict")
+            if not receipt.owner:
+                write_record(paths.receipt, replace(receipt, owner=self.owner))
+            if not consent or consent.directory_id != directory:
+                consent = Consent(
+                    str(game.root), game.root_id, directory, self.owner, uuid.uuid4().hex, True
+                )
+        if consent:
+            interrupted = self._interrupted(inspected)
+            # A resumed transaction still needs its token and backup to validate
+            # partial staging. A new enrollment cannot revive the former trial.
+            policy = (
+                replace(consent, trial_combination="")
+                if interrupted
+                else replace(consent.without_trial(), token=uuid.uuid4().hex)
+            )
+            write_record(paths.consent, replace(policy, enabled=enabled))
+            if not interrupted:
+                paths.clear_backup(consent.previous)
+            self._scope_nonce = uuid.uuid4().hex
+
+    def reconcile(self) -> None:
+        """One safe launch or FM exit. Ordinary display and app updates never call this."""
+        from kitshot.setup.portrait_plugin_updates import reconcile
+
+        reconcile(self)
+
+    def start(self, interval: float = 5.0) -> None:
+        from kitshot.setup.portrait_plugin_updates import watch
+
+        if self.detector.host() != "windows" or self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=watch, args=(self, interval), daemon=True, name="portrait-plugin"
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        if self._stopping.is_set():
+            return
+        self._stopping.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+    def local_action(
+        self,
+        action: str,
+        scope: str,
+        *,
+        manual_root: str | Path | None = None,
+        configured_root: Path | None = None,
+    ) -> None:
+        """Act only on the current selection. A form cannot supply a target path."""
+        selected = self._inspect(manual_root, configured_root, self._payload())
+        paths = selected.paths
+        root = selected.game.root
+        if not scope or scope != self._scope(selected) or not paths or not root:
+            raise PluginError("stale_preview")
+        try:
+            with locked_directories(paths.lock.parent):
+                try:
+                    checked_stat(paths.lock, single_link=True)
+                except FileNotFoundError:
+                    pass
+                with file_lock(paths.lock, blocking=False):
+                    current = self._inspect(manual_root, configured_root, self._payload())
+                    if paths != current.paths or scope != self._scope(current):
+                        raise PluginError("stale_preview")
+                    if action == "recheck":
+                        matches = self._matching_quarantine(current)
+                        if (
+                            current.journal
+                            or not current.status.installed_version
+                            or not (matches or probe_revision(current.status.installed_version))
+                        ):
+                            raise PluginError("ineligible")
+                        consent = current.consent
+                        if consent and consent.trial and current.target:
+                            # Reset must not erase a verified success and thereby
+                            # extend rollback eligibility to a later failure.
+                            self._check_process()
+                            result = read_result(
+                                current.game, current.target.sha256, self.local_app_data
+                            )
+                            if result.state == "assigned":
+                                self._check_process()
+                                write_record(paths.consent, consent.without_trial())
+                                paths.clear_backup(consent.previous)
+                                consent = consent.without_trial()
+                        clear_result(root, self.local_app_data, self._check_process)
+                        if consent and matches:
+                            remaining = tuple(
+                                pair for pair in consent.quarantine if pair not in matches
+                            )
+                            write_record(paths.consent, replace(consent, quarantine=remaining))
+                    elif action == "disable" and current.status.auto_update:
+                        self._set_auto_update(current, False)
+                    elif action == "enable" and not current.status.auto_update:
+                        self._set_auto_update(current, True)
+                    else:
+                        raise PluginError("ineligible")
+        except (LockBusy, OSError, KeyError, TypeError, ValueError) as exc:
+            raise _error(exc) from exc
 
     def _inspect(
         self,
@@ -263,9 +496,11 @@ class PortraitPluginService:
         supported, loader_tested = _compatibility(game, payload)
         if payload is None:
             reasons.append("payload_unavailable")
-        if game.build is not None and (
-            (payload is None and game.build != AFFECTED_BUILD)
-            or (payload is not None and all(row.fm_build != game.build for row in payload.tested))
+        if (
+            payload
+            and not probe_revision(payload.version)
+            and game.build
+            and all(row.fm_build != game.build for row in payload.tested)
         ):
             reasons.append("build_untested")
         if game.loader != "ready":
@@ -294,6 +529,9 @@ class PortraitPluginService:
             actual = inspect_file(target)
             receipt = read_receipt(paths.receipt, root, game.root_id)
             journal = read_journal(paths.journal, root, game.root_id)
+            other_installation = any(
+                item and item.owner not in ("", self.owner) for item in (receipt, journal)
+            )
             rollback = (
                 inspect_file(journal.rollback) if journal is not None and journal.rollback else None
             )
@@ -301,6 +539,18 @@ class PortraitPluginService:
             reason = "unsafe_path" if isinstance(exc, UnsafePath) else "local_state_unavailable"
             return _Inspection(game, replace(status, plugin="conflict", reasons=(*reasons, reason)))
 
+        try:
+            consent = read_consent(paths.consent)
+            if consent and (
+                other_installation
+                or consent.owner != self.owner
+                or Path(consent.root) != root
+                or consent.root_id != game.root_id
+            ):
+                consent = None
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            consent = None
+            reasons.append("local_state_unavailable")
         staged = None
         stage_unreadable = False
         if journal is not None and journal.staging is not None:
@@ -347,6 +597,13 @@ class PortraitPluginService:
                 plugin = "update_available"
                 if available:
                     actions = ("update", "uninstall")
+        if other_installation and plugin != "conflict":
+            # A moved Kitshot folder can still prove the file's identity. It cannot
+            # assume the former installation's consent or replace its DLL.
+            reasons.append("other_installation")
+            actions = ("uninstall",) if "uninstall" in actions else ()
+            if plugin == "update_available":
+                plugin = "owned"
         if self.detector.host() != "windows" or "unsupported_filesystem" in game.reasons:
             actions = ()
         elif reason := self._process_reason():
@@ -355,6 +612,7 @@ class PortraitPluginService:
         status = replace(
             status,
             plugin=plugin,
+            auto_update=bool(consent and consent.enabled),
             installed_version=installed,
             actions=actions,
             reasons=tuple(dict.fromkeys(reasons)),
@@ -371,6 +629,7 @@ class PortraitPluginService:
             staged,
             rollback,
             stage_unreadable,
+            consent,
         )
 
     def preview(
@@ -399,6 +658,7 @@ class PortraitPluginService:
             uuid.uuid4().hex,
             inspected.receipt,
             inspected.offered if action != "uninstall" else None,
+            owner=self.owner,
         )
         if inspected.journal is None:
             try:
@@ -469,6 +729,7 @@ class PortraitPluginService:
             rollback_sha256=parked.sha256 if parked else None,
             rollback_size=parked.size if parked else None,
             preserved_staging=preserved_staging,
+            other_installation="other_installation" in status.reasons,
         )
         now = self.clock()
         with self._plans_lock:
@@ -478,11 +739,13 @@ class PortraitPluginService:
             self._plans[result.id] = _Plan(result, inspected, operation, now + _PREVIEW_SECONDS)
         return result
 
-    def confirm(self, preview_id: str) -> PluginStatus:
+    def confirm(self, preview_id: str, *, auto_update: bool = False) -> PluginStatus:
         with self._plans_lock:
             plan = self._plans.pop(preview_id, None)
         if plan is None or self.clock() >= plan.expires:
             raise PluginError("stale_preview")
+        if auto_update and plan.preview.action != "install":
+            raise PluginError("ineligible")
         old = plan.inspection
         paths = old.paths
         assert paths is not None
@@ -516,14 +779,45 @@ class PortraitPluginService:
                         raise PluginError("unsafe_path")
                     if actual != old or plan.preview.action not in actual.status.actions:
                         raise PluginError("stale_preview")
+                    # A human confirmation supersedes even an interrupted automatic
+                    # operation. Persist manual intent before touching the target. A
+                    # crash at any subsequent step now requires a fresh confirmation.
+                    operation = replace(plan.operation, automatic="")
                     if old.journal is None:
-                        self._check_siblings_absent(plan.operation)
-                        write_record(paths.journal, plan.operation)
-                    if plan.preview.mode == "discard_update":
-                        self._discard_update(paths, plan.operation, old)
+                        self._check_siblings_absent(operation)
+                    if old.journal != operation:
+                        write_record(paths.journal, operation)
+                    # The manual journal blocks automatic recovery even if cleanup
+                    # is interrupted before the policy write.
+                    if actual.consent:
+                        paths.clear_backup(actual.consent.previous)
+                    retired = None
+                    if plan.preview.action == "update":
+                        if actual.consent and actual.consent.trial:
+                            write_record(paths.consent, actual.consent.without_trial())
+                        elif "local_state_unavailable" in actual.status.reasons:
+                            # An unreadable policy cannot confer permission later.
+                            # Retire it just as we do on manual reinstall.
+                            paths.consent.unlink(missing_ok=True)
                     else:
-                        self._apply(paths, plan.operation, old, payload)
-        except (LockBusy, OSError, PluginError) as exc:
+                        # Reinstall never inherits permission. Retain only known bad
+                        # pairs for this owner so a fresh opt-in cannot retry them.
+                        if actual.consent and actual.consent.quarantine:
+                            retired = replace(
+                                actual.consent.without_trial(),
+                                enabled=False,
+                                token=uuid.uuid4().hex,
+                            )
+                            write_record(paths.consent, retired)
+                        else:
+                            paths.consent.unlink(missing_ok=True)
+                    if plan.preview.mode == "discard_update":
+                        self._discard_update(paths, operation, old)
+                    else:
+                        self._apply(paths, operation, old, payload)
+                    if auto_update:
+                        self._set_auto_update(replace(actual, consent=retired), True)
+        except (LockBusy, OSError, PluginError, ValueError, KeyError, TypeError) as exc:
             if isinstance(exc, PluginError):
                 raise
             raise _error(exc) from exc
@@ -587,6 +881,7 @@ class PortraitPluginService:
         operation: Journal,
         staged: FileEvidence | None,
         payload: PortraitPluginPayload,
+        guard: Callable[[], None] | None = None,
     ) -> Journal:
         stage = operation.staging
         offered = operation.offered
@@ -601,9 +896,13 @@ class PortraitPluginService:
                 ):
                     raise PluginError("conflict")
                 partial.remove()
+        if guard:
+            guard()
         with mutation_file(stage, create=True) as file:
             begun = replace(operation, staged_id=file.identity)
             write_record(paths.journal, begun)
+            if guard:
+                guard()
             file.preserve()
             file.write(payload.data)
             if not offered.matches(file.evidence()):
@@ -657,12 +956,13 @@ class PortraitPluginService:
             staged.remove()
         paths.journal.unlink()
 
-    def _place(self, operation: Journal) -> None:
+    def _place(self, operation: Journal, guard: Callable[[], None] | None = None) -> None:
+        check = guard or self._check_process
         stage = operation.staging
         rollback = operation.rollback
         after = operation.expected_receipt
         assert stage is not None and after is not None
-        self._check_process()
+        check()
         with mutation_file(stage) as staged:
             if not after.owns(staged.evidence()):
                 raise PluginError("conflict")
@@ -680,13 +980,14 @@ class PortraitPluginService:
             with mutation_file(operation.target) as target:
                 if not previous.owns(target.evidence()):
                     raise PluginError("conflict")
-                self._check_process()
+                check()
                 target.rename(rollback)
                 try:
-                    self._check_process()
+                    check()
                     staged.rename(operation.target)
                 except OSError:
                     # No-replace restoration preserves any concurrently created replacement.
+                    check()
                     if inspect_file(operation.target) is None:
                         target.rename(operation.target)
                     raise

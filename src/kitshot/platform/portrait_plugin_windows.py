@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ctypes as ct
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from ctypes import wintypes as win
 from functools import cache
@@ -327,3 +327,83 @@ def _set_file(handle: int, information_class: int, value) -> None:
     )
     if not set_info(handle, information_class, ct.byref(value), ct.sizeof(value)):
         raise ct.WinError(ct.get_last_error())
+
+
+def read_shared(path: Path, size: int) -> bytes:
+    """Read a bounded result without preventing atomic replacement by the FM process."""
+    with _native_handle(path, 0x80000000, 7, 3) as handle:
+        read = _signature(
+            _library("kernel32"),
+            "ReadFile",
+            win.BOOL,
+            win.HANDLE,
+            win.LPVOID,
+            win.DWORD,
+            ct.POINTER(win.DWORD),
+            win.LPVOID,
+        )
+        buffer = ct.create_string_buffer(size)
+        count = win.DWORD()
+        if not read(handle, buffer, size, ct.byref(count), None):
+            raise ct.WinError(ct.get_last_error())
+        return buffer.raw[: count.value]
+
+
+def live_game(pid: int, executable: Path, written: int) -> bool:
+    """Verify the image and start time on one still-live process handle (PID reuse)."""
+    if os.name != "nt":
+        return False
+    kernel = _library("kernel32")
+    open_process = _signature(kernel, "OpenProcess", win.HANDLE, win.DWORD, win.BOOL, win.DWORD)
+    image = _signature(
+        kernel,
+        "QueryFullProcessImageNameW",
+        win.BOOL,
+        win.HANDLE,
+        win.DWORD,
+        win.LPWSTR,
+        ct.POINTER(win.DWORD),
+    )
+    times = _signature(
+        kernel, "GetProcessTimes", win.BOOL, win.HANDLE, *([ct.POINTER(win.FILETIME)] * 4)
+    )
+    wait = _signature(kernel, "WaitForSingleObject", win.DWORD, win.HANDLE, win.DWORD)
+    close = _signature(kernel, "CloseHandle", win.BOOL, win.HANDLE)
+    process = open_process(0x101000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+    if not process:
+        return False
+    try:
+        path = ct.create_unicode_buffer(32768)
+        length = win.DWORD(len(path))
+        created, exited, system, user = (win.FILETIME() for _ in range(4))
+        if not image(process, 0, path, ct.byref(length)) or Path(path.value) != executable:
+            return False
+        if not times(
+            process, ct.byref(created), ct.byref(exited), ct.byref(system), ct.byref(user)
+        ):
+            return False
+        start = (created.dwHighDateTime << 32) + created.dwLowDateTime
+        return start <= written and wait(process, 0) == 258  # WAIT_TIMEOUT
+    finally:
+        close(process)
+
+
+@contextmanager
+def exclusive_checkpoint(path: Path, *, create: bool) -> Iterator[Callable[[], None]]:
+    """Pin the writer lock exclusively until public evidence has been invalidated."""
+    access = 0xC0000000 | (0x10000 if create else 0)
+    with _native_handle(path, access, 0, 1 if create else 3, delete_on_close=create) as handle:
+        # FILE_STANDARD_INFO starts with two LARGE_INTEGERs and NumberOfLinks.
+        info = (win.DWORD * 6)()
+        check = _signature(
+            _library("kernel32"),
+            "GetFileInformationByHandleEx",
+            win.BOOL,
+            win.HANDLE,
+            ct.c_int,
+            win.LPVOID,
+            win.DWORD,
+        )
+        if not check(handle, 1, ct.byref(info), ct.sizeof(info)) or (not create and info[4] != 1):
+            raise UnsafeHandle(str(path))
+        yield lambda: _set_file(handle, 6, ct.c_longlong(0))  # FileEndOfFileInfo

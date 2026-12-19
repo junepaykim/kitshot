@@ -1321,7 +1321,7 @@ def test_manager_preview_is_the_exact_renderer_input(
         ("27.2.0.2531741", "absent", "affected"),
         ("27.2.0.2531741", "current", "affected"),
         ("27.2.0.2531741", "update_available", "affected"),
-        ("27.3.0.2540000", "owned", "unverified"),
+        ("27.3.0.2540000", "owned", "local"),
     ],
 )
 def test_manager_distinguishes_published_pack_and_installed_dll(
@@ -1562,3 +1562,53 @@ def test_slow_status_leaves_manager_routes_available_and_drops_old_publication(w
         assert slow.result(5).status_code == 409
         assert c.get(link).status_code == 409 and len(calls) == 1
         assert "data-plugin-read" not in c.get(PAGE).text
+
+
+@pytest.mark.parametrize("language", ["en", "ko"])
+def test_portrait_plugin_same_local_results_in_settings_and_manager(world, language):
+    from kitshot.platform.portrait_plugin_evidence import ProbeResult
+    from kitshot.setup.portrait_plugin import PluginStatus
+
+    class Plugin:
+        def status(self, **kwargs):
+            return PluginStatus(
+                Path("FM"),
+                "manual",
+                "27.2.1.2536568",
+                "steam",
+                "ready",
+                plugin="current",
+                installed_version="1.1.0",
+                probe=self.probe,
+            )
+
+    plugin = Plugin()
+    world.publish(world.image(1, current=True))
+    t = Translator(language)
+    headers = KOREAN_WINDOWS if language == "ko" else {}
+    with client_for(world.config, world.settings.paths.db_path, portrait_plugin=plugin) as client:
+        shell = client.get(PAGE, headers=headers).text
+        for state, stage, repair in (
+            ("pending", "", ""),
+            ("checking", "assign.widget", ""),
+            ("assigned", "binding.assigned", ""),
+            ("incompatible", "hook.platform", "platform"),
+            ("incompatible", "interop.stale-cache", "cache"),
+            ("failed", "session.interrupted", "interrupted"),
+            ("failed", "assign.widget-rejected", "retry"),
+            ("storage", "", ""),
+            ("identity", "", ""),
+            ("legacy", "", ""),
+            ("cache", "", ""),
+        ):
+            plugin.probe = ProbeResult(state, stage)
+            system = client.get("/settings/portrait-plugin/status", headers=headers).text
+            profile = checked_guidance(client, shell, headers)
+            assert t("portrait_plugin.state." + state) in profile.split("</summary>")[0]
+            for page in (system, profile):
+                for key in ("portrait_plugin.state." + state, "portrait_plugin.probe." + state):
+                    assert t.has(key) and t(key) in page
+                assert (t("portrait_plugin.state.assigned") in page) == (state == "assigned")
+                assert t("portrait_plugin.reason.build_untested") not in page
+                if repair:
+                    assert stage in page and t("portrait_plugin.repair." + repair) in page
