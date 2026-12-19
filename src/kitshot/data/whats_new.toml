@@ -7,11 +7,23 @@
 version = "0.6.3"
 
 [release.en]
+changed = [
+  "Prepared support for checking manager portrait compatibility locally after FM27 patches and for optional plugin updates after the game closes.",
+]
+notes = [
+  "The manager portrait plugin DLL is not included in this installer.",
+]
 fixed = [
   "Fixed missing names, birth dates and appearance details for some players in FM 27.2.1 saves.",
 ]
 
 [release.ko]
+changed = [
+  "FM27 패치 후 내 감독 사진 플러그인의 호환성을 PC에서 확인하고 게임 종료 후 자동 업데이트를 선택할 수 있도록 준비",
+]
+notes = [
+  "이번 설치 파일에는 내 감독 사진 플러그인 DLL이 포함되지 않습니다.",
+]
 fixed = [
   "FM 27.2.1 세이브에서 일부 선수의 이름, 생년월일, 외모 정보가 누락되는 문제 수정",
 ]
