@@ -725,14 +725,14 @@ wheels = [
 
 [[package]]
 name = "fmsave"
-version = "0.18.6"
+version = "0.20.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14' or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1101') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1102') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1102') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1200' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1200' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1201' and extra == 'group-7-kitshot-gpu')" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/21/40/98b0bf26a32530d5a9030d3346970de8b8aa425c0db23102bb35bf700a64/fmsave-0.18.6.tar.gz", hash = "sha256:6245a71f345604b314a444de482a356a6c68ad9eddce709eef456ad4fae745cf", size = 546715, upload-time = "2026-12-15T16:29:48.042Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/06/a6/b534973e06bcb17f08383ac9dc13d3d51987c689dcfca4a098c59c7fc338/fmsave-0.20.0.tar.gz", hash = "sha256:f411e9298052f6e3a2c926b9b45fa092518b2488eaafcb4060862d3a6aced967", size = 549464, upload-time = "2026-12-18T21:17:16.79Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c4/22/932ec7940b3928ae9d37ec6b804e325b7304515bf48baba18be199f4888d/fmsave-0.18.6-py3-none-any.whl", hash = "sha256:2da42a9c7654843b258dd0059abc0ed00a9f13f3ab2dcb7ede2c5a8efdf7619d", size = 596892, upload-time = "2026-12-15T16:29:46.557Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/99/358f9d72b46218068d7657520bb011a1e6e2cd5245bc7f21bf292f9770a5/fmsave-0.20.0-py3-none-any.whl", hash = "sha256:edec8cf0b5d2e37ea2e64e2df10790c51a08bb1607a20cc5af976dc66dfc99e1", size = 599714, upload-time = "2026-12-18T21:17:15.258Z" },
 ]
 
 [[package]]
@@ -909,7 +909,7 @@ wheels = [
 
 [[package]]
 name = "kitshot"
-version = "0.6.2"
+version = "0.6.3"
 source = { editable = "." }
 dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14' or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1101') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1102') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1100' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1102') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1101' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-amd-gfx1200') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1102' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1200' and extra == 'group-7-kitshot-amd-gfx1201') or (extra == 'group-7-kitshot-amd-gfx1200' and extra == 'group-7-kitshot-gpu') or (extra == 'group-7-kitshot-amd-gfx1201' and extra == 'group-7-kitshot-gpu')" },
@@ -1046,7 +1046,7 @@ native = [
 requires-dist = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'", specifier = ">=1.8" },
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "fmsave", specifier = "==0.18.6" },
+    { name = "fmsave", specifier = "==0.20.0" },
     { name = "jinja2", specifier = ">=3.1" },
     { name = "pillow", specifier = ">=10" },
     { name = "python-multipart", specifier = ">=0.0.9" },

@@ -32,6 +32,8 @@ def _stadium_bytes(row_bytes: int, *, duplicate: bool = False, terminated: bool 
         pack_into("<III", row, 0, ordinal, uid, uid)
         pack_into("<HH", row, 38, 1050, 680)
         pack_into("<HHHH", row, 67 + shift, 1000, 640, 1150, 750)
+        if row_bytes == 184:
+            row[79] = 1  # Full row, including the optional 66-byte block.
         if inline:
             row[156 + shift] = 16
             pack_into("<I", row, 158 + shift, len(name))
@@ -111,7 +113,7 @@ def test_malformed_stadium_data_remains_an_error(
 
 def test_missing_closing_header_leaves_the_stadium_table_incomplete() -> None:
     db = _stadium_bytes(184, terminated=False)
-    index = read_stadium_index(db, find_stadium_layout(4000, BUILD), "synthetic.fm")
+    index = read_stadium_index(db, find_stadium_layout(4000, BUILD).layout, "synthetic.fm")
     assert dict(index.uid_by_ordinal) == dict(enumerate(STADIUM_IDS[:-1]))
     assert not index.reached_table_end
 
@@ -119,7 +121,7 @@ def test_missing_closing_header_leaves_the_stadium_table_incomplete() -> None:
 def test_mismatched_closing_uid_leaves_the_last_ground_unconfirmed() -> None:
     db = bytearray(_stadium_bytes(184))
     pack_into("<I", db, db.index(b"next table") - 4, 500)
-    index = read_stadium_index(bytes(db), find_stadium_layout(4000, BUILD), "synthetic.fm")
+    index = read_stadium_index(bytes(db), find_stadium_layout(4000, BUILD).layout, "synthetic.fm")
     assert dict(index.uid_by_ordinal) == dict(enumerate(STADIUM_IDS[:-1]))
     assert not index.reached_table_end
 
@@ -130,15 +132,18 @@ def test_invalid_following_boundary_ends_the_stadium_walk(word_offset: int, valu
     # Corrupt the boundary after the inline name, past the locator's required prefix.
     next_row = len(b"header") + 13 * 184 + 4 + len(b"Club Ground")
     pack_into("<I", db, next_row + word_offset, value)
-    index = read_stadium_index(bytes(db), find_stadium_layout(4000, BUILD), "synthetic.fm")
+    index = read_stadium_index(bytes(db), find_stadium_layout(4000, BUILD).layout, "synthetic.fm")
     assert dict(index.uid_by_ordinal) == dict(enumerate(STADIUM_IDS[:12]))
     assert not index.reached_table_end
 
 
-def test_new_stadium_layout_does_not_change_the_shared_schema_fallback() -> None:
-    assert find_stadium_layout(4000, BUILD).row_bytes == 184
-    assert find_stadium_layout(4000, "27.2.1+2536569").row_bytes == 181
-    assert find_stadium_layout(4000, "27.2.0+2531742").row_bytes == 181
+def test_stadium_layout_reuses_only_matching_minor_hotfixes() -> None:
+    exact = find_stadium_layout(4000, BUILD)
+    assert exact.exact and exact.layout.row_bytes == 184
+    for build in ("27.2.1+2536569", "27.2.0+2531742"):
+        match = find_stadium_layout(4000, build)
+        assert match.same_minor_hotfix and match.layout.row_bytes == 184
+    assert find_stadium_layout(4000, "27.3.0+2536570").layout.row_bytes == 181
 
 
 def test_another_schema_still_raises_the_unverified_layout_notice() -> None:

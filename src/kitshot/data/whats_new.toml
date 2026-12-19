@@ -4,6 +4,19 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "0.6.3"
+
+[release.en]
+fixed = [
+  "Fixed missing names, birth dates and appearance details for some players in FM 27.2.1 saves.",
+]
+
+[release.ko]
+fixed = [
+  "FM 27.2.1 세이브에서 일부 선수의 이름, 생년월일, 외모 정보가 누락되는 문제 수정",
+]
+
+[[release]]
 version = "0.6.2"
 
 [release.en]
