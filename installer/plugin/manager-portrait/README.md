@@ -1,13 +1,18 @@
 # Kitshot Manager Portrait
 
 This isolated BepInEx IL2CPP plugin applies FM's winning local 2D portrait to a
-human manager in the shared PersonPicture widget. Candidate 1.1.0 checks Windows
+human manager in the shared PersonPicture widget. Version 1.1.0 checks Windows
 x64 Steam FM27 and BepInEx 6.0.0-be.793. A later FM27 patch can use the same
 DLL if its generated and native interop and the live portrait binding pass
 the checks below. Local success is specific to the installation and the exact
-game, loader and plugin bytes. The distribution record remains unqualified
-pending separate Windows in-game acceptance and release qualification.
+game, loader and plugin bytes. The Standard distribution
+includes version 1.1.0 for optional installation.
 
+The manifest's tested builds refer to read-only generated interop and loader
+checks on Steam 27.2.0.2531741 and 27.2.1.2536568. The pinned build reproduced
+the same DLL twice and passed the offline fixtures. The user confirmed working in-game portraits and
+approved bundling 1.1.0. The visual report did not identify the loaded DLL
+by hash. The build-specific checks above cover the managed surface and loader.
 
 ## Reproduce the candidate
 

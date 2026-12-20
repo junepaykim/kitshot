@@ -1,0 +1,23 @@
+{
+  "id": "kitshot.managerportrait",
+  "version": "1.1.0",
+  "destination": "BepInEx/plugins/Kitshot.ManagerPortrait.dll",
+  "byte_length": 86016,
+  "sha256": "2b15f5b14b43de9eb87f0587f61ec8af48d5244d2aa515ed349a46ffb2524f98",
+  "tested": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "storefront": "steam",
+      "fm_build": "27.2.0.2531741",
+      "loader_version": "6.0.0-be.793+dbc82f05b8ea34833de5b6a723eb60dd8398e0b1"
+    },
+    {
+      "os": "windows",
+      "arch": "x64",
+      "storefront": "steam",
+      "fm_build": "27.2.1.2536568",
+      "loader_version": "6.0.0-be.793+dbc82f05b8ea34833de5b6a723eb60dd8398e0b1"
+    }
+  ]
+}

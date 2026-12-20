@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import runpy
@@ -153,12 +154,72 @@ def test_staged_update_and_wheel_resources(tmp_path: Path) -> None:
     (source / RECORD).write_text(json.dumps(decision))
     with pytest.raises(ValueError, match="rebuilt"):
         check(source, stage, wheel, other, archive)
+    with pytest.raises(ValueError, match="independent plugin rebuild"):
+        check(source, stage, wheel, None, archive)
+    (stage / APP_PATH / DLL_NAME).write_bytes(pkg.data[:-1] + b"!")
+    with pytest.raises(ValueError, match="invalid manager portrait DLL"):
+        check(source, stage, wheel, source_pair / DLL_NAME, archive)
     (stage / APP_PATH / DLL_NAME).unlink()
     with pytest.raises(ValueError):
         check(source, stage, wheel, source_pair / DLL_NAME, archive)
     (source / RECORD).write_text('{"qualified_version":null}')
     with pytest.raises(ValueError, match="unqualified"):
         check(source, stage, wheel, None, archive)
+
+
+def test_app_update_leaves_owned_plugin_for_explicit_update(tmp_path, monkeypatch):
+    pin_synthetic_loader(monkeypatch)
+    fm = FmFixture.create(tmp_path)
+    fm.set_loader()
+    installed = tmp_path / "installed"
+    old = read_payload(write_pair(installed, "1.1.0"))
+    (installed / "pyproject.toml").write_text('[project]\nversion = "1.2.0"\n')
+    app = PortraitPluginService(
+        installed / "data",
+        detector=fm.detector(),
+        load_bundle=lambda: read_payload(installed / APP_PATH),
+        process_state=lambda: "closed",
+        local_app_data=tmp_path / "local",
+    )
+    app.confirm(app.preview("install", configured_root=fm.root).id, auto_update=False)
+    assert fm.target.read_bytes() == old.data
+    before = files_under(fm.root)
+
+    source = tmp_path / "source"
+    new = read_payload(qualified_source(source, "1.1.1"))
+    archive = tmp_path / "tagged.zip"
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("tagged/Start.bat", "@echo off")
+        package.writestr("tagged/pyproject.toml", '[project]\nversion = "1.2.1"\n')
+        for name, data in files_under(source).items():
+            package.writestr("tagged/" + name, data)
+
+    fresh = tmp_path / "fresh"
+    stage = runpy.run_path(str(ROOT / "installer/stage.py"))["main"]
+    assert stage(["--archive", str(archive), "--out", str(fresh), "--tag", "v1.2.1"]) == 0
+    assert read_payload(fresh / APP_PATH) == new
+    assert files_under(fm.root) == before
+
+    def fetch(_url, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(archive, path)
+
+    steps = update.Updater(
+        root=installed,
+        fetch=lambda _: [{"tag_name": "v1.2.1"}],
+        fetch_archive=fetch,
+        running=lambda _: False,
+    )
+    output = io.StringIO()
+    assert update.run_update(output, app.data_dir, steps=steps) == update.UPDATED, output.getvalue()
+    assert update.installed_version(installed) == "1.2.1"
+    assert read_payload(installed / APP_PATH) == new
+    assert files_under(fm.root) == before
+    preview = app.preview("update")
+    assert preview.current_sha256 == old.sha256 and preview.offered_sha256 == new.sha256
+    assert files_under(fm.root) == before
+    assert app.confirm(preview.id).installed_version == new.version
+    assert files_under(fm.root) == {**before, DESTINATION: new.data}
 
 
 def test_unqualified_release_still_ships_the_app_and_rejects_stray_dlls(tmp_path: Path) -> None:
@@ -238,8 +299,6 @@ def test_probe_install_with_validated_payload(tmp_path, monkeypatch, version):
 
 @pytest.mark.parametrize("fault", ["absent", "tampered", "downgrade", "identity", "decision"])
 def test_invalid_tagged_replacement_preserves_previous_bundle(tmp_path, fault):
-    import io
-
     from kitshot.setup.portrait_plugin_payload import QUALIFICATION_PATH
 
     root = tmp_path / "standard"

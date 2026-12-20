@@ -253,11 +253,11 @@ KITSHOT_TEST_GPU=1 uv run --no-sync pytest tests/opt_in/test_gpu_square.py
 </details>
 
 <details>
-<summary>Experimental C# / IL2CPP manager portrait plugin — not included in v0.6.2</summary>
+<summary>Optional FM27 manager portrait plugin</summary>
 
-An isolated C# BepInEx IL2CPP Harmony plugin explores binding FM27's local 2D portrait onto the human manager's `PersonPicture` widget. Before hooking `FM.UI.ManagerCloseupShotGenerator.SetManagerCloseupImage`, `RuntimeContract.cs` verifies the exact BepInEx loader version and a complete SHA-256 triple (`GameAssembly.dll`, `fm.exe`, `global-metadata.dat`) against registered Steam builds, falling back to vanilla FM on any mismatch. `PortraitBinding.cs` and `RetirementQueue.cs` manage warm/cold texture substitution and weak-reference lease retirement so textures are never freed while still referenced by Unity UI widgets.
+Kitshot bundles version 1.1.0 for offline installation from Settings. You supply BepInEx IL2CPP and choose whether to install the plugin. Automatic plugin updates require separate opt-in.
 
-**Status:** Candidate `1.0.1` is pending stock Windows in-game QA for FM 27.2.1 (`qualified_version: null`) and is **excluded from `v0.6.2` releases**. See [`installer/plugin/manager-portrait/README.md`](installer/plugin/manager-portrait/README.md) for the full contract and build/test steps.
+The plugin checks the local Steam FM27 build, loader, interop and portrait binding before applying a local picture. The [build and QA notes](installer/plugin/manager-portrait/README.md) describe the tested environments and remaining in-game checks.
 
 </details>
 
