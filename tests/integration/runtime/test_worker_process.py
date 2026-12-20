@@ -11,12 +11,13 @@ import logging
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 import pytest
@@ -1994,36 +1995,165 @@ def test_idle_cpu_reaping_retains_worker_lock_and_controls(fake, monkeypatch, co
     assert job_row(fake.db_path, job_id)["status"] == "queued"
 
 
-def test_hung_retirement_poll_reaps_gpu_and_cpu_with_one_budget(fake, monkeypatch):
+RETIREMENT_BUDGET = 0.2
+
+
+def _child_reaped(child: subprocess.Popen[str]) -> bool:
+    return child.returncode is not None and all(
+        stream is None or stream.closed for stream in (child.stdin, child.stdout, child.stderr)
+    )
+
+
+def _exercise_hung_retirement(
+    fake: Fake,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    consumed: float,
+    reset_deadline: bool = False,
+    leak_cpu: bool = False,
+) -> None:
     from kitshot.runtime.companion_process import CompanionChild
 
+    elapsed = 0.0
     job_id = a_job_id(fake.db_path)
-    proxy = fake.proxy(f"cpu:{job_id},idle", drain_timeout=0.2)
+    proxy = fake.proxy(f"cpu:{job_id},idle", drain_timeout=RETIREMENT_BUDGET, clock=lambda: elapsed)
     monkeypatch.setattr(worker_process, "COMPANION_RETRY_DELAYS", (0,))
+    received = tmp_path / "poll-received"
     cpu = proxy._cpu = CompanionChild(
-        [sys.executable, "-c", "import sys, time; sys.stdin.readline(); time.sleep(30)"],
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, time; from pathlib import Path; "
+                "sys.stdin.readline(); Path(sys.argv[1]).touch(); time.sleep(30)"
+            ),
+            str(received),
+        ],
         fake.db_path,
         disconnected=proxy._lost_cpu,
         echo_stderr=False,
     )
     proxy._mirror.retire_ready = True
-    budgets = []
+    gpu_children: list[subprocess.Popen[str]] = []
+    gpu_reaped_before_cpu: list[bool] = []
+    poll_budgets: list[float] = []
+    close_budgets: list[float] = []
+    spawn = proxy._spawn
+    reap = proxy._reap
+    request = cpu.requests.request
     close = cpu.close
 
+    def track_spawn():
+        child = spawn()
+        gpu_children.append(child)
+        return child
+
+    def track_reap(child):
+        nonlocal elapsed
+        code = reap(child)
+        if child is gpu_children[0]:
+            elapsed += consumed / 2
+        return code
+
+    def time_out_poll(method, **args):
+        future = request(method, **args)
+        if method == "poll":
+            result = future.result
+
+            def wait_for_poll(timeout):
+                nonlocal elapsed
+                poll_budgets.append(timeout)
+                # The real child has read the request and will never reply. Split logical
+                # time across this timeout and GPU reaping to exercise one shared deadline.
+                wait_for(received.exists, timeout=5)
+                try:
+                    return result(timeout=0)
+                finally:
+                    elapsed += consumed / 2
+
+            monkeypatch.setattr(future, "result", wait_for_poll)
+        return future
+
     def observe_close(timeout, *, abandon):
-        budgets.append(timeout)
-        # The GPU process that might own an RGB slot was reaped before CPU cleanup.
-        assert proxy.child_pid is None
+        close_budgets.append(timeout)
+        gpu_reaped_before_cpu.append(proxy.child_pid is None and _child_reaped(gpu_children[0]))
+        if leak_cpu:
+            raise TimeoutError("simulated CPU cleanup omission")
         return close(timeout, abandon=abandon)
 
+    monkeypatch.setattr(proxy, "_spawn", track_spawn)
+    monkeypatch.setattr(proxy, "_reap", track_reap)
+    monkeypatch.setattr(cpu.requests, "request", time_out_poll)
     monkeypatch.setattr(cpu, "close", observe_close)
-    proxy.start()
+    if reset_deadline:
+        close_cpu = proxy._close_cpu
+        monkeypatch.setattr(proxy, "_close_cpu", lambda deadline=None: close_cpu())
+
     try:
-        wait_for(lambda: proxy.starts == 2 and proxy.status().state == "idle", timeout=5)
-        assert budgets == [0]
-        assert cpu.process.poll() is not None and proxy._cpu is None
-        assert proxy._cpu_failures == 1 and not proxy._cpu_dead.is_set()
-        assert job_row(fake.db_path, job_id)["status"] == "queued"
+        proxy.start()
+        try:
+            wait_for(lambda: proxy.starts == 2 and proxy.status().state == "idle", timeout=5)
+            assert poll_budgets == [RETIREMENT_BUDGET]
+            assert received.is_file()
+            assert close_budgets == [RETIREMENT_BUDGET - consumed], "CPU drain reset the deadline"
+            assert gpu_reaped_before_cpu == [True]
+            assert _child_reaped(cpu.process), "CPU companion leaked"
+            assert proxy._cpu is None
+            assert proxy._cpu_failures == 1 and not proxy._cpu_dead.is_set()
+            assert job_row(fake.db_path, job_id)["status"] == "queued"
+        finally:
+            proxy.stop(timeout=5)
+        assert len(gpu_children) == 2
+        assert all(_child_reaped(child) for child in gpu_children), "GPU worker leaked"
+        assert proxy._thread is not None and not proxy._thread.is_alive()
+        assert worker_lock_released(fake.db_path.parent)
     finally:
-        proxy.stop()
-    assert worker_lock_released(fake.db_path.parent)
+        # The negative control leaves the real child live until the assertion has observed it.
+        # Keep test failures from leaking children on the test runner.
+        if not _child_reaped(cpu.process):
+            with suppress(OSError, TimeoutError, subprocess.TimeoutExpired):
+                close(0, abandon=True)
+        for child in gpu_children:
+            if not _child_reaped(child):
+                procs.wait_or_kill(child, timeout=0)
+                procs.close_streams(child.stdin, child.stdout, child.stderr)
+
+
+@pytest.mark.parametrize(
+    "consumed",
+    [
+        pytest.param(RETIREMENT_BUDGET, id="exhausted"),
+        pytest.param(RETIREMENT_BUDGET / 2, id="partial"),
+    ],
+)
+def test_hung_retirement_poll_reaps_gpu_and_cpu_with_one_budget(
+    fake: Fake, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, consumed: float
+) -> None:
+    _exercise_hung_retirement(fake, tmp_path, monkeypatch, consumed=consumed)
+
+
+@pytest.mark.parametrize(
+    ("reset_deadline", "leak_cpu", "error"),
+    [
+        pytest.param(True, False, "CPU drain reset the deadline", id="reset-deadline"),
+        pytest.param(False, True, "CPU companion leaked", id="leaked-child"),
+    ],
+)
+def test_hung_retirement_detects_a_broken_cleanup_contract(
+    fake: Fake,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reset_deadline: bool,
+    leak_cpu: bool,
+    error: str,
+) -> None:
+    with pytest.raises(AssertionError, match=error):
+        _exercise_hung_retirement(
+            fake,
+            tmp_path,
+            monkeypatch,
+            consumed=RETIREMENT_BUDGET / 2,
+            reset_deadline=reset_deadline,
+            leak_cpu=leak_cpu,
+        )

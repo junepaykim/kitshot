@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import runpy
 import shutil
 import ssl
 import stat
@@ -808,7 +809,12 @@ def test_the_installer_script_agrees_with_the_app() -> None:
     assert "AppName=Kitshot" in text and "UninstallDisplayName=Kitshot" in text
     assert "OutputBaseFilename=Kitshot-setup-{#Version}" in text
     workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    assert "Kitshot-setup-${RELEASE_TAG#v}.exe" in workflow
+    verifier = runpy.run_path(str(ROOT / "scripts/verify_release.py"))
+    version = update.project_version((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    template = re.search(r"^OutputBaseFilename=(.+)$", text, re.MULTILINE)[1]
+    assert verifier["installer_name"](version) == template.replace("{#Version}", version) + ".exe"
+    assert "-m scripts.verify_release package" in workflow
+    assert "-m scripts.verify_release publish" in workflow
     assert "AppId={{328123DD-8BAD-4773-B1A0-9BC0E40350F2}" in text
     stage = load_stage()
     assert f"SetupIconFile={{#Stage}}\\{stage.ICO}" in text

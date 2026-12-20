@@ -8,30 +8,70 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      windows_mode:
+        description: "Serial Windows tests, paired comparison, or parallel with reviewed expectations"
+        required: false
+        default: serial
+        type: choice
+        options: [serial, compare, parallel]
 
 permissions:
   contents: read
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    name: test (ubuntu-latest)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.10.0"
       - name: Install
-        run: uv sync --no-group gpu
+        run: uv sync --locked --python 3.12.10 --no-group gpu
       - name: Lint
         run: |
           uv run --no-sync ruff check .
           uv run --no-sync ruff format --check .
       - name: Tests
+        id: pytest
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
-        run: uv run --no-sync pytest
+        run: env -u KITSHOT_TEST_GPU -u KITSHOT_TEST_SAVE uv run --no-sync python scripts/pytest_timings.py run --output "${{ runner.temp }}/pytest-timings.json"
+      - name: Summarize pytest timings
+        if: ${{ always() && steps.pytest.outcome != 'skipped' }}
+        run: uv run --no-sync python scripts/pytest_timings.py summary "${{ runner.temp }}/pytest-timings.json" --step-summary
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.pytest.outcome != 'skipped' }}
+        with:
+          name: ci-pytest-timings-${{ runner.os }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pytest-timings.json
+          if-no-files-found: error
+
+  windows_tests:
+    name: Windows test evidence
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      commit: ${{ github.sha }}
+      mode: ${{ inputs.windows_mode || vars.KITSHOT_WINDOWS_TEST_MODE || 'serial' }}
+      expectations: ${{ vars.KITSHOT_WINDOWS_EXPECTATIONS }}
+      lint: true
+
+  windows:
+    name: test (windows-latest)
+    if: ${{ always() }}
+    needs: windows_tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require complete Windows test evidence
+        env:
+          RESULT: ${{ needs.windows_tests.result }}
+          ARTIFACT_ID: ${{ needs.windows_tests.outputs.artifact-id }}
+        run: |
+          if [[ "$RESULT" != success || ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "The Windows suite did not return verified evidence." >&2
+            exit 1
+          fi

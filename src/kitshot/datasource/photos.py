@@ -144,9 +144,10 @@ def _list(folder: Path) -> tuple[list[str], str | None]:
 def _walk(graphics: Path, previous: Mapping[str, Any]) -> tuple[dict[str, Any], list[list[Any]]]:
     """Every folder under graphics/ but ours, and every config.xml in them.
 
-    A folder whose modification time is the one in `previous` is not listed again: its
-    sub-folders and config.xml are taken from there. Returns (folders, configs), each config
-    as [path relative to graphics/, size, modification time in ns, file ID].
+    Reuse the previous entries of folders with the same time and file ID. Recheck the
+    graphics root if it had no subfolders or config.xml, since adding the first facepack
+    can leave those attributes unchanged. Returns (folders, configs), each config as
+    [path relative to graphics/, size, modification time in ns, file ID].
     """
     folders: dict[str, Any] = {}
     configs: list[list[Any]] = []
@@ -160,7 +161,12 @@ def _walk(graphics: Path, previous: Mapping[str, Any]) -> tuple[dict[str, Any], 
             continue
         old = previous.get(rel)
         mtime, file_id = folder_stat.st_mtime_ns, folder_stat.st_ino
-        if old is not None and old.get("mtime") == mtime and old.get("file_id") == file_id:
+        if (
+            old is not None
+            and old.get("mtime") == mtime
+            and old.get("file_id") == file_id
+            and (rel or old["subdirs"] or old["config"])
+        ):
             subdirs, config = list(old["subdirs"]), old["config"]
         else:
             subdirs, config = _list(path)

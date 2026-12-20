@@ -224,6 +224,28 @@ def test_a_new_facepack_folder_is_found(paths: Paths) -> None:
     assert result.index is not None and result.index.facepack == {7}
 
 
+def test_a_new_facepack_is_found_when_empty_root_metadata_is_unchanged(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_catalog(paths, 1)
+    graphics = paths.graphics_dir
+    stat = Path.stat
+    stamp = graphics.stat()
+    monkeypatch.setattr(
+        Path, "stat", lambda path, **kw: stamp if path == graphics else stat(path, **kw)
+    )
+    initial = scan(paths)
+    assert initial.index is not None and initial.index.facepack == frozenset()
+
+    write(graphics / "new" / "deep" / "config.xml", config_xml(7))
+    refreshed = scan(paths, initial.state)
+    assert refreshed.index is not None and refreshed.index.facepack == {7}
+
+    monkeypatch.setattr(photos.os, "scandir", lambda path: pytest.fail(f"unexpected list: {path}"))
+    monkeypatch.setattr(Path, "read_bytes", lambda path: pytest.fail(f"unexpected read: {path}"))
+    assert scan(paths, refreshed.state).index is None
+
+
 def test_atomic_pack_replacement_with_preserved_archive_times(paths: Paths) -> None:
     mapping = paths.graphics_dir / "pack" / "config.xml"
     write(mapping, config_xml(1))

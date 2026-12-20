@@ -1,0 +1,113 @@
+name: Windows tests
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+      mode:
+        required: true
+        type: string
+      expectations:
+        type: string
+      lint:
+        type: boolean
+      quiet:
+        type: boolean
+    outputs:
+      artifact-id:
+        value: ${{ jobs.aggregate.outputs.artifact-id }}
+
+permissions:
+  contents: read
+
+jobs:
+  suites:
+    name: Windows suite (${{ matrix.role }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        role: ${{ fromJSON(inputs.mode == 'parallel' && '["manifest","web","runtime","other"]' || inputs.mode == 'compare' && '["serial","manifest","web","runtime","other"]' || '["serial"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.10.0"
+      - name: Install locked Windows test dependencies
+        run: uv sync --locked --python 3.12.10 --no-group gpu --no-group native
+      - name: Lint
+        if: inputs.lint && (matrix.role == 'serial' || (inputs.mode == 'parallel' && matrix.role == 'manifest'))
+        shell: pwsh
+        run: |
+          uv run --no-sync ruff check .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv run --no-sync ruff format --check .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run pytest
+        id: pytest
+        shell: pwsh
+        env:
+          ROLE: ${{ matrix.role }}
+          QUIET: ${{ inputs.quiet }}
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+        run: |
+          Remove-Item Env:KITSHOT_TEST_GPU -ErrorAction SilentlyContinue
+          Remove-Item Env:KITSHOT_TEST_SAVE -ErrorAction SilentlyContinue
+          $testArgs = @('--role', $env:ROLE, '--output', "$env:RUNNER_TEMP/pytest-timings.json")
+          if ($env:QUIET -eq 'true') { $testArgs += '--quiet' }
+          uv run --no-sync python -m scripts.windows_shards run @testArgs
+          exit $LASTEXITCODE
+      - name: Summarize pytest timings
+        if: ${{ always() && steps.pytest.outcome != 'skipped' }}
+        run: uv run --no-sync python scripts/pytest_timings.py summary "${{ runner.temp }}/pytest-timings.json" --step-summary
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.pytest.outcome != 'skipped' }}
+        with:
+          name: windows-pytest-attempt-${{ github.run_attempt }}-${{ matrix.role }}
+          path: ${{ runner.temp }}/pytest-timings.json
+          if-no-files-found: error
+
+  aggregate:
+    name: Aggregate Windows tests
+    if: ${{ always() }}
+    needs: suites
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        id: reports
+        continue-on-error: true
+        with:
+          pattern: windows-pytest-attempt-${{ github.run_attempt }}-*
+          path: reports
+      - name: Verify every required Windows report
+        id: gate
+        env:
+          COMMIT: ${{ inputs.commit }}
+          MODE: ${{ inputs.mode }}
+          EXPECTATIONS: ${{ inputs.expectations }}
+          SUITES_RESULT: ${{ needs.suites.result }}
+          DOWNLOAD_RESULT: ${{ steps.reports.outcome }}
+        run: |
+          python -m scripts.windows_shards aggregate --commit "$COMMIT" --mode "$MODE" \
+            --expectations "$EXPECTATIONS" --suites-result "$SUITES_RESULT" \
+            --download-result "$DOWNLOAD_RESULT" --reports reports --output gate.json --step-summary
+      - name: Upload Windows gate
+        uses: actions/upload-artifact@v4
+        id: upload
+        if: ${{ always() && steps.gate.outcome != 'skipped' }}
+        with:
+          name: windows-test-gate-attempt-${{ github.run_attempt }}
+          path: gate.json
+          if-no-files-found: error

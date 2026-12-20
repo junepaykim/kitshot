@@ -1,6 +1,6 @@
 [project]
 name = "kitshot"
-version = "0.6.3"
+version = "0.6.4"
 description = "Kitshot: anime or photo portraits for Football Manager 27 players."
 readme = "README.md"
 license = "MIT"

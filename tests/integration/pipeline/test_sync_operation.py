@@ -7,10 +7,11 @@ import os
 import shutil
 import sqlite3
 import threading
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+import time
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
+from queue import Empty, Queue
 
 import pytest
 from factories import RIVAL, player, snapshot
@@ -27,6 +28,7 @@ from kitshot.persistence.settings import load_settings, set_overrides
 from kitshot.pipeline import manual, sync_operation
 from kitshot.pipeline.publish import PublishError
 from kitshot.platform.fm_paths import UnsafeOutputPath
+from kitshot.platform.locking import LockBusy, file_lock
 from kitshot.runtime.contracts import FAILED, SYNCED, SyncRequest, SyncResult
 from kitshot.runtime.sync_service import SyncService
 
@@ -843,47 +845,178 @@ def test_pruning_skips_a_replacement_directory_even_when_it_is_not_a_link(
     assert (moved / save.name).read_bytes() == b"a synthetic save"
 
 
-def test_concurrent_syncs_preserve_the_copy_across_parser_passes(config_file: Path) -> None:
+SYNC_WAIT = 10
+
+
+def _exercise_concurrent_syncs(
+    config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    startup_error: RuntimeError | None = None,
+    bypass_lock: bool = False,
+    corrupt_copy: bool = False,
+) -> None:
     settings = load_settings(defaults_path=config_file)
     save = save_file(config_file)
     second_save = save.with_name("second.fm")
     second_save.write_bytes(b"next save")
-    first_pass = threading.Event()
-    resume_parser = threading.Event()
-    second_started = threading.Event()
-    second_parsing = threading.Event()
+    folder = settings.paths.snapshots_dir
+    lock = settings.paths.data_dir / "sync-snapshots.lock"
+    first_events: Queue[str | BaseException] = Queue()
+    second_events: Queue[str | BaseException] = Queue()
+    start_first = threading.Event()
+    read_first = threading.Event()
+    probe_again = threading.Event()
+    read_again = threading.Event()
+    first_parsed = threading.Event()
+    threads: list[threading.Thread] = []
+
+    def await_event(events: Queue[str | BaseException], expected: str) -> None:
+        try:
+            event = events.get(timeout=SYNC_WAIT)
+        except Empty:
+            pytest.fail(f"sync worker did not report {expected}")
+        if isinstance(event, BaseException):
+            raise event
+        assert event == expected
 
     class TwoPassSource(Source):
         def load(self, path: Path) -> Snapshot:
-            assert path.read_bytes() == b"a synthetic save"
-            first_pass.set()
-            assert resume_parser.wait(10)
-            assert path.read_bytes() == b"a synthetic save"
+            assert path == folder / save.name and not path.samefile(save)
+            first_events.put("first read ready")
+            assert read_first.wait(SYNC_WAIT)
+            assert path.read_bytes() == b"a synthetic save", "first snapshot read was corrupted"
+            first_events.put("second read ready")
+            assert read_again.wait(SYNC_WAIT)
+            assert path.read_bytes() == b"a synthetic save", "second snapshot read was corrupted"
+            first_parsed.set()
             return super().load(path)
 
     class SecondSource(Source):
         def load(self, path: Path) -> Snapshot:
-            second_parsing.set()
+            assert first_parsed.is_set(), "second parser overlapped the first"
+            assert path == folder / second_save.name and not path.samefile(second_save)
+            assert path.read_bytes() == b"next save"
+            second_events.put("second parser entered")
             return super().load(path)
 
-    def sync(path: Path, reader: Source) -> None:
-        with closing(db.connect(settings.paths.db_path)) as conn:
-            if path == second_save:
-                second_started.set()
-            sync_operation.sync_save(conn, settings, reader, path)
+    @contextmanager
+    def observe_snapshot_lock(path: Path):
+        assert path == lock
+        if threading.current_thread() is first:
+            if bypass_lock:
+                yield
+            else:
+                with file_lock(path):
+                    yield
+            return
 
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        first = executor.submit(sync, save, TwoPassSource())
+        # Exercise the actual OS lock while the first parser is poised at each read.
+        # If it is free, enter the real second parser immediately and expose the overlap.
+        for milestone in ("first read contended", "second read contended"):
+            with ExitStack() as held:
+                try:
+                    held.enter_context(file_lock(path, blocking=False))
+                except LockBusy:
+                    second_events.put(milestone)
+                else:
+                    yield
+                    return
+            if milestone == "first read contended":
+                assert probe_again.wait(SYNC_WAIT)
+        with file_lock(path):
+            yield
+
+    def sync(path: Path, reader: Source, events: Queue[str | BaseException]) -> None:
         try:
-            assert first_pass.wait(10)
-            second = executor.submit(sync, second_save, SecondSource())
-            assert second_started.wait(10)
-            assert not second_parsing.wait(0.1)
-        finally:
-            resume_parser.set()
-        first.result(timeout=10)
-        second.result(timeout=10)
-    assert second_parsing.is_set()
-    assert list(settings.paths.snapshots_dir.iterdir()) == [
-        settings.paths.snapshots_dir / second_save.name
-    ]
+            if path == save:
+                events.put("starting")
+                assert start_first.wait(SYNC_WAIT)
+                if startup_error is not None:
+                    raise startup_error
+            with closing(db.connect(settings.paths.db_path)) as conn:
+                sync_operation.sync_save(conn, settings, reader, path)
+        except BaseException as exc:  # noqa: BLE001 - relay the original worker error
+            events.put(exc)
+        else:
+            events.put("complete")
+
+    # Open the database once before scheduling contention so the test observes the snapshot
+    # lock instead of racing two first-time database migrations.
+    db.connect(settings.paths.db_path).close()
+    monkeypatch.setattr(sync_operation, "file_lock", observe_snapshot_lock)
+    first = threading.Thread(target=sync, args=(save, TwoPassSource(), first_events), daemon=True)
+    second = threading.Thread(
+        target=sync, args=(second_save, SecondSource(), second_events), daemon=True
+    )
+    first.start()
+    threads.append(first)
+    try:
+        await_event(first_events, "starting")
+        assert not folder.exists()
+        start_first.set()
+        await_event(first_events, "first read ready")
+        second.start()
+        threads.append(second)
+        await_event(second_events, "first read contended")
+        read_first.set()
+        await_event(first_events, "second read ready")
+        probe_again.set()
+        await_event(second_events, "second read contended")
+        if corrupt_copy:
+            (folder / save.name).write_bytes(b"corrupted copy")
+        read_again.set()
+        await_event(first_events, "complete")
+        await_event(second_events, "second parser entered")
+        await_event(second_events, "complete")
+    finally:
+        for gate in (start_first, read_first, probe_again, read_again):
+            gate.set()
+        deadline = time.monotonic() + SYNC_WAIT
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        assert all(not thread.is_alive() for thread in threads), "sync worker leaked"
+        with file_lock(lock, blocking=False):
+            pass
+
+    with closing(db.connect(settings.paths.db_path)) as conn:
+        names = list(conn.execute("SELECT save_file FROM sync_runs ORDER BY id"))
+    assert [row[0] for row in names] == [save.name, second_save.name]
+    assert list(folder.iterdir()) == [folder / second_save.name]
+    assert save.read_bytes() == b"a synthetic save"
+    assert second_save.read_bytes() == b"next save"
+
+
+def test_concurrent_syncs_preserve_the_copy_across_parser_passes(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exercise_concurrent_syncs(config_file, monkeypatch)
+
+
+def test_concurrent_sync_surfaces_an_early_worker_exception(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    startup_error = RuntimeError("synthetic startup failure")
+    with pytest.raises(RuntimeError, match="synthetic startup failure") as raised:
+        _exercise_concurrent_syncs(config_file, monkeypatch, startup_error=startup_error)
+    assert raised.value is startup_error
+
+
+@pytest.mark.parametrize(
+    ("bypass_lock", "corrupt_copy", "error"),
+    [
+        pytest.param(True, False, "second parser overlapped the first", id="overlapping-parsers"),
+        pytest.param(False, True, "second snapshot read was corrupted", id="corrupted-copy"),
+    ],
+)
+def test_concurrent_sync_detects_a_broken_copy_contract(
+    config_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bypass_lock: bool,
+    corrupt_copy: bool,
+    error: str,
+) -> None:
+    with pytest.raises(AssertionError, match=error):
+        _exercise_concurrent_syncs(
+            config_file, monkeypatch, bypass_lock=bypass_lock, corrupt_copy=corrupt_copy
+        )

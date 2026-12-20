@@ -4,6 +4,31 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "0.6.4"
+
+[release.en]
+new = [
+  "Use Kitshot’s portrait for your manager in FM27 with the optional plugin. Set up BepInEx IL2CPP separately, then install the plugin from System in Kitshot.",
+]
+improved = [
+  "Kitshot now verifies the Windows installer and its checksum before publishing each release.",
+]
+fixed = [
+  "Fixed a Windows issue where Kitshot could miss the first facepack or FM27 kit database added after an earlier scan found none.",
+]
+
+[release.ko]
+new = [
+  "선택 사항인 내 감독 사진 플러그인으로 FM27에 Kitshot 초상화를 적용할 수 있습니다. BepInEx IL2CPP를 별도로 설정한 뒤 Kitshot의 시스템 메뉴에서 플러그인을 설치하세요.",
+]
+improved = [
+  "Kitshot 릴리스를 공개하기 전에 Windows 설치 파일과 체크섬을 검증합니다.",
+]
+fixed = [
+  "Windows에서 페이스팩이나 FM27 유니폼 데이터베이스가 없다가 처음 추가된 뒤에도 감지되지 않던 문제를 수정했습니다.",
+]
+
+[[release]]
 version = "0.6.3"
 
 [release.en]

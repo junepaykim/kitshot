@@ -47,6 +47,36 @@ def test_the_newest_database_of_this_game_is_found(tmp_path: Path) -> None:
     assert find_database(None) is None
 
 
+@pytest.mark.parametrize(
+    "remove_database", [False, True], ids=["no-candidates", "removed-database"]
+)
+def test_discovery_rechecks_a_miss_with_unchanged_root_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remove_database: bool,
+) -> None:
+    existing = game_db.install(tmp_path, CLUBS, folder="2700" if remove_database else "2620")
+    root = tmp_path / game_kits.DB_DIR
+    stat = Path.stat
+    stamp = root.stat()
+    monkeypatch.setattr(
+        Path, "stat", lambda path, **kw: stamp if path == root else stat(path, **kw)
+    )
+
+    if remove_database:
+        assert find_database(tmp_path).path == existing
+        existing.unlink()
+    assert find_database(tmp_path) is None
+
+    latest = game_db.install(tmp_path, CLUBS, folder="2710")
+    recovered = find_database(tmp_path)
+    assert recovered is not None and recovered.path == latest and recovered.version == "27.1.0"
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", lambda path: pytest.fail(f"rescanned {path}"))
+        patch.setattr(Path, "read_text", lambda path, **kw: pytest.fail(f"reread {path}"))
+        assert find_database(tmp_path) == recovered
+
+
 def test_the_folder_name_stands_in_for_an_unreadable_version(tmp_path: Path) -> None:
     path = game_db.install(tmp_path, CLUBS)
     path.with_name("2700_fm.xml").unlink()

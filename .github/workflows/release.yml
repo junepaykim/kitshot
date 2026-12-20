@@ -21,6 +21,12 @@ on:
         description: "Existing v tag to build (blank: build the branch without releasing)"
         required: false
         type: string
+      windows_mode:
+        description: "Serial Windows tests, paired comparison, or parallel with reviewed expectations"
+        required: false
+        default: serial
+        type: choice
+        options: [serial, compare, parallel]
 
 permissions:
   contents: read
@@ -34,41 +40,108 @@ env:
   INNO_SHA256: "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c"
 
 jobs:
-  installer:
-    name: Installer
-    runs-on: windows-latest
+  source:
+    name: Resolve release source
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      tag: ${{ steps.tag.outputs.tag }}
+      tag: ${{ steps.ref.outputs.tag }}
+      commit: ${{ steps.commit.outputs.sha }}
+      decision: ${{ steps.evidence.outputs.decision }}
+      run-id: ${{ steps.evidence.outputs.run-id }}
+      attempt: ${{ steps.evidence.outputs.attempt }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.release_tag || github.ref }}
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: ${{ env.UV_VERSION }}
-      - name: The tag
-        id: tag
+      - name: Resolve release ref
+        id: ref
         shell: bash
         env:
           REQUESTED_TAG: ${{ inputs.release_tag }}
         run: |
           tag="$REQUESTED_TAG"
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            tag="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          ref="$GITHUB_SHA"
+          if [[ -n "$tag" ]]; then
+            if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "Release tag must be v<major>.<minor>.<patch>" >&2
+              exit 1
+            fi
+            if [[ "$GITHUB_EVENT_NAME" != push ]]; then
+              ref="refs/tags/$tag"
+            fi
+          fi
+          printf 'tag=%s\nref=%s\n' "$tag" "$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+          path: release-source
+          persist-credentials: false
+      - name: Record checked-out commit
+        id: commit
+        shell: bash
+        run: |
+          sha=$(git -C release-source rev-parse --verify HEAD)
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check exact-commit main CI
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ref.outputs.tag }}
+          COMMIT: ${{ steps.commit.outputs.sha }}
+          MODE: ${{ inputs.windows_mode || vars.KITSHOT_WINDOWS_TEST_MODE || 'serial' }}
+          EXPECTATIONS: ${{ vars.KITSHOT_WINDOWS_EXPECTATIONS }}
+        run: |
+          python -m scripts.release_ci --source release-source --commit "$COMMIT" \
+            --mode "$MODE" --expectations "$EXPECTATIONS" --tag "$TAG"
+
+  windows_tests:
+    name: Windows test evidence
+    needs: source
+    if: needs.source.outputs.decision == 'fallback'
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      commit: ${{ needs.source.outputs.commit }}
+      mode: ${{ inputs.windows_mode || vars.KITSHOT_WINDOWS_TEST_MODE || 'serial' }}
+      expectations: ${{ vars.KITSHOT_WINDOWS_EXPECTATIONS }}
+      quiet: true
+
+  installer:
+    name: Installer
+    needs: [source, windows_tests]
+    if: >-
+      !cancelled() && needs.source.result == 'success' &&
+      ((needs.source.outputs.decision == 'reuse' && needs.windows_tests.result == 'skipped') ||
+      (needs.source.outputs.decision == 'fallback' && needs.windows_tests.result == 'success'))
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ needs.source.outputs.tag }}
+      commit: ${{ needs.source.outputs.commit }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
       - name: Install (light)
         run: uv sync --locked --no-group gpu --no-group native
-      - name: Tests
-        env:
-          HF_HUB_OFFLINE: "1"
-          TRANSFORMERS_OFFLINE: "1"
-        run: uv run --no-sync pytest -q
       - name: Stage the payload, uv.exe and the icon
         id: stage
         shell: bash
         env:
-          TAG: ${{ steps.tag.outputs.tag }}
+          TAG: ${{ needs.source.outputs.tag }}
         run: |
           mkdir -p build
           git archive --format=zip --prefix=kitshot/ -o build/source.zip HEAD
@@ -79,14 +152,18 @@ jobs:
           uv run --no-sync python installer/stage.py "${args[@]}" | tee build/stage.out
           # Python on Windows ends its lines with CR LF: keep the CR out of the version.
           grep '^version=' build/stage.out | tr -d '\r' >> "$GITHUB_OUTPUT"
-      - name: Verify manager portrait release resources
+      - name: Verify staged payload, wheel and manager portrait resources
         shell: pwsh
+        env:
+          TAG: ${{ needs.source.outputs.tag }}
         run: |
           uv build --wheel --out-dir build/wheels
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $wheel = @(Get-ChildItem build/wheels/*.whl)
           if ($wheel.Count -ne 1) { throw "Expected one Kitshot wheel" }
-          $checkArgs = @('--source', '.', '--archive', 'build/source.zip', '--stage', 'build/stage', '--wheel', $wheel[0].FullName)
+          $checkArgs = @('--archive', 'build/source.zip', '--stage', 'build/stage', '--wheel', $wheel[0].FullName,
+            '--uv-zip', 'build/uv-x86_64-pc-windows-msvc.zip')
+          if ($env:TAG) { $checkArgs += @('--tag', $env:TAG) }
           $record = Get-Content installer/plugin/manager-portrait/distribution.json -Raw | ConvertFrom-Json
           if ($null -ne $record.qualified_version) {
             $refs = "$env:RUNNER_TEMP/portrait-refs"
@@ -112,84 +189,107 @@ jobs:
             }
             $checkArgs += @('--rebuilt', $dll)
           }
-          uv run --no-sync python installer/check_manager_portrait.py @checkArgs
-      - name: Inno Setup
+          uv run --no-sync python -m scripts.verify_release inputs @checkArgs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify Inno Setup and compile the installer
         shell: pwsh
-        run: |
-          $setup = "$env:RUNNER_TEMP\innosetup-$env:INNO_VERSION.exe"
-          Invoke-WebRequest -Uri $env:INNO_URL -OutFile $setup
-          $found = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLower()
-          if ($found -ne $env:INNO_SHA256) { throw "Inno Setup: SHA-256 $found is not $env:INNO_SHA256" }
-          $dir = "$env:RUNNER_TEMP\InnoSetup"
-          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/CURRENTUSER","/DIR=$dir" -Wait
-          $iscc = "$dir\ISCC.exe"
-          if (-not (Test-Path $iscc)) { throw "Inno Setup did not install to $dir" }
-          & $iscc "/DVersion=${{ steps.stage.outputs.version }}" "/DStage=$PWD\build\stage" "/DOutput=$PWD\build\dist" installer\kitshot.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: SHA-256 sums
-        shell: bash
-        working-directory: build/dist
-        run: sha256sum *.exe | tee SHA256SUMS.txt
-      - name: Prepare release notes
-        shell: bash
         env:
           KITSHOT_VERSION: ${{ steps.stage.outputs.version }}
         run: |
-          uv run --no-sync python -X utf8 - <<'PY'
-          import os
-          import tomllib
-          from pathlib import Path
-
-          version = os.environ["KITSHOT_VERSION"]
-          notes_path = Path("build/stage/src/kitshot/data/whats_new.toml")
-          data = tomllib.loads(notes_path.read_text(encoding="utf-8")) if notes_path.is_file() else {}
-          release = next((entry for entry in data.get("release", []) if entry["version"] == version), {})
-
-          lines = []
-          for lang, heading in (("en", "English"), ("ko", "한국어")):
-              groups = release.get(lang, {})
-              if groups:
-                  catalog = notes_path.parents[1] / "i18n" / f"{lang}.toml"
-                  titles = tomllib.loads(catalog.read_text(encoding="utf-8"))["whats_new"]["kind"]
-                  lines.extend([f"## {heading}", ""])
-                  for kind, notes in groups.items():
-                      lines.extend([f"### {titles[kind]}", "", *(f"- {note}" for note in notes), ""])
-
-          lines.extend([
-              "## Installation",
-              "",
-              f"Download Kitshot-setup-{version}.exe and run it. Windows SmartScreen warns "
-              "about it because it is not signed: choose More info, then Run anyway. "
-              "Already installed? Choose Check for updates in the Kitshot sidebar.",
-          ])
-          Path("build/dist/release-notes.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-          PY
+          $setup = "$env:RUNNER_TEMP\innosetup-$env:INNO_VERSION.exe"
+          Invoke-WebRequest -Uri $env:INNO_URL -OutFile $setup
+          uv run --no-sync python -m scripts.verify_release digest $setup $env:INNO_SHA256
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir = "$env:RUNNER_TEMP\InnoSetup"
+          $process = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/CURRENTUSER","/DIR=$dir" -Wait -PassThru
+          if ($process.ExitCode) { exit $process.ExitCode }
+          $iscc = "$dir\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup did not install to $dir" }
+          & $iscc "/DVersion=$env:KITSHOT_VERSION" "/DStage=$PWD\build\stage" "/DOutput=$PWD\build\dist" installer\kitshot.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify and prepare installer artifact
+        run: uv run --no-sync python -m scripts.verify_release package --dist build/dist --stage build/stage
       - uses: actions/upload-artifact@v4
+        id: upload
         with:
-          name: installer
+          name: installer-${{ github.run_attempt }}
           path: build/dist/*
           if-no-files-found: error
 
+  approval:
+    name: Recheck release evidence
+    needs: [source, installer]
+    if: >-
+      !cancelled() && needs.source.result == 'success' && needs.installer.result == 'success' &&
+      needs.source.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          path: release-source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Confirm the test approval is current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.source.outputs.tag }}
+          COMMIT: ${{ needs.source.outputs.commit }}
+          MODE: ${{ inputs.windows_mode || vars.KITSHOT_WINDOWS_TEST_MODE || 'serial' }}
+          EXPECTATIONS: ${{ vars.KITSHOT_WINDOWS_EXPECTATIONS }}
+          DECISION: ${{ needs.source.outputs.decision }}
+          SOURCE_RUN: ${{ needs.source.outputs.run-id }}
+          SOURCE_ATTEMPT: ${{ needs.source.outputs.attempt }}
+        run: |
+          python -m scripts.release_ci --source release-source --commit "$COMMIT" \
+            --mode "$MODE" --expectations "$EXPECTATIONS" --tag "$TAG" \
+            --approval "$DECISION" --run-id "$SOURCE_RUN" --attempt "$SOURCE_ATTEMPT"
+
   release:
     name: GitHub Release
-    if: needs.installer.outputs.tag != ''
-    needs: installer
+    if: >-
+      !cancelled() && needs.approval.result == 'success' && needs.installer.result == 'success' &&
+      needs.installer.outputs.tag != ''
+    needs: [installer, approval]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          # Read the verifier from the workflow's revision, never from the downloaded artifact.
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Require the installer artifact ID
+        shell: bash
+        env:
+          INSTALLER_ARTIFACT_ID: ${{ needs.installer.outputs.artifact-id }}
+        run: |
+          if [[ ! "$INSTALLER_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "The installer job did not return a valid artifact ID" >&2
+            exit 1
+          fi
       - uses: actions/download-artifact@v4
         with:
-          name: installer
+          artifact-ids: ${{ needs.installer.outputs.artifact-id }}
           path: dist
-      - name: Release
+          merge-multiple: true
+      - name: Verify downloaded installer and publish
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.installer.outputs.tag }}
-        run: |
-          gh release create "$RELEASE_TAG" "dist/Kitshot-setup-${RELEASE_TAG#v}.exe" dist/SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --latest \
-            --title "Kitshot ${RELEASE_TAG#v}" \
-            --notes-file dist/release-notes.md
+          BUILT_COMMIT: ${{ needs.installer.outputs.commit }}
+          INSTALLER_RESULT: ${{ needs.installer.result }}
+        run: python -m scripts.verify_release publish --dist dist

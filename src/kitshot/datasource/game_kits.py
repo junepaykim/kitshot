@@ -114,10 +114,14 @@ class GameKits:
         return game_kits(*pair) if pair is not None else None
 
 
+@dataclass(slots=True)
+class _VersionFolders:
+    names: tuple[str, ...] = ()
+
+
 @lru_cache(maxsize=8)
-def _version_folders(root: Path, _mtime_ns: int, _nlink: int) -> tuple[str, ...]:
-    names = (p.name for p in root.iterdir() if p.name.isdigit() and p.name.startswith(GAME_MAJOR))
-    return tuple(sorted(names, key=int, reverse=True))
+def _version_folders(root: Path, _mtime_ns: int, _nlink: int) -> _VersionFolders:
+    return _VersionFolders()
 
 
 def find_database(install_dir: Path | None) -> Database | None:
@@ -127,9 +131,31 @@ def find_database(install_dir: Path | None) -> Database | None:
     root = install_dir / DB_DIR
     try:
         folders = root.stat()
-        names = _version_folders(root, folders.st_mtime_ns, folders.st_nlink)
+        cached = _version_folders(root, folders.st_mtime_ns, folders.st_nlink)
+        if database := _find_database(root, cached.names):
+            return database
+        # Directory timestamps and link counts can stay unchanged when an install
+        # gains a version. If the cached names yield no database, scan again.
+        names = tuple(
+            sorted(
+                (
+                    entry.name
+                    for entry in root.iterdir()
+                    if entry.name.isdigit() and entry.name.startswith(GAME_MAJOR)
+                ),
+                key=int,
+                reverse=True,
+            )
+        )
     except OSError:
         return None
+    database = _find_database(root, names)
+    if database is not None:
+        cached.names = names
+    return database
+
+
+def _find_database(root: Path, names: tuple[str, ...]) -> Database | None:
     for name in names:
         path = root / name / f"{name}_fm" / DB_FILE
         try:
