@@ -2270,7 +2270,7 @@ update = "업데이트"
 uninstall = "제거"
 
 [portrait_plugin.confirm]
-install = "설치 확인"
+install = "플러그인 설치"
 update = "업데이트 확인"
 uninstall = "제거 확인"
 

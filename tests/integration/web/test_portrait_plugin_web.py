@@ -165,6 +165,10 @@ def test_status_is_localized(
         page = client.get(unescape(link), headers=headers).text
         assert page.startswith("<!doctype html>") or "<!doctype html>" in page
         assert CONTROL + "#portrait-plugin" in page
+        assert "data-plugin-install" not in page
+        fragment = client.get(ROUTE + "/status", headers={"X-Kitshot-Fragment": "1"})
+        assert ("data-plugin-install" in fragment.text) == (actions == ("install",))
+        assert plugin.plans == {}
     t = Translator(language)
     result = page.split('role="status"', 1)[1].split("</div>", 1)[0]
     checked_time = re.search(r"\d{2}:\d{2}:\d{2}", result)[0]
@@ -518,6 +522,139 @@ def test_discard_update_preview_separates_removed_and_preserved_files(
         assert (OFFERED_DIGEST in page) == staged
         assert (CURRENT_DIGEST in page) == (current or backup)
         assert (t("portrait_plugin.restart") in page) == current
+        assert plugin.confirmations == plugin.writes == []
+
+
+@pytest.mark.parametrize("language", ["en", "ko"])
+def test_inline_install_discloses_and_installs_only_the_bundled_dll_once(
+    config_file, tmp_path, monkeypatch, language
+):
+    from support.portrait_plugin import FmFixture, files_under, pin_synthetic_loader
+
+    from kitshot.setup.portrait_plugin import PortraitPluginService
+    from kitshot.setup.portrait_plugin_payload import DESTINATION, load_payload
+
+    pin_synthetic_loader(monkeypatch)
+    fm = FmFixture.create(tmp_path)
+    fm.set_loader()
+    before = files_under(fm.root)
+    offered = load_payload()
+    assert offered is not None
+    service = PortraitPluginService(
+        tmp_path / "store",
+        detector=fm.detector(),
+        process_state=lambda: "closed",
+        local_app_data=tmp_path / "local",
+    )
+    headers = {"X-Kitshot-Fragment": "1"}
+    if language == "ko":
+        headers.update(KOREAN_WINDOWS)
+    t = Translator(language)
+    with settings_client(config_file, portrait_plugin=service) as client:
+        select_target(client, fm.root)
+        status = client.get(ROUTE + "/status", headers=headers)
+        assert "data-plugin-install" in status.text and "preview_id" not in status.text
+        fields = {
+            name: unescape(value)
+            for name, value in re.findall(
+                r'<input type="hidden" name="(\w+)" value="([^"]*)"', status.text
+            )
+        }
+        assert fields == {
+            "csrf_token": client.headers["X-CSRF-Token"],
+            "fm_install": str(fm.root),
+            "expected_root": str(fm.root),
+            "expected_version": offered.version,
+        }
+        fields["action"] = "install"
+        review = client.post(ROUTE + "/preview", data=fields, headers=headers)
+        assert review.status_code == 200 and review.headers["cache-control"] == "no-store"
+        assert "<html" not in review.text and t("portrait_plugin.preview_title") not in review.text
+        assert 'type="button" data-plugin-cancel' in review.text
+        assert review.text.count('action="/settings/portrait-plugin/confirm"') == 1
+        assert f"<code>{fm.target}</code>" in unescape(review.text)
+        assert ".stage.tmp</code>" in review.text and offered.sha256 in review.text
+        for key in (
+            "purpose",
+            "receipt",
+            "journal",
+            "lock",
+            "removal_scope",
+            "restart",
+            "antivirus",
+            "consent",
+            "confirm.install",
+        ):
+            assert t(f"portrait_plugin.{key}") in review.text
+        assert (
+            "checked"
+            not in re.search(r'<input type="checkbox" name="auto_update"[^>]*>', review.text)[0]
+        )
+        assert files_under(fm.root) == before
+        confirm = {"preview_id": preview_id(review.text)}
+        client.headers.pop("X-CSRF-Token")
+        assert client.post(ROUTE + "/confirm", data=confirm).status_code == 403
+        confirm["csrf_token"] = response_form_token(review)
+        assert (
+            client.post(
+                ROUTE + "/confirm", data=confirm, headers={"Origin": "https://other.invalid"}
+            ).status_code
+            == 403
+        )
+        assert files_under(fm.root) == before
+        control_url(client.post(ROUTE + "/confirm", data=confirm))
+        assert files_under(fm.root) == {**before, DESTINATION: offered.data}
+        assert not service.status().auto_update
+        replay = client.post(ROUTE + "/confirm", data=confirm)
+        assert Translator("en")("portrait_plugin.error.stale_preview") in unescape(
+            client.get(control_url(replay)).text
+        )
+        assert files_under(fm.root) == {**before, DESTINATION: offered.data}
+
+
+def test_inline_preview_refuses_stale_targets_and_recovery(config_file, plugin, monkeypatch):
+    plugin.actions = ("install",)
+    plugin.installed_version = None
+    plugin.plugin = "absent"
+    headers = {"X-Kitshot-Fragment": "1"}
+    fields = {
+        "action": "install",
+        "expected_root": str(plugin.default_root),
+        "expected_version": plugin.offered_version,
+    }
+    with settings_client(config_file, portrait_plugin=plugin) as client:
+
+        def reject(**changes):
+            response = client.post(ROUTE + "/preview", data=fields | changes, headers=headers)
+            assert response.status_code == 409 and "preview_id" not in response.text
+
+        for refused in ({"Origin": "https://other.invalid"}, {"X-CSRF-Token": "wrong"}):
+            denied = client.post(ROUTE + "/preview", data=fields, headers=headers | refused)
+            assert denied.status_code == 403
+        reject(action="update")
+        reject(fm_install="stale selection")
+        assert plugin.plans == {}
+        reject(expected_root="wrong folder")
+        reject(expected_version="old version")
+        plugin.actions = ()
+        reject()
+        plugin.actions = ("install",)
+        plugin.plugin = "interrupted"
+        assert "data-plugin-install" not in client.get(ROUTE + "/status", headers=headers).text
+        preview = plugin.preview
+        monkeypatch.setattr(
+            plugin, "preview", lambda *a, **kw: replace(preview(*a, **kw), mode="resume")
+        )
+        reject()
+
+        def select_during_preview(*args, **kwargs):
+            plan = preview(*args, **kwargs)
+            select_target(client, plugin.default_root.parent / "Other")
+            return plan
+
+        plugin.plugin = "absent"
+        monkeypatch.setattr(plugin, "preview", select_during_preview)
+        reject()
         assert plugin.confirmations == plugin.writes == []
 
 

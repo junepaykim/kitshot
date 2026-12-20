@@ -2271,7 +2271,7 @@ update = "Update"
 uninstall = "Uninstall"
 
 [portrait_plugin.confirm]
-install = "Confirm install"
+install = "Install plugin"
 update = "Confirm update"
 uninstall = "Confirm uninstall"
 

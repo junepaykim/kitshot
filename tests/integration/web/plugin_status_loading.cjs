@@ -65,7 +65,10 @@ async function system() {
   document.getElementById=()=>null;
   document.documentElement=new Element();
   const location={hash:"#tab-cutoffs"},history={pushState(_,__,hash){location.hash=hash;}};
-  const {requests,visible}=install(vm.createContext({document,window,location,history}));
+  class FormData extends Map {
+    constructor(form) { super(Object.entries(form.fields)); }
+  }
+  const {requests,visible}=install(vm.createContext({document,window,location,history,FormData}));
   const open=i=>nav.send("click",{target:links[i],preventDefault(){}});
   assert.equal(requests.length,0);
   open(1);assert.equal(requests.length,1);
@@ -86,6 +89,79 @@ async function system() {
   visible(false);visible(true);requests[4].reply("current");await tick();
   assert.equal(target.output.innerHTML,"current");assert.equal(target.message.textContent,"");
   open(1);assert.equal(requests.length,5);
+
+  const swaps = [];
+  const recheck = () => document.send("click",{target:retry,preventDefault(){}});
+  const button = new Element();
+  button.focus = () => { document.activeElement = button; };
+  document.createElement = () => {
+    const preview = new Element();
+    preview.children.set("[data-plugin-cancel]",new Element());
+    preview.replaceWith = node => swaps.push(node);
+    return preview;
+  };
+  async function eligible() {
+    const form = new Element();
+    form.isConnected = true;
+    form.children.set("button",button);
+    form.getAttribute = key => key === "action" ? "/preview" : null;
+    form.fields = {csrf_token:"token",fm_install:"checked path",expected_root:"resolved",expected_version:"1.1.0"};
+    form.replaceWith = node => swaps.push(node);
+    target.output.children.set("form[data-plugin-install]",form);
+    const status = requests.at(-1);
+    assert.equal(status.url,"/status");
+    status.reply("eligible");await tick();
+    const review = requests.at(-1);
+    assert.equal(form.hidden,true);
+    assert.equal(review.url,"/preview");
+    assert.equal(review.options.method,"POST");
+    assert.equal(review.options.signal,status.options.signal);
+    assert.equal(review.options.headers["X-Kitshot-Fragment"],"1");
+    assert.equal(review.options.headers["X-CSRF-Token"],"token");
+    assert.deepEqual(Object.fromEntries(review.options.body),{...form.fields,action:"install"});
+    return {review,form};
+  }
+  recheck();
+  for (const interrupt of [
+    recheck,
+    () => { open(0);open(1); },
+    () => { visible(false);visible(true); },
+    () => {
+      folder.value="edited";document.send("input",{target:folder});
+      folder.value=folder.defaultValue;document.send("input",{target:folder});
+    },
+  ]) {
+    const {review}=await eligible();
+    interrupt();assert.ok(review.options.signal.aborted);
+    review.reply("previous review");await tick();
+    assert.equal(swaps.length,0);
+  }
+  for (const [status,feedback] of [[409,"stale"],[503,"failed"]]) {
+    const {review}=await eligible();
+    review.reply("error",status);await tick();
+    assert.equal(swaps.length,0);
+    assert.equal(target.message.textContent,feedback);
+    recheck();
+  }
+  // A changed value can also arrive without an input event (e.g. autofill).
+  const pending=await eligible();
+  folder.value="different folder";
+  pending.review.reply("mismatched review");await tick();
+  assert.equal(target.message.textContent,"stale");
+  assert.equal(swaps.length,0);
+  folder.value=folder.defaultValue;
+  recheck();
+  const {review,form}=await eligible();
+  const count=requests.length;
+  review.reply("fresh review");await tick();
+  assert.equal(target.message.textContent,"");
+  assert.equal(swaps[0].innerHTML,"fresh review");
+  swaps[0].querySelector("[data-plugin-cancel]").send("click");
+  assert.equal(swaps[1],form);
+  assert.equal(form.hidden,false);
+  assert.equal(document.activeElement,button);
+  assert.equal(requests.length,count);
+  assert.ok(requests.every(r=>r.url==="/status" || r.url==="/preview"));
 }
 async function manager() {
   let network, doc, page, replace;

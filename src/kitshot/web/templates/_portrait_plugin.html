@@ -125,9 +125,15 @@
   </p>
   {% endif %}
   {% if plugin_status.actions %}
-  <div class="buttons">
+  {% set fresh = not plugin_standalone and plugin_status.actions == ("install",)
+      and plugin_status.loader == "ready" and plugin_status.plugin == "absent" %}
+  <div{% if not fresh %} class="buttons"{% endif %}>
     {% for action in plugin_status.actions %}
-    <form method="post" action="/settings/portrait-plugin/preview">
+    <form method="post" action="/settings/portrait-plugin/preview"{% if fresh %} data-plugin-install{% endif %}>
+      {% if fresh %}
+      <input type="hidden" name="expected_root" value="{{ plugin_status.root }}">
+      <input type="hidden" name="expected_version" value="{{ plugin_status.offered_version }}">
+      {% endif %}
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="fm_install" value="{{ plugin_selection }}">
       <button name="action" value="{{ action }}">{{ t("portrait_plugin.action." ~ action) }}</button>

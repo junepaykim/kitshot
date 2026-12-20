@@ -588,6 +588,38 @@ const pluginStatusReader = (() => {
       if (focusSelector) (next.querySelector(focusSelector) || next.querySelector("summary"))?.focus({ preventScroll: true });
     }
   }
+  async function previewInstall(form, folder, owner, message) {
+    // Only the review is automatic. Keep the standalone button out of the way
+    // until the user dismisses the review, and let the browser submit confirmation.
+    form.hidden = true;
+    const body = new FormData(form);
+    body.set("action", "install");
+    const selected = body.get("fm_install");
+    if (selected !== folder.value) {
+      message.textContent = message.dataset.stale;
+      return;
+    }
+    const response = await fetch(form.getAttribute("action"), {
+      method: "POST", body, signal: owner.signal, redirect: "error",
+      headers: { "X-Kitshot-Fragment": "1", "X-CSRF-Token": body.get("csrf_token") },
+    });
+    const html = await response.text();
+    if (owner !== request || !form.isConnected) return;
+    if (response.status === 409 || selected !== folder.value) {
+      message.textContent = message.dataset.stale;
+      return;
+    }
+    if (response.status !== 200) throw new Error();
+    const preview = document.createElement("div");
+    preview.innerHTML = html;
+    preview.querySelector("[data-plugin-cancel]").addEventListener("click", () => {
+      preview.replaceWith(form);
+      form.hidden = false;
+      form.querySelector("button").focus();
+    });
+    form.replaceWith(preview);
+    message.textContent = "";
+  }
   async function update(recheck = false) {
     if (!host || !onScreen || !kitshotView.visible()) { cancel(); return; }
     const target = host;
@@ -614,7 +646,9 @@ const pluginStatusReader = (() => {
       settled = true;
       if (response.ok) {
         render(target, output, html);
-        message.textContent = "";
+        const install = folder && output.querySelector("form[data-plugin-install]");
+        if (install) await previewInstall(install, folder, owner, message);
+        else message.textContent = "";
       } else {
         message.textContent = response.status === 409 ? message.dataset.stale : message.dataset.failed;
       }

@@ -163,21 +163,48 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         form = await form_of(request)
         action = str(form.get("action") or "")
         selected = str(form.get("fm_install") or "").strip() or None
+        inline = request.headers.get("X-Kitshot-Fragment") == "1"
 
         def review() -> Response:
+            with lock:
+                revision = generation
+                if inline and (action != "install" or selected != deps.portrait_plugin_root):
+                    return Response(status_code=409)
+            if service is None:
+                if inline:
+                    return Response(status_code=503)
+                return _redirect(
+                    CONTROL_URL, err=deps.translator(request)("portrait_plugin.error.ineligible")
+                )
             with closing(deps.connect()) as conn:
-                t = deps.translator(request, conn)
-                if service is None:
-                    return _redirect(CONTROL_URL, err=t("portrait_plugin.error.ineligible"))
-                try:
-                    plan = service.preview(
-                        action,
-                        manual_root=selected,
-                        configured_root=configured_root(deps.settings_now(conn)),
-                    )
-                except PluginError as exc:
-                    return _redirect(CONTROL_URL, err=_action_error(t, exc.code))
-                return presentation.page(request, "portrait_plugin_preview.html", conn, plan=plan)
+                configured = configured_root(deps.settings_now(conn))
+            try:
+                plan = service.preview(action, manual_root=selected, configured_root=configured)
+            except PluginError as exc:
+                if inline:
+                    return Response(status_code=409)
+                return _redirect(CONTROL_URL, err=_action_error(deps.translator(request), exc.code))
+            with closing(deps.connect()) as conn:
+                template = "portrait_plugin_preview.html"
+                if not inline:
+                    return presentation.page(request, template, conn, plan=plan)
+                # The inline review belongs only to the fresh install shown in System.
+                # A recovery plan or a changed selection requires a new status check.
+                settings = deps.settings_now(conn)
+                with lock:
+                    stale = revision != generation
+                if (
+                    stale
+                    or configured != configured_root(settings)
+                    or plan.mode != "normal"
+                    or plan.current_sha256 is not None
+                    or str(plan.root) != form.get("expected_root")
+                    or plan.offered_version != form.get("expected_version")
+                ):
+                    return Response(status_code=409)
+                return presentation.fragment(
+                    request, template, conn, settings=settings, plan=plan, inline=True
+                )
 
         return await run_in_threadpool(review)
 
