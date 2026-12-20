@@ -811,7 +811,8 @@ def test_the_installer_script_agrees_with_the_app() -> None:
     workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     verifier = runpy.run_path(str(ROOT / "scripts/verify_release.py"))
     version = update.project_version((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    template = re.search(r"^OutputBaseFilename=(.+)$", text, re.MULTILINE)[1]
+    key = "OutputBaseFilename="
+    (template,) = [line.removeprefix(key) for line in text.splitlines() if line.startswith(key)]
     assert verifier["installer_name"](version) == template.replace("{#Version}", version) + ".exe"
     assert "-m scripts.verify_release package" in workflow
     assert "-m scripts.verify_release publish" in workflow
