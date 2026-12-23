@@ -19,7 +19,12 @@ RELAY = "https://relay.invalid/reports"
 
 def test_explicit_send_keeps_preview_and_omits_files(config_file: Path) -> None:
     config_file.write_text(
-        re.sub(r"(?m)^report_url = .*$", f'report_url = "{RELAY}"', config_file.read_text())
+        re.sub(
+            r"(?m)^report_url = .*$",
+            f'report_url = "{RELAY}"',
+            config_file.read_text(encoding="utf-8"),
+        ),
+        encoding="utf-8",
     )
     db_path = synced(config_file, players_world())
     log = load_settings(defaults_path=config_file).paths.data_dir / LOG_FILE
@@ -29,7 +34,8 @@ def test_explicit_send_keeps_preview_and_omits_files(config_file: Path) -> None:
         + "log\n" * 98
         + "Authorization: Bearer hidden\n"
         + r"C:\Users\Some User\saves\career.fm · Mine Player"
-        + "\n"
+        + "\n",
+        encoding="utf-8",
     )
     with (
         client_for(config_file, db_path) as client,
@@ -45,7 +51,7 @@ def test_explicit_send_keeps_preview_and_omits_files(config_file: Path) -> None:
         assert "earlier" not in report and "hidden" not in report and "Some User" not in report
         assert r"%USERPROFILE%\saves\career.fm · Mine Player" in report
         assert "Recent Kitshot log" not in client.get("/log/report").text
-        log.write_text("this later line must never be sent")
+        log.write_text("this later line must never be sent", encoding="utf-8")
         data = {
             "category": "sync",
             "description": "동기화 중 오류",
