@@ -621,7 +621,11 @@ def build_settings(
         updates=UpdateSettings(
             check=v["updates.check"], show_whats_new=v["updates.show_whats_new"]
         ),
-        ui=UI(host=v["ui.host"], port=_range("ui.port", v["ui.port"], 1, 65535)),
+        ui=UI(
+            host=v["ui.host"],
+            port=_range("ui.port", v["ui.port"], 1, 65535),
+            report_url=v.get("ui.report_url", ""),
+        ),
         values=dict(values),
         overridden=overridden,
         defaults_path=defaults_path,

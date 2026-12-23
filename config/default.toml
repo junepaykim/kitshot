@@ -464,3 +464,5 @@ show_whats_new = true
 # keys can only be changed here, not from the UI.
 host = "127.0.0.1"
 port = 8765
+# HTTPS relay for explicit bug reports. Empty disables sending and keeps manual copying.
+report_url = "https://kitshot-report.junpyungk.workers.dev/reports"

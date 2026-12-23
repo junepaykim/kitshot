@@ -347,6 +347,8 @@ const kitshotLive = (() => {
   }
 
   function reload() {
+    const report = document.querySelector("#bug-report[open]");
+    if (report) { report.setAttribute("data-reload", ""); return; }
     if (!reloading) {
       reloading = true;
       session?.images.forEach((finish) => finish());

@@ -190,7 +190,8 @@ Real players without an existing photo can optionally qualify (`no_photo.enabled
 ## Reliability, privacy and data integrity
 
 - **Save & FM27 write boundaries** ([`pack_files.py`](src/kitshot/pipeline/pack_files.py)): Kitshot never modifies FM27's `games/` folder — saves are only copied to `data/snapshots/`. All pack writes are confined to `<FM27 user dir>/graphics/kitshot/` with symlink/junction checks and atomic `os.replace`.
-- **Local privacy:** Saves, player data and portraits stay on your PC. Inference runs offline locally. Network access is used only for initial Python/PyTorch setup, explicitly confirmed model downloads, and optional GitHub update checks.
+- **Local privacy** — Inference runs on your PC. Saves, player records and portraits stay local. Setup, confirmed model downloads and optional update checks use the network.
+- **Bug reports** — Open **Report a bug** from Log or the bottom of the sidebar. Review the text before sending. Only **Send report** shares your description, optional contact and diagnostics via Cloudflare with the developer’s private GitHub repository. Home folders are masked, but recent logs can include other paths, player and career names and save filenames. You can also copy the report to share it manually.
 - **Loopback security** ([`security.py`](src/kitshot/web/security.py)): Enforces loopback `Host` (DNS-rebinding guard), strict `Origin` scheme/host/port matching, `Sec-Fetch-Site` cross-site rejection, per-instance CSRF tokens (`secrets.compare_digest`), `X-Frame-Options` and `no-store` HTML — verified dynamically across every mutating route.
 - **Retention & crash-recoverable updates** ([`retention.py`](src/kitshot/core/retention.py), [`install_transaction.py`](src/kitshot/setup/install_transaction.py)): Superseded unprotected masters archive to verified WebP or clean up after a 30-day grace window via a resumable SQLite cleanup queue. In-place app updates hold an installation lock, back up replaced files, stage a standalone recovery bundle in `data/update-recovery/`, replace files atomically, and write `pyproject.toml` last so interrupted updates roll back idempotently.
 
@@ -264,7 +265,7 @@ The plugin checks the local Steam FM27 build, loader, interop and portrait bindi
 ## Known limitations
 
 - **Hardware & storefront coverage:** Measured on one RTX 4080 PC (native Windows + WSL2) with Steam FM27. Physical 6–10 GB NVIDIA cards, AMD Radeon hardware, Epic/Game Pass editions and fresh third-party installs are unverified. Pre-Turing NVIDIA GPUs are unsupported.
-- **Save format dependency:** Game patches can change FM27's binary layout. Kitshot pins [`fmsave==0.18.6`](https://pypi.org/project/fmsave/0.18.6/), reports unreadable builds without touching existing portraits, and leaves unsupported records unguessed.
+- **Save format dependency:** Game patches can change FM27's binary layout. Kitshot pins [`fmsave==0.23.0`](https://pypi.org/project/fmsave/0.23.0/), reports unreadable builds without touching existing portraits, and leaves unsupported records unguessed.
 - **Portrait & kit fidelity:** 27 of FM27's 57 shirt templates fall back to colours without a layout pattern; shorts and in-save kit edits are not read; non-hair/skin 3D facial geometry is not read from the save.
 - **Validation gaps:** League ladders were checked on English, Spanish, Italian and German pyramids; continental cup rules are verified on synthetic fixtures only. Automatic save watching, age/transfer redraws and Windows file-lock retention edge cases await final in-game acceptance.
 - **Installer signing:** Windows releases ship with `SHA256SUMS` for integrity verification, not an Authenticode code-signing certificate.

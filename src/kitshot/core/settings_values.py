@@ -538,6 +538,7 @@ class UpdateSettings:
 class UI:
     host: str
     port: int
+    report_url: str = ""
 
 
 @dataclass(frozen=True, slots=True)

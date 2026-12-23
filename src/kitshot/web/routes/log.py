@@ -3,6 +3,7 @@ the page copies, and opening one of Kitshot's folders in Explorer."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 from datetime import datetime
@@ -18,7 +19,7 @@ from kitshot.persistence import photo_index
 from kitshot.persistence.jobs import load_career
 from kitshot.pipeline.publish import packs_root
 from kitshot.platform import platform_info
-from kitshot.runtime import report
+from kitshot.runtime import bug_report, report
 from kitshot.web import live, queries
 from kitshot.web.dependencies import AppDependencies, translator_for
 from kitshot.web.messages import watcher_line
@@ -124,6 +125,43 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         home folder hidden."""
         text = report.build(await run_in_threadpool(report_facts))
         return PlainTextResponse(text, headers={"Cache-Control": "no-store"})
+
+    @router.get("/log/bug-report/preview")
+    def preview_report() -> Response:
+        facts = report_facts()
+        return JSONResponse(
+            {"report": bug_report.preview(facts), "enabled": bool(facts.settings.ui.report_url)},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    def submit(body: bytes) -> tuple[int, str]:
+        conn = deps.connect()
+        try:
+            url = deps.settings_now(conn).ui.report_url
+        finally:
+            conn.close()
+        return bug_report.send(url, body)
+
+    @router.post("/log/bug-report")
+    async def submit_report(request: Request) -> Response:
+        if (
+            request.headers.get("content-type", "").partition(";")[0].strip().lower()
+            != "application/json"
+        ):
+            return Response(status_code=415)
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > bug_report.MAX_BYTES:
+                return Response(status_code=413)
+            raw.extend(chunk)
+        try:
+            body = bug_report.encode(json.loads(raw.decode("utf-8")))
+        except (ValueError, RecursionError):
+            return Response(status_code=400)
+        if len(body) > bug_report.MAX_BYTES:
+            return Response(status_code=413)
+        status, ref = await run_in_threadpool(submit, body)
+        return JSONResponse({"ok": status == 201, "ref": ref}, status_code=status)
 
     def folder_path(name: str) -> Path | None:
         conn = deps.connect()

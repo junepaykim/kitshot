@@ -89,7 +89,9 @@ the [`ticket` skill](.agents/skills/ticket/SKILL.md) and [ticket rules](docs/tic
 4. **Ask before large downloads.** Get approval before model weights or GPU libraries.
 5. **Pin `fmsave` exactly** in `pyproject.toml`. An intentional bump requires Phase 0.1
    checks and a result in `docs/research/fm-save-and-data.md`.
-6. **Nothing leaves this PC.** Do not upload saves, player data or pictures.
+6. **Keep game data local.** Never upload saves, player records or pictures. Only an
+   explicit Send report may share the user's entries and previewed diagnostic text with
+   the private issue inbox. Hide home paths. Logs may retain names and save filenames.
 7. **Keep generated data out of git:** root `data/`, models, pictures and saves.
    Only small made-up README samples in `docs/images/` are excepted. `docs/` stays
    ignored except `docs/images/` and must never be added back to git; bundled

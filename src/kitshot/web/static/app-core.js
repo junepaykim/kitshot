@@ -62,7 +62,7 @@ async function copyText(value, button) {
     box.value = value;
     box.setAttribute("readonly", "");
     box.style.cssText = "position: fixed; top: 0; left: 0; opacity: 0;";
-    document.body.appendChild(box);
+    (button?.closest("dialog") || document.body).appendChild(box);
     box.select();
     let done = false;
     try { done = document.execCommand("copy"); } catch (err2) { done = false; }

@@ -1354,3 +1354,37 @@ dialog.whats-new::backdrop { background: rgb(0 0 0 / .55); }
   .manager-preview { width: min(112px, 100%); }
   .manager-gender { justify-content: flex-start; }
 }
+
+/* Opt-in bug reports, shared by the sidebar and Log. */
+.side-report { display: flex; align-items: center; gap: 9px; color: var(--muted);
+               background: none; border-color: transparent; padding: 6px 10px; }
+.side-report:hover:not(:disabled) { background: var(--row); color: var(--fg); border-color: transparent; }
+.side-report .icon { width: 17px; height: 17px; }
+@media (max-width: 960px) {
+  .side-report { padding: 7px; justify-content: center; }
+}
+@media (max-width: 600px) {
+  .side-foot { flex-direction: row; gap: 0; }
+  .side { overflow-x: auto; }
+}
+.bug-report { width: min(560px, 94vw); max-height: 92vh; border: 1px solid var(--line);
+              color: var(--fg); background: var(--card); padding: 0; border-radius: 12px; }
+.bug-report::backdrop { background: rgb(0 0 0 / .55); }
+.bug-report fieldset { display: grid; gap: 14px; min-width: 0; margin: 0; padding: 16px; border: 0; }
+.bug-row { display: flex; flex-wrap: wrap; gap: 12px; }
+.bug-report label { display: grid; flex: 1 1 180px; min-width: 0; gap: 5px; font-weight: 600; }
+.bug-report :is(input, select, textarea) { width: 100%; min-width: 0; font: inherit; font-weight: 400;
+  color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+.bug-report textarea { resize: vertical; min-height: 6em; }
+.bug-report details { min-width: 0; }
+.bug-report summary { cursor: pointer; color: var(--accent); }
+.bug-report pre { max-height: 25vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+                  font-size: 12px; background: var(--bg); padding: 10px; margin: 8px 0 0; }
+.bug-report p { margin: 0; }
+.bug-report [role=status] { flex: 1 0 100%; color: var(--ok); }
+.bug-report [role=status].bad { color: var(--bad); }
+.bug-report [role=status]:empty { display: none; }
+.bug-report [aria-busy]::before { content: ""; display: inline-block; width: .8em; height: .8em;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; margin-right: 6px;
+  animation: report-spin 1s linear infinite; }
+@keyframes report-spin { to { transform: rotate(360deg); } }

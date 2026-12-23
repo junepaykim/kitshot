@@ -143,6 +143,8 @@ def test_http_surface_and_slash_redirects(config_file: Path) -> None:
         (("GET",), "/log", "log", "HTMLResponse"),
         (("GET",), "/log/part", "log_part", "HTMLResponse"),
         (("GET",), "/log/report", "log_report", "PlainTextResponse"),
+        (("GET",), "/log/bug-report/preview", "preview_report", "JSONResponse"),
+        (("POST",), "/log/bug-report", "submit_report", "JSONResponse"),
         (("POST",), "/folders/open", "open_folder", "JSONResponse"),
         (("POST",), "/setup/folder", "setup_folder", "JSONResponse"),
         (("POST",), "/setup/browse", "setup_browse", "JSONResponse"),

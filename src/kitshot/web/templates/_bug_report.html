@@ -1,0 +1,39 @@
+<dialog class="bug-report" id="bug-report" aria-labelledby="bug-title">
+  <div class="wn-head">
+    <h2 id="bug-title">{{ t("bug.title") }}</h2>
+    <button type="button" class="wn-x" data-close aria-label="{{ tr('common.close') }}">×</button>
+  </div>
+  <form method="post" action="/log/bug-report" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <fieldset>
+      <div class="bug-row">
+        <label>{{ t("bug.category") }}
+          <select name="category">
+            <option value="other">{{ t("bug.misc") }}</option>
+            <option value="setup">{{ t("bug.setup") }}</option>
+            <option value="sync">{{ t("bug.sync") }}</option>
+            <option value="render">{{ t("bug.render") }}</option>
+            <option value="plugin">{{ t("bug.plugin") }}</option>
+            <option value="ui">{{ t("bug.ui") }}</option>
+          </select>
+        </label>
+        <label>{{ t("bug.contact") }}
+          <input name="contact" maxlength="200" placeholder="{{ tr('bug.contact_hint') }}">
+        </label>
+      </div>
+      <label>{{ t("bug.description") }}
+        <textarea name="description" rows="5" minlength="5" maxlength="4000" required placeholder="{{ tr('bug.hint') }}"></textarea>
+      </label>
+      <details>
+        <summary>{{ t("bug.preview") }}</summary>
+        <pre tabindex="0"></pre>
+      </details>
+      <p class="muted small">{{ t("bug.privacy") }}</p>
+    </fieldset>
+    <div class="wn-foot">
+      <p role="status" aria-live="polite"></p>
+      <button type="button" data-copy-bug disabled>{{ t("bug.copy") }}</button>
+      <button class="primary" type="submit" disabled>{{ t("bug.send") }}</button>
+    </div>
+  </form>
+</dialog>

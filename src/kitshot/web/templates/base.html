@@ -10,6 +10,7 @@
 <script src="/static/app-core.js?v={{ static_version }}" defer></script>
 <script src="/static/app-live.js?v={{ static_version }}" defer></script>
 <script src="/static/app-ui.js?v={{ static_version }}" defer></script>
+<script src="/static/app-report.js?v={{ static_version }}" defer></script>
 <script src="/static/app-lightbox.js?v={{ static_version }}" defer></script>
 <script src="/static/app-settings.js?v={{ static_version }}" defer></script>
 <script src="/static/app-club.js?v={{ static_version }}" defer></script>
@@ -34,6 +35,7 @@
   {# The career and what the worker is doing, with Pause or Resume (Phase 17d); hidden in a
      narrow window, where the Dashboard icon keeps its state dot. #}
   <div class="side-foot">
+    <button type="button" class="side-report" data-bug-report title="{{ tr('bug.title') }}" aria-label="{{ tr('bug.title') }}" hidden>{{ icon("bug") }}<span class="label">{{ t("bug.title") }}</span></button>
     <div class="side-card">
       {% if career %}<p class="side-career" title="{{ career.display_name }}{% if game_date %} · {{ tr('side.in_game', date=game_date) }}{% endif %}"><strong>{{ career.display_name }}</strong>{% if game_date %} <span class="muted when">{{ game_date }}</span>{% endif %}</p>
       {% else %}<p class="side-career muted">{{ t("side.no_career") }}</p>{% endif %}
@@ -106,6 +108,7 @@
   </div>
 </dialog>
 {% endif %}
+{% include "_bug_report.html" %}
 <input type="hidden" id="csrf" value="{{ csrf_token }}">
 </body>
 </html>

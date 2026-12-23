@@ -1397,6 +1397,7 @@ def test_pages_link_the_script_and_styles_by_version(env: Env) -> None:
         "app-core.js",
         "app-live.js",
         "app-ui.js",
+        "app-report.js",
         "app-lightbox.js",
         "app-settings.js",
         "app-club.js",

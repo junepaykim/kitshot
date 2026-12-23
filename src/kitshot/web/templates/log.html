@@ -5,6 +5,7 @@
 {% block head %}{% call page_head(t("log.title")) %}
   <span class="muted small" data-report-note data-note role="status" aria-live="polite"></span>
   <button type="button" data-copy-report="/log/report" hidden>{{ t("log.copy_report") }}</button>
+  <button type="button" data-bug-report hidden>{{ t("bug.title") }}</button>
   {% if can_open_folder %}<form method="post" action="/folders/open" data-open-folder><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="name" value="logs"><input type="hidden" name="next" value="/log"><button>{{ t("log.open_folder") }}</button></form>{% endif %}
 {% endcall %}{% endblock %}
 {% block content %}
