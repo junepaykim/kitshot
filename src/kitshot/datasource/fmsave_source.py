@@ -42,6 +42,7 @@ from kitshot.core.records import (
 from kitshot.datasource import (
     appearance,
     conference_source,
+    editor_players,
     league_rules,
     people,
     staff_squads,
@@ -722,6 +723,21 @@ def _read_staff(
     return staff, staff_read, appointment, first_names
 
 
+def _editor_person_decoder(save: Any) -> tuple[Any, Any, type[Exception]]:
+    """Construct the pinned fmsave person decoder only when #212 recovery needs it."""
+    from fmsave import FmsaveError
+    from fmsave._layouts import PersonBlockLayout, find_layout
+    from fmsave.readers.persons import build_person_block_decoder
+
+    info = save.info
+    context = save._context
+    layout = find_layout(PersonBlockLayout, "game_db", 4000, info.build).layout
+    decoder = build_person_block_decoder(
+        layout, context.name_pools(), context.club_index(), info.game_date, info.file_name
+    )
+    return layout, decoder, FmsaveError
+
+
 class FmsaveDataSource:
     """Reads a save copy with fmsave. Never point it at the game's own saves folder.
 
@@ -807,6 +823,13 @@ class FmsaveDataSource:
             except fmsave.FmsaveError as exc:
                 notes.append(f"nations unavailable, so men's looks ignore nationality: {exc}")
             raw_players = save.players()
+            # Temporary compatibility for https://github.com/rhiever/fmsave/issues/212.
+            try:
+                raw_players = editor_players.recover_players(
+                    save, raw_players, fmsave.__version__, _editor_person_decoder
+                )
+            except Exception as exc:  # noqa: BLE001 - optional recovery; keep native rows
+                logger.warning("Editor player recovery unavailable (%s)", type(exc).__name__)
             try:
                 colours = read_player_colours(save, raw_players)
             except Exception as exc:  # noqa: BLE001 - appearance is optional

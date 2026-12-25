@@ -373,6 +373,7 @@ def test_failed_kit_reload_keeps_previous_table_until_repaired(
         defaults_path=env.config,
         start_paused=True,
         conn=env.conn,
+        fm_check=lambda: False,
     )
     from kitshot.runtime import worker_service
 
