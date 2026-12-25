@@ -4,6 +4,19 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "1.0.1"
+
+[release.en]
+changed = [
+  "Kitshot now uses fmsave 0.25.0 to read FM27 saves.",
+]
+
+[release.ko]
+changed = [
+  "FM27 세이브를 읽는 라이브러리를 fmsave 0.25.0으로 업데이트했습니다.",
+]
+
+[[release]]
 version = "1.0.0"
 
 [release.en]

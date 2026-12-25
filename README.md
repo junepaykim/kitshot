@@ -265,7 +265,7 @@ The plugin checks the local Steam FM27 build, loader, interop and portrait bindi
 ## Known limitations
 
 - **Hardware & storefront coverage:** Measured on one RTX 4080 PC (native Windows + WSL2) with Steam FM27. Physical 6–10 GB NVIDIA cards, AMD Radeon hardware, Epic/Game Pass editions and fresh third-party installs are unverified. Pre-Turing NVIDIA GPUs are unsupported.
-- **Save format dependency:** Game patches can change FM27's binary layout. Kitshot pins [`fmsave==0.23.0`](https://pypi.org/project/fmsave/0.23.0/), reports unreadable builds without touching existing portraits, and leaves unsupported records unguessed.
+- **Save format dependency:** Game patches can change FM27's binary layout. Kitshot pins [`fmsave==0.25.0`](https://pypi.org/project/fmsave/0.25.0/), reports unreadable builds without touching existing portraits, and leaves unsupported records unguessed.
 - **Portrait & kit fidelity:** 27 of FM27's 57 shirt templates fall back to colours without a layout pattern; shorts and in-save kit edits are not read; non-hair/skin 3D facial geometry is not read from the save.
 - **Validation gaps:** League ladders were checked on English, Spanish, Italian and German pyramids; continental cup rules are verified on synthetic fixtures only. Automatic save watching, age/transfer redraws and Windows file-lock retention edge cases await final in-game acceptance.
 - **Installer signing:** Windows releases ship with `SHA256SUMS` for integrity verification, not an Authenticode code-signing certificate.
