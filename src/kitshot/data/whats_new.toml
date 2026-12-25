@@ -10,10 +10,16 @@ version = "1.0.1"
 changed = [
   "Kitshot now uses fmsave 0.25.0 to read FM27 saves.",
 ]
+fixed = [
+  "Fixed some players added in the FM27 Pre-Game Editor missing from player search and portrait selection. Sync your save again to recover them.",
+]
 
 [release.ko]
 changed = [
   "FM27 세이브를 읽는 라이브러리를 fmsave 0.25.0으로 업데이트했습니다.",
+]
+fixed = [
+  "FM27 프리게임 에디터로 추가한 일부 선수가 검색 및 초상화 생성 대상에서 누락되던 문제를 수정했습니다. 세이브를 다시 동기화하면 반영됩니다.",
 ]
 
 [[release]]
