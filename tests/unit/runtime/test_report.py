@@ -117,6 +117,7 @@ def test_the_report_says_what_helps_and_hides_the_home_folder(settings: Settings
             " [realvis · Players, Staff, Journalists]"
         ),
         "Portrait gender: players in_game, staff and media in_game",
+        "Portrait face realism: realistic",
         "Portrait framing: face; background: studio",
         "Picture shape: 1:1, rendered at 1024x1024",
         "  Detailed (A): published 1024 px, 3 candidate(s), detail pass x1.5 (1536x1536)",
@@ -304,6 +305,11 @@ def test_the_report_before_any_photo_scan(settings: Settings) -> None:
 def test_a_log_line_in_the_report() -> None:
     assert log_line(LogLine("09:00:00", "x", "error")) == "09:00:00 ERROR   x"
     assert str(LogLine("09:00:00", "x", "error")) == "09:00:00  x"
+
+
+def test_report_records_standard_face_realism(settings: Settings) -> None:
+    settings = replace(settings, style=replace(settings.style, face_realism="standard"))
+    assert "Portrait face realism: standard" in build(facts(settings)).splitlines()
 
 
 def test_the_report_keeps_model_readiness_distinct_and_groups_shared_roles(

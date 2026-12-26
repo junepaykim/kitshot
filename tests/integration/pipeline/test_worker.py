@@ -1251,13 +1251,19 @@ def test_a_redraw_at_my_club_uses_the_current_picture_as_a_reference(env: Env) -
     assert (env.data / info["crop"]).is_file()
 
 
-def test_age_reference_and_quality_changes_keep_the_assigned_face(env: Env) -> None:
+@pytest.mark.parametrize("mode", ["realistic", "standard"])
+def test_age_reference_and_quality_changes_keep_the_assigned_face(env: Env, mode: str) -> None:
     def configured(changes: dict[str, object]) -> Settings:
         settings = set_overrides(env.conn, changes, env.settings.defaults_path)
         return replace(settings, paths=env.settings.paths)
 
     settings = configured(
-        {"style.model": "realvis", "style.player_gender": "male", "style.palette_mode": "stylized"}
+        {
+            "style.model": "realvis",
+            "style.player_gender": "male",
+            "style.palette_mode": "stylized",
+            "style.face_realism": mode,
+        }
     )
 
     def draw(settings: Settings, kind: str) -> tuple[Preview, sqlite3.Row, FakeRenderer]:
@@ -1275,12 +1281,19 @@ def test_age_reference_and_quality_changes_keep_the_assigned_face(env: Env) -> N
 
     first, original, _ = draw(settings, "initial")
     assert first.man is not None and first.man.palette_mode == "stylized"
-    assert "29-year-old" in original["prompt"]
+    first_render = json.loads(original["render"])
+    active = "face_realism" in first_render["effective"]
+    assert ("age 29" if active else "29-year-old") in original["prompt"]
+    assert first_render["face_realism"] == mode
     grown = [replace(p, age=36) if p.unique_id == OLD_HAND else p for p in world()]
     run_sync(env.conn, snapshot(grown), settings, save_file="career.fm")
     aged, image, with_reference = draw(settings, "age")
     assert (aged.sheet, aged.man) == (first.sheet, first.man)
-    assert "36-year-old" in image["prompt"] and image["age_band"] != original["age_band"]
+    assert ("age 36" if active else "36-year-old") in image["prompt"]
+    assert image["age_band"] != original["age_band"]
+    assert json.loads(image["render"])["effective"].get("face_realism") == first_render[
+        "effective"
+    ].get("face_realism")
     assert with_reference.references[0] is not None
 
     settings = configured(
@@ -1298,6 +1311,47 @@ def test_age_reference_and_quality_changes_keep_the_assigned_face(env: Env) -> N
         == json.loads(image["render"])["appearance"]
         == json.loads(final["render"])["appearance"]
     )
+
+
+def test_face_realism_and_model_are_fixed_from_admission_through_detail(env: Env) -> None:
+    from kitshot.pipeline.draw_files import SheetInputs, claim_and_prepare
+
+    settings = replace(
+        env.settings, style=replace(env.settings.style, model="realvis", face_realism="realistic")
+    )
+    worker, renderer, _ = env.worker(FakeRenderer("realvis"), settings=settings)
+    preview = next(p for p in worker.preview(MINE) if p.job.unique_id == OLD_HAND)
+    assert preview.prompt.positive.startswith("Unretouched team ID")
+    inputs = SheetInputs.for_job(preview.job, settings)
+    # Typed settings can differ from the displayed flat values; the companion sees the same style.
+    wire = SheetInputs.from_wire(inputs.to_wire())
+    assert wire.settings.style == settings.style
+    claimed = claim_and_prepare(env.conn, worker.career, preview.job, inputs)
+    assert (claimed.admitted_model, claimed.admitted_face_realism) == ("realvis", "realistic")
+    worker.settings = replace(
+        settings, style=replace(settings.style, model="animagine", face_realism="standard")
+    )
+    renderer.detail = Mock(wraps=renderer.detail)
+    outcome = worker.run_claimed_inline(claimed, [], offload_when_idle=False, publish=False)
+    assert outcome.status == "done"
+    assert renderer.prompts == [preview.prompt] * settings.groups.a.candidates
+    assert renderer.detail.call_args.args[1] == preview.prompt
+    row = env.current(OLD_HAND)
+    record = json.loads(row["render"])
+    assert record["face_realism"] == "realistic"
+    assert record["effective"]["face_realism"]["tier"] != "standard"
+    assert record["effective"]["face_structure"]["words"] in row["prompt"]
+    assert record["capabilities"]["model"] == "realvis"
+
+    # A later redraw resolves the new mode on the same identity.
+    worker.settings = replace(settings, style=replace(settings.style, face_realism="standard"))
+    manual.new_picture(env.conn, worker.career.id, OLD_HAND, worker.settings)
+    next_preview = next(p for p in worker.preview(MINE) if p.job.unique_id == OLD_HAND)
+    assert next_preview.sheet == preview.sheet
+    assert next_preview.prompt.positive.startswith("Professional studio")
+    assert worker.run_job(next_preview.job, publish=False).status == "done"
+    updated = json.loads(env.current(OLD_HAND)["render"])
+    assert updated["face_realism"] == "standard" and "face_realism" not in updated["effective"]
 
 
 def test_a_picture_of_a_man_is_never_a_reference(env: Env) -> None:
@@ -2540,7 +2594,8 @@ def test_fm_colours_apply_to_a_new_face_while_redraw_keeps_the_stored_sheet(
     assert drawn.hair_shade in drawn.describe() and skin_shade(tone) in drawn.describe()
 
 
-def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env) -> None:
+@pytest.mark.parametrize("mode", ["realistic", "standard"])
+def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env, mode: str) -> None:
     """A man's sheet is stored with his sheet version before GPU work; the picture records
     its gender and its band, and the photo prompt states his age in years."""
     from kitshot.core.man_prompt import BOY_NEGATIVE, PHOTO_NEGATIVE
@@ -2548,6 +2603,7 @@ def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env) ->
 
     env.conn.execute("UPDATE players SET nation = 765 WHERE unique_id = ?", (OLD_HAND,))
     men = _style(env.settings, "realvis", "man")
+    men = replace(men, style=replace(men.style, face_realism=mode))
     w, r, _ = env.worker(renderer=FakeRenderer("realvis"), settings=men)
     previews = w.preview(MINE)
     assert env.conn.execute("SELECT COUNT(*) FROM traits").fetchone()[0] == 0
@@ -2565,7 +2621,11 @@ def test_everyone_drawn_as_a_man_is_recorded_with_his_sheet_and_age(env: Env) ->
     ):
         image = env.current(uid)
         assert image is not None and image["gender"] == "man" and image["age_band"] == band
-        assert f"{age}-year-old" in image["prompt"] and "male athlete" in image["prompt"]
+        render = json.loads(image["render"])
+        active = "face_realism" in render["effective"]
+        assert render["face_realism"] == mode
+        assert (f"age {age}" if active else f"{age}-year-old") in image["prompt"]
+        assert "male athlete" in image["prompt"]
         assert garment in image["prompt"]  # FEAT-017: the keeper is in his jersey
         terms = set(image["negative_prompt"].split(", "))
         assert set(PHOTO_NEGATIVE.split(", ")) <= terms
@@ -2700,8 +2760,11 @@ def test_animagine_draws_a_man_with_the_approved_negative(env: Env) -> None:
         )
 
 
+@pytest.mark.parametrize("mode", ["realistic", "standard"])
 @pytest.mark.parametrize("photo_model", ["realvis", "zimage_turbo"])
-def test_photo_women_are_drawn_in_sentences_at_their_age(env: Env, photo_model: str) -> None:
+def test_photo_women_are_drawn_in_sentences_at_their_age(
+    env: Env, photo_model: str, mode: str
+) -> None:
     """A woman on a photo model gets the sentence prompt at her age in years (user, 2026-12-01),
     and passes the check without detected colours."""
     from fakes import FakeZImageRenderer
@@ -2709,13 +2772,23 @@ def test_photo_women_are_drawn_in_sentences_at_their_age(env: Env, photo_model: 
     from kitshot.core.prompt import YOUNG_NEGATIVE
 
     renderer = FakeZImageRenderer() if photo_model == "zimage_turbo" else FakeRenderer(photo_model)
-    w, _, _ = env.worker(renderer=renderer, settings=_style(env.settings, photo_model))
+    style = _style(env.settings, photo_model)
+    style = replace(style, style=replace(style.style, face_realism=mode))
+    w, _, _ = env.worker(renderer=renderer, settings=style)
     assert len(w.run(MINE, publish=False).done) == 2
     for uid, age, who in ((OLD_HAND, 29, "woman"), (KEEPER, 17, "girl")):
         image = env.current(uid)
         assert image is not None and image["gender"] == "woman"
-        assert image["prompt"].startswith(f"Professional studio photograph of a {age}-year-old ")
-        assert f"{who}, a female athlete" in image["prompt"]
+        render = json.loads(image["render"])
+        assert render["face_realism"] == mode
+        if "face_realism" in render["effective"]:
+            assert image["prompt"].startswith(f"Unretouched team ID: age {age}, ")
+            assert f"{who}, athlete" in image["prompt"] and "no makeup" in image["prompt"]
+        else:
+            assert image["prompt"].startswith(
+                f"Professional studio photograph of a {age}-year-old "
+            )
+            assert f"{who}, a female athlete" in image["prompt"]
         assert "fully clothed" in image["prompt"] and "1girl" not in image["prompt"]
         negative = image["negative_prompt"] or ""
         if IMAGE_MODELS[photo_model].negative:

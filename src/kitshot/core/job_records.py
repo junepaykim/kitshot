@@ -54,6 +54,9 @@ class Job:
     gender_override: str | None = None
     reserved_portrait_version: int | None = None
     """Assigned on claim and reused when the same interrupted draw resumes."""
+    admitted_model: str | None = None
+    admitted_face_realism: str | None = None
+    """The drawing policy captured by the claim, carried only in memory and on the wire."""
 
     @property
     def season_outfit(self) -> bool:
@@ -64,7 +67,10 @@ class Job:
         return "season_outfit" if self.season_outfit else self.kind
 
     def portrait_model(self, style: StyleSettings) -> str:
-        return style.model_for(staff=self.staff, media_role=self.media_role)
+        return self.admitted_model or style.model_for(staff=self.staff, media_role=self.media_role)
+
+    def portrait_face_realism(self, style: StyleSettings) -> str:
+        return self.admitted_face_realism or style.face_realism
 
     def portrait_gender(self, style: StyleSettings) -> str:
         return style.portrait_gender(

@@ -1057,6 +1057,7 @@ player_gender = "Player gender"
 staff_gender = "Staff and media gender"
 framing = "Portrait framing"
 palette_mode = "FM appearance"
+face_realism = "Facial realism"
 background = "Background"
 football = "Football"
 scope = "Automatic portrait scope"
@@ -1190,6 +1191,14 @@ varied = "Varied framing"
 faithful = "Faithful"
 stylized = "Stylized"
 free = "Free"
+
+[settings.choice.face_realism]
+realistic = "Realistic diversity"
+standard = "Polished"
+
+[settings.realism_help]
+realistic = "Future photo portraits mix polished, everyday and distinctive faces."
+standard = "Future photo portraits use the original polished style."
 
 [settings.choice.personality_weight]
 0 = "Off"

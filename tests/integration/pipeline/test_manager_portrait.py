@@ -533,13 +533,14 @@ def test_varied_studio_preview_drafts_and_detail_share_one_composition(
     assert [seed for kind, seed in renderer.calls if kind == "render"] == seeds
 
 
+@pytest.mark.parametrize("mode", ["realistic", "standard"])
 @pytest.mark.parametrize("framing", ["face", "varied"])
 @pytest.mark.parametrize(
     ("model", "gender"),
     [("animagine", "woman"), ("realvis", "man"), ("zimage_turbo", "woman"), ("imagine_xl", "man")],
 )
 def test_studio_preview_before_queue_matches_worker_and_saved_draw(
-    conn, world, monkeypatch, model, gender, framing
+    conn, world, monkeypatch, model, gender, framing, mode
 ):
     if model == "imagine_xl":
         monkeypatch.setitem(
@@ -554,7 +555,10 @@ def test_studio_preview_before_queue_matches_worker_and_saved_draw(
         )
     career, settings = world
     settings = replace(
-        settings, style=replace(settings.style, model=model, framing=framing, palette_mode="free")
+        settings,
+        style=replace(
+            settings.style, model=model, framing=framing, palette_mode="free", face_realism=mode
+        ),
     )
     colours = ClubKits(Kit(("red",), trim="white"), Kit(("green",)))
     kits = KitTable({MY_CLUB: colours}, colours)
@@ -599,6 +603,55 @@ def test_studio_preview_before_queue_matches_worker_and_saved_draw(
     assert record["outfit_prompt"] == preview.outfit_prompt
     assert record["gender"] == gender
     assert record["shot"].items() >= preview.setup.shot.context().items()
+    assert record["face_realism"] == mode
+    if preview.realism.active:
+        assert record["effective"]["face_realism"] == asdict(preview.realism)
+        assert record["effective"]["face_structure"]["words"] in row["prompt"]
+        assert "Unretouched team ID" in row["prompt"]
+    else:
+        assert "face_realism" not in record["effective"]
+
+
+@pytest.mark.parametrize("appearance", ["", "a handsome face with styled hair and makeup"])
+def test_authored_studio_appearance_is_untouched_by_realism(conn, world, appearance):
+    career, settings = world
+    settings = replace(
+        settings, style=replace(settings.style, model="realvis", face_realism="realistic")
+    )
+    standard = replace(settings, style=replace(settings.style, face_realism="standard"))
+    colours = ClubKits(Kit(("red",)), Kit(("green",)))
+    kits = KitTable({MY_CLUB: colours}, colours)
+    kit = kits.kit_for(MY_CLUB, False)
+    studio = StudioSettings("woman", "a silver blazer", appearance)
+    preview = studio_preview(conn, career, UID, studio, settings, kit=kit)
+    polished = studio_preview(conn, career, UID, studio, standard, kit=kit)
+    assert preview.prompt == polished.prompt
+    assert preview.appearance_prompt == appearance
+    assert not preview.realism.active
+    manager.draw_drafts(conn, career.id, UID, studio, 2, settings)
+    worker = Worker(
+        conn,
+        settings,
+        kits,
+        career,
+        renderer_factory=FakeRenderer,
+        tagger_factory=FakeTagger,
+        fm_check=lambda: False,
+    )
+    queued = worker.preview(JobFilter(), 1)[0]
+    assert queued.prompt == preview.prompt
+    outcome = worker.run_job(queued.job, publish=False)
+    row = conn.execute("SELECT * FROM images WHERE id=?", (outcome.image_id,)).fetchone()
+    assert (row["prompt"], row["negative_prompt"]) == (
+        preview.prompt.positive,
+        preview.prompt.negative,
+    )
+    record = json.loads(row["render"])
+    assert record["face_realism"] == "realistic"
+    assert record["effective"] == {
+        "appearance_prompt": appearance,
+        "outfit_prompt": "a silver blazer",
+    }
 
 
 @pytest.mark.parametrize(

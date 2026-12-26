@@ -47,6 +47,7 @@
   let previewRevision = 0;
   let previewTimer;
   let previewModel;
+  let previewRealism;
   let previewNeedsRefresh = false;
   function updatePreview(delay = 0, refreshAppearance = false) {
     const revision = ++previewRevision;
@@ -56,13 +57,14 @@
       return;
     }
     const expectedModel = previewModel;
+    const expectedRealism = previewRealism;
     output.textContent = "…";
     output.setAttribute("aria-busy", "true");
     previewTimer = setTimeout(async () => {
       try {
         const data = await submitStudio(new FormData(studio), disclosure.dataset.promptPreview);
         if (revision !== previewRevision) return;
-        if (data.model_key !== expectedModel) {
+        if (data.model_key !== expectedModel || data.face_realism !== expectedRealism) {
           previewNeedsRefresh = true;
           refresh();
           return;
@@ -282,9 +284,10 @@
     // A replacement owns its own response. Studio and its focus remain outside the fragment.
     if (typeof pluginStatusReader !== "undefined") pluginStatusReader.mount(current.querySelector("[data-plugin-read]"));
     const active = current.dataset;
-    const [, model] = JSON.parse(active.previewContext);
+    const [, model, , , realism] = JSON.parse(active.previewContext);
     const modelChanged = previewModel !== undefined && model !== previewModel;
     previewModel = model;
+    previewRealism = realism;
     modelLabel.textContent = active.staffModelName;
     modelLabel.title = active.staffModel;
     modelLabel.setAttribute("aria-label", active.staffModel);

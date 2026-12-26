@@ -3,6 +3,7 @@
 import pytest
 
 from kitshot.core.settings_values import (
+    FACE_REALISM_MODES,
     IMAGE_MODELS,
     PALETTE_MODES,
     PROMPT_DIALECTS,
@@ -50,3 +51,8 @@ def test_image_model_requires_a_dialect() -> None:
 def test_default_style_uses_faithful_appearance() -> None:
     assert StyleSettings("realvis").palette_mode == "faithful"
     assert PALETTE_MODES == ("faithful", "stylized", "free")
+
+
+def test_default_style_uses_realistic_facial_diversity() -> None:
+    assert StyleSettings("realvis").face_realism == "realistic"
+    assert FACE_REALISM_MODES == ("realistic", "standard")

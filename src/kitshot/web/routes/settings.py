@@ -90,7 +90,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
     def wake_after_settings(outcome: Outcome) -> None:
         keys = {key for entry in outcome.entries for key in entry.after}
-        if keys - {"picture.background", "style.palette_mode"}:
+        if keys - {"picture.background", "style.palette_mode", "style.face_realism"}:
             wake()
         if settings_history.changes_publication(keys):
             deps.wake_publication()
@@ -292,6 +292,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     "style.staff_model",
                     "style.journalist_model",
                     "style.palette_mode",
+                    "style.face_realism",
                     "picture.background",
                     "style.framing",
                     "style.player_gender",

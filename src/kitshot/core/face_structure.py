@@ -10,6 +10,7 @@ words when the prompt is written.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from kitshot.core.traits import Option, derive_seed, pick
 
@@ -131,3 +132,79 @@ def structure_sentence(base_seed: int, *, male: bool, age: int, facial_hair: str
 def structure_tags(base_seed: int, *, male: bool) -> str:
     """Danbooru tags for the structure: only "thick eyebrows", never jaw, nose or face shape."""
     return TAG_EYEBROWS.get(face_structure(base_seed, male=male)["eyebrows"], "")
+
+
+@dataclass(frozen=True, slots=True)
+class FaceRealism:
+    """The assigned photo realism tier and archetype, independent of the drawing's age."""
+
+    tier: str = "standard"
+    archetype: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.tier != "standard"
+
+
+def resolve_face_realism(
+    base_seed: int, *, mode: str, appearance_schema: int, photo: bool
+) -> FaceRealism:
+    """Assign a tier and, for unretouched portraits, a consistent face/build archetype."""
+    if mode != "realistic" or appearance_schema != 2 or not photo:
+        return FaceRealism()
+    roll = derive_seed("face realism tier", base_seed) % 100
+    if roll < 25:
+        return FaceRealism()
+    if roll < 75:
+        tier = "ordinary"
+        archetypes = ("round face", "narrow face", "natural brows")
+    else:
+        tier = "distinctive" if roll < 95 else "characterful"
+        archetypes = ("stocky", "lanky", "heavy brow")
+    archetype = archetypes[derive_seed("face realism archetype", base_seed) % len(archetypes)]
+    return FaceRealism(tier, archetype)
+
+
+def realism_build(realism: FaceRealism) -> str:
+    """Short silhouette words for the opening sentence, including youth and bearded faces."""
+    return {
+        "round face": "round-faced",
+        "narrow face": "narrow-faced",
+        "natural brows": "average-built",
+        "stocky": "stocky",
+        "lanky": "lanky",
+        "heavy brow": "broad-faced",
+    }.get(realism.archetype, "")
+
+
+def realism_structure_sentence(
+    realism: FaceRealism, *, male: bool, age: int, facial_hair: str = "none"
+) -> str:
+    """Concrete, age-appropriate anatomy in the photo face-structure slot."""
+    can_draw_jaw = age >= ADULT_STRUCTURE_FROM_AGE and facial_hair != "full beard"
+    strong = realism.tier == "characterful"
+    match realism.archetype:
+        case "round face":
+            cues = ["soft round cheeks", "a rounded nose tip"]
+        case "narrow face":
+            cues = ["a narrow face", "slightly protruding ears"]
+        case "natural brows":
+            cues = ["slightly uneven natural eyebrows", "a slightly wide nose"]
+        case "stocky":
+            cues = ["full cheeks", "a broad nose"]
+            if can_draw_jaw:
+                cues.append("a wide fleshy jaw" if strong else "a broad jawline")
+            if strong:
+                cues.append("a thick neck")
+        case "lanky":
+            cues = ["a long narrow face", "protruding ears"]
+            cues.append("a prominent hooked nose" if strong else "a prominent nose")
+        case "heavy brow":
+            cues = ["heavy eyebrows", "a broad nose"]
+            if can_draw_jaw:
+                cues.append("a wide angular jaw")
+            if strong:
+                cues.append("deep-set eyes")
+        case _:
+            return ""
+    return f"{'He' if male else 'She'} has {' and '.join(cues)}."

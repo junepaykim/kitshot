@@ -431,6 +431,8 @@ staff_gender = "in_game"
 framing = "face"
 # FM appearance for newly assigned faces: "faithful", "stylized" or "free".
 palette_mode = "faithful"
+# Facial diversity on future photo portraits: "realistic" or "standard" (polished).
+face_realism = "realistic"
 # Staff (including personal assistants and press officers) and journalists can use the
 # players' model ("same") or choose one of the three model keys above.
 staff_model = "same"

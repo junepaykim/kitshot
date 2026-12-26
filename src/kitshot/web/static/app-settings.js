@@ -108,7 +108,8 @@ const settingsEdits = (function autosave() {
   let estimatesValid = true;
   let revisionEvents = 0;
   let observedRevision;
-  const affectsEstimates = (el) => el !== scope && el.name !== "style.palette_mode";
+  const affectsEstimates = (el) => el !== scope
+    && !["style.palette_mode", "style.face_realism"].includes(el.name);
   const showEstimate = () => {
     if (!scope || !tierSummary) return;
     const node = numbers();

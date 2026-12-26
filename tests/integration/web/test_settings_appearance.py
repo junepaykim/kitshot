@@ -36,6 +36,7 @@ from kitshot.web.forms import (
 
 MINE = 1030  # at my club, 19: my club's W03 (19-21)
 PALETTE = "style.palette_mode"
+REALISM = "style.face_realism"
 WEIGHT = "personality.weight"
 
 
@@ -304,6 +305,78 @@ def test_palette_segments_keep_per_mode_help_and_align_the_default(
         assert text == expected_label and tip == expected_tip
         assert f'<p class="portrait-help palette-{value}-help muted small">{summary}</p>' in panel
     assert "palette-options" not in panel
+
+
+@pytest.mark.parametrize("level", ["basic", "advanced"])
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_realism_segments_and_help(client: TestClient, level: str, lang: str) -> None:
+    headers = KOREAN_WINDOWS if lang == "ko" else {}
+    page = unescape(client.get(f"/settings/{level}", headers=headers).text)
+    t = Translator(lang)
+    panel = page.split('class="portrait-style"', 1)[1].split('id="portrait-gender"', 1)[0]
+    label = t("settings.label.face_realism")
+    assert f'role="radiogroup" aria-label="{label}"' in panel
+    options = re.findall(
+        r'<label><input type="radio" name="style\.face_realism" value="(\w+)" ([^>]*)>'
+        r"<span>([^<]+)</span></label>",
+        panel,
+    )
+    assert [value for value, *_ in options] == ["realistic", "standard"]
+    for mode, attrs, text in options:
+        assert text == t(f"settings.choice.face_realism.{mode}")
+        assert 'data-default="realistic"' in attrs and "data-key" in attrs
+        assert ("checked" in attrs) == (mode == "realistic")
+        summary = t(f"settings.realism_help.{mode}")
+        assert f'<p class="portrait-help realism-{mode}-help muted small">{summary}</p>' in panel
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_realism_history_reuses_selection_and_does_not_wake_worker(
+    client: TestClient, config_file: Path, monkeypatch: pytest.MonkeyPatch, combined: bool
+) -> None:
+    page = client.get("/settings/basic").text
+    revision = re.search(r'data-selection-rev="([^"]+)"', page)[1]
+    changes = {REALISM: "standard"}
+    if combined:
+        changes[PALETTE] = "free"
+    queries = []
+    connect = AppDependencies.connect
+
+    def traced(deps):
+        conn = connect(deps)
+        conn.set_trace_callback(queries.append)
+        return conn
+
+    with monkeypatch.context() as guard:
+        guard.setattr(AppDependencies, "connect", traced)
+        guard.setattr(WorkerService, "wake", lambda self: pytest.fail("woke the queue"))
+        saved = autosave(client, **changes)
+        assert saved["ok"] and saved["changed"] and not saved["reload"]
+        assert saved["parts"] == saved["effective"] == {}
+        assert saved["fields"][REALISM] == {
+            "value": "standard",
+            "text": "standard",
+            "changed": True,
+        }
+        assert (
+            "Facial realism: Realistic diversity → <strong>Polished</strong>"
+            in saved["history_html"]
+        )
+        for action, expected in (("undo", "realistic"), ("redo", "standard")):
+            assert client.post("/settings", data={"action": action}).status_code == 303
+            with closing(
+                db.connect(load_settings(defaults_path=config_file).paths.db_path)
+            ) as conn:
+                assert load_settings(conn, config_file).style.face_realism == expected
+    assert not any(
+        re.search(r"\b(players|jobs|traits|images)\b", q, re.IGNORECASE) for q in queries
+    )
+    assert f'data-selection-rev="{revision}"' in client.get("/settings/basic").text
+    assert client.post("/settings", data={"action": "defaults"}).status_code == 303
+    assert re.search(
+        r'name="style\.face_realism" value="realistic"[^>]* checked',
+        client.get("/settings/basic").text,
+    )
 
 
 def test_palette_autosave_and_history_leave_the_roster_alone(

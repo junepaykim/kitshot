@@ -6,7 +6,14 @@ dialect. Legacy callers without a resolved shot retain their original prompt wor
 
 from __future__ import annotations
 
-from kitshot.core.face_structure import structure_sentence, structure_tags
+from kitshot.core.face_structure import (
+    FaceRealism,
+    realism_build,
+    realism_structure_sentence,
+    resolve_face_realism,
+    structure_sentence,
+    structure_tags,
+)
 from kitshot.core.kit_values import COLOURS, Kit, join_and, prop_visible
 from kitshot.core.man_traits import (
     EXPRESSION,
@@ -227,6 +234,7 @@ def photo_negative(
     wear: str = "",
     bans: str = "",
     extra_core: str = "",
+    anti_beauty: str = "",
     safety_tail: str = _PHOTO_MAN_SAFETY_TAIL,
 ) -> str:
     """Reserve the first CLIP chunk for style, core clothing safety and proven conditionals."""
@@ -238,6 +246,7 @@ def photo_negative(
         extra_core,
         wear,
         bans,
+        anti_beauty,
         _PHOTO_SUBJECT_NEGATIVE,
         safety_tail,
         _PHOTO_ARTIFACT_NEGATIVE,
@@ -250,6 +259,10 @@ PHOTO_NEGATIVE = photo_negative()
 FULLY_CLOTHED = "fully clothed"
 ONLY_PERSON = "He is the only person in the picture."
 LIGHTING = "soft even lighting, sharp focus, natural skin texture, realistic photo"
+REALISM_LIGHTING = (
+    "flat direct studio lighting, sharp focus, unretouched natural skin texture, realistic photo"
+)
+MAN_ANTI_BEAUTY = "glamour, model, airbrushed, handsome"
 ILLUSTRATION_LIGHTING = "soft studio lighting, clear contours and layered colour"
 
 ROLE_WORDS = {role: f"male {noun}" for role, noun in ROLE_NOUNS.items()}
@@ -322,6 +335,13 @@ def jacket_sentence(kit: Kit) -> str:
     if kit.trim:
         text += f"{' and' if ' with ' in text else ' with'} {_a(_colour(kit.trim) + ' collar')}"
     return text
+
+
+def realism_subject(who: str, realism: FaceRealism, *, age: int, headshot: bool) -> str:
+    """Compact team-ID framing and silhouette before the complete clothing sentence."""
+    prefix = "Unretouched team ID headshot" if headshot else "Unretouched team ID"
+    centred = ", centred" if headshot else ""
+    return f"{prefix}: age {age}, {realism_build(realism)} {who}{centred}."
 
 
 def _join_words(*words: str) -> str:
@@ -482,6 +502,7 @@ def photo_prompt(
     shot: ResolvedShot | None = None,
     photo: bool = True,
     my_club: MyClubSettings | None = None,
+    face_realism: str = "standard",
 ) -> Prompt:
     """Describe the same portrait in expanded illustration or photographic language."""
     shot = resolved_pose(
@@ -495,6 +516,9 @@ def photo_prompt(
         compose=not photo,
     )
     now = drawn(sheet, age)
+    realism = resolve_face_realism(
+        sheet.base_seed, mode=face_realism, appearance_schema=sheet.appearance_schema, photo=photo
+    )
     banned = my_club.banned_traits if my_club and shot is not None else ()
     if appearance := sheet.appearance:
         grounded = grounded_features(photo=photo, male=True, mode=appearance.palette_mode)
@@ -518,15 +542,20 @@ def photo_prompt(
         )
         expression = EXPRESSION_V2[appearance.expression]
         expression_words = expression.photo if photo else expression.illustration
+        structure = (
+            realism_structure_sentence(realism, male=True, age=age, facial_hair=now.facial_hair)
+            if realism.active
+            else structure_sentence(
+                sheet.base_seed, male=True, age=age, facial_hair=now.facial_hair
+            )
+        )
         face = " ".join(
             words
             for words in (
                 skin,
                 hair_colour,
                 eyes,
-                structure_sentence(
-                    sheet.base_seed, male=True, age=age, facial_hair=now.facial_hair
-                ),
+                structure,
                 hair_structure,
                 "His hair is going grey at the temples." if now.greying else "",
                 f"He has {FACIAL_HAIR[now.facial_hair].photo} and {expression_words}.",
@@ -536,6 +565,11 @@ def photo_prompt(
     else:
         face = _legacy_face_sentence(sheet, now)
     subject_look = LOOKS[sheet.look].words
+    realism_heritage = f"His appearance is {subject_look}." if realism.active else ""
+    if realism.active:
+        # Leave room for long patterned kit and glove descriptions. The regional
+        # cue still precedes the detailed face, and the dark-skin cue stays up front.
+        subject_look = ""
     depth = (
         sheet.skin
         if sheet.skin_step is None
@@ -544,9 +578,11 @@ def photo_prompt(
     dark = depth in DARK_SKIN_KEYS
     if dark and sheet.skin_step is not None:
         colour = "brown-skinned" if depth == "brown" else "dark-skinned"
-        subject_look = f"{colour} {subject_look}"
-    subject = f"{age_phrase(age)} {subject_look} male {role_words(wear)}"
+        subject_look = _join_words(colour, subject_look)
+    who = _join_words(subject_look, "male", role_words(wear))
+    subject = f"{age_phrase(age)} {who}"
     held = ""
+    realism_frame = ""
     posture = ""
     legacy_posture = ""
     if shot is not None:
@@ -557,7 +593,11 @@ def photo_prompt(
             subject = f"Professional studio headshot {medium} of {subject}, centred."
         else:
             subject = f"Professional studio {medium} of {subject}."
-        subject += f" {crop}."
+        if realism.active:
+            subject = realism_subject(who, realism, age=age, headshot=shot.crop == "face")
+            realism_frame = f"{crop}."
+        else:
+            subject += f" {crop}."
     else:
         if isinstance(wear, Outfit):
             clothes = outfit_sentence(wear, headshot=framing == "face")
@@ -575,18 +615,28 @@ def photo_prompt(
             subject = f"Professional studio photograph of {subject}, {frame}."
             if legacy_pose := pose_words(pose):
                 legacy_posture = f"Pose: {legacy_pose}."
+    if realism.active and shot is None:
+        subject = realism_subject(who, realism, age=age, headshot=framing == "face")
+        realism_frame = (
+            "Head and shoulders, centred, facing the camera and looking into the lens."
+            if framing == "face"
+            else f"{frame.capitalize()}."
+        )
     glasses = visible_glasses(sheet, staff=isinstance(wear, Outfit), banned_traits=banned)
+    lighting = REALISM_LIGHTING if realism.active else LIGHTING if photo else ILLUSTRATION_LIGHTING
     positive = " ".join(
         p
         for p in (
             subject,
             f"He wears {clothes}, {FULLY_CLOTHED}.",
+            realism_frame,
             legacy_posture,
+            realism_heritage,
             face,
             "He wears glasses." if glasses else "",
             posture,
             held,
-            f"{backdrop_sentence(backdrop)}, {LIGHTING if photo else ILLUSTRATION_LIGHTING}.",
+            f"{backdrop_sentence(backdrop)}, {lighting}.",
             ONLY_PERSON,
         )
         if p
@@ -599,6 +649,7 @@ def photo_prompt(
             dark=dark,
             wear=wear_negative,
             bans=banned_trait_terms(banned, male=True),
+            anti_beauty=MAN_ANTI_BEAUTY if realism.active else "",
         )
     else:
         skin_negative = "pale skin" if dark else ""

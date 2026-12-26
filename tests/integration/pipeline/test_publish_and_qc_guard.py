@@ -97,7 +97,7 @@ RENDER_KEYS = {
     # The picture's setup (worker context) and timing
     "wording", "framing", "pose", "kit", "kit_known", "kit_source", "kit_signature", "backdrop", "shoot",
     "goalkeeper", "staff", "media", "outfit", "my_club", "sheet_version", "man_sheet",
-    "reference", "aspect", "seconds", "qc_content_enforced",
+    "reference", "aspect", "seconds", "qc_content_enforced", "face_realism",
     # Assigned identity, target-specific projection, and the resolved composition
     "gender", "role", "requested", "capabilities", "appearance", "effective", "shot", "substitutions",
     # Whether the chosen picture was flipped left to right (FEAT-016)
@@ -119,15 +119,18 @@ def _provenance(row: sqlite3.Row, data: Path) -> dict[str, object]:
     return meta
 
 
+@pytest.mark.parametrize("mode", ["realistic", "standard"])
 def test_a_passing_master_keeps_its_prompt_seed_and_model(
-    worker_env: tuple[sqlite3.Connection, Settings],
+    worker_env: tuple[sqlite3.Connection, Settings], mode: str
 ) -> None:
     conn, s = worker_env
+    s = replace(s, style=replace(s.style, face_realism=mode))
     row = _run(conn, s, FakeTagger())
     assert row["is_current"] == 1
     meta = _provenance(row, s.paths.data_dir)
     render = json.loads(row["render"])
     assert set(render) - {"detail"} == RENDER_KEYS | {"selected_appearance"}
+    assert render["face_realism"] == render["requested"]["face_realism"] == mode
     assert render["selected_appearance"] == {
         "selection_revision": row["apply_seq"],
         "master_path": row["master_path"],
@@ -146,14 +149,18 @@ def test_a_passing_master_keeps_its_prompt_seed_and_model(
     assert check["chosen"]["seed"] == row["seed"]
 
 
+@pytest.mark.parametrize("mode", ["realistic", "standard"])
 def test_a_rejected_master_is_kept_but_never_current(
-    worker_env: tuple[sqlite3.Connection, Settings],
+    worker_env: tuple[sqlite3.Connection, Settings], mode: str
 ) -> None:
     conn, s = worker_env
+    s = replace(s, style=replace(s.style, face_realism=mode))
     row = _run(conn, s, FakeTagger(default="sensitive"))
     assert row["is_current"] == 0 and row["master_path"].endswith("-rejected.png")
     _provenance(row, s.paths.data_dir)
-    assert set(json.loads(row["render"])) == RENDER_KEYS
+    render = json.loads(row["render"])
+    assert set(render) == RENDER_KEYS
+    assert render["face_realism"] == render["requested"]["face_realism"] == mode
     check = json.loads(row["check_result"])
     assert check["passed"] is False and check["attempts"] == MAX_ATTEMPTS
     assert not conn.execute(

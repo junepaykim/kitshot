@@ -799,6 +799,58 @@ def test_studio_suggestions_follow_palette_until_a_sheet_is_allocated(world, cli
     )
 
 
+@pytest.mark.parametrize("appearance", [None, "", "small freckles"])
+def test_realism_studio_defaults_and_preview_preserve_intent(world, client, appearance):
+    from kitshot.core.face_structure import resolve_face_realism
+
+    conn, career = world.conn, world.career
+    seed = next(
+        n
+        for n in range(100)
+        if resolve_face_realism(n, mode="realistic", appearance_schema=2, photo=True).active
+    )
+    sheet = replace(
+        sample_sheet(career.key, UID, 1, manager=True, palette_mode="faithful"), base_seed=seed
+    )
+    store_sheet(conn, career.id, UID, 1, sheet)
+    select_sheet(conn, career.id, UID, 1)
+    club_queries.store_studio(
+        conn, career.id, UID, StudioSettings("woman", "a navy coat", appearance)
+    )
+    set_overrides(conn, {"style.staff_model": "realvis"}, world.config)
+    token = form_token(client, PAGE)
+    fields = {
+        "csrf_token": token,
+        "career_id": career.id,
+        "gender": "woman",
+        "outfit_prompt": "a navy coat",
+    }
+    if appearance is not None:
+        fields["appearance_prompt"] = appearance
+
+    def state(mode):
+        page = client.get(PAGE).text
+        assert ("data-auto-appearance" in page) == (appearance is None)
+        shown = unescape(re.search(r"<pre data-preview-output[^>]*>(.*?)</pre>", page)[1])
+        reply = client.post(f"/manager/{UID}/preview", data=fields)
+        assert reply.status_code == 200
+        assert reply.json()["face_realism"] == mode
+        assert reply.json()["assembled_prompt_preview"] == shown
+        return shown, live.manager_revision(conn, career.id)
+
+    realistic, before = state("realistic")
+    set_overrides(conn, {"style.face_realism": "standard"}, world.config)
+    standard, after = state("standard")
+    assert before != after
+    assert ("Unretouched team ID" in realistic) == (appearance is None)
+    assert (realistic != standard) == (appearance is None)
+    if appearance is not None:
+        assert appearance in standard
+    set_overrides(conn, {"style.face_realism": "realistic"}, world.config)
+    assert client.post(f"/manager/{UID}/draw", data=fields, headers=JSON).status_code == 200
+    assert club_queries.studio_settings(conn, career.id, UID).appearance_prompt == appearance
+
+
 def test_staff_model_label_and_prompt_follow_settings_history(world, client):
     import json
 

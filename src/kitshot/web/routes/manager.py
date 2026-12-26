@@ -230,9 +230,9 @@ def _card_context(
         )
     prompt = preview.prompt
     if show_studio:
-        # The split form submits both textareas literally, including automatic suggestions.
+        # The submitted outfit is editable, while an automatic appearance stays implicit.
         submitted = manager_studio.StudioSettings(
-            preview.gender, preview.outfit_prompt, preview.appearance_prompt
+            preview.gender, preview.outfit_prompt, studio.appearance_prompt
         )
         if new_face or submitted != studio:
             prompt = studio_preview(
@@ -264,6 +264,7 @@ def _card_context(
             preview.model_key,
             settings.style.framing,
             settings.style.palette_mode,
+            settings.style.face_realism,
         ),
         "new_face": new_face,
         "active_appearance": active_appearance,
@@ -416,6 +417,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         {
                             "ok": True,
                             "model_key": preview.model_key,
+                            "face_realism": settings.style.face_realism,
                             "assembled_prompt_preview": preview.prompt.positive,
                             "default_appearance_prompt": preview.appearance_defaults[
                                 preview.gender

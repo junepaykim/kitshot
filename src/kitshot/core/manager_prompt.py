@@ -3,6 +3,12 @@
 from collections.abc import Collection, Iterable
 
 from kitshot.core import hair_catalog, man_prompt, man_traits, prompt, woman_photo
+from kitshot.core.face_structure import (
+    FaceRealism,
+    realism_build,
+    realism_structure_sentence,
+    resolve_face_realism,
+)
 from kitshot.core.fm_palette import fm_hair_shade, fm_skin_code
 from kitshot.core.kit_values import COLOURS, Kit
 from kitshot.core.manager_studio import (
@@ -13,9 +19,9 @@ from kitshot.core.manager_studio import (
     normalize_prompt,
 )
 from kitshot.core.records import HUMAN_MANAGER_JOB
-from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
+from kitshot.core.settings_values import IMAGE_MODELS, ImageModel, StyleSettings
 from kitshot.core.shoot import ResolvedShot
-from kitshot.core.swatch import skin_shade, swatch_by_id
+from kitshot.core.swatch import skin_key, skin_shade, swatch_by_id
 from kitshot.core.traits import (
     CharacterSheet,
     CharacterSheetV2,
@@ -237,6 +243,19 @@ def effective_outfit(
     return resolve_outfit(studio.outfit_prompt, home)
 
 
+def automatic_face_realism(
+    subject: CharacterSheet | man_traits.ManSheet | None, model: ImageModel, mode: str
+) -> FaceRealism:
+    if subject is None:
+        return FaceRealism()
+    return resolve_face_realism(
+        subject.base_seed,
+        mode=mode,
+        appearance_schema=subject.appearance_schema,
+        photo=model.photo and model.dialect == "sentences",
+    )
+
+
 def assemble(
     style: StyleSettings,
     gender: str,
@@ -245,8 +264,11 @@ def assemble(
     *,
     shot: ResolvedShot | None = None,
     model_key: str | None = None,
+    automatic_subject: CharacterSheet | man_traits.ManSheet | None = None,
+    age: int | None = None,
+    banned_traits: Collection[str] = (),
 ) -> prompt.Prompt:
-    """Only the two visible fields describe the manager's looks and outfit."""
+    """Assemble the editor fields, using realism only for an automatic appearance."""
     if gender not in GENDERS:
         raise ValueError(f"unknown manager gender {gender!r}")
     man = gender == "man"
@@ -255,6 +277,20 @@ def assemble(
         model_key = style.model_for(staff=True, media_role=None)
     model = IMAGE_MODELS[model_key]
     headshot = style.framing == "face"
+    realism = automatic_face_realism(automatic_subject, model, style.face_realism)
+    if realism.active:
+        assert automatic_subject is not None
+        return _assemble_realistic(
+            realism,
+            automatic_subject,
+            age,
+            appearance,
+            outfit,
+            model,
+            headshot,
+            shot,
+            banned_traits,
+        )
     if model.dialect == "sentences":
         subject = "male" if man else "female"
         medium = "Professional studio photograph" if model.photo else "Studio illustration"
@@ -314,4 +350,86 @@ def assemble(
         negative = builder(wear=prompt.STAFF_NEGATIVE)
     else:
         negative = prompt.anime_negative(male=man, headshot=headshot, studio=True)
+    return prompt.Prompt(positive, negative)
+
+
+def _assemble_realistic(
+    realism: FaceRealism,
+    subject: CharacterSheet | man_traits.ManSheet,
+    age: int | None,
+    appearance: str,
+    outfit: str,
+    model: ImageModel,
+    headshot: bool,
+    shot: ResolvedShot | None,
+    banned_traits: Collection[str],
+) -> prompt.Prompt:
+    male = isinstance(subject, man_traits.ManSheet)
+    pronoun = "He" if male else "She"
+    depth = (
+        subject.skin
+        if subject.skin_step is None
+        else skin_key(subject.skin_step, male=male, mode=subject.palette_mode or "faithful")
+    )
+    dark = depth in man_prompt.DARK_SKIN_KEYS if male else depth == "dark"
+    colour = "brown-skinned " if male and depth == "brown" else "dark-skinned " if dark else ""
+    who = f"{colour}{'male' if male else 'female'} soccer manager"
+    if age is not None:
+        introduction = man_prompt.realism_subject(who, realism, age=age, headshot=headshot)
+    else:
+        prefix = "Unretouched team ID headshot" if headshot else "Unretouched team ID"
+        introduction = f"{prefix}: {realism_build(realism)} {who}."
+    frame = (
+        "Head and shoulders, centred and facing the camera."
+        if headshot
+        else shot.sentence_words(pronoun)
+        if shot
+        else "The frame includes the upper body."
+    )
+    facial_hair = (
+        (man_traits.drawn(subject, age).facial_hair if age is not None else subject.facial_hair)
+        if male
+        else "none"
+    )
+    structure = realism_structure_sentence(
+        realism, male=male, age=age if age is not None else 0, facial_hair=facial_hair
+    )
+    positive = " ".join(
+        s
+        for s in (
+            introduction,
+            f"{pronoun} wears {outfit.removesuffix('.')}, fully clothed."
+            if outfit
+            else "Fully clothed.",
+            frame,
+            appearance
+            if not appearance or appearance.endswith((".", "!", "?"))
+            else appearance + ".",
+            structure,
+            "Her face has bare skin with no makeup." if not male else "",
+            f"A plain grey studio background, {man_prompt.REALISM_LIGHTING}.",
+            man_prompt.ONLY_PERSON if male else woman_photo.ONLY_PERSON,
+        )
+        if s
+    )
+    negative = ""
+    if model.negative:
+        young = age is not None and age < man_prompt.ADULT_FROM_AGE
+        bans = prompt.banned_trait_terms(banned_traits, male=male)
+        if male:
+            negative = man_prompt.photo_negative(
+                youth=man_prompt.BOY_NEGATIVE if young else "",
+                dark=dark,
+                wear=prompt.STAFF_NEGATIVE,
+                bans=bans,
+                anti_beauty=man_prompt.MAN_ANTI_BEAUTY,
+            )
+        else:
+            negative = woman_photo.photo_negative(
+                young=young,
+                dark=dark,
+                wear=prompt.STAFF_NEGATIVE,
+                bans=bans,
+                anti_beauty=woman_photo.WOMAN_ANTI_BEAUTY,
+            )
     return prompt.Prompt(positive, negative)

@@ -1057,6 +1057,7 @@ player_gender = "선수 성별"
 staff_gender = "스탭·기자 성별"
 framing = "초상화 구도"
 palette_mode = "FM 외형 반영"
+face_realism = "얼굴 현실감"
 background = "배경"
 football = "대상 축구"
 scope = "자동 생성 범위"
@@ -1190,6 +1191,14 @@ varied = "다양한 구도"
 faithful = "원본 충실"
 stylized = "스타일 보정"
 free = "미반영"
+
+[settings.choice.face_realism]
+realistic = "현실적 다양성"
+standard = "기존 미형"
+
+[settings.realism_help]
+realistic = "앞으로 그리는 실사 초상에 미형, 평범한 얼굴, 개성 있는 얼굴을 다양하게 반영합니다."
+standard = "앞으로 그리는 실사 초상에 기존 미형 스타일을 적용합니다."
 
 [settings.choice.personality_weight]
 0 = "반영 안 함"

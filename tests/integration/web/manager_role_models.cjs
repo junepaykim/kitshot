@@ -84,14 +84,14 @@ function fixture({ automatic = false, installLive } = {}) {
   document.children.set("[data-manager-page]", page);
   document.dispatchEvent = (event) => { if (event.type === "live:refresh") refreshes++; };
 
-  function makeCard(model, suggestion) {
+  function makeCard(model, suggestion, realism = "realistic") {
     const current = new Element({
       dataset: {
         drawDisabled: "false",
         activeImage: "17",
         activeAppearance: "initial anime suggestion",
         activeGender: "woman",
-        previewContext: JSON.stringify([2, model, "face", "faithful"]),
+        previewContext: JSON.stringify([2, model, "face", "faithful", realism]),
         staffModel: "New drafts use the Staff model (" + names[model] + ").",
         staffModelName: names[model],
         appearanceDefaults: JSON.stringify({ woman: suggestion, man: "male suggestion" }),
@@ -104,8 +104,8 @@ function fixture({ automatic = false, installLive } = {}) {
     current.children.set("[data-draw-state]", { content: { cloneNode: () => ({}) } });
     return current;
   }
-  function putCard(model, suggestion) {
-    page.children.set("#manager-current", makeCard(model, suggestion));
+  function putCard(model, suggestion, realism) {
+    page.children.set("#manager-current", makeCard(model, suggestion, realism));
   }
   putCard("animagine", "initial anime suggestion");
 
@@ -138,17 +138,18 @@ function fixture({ automatic = false, installLive } = {}) {
       timers.clear();
       for (const callback of pending) callback();
     },
-    swap(model, suggestion = "fresh suggestion") {
+    swap(model, suggestion = "fresh suggestion", realism = "realistic") {
       document.send("live:before");
-      putCard(model, suggestion);
+      putCard(model, suggestion, realism);
       document.send("live:after");
     },
   };
 }
 
-function resolve(request, model, prompt) {
+function resolve(request, model, prompt, realism = "realistic") {
   request.resolve({
     model_key: model,
+    face_realism: realism,
     assembled_prompt_preview: prompt,
     default_appearance_prompt: model + " automatic appearance",
   });
@@ -218,6 +219,20 @@ if (require.main === module) (async function () {
   assert.equal(p.output.textContent, "refreshed with the latest coat");
   assert.equal(p.fields.outfit_prompt.value, "new coat");
 
+  const cleared = fixture({ automatic: true });
+  cleared.disclosure.open = true;
+  cleared.fields.outfit_prompt.value = "";
+  cleared.fields.outfit_prompt.send("input");
+  cleared.timers();
+  assert.equal("appearance_prompt" in cleared.requests[0].body, false);
+  resolve(cleared.requests[0], "animagine", "legacy automatic suggestion");
+  await tick();
+  assert.equal(cleared.requests[1].body.outfit_prompt, "");
+  assert.equal(cleared.requests[1].body.appearance_prompt, "animagine automatic appearance");
+  resolve(cleared.requests[1], "animagine", "empty outfit preview");
+  await tick();
+  assert.equal(cleared.output.textContent, "empty outfit preview");
+
   const automatic = fixture({ automatic: true });
   automatic.swap("zimage_turbo", "photo suggestion");
   automatic.timers();
@@ -229,6 +244,22 @@ if (require.main === module) (async function () {
   resolve(automatic.requests[0], "zimage_turbo", "automatic preview");
   await tick();
   assert.equal(automatic.fields.appearance_prompt.value, "zimage_turbo automatic appearance");
+  automatic.swap("zimage_turbo", "photo suggestion", "standard");
+  automatic.timers();
+  assert.equal(automatic.requests.length, 2);
+  assert.equal("appearance_prompt" in automatic.requests[1].body, false);
+  resolve(automatic.requests[1], "zimage_turbo", "standard auto", "standard");
+  await tick();
+  assert.equal(automatic.output.textContent, "standard auto");
+  automatic.fields.appearance_prompt.value = "";
+  automatic.fields.appearance_prompt.send("input");
+  automatic.disclosure.open = true;
+  automatic.swap("zimage_turbo", "photo suggestion", "realistic");
+  automatic.timers();
+  assert.equal(automatic.requests[2].body.appearance_prompt, "");
+  resolve(automatic.requests[2], "zimage_turbo", "custom empty");
+  await tick();
+  assert.equal(automatic.fields.appearance_prompt.value, "");
   console.log("manager role model tests passed");
 })().catch((error) => {
   console.error(error);

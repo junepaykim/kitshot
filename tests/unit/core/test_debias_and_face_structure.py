@@ -16,7 +16,11 @@ from kitshot.core.face_structure import (
     AXES,
     JAW_SHAPES,
     MAX_CUES,
+    FaceRealism,
     face_structure,
+    realism_build,
+    realism_structure_sentence,
+    resolve_face_realism,
     structure_cues,
     structure_sentence,
     structure_tables,
@@ -290,3 +294,116 @@ def test_stored_sheets_load_without_a_structure_field() -> None:
     )  # fmt: skip
     text = man_photo(legacy, 27, HOME).positive
     assert "male athlete" in text and " face." not in text and "eyebrows" not in text
+
+
+@pytest.mark.parametrize("male", [True, False])
+def test_realism_distribution_and_person_stability(male: bool) -> None:
+    sheets = [(_man(i) if male else _woman(i)) for i in range(2500)]
+    expected = {"standard": 0.25, "ordinary": 0.50, "distinctive": 0.20, "characterful": 0.05}
+    counts: Counter[str] = Counter()
+    archetypes: dict[str, set[str | None]] = {}
+    for sheet in sheets:
+        realism = resolve_face_realism(
+            sheet.base_seed, mode="realistic", appearance_schema=sheet.appearance_schema, photo=True
+        )
+        counts[realism.tier] += 1
+        archetypes.setdefault(realism.tier, set()).add(realism.archetype)
+        assert realism == resolve_face_realism(
+            sheet.base_seed, mode="realistic", appearance_schema=2, photo=True
+        )
+        data = json.loads(sheet.to_json())
+        assert not {"face_realism", "realism_tier", "archetype"} & set(data)
+        loaded = type(sheet).from_json(json.dumps(data), sheet.base_seed)
+        assert loaded == sheet
+    for tier, target in expected.items():
+        assert abs(counts[tier] / len(sheets) - target) < 0.03, counts
+    assert archetypes == {
+        "standard": {None},
+        "ordinary": {"round face", "narrow face", "natural brows"},
+        "distinctive": {"stocky", "lanky", "heavy brow"},
+        "characterful": {"stocky", "lanky", "heavy brow"},
+    }
+
+
+@pytest.mark.parametrize("male", [True, False])
+def test_realism_anatomy_respects_age_and_full_beard(male: bool) -> None:
+    cases = {
+        resolve_face_realism(seed, mode="realistic", appearance_schema=2, photo=True)
+        for seed in range(2500)
+    }
+    for realism in cases:
+        adult = realism_structure_sentence(realism, male=male, age=25)
+        young = realism_structure_sentence(realism, male=male, age=18)
+        beard = realism_structure_sentence(realism, male=male, age=35, facial_hair="full beard")
+        assert bool(adult) == realism.active
+        assert bool(realism_build(realism)) == realism.active
+        for text in (adult, young, beard):
+            assert not any(
+                word in text
+                for word in (
+                    "overweight",
+                    "receding",
+                    "jowls",
+                    "acne",
+                    "rash",
+                    "sickly",
+                    "pucker",
+                    "crooked closed-mouth",
+                )
+            )
+        for text in (young, beard, realism_build(realism)):
+            assert "jaw" not in text and "chin" not in text
+        if realism.archetype in ("stocky", "heavy brow"):
+            assert "jaw" in adult
+
+
+@pytest.mark.parametrize("male", [True, False])
+def test_realism_follows_a_person_across_image_versions(male: bool) -> None:
+    sheets = [(_man(i) if male else _woman(i)) for i in range(100)]
+    sheet = next(
+        s
+        for s in sheets
+        if resolve_face_realism(
+            s.base_seed, mode="realistic", appearance_schema=2, photo=True
+        ).active
+    )
+    realism = resolve_face_realism(
+        sheet.base_seed, mode="realistic", appearance_schema=2, photo=True
+    )
+    builder = man_photo if male else woman_photo
+    facial_hair = drawn(sheet, 27).facial_hair if male else "none"
+    structure = realism_structure_sentence(realism, male=male, age=27, facial_hair=facial_hair)
+    texts = {
+        builder(
+            sheet, 27, HOME, framing="varied", image_version=v, face_realism="realistic"
+        ).positive
+        for v in range(1, 6)
+    }
+    assert len(texts) > 1
+    for text in texts:
+        assert structure in text
+        assert realism_build(realism) in text.split(". ")[0]
+
+
+def test_realism_inactive_on_legacy_and_illustrations() -> None:
+    for age in (17, 26):
+        for schema, photo in ((1, True), (2, False)):
+            for seed in range(20):
+                assert (
+                    resolve_face_realism(
+                        seed, mode="realistic", appearance_schema=schema, photo=photo
+                    )
+                    == FaceRealism()
+                )
+        for sheet, builder in (
+            (sample_sheet("legacy", 1, 1), woman_photo),
+            (sample_man_sheet("legacy", 1, 1), man_photo),
+            (_woman(1), woman_photo),
+            (_man(1), man_photo),
+        ):
+            for photo in (True, False):
+                if photo and sheet.appearance_schema == 2:
+                    continue
+                assert builder(sheet, age, HOME, photo=photo, face_realism="realistic") == builder(
+                    sheet, age, HOME, photo=photo, face_realism="standard"
+                )

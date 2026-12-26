@@ -135,7 +135,7 @@ class SheetInputs:
         # actual allocation inputs even when its original display values predate an edit.
         values.update({f"body.{key}": value for key, value in asdict(settings.body).items()})
         values["personality.weight"] = settings.personality.weight
-        values["style.palette_mode"] = settings.style.palette_mode
+        values.update({f"style.{key}": value for key, value in asdict(settings.style).items()})
         values["my_club.round_eyes"] = settings.my_club.round_eyes
         if set(values["my_club.banned_traits"]) != settings.my_club.banned_traits:
             values["my_club.banned_traits"] = sorted(settings.my_club.banned_traits)
@@ -177,7 +177,12 @@ def claim_and_prepare(
         )
         if inputs.gender == MAN:
             jobs.allocate_man_sheet(conn, career, claimed, version, weight)
-        return replace(claimed, traits_version=version)
+        return replace(
+            claimed,
+            traits_version=version,
+            admitted_model=claimed.portrait_model(inputs.settings.style),
+            admitted_face_realism=claimed.portrait_face_realism(inputs.settings.style),
+        )
 
     def output_occupied(version: int) -> bool:
         folder = master_dir(inputs.settings.paths.data_dir, career.key, job.unique_id)

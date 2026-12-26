@@ -96,6 +96,7 @@ GENDER_CHOICES = (WOMAN, MAN)
 GENERATION_GENDERS = ("in_game", "male", "female")
 PORTRAIT_FRAMINGS = ("face", "varied")
 PALETTE_MODES = ("faithful", "stylized", "free")
+FACE_REALISM_MODES = ("realistic", "standard")
 PICTURE_BACKGROUNDS = ("studio", "cutout", "gunzo")
 """`picture.background`: what the pack and the app show, drawn from the same studio original:
 the original, its transparent cutout, or the 건조폼 card (Gunzo style, FEAT-006)."""
@@ -466,6 +467,7 @@ class StyleSettings:
     palette_mode: str = "faithful"
     staff_model: str = "same"
     journalist_model: str = "same"
+    face_realism: str = "realistic"
 
     def role_models(self) -> tuple[str, str, str]:
         """Effective model keys for Players, Staff and Journalists, in that order."""

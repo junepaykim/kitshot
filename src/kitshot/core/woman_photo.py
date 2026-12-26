@@ -10,7 +10,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from kitshot.core.face_structure import structure_sentence
+from kitshot.core.face_structure import (
+    FaceRealism,
+    realism_structure_sentence,
+    resolve_face_realism,
+    structure_sentence,
+)
 from kitshot.core.man_prompt import (
     ADULT_FROM_AGE,
     DARK_SKIN_NEGATIVE,  # noqa: F401 - re-export for callers
@@ -18,12 +23,14 @@ from kitshot.core.man_prompt import (
     ILLUSTRATION_LIGHTING,
     LIGHTING,
     PHOTO_CORE_NEGATIVE,
+    REALISM_LIGHTING,
     age_phrase,
     backdrop_sentence,
     clothes_sentence,
     kit_sentence,
     outfit_sentence,
     prop_sentence,
+    realism_subject,
 )
 from kitshot.core.man_prompt import (
     photo_negative as _photo_negative,
@@ -86,6 +93,8 @@ ACCESSORY = {
 }
 MARK = {"none": "", "freckles": "light freckles", "mole": "a small mole under one eye"}
 ONLY_PERSON = "She is the only person in the picture."
+WOMAN_ANTI_BEAUTY = "glamour, model, pretty, makeup, airbrushed"
+_WOMAN_COMPACT_ANTI_BEAUTY = "glamour, model, pretty, makeup"
 _PHOTO_WOMAN_CORE = "bikini, cleavage"
 _PHOTO_WOMAN_SAFETY_TAIL = (
     "swimsuit, revealing clothes, explicit, nipples, lingerie, midriff, navel, "
@@ -98,13 +107,23 @@ PHOTO_WOMAN_CONTENT_NEGATIVE = (
 
 
 def photo_negative(
-    *, young: bool = False, dark: bool = False, wear: str = "", bans: str = ""
+    *,
+    young: bool = False,
+    dark: bool = False,
+    wear: str = "",
+    bans: str = "",
+    anti_beauty: str = "",
 ) -> str:
+    # When all four condition groups combine, the full anti-beauty block can
+    # push the existing guards and artifacts past two CLIP chunks.
+    if anti_beauty and young and dark and wear and bans:
+        anti_beauty = _WOMAN_COMPACT_ANTI_BEAUTY
     return _photo_negative(
         youth=YOUNG_NEGATIVE if young else "",
         dark=dark,
         wear=wear,
         bans=bans,
+        anti_beauty=anti_beauty,
         extra_core=_PHOTO_WOMAN_CORE,
         safety_tail=_PHOTO_WOMAN_SAFETY_TAIL,
     )
@@ -117,6 +136,7 @@ def _face(
     *,
     photo: bool,
     age: int,
+    realism: FaceRealism,
 ) -> str:
     mark = MARK[drawn_mark(sheet, photo=photo, banned=banned)]
     appearance = sheet.appearance
@@ -138,7 +158,11 @@ def _face(
         details = [mark, expression.photo if photo else expression.illustration]
         face = f"She has {' and '.join(filter(None, details))}."
         glasses = ACCESSORY["glasses"] if visible_glasses(sheet, banned_traits=banned) else ""
-        structure = structure_sentence(sheet.base_seed, male=False, age=age)
+        structure = (
+            realism_structure_sentence(realism, male=False, age=age)
+            if realism.active
+            else structure_sentence(sheet.base_seed, male=False, age=age)
+        )
         return " ".join(filter(None, (skin, colour, eyes, structure, cut, face, glasses)))
 
     skin = skin_shade(sheet.skin_tone) if sheet.skin_tone is not None else SKIN[sheet.skin]
@@ -167,6 +191,7 @@ def photo_prompt(
     image_version: int = 1,
     shot: ResolvedShot | None = None,
     photo: bool = True,
+    face_realism: str = "standard",
 ) -> Prompt:
     """Describe the assigned woman and composition for a sentence-conditioned model."""
     banned = frozenset(my_club.banned_traits).intersection(BANNABLE) if my_club else frozenset()
@@ -180,6 +205,9 @@ def photo_prompt(
         my_club=my_club,
         compose=not photo,
     )
+    realism = resolve_face_realism(
+        sheet.base_seed, mode=face_realism, appearance_schema=sheet.appearance_schema, photo=photo
+    )
     headshot = shot.crop == "face" if shot else framing == "face"
     young = age < ADULT_FROM_AGE
     person = "girl" if young else "woman"
@@ -190,7 +218,8 @@ def photo_prompt(
     )
     if dark:
         person = f"dark-skinned {person}"
-    who = f"{age_phrase(age)} {person}, a female {role_words(wear)}"
+    role = f"{person}, a female {role_words(wear)}"
+    who = f"{age_phrase(age)} {role}"
     medium = "photograph" if photo else "illustration"
     studio = "Professional studio" if photo else "Detailed studio"
     posture = ""
@@ -211,6 +240,18 @@ def photo_prompt(
         subject = f"Professional studio photograph of {who}, {frame}."
         if legacy_pose := pose_words(pose):
             legacy_posture = f"Pose: {legacy_pose}."
+    realism_frame = ""
+    if realism.active:
+        subject = realism_subject(
+            f"{person}, {role_words(wear)}", realism, age=age, headshot=headshot
+        )
+        realism_frame = (
+            f"{frame}."
+            if shot
+            else "Head and shoulders, centred, facing the camera and looking into the lens."
+            if headshot
+            else f"{frame.capitalize()}."
+        )
     held = ""
     if shot:
         clothes = clothes_sentence(wear, shot, woman=True)
@@ -220,16 +261,19 @@ def photo_prompt(
             held = prop_sentence(wear.prop, woman=True)
     else:
         clothes = kit_sentence(wear)
+    lighting = REALISM_LIGHTING if realism.active else LIGHTING if photo else ILLUSTRATION_LIGHTING
     positive = " ".join(
         p
         for p in (
             subject,
             f"She wears {clothes}, {FULLY_CLOTHED}.",
+            realism_frame,
             legacy_posture,
-            _face(sheet, banned, my_club, photo=photo, age=age),
+            _face(sheet, banned, my_club, photo=photo, age=age, realism=realism),
+            "Her face has bare skin with no makeup." if realism.active else "",
             posture,
             held,
-            f"{backdrop_sentence(backdrop)}, {LIGHTING if photo else ILLUSTRATION_LIGHTING}.",
+            f"{backdrop_sentence(backdrop)}, {lighting}.",
             ONLY_PERSON,
         )
         if p
@@ -237,7 +281,11 @@ def photo_prompt(
     wear_negative = content_terms(wear)[1]
     if photo:
         negative = photo_negative(
-            young=young, dark=dark, wear=wear_negative, bans=banned_trait_terms(banned)
+            young=young,
+            dark=dark,
+            wear=wear_negative,
+            bans=banned_trait_terms(banned),
+            anti_beauty=WOMAN_ANTI_BEAUTY if realism.active else "",
         )
     else:
         skin_negative = "pale skin" if dark else ""

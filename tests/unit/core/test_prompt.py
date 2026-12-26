@@ -7,6 +7,9 @@ from dataclasses import replace
 import pytest
 
 from kitshot.core.age import WORDINGS
+from kitshot.core.face_structure import resolve_face_realism
+from kitshot.core.man_prompt import PHOTO_CONTENT_NEGATIVE, photo_prompt
+from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.prompt import (
     COMPOSITION_NEGATIVE,
     CONTENT_NEGATIVE,
@@ -346,3 +349,32 @@ def test_tag_conditioned_photo_projects_a_grounded_swatch_and_eye_effects() -> N
         "pale skin",
     }.isdisjoint(tags)
     assert tags.count("looking to the side") == 1
+
+
+@pytest.mark.parametrize("age", [16, 18, 27, 45])
+def test_realistic_man_retains_content_beard_and_identity(age: int) -> None:
+    seed = next(
+        seed
+        for seed in range(100)
+        if resolve_face_realism(seed, mode="realistic", appearance_schema=2, photo=True).archetype
+        == "stocky"
+    )
+    man = replace(
+        sample_man_sheet("realism", 1, 1, palette_mode="faithful", nation=5),
+        base_seed=seed,
+        facial_hair="full beard",
+    )
+    for wear in (
+        KIT,
+        dress(KIT, "coach", "training vest"),
+        dress(KIT, "journalist", "press cardigan"),
+    ):
+        prompt = photo_prompt(man, age, wear, shot=ResolvedShot("face"), face_realism="realistic")
+        assert f"age {age}" in prompt.positive
+        assert "stocky" in prompt.positive.split(". ")[0]
+        assert "fully clothed." in prompt.positive and "only person" in prompt.positive
+        assert set(PHOTO_CONTENT_NEGATIVE.split(", ")) <= set(prompt.negative.split(", "))
+        assert {"glamour", "model", "handsome"} <= set(prompt.negative.split(", "))
+        assert "jaw" not in prompt.positive and "chin" not in prompt.positive
+        if age >= 21:
+            assert "full beard" in prompt.positive

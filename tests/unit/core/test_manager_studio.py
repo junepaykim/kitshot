@@ -3,6 +3,7 @@ from dataclasses import replace
 import pytest
 
 from kitshot.core import man_prompt, manager_prompt, prompt, woman_photo
+from kitshot.core.face_structure import realism_structure_sentence, resolve_face_realism
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.manager_studio import (
     BUILTIN_PRESETS,
@@ -15,7 +16,7 @@ from kitshot.core.manager_studio import (
 from kitshot.core.records import Personality
 from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
 from kitshot.core.shoot import ResolvedShot
-from kitshot.core.swatch import swatch_by_id
+from kitshot.core.swatch import skin_key, swatch_by_id
 from kitshot.core.traits import sample_sheet
 
 
@@ -58,6 +59,74 @@ def test_manager_prompt_uses_the_effective_staff_model(players, staff, effective
         changed, "woman", "small freckles", "silver coat", model_key=effective
     )
     assert frozen == mixed
+
+
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("model", ["realvis", "zimage_turbo", "animagine"])
+@pytest.mark.parametrize("v2", [True, False])
+def test_automatic_manager_realism_changes_only_v2_photo_appearance(gender, model, v2):
+    from kitshot.core.man_traits import drawn
+
+    mode = "realistic"
+    seed = next(
+        n
+        for n in range(100)
+        if resolve_face_realism(n, mode=mode, appearance_schema=2, photo=True).active
+    )
+    sample = sample_man_sheet if gender == "man" else sample_sheet
+    sheet = replace(
+        sample("career", 31, 1, palette_mode="faithful" if v2 else None), base_seed=seed
+    )
+    style = StyleSettings(model, face_realism=mode)
+    standard = replace(style, face_realism="standard")
+    args = (gender, "dark hair and green eyes", "a blue jacket")
+    kwargs = {"automatic_subject": sheet, "age": 46}
+    automatic = manager_prompt.assemble(style, *args, **kwargs)
+    polished = manager_prompt.assemble(standard, *args, **kwargs)
+    active = v2 and model != "animagine"
+    assert (automatic != polished) == active
+    if active:
+        realism = resolve_face_realism(seed, mode=mode, appearance_schema=2, photo=True)
+        structure = realism_structure_sentence(
+            realism,
+            male=gender == "man",
+            age=46,
+            facial_hair=drawn(sheet, 46).facial_hair if gender == "man" else "none",
+        )
+        assert automatic.positive.startswith("Unretouched team ID")
+        assert structure in automatic.positive
+        assert "flat direct studio lighting" in automatic.positive
+        assert ("no makeup" in automatic.positive) == (gender == "woman")
+        assert ("glamour" in automatic.negative) == (model == "realvis")
+        assert "fully clothed" in automatic.positive and "only person" in automatic.positive
+        assert automatic.positive.index("wears a blue jacket") < automatic.positive.index(args[1])
+    for appearance in ("", "handsome face, styled hair and pink makeup"):
+        custom = manager_prompt.assemble(style, gender, appearance, args[2])
+        assert custom == manager_prompt.assemble(standard, gender, appearance, args[2])
+        assert appearance in custom.positive and "Unretouched team ID" not in custom.positive
+
+
+@pytest.mark.parametrize("depth", ["brown", "dark brown", "deep"])
+def test_manager_realism_uses_the_male_skin_cue(depth):
+    tone = next(n for n in range(20) if skin_key(n, male=True) == depth)
+    seed = next(
+        n
+        for n in range(100)
+        if resolve_face_realism(n, mode="realistic", appearance_schema=2, photo=True).active
+    )
+    sheet = sample_man_sheet("career", 31, 1, palette_mode="faithful", fm_skin_tone=tone)
+    sheet = replace(sheet, base_seed=seed, appearance=replace(sheet.appearance, skin_step=tone))
+    text = manager_prompt.assemble(
+        StyleSettings("realvis", face_realism="realistic"),
+        "man",
+        "brown eyes",
+        "a navy coat",
+        automatic_subject=sheet,
+        age=45,
+    )
+    expected = "brown-skinned" if depth == "brown" else "dark-skinned"
+    assert f"{expected} male soccer manager" in text.positive
+    assert "pale skin" in text.negative
 
 
 def test_presets_and_colour_tokens():

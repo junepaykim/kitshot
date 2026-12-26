@@ -9,6 +9,9 @@ together gave, or pictures would change.
 
 from __future__ import annotations
 
+from dataclasses import replace
+from itertools import product
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -170,3 +173,95 @@ def test_paired_encoding_uses_the_planned_rows_and_pools_only_the_first_chunk(
     assert torch.equal(negative, expected_negative)
     assert torch.equal(positive_pool, expected_positive_pool)
     assert torch.equal(negative_pool, expected_negative_pool)
+
+
+def test_realism_photo_clothing_stays_in_actual_first_clip_chunk() -> None:
+    from huggingface_hub import try_to_load_from_cache
+
+    from kitshot.core.face_structure import resolve_face_realism
+    from kitshot.core.kit_values import PATTERNS, Kit
+    from kitshot.core.man_traits import sample_man_sheet
+    from kitshot.core.settings_values import IMAGE_MODELS, MyClubSettings
+    from kitshot.core.shoot import DEFAULT_BACKDROP, LOOKS, KitLook, ResolvedShot
+    from kitshot.core.style import portrait_prompt
+    from kitshot.core.traits import BANNABLE, sample_sheet
+    from kitshot.core.wardrobe import ROLES, dress
+    from kitshot.render.renderer import _aligned_token_chunks, _content_ids
+
+    tokenizers = []
+    for folder in ("tokenizer", "tokenizer_2"):
+        config = try_to_load_from_cache(
+            IMAGE_MODELS["realvis"].repo, f"{folder}/tokenizer_config.json"
+        )
+        if not isinstance(config, str):
+            pytest.skip(f"RealVisXL {folder} is unavailable in the local Hugging Face cache")
+        tokenizers.append(
+            transformers.CLIPTokenizer.from_pretrained(
+                str(Path(config).parent), local_files_only=True
+            )
+        )
+    pipe = SimpleNamespace(tokenizer=tokenizers[0], tokenizer_2=tokenizers[1])
+    seed = next(
+        seed
+        for seed in range(100)
+        if resolve_face_realism(seed, mode="realistic", appearance_schema=2, photo=True).archetype
+        == "round face"
+    )
+    sheet = replace(
+        sample_sheet("realism", 1, 1, fm_skin_tone=17, palette_mode="faithful"), base_seed=seed
+    )
+    man = replace(
+        sample_man_sheet("realism", 1, 1, fm_skin_tone=17, palette_mode="faithful"),
+        base_seed=seed,
+        look="afro-latin",
+    )
+
+    kits = [
+        Kit(("claret", "navy", "sky")[:colours], pattern, trim="navy", shorts="navy")
+        for pattern, (_, colours) in PATTERNS.items()
+    ]
+    # Three two-word shirt colours, a collar, keeper gloves, shorts and an extra
+    # exhaust the clothing vocabulary faster than only the plain match kit.
+    patterned = kits[1]
+    keeper = replace(patterned, goalkeeper=True, gloves="navy")
+    wears = [
+        *kits,
+        *(KitLook(kit, look, "armband") for kit, look in product((patterned, keeper), LOOKS)),
+        *(KitLook(kit, "open jacket", "armband") for kit in kits),
+        *(
+            KitLook(replace(kit, goalkeeper=True, gloves="navy"), "open jacket", "armband")
+            for kit in kits
+        ),
+        *(
+            dress(patterned, role, look, prop, press_pass=role == "journalist")
+            for role, bank in ROLES.items()
+            for look, prop in product(bank.looks, bank.props)
+        ),
+    ]
+    over = []
+    for gender, crop, wear in product(("man", "woman"), ("face", "upper", "waist"), wears):
+        shot = ResolvedShot(crop)
+        prompt = portrait_prompt(
+            "realvis",
+            gender,
+            sheet=sheet,
+            man=man,
+            wording="W02",
+            age=17,
+            wear=wear,
+            pose="",
+            backdrop=DEFAULT_BACKDROP,
+            shot=shot,
+            face_realism="realistic",
+            my_club=MyClubSettings(frozenset(BANNABLE)),
+        )
+        assert prompt is not None
+        prefix, end, _ = prompt.positive.partition("fully clothed. ")
+        assert end
+        cloth = prefix + end.rstrip()
+        chunks = _aligned_token_chunks(pipe, prompt.positive)
+        for tok, encoded in zip(tokenizers, chunks, strict=True):
+            expected = _content_ids(tok, cloth)
+            if len(expected) > 75 or encoded[0][: len(expected)] != expected:
+                over.append((gender, crop, wear, len(expected), len(encoded[0]), cloth))
+    assert not over, over[:5]

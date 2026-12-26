@@ -17,7 +17,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
     querySelector() { return { value: "token" }; },
     querySelectorAll(selector) {
       if (selector === "[data-key]") {
-        return [mode, cutoff, theme, ...seg, ...palette, ...scope, candidates, ...roleInputs];
+        return [mode, cutoff, theme, ...seg, ...palette, ...realism, ...scope, candidates, ...roleInputs];
       }
       if (selector === "[data-min-scope]") return scopeFields;
       if (selector === "[data-step-of]") return [minus, plus];
@@ -70,6 +70,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
   if (!weights.includes(personality)) weights.push(personality);
   const seg = segments("personality.weight", weights, personality, "2");
   const palette = segments("style.palette_mode", ["faithful", "stylized", "free"], "faithful");
+  const realism = segments("style.face_realism", ["realistic", "standard"], "realistic");
   const scope = ["my_club", "my_league", "all"].map((value) => ({
     name: "cutoffs.scope", value, type: "radio", checked: value === "all",
     closest: () => null, matches: () => false,
@@ -87,6 +88,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
   };
   const chooseScope = (value) => choose(scope, value);
   const choosePalette = (value) => choose(palette, value);
+  const chooseRealism = (value) => choose(realism, value);
   const pick = (value) => choose(seg, value);
   const roleInputs = [];
   const modelFold = { open: false };
@@ -238,7 +240,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
     vm.runInContext(fs.readFileSync(scriptPath, "utf8"), context, { filename: scriptPath });
   }
   return {
-    mode, cutoff, preset, theme, requests, status, scopeFields, chooseScope, choosePalette,
+    mode, cutoff, preset, theme, requests, status, scopeFields, chooseScope, choosePalette, chooseRealism,
     numbers, history, reloads: () => reloads,
     pickModel: (value) => choose(playerModel, value),
     chosenModel: () => playerModel.find((r) => r.checked).value,
@@ -632,6 +634,16 @@ async function main() {
   await tick();
   appearance.chooseScope("my_club");
   assert.equal(appearance.numbers.innerHTML, "1");  // the palette kept the cached counts
+  const combined = page();
+  combined.choosePalette("stylized");
+  combined.chooseRealism("standard");
+  combined.chooseScope("my_club");
+  assert.equal(combined.numbers.innerHTML, "1");  // pending realism still permits cached scope counts
+  combined.requests[0].reply({ parts: {} });
+  await tick();
+  assert.deepEqual(combined.requests[1].values, {
+    "style.face_realism": "standard", "cutoffs.scope": "my_club",
+  });
   const syncing = page();
   syncing.choosePalette("free");
   syncing.revision("new save");

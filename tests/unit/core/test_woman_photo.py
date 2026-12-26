@@ -9,6 +9,7 @@ from dataclasses import replace
 import pytest
 
 from kitshot.core import traits
+from kitshot.core.face_structure import resolve_face_realism
 from kitshot.core.kit_values import Kit
 from kitshot.core.prompt import CONTENT_NEGATIVE, STAFF_NEGATIVE, YOUNG_NEGATIVE
 from kitshot.core.settings_values import MyClubSettings
@@ -287,3 +288,29 @@ def test_expanded_wear_obeys_crop_and_selected_gesture(photo: bool) -> None:
     assert "shorts" in render(HOME, replace(relaxed, crop="waist"))
     outfit = dress(HOME, "coach", "track jacket", "wristwatch")
     assert "wristwatch" not in render(outfit, relaxed)
+
+
+@pytest.mark.parametrize("age", [16, 18, 27])
+def test_realistic_woman_is_bare_faced_in_safe_clothing(age: int) -> None:
+    seed = next(
+        seed
+        for seed in range(100)
+        if resolve_face_realism(seed, mode="realistic", appearance_schema=2, photo=True).tier
+        == "characterful"
+    )
+    sheet = replace(traits.sample_sheet("realism", 1, 1, palette_mode="faithful"), base_seed=seed)
+    for wear in (
+        HOME,
+        dress(HOME, "coach", "training vest"),
+        dress(HOME, "journalist", "press cardigan"),
+    ):
+        prompt = photo_prompt(sheet, age, wear, shot=ResolvedShot("face"), face_realism="realistic")
+        assert f"age {age}" in prompt.positive
+        assert "Her face has bare skin with no makeup." in prompt.positive
+        assert "fully clothed." in prompt.positive and ONLY_PERSON in prompt.positive
+        assert set(PHOTO_WOMAN_CONTENT_NEGATIVE.split(", ")) <= set(prompt.negative.split(", "))
+        assert {"glamour", "model", "pretty", "makeup"} <= set(prompt.negative.split(", "))
+        if age < 19:
+            assert "jaw" not in prompt.positive and "chin" not in prompt.positive
+        if age < 18:
+            assert set(YOUNG_NEGATIVE.split(", ")) <= set(prompt.negative.split(", "))

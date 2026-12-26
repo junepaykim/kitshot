@@ -476,7 +476,9 @@ def test_basic_style_drops_defaults_and_shortens_labels_but_advanced_keeps_them(
     # The dot keeps the default as its tooltip; no default row or ↺ beside the field.
     assert ">Default:" not in basic and "field-note" not in basic
     assert "data-use-default" not in basic
-    assert basic.count("data-error") == 8 and basic.count("data-dot") == 8
+    assert basic.count("data-error") == 9 and basic.count("data-dot") == 9
+    for controls in (basic, advanced):
+        assert 'role="radiogroup" aria-label="Facial realism"' in controls
     assert "Default: Studio background (default)" in advanced and "data-use-default" in advanced
     # Short buttons on Basic, the whole label as their title; Advanced unchanged.
     for full, short in (
@@ -515,6 +517,8 @@ def test_basic_style_help_follows_the_choice_and_the_tip_moves_to_the_title(
     for rule in (
         '.portrait-style:not(:has([name="picture.background"][value="cutout"]:checked)) .cutout-help',
         '.portrait-style:not(:has([name="picture.background"][value="gunzo"]:checked)) .gunzo-help',
+        '.portrait-style:not(:has([name="style.face_realism"][value="realistic"]:checked)) .realism-realistic-help',
+        '.portrait-style:not(:has([name="style.face_realism"][value="standard"]:checked)) .realism-standard-help',
         ".cards.basic-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
     ):
         assert rule in css, rule

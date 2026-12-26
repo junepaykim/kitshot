@@ -31,6 +31,7 @@ from kitshot.core.settings_values import (
     CUTOFF_SCOPES,
     DETAIL_SIZES,
     EDGE_RANGE,
+    FACE_REALISM_MODES,
     FOOTBALL_CHOICES,
     FOUND,
     GENERATION_GENDERS,
@@ -222,6 +223,7 @@ def _load_defaults(
     values.setdefault("style.staff_gender", legacy_choice)
     values.setdefault("style.framing", "face")
     values.setdefault("style.palette_mode", "faithful")
+    values.setdefault("style.face_realism", "realistic")
     values.setdefault("style.staff_model", "same")
     values.setdefault("style.journalist_model", "same")
     values.setdefault("picture.background", "studio")
@@ -609,6 +611,7 @@ def build_settings(
             staff_gender=one_of("style.staff_gender", GENERATION_GENDERS),
             framing=one_of("style.framing", PORTRAIT_FRAMINGS),
             palette_mode=one_of("style.palette_mode", PALETTE_MODES),
+            face_realism=one_of("style.face_realism", FACE_REALISM_MODES),
             staff_model=one_of("style.staff_model", ROLE_MODEL_CHOICES),
             journalist_model=one_of("style.journalist_model", ROLE_MODEL_CHOICES),
         ),
@@ -672,8 +675,8 @@ class SettingsInputs:
             try:
                 merged[key] = check_override(key, value, self.defaults)
             except SettingsError as exc:
-                if key == "style.palette_mode":
-                    raise  # An invalid identity policy must not silently become faithful.
+                if key in ("style.palette_mode", "style.face_realism"):
+                    raise  # An invalid appearance policy must not silently fall back.
                 warnings.warn(f"ignoring stored setting: {exc}", stacklevel=2)
                 continue
             overridden.add(key)

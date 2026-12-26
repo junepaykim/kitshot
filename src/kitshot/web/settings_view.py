@@ -398,9 +398,11 @@ def affected_feedback(keys: set[str], *, moved: bool, legacy: bool) -> SaveFeedb
         for key in keys
     )
     storage = all_parts or not keys.isdisjoint(ROLE_MODEL_SETTINGS | {"picture.background"})
-    # Older scripts discard their previews on every edit except palette. They have
+    # Older scripts discard their previews on every edit except the appearance modes. They have
     # no revision handshake to prove that a sparse response preserves those previews.
-    all_parts = all_parts or (legacy and keys != {"style.palette_mode"})
+    all_parts = all_parts or (
+        legacy and not (keys and keys <= {"style.palette_mode", "style.face_realism"})
+    )
     selection = any(key.startswith(_SELECTION) for key in keys)
     tiers = all_parts or selection or moved
     cutoffs = (

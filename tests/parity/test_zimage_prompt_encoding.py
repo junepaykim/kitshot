@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
+from itertools import product
+from pathlib import Path
 from types import MethodType, SimpleNamespace
 from typing import Any
 
@@ -114,3 +117,74 @@ def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
         torch.testing.assert_close(actual, ref, rtol=1e-6, atol=1e-7)
     with pytest.raises(ValueError, match="the prompt is 513 tokens; Z-Image-Turbo reads 512"):
         r.prepare([Prompt("football " * 511, "")])
+
+
+def test_realism_photo_prompts_have_headroom_in_cached_qwen_tokenizer() -> None:
+    from huggingface_hub import try_to_load_from_cache
+
+    from kitshot.core.face_structure import resolve_face_realism
+    from kitshot.core.kit_values import Kit
+    from kitshot.core.man_traits import sample_man_sheet
+    from kitshot.core.settings_values import IMAGE_MODELS
+    from kitshot.core.shoot import DEFAULT_BACKDROP, KitLook, ResolvedShot
+    from kitshot.core.style import portrait_prompt
+    from kitshot.core.traits import sample_sheet
+    from kitshot.core.wardrobe import dress
+
+    config = try_to_load_from_cache(
+        IMAGE_MODELS["zimage_turbo"].repo, "tokenizer/tokenizer_config.json"
+    )
+    if not isinstance(config, str):
+        pytest.skip("Z-Image-Turbo tokenizer is unavailable in the local Hugging Face cache")
+    tokenizer = transformers.AutoTokenizer.from_pretrained(
+        str(Path(config).parent), local_files_only=True
+    )
+    renderer = object.__new__(ZImageRenderer)
+    renderer.encoder = SimpleNamespace(tokenizer=tokenizer)
+    kit = Kit(("navy", "claret", "sky"), "stripes", trim="navy", shorts="navy")
+    wears = (
+        kit,
+        KitLook(kit, "open jacket", "armband"),
+        dress(kit, "coach", "training vest"),
+        dress(kit, "journalist", "press trench coat", "messenger bag", press_pass=True),
+    )
+    shot = ResolvedShot(
+        "waist",
+        "side",
+        "above",
+        "three_quarter",
+        lean="forward",
+        tilt="head_tilt",
+        gesture="adjust_glasses",
+    )
+    profiles = {}
+    for seed in range(200):
+        realism = resolve_face_realism(seed, mode="realistic", appearance_schema=2, photo=True)
+        profiles.setdefault(realism, seed)
+    assert len(profiles) == 10
+    for seed, gender, wear, age, skin in product(
+        profiles.values(), ("man", "woman"), wears, (17, 27), (5, 17)
+    ):
+        sheet = replace(
+            sample_sheet("realism", 1, 1, palette_mode="free", fm_skin_tone=skin), base_seed=seed
+        )
+        man = replace(
+            sample_man_sheet("realism", 1, 1, palette_mode="free", fm_skin_tone=skin),
+            base_seed=seed,
+        )
+        result = portrait_prompt(
+            "zimage_turbo",
+            gender,
+            sheet=sheet,
+            man=man,
+            wording="W07",
+            age=age,
+            wear=wear,
+            pose="",
+            backdrop=DEFAULT_BACKDROP,
+            shot=shot,
+            face_realism="realistic",
+        )
+        assert result is not None
+        assert result.negative == ""
+        assert renderer.prompt_tokens(result) < MAX_TOKENS - 100

@@ -9,7 +9,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from itertools import groupby
 from pathlib import Path
@@ -236,6 +236,47 @@ def endpoint(
             yield child.remote
         finally:
             world.gate.unlink(missing_ok=True)
+
+
+def test_companion_preserves_the_admitted_model_and_realism_on_handoff(world):
+    # These typed settings are intentionally newer than their flat values. The claim's snapshot
+    # must reach the companion and return to the GPU with the resolved policy.
+    settings = replace(
+        world.settings,
+        style=replace(world.settings.style, model="realvis", face_realism="standard"),
+    )
+    worker = Worker(
+        world.conn,
+        settings,
+        load_kits(),
+        world.career,
+        renderer_factory=FakeRenderer,
+        tagger_factory=FakeTagger,
+    )
+    with endpoint(world, True) as cpu:
+        assert cpu is not None
+        selected = cpu.runnable(world.career.id, QUEUE, 1)[0]
+        preview = worker._preview(selected)
+        assert preview.model_key == "realvis"
+        assert preview.prompt.positive.startswith("Professional studio")
+        claimed = cpu.try_claim(
+            world.career, selected, draw_files.SheetInputs.for_job(selected, settings)
+        )
+        assert claimed is not None
+        assert (claimed.admitted_model, claimed.admitted_face_realism) == ("realvis", "standard")
+        worker.settings = world.settings
+        worker.handoff(claimed, [], cpu, publish=False)
+        cpu.drain()
+        assert cpu.poll()["done"] == 1
+        assert worker.resident_model == "realvis"
+        row = world.find(selected.unique_id)
+        assert (row["prompt"], row["negative_prompt"]) == (
+            preview.prompt.positive,
+            preview.prompt.negative,
+        )
+        record = json.loads(row["render"])
+        assert record["face_realism"] == "standard" and "face_realism" not in record["effective"]
+        assert record["capabilities"]["model"] == "realvis"
 
 
 def ids(batch: list[Job]) -> list[int]:

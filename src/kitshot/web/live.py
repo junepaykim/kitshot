@@ -58,7 +58,8 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
                (SELECT value FROM settings WHERE key='style.staff_gender'),
                (SELECT json_group_object(key, value) FROM (SELECT key, value FROM settings
                 WHERE key IN ('style.model', 'style.staff_model', 'style.framing',
-                              'style.palette_mode', 'my_club.round_eyes', 'my_club.banned_traits',
+                              'style.palette_mode', 'style.face_realism', 'my_club.round_eyes',
+                              'my_club.banned_traits',
                               'personality.weight')
                 ORDER BY key)),
                (SELECT MAX(im.version) FROM images im
@@ -101,10 +102,10 @@ def _latest_sync(conn: sqlite3.Connection) -> tuple:
 
 
 def _settings_changes(conn: sqlite3.Connection) -> tuple:
-    # Palette-only edits reuse the displayed tier counts, including across live updates.
+    # Appearance-mode-only edits reuse the displayed tier counts, including across live updates.
     return tuple(
         conn.execute("""SELECT MAX(id), COUNT(*) FILTER (WHERE undone=1)
-        FROM settings_history WHERE json_remove(after, '$."style.palette_mode"') <> '{}'""").fetchone()
+        FROM settings_history WHERE json_remove(after, '$."style.palette_mode"', '$."style.face_realism"') <> '{}'""").fetchone()
     )
 
 

@@ -171,6 +171,7 @@ def _settings(facts: ReportFacts) -> list[str]:
         *_image_models(facts),
         f"Portrait gender: players {s.style.player_gender}, staff and media {s.style.staff_gender}",
         f"Portrait appearance: {s.style.palette_mode}",
+        f"Portrait face realism: {s.style.face_realism}",
         f"Portrait framing: {s.style.framing}; background: {s.picture.background}",
         f"Picture shape: {s.picture.aspect}, rendered at {width}x{height}",
         "Groups:",

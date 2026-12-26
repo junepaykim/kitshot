@@ -25,6 +25,7 @@ from kitshot.core.settings_values import (
     CUTOFF_MODES,
     CUTOFF_SCOPES,
     DETAIL_SIZES,
+    FACE_REALISM_MODES,
     GENDER_CHOICES,
     GENERATION_GENDERS,
     LANGUAGE_CHOICES,
@@ -214,6 +215,8 @@ def vocabulary_keys() -> list[str]:
     keys += [f"settings.choice.palette_mode.{k}" for k in PALETTE_MODES]
     keys += [f"settings.palette_tip.{k}" for k in PALETTE_MODES]
     keys += [f"settings.palette_help.{k}" for k in PALETTE_MODES]
+    keys += [f"settings.choice.face_realism.{k}" for k in FACE_REALISM_MODES]
+    keys += [f"settings.realism_help.{k}" for k in FACE_REALISM_MODES]
     keys += [f"settings.choice.background.{k}" for k in PICTURE_BACKGROUNDS]
     keys += [f"settings.short_model.{k}" for k in ROLE_MODEL_CHOICES]
     keys += [f"settings.choice.personality_weight.{k}" for k in INT_CHOICES["personality_weight"]]

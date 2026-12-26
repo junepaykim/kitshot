@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 from kitshot.core import woman_photo
@@ -31,6 +32,7 @@ def portrait_prompt(
     framing: str = "face",
     image_version: int = 1,
     shot: ResolvedShot | None = None,
+    face_realism: str = "standard",
 ) -> Prompt | None:
     """Serialize a sheet and its composition. Sentence prompts and men's age tags need an age."""
     spec = IMAGE_MODELS[model] if isinstance(model, str) else model
@@ -39,7 +41,11 @@ def portrait_prompt(
             raise ValueError("a picture of a man needs his sheet")
         if age is None:
             return None
-        builder = photo_prompt if spec.dialect == "sentences" else anime_prompt
+        builder = (
+            partial(photo_prompt, face_realism=face_realism)
+            if spec.dialect == "sentences"
+            else anime_prompt
+        )
         prompt = builder(
             man,
             age,
@@ -67,6 +73,7 @@ def portrait_prompt(
                 image_version=image_version,
                 shot=shot,
                 photo=spec.photo,
+                face_realism=face_realism,
             )
         else:
             prompt = build_prompt(

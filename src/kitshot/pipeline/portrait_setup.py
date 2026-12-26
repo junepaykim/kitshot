@@ -10,7 +10,13 @@ from typing import Any
 
 from kitshot.core import man_traits, manager_prompt, woman_photo
 from kitshot.core.age import age_wording
-from kitshot.core.face_structure import structure_cues, structure_tags
+from kitshot.core.face_structure import (
+    FaceRealism,
+    realism_structure_sentence,
+    resolve_face_realism,
+    structure_cues,
+    structure_tags,
+)
 from kitshot.core.job_records import Career, Job
 from kitshot.core.kit_values import HELD_PROPS, Kit, KitSource, KitTable, prop_visible
 from kitshot.core.man_prompt import grey_hair_override
@@ -121,6 +127,7 @@ class StudioPreview:
     outfit_prompt: str
     prompt: Prompt
     model_key: str
+    realism: FaceRealism
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +144,8 @@ class _PreparedPortrait:
     appearance_prompt: str | None
     outfit_prompt: str
     model_key: str
+    face_realism: str
+    realism: FaceRealism
 
     def render_context(self, settings: Settings, job: Job) -> dict[str, Any]:
         """Record the assigned identity separately from this picture's actual directions."""
@@ -151,9 +160,11 @@ class _PreparedPortrait:
             substitutions["prop"] = shot.prop
         return {
             "mirrored": self.mirrored(),
+            "face_realism": self.face_realism,
             "requested": {
                 "framing": style.framing,
                 "palette_mode": style.palette_mode,
+                "face_realism": self.face_realism,
                 "prop": self.setup.requested_prop,
                 "gender": job.gender_override
                 or (style.staff_gender if job.staff or job.media_role else style.player_gender),
@@ -213,16 +224,15 @@ class _PreparedPortrait:
             }
         )
         if self.appearance_prompt is not None:
-            # Studio's editable fields are the complete appearance and wardrobe instructions.
-            return (
-                appearance,
-                {
-                    "appearance_prompt": self.appearance_prompt,
-                    "outfit_prompt": self.outfit_prompt,
-                },
-                {},
-            )
-        effective: dict[str, Any] = {"skin": _rendered_skin(subject, model)}
+            # Studio's fields are authoritative; only automatic appearances add realism cues.
+            effective: dict[str, Any] = {
+                "appearance_prompt": self.appearance_prompt,
+                "outfit_prompt": self.outfit_prompt,
+            }
+            if self.realism.active:
+                effective.update(self._realism_context(subject, job.age))
+            return appearance, effective, {}
+        effective = {"skin": _rendered_skin(subject, model)}
         identity = subject.appearance
         if identity is None:
             return appearance, effective, {}
@@ -259,7 +269,10 @@ class _PreparedPortrait:
         appearance["glasses"] = subject.glasses if male else subject.accessory == "glasses"
         if appearance["glasses"] != glasses:
             substitutions["glasses"] = glasses
-        effective["face_structure"] = _rendered_structure(subject, model, job.age, male=male)
+        if self.realism.active:
+            effective.update(self._realism_context(subject, job.age))
+        else:
+            effective["face_structure"] = _rendered_structure(subject, model, job.age, male=male)
         if male and job.age is not None:
             drawn = man_traits.drawn(subject, job.age)
             appearance["facial_hair"] = subject.facial_hair
@@ -267,6 +280,27 @@ class _PreparedPortrait:
             if drawn.facial_hair != subject.facial_hair:
                 substitutions["facial_hair"] = drawn.facial_hair
         return appearance, effective, substitutions
+
+    def _realism_context(
+        self, subject: CharacterSheet | ManSheet, age: int | None
+    ) -> dict[str, Any]:
+        male = isinstance(subject, ManSheet)
+        facial_hair = (
+            (man_traits.drawn(subject, age).facial_hair if age is not None else subject.facial_hair)
+            if male
+            else "none"
+        )
+        return {
+            "face_realism": asdict(self.realism),
+            "face_structure": {
+                "words": realism_structure_sentence(
+                    self.realism,
+                    male=male,
+                    age=age if age is not None else 0,
+                    facial_hair=facial_hair,
+                )
+            },
+        }
 
 
 def _rendered_skin(subject: CharacterSheet | ManSheet, model: ImageModel) -> str:
@@ -612,10 +646,27 @@ def _prepare_studio(
         if appearance is None:
             appearance = defaults[gender]
     outfit = setup.wear.words(crop=setup.shot.crop)
-    prompt = manager_prompt.assemble(
-        settings.style, gender, appearance, outfit, shot=setup.shot, model_key=model_key
+    automatic_subject = (
+        (man if gender == "man" else sheet) if studio.appearance_prompt is None else None
     )
-    return StudioPreview(version, setup, gender, defaults, appearance, outfit, prompt, model_key)
+    style = replace(settings.style, face_realism=job.portrait_face_realism(settings.style))
+    realism = manager_prompt.automatic_face_realism(
+        automatic_subject, IMAGE_MODELS[model_key], style.face_realism
+    )
+    prompt = manager_prompt.assemble(
+        style,
+        gender,
+        appearance,
+        outfit,
+        shot=setup.shot,
+        model_key=model_key,
+        automatic_subject=automatic_subject,
+        age=job.age,
+        banned_traits=settings.my_club.banned_traits if job.at_my_club else (),
+    )
+    return StudioPreview(
+        version, setup, gender, defaults, appearance, outfit, prompt, model_key, realism
+    )
 
 
 def studio_preview(
@@ -687,6 +738,7 @@ def prepare_portrait(
     changes too, and his prompt states his age in years (user, 2026-11-20)."""
     style = settings.style
     model_key = job.portrait_model(style)
+    face_realism = job.portrait_face_realism(style)
     wording = job.target_band or age_wording(
         job.age,
         job.group,
@@ -720,6 +772,8 @@ def prepare_portrait(
             result.appearance_prompt,
             result.outfit_prompt,
             model_key,
+            face_realism,
+            result.realism,
         )
 
     version = job.reserved_portrait_version or images.next_version(job.unique_id)
@@ -753,9 +807,30 @@ def prepare_portrait(
             my_club=my_club,
             framing=style.framing,
             image_version=version,
+            face_realism=face_realism,
         )
+    subject = man if gender == "man" and man is not None else sheet
+    model = IMAGE_MODELS[model_key]
+    realism = resolve_face_realism(
+        subject.base_seed,
+        mode=face_realism,
+        appearance_schema=subject.appearance_schema,
+        photo=prompt is not None and model.photo and model.dialect == "sentences",
+    )
     return _PreparedPortrait(
-        version, wording, setup, my_club, prompt, gender, sheet, man, None, "", model_key
+        version,
+        wording,
+        setup,
+        my_club,
+        prompt,
+        gender,
+        sheet,
+        man,
+        None,
+        "",
+        model_key,
+        face_realism,
+        realism,
     )
 
 

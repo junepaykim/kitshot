@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -1062,6 +1063,11 @@ def test_default_portraits_follow_the_save_and_use_a_studio_headshot() -> None:
     assert (s.style.staff_model, s.style.journalist_model) == ("same", "same")
     assert s.style.role_models() == ("realvis", "realvis", "realvis")
     assert s.style.active_models() == ("realvis",)
+    assert s.style.face_realism == s.values["style.face_realism"] == "realistic"
+    assert (
+        tomllib.loads(DEFAULTS_PATH.read_text(encoding="utf-8"))["style"]["face_realism"]
+        == "realistic"
+    )
     assert "style.gender" not in s.values
 
 
@@ -1086,6 +1092,100 @@ def test_old_custom_portrait_defaults_inherit_the_primary_model(
     assert changed.style.role_models() == ("zimage_turbo", "zimage_turbo", "zimage_turbo")
     assert load_settings(conn, config_file).style == changed.style
     assert read_overrides(conn) == {"style.model": "zimage_turbo"}
+
+
+def test_face_realism_defaults_in_legacy_configs_and_preserves_existing_settings(
+    config_file: Path, conn: sqlite3.Connection
+) -> None:
+    key = "style.face_realism"
+    text = config_file.read_text(encoding="utf-8").replace('face_realism = "realistic"\n', "")
+    config_file.write_text(text, encoding="utf-8")
+    _store(conn, {"style.model": "zimage_turbo"})
+    assert load_settings(conn, config_file).style.face_realism == "realistic"
+    assert load_defaults(config_file)[key] == "realistic"
+    assert read_overrides(conn) == {"style.model": "zimage_turbo"}
+
+    assert set_overrides(conn, {key: "standard"}, config_file).style.face_realism == "standard"
+    assert load_settings(conn, config_file).style.face_realism == "standard"
+    assert read_overrides(conn) == {"style.model": "zimage_turbo", key: "standard"}
+    assert set_overrides(conn, {key: "realistic"}, config_file).style.face_realism == "realistic"
+    assert read_overrides(conn) == {"style.model": "zimage_turbo"}
+
+    config_file.write_text(
+        text.replace("\n[style]\n", '\n[style]\nface_realism = "standard"\n'), encoding="utf-8"
+    )
+    assert load_settings(conn, config_file).style.face_realism == "standard"
+    assert set_overrides(conn, {key: "realistic"}, config_file).style.face_realism == "realistic"
+    assert read_overrides(conn) == {"style.model": "zimage_turbo", key: "realistic"}
+
+
+@pytest.mark.parametrize("invalid", ["unknown", "Realistic", "", True, None, 1])
+def test_invalid_face_realism_is_rejected_atomically(
+    conn: sqlite3.Connection, invalid: object
+) -> None:
+    from kitshot.pipeline import settings_history as history
+
+    key = "style.face_realism"
+    before = {"style.model": "zimage_turbo"}
+    set_overrides(conn, before)
+    with pytest.raises(SettingsError, match=key):
+        set_overrides(conn, {key: invalid, "display.theme": "light"})
+    with pytest.raises(SettingsError, match=key):
+        history.save(conn, {key: invalid, "display.theme": "light"})
+    assert read_overrides(conn) == before
+    assert history.entries(conn) == []
+
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 'now')",
+        (key, json.dumps(invalid)),
+    )
+    with pytest.raises(SettingsError, match=key):
+        load_settings(conn)
+
+
+def test_face_realism_changes_only_settings_and_their_history(conn: sqlite3.Connection) -> None:
+    from factories import NEWGEN, player, snapshot
+
+    from kitshot.pipeline import settings_history as history
+    from kitshot.pipeline.sync import run_sync
+
+    run_sync(conn, snapshot([player(NEWGEN)]), load_settings(conn), save_file="career.fm")
+    key = "style.face_realism"
+    tables: set[str] = set()
+    accesses = (
+        sqlite3.SQLITE_READ,
+        sqlite3.SQLITE_INSERT,
+        sqlite3.SQLITE_UPDATE,
+        sqlite3.SQLITE_DELETE,
+    )
+
+    def track_access(action: int, table: str | None, *unused: object) -> int:
+        if action in accesses and table:
+            tables.add(table)
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(track_access)
+    try:
+        saved = history.save(conn, {key: "standard"}, convert=True)
+        (entry,) = saved.entries
+        assert saved.settings.style.face_realism == "standard"
+        assert entry.display_before == {key: "realistic"}
+        assert entry.display_after == {key: "standard"}
+        assert saved.report is None
+        undone = history.undo(conn)
+        assert undone.settings.style.face_realism == "realistic" and undone.report is None
+        redone = history.redo(conn)
+        assert redone.settings.style.face_realism == "standard" and redone.report is None
+        reset = history.save_defaults(conn)
+        assert reset.settings.style.face_realism == "realistic" and reset.report is None
+        assert key not in read_overrides(conn)
+        assert history.undo(conn).settings.style.face_realism == "standard"
+        assert history.redo(conn).settings.style.face_realism == "realistic"
+    finally:
+        conn.set_authorizer(None)
+
+    # Any roster scan, job, identity or publication mutation would access another table.
+    assert tables == {"settings", "settings_history", "settings_history_values"}
 
 
 def test_disabled_targets_keep_models_configured_in_toml_and_db(

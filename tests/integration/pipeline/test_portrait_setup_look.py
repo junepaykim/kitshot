@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from kitshot.core.face_structure import structure_cues, structure_tables, structure_tags
+from kitshot.core.face_structure import (
+    realism_structure_sentence,
+    resolve_face_realism,
+    structure_cues,
+    structure_tables,
+    structure_tags,
+)
 from kitshot.core.job_records import Career, Job
 from kitshot.core.kit_values import ClubKits, Kit, KitTable
 from kitshot.core.man_traits import sample_man_sheet
@@ -420,7 +426,13 @@ def test_render_context_records_applied_traits_and_replacements(
 ):
     settings = replace(
         settings,
-        style=replace(settings.style, model=model, framing="varied", palette_mode="free"),
+        style=replace(
+            settings.style,
+            model=model,
+            framing="varied",
+            palette_mode="free",
+            face_realism="standard",
+        ),
         my_club=replace(settings.my_club, round_eyes=1.0, banned_traits=("glasses",)),
     )
     job = replace(JOB, staff_job="coach", age=17)
@@ -591,6 +603,91 @@ def test_v2_studio_render_context_records_only_the_authored_appearance_and_wardr
     assert record["appearance"]["swatch_id"] == sheet.swatch_id
     assert record["effective"] == {"appearance_prompt": appearance, "outfit_prompt": outfit}
     assert record["substitutions"] == {}
+
+
+@pytest.mark.parametrize("gender", ["woman", "man"])
+@pytest.mark.parametrize("model", ["realvis", "zimage_turbo", "animagine"])
+@pytest.mark.parametrize(
+    ("staff_job", "media_role", "studio"),
+    [
+        (None, None, None),
+        ("coach", None, None),
+        (None, "journalist", None),
+        (HUMAN_MANAGER_JOB, None, StudioSettings()),
+        (HUMAN_MANAGER_JOB, None, StudioSettings(appearance_prompt="custom freckles")),
+        (HUMAN_MANAGER_JOB, None, StudioSettings(appearance_prompt="")),
+    ],
+)
+def test_render_context_uses_admitted_face_realism_and_actual_structure(
+    conn, settings, tmp_path, gender, model, staff_job, media_role, studio
+):
+    mode = "realistic"
+    seed = next(
+        seed
+        for seed in range(100)
+        if resolve_face_realism(seed, mode=mode, appearance_schema=2, photo=True).active
+    )
+    sheet = replace(sample_sheet("club", 7, 1, palette_mode="faithful"), base_seed=seed)
+    man = replace(sample_man_sheet("club", 7, 1, palette_mode="faithful"), base_seed=seed)
+    settings = replace(
+        settings, style=replace(settings.style, model="animagine", face_realism="standard")
+    )
+    job = replace(
+        JOB,
+        staff=staff_job is not None,
+        staff_job=staff_job,
+        media_role=media_role,
+        admitted_model=model,
+        admitted_face_realism=mode,
+    )
+    prepared = prepare_portrait(
+        settings,
+        KITS,
+        CAREER,
+        ImageStore(conn, tmp_path, CAREER),
+        job,
+        sheet,
+        man,
+        gender,
+        studio=studio,
+    )
+    standard = prepare_portrait(
+        settings,
+        KITS,
+        CAREER,
+        ImageStore(conn, tmp_path, CAREER),
+        replace(job, admitted_face_realism="standard"),
+        sheet,
+        man,
+        gender,
+        studio=studio,
+    )
+    record = prepared.render_context(settings, job)
+    effective = record["effective"]
+    assert record["face_realism"] == record["requested"]["face_realism"] == mode
+    assert record["capabilities"]["model"] == model
+    active = model != "animagine" and (studio is None or studio.appearance_prompt is None)
+    assert ("face_realism" in effective) == active
+    assert (prepared.prompt != standard.prompt) == active
+    if active:
+        from kitshot.core.man_traits import drawn
+
+        realism = resolve_face_realism(seed, mode=mode, appearance_schema=2, photo=True)
+        structure = realism_structure_sentence(
+            realism,
+            male=gender == "man",
+            age=job.age,
+            facial_hair=drawn(man, job.age).facial_hair if gender == "man" else "none",
+        )
+        assert effective["face_realism"] == {"tier": realism.tier, "archetype": realism.archetype}
+        assert effective["face_structure"] == {"words": structure}
+        assert structure in prepared.prompt.positive
+        assert "Unretouched team ID" in prepared.prompt.positive
+        assert ("glamour" in prepared.prompt.negative) == (model == "realvis")
+        assert ("no makeup" in prepared.prompt.positive) == (gender == "woman")
+    if studio is not None and studio.appearance_prompt is not None:
+        assert effective["appearance_prompt"] == studio.appearance_prompt
+        assert "face_structure" not in effective
 
 
 def test_a_media_shot_keeps_the_rolled_notebook_and_pen(conn, settings, tmp_path):

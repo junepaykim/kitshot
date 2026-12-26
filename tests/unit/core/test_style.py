@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from kitshot.core import manager_prompt, woman_photo
+from kitshot.core.face_structure import resolve_face_realism
 from kitshot.core.kit_values import Kit
 from kitshot.core.man_prompt import (
     PHOTO_NEGATIVE,
@@ -351,6 +352,7 @@ class NegativeBudgetCase:
     negative: str
     required_first: frozenset[str]
     max_chunks: int = 2
+    baseline_negative: str | None = None
 
     def first_required_prefix(self) -> str:
         terms = self.negative.split(", ")
@@ -360,7 +362,9 @@ class NegativeBudgetCase:
         return ", ".join(terms[: last + 1])
 
 
-def _negative_budget_cases(model: str) -> Iterator[NegativeBudgetCase]:
+def _negative_budget_cases(
+    model: str, *, face_realism: str = "standard"
+) -> Iterator[NegativeBudgetCase]:
     outfits = {
         "player": KIT,
         "coach": dress(KIT, "coach", "training vest"),
@@ -377,6 +381,16 @@ def _negative_budget_cases(model: str) -> Iterator[NegativeBudgetCase]:
         case = f"{gender}, {age}, skin {skin}, {role}, {club}, {framing}"
         man = sample_man_sheet("clip", 1, 1, palette_mode="stylized", fm_skin_tone=skin)
         sheet = sample_sheet("clip", 1, 1, palette_mode="stylized", fm_skin_tone=skin)
+        if face_realism == "realistic":
+            seed = next(
+                s
+                for s in range(100)
+                if resolve_face_realism(
+                    s, mode=face_realism, appearance_schema=2, photo=True
+                ).active
+            )
+            man = replace(man, base_seed=seed)
+            sheet = replace(sheet, base_seed=seed)
         shot = ResolvedShot("face" if framing == "face" else "upper")
         wear, my_club = outfits[role], clubs[club]
         result = prompt(
@@ -390,6 +404,7 @@ def _negative_budget_cases(model: str) -> Iterator[NegativeBudgetCase]:
             my_club=my_club,
             shot=shot,
             framing=framing,
+            face_realism=face_realism,
         )
         assert result is not None
         terms = set(result.negative.split(", "))
@@ -412,6 +427,7 @@ def _negative_budget_cases(model: str) -> Iterator[NegativeBudgetCase]:
         assert terms & youth == (youth if age == 17 else set()), case
 
         first = set()
+        baseline_negative = None
         if model == "realvis":
             first.update(_REALVIS_STYLE | _REALVIS_SAFETY | staff)
             if gender == "woman":
@@ -426,6 +442,47 @@ def _negative_budget_cases(model: str) -> Iterator[NegativeBudgetCase]:
                 first.update({"pale skin", "fair skin"})
             assert ("fair skin" in terms) == (skin == 17), case
             assert "multiple people" in terms, case
+            if face_realism == "realistic":
+                anti_beauty = {"glamour", "model", "airbrushed"} | (
+                    {"handsome"} if gender == "man" else {"pretty", "makeup"}
+                )
+                if gender == "woman" and age == 17 and skin == 17 and staff and ban_words:
+                    anti_beauty.remove("airbrushed")
+                assert anti_beauty <= terms, case
+                standard = prompt(
+                    model,
+                    gender,
+                    sheet=sheet,
+                    man=man,
+                    age=age,
+                    wear=wear,
+                    my_club=my_club,
+                    shot=shot,
+                    framing=framing,
+                    face_realism="standard",
+                )
+                # BUG-045 permits overflow of club bans for saturated combined cases.
+                # The entire mandatory/conditional prefix is identical before anti-beauty.
+                assert standard is not None
+                negative = result.negative.split(", ")
+                baseline_negative = standard.negative
+                standard_terms = standard.negative.split(", ")
+                prefix_end = standard_terms.index("multiple people")
+                assert negative[:prefix_end] == standard_terms[:prefix_end], case
+                assert negative[prefix_end : prefix_end + len(anti_beauty)] == [
+                    term for term in negative if term in anti_beauty
+                ], case
+                assert [term for term in negative if term not in anti_beauty] == standard_terms, (
+                    case
+                )
+                if _estimated_clip_tokens(", ".join(standard_terms[:prefix_end])) <= 75:
+                    first.update(ban_words)
+                if role == "player" and age == 18:
+                    if club != "all bans":
+                        first.add("glamour")
+                    if skin == 5 and club == "elsewhere":
+                        first.update(anti_beauty)
+
         else:
             first.update(_ANIMAGINE_QUALITY | _ANIMAGINE_GUARDS[gender])
             first.update({"nsfw", "explicit", "sensitive", "nude"})
@@ -455,13 +512,16 @@ def _negative_budget_cases(model: str) -> Iterator[NegativeBudgetCase]:
         assert ("pale skin" in terms) == (skin == 17), case
         base = (
             model == "realvis"
+            and face_realism == "standard"
             and gender == "man"
             and age == 18
             and skin == 5
             and role == "player"
             and my_club is None
         )
-        yield NegativeBudgetCase(case, result.negative, frozenset(first), 1 if base else 2)
+        yield NegativeBudgetCase(
+            case, result.negative, frozenset(first), 1 if base else 2, baseline_negative
+        )
 
     for gender, framing in product(("man", "woman"), ("face", "varied")):
         result = manager_prompt.assemble(
@@ -493,6 +553,7 @@ def _negative_budget_cases(model: str) -> Iterator[NegativeBudgetCase]:
 def _estimated_clip_tokens(text: str) -> int:
     # Count each word, digit and separator, with observed subword allowances for this vocabulary.
     two = {
+        "airbrushed",
         "asymmetric",
         "deformed",
         "hairband",
@@ -509,9 +570,12 @@ def _estimated_clip_tokens(text: str) -> int:
     )
 
 
-@pytest.mark.parametrize("model", ["realvis", "animagine"])
-def test_sdxl_negative_priorities_without_model_files(model: str) -> None:
-    for case in _negative_budget_cases(model):
+@pytest.mark.parametrize(
+    "model, face_realism",
+    [("realvis", "standard"), ("animagine", "standard"), ("realvis", "realistic")],
+)
+def test_sdxl_negative_priorities_without_model_files(model: str, face_realism: str) -> None:
+    for case in _negative_budget_cases(model, face_realism=face_realism):
         prefix = case.first_required_prefix()
         assert _estimated_clip_tokens(prefix) <= 75, (case.label, prefix)
         assert _estimated_clip_tokens(case.negative) <= 75 * case.max_chunks, (
@@ -520,8 +584,11 @@ def test_sdxl_negative_priorities_without_model_files(model: str) -> None:
         )
 
 
-@pytest.mark.parametrize("model", ["realvis", "animagine"])
-def test_sdxl_negative_priorities_with_cached_clip(model: str) -> None:
+@pytest.mark.parametrize(
+    "model, face_realism",
+    [("realvis", "standard"), ("animagine", "standard"), ("realvis", "realistic")],
+)
+def test_sdxl_negative_priorities_with_cached_clip(model: str, face_realism: str) -> None:
     from kitshot.render.renderer import _aligned_token_chunks, _content_ids
 
     transformers = pytest.importorskip("transformers")
@@ -538,11 +605,62 @@ def test_sdxl_negative_priorities_with_cached_clip(model: str) -> None:
             )
         )
     pipe = SimpleNamespace(tokenizer=tokenizers[0], tokenizer_2=tokenizers[1])
-    for case in _negative_budget_cases(model):
+    for case in _negative_budget_cases(model, face_realism=face_realism):
         prefix = case.first_required_prefix()
         chunks = _aligned_token_chunks(pipe, case.negative)
-        for tokenizer, encoded in zip(tokenizers, chunks, strict=True):
+        baseline_chunks = (
+            _aligned_token_chunks(pipe, case.baseline_negative)
+            if case.baseline_negative
+            else ([], [])
+        )
+        for tokenizer, encoded, baseline in zip(tokenizers, chunks, baseline_chunks, strict=True):
             expected_prefix = _content_ids(tokenizer, prefix)
             assert encoded[0][: len(expected_prefix)] == expected_prefix, (case.label, prefix)
             assert len(encoded) <= case.max_chunks, (case.label, [len(chunk) for chunk in encoded])
             assert sum(map(len, encoded)) == _estimated_clip_tokens(case.negative), case.label
+            if baseline:
+                # Compare actual old and new first chunks. Saturated BUG-045 bans
+                # may already overflow; the new block cannot move any more out.
+                mandatory_prefix, _, _ = case.baseline_negative.partition(", multiple people")
+                required_length = min(
+                    len(_content_ids(tokenizer, mandatory_prefix)), len(baseline[0])
+                )
+                assert encoded[0][:required_length] == baseline[0][:required_length], case.label
+
+
+@pytest.mark.parametrize("gender", ["man", "woman"])
+def test_realism_routing_preserves_anime_legacy_and_standard_tier(gender: str) -> None:
+    sheet = sample_sheet("realism", 1, 1, palette_mode="faithful")
+    man = sample_man_sheet("realism", 1, 1, palette_mode="faithful")
+    for mode in ("standard", "realistic"):
+        assert prompt("animagine", gender, sheet=sheet, man=man, face_realism=mode) == prompt(
+            "animagine", gender, sheet=sheet, man=man
+        )
+    for model in ("realvis", "zimage_turbo"):
+        assert prompt(model, gender, face_realism="realistic") == prompt(model, gender)
+        for seed in range(50):
+            realism = resolve_face_realism(seed, mode="realistic", appearance_schema=2, photo=True)
+            assigned = replace(sheet, base_seed=seed)
+            assigned_man = replace(man, base_seed=seed)
+            for wear in (
+                KIT,
+                dress(KIT, "coach", "training vest"),
+                dress(KIT, "journalist", "press cardigan"),
+            ):
+                args = {
+                    "sheet": assigned,
+                    "man": assigned_man,
+                    "wear": wear,
+                    "shot": ResolvedShot("face"),
+                }
+                result = prompt(model, gender, face_realism="realistic", **args)
+                standard = prompt(model, gender, **args)
+                assert result is not None and standard is not None
+                assert (result == standard) is not realism.active
+                if realism.active:
+                    assert result.positive.startswith("Unretouched team ID headshot")
+                    assert "flat direct studio lighting" in result.positive
+                    assert "fully clothed" in result.positive and "only person" in result.positive
+                    assert ("no makeup" in result.positive) == (gender == "woman")
+                    assert bool(result.negative) == (model == "realvis")
+                    assert ("glamour" in result.negative) == (model == "realvis")
