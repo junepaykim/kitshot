@@ -4,6 +4,27 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "1.1.0"
+
+[release.en]
+new = [
+  "Sync your save to find agents and intermediaries. Kitshot draws each portrait once, with Detailed portraits for super agents and top intermediaries and Standard portraits for everyone else.",
+  "Automatic portraits for agents and intermediaries are on by default. Turn them off in Settings to cancel queued requests and keep existing portraits.",
+]
+changed = [
+  "New photo portraits now show a wider range of facial features by default. Choose Polished under Facial realism for the previous look. Existing portraits stay as they are.",
+]
+
+[release.ko]
+new = [
+  "세이브를 다시 동기화하면 에이전트와 중개인을 검색할 수 있습니다. 거물 에이전트와 최상위 중개인은 정밀, 나머지는 표준 초상화를 한 번씩 생성합니다.",
+  "에이전트와 중개인 자동 생성은 기본으로 켜져 있습니다. 설정에서 끄면 대기 중인 자동 생성 작업이 취소되고 기존 초상화는 유지됩니다.",
+]
+changed = [
+  "새로 그리는 실사 초상화에 더 다양한 얼굴형과 이목구비를 반영합니다. 이전 스타일을 원하면 ‘얼굴 현실감’에서 ‘기존 미형’을 선택하세요. 기존 초상화는 그대로 유지됩니다.",
+]
+
+[[release]]
 version = "1.0.1"
 
 [release.en]
