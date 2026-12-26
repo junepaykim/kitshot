@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 
 from kitshot.core.man_traits import LOOKS, REGIONS, WORLD
-from kitshot.core.nations import NATIONS, nation_name, region_of
+from kitshot.core.nations import NATIONS, continent_of, nation_name, region_of
 
 
 def test_every_nation_has_a_region_with_a_mix_of_known_looks() -> None:
@@ -40,3 +40,22 @@ def test_a_nation_not_known_has_no_region() -> None:
     assert region_of(None) is None and nation_name(None) is None
     assert region_of(8_162_661) is None  # one player, no clubs: the world's mix
     assert region_of(765) == "england" and region_of(778) == "western_europe"
+
+
+def test_every_nation_has_a_football_continent() -> None:
+    continents = {"africa", "asia", "north_america", "europe", "oceania", "south_america"}
+    assert {n.continent for n in NATIONS.values()} == continents
+    assert {uid: continent_of(uid) for uid in NATIONS} == {
+        uid: nation.continent for uid, nation in NATIONS.items()
+    }
+
+
+def test_continent_lookup() -> None:
+    assert continent_of(38) == "africa"  # Nigeria
+    assert continent_of(135) == "asia"  # South Korea
+    assert continent_of(390) == "north_america"  # United States
+    assert continent_of(765) == "europe"  # England
+    assert continent_of(1435) == "oceania"  # Australia
+    assert continent_of(1651) == "south_america"  # Brazil
+    assert continent_of(None) is None
+    assert continent_of(8_162_661) is None

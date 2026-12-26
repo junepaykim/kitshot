@@ -357,8 +357,8 @@ def _agent_clients(
     raw_players: Iterable[Any],
     refs: set[int],
     uid_map: Mapping[int, int],
-) -> dict[int, tuple[int | None, int]]:
-    """Current client ref to (game club ID, CA), through the validated player pindex.
+) -> dict[int, tuple[int | None, int | None, int]]:
+    """Current client ref to (game club ID, loan parent club ID, CA) by player pindex.
 
     An agent refers to the player's pindex plus one, which is neither their UID
     nor their position in the table. Raw players with no recoverable game-facing
@@ -377,7 +377,8 @@ def _agent_clients(
             continue
         ca = player.ability.current
         if 0 <= ca <= 200:
-            clients.setdefault(ref, (uid_map.get(player.club_uid), ca))
+            parent = uid_map.get(player.loan_parent_club_uid) if player.on_loan else None
+            clients.setdefault(ref, (uid_map.get(player.club_uid), parent, ca))
     return clients
 
 
@@ -435,21 +436,24 @@ def read_agents(
             converted = convert_media((record,), role, names, flags, game_date, require_name=True)
             if not converted:
                 raise ValueError("an agent name is unreadable")
-            current = [clients[ref] for ref in agent.clients1 if ref in clients]
+            current = tuple(clients[ref] for ref in agent.clients1 if ref in clients)
             out.append(
                 replace(
                     converted[0],
                     nation=nation_of(record.nation_id, nations),
                     agent_status=agent.status,
                     agent_client_count=len(agent.clients1),
-                    agent_elite_client_count=sum(ca >= 150 for _, ca in current),
-                    agent_priority_client_count=sum(club in priority_clubs for club, _ in current),
-                    agent_max_client_ca=max((ca for _, ca in current), default=0),
+                    agent_clients=current,
+                    agent_elite_client_count=sum(ca >= 150 for _, _, ca in current),
+                    agent_priority_client_count=sum(
+                        club in priority_clubs for club, _, _ in current
+                    ),
+                    agent_max_client_ca=max((ca for _, _, ca in current), default=0),
                     agent_my_club_client_count=sum(
-                        managed_id is not None and club == managed_id for club, _ in current
+                        managed_id is not None and club == managed_id for club, _, _ in current
                     ),
                     agent_my_league_client_count=sum(
-                        club in domestic.club_ids for club, _ in current
+                        club in domestic.club_ids for club, _, _ in current
                     ),
                 )
             )
@@ -928,12 +932,18 @@ class FmsaveDataSource:
         notes: list[str] = []
         clubs, uid_map = leagues.clubs, leagues.uid_map
         with game_db_borrowed(save):
-            # Nations only choose a man's look; without them the world's mix is drawn from.
+            # Nations choose the men's look region and agent/intermediary exposure.
             nations: dict[int, int] = {}
             try:
                 nations = {n.nation_id: n.database_id for n in save.nations()}
             except fmsave.FmsaveError as exc:
                 notes.append(f"nations unavailable, so men's looks ignore nationality: {exc}")
+            # Use the existing second-pass nation read to enrich the first-pass club records.
+            # Their save-local nation IDs still determine domestic competition membership.
+            clubs = {
+                cid: replace(club, nation=nation_of(club.nation_id, nations))
+                for cid, club in clubs.items()
+            }
             raw_players = save.players()
             # Temporary compatibility for https://github.com/rhiever/fmsave/issues/212.
             try:

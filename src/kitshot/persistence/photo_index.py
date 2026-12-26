@@ -221,7 +221,7 @@ _GROUP_COUNTS = f"""
     COUNT(*) FILTER (WHERE group_name IS NOT NULL AND media_role = 'intermediary') AS intermediaries,
     COUNT(*) FILTER (WHERE group_name = 'a' AND media_role IN ({AGENT_ROLES_SQL})) AS a_agents,
     COUNT(*) FILTER (WHERE group_name IS NOT NULL AND media_role = 'agent'
-                     AND (agent_status = 2 OR agent_elite_client_count >= 3)) AS super_agents,
+                     AND agent_status = 2 AND agent_elite_client_count >= 3) AS super_agents,
     COUNT(*) FILTER (WHERE group_name IS NOT NULL AND media_role = 'intermediary'
                      AND agent_status = 3) AS top_intermediaries,
 """

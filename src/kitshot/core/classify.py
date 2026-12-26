@@ -9,7 +9,7 @@ own. Own-club youth coaches are group B and other staff at my club are
 group A. The player liaison officer and supporter spokesperson are tracked at my club in
 groups A and B respectively. Regular journalists and the personal assistant are tracked in
 group A; other journalists and press officers are group B and untracked unless pinned to A.
-Agents and intermediaries are always untracked, in group A or B. Everyone keeps existing
+Eligible agents and intermediaries receive a one-time group A or B portrait. Everyone keeps existing
 FM or external portraits unless a group pin, the club override or the all-club override applies.
 """
 
@@ -83,7 +83,7 @@ class PlayerFacts:
     media: str | None = None
     """"journalist", a club contact, an agent or intermediary; None for players and staff."""
     local_media: bool = False
-    """A journalist from my club's country, or a contact attached to my club."""
+    """A journalist or intermediary from my club's country, or a contact at my club."""
     staff_job: str | None = None
     league_offset: int | None = None
     """How many levels their club's league is above mine (1: the league above, -1: below);
@@ -104,6 +104,11 @@ class PlayerFacts:
     agent_max_client_ca: int = 0
     agent_my_club_client_count: int = 0
     agent_my_league_client_count: int = 0
+    agent_adjacent_client_count: int = 0
+    agent_continental_client_count: int = 0
+    agent_in_my_continent: bool = False
+    agent_pending_group: Group | None = None
+    """The prior automatic tier while a migrated career awaits usable exposure facts."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,7 +133,7 @@ class Rules:
     fake-player saves, whose players keep real UIDs (and so real photo entries) in game."""
 
     agents: bool = True
-    """Settings `media.agents`: agents and intermediaries receive one portrait."""
+    """Settings `media.agents`: eligible agents and intermediaries receive one portrait."""
 
     @classmethod
     def of(cls, settings: Settings) -> Rules:
@@ -417,10 +422,24 @@ def _within_max_age(age: int | None, maximum: int | None) -> bool:
 
 
 def agent_default_group(role: str, status: int | None, elite_client_count: int) -> Group:
-    """One-time agent portrait quality, before a manual pin or selection switch."""
+    """One-time agent portrait quality, independent of automatic exposure filtering."""
     if role == INTERMEDIARY:
         return Group.A if status == 3 else Group.B
-    return Group.A if elite_client_count >= 3 or status == 2 else Group.B
+    return Group.A if status == 2 and elite_client_count >= 3 else Group.B
+
+
+def _agent_has_exposure(f: PlayerFacts) -> bool:
+    """Whether a non-top agent or intermediary is relevant to the managed club."""
+    if f.media == INTERMEDIARY:
+        return (f.agent_status == 2 and f.agent_in_my_continent) or (
+            f.agent_status == 1 and f.local_media
+        )
+    return (
+        f.agent_my_club_client_count > 0
+        or f.agent_my_league_client_count > 0
+        or f.agent_adjacent_client_count > 0
+        or f.agent_continental_client_count > 0
+    )
 
 
 def rule_matches(
@@ -449,11 +468,14 @@ def rule_matches(
         return matches
     if f.media in AGENT_ROLES:
         if rules.agents:
-            group = agent_default_group(f.media, f.agent_status, f.agent_elite_client_count)
+            group = f.agent_pending_group or agent_default_group(
+                f.media, f.agent_status, f.agent_elite_client_count
+            )
             reason = f.media
             if group is Group.A:
                 reason = "top_intermediary" if f.media == INTERMEDIARY else "super_agent"
-            matches.append((group, Why(reason)))
+            if f.agent_pending_group is not None or group is Group.A or _agent_has_exposure(f):
+                matches.append((group, Why(reason)))
         return matches
     if f.media == "journalist":
         if f.regular_journalist and rules.journalists:
@@ -557,7 +579,7 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
       positive pin bypasses it for that person.
     - Regular journalists are group A. Other local journalists and press officers get one
       group B portrait. Group A journalists and contacts are tracked for age changes.
-    - Agents and intermediaries receive one group A or B portrait and are never tracked.
+    - Eligible agents and intermediaries receive one group A or B portrait and are never tracked.
     """
     if not f.in_scope:
         return classified(None, False, [Why("not_mens")])

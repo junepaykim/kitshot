@@ -4,6 +4,21 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "1.1.1"
+
+[release.en]
+changed = [
+  "Sync your save again to focus automatic agent portraits on your chosen football, your club, nearby leagues and continental competitions, along with relevant intermediaries. Detailed portraits are reserved for fewer super agents and top intermediaries.",
+  "Existing portraits are kept, and agents and intermediaries still in scope can be drawn manually from Players.",
+]
+
+[release.ko]
+changed = [
+  "세이브를 다시 동기화하면 선택한 남녀 축구 범위와 내 구단, 인접 리그, 대륙 대회에 관련된 에이전트와 중개인을 중심으로 자동 생성합니다. 거물 에이전트의 선정 기준을 강화하여 정밀 초상화 생성 대상도 줄어듭니다.",
+  "기존 초상화는 유지되며, 검색 범위에 포함된 에이전트와 중개인은 선수 화면에서 수동으로 생성할 수 있습니다.",
+]
+
+[[release]]
 version = "1.1.0"
 
 [release.en]

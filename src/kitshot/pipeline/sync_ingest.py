@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -13,17 +13,22 @@ from kitshot.core.identity import is_newgen
 from kitshot.core.journalists import conference_regular, regular_journalists
 from kitshot.core.leagues import (
     Ladder,
+    agent_priority_club_ids,
     clubs_in_competitions,
     continental_competitions,
 )
+from kitshot.core.nations import continent_of
 from kitshot.core.outfits import outfits_per_season, staff_outfit_cadence, youth_coach_only
 from kitshot.core.records import (
+    AGENT,
     AGENT_ROLES,
     CLUB_CHANGE_NUMBERS,
     CLUB_SUPPORT_ROLES,
     HUMAN_MANAGER_JOB,
+    INTERMEDIARY,
     ClubRecord,
     Gender,
+    MediaRecord,
     PlayerRecord,
     Snapshot,
     is_first_team_manager,
@@ -90,6 +95,9 @@ class _PlayerRow(NamedTuple):
     agent_max_client_ca: int = 0
     agent_my_club_client_count: int = 0
     agent_my_league_client_count: int = 0
+    agent_adjacent_client_count: int = 0
+    agent_continental_client_count: int = 0
+    agent_in_my_continent: int = 0
 
     def upsert_values(self, career_id: int, sync_id: int) -> tuple[int | str | None, ...]:
         return (career_id, *self[:_SYNC_STAMPS_AT], sync_id, sync_id, *self[_SYNC_STAMPS_AT:])
@@ -266,6 +274,45 @@ def _count_club_changes(
         counts["loan_arrivals"] += 1
 
 
+def legacy_agent_exposure_sync(conn: sqlite3.Connection, career_id: int) -> int | None:
+    """Last legacy sync whose agents still lack complete v42 exposure facts.
+
+    Revision 0 records an attempted partial read without inviting repeated watcher
+    retries. The boundary lets new rows use the modern rule even before the next
+    complete read. A staged marker on the current sync is visible to its own planner.
+    """
+    row = conn.execute(
+        "SELECT id, json_extract(counts, '$.agent_exposure_revision'),"
+        " json_extract(counts, '$.agent_exposure_legacy_through')"
+        " FROM sync_runs WHERE career_id = ? AND error IS NULL"
+        " AND (finished_at IS NOT NULL OR json_type(counts, '$.agent_exposure_revision') = 'integer')"
+        " ORDER BY id DESC LIMIT 1",
+        (career_id,),
+    ).fetchone()
+    if row is None or row[1] == 1:
+        return None
+    return row[2] if row[1] == 0 and row[2] is not None else row[0]
+
+
+def agent_exposure_complete(snapshot: Snapshot) -> bool:
+    """Whether a legacy career has the facts needed to finish its exposure upgrade."""
+    if not snapshot.agents_read or not snapshot.competitions_read:
+        return False
+    club = (
+        snapshot.clubs.get(snapshot.managed_club_id)
+        if snapshot.managed_club_id is not None
+        else None
+    )
+    # An absent nations read must not discard a v41 intermediary while waiting
+    # for the next usable read. Local save IDs suffice for domestic intermediaries.
+    return (
+        club is None
+        or club.nation is not None
+        or club.nation_id is None
+        or not any(m.role == INTERMEDIARY and m.agent_status == 2 for m in snapshot.media)
+    )
+
+
 def _pending_id_recovery(conn: sqlite3.Connection, career_id: int) -> tuple[bool, bool]:
     """Which rosters still have a pre-0.18.5 baseline, players then staff.
 
@@ -421,6 +468,19 @@ def prepare_ingest(
             (cid, json.dumps(agent_ids)),
         ):
             prev[uid] = prev[uid]._replace(**dict(zip(_AGENT_FIELDS, values, strict=True)))
+    legacy_through = legacy_agent_exposure_sync(conn, cid) if agent_ids else None
+    legacy_agents = (
+        {
+            r[0]
+            for r in cursor.execute(
+                "SELECT unique_id FROM players WHERE career_id = ?"
+                " AND media_role IN ('agent','intermediary') AND (first_seen_sync IS NULL OR first_seen_sync <= ?)",
+                (cid, legacy_through),
+            )
+        }
+        if legacy_through is not None
+        else set()
+    )
     prev_clubs = {
         r[0]: _ClubRow(*r)
         for r in cursor.execute(
@@ -641,7 +701,10 @@ def prepare_ingest(
         seen_uids,
         league_ids[0] if len(league_ids) == 1 else None,
         owners,
-        keep_leagues=leagues.kept,
+        leagues=leagues,
+        elig=elig,
+        same_club=my_club == career.previous_managed_club_id,
+        legacy_agents=legacy_agents,
     ):
         compare(row, prev.get(row.unique_id), archive_outfit(row.outfit_cadence))
     clear_absent_statics = snapshot.outlets_read and snapshot.media_read
@@ -811,6 +874,50 @@ def _staff_rows(
     return rows
 
 
+def _scoped_agent(
+    person: MediaRecord,
+    snapshot: Snapshot,
+    elig: Eligibility,
+    leagues: _Leagues,
+    priority_clubs: Collection[int],
+    adjacent_clubs: Collection[int],
+) -> tuple[MediaRecord, bool, int]:
+    """Aggregate resolved client facts within the chosen football.
+
+    Old snapshot producers may supply only scalar counts. Their gender is unknown,
+    so keep their existing counts and eligibility until client facts are available.
+    """
+    if person.role != AGENT or person.agent_clients is None:
+        return person, True, person.agent_client_count
+
+    clients = []
+    for club_id, parent_id, ca in person.agent_clients:
+        club = snapshot.clubs.get(club_id) if club_id is not None else None
+        if club is None or club.gender == Gender.UNKNOWN:
+            club = snapshot.clubs.get(parent_id) if parent_id is not None else None
+        if elig.football == "all" or (club is not None and elig.counts(club.gender)):
+            clients.append((club_id, parent_id, ca))
+
+    my_club = snapshot.managed_club_id
+    scoped = replace(
+        person,
+        agent_elite_client_count=sum(ca >= 150 for _, _, ca in clients),
+        agent_priority_client_count=sum(cid in priority_clubs for cid, _, _ in clients),
+        agent_max_client_ca=max((ca for _, _, ca in clients), default=0),
+        agent_my_club_client_count=sum(
+            my_club is not None
+            and (cid == my_club or (elig.loaned_out_at_my_club and parent == my_club))
+            for cid, parent, _ in clients
+        ),
+        agent_my_league_client_count=sum(cid in leagues.league_clubs for cid, _, _ in clients),
+        agent_adjacent_client_count=sum(cid in adjacent_clubs for cid, _, _ in clients),
+        agent_continental_client_count=sum(
+            cid in leagues.continental_clubs for cid, _, _ in clients
+        ),
+    )
+    return scoped, elig.football == "all" or bool(clients), len(clients)
+
+
 def _media_rows(
     snapshot: Snapshot,
     prev: dict[int, _PlayerRow],
@@ -818,7 +925,10 @@ def _media_rows(
     league_key: int | None,
     owners: Mapping[int, sqlite3.Row],
     *,
-    keep_leagues: bool = False,
+    leagues: _Leagues,
+    elig: Eligibility,
+    same_club: bool,
+    legacy_agents: Collection[int],
 ) -> list[_PlayerRow]:
     """Snapshot facts for journalists, club contacts, agents and intermediaries.
 
@@ -829,6 +939,14 @@ def _media_rows(
     my_club = snapshot.managed_club_id
     club = snapshot.clubs.get(my_club) if my_club is not None else None
     my_nation = club.nation_id if club is not None else None
+    my_db_nation = club.nation if club is not None else None
+    my_continent = continent_of(my_db_nation)
+    priority_clubs = agent_priority_club_ids(
+        snapshot.domestic, snapshot.league_tables, snapshot.fixture_counts
+    ) | set(leagues.league_clubs)
+    adjacent_clubs = set(leagues.league_clubs) | {
+        cid for cid, (_, offset) in leagues.ladder_clubs.items() if offset in (-1, 0, 1)
+    }
     regulars = (
         regular_journalists(snapshot.outlets, my_club, league_key)
         if snapshot.media_read and snapshot.outlets_read
@@ -868,16 +986,56 @@ def _media_rows(
         # Client exposure is independent of the person's club membership.
         club_id = None if agent else m.club_id
         at_my_club = regular or (my_club is not None and club_id == my_club)
-        prior_agent = (
-            old
-            if agent and keep_leagues and old and old.media_role in AGENT_ROLES and not reused
-            else None
+        prior_agent = old if agent and old and old.media_role == m.role and not reused else None
+        m, in_scope, scoped_count = _scoped_agent(
+            m, snapshot, elig, leagues, priority_clubs, adjacent_clubs
         )
         local = (
             my_nation is not None and m.nation_id == my_nation
             if m.role == "journalist"
             else at_my_club
         )
+        in_continent = False
+        if m.role == INTERMEDIARY:
+            nation = _nation(m.nation, prior_agent)
+            if my_db_nation is not None and nation is not None:
+                local = my_db_nation == nation
+            elif my_nation is not None and m.nation_id is not None:
+                local = my_nation == m.nation_id
+            elif same_club and prior_agent is not None:
+                local = bool(prior_agent.local_media)
+            in_continent = my_continent is not None and my_continent == continent_of(nation)
+            if (
+                prior_agent is not None
+                and same_club
+                and (my_continent is None or continent_of(nation) is None)
+            ):
+                in_continent = bool(prior_agent.agent_in_my_continent)
+        if leagues.kept and prior_agent is not None:
+            # The saved competition exposure is the last complete read. Keep it,
+            # bounded by the number of clients in the chosen football.
+            m = replace(
+                m,
+                agent_priority_client_count=min(
+                    prior_agent.agent_priority_client_count, scoped_count
+                ),
+                agent_my_league_client_count=min(
+                    prior_agent.agent_my_league_client_count, scoped_count
+                ),
+                # New v42 columns on legacy rows start at zero, which is
+                # unknown until their clients have been measured. Use the saved
+                # club ladder and continental membership instead of those zeros.
+                agent_adjacent_client_count=(
+                    m.agent_adjacent_client_count
+                    if m.unique_id in legacy_agents
+                    else min(prior_agent.agent_adjacent_client_count, scoped_count)
+                ),
+                agent_continental_client_count=(
+                    m.agent_continental_client_count
+                    if m.unique_id in legacy_agents
+                    else min(prior_agent.agent_continental_client_count, scoped_count)
+                ),
+            )
         rows.append(
             _PlayerRow(
                 unique_id=m.unique_id,
@@ -897,7 +1055,7 @@ def _media_rows(
                 if agent
                 else _club_since(old, club_id, None, snapshot.meta.game_date),
                 is_newgen=0,
-                in_scope=1,
+                in_scope=int(in_scope),
                 at_my_club=int(at_my_club),
                 in_my_league=0,
                 in_continental=0,
@@ -919,18 +1077,13 @@ def _media_rows(
                 agent_status=m.agent_status,
                 agent_client_count=m.agent_client_count,
                 agent_elite_client_count=m.agent_elite_client_count,
-                agent_priority_client_count=(
-                    min(prior_agent.agent_priority_client_count, m.agent_client_count)
-                    if prior_agent is not None
-                    else m.agent_priority_client_count
-                ),
+                agent_priority_client_count=m.agent_priority_client_count,
                 agent_max_client_ca=m.agent_max_client_ca,
                 agent_my_club_client_count=m.agent_my_club_client_count,
-                agent_my_league_client_count=(
-                    min(prior_agent.agent_my_league_client_count, m.agent_client_count)
-                    if prior_agent is not None
-                    else m.agent_my_league_client_count
-                ),
+                agent_my_league_client_count=m.agent_my_league_client_count,
+                agent_adjacent_client_count=m.agent_adjacent_client_count,
+                agent_continental_client_count=m.agent_continental_client_count,
+                agent_in_my_continent=int(in_continent),
             )
         )
     return rows

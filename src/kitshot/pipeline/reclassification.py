@@ -33,6 +33,7 @@ from kitshot.persistence.db import active_career_id, transaction
 from kitshot.persistence.jobs import apply_plan
 from kitshot.persistence.retention import current_job_sql
 from kitshot.pipeline.publish import publication_needs_reconciliation
+from kitshot.pipeline.sync_ingest import legacy_agent_exposure_sync
 
 
 def _date(text: str | None) -> date | None:
@@ -111,6 +112,31 @@ def photo_coverage(conn: sqlite3.Connection) -> tuple[bool, bool]:
     return status is None or status.facepack_complete, status is not None and status.coverage_known
 
 
+def _legacy_agent_groups(conn: sqlite3.Connection, career_id: int) -> dict[int, Group]:
+    """Established automatic groups of v41 rows awaiting usable exposure facts.
+
+    Use their latest automatic jobs if a settings edit or manual pin temporarily
+    replaced the stored automatic group. New agents do not inherit this fallback.
+    """
+    legacy_through = legacy_agent_exposure_sync(conn, career_id)
+    if legacy_through is None:
+        return {}
+    return {
+        uid: Group(group)
+        for uid, group in conn.execute(
+            "SELECT p.unique_id, CASE WHEN p.pin IS NULL AND p.group_name IN ('a','b')"
+            " THEN p.group_name ELSE (SELECT j.group_name FROM jobs j"
+            " WHERE j.career_id=p.career_id AND j.unique_id=p.unique_id"
+            " AND j.manual=0 ORDER BY j.id DESC LIMIT 1) END"
+            " FROM players p WHERE p.career_id=?"
+            " AND p.media_role IN ('agent','intermediary')"
+            " AND (p.first_seen_sync IS NULL OR p.first_seen_sync <= ?)",
+            (career_id, legacy_through),
+        )
+        if group in ("a", "b")
+    }
+
+
 def _stored_people(
     conn: sqlite3.Connection, career_id: int, where: str, args: tuple[Any, ...]
 ) -> Iterator[tuple[sqlite3.Row, PlayerFacts]]:
@@ -150,15 +176,21 @@ def _stored_people(
                 # Only agents need the extra client columns. Read them once when an agent
                 # is part of the selection, preserving the compact common roster projection.
                 agents = {}
+                legacy_groups = _legacy_agent_groups(conn, career_id)
                 for entry in conn.execute(
                     "SELECT unique_id, agent_status, agent_client_count, agent_elite_client_count,"
                     " agent_priority_client_count, agent_max_client_ca,"
-                    " agent_my_club_client_count, agent_my_league_client_count"
+                    " agent_my_club_client_count, agent_my_league_client_count,"
+                    " agent_adjacent_client_count, agent_continental_client_count,"
+                    " agent_in_my_continent"
                     " FROM players WHERE career_id = ? AND media_role IN ('agent','intermediary')",
                     (career_id,),
                 ):
                     values = dict(entry)
-                    agents[values.pop("unique_id")] = values
+                    agent_uid = values.pop("unique_id")
+                    if agent_uid in legacy_groups:
+                        values["agent_pending_group"] = legacy_groups[agent_uid]
+                    agents[agent_uid] = values
             agent_facts = agents[uid]
         facts = PlayerFacts(
             unique_id=uid,

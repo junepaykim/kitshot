@@ -122,10 +122,14 @@
         <dt>{{ t("player.agent_priority_clients") }}</dt><dd>{{ p.agent_priority_client_count|num }}</dd>
         <dt>{{ t("player.agent_club_clients") }}</dt><dd>{{ p.agent_my_club_client_count|num }}</dd>
         <dt>{{ t("player.agent_league_clients") }}</dt><dd>{{ p.agent_my_league_client_count|num }}</dd>
+        <dt>{{ t("player.agent_adjacent_clients") }}</dt><dd>{{ p.agent_adjacent_client_count|num }}</dd>
+        <dt>{{ t("player.agent_continental_clients") }}</dt><dd>{{ p.agent_continental_client_count|num }}</dd>
         {% if not display.hide_abilities %}
         <dt>{{ t("player.agent_elite_clients") }}</dt><dd>{{ p.agent_elite_client_count|num }}</dd>
         <dt>{{ t("player.agent_max_ca") }}</dt><dd>{{ p.agent_max_client_ca if p.agent_client_count else "?" }}</dd>
         {% endif %}
+        {% else %}
+        <dt>{{ t("player.agent_region") }}</dt><dd>{% if p.local_media %}{{ t("player.agent_same_nation") }}{% elif p.agent_in_my_continent %}{{ t("player.agent_same_continent") }}{% else %}{{ t("player.agent_region_elsewhere") }}{% endif %}</dd>
         {% endif %}
         {% if p.agent_status is not none and not display.hide_abilities %}
         <dt>{{ t("player.agent_status") }}</dt><dd>{{ p.agent_status }}</dd>

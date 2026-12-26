@@ -93,16 +93,19 @@ def test_agent_roles_search_photo_and_kit_filters_and_dashboard_counts(conn: sql
     totals = counts()
     assert (totals["a"], totals["b"], totals["c"], totals["media"]) == (5, 2, 0, 2)
     assert (totals["agents"], totals["intermediaries"], totals["a_agents"]) == (2, 1, 2)
-    assert (totals["super_agents"], totals["top_intermediaries"]) == (1, 0)
+    assert (totals["super_agents"], totals["top_intermediaries"]) == (0, 0)
     before = photo_index.dashboard_revision(conn, 1)
     conn.execute("UPDATE players SET agent_elite_client_count=3 WHERE unique_id=5")
-    assert counts()["super_agents"] == 2
+    assert counts()["super_agents"] == 0
     assert photo_index.dashboard_revision(conn, 1)[0] == before[0] + 1
+    conn.execute("UPDATE players SET agent_elite_client_count=3 WHERE unique_id=6")
+    assert counts()["super_agents"] == 1
+    assert photo_index.dashboard_revision(conn, 1)[0] == before[0] + 2
     conn.execute("UPDATE players SET agent_status=3 WHERE unique_id=7")
     assert counts()["top_intermediaries"] == 1
-    assert photo_index.dashboard_revision(conn, 1)[0] == before[0] + 2
+    assert photo_index.dashboard_revision(conn, 1)[0] == before[0] + 3
     conn.execute("UPDATE players SET agent_priority_client_count=9 WHERE unique_id=6")
-    assert photo_index.dashboard_revision(conn, 1)[0] == before[0] + 2
+    assert photo_index.dashboard_revision(conn, 1)[0] == before[0] + 3
     conn.execute("UPDATE players SET group_name=NULL WHERE unique_id=7")
     assert counts()["intermediaries"] == 0 and counts()["a_agents"] == 1
     assert counts()["top_intermediaries"] == 0 and counts()["media"] == 2
@@ -117,8 +120,9 @@ def test_agent_setting_history_cancels_automatic_queue_in_every_career(conn: sql
     for career in (1, 2):
         conn.executemany(
             "INSERT INTO players(career_id,unique_id,name,ca,is_newgen,in_scope,at_my_club,"
-            " in_my_league,in_continental,academy,media_role,age,agent_status)"
-            " VALUES(?,?,?,0,1,1,0,0,0,0,?,35,1)",
+            " in_my_league,in_continental,academy,media_role,age,agent_status,"
+            " agent_my_club_client_count,local_media)"
+            " VALUES(?,?,?,0,1,1,0,0,0,0,?,35,1,1,1)",
             [
                 (career, 501, "Undrawn", "agent"),
                 (career, 502, "Drawn", "agent"),

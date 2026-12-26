@@ -652,7 +652,7 @@ SCHEMA_V40 = SCHEMA_V39.replace(
 )
 
 
-GOLDEN_SCHEMA = (
+SCHEMA_V41 = (
     SCHEMA_V40.replace(
         "media_role IN ('journalist', 'press officer', 'personal assistant',"
         " 'player liaison officer', 'supporter spokesperson')",
@@ -690,5 +690,15 @@ BEGIN
     ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
     WHERE batch_start IS NULL OR revision = batch_start;
 END;
+"""
+)
+
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V41
+    + """
+ALTER TABLE players ADD COLUMN agent_adjacent_client_count INTEGER NOT NULL DEFAULT 0 CHECK (agent_adjacent_client_count >= 0);
+ALTER TABLE players ADD COLUMN agent_continental_client_count INTEGER NOT NULL DEFAULT 0 CHECK (agent_continental_client_count >= 0);
+ALTER TABLE players ADD COLUMN agent_in_my_continent INTEGER NOT NULL DEFAULT 0 CHECK (agent_in_my_continent IN (0, 1));
 """
 )

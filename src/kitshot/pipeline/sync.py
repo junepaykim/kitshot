@@ -32,7 +32,13 @@ from kitshot.persistence import db, jobs, league_stats, photo_index, publication
 from kitshot.persistence.db import transaction
 from kitshot.persistence.jobs import QUEUE_ORDER
 from kitshot.pipeline import reclassification
-from kitshot.pipeline.sync_ingest import IngestPlan, _iso, prepare_ingest
+from kitshot.pipeline.sync_ingest import (
+    IngestPlan,
+    _iso,
+    agent_exposure_complete,
+    legacy_agent_exposure_sync,
+    prepare_ingest,
+)
 
 _FM_27_2_1_BUILD = "27.2.1+2536568"
 _FM_27_2_1_READER_REVISION = 1
@@ -304,7 +310,7 @@ def _counts(conn: sqlite3.Connection, career_id: int, snapshot: Snapshot) -> dic
         " SUM(media_role IN (?, ?)) AS support_contacts,"
         " SUM(media_role = 'agent') AS agents,"
         " SUM(media_role = 'intermediary') AS intermediaries,"
-        " SUM(media_role = 'agent' AND (agent_status = 2 OR agent_elite_client_count >= 3)) AS super_agents,"
+        " SUM(media_role = 'agent' AND agent_status = 2 AND agent_elite_client_count >= 3) AS super_agents,"
         " SUM(media_role = 'intermediary' AND agent_status = 3) AS top_intermediaries,"
         " SUM(media_role IN ('agent','intermediary') AND group_name IS NOT NULL) AS agents_picked,"
         " SUM(media_role IS NOT NULL AND group_name IS NOT NULL) AS media_picked"
@@ -590,9 +596,16 @@ def run_sync(
         settings, career, warnings, prepared, candidates, worker_changes = prepared_sync
         if photos is not None and settings.paths == scanned_paths:
             apply_photo_scan(conn, photos, settings, syncing_career=career.id)
+        legacy_through = legacy_agent_exposure_sync(conn, career.id)
+        exposure = {"agent_exposure_revision": 1}
+        if legacy_through is not None and not agent_exposure_complete(snapshot):
+            exposure = {
+                "agent_exposure_revision": 0,
+                "agent_exposure_legacy_through": legacy_through,
+            }
         cur = conn.execute(
             "INSERT INTO sync_runs (career_id, started_at, save_file, save_mtime, build,"
-            " game_date, trigger) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " game_date, trigger, counts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 career.id,
                 jobs.now(),
@@ -601,6 +614,7 @@ def run_sync(
                 snapshot.meta.build,
                 _iso(snapshot.meta.game_date),
                 trigger,
+                json.dumps(exposure),
             ),
         )
         sync_id = cur.lastrowid
@@ -641,9 +655,20 @@ def run_sync(
             ),
             snapshot.meta.game_date,
         )
+        if legacy_through is not None and exposure["agent_exposure_revision"] == 1:
+            # A complete read may invalidate a formerly eligible group even
+            # when all of that agent's persisted numeric facts stayed the same.
+            worker_changes.update(
+                r[0]
+                for r in conn.execute(
+                    "SELECT unique_id FROM players WHERE career_id=?"
+                    " AND media_role IN ('agent','intermediary')",
+                    (career.id,),
+                )
+            )
         result = _plan_ingested(conn, settings, prepared, candidates, worker_changes)
         counts = _counts(conn, career.id, snapshot)
-        stored_counts = {**counts, "club_changes": stats.club_changes}
+        stored_counts = {**counts, "club_changes": stats.club_changes, **exposure}
         if snapshot.meta.build == _FM_27_2_1_BUILD:
             # A successful read settles the upgrade even when optional facts are unavailable.
             stored_counts["save_reader_revision"] = _FM_27_2_1_READER_REVISION
@@ -725,7 +750,7 @@ def record_failed_sync(
 def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) -> sqlite3.Row | None:
     """The latest sync, successful or not, that dealt with this version of a save, if any.
 
-    Older successes missing colour, youth coach, ID recovery, support contact or agent counts
+    Older successes missing colour, youth coach, ID recovery, support contact, agent or agent exposure counts
     get one new read.
     Successful 27.2.1 imports also need a read with the compatible reader.
     A failure recorded without a save time (the save was still being written) does not count.
@@ -739,6 +764,7 @@ def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) ->
         " AND json_type(counts, '$.recovered_player_ids') = 'integer'"
         " AND json_type(counts, '$.support_contacts') = 'integer'"
         " AND json_type(counts, '$.agents') = 'integer'"
+        " AND json_type(counts, '$.agent_exposure_revision') = 'integer'"
         " AND (build IS NOT ? OR json_extract(counts, '$.save_reader_revision') = ?))",
         (
             save_file,

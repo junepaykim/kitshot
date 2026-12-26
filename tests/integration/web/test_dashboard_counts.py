@@ -66,7 +66,8 @@ def independent_roster(conn, career):
         "super_agents": sum(
             r["media_role"] == "agent"
             and r["group_name"] is not None
-            and (r["agent_status"] == 2 or r["agent_elite_client_count"] >= 3)
+            and r["agent_status"] == 2
+            and r["agent_elite_client_count"] >= 3
             for r in present
         ),
         "top_intermediaries": sum(
@@ -482,7 +483,11 @@ def test_dashboard_oracle_distinguishes_agents_from_assistant_and_other_media(
                 media_person(2000400010, role="personal assistant", club_id=MY_CLUB),
                 media_person(2000400011, role="press officer", club_id=MY_CLUB),
                 media_person(2000400012, role="journalist"),
-                replace(media_person(2000400013, role="agent"), agent_status=2),
+                replace(
+                    media_person(2000400013, role="agent"),
+                    agent_status=2,
+                    agent_clients=((MY_CLUB, None, 150), (MY_CLUB, None, 160), (RIVAL, None, 170)),
+                ),
                 replace(media_person(2000400014, role="intermediary"), agent_status=3),
                 media_person(2000400015, role="player liaison officer", club_id=MY_CLUB),
             ]

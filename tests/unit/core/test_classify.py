@@ -12,6 +12,7 @@ from kitshot.core.classify import (
     PlayerFacts,
     Rules,
     Why,
+    agent_default_group,
     classify,
     rule_matches,
     whys_from_json,
@@ -938,21 +939,53 @@ def test_all_club_override_follows_the_setting(cuts: Cutoffs) -> None:
 
 
 @pytest.mark.parametrize(
-    ("role", "status", "elite_clients", "expected", "reason"),
+    ("role", "status", "elite_clients", "expected"),
     [
-        ("agent", 0, 0, Group.B, "agent"),
-        ("agent", 1, 2, Group.B, "agent"),
-        ("agent", 1, 3, Group.A, "super_agent"),
-        ("agent", 2, 0, Group.A, "super_agent"),
-        ("agent", 3, 0, Group.B, "agent"),
-        ("intermediary", 0, 0, Group.B, "intermediary"),
-        ("intermediary", 2, 0, Group.B, "intermediary"),
-        ("intermediary", 3, 0, Group.A, "top_intermediary"),
-        ("intermediary", 1, 3, Group.B, "intermediary"),
+        ("agent", 0, 0, Group.B),
+        ("agent", 1, 2, Group.B),
+        ("agent", 1, 3, Group.B),
+        ("agent", 2, 0, Group.B),
+        ("agent", 2, 2, Group.B),
+        ("agent", 2, 3, Group.A),
+        ("agent", 2, 4, Group.A),
+        ("agent", 3, 0, Group.B),
+        ("intermediary", 0, 0, Group.B),
+        ("intermediary", 2, 0, Group.B),
+        ("intermediary", 3, 0, Group.A),
+        ("intermediary", 1, 3, Group.B),
+    ],
+)
+def test_agent_default_quality(role: str, status: int, elite_clients: int, expected: Group) -> None:
+    assert agent_default_group(role, status, elite_clients) is expected
+
+
+@pytest.mark.parametrize(
+    ("role", "status", "elite_clients", "exposure", "expected", "reason"),
+    [
+        ("agent", 0, 0, {}, None, None),
+        ("agent", 1, 2, {"agent_my_club_client_count": 1}, Group.B, "agent"),
+        ("agent", 1, 3, {"agent_my_league_client_count": 1}, Group.B, "agent"),
+        ("agent", 2, 0, {"agent_adjacent_client_count": 1}, Group.B, "agent"),
+        ("agent", 3, 0, {"agent_continental_client_count": 1}, Group.B, "agent"),
+        ("agent", 1, 3, {}, None, None),
+        ("agent", 2, 0, {}, None, None),
+        ("agent", 2, 3, {}, Group.A, "super_agent"),
+        ("intermediary", 0, 0, {"local_media": True}, None, None),
+        ("intermediary", 2, 0, {"agent_in_my_continent": True}, Group.B, "intermediary"),
+        ("intermediary", 2, 0, {}, None, None),
+        ("intermediary", 3, 0, {}, Group.A, "top_intermediary"),
+        ("intermediary", 1, 3, {"local_media": True}, Group.B, "intermediary"),
+        ("intermediary", 1, 0, {"agent_in_my_continent": True}, None, None),
     ],
 )
 def test_agent_tiering_and_tracking(
-    cuts: Cutoffs, role: str, status: int, elite_clients: int, expected: Group, reason: str
+    cuts: Cutoffs,
+    role: str,
+    status: int,
+    elite_clients: int,
+    exposure: dict[str, object],
+    expected: Group | None,
+    reason: str | None,
 ) -> None:
     f = facts(
         media=role,
@@ -960,10 +993,27 @@ def test_agent_tiering_and_tracking(
         agent_elite_client_count=elite_clients,
         ca=200,  # ability cutoffs are irrelevant for media
         pa=200,
+        **exposure,
     )
     c = classify(f, cuts)
-    assert (c.group, c.tracked, c.why) == (expected, False, (Why(reason),))
-    assert rule_matches(f, cuts) == [(expected, Why(reason))]
+    whys = (Why(reason),) if reason is not None else ()
+    assert (c.group, c.tracked, c.why) == (expected, False, whys)
+    assert rule_matches(f, cuts) == ([(expected, Why(reason))] if reason else [])
+
+
+@pytest.mark.parametrize("role", ["agent", "intermediary"])
+def test_agent_exposure_filter_allows_positive_pins(cuts: Cutoffs, role: str) -> None:
+    f = facts(media=role, agent_status=1)
+    assert classify(f, cuts).group is None
+    for pin, group in (("a", Group.A), ("b", Group.B), ("c", Group.C)):
+        c = classify(replace(f, pin=pin), cuts)
+        assert (c.group, c.tracked, c.why) == (group, False, (Why("pin", group=pin),))
+
+
+def test_opposite_gender_agent_is_never_picked(cuts: Cutoffs) -> None:
+    f = facts(media="agent", agent_status=2, agent_elite_client_count=3, in_scope=False)
+    assert classify(f, cuts).group is None
+    assert classify(replace(f, pin="a"), cuts).why == (Why("not_mens"),)
 
 
 @pytest.mark.parametrize(
@@ -990,19 +1040,19 @@ def test_agent_scope_uses_clients(
         agent_my_league_client_count=league_clients,
     )
     for scope, included in (
-        ("all", True),
+        ("all", club_included or league_included),
         ("my_club", club_included),
         ("my_league", league_included),
     ):
         c = classify(f, replace(cuts, scope=scope))
         assert c.group is (Group.B if included else None)
-        if not included:
+        if scope != "all" and not included:
             assert c.why == (Why("outside_scope"),)
 
 
 @pytest.mark.parametrize("role", ["agent", "intermediary"])
 def test_agent_pin_photo_and_setting_precedence(cuts: Cutoffs, role: str) -> None:
-    f = facts(media=role, agent_status=1)
+    f = facts(media=role, agent_status=1, agent_my_club_client_count=1, local_media=True)
     off = Rules(agents=False)
     assert classify(f, cuts, off).why == (Why("agents_off"),)
     assert classify(replace(f, photo=True), cuts).why == (Why("game_photo"),)

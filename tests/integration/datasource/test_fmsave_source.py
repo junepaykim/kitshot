@@ -948,6 +948,8 @@ def test_without_the_nation_table_nobody_has_a_nation(monkeypatch: pytest.Monkey
     snap = FmsaveDataSource().load(Path("Career.fm"))
     assert snap.players and snap.staff and snap.media
     assert {r.nation for r in (*snap.players, *snap.staff, *snap.media)} == {None}
+    assert {c.nation for c in snap.clubs.values()} == {None}
+    assert snap.clubs[1010].nation_id == 1
     assert any("nations unavailable" in w for w in snap.meta.warnings)
 
 
@@ -1222,7 +1224,9 @@ def test_conversion_drops_owned_rows_after_name_and_appearance_consumers(monkeyp
     assert any("fixture partial read" in w for w in snap.meta.warnings) == fail_media
 
 
-@pytest.mark.parametrize("case", ["complete", "corrupt_manager", "absent_manager", "failed_media"])
+@pytest.mark.parametrize(
+    "case", ["complete", "corrupt_manager", "absent_manager", "failed_media", "empty_client"]
+)
 def test_agents_read_independently_and_join_clients_by_pindex(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -1252,17 +1256,31 @@ def test_agents_read_independently_and_join_clients_by_pindex(
     # An unreadable game-facing ID still has a current CA and club by its pindex.
     rows = [
         fm_player(2_100_000_005, uid=7005, club_uid=None, ability=NS(current=200, potential=200)),
-        fm_player(2_100_000_002, uid=7002, club_uid=11, ability=NS(current=150, potential=150)),
+        fm_player(
+            2_100_000_002,
+            uid=7002,
+            club_uid=11,
+            on_loan=True,
+            loan_parent_club_uid=10,
+            ability=NS(current=150, potential=150),
+        ),
         fm_player(2_100_000_001, uid=7001, club_uid=10, ability=NS(current=149, potential=149)),
         fm_player(None, uid=7003, club_uid=12, ability=NS(current=190, potential=190)),
-        fm_player(2_100_000_004, uid=7004, club_uid=13, ability=NS(current=151, potential=151)),
+        fm_player(
+            2_100_000_004,
+            uid=7004,
+            club_uid=13,
+            on_loan=False,
+            loan_parent_club_uid=10,
+            ability=NS(current=151, potential=151),
+        ),
     ]
     monkeypatch.setattr(save, "players", lambda: rows)
     monkeypatch.setattr(
         save._context,
         "player_records",
         lambda: NS(
-            pindexes=(46, 20, 60, 12, 90),
+            pindexes=(46, 20, 62 if case == "empty_client" else 60, 12, 90),
             position_by_uid={7003: 0, 7001: 1, 7005: 2, 7004: 3, 7002: 4},
         ),
         raising=False,
@@ -1270,7 +1288,10 @@ def test_agents_read_independently_and_join_clients_by_pindex(
     monkeypatch.setattr(
         save,
         "clubs",
-        lambda: [fm_club(uid, uid + 1000, nation=1 if uid < 12 else 2) for uid in range(10, 15)],
+        lambda: [
+            fm_club(uid, uid + 1000, nation=139 if uid < 12 else 140 if uid < 14 else 99)
+            for uid in range(10, 15)
+        ],
     )
     monkeypatch.setattr(
         save, "competitions", lambda: [NS(id=7, database_id=11), NS(id=8, database_id=67)]
@@ -1289,7 +1310,15 @@ def test_agents_read_independently_and_join_clients_by_pindex(
     assert len(snap.players) == 4 and snap.meta.skipped_players == 1
     assert snap.domestic.club_ids == {1010, 1011}
     agents = [m for m in snap.media if m.role in ("agent", "intermediary")]
-    if case in ("complete", "failed_media"):
+    assert {uid: c.nation for uid, c in snap.clubs.items()} == {
+        1010: 765,
+        1011: 765,
+        1012: 769,
+        1013: 769,
+        1014: None,
+    }
+    assert snap.clubs[1010].nation_id == 139
+    if case in ("complete", "failed_media", "empty_client"):
         assert snap.agents_read
         assert [(m.unique_id, m.role, m.agent_status, m.name) for m in agents] == [
             (2002097910, "agent", 1, "Jake Diaz"),
@@ -1298,6 +1327,11 @@ def test_agents_read_independently_and_join_clients_by_pindex(
         ]
         assert all(m.club_id is None and m.nation == 765 and m.age == 55 for m in agents)
         assert [m.female for m in agents] == [False, True, True]
+        assert [m.agent_clients for m in agents] == [
+            ((1010, None, 149), (1011, 1010, 150), (1012, None, 190), (1013, None, 151)),
+            () if case == "empty_client" else ((None, None, 200),),
+            (),
+        ]
         assert [
             (
                 m.agent_client_count,
@@ -1308,7 +1342,11 @@ def test_agents_read_independently_and_join_clients_by_pindex(
                 m.agent_my_league_client_count,
             )
             for m in agents
-        ] == [(5, 3, 3, 190, 1, 2), (1, 1, 0, 200, 0, 0), (0, 0, 0, 0, 0, 0)]
+        ] == [
+            (5, 3, 3, 190, 1, 2),
+            (1, 0, 0, 0, 0, 0) if case == "empty_client" else (1, 1, 0, 200, 0, 0),
+            (0, 0, 0, 0, 0, 0),
+        ]
     else:
         assert not snap.agents_read and not agents
     assert snap.media_read is (case != "failed_media")

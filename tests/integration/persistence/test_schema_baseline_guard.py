@@ -21,6 +21,7 @@ from fixtures.db.schema_v20 import (
     SCHEMA_V38,
     SCHEMA_V39,
     SCHEMA_V40,
+    SCHEMA_V41,
     normalized_sql,
 )
 from fixtures.db.v18 import install_v18, populate_v18
@@ -28,7 +29,7 @@ from fixtures.db.v18 import install_v18, populate_v18
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.persistence import club_queries, db
 
-EXPECTED_USER_VERSION = 41
+EXPECTED_USER_VERSION = 42
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -563,3 +564,70 @@ def test_v40_migration_preserves_rows_roles_portraits_and_queue_tiers(tmp_path):
                 upgraded.execute(f"UPDATE players SET {field}={value} WHERE unique_id=701")
         assert db.migrate(upgraded) == db.LATEST_VERSION
         assert upgraded.execute("SELECT tier FROM jobs WHERE id=2").fetchone()[0] == 5
+
+
+def test_v41_migration_preserves_agent_rows_portraits_pins_and_jobs(tmp_path):
+    path = tmp_path / "agents-v41.db"
+    with closing(sqlite3.connect(path)) as old:
+        old.row_factory = sqlite3.Row
+        old.executescript(SCHEMA_V41)
+        old.executescript("PRAGMA user_version=41; PRAGMA foreign_keys=ON;")
+        populate_v18(old)
+        old.executescript("""
+            INSERT INTO portrait_retention_backfill VALUES (1, 'done', NULL, '{}');
+            INSERT INTO players (
+                rowid,career_id,unique_id,name,ca,is_newgen,in_scope,at_my_club,
+                in_my_league,in_continental,academy,media_role,agent_status,
+                agent_elite_client_count,agent_my_league_client_count,group_name,pin
+            ) VALUES
+                (21,1,701,'Agent A',0,1,1,0,0,0,0,'agent',2,3,1,'a',NULL),
+                (33,1,702,'Agent B',0,1,1,0,0,0,0,'agent',1,0,1,'b','b'),
+                (45,1,703,'Drawn intermediary',0,1,1,0,0,0,0,'intermediary',3,0,0,'a','never');
+            INSERT INTO images(career_id,unique_id,version,reason,group_name,model,prompt,
+                negative_prompt,seed,is_current,created_at,published_path)
+                VALUES(1,703,1,'initial','a','model','prompt','negative',1,1,'now','photo.png');
+            INSERT INTO jobs(career_id,unique_id,kind,group_name,tier,rank,status,manual,
+                reason,created_at,updated_at)
+                VALUES (1,701,'initial','a',3,-100,'queued',0,'fixture','before','now'),
+                       (1,702,'initial','b',4,-90,'queued',0,'fixture','before','now');
+            INSERT INTO custom_portraits (career_id,unique_id,digest,published,png)
+                VALUES (1,702,'custom',1,X'010203');
+        """)
+        selects = {}
+        for table in ("players", "images", "jobs", "custom_portraits", "dashboard_revisions"):
+            columns = [row[1] for row in old.execute(f"PRAGMA table_info({table})")]
+            if table == "players":
+                columns.insert(0, "rowid")
+            selects[table] = f"SELECT {', '.join(columns)} FROM {table} ORDER BY 1"
+        before = {
+            table: [dict(row) for row in old.execute(query)] for table, query in selects.items()
+        }
+        old.commit()
+
+    with closing(db.connect(path)) as upgraded:
+        assert db.schema_version(upgraded) == 42
+        for table, saved in before.items():
+            assert [dict(row) for row in upgraded.execute(selects[table])] == saved, table
+        fields = (
+            "agent_adjacent_client_count, agent_continental_client_count, agent_in_my_continent"
+        )
+        assert [tuple(row) for row in upgraded.execute(f"SELECT {fields} FROM players")] == [
+            (0, 0, 0)
+        ] * 4
+        upgraded.execute(
+            "UPDATE players SET agent_adjacent_client_count=2, agent_continental_client_count=3,"
+            " agent_in_my_continent=1 WHERE unique_id=701"
+        )
+        assert tuple(
+            upgraded.execute(f"SELECT {fields} FROM players WHERE unique_id=701").fetchone()
+        ) == (2, 3, 1)
+        for field, value in (
+            ("agent_adjacent_client_count", -1),
+            ("agent_continental_client_count", -1),
+            ("agent_in_my_continent", 2),
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+                upgraded.execute(f"UPDATE players SET {field}={value} WHERE unique_id=701")
+        assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert db.migrate(upgraded) == db.LATEST_VERSION

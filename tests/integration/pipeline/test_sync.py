@@ -2630,7 +2630,17 @@ def _full_upsert_sync(
         counts = sync_module._counts(conn, career.id, snap)
         conn.execute(
             "UPDATE sync_runs SET finished_at = ?, counts = ? WHERE id = ?",
-            (jobs.now(), json.dumps({**counts, "club_changes": stats.club_changes}), sync_id),
+            (
+                jobs.now(),
+                json.dumps(
+                    {
+                        **counts,
+                        "club_changes": stats.club_changes,
+                        "agent_exposure_revision": 1,
+                    }
+                ),
+                sync_id,
+            ),
         )
         # These fixtures all have a managed men's club in a known league.
         managed = snap.clubs[snap.managed_club_id]

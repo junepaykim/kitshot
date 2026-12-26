@@ -5,7 +5,17 @@ from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 
-from factories import media_person, snapshot
+from factories import (
+    ABROAD,
+    CONTINENTAL,
+    CONTINENTAL_COMP,
+    DEFAULT_CLUBS,
+    MY_CLUB,
+    RIVAL,
+    WOMENS,
+    media_person,
+    snapshot,
+)
 from support.web import KOREAN_WINDOWS, autosave, client_for, fake_worker, post_player_action
 
 from kitshot.cli import cmd_status, format_report
@@ -22,6 +32,7 @@ REPORTER = 2000900104
 def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path) -> None:
     roster = replace(
         snapshot(
+            fixture_counts={CONTINENTAL_COMP: {MY_CLUB: 6, CONTINENTAL: 6}},
             media=[
                 replace(
                     media_person(SUPER, role="agent", age=55, female=False),
@@ -33,6 +44,17 @@ def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path)
                     agent_max_client_ca=177,
                     agent_my_club_client_count=2,
                     agent_my_league_client_count=4,
+                    agent_clients=(
+                        (MY_CLUB, None, 177),
+                        (MY_CLUB, None, 160),
+                        (RIVAL, None, 155),
+                        (RIVAL, None, 110),
+                        (CONTINENTAL, None, 120),
+                        (CONTINENTAL, None, 90),
+                        (ABROAD, None, 95),
+                        (ABROAD, None, 80),
+                        (ABROAD, None, 75),
+                    ),
                 ),
                 replace(
                     media_person(REGULAR, role="agent", age=31),
@@ -40,6 +62,12 @@ def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path)
                     agent_status=0,
                     agent_client_count=4,
                     agent_priority_client_count=1,
+                    agent_clients=(
+                        (MY_CLUB, None, 110),
+                        (ABROAD, None, 100),
+                        (ABROAD, None, 90),
+                        (ABROAD, None, 80),
+                    ),
                 ),
                 replace(
                     media_person(INTERMEDIARY, role="intermediary", age=48),
@@ -57,6 +85,7 @@ def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path)
             conn,
             {
                 "display.hide_abilities": False,
+                "eligibility.continental_competition_ids": [CONTINENTAL_COMP],
                 "style.staff_gender": "female",
                 "style.journalist_model": "realvis",
                 "style.framing": "varied",
@@ -109,19 +138,28 @@ def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path)
             assert page.status_code == 200 and 'name="media.agents"' in page.text
             korean = client.get(path, headers=KOREAN_WINDOWS)
             assert "에이전트와 중개인" in korean.text
+            assert "FM status 2" in page.text and "three eligible clients" in page.text
+            assert "one level above or below" in page.text and "drawn manually" in page.text
+            assert "FM 상태 코드가 2" in korean.text and "CA 150 이상 선수" in korean.text
+            assert "한 단계 위·아래 리그" in korean.text and "직접 그릴 수 있습니다" in korean.text
         assert 'name="media.agents" data-key checked' in client.get("/settings/basic").text
 
         profile = client.get(f"/players/{SUPER}")
         assert "super-agent" in profile.text and "Highest client CA" in profile.text
         assert "Clients with CA 150+" in profile.text and "FM agent status code" in profile.text
         assert "<dd>177</dd>" in profile.text and "<dd>9</dd>" in profile.text
+        assert "Clients in my league or one level above or below</dt><dd>4</dd>" in profile.text
+        assert "Clients at clubs in my continental competitions</dt><dd>4</dd>" in profile.text
         korean = client.get(f"/players/{SUPER}", headers=KOREAN_WINDOWS)
         assert "거물 에이전트" in korean.text and "담당 선수 최고 CA" in korean.text
+        assert "내 리그 및 한 단계 위·아래 리그 소속 선수</dt><dd>4</dd>" in korean.text
+        assert "내 구단과 같은 대륙 대회 참가 구단 소속 선수</dt><dd>4</dd>" in korean.text
         assert autosave(client, **{"display.hide_abilities": "on"})["ok"]
         hidden = client.get(f"/players/{SUPER}")
         assert "Highest client CA" not in hidden.text and "Clients with CA 150+" not in hidden.text
         assert "FM agent status code" not in hidden.text and "<dd>177</dd>" not in hidden.text
         assert "Clients in priority leagues" in hidden.text
+        assert "CA 150" not in hidden.text and "FM status 2" not in hidden.text
         assert autosave(client, **{"display.hide_abilities": "off"})["ok"]
 
         # Let the two untracked A roles draw once, before the lower-tier agent.
@@ -203,8 +241,16 @@ def test_disabled_undrawn_agents_suggest_their_natural_manual_tier(config_file: 
     roster = replace(
         snapshot(
             media=[
-                replace(media_person(SUPER, role="agent"), agent_status=2),
-                replace(media_person(REGULAR, role="agent"), agent_status=1),
+                replace(
+                    media_person(SUPER, role="agent"),
+                    agent_status=2,
+                    agent_clients=((MY_CLUB, None, 150), (MY_CLUB, None, 160), (RIVAL, None, 170)),
+                ),
+                replace(
+                    media_person(REGULAR, role="agent"),
+                    agent_status=1,
+                    agent_clients=((MY_CLUB, None, 110),),
+                ),
                 replace(media_person(INTERMEDIARY, role="intermediary"), agent_status=3),
             ],
         ),
@@ -237,3 +283,121 @@ def test_disabled_undrawn_agents_suggest_their_natural_manual_tier(config_file: 
                 (REGULAR, "b", 1),
                 (INTERMEDIARY, "a", 1),
             ]
+
+
+def test_filtered_agents_remain_searchable_and_manually_drawable(config_file: Path) -> None:
+    status_only, elite_only, unrelated, other_continent, opposite, regional, domestic = range(
+        2000900111, 2000900118
+    )
+    world = replace(
+        snapshot(
+            clubs={
+                **DEFAULT_CLUBS,
+                MY_CLUB: replace(DEFAULT_CLUBS[MY_CLUB], nation=765),
+            },
+            media=[
+                replace(
+                    media_person(status_only, role="agent"),
+                    name="Status Only Agent",
+                    agent_status=2,
+                    agent_clients=((MY_CLUB, None, 120),),
+                ),
+                replace(
+                    media_person(elite_only, role="agent"),
+                    name="Elite Only Agent",
+                    agent_status=1,
+                    agent_clients=((MY_CLUB, None, 150), (RIVAL, None, 160), (RIVAL, None, 170)),
+                ),
+                replace(
+                    media_person(unrelated, role="agent"),
+                    name="Unrelated Agent",
+                    agent_status=1,
+                    agent_clients=((ABROAD, None, 120),),
+                ),
+                replace(
+                    media_person(other_continent, role="intermediary", nation=2),
+                    name="Other Region Broker",
+                    nation=1651,
+                    agent_status=2,
+                ),
+                replace(
+                    media_person(opposite, role="agent"),
+                    name="Opposite Football Agent",
+                    agent_status=2,
+                    agent_clients=((WOMENS, None, 175),),
+                ),
+                replace(
+                    media_person(regional, role="intermediary", nation=2),
+                    nation=771,
+                    agent_status=2,
+                ),
+                replace(
+                    media_person(domestic, role="intermediary", nation=1),
+                    nation=765,
+                    agent_status=1,
+                ),
+            ],
+        ),
+        agents_read=True,
+    )
+    db_path = load_settings(defaults_path=config_file).paths.db_path
+    with closing(db.connect(db_path)) as conn:
+        settings = set_overrides(conn, {"eligibility.football": "men"}, config_file)
+        run_sync(conn, world, settings, save_file="filtered-agents.fm")
+    with client_for(config_file, db_path) as client:
+        roster = client.get(
+            "/players", params={"role": "agents", "scope": "mens", "shown": "everyone"}
+        )
+        assert roster.status_code == 200
+        rows = {row["unique_id"]: row for row in roster.context["rows"]}
+        assert set(rows) == {
+            status_only,
+            elite_only,
+            unrelated,
+            other_continent,
+            regional,
+            domestic,
+        }
+        assert rows[status_only]["group_name"] == "b"
+        assert rows[elite_only]["group_name"] == "b"
+        assert rows[unrelated]["group_name"] is None
+        assert rows[other_continent]["group_name"] is None
+        assert rows[regional]["group_name"] == "b"
+        assert rows[domestic]["group_name"] == "b"
+        assert "super-agent" not in roster.text
+        dashboard = client.get("/")
+        assert dashboard.context["counts"]["agents"] == 2
+        assert dashboard.context["counts"]["super_agents"] == 0
+        assert dashboard.context["counts"]["intermediaries"] == 2
+
+        for uid in (status_only, elite_only, unrelated, other_continent):
+            profile = client.get(f"/players/{uid}")
+            assert profile.status_code == 200
+            assert f'action="/players/{uid}/generate"' in profile.text
+            assert '<option value="b" selected>' in profile.text
+        assert "My club’s continent" in client.get(f"/players/{regional}").text
+        assert "My club’s nation" in client.get(f"/players/{domestic}").text
+        assert "Elsewhere or unknown" in client.get(f"/players/{other_continent}").text
+        assert (
+            "다른 지역 또는 확인 불가"
+            in client.get(f"/players/{other_continent}", headers=KOREAN_WINDOWS).text
+        )
+        assert (
+            f'action="/players/{opposite}/generate"' not in client.get(f"/players/{opposite}").text
+        )
+
+        for uid in (unrelated, other_continent):
+            assert (
+                post_player_action(
+                    client, f"/players/{uid}/generate", data={"group": "b"}
+                ).status_code
+                == 303
+            )
+        with closing(db.connect(db_path)) as conn:
+            for uid in (unrelated, other_continent):
+                assert tuple(
+                    conn.execute(
+                        "SELECT group_name, manual FROM jobs WHERE unique_id=? AND status='queued'",
+                        (uid,),
+                    ).fetchone()
+                ) == ("b", 1)

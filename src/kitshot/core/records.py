@@ -55,6 +55,8 @@ class ClubRecord:
     reputation: int | None = None
     """Club reputation from 1 to 10000 (fmsave's verified field); None where it cannot be read.
     The Cutoffs tab names a league by its best-known clubs (persistence/league_stats.py)."""
+    nation: int | None = None
+    """The editor database ID for the nation whose league the club plays in."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +185,14 @@ class MediaRecord:
     agent_max_client_ca: int = 0
     agent_my_club_client_count: int = 0
     agent_my_league_client_count: int = 0
+    agent_adjacent_client_count: int = 0
+    """Clients in my league, the league above or the league below."""
+    agent_continental_client_count: int = 0
+    """Clients in continental competitions my club plays in."""
+    agent_in_my_continent: bool = False
+    agent_clients: tuple[tuple[int | None, int | None, int], ...] | None = None
+    """Transient client facts, each (club ID, loan parent club ID, CA).
+    None means only the legacy aggregate facts are available."""
 
 
 @dataclass(frozen=True, slots=True)
