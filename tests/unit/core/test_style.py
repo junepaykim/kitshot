@@ -276,8 +276,16 @@ def test_v2_capability_dialects_preserve_every_wardrobe_role(model_key, gender):
             assert "football" not in words and "staff member" not in words
         else:
             # A player is an athlete; a keeper's jersey says goalkeeper (FEAT-017).
-            expected = {"medical": "physiotherapist", "player": "athlete"}.get(role, role)
+            expected = {
+                "medical": "physiotherapist",
+                "player": "athlete",
+                "agent": "sports talent agent",
+                "intermediary": "sports talent agent",
+            }.get(role, role)
             assert expected in words
+        if role in {"agent", "intermediary"}:
+            assert "sports talent agent" in words
+            assert "intermediary" not in words
         if spec.dialect == "tags":
             assert words.startswith("1boy, safe, solo" if gender == "man" else "1girl, safe, solo")
             assert "safe" in words and ("teenage" if gender == "man" else "young girl") in words

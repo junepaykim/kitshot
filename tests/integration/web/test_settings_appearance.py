@@ -108,7 +108,11 @@ def test_appearance_holds_age_looks_then_how_players_look(client: TestClient) ->
     assert columns(players[0]) == [
         "Look", "Detailed · my club", "Detailed · elsewhere", "Standard", "Light",
     ]  # fmt: skip
-    assert columns(others[0]) == ["Look", "My club's staff", "Journalists and club contacts"]
+    assert columns(others[0]) == [
+        "Look",
+        "My club's staff",
+        "Journalists, club contacts and agents",
+    ]
     for table in TABLES:
         assert f'id="section-age-{table}"' not in tab
     # Every row of both tables: the look's number, name and prompt words (staff's too).

@@ -8,6 +8,7 @@ from kitshot.core.settings_values import (
     PALETTE_MODES,
     PROMPT_DIALECTS,
     ImageModel,
+    MediaSettings,
     StyleSettings,
 )
 
@@ -51,6 +52,14 @@ def test_image_model_requires_a_dialect() -> None:
 def test_default_style_uses_faithful_appearance() -> None:
     assert StyleSettings("realvis").palette_mode == "faithful"
     assert PALETTE_MODES == ("faithful", "stylized", "free")
+
+
+def test_agent_default_and_non_club_media_model() -> None:
+    assert MediaSettings(True, True).agents is True
+    assert MediaSettings(True, True, agents=False).agents is False
+    style = StyleSettings("animagine", staff_model="realvis", journalist_model="zimage_turbo")
+    for role in ("agent", "intermediary"):
+        assert style.model_for(staff=False, media_role=role) == "zimage_turbo"
 
 
 def test_default_style_uses_realistic_facial_diversity() -> None:

@@ -36,7 +36,7 @@ from kitshot.core.kit_values import KitError
 from kitshot.core.settings_values import Paths, Settings
 from kitshot.datasource.base import DataSource
 from kitshot.datasource.kits import load_kits
-from kitshot.persistence import db
+from kitshot.persistence import db, photo_index
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import (
     folder_not_set_message,
@@ -71,7 +71,7 @@ from kitshot.setup import hardware, models, native_wheel
 from kitshot.setup import operations as setup_operations
 from kitshot.setup.model_download import approved_files
 
-_TIER_NAMES = {0: "manual", 1: "A, my club", 2: "A", 3: "B", 4: "C"}
+_TIER_NAMES = {0: "manual", 1: "A, my club", 2: "A", 3: "B", 4: "B agents", 5: "C"}
 KIT_SOURCE_NOTES = {
     "custom": " (My Club kit)",
     "table": "",
@@ -118,7 +118,13 @@ def format_report(r: SyncReport) -> str:
         lines.append(
             f"Media       {c['journalists']:,} journalists ({c['local_journalists']:,} from my"
             f" club's country), {c['press_officers']:,} press officers;"
-            f" {c['media_picked']:,} in a group"
+            f" {c['media_picked'] - c.get('agents_picked', 0):,} in a group"
+        )
+    if c.get("agents") or c.get("intermediaries"):
+        lines.append(
+            f"Agents      {c.get('agents', 0):,} player agents ({c.get('super_agents', 0):,} super-agents),"
+            f" {c.get('intermediaries', 0):,} intermediaries ({c.get('top_intermediaries', 0):,} top-tier);"
+            f" {c.get('agents_picked', 0):,} in a group"
         )
     changes = describe_club_changes(r.club_changes)
     if changes:
@@ -247,26 +253,20 @@ def cmd_status(settings: Settings, conn: sqlite3.Connection, out: TextIO) -> int
             + ("  (active: FM27 is shown this pack)" if c["id"] == active else ""),
             file=out,
         )
-        groups = dict(
-            conn.execute(
-                "SELECT COALESCE(group_name, '-'), COUNT(*) FROM players"
-                " WHERE career_id = ? AND present = 1 AND group_name IS NOT NULL"
-                " GROUP BY group_name",
-                (c["id"],),
-            ).fetchall()
-        )
-        tracked = conn.execute(
-            "SELECT COUNT(*) FROM players WHERE career_id = ? AND present = 1 AND tracked = 1",
-            (c["id"],),
-        ).fetchone()[0]
+        counts = photo_index.player_counts(conn, c["id"], include_groups=True)
         jobs = conn.execute(
             "SELECT status, COUNT(*) FROM jobs WHERE career_id = ? GROUP BY status ORDER BY status",
             (c["id"],),
         ).fetchall()
         print(
             "  groups  "
-            + "  ".join(f"{g.upper()} {groups.get(g, 0):,}" for g in ("a", "b", "c"))
-            + f"  tracked {tracked:,}",
+            + "  ".join(f"{g.upper()} {counts[g]:,}" for g in ("a", "b", "c"))
+            + f"  tracked {counts['tracked']:,}",
+            file=out,
+        )
+        print(
+            f"  agents  {counts['agents']:,} player agents ({counts['super_agents']:,} super-agents)"
+            f"  {counts['intermediaries']:,} intermediaries ({counts['top_intermediaries']:,} top-tier)",
             file=out,
         )
         print("  jobs    " + ("  ".join(f"{s} {n:,}" for s, n in jobs) or "none"), file=out)

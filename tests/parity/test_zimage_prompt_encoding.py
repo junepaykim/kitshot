@@ -11,7 +11,12 @@ from typing import Any
 
 import pytest
 
+from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.prompt import Prompt
+from kitshot.core.shoot import DEFAULT_BACKDROP, MEDIA_ROLE
+from kitshot.core.style import portrait_prompt
+from kitshot.core.traits import sample_sheet
+from kitshot.core.wardrobe import dress, staff_shot_for
 from kitshot.render.gpu import DenoiserOffload
 from kitshot.render.prompt_cache import EmbeddingCache
 from kitshot.render.zimage import MAX_TOKENS, ZImageRenderer
@@ -86,6 +91,33 @@ def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
     r._denoiser_offload = DenoiserOffload()
     r._texts = EmbeddingCache(8)
     prompts = [Prompt(text, "") for text in ("", "green kit", "football " * 510)]
+    expected_tokens = [2, 4, 512]
+    for gender in ("man", "woman"):
+        sheet = sample_sheet("agent encoding", 25, 1)
+        man = sample_man_sheet("agent encoding", 25, 1) if gender == "man" else None
+        for framing in ("face", "varied"):
+            outfit = dress(None, "intermediary", "leather jacket and knit", "portfolio")
+            shot = staff_shot_for(
+                outfit, sheet.base_seed, 1, framing=framing, role=MEDIA_ROLE, model="zimage_turbo"
+            )
+            agent = portrait_prompt(
+                "zimage_turbo",
+                gender,
+                sheet=sheet,
+                man=man,
+                wording="W06",
+                age=30,
+                wear=outfit,
+                pose=shot,
+                backdrop=DEFAULT_BACKDROP,
+                framing=framing,
+            )
+            assert agent is not None and not agent.negative
+            assert "sports talent agent" in agent.positive
+            assert ("portfolio" in agent.positive) == (framing == "varied")
+            expected_tokens.append(len(Tokenizer._ids(f"user {agent.positive} assistant")))
+            assert expected_tokens[-1] < MAX_TOKENS
+            prompts.append(agent)
     with torch.no_grad():
         expected = [
             pipe._encode_prompt([p.positive], device="cpu", max_sequence_length=512)[0]
@@ -105,8 +137,8 @@ def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
         assert r.prepare([prompt]) == 1
         assert torch.equal(r._texts.get(prompt.positive), ref)
     r._texts.clear()
-    assert r.prepare(prompts) == 3
-    for prompt, ref, tokens in zip(prompts, expected, [2, 4, 512], strict=True):
+    assert r.prepare(prompts) == len(expected_tokens)
+    for prompt, ref, tokens in zip(prompts, expected, expected_tokens, strict=True):
         actual = r._texts.get(prompt.positive)
         assert actual.device.type == "cpu" and actual.dtype == ref.dtype
         assert r.prompt_tokens(prompt) == tokens and actual.shape == ref.shape == (tokens, 16)

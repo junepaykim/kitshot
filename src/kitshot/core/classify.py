@@ -8,7 +8,8 @@ pre-existing player while photos are ignored at all clubs, BUG-020); academy rul
 own. Own-club youth coaches are group B and other staff at my club are
 group A. The player liaison officer and supporter spokesperson are tracked at my club in
 groups A and B respectively. Regular journalists and the personal assistant are tracked in
-group A; other media are group B and untracked unless pinned to A. Everyone keeps existing
+group A; other journalists and press officers are group B and untracked unless pinned to A.
+Agents and intermediaries are always untracked, in group A or B. Everyone keeps existing
 FM or external portraits unless a group pin, the club override or the all-club override applies.
 """
 
@@ -22,9 +23,11 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from kitshot.core.cutoffs import OFF, Cut, Cutoffs, Met
 from kitshot.core.records import (
+    AGENT_ROLES,
     CLUB_MEDIA_ROLES,
     CLUB_SUPPORT_ROLES,
     HUMAN_MANAGER_JOB,
+    INTERMEDIARY,
     PLAYER_LIAISON_OFFICER,
     SUPPORTER_SPOKESPERSON,
     is_first_team_manager,
@@ -78,7 +81,7 @@ class PlayerFacts:
     youth: bool = False
     """A player at my club in one of its teams other than the first team."""
     media: str | None = None
-    """"journalist" or a club contact role; None for players and ordinary staff."""
+    """"journalist", a club contact, an agent or intermediary; None for players and staff."""
     local_media: bool = False
     """A journalist from my club's country, or a contact attached to my club."""
     staff_job: str | None = None
@@ -94,6 +97,13 @@ class PlayerFacts:
     regular_journalist: bool = False
     youth_coach_only: bool = False
     """All of this staff member's jobs at my club are coaching its U23, U21 or U18 squads."""
+    agent_status: int | None = None
+    agent_client_count: int = 0
+    agent_elite_client_count: int = 0
+    agent_priority_client_count: int = 0
+    agent_max_client_ca: int = 0
+    agent_my_club_client_count: int = 0
+    agent_my_league_client_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +127,9 @@ class Rules:
     at any club, and every pre-existing player is a candidate, photo or not. Serves FM27's
     fake-player saves, whose players keep real UIDs (and so real photo entries) in game."""
 
+    agents: bool = True
+    """Settings `media.agents`: agents and intermediaries receive one portrait."""
+
     @classmethod
     def of(cls, settings: Settings) -> Rules:
         return cls(
@@ -127,6 +140,7 @@ class Rules:
             no_photo=settings.no_photo.enabled,
             journalists=settings.media.journalists,
             press_officers=settings.media.press_officers,
+            agents=settings.media.agents,
         )
 
 
@@ -159,6 +173,11 @@ _TEXT = {
     "journalist": "journalist from my club's country",
     "regular_journalist": "a regular journalist at my club",
     "press_officer": "my club's press officer",
+    "super_agent": "super-agent",
+    "agent": "player agent",
+    "top_intermediary": "top intermediary",
+    "intermediary": "intermediary",
+    "agents_off": "agent pictures are off (settings: agents)",
     "personal_assistant": "my manager's personal assistant",
     "player_liaison_officer": "my club's player liaison officer",
     "supporter_spokesperson": "my club's supporter spokesperson",
@@ -364,7 +383,11 @@ def _automatic_photo_protection(f: PlayerFacts, rules: Rules) -> str | None:
 
 def _automatic_exclusion(f: PlayerFacts, cuts: Cutoffs, rules: Rules) -> str | None:
     if cuts.scope != "all":
-        if f.media:
+        if f.media in AGENT_ROLES:
+            included = f.agent_my_club_client_count > 0 or (
+                cuts.scope == "my_league" and f.agent_my_league_client_count > 0
+            )
+        elif f.media:
             included = f.regular_journalist or (f.media in CLUB_MEDIA_ROLES and f.local_media)
         else:
             included = f.at_my_club or (cuts.scope == "my_league" and f.in_my_league)
@@ -393,6 +416,13 @@ def _within_max_age(age: int | None, maximum: int | None) -> bool:
     return maximum is None or (age is not None and 0 <= age <= maximum)
 
 
+def agent_default_group(role: str, status: int | None, elite_client_count: int) -> Group:
+    """One-time agent portrait quality, before a manual pin or selection switch."""
+    if role == INTERMEDIARY:
+        return Group.A if status == 3 else Group.B
+    return Group.A if elite_client_count >= 3 or status == 2 else Group.B
+
+
 def rule_matches(
     f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES
 ) -> list[tuple[Group, Why]]:
@@ -416,6 +446,14 @@ def rule_matches(
             elif rules.ignore_photos_everywhere:
                 # BUG-020: with photos ignored everywhere, every rival manager in my league.
                 matches.append((Group.C, Why("manager_league")))
+        return matches
+    if f.media in AGENT_ROLES:
+        if rules.agents:
+            group = agent_default_group(f.media, f.agent_status, f.agent_elite_client_count)
+            reason = f.media
+            if group is Group.A:
+                reason = "top_intermediary" if f.media == INTERMEDIARY else "super_agent"
+            matches.append((group, Why(reason)))
         return matches
     if f.media == "journalist":
         if f.regular_journalist and rules.journalists:
@@ -518,7 +556,8 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
       bypasses protection at my club, the all-club switch (BUG-020) at every club, and a
       positive pin bypasses it for that person.
     - Regular journalists are group A. Other local journalists and press officers get one
-      group B portrait. Group A media are tracked for age changes.
+      group B portrait. Group A journalists and contacts are tracked for age changes.
+    - Agents and intermediaries receive one group A or B portrait and are never tracked.
     """
     if not f.in_scope:
         return classified(None, False, [Why("not_mens")])
@@ -545,12 +584,16 @@ def classify(f: PlayerFacts, cuts: Cutoffs, rules: Rules = ALL_RULES) -> Classif
     elif f.is_staff and f.at_my_club:
         reason = "human_manager_off" if rules.staff else "staff_off"
         return classified(None, False, [Why(reason)])
+    elif f.media in AGENT_ROLES and not rules.agents:
+        return classified(None, False, [Why("agents_off")])
     elif f.media in CLUB_SUPPORT_ROLES and f.local_media and not rules.staff:
         return classified(None, False, [Why("staff_off")])
     else:
         return classified(None, False, [])
 
     if f.media:
+        if f.media in AGENT_ROLES:
+            return classified(group, False, whys)
         if f.media in CLUB_SUPPORT_ROLES and f.local_media:
             whys.append(Why("tracked_at_club"))
             return classified(group, True, whys)

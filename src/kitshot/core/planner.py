@@ -15,10 +15,11 @@ Rules:
 - A portrait waits until the save supplies an age. An eligible player with no picture
   then gets an initial picture.
 - A player in group A whose picture was drawn at B or C quality is re-drawn (upgrade).
+  Agents and intermediaries are drawn once, without automatic redraws or upgrades.
 - A tracked player is re-drawn on a club change (new kit) or a new age band, i.e. a new
   age wording (age.py). A free agent has no kit to draw, so their re-draw waits until
   they join a club. Media roles wear no kit: anyone in group A is tracked
-  (classify.py) and re-drawn on a new age band alone.
+  (classify.py), except agents and intermediaries, and re-drawn on a new age band alone.
 - Queued automatic jobs for players who no longer need them are cancelled. Custom portraits
   and photo protection can stop an automatic draw in progress. An explicit portrait lock
   lets that draw finish in History. Manual requests retain their intent.
@@ -40,15 +41,18 @@ from typing import Literal
 from kitshot.core.classify import Classification, Group
 from kitshot.core.domain import JobKind, JobStatus
 from kitshot.core.outfits import period_label, period_order
+from kitshot.core.records import AGENT, AGENT_ROLES
 from kitshot.core.settings_values import ReferenceSettings
 
 # Queue order (spec section 2): manual requests; group A at my club, newest arrivals first;
-# the rest of group A; group B; group C. B, C and the rest of A go by PA, highest first.
+# the rest of group A; group B; agents of group B; group C. Non-agents in B, C and the
+# rest of A go by PA, highest first.
 TIER_MANUAL = 0
 TIER_A_MY_CLUB = 1
 TIER_A = 2
 TIER_B = 3
-TIER_C = 4
+TIER_B_AGENT = 4
+TIER_C = 5
 _GROUP_TIER = {Group.A: TIER_A, Group.B: TIER_B, Group.C: TIER_C}
 
 
@@ -100,6 +104,10 @@ class PlayerPlanState:
     """The user's portrait takes precedence over every AI job, including manual requests."""
     outfit_period: str | None = None
     portrait_locked: bool = False
+    media_role: str | None = None
+    agent_elite_client_count: int = 0
+    agent_priority_client_count: int = 0
+    agent_max_client_ca: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,9 +194,28 @@ def reference_scale(kind: str, at_my_club: bool, s: ReferenceSettings) -> float 
 
 
 def queue_position(
-    group: Group, at_my_club: bool, club_since: date | None, pa: int | None
+    group: Group,
+    at_my_club: bool,
+    club_since: date | None,
+    pa: int | None,
+    *,
+    media_role: str | None = None,
+    agent_elite_client_count: int = 0,
+    agent_priority_client_count: int = 0,
+    agent_max_client_ca: int = 0,
 ) -> tuple[int, float]:
     """(tier, rank) for an automatic job; the queue runs lowest first."""
+    if media_role in AGENT_ROLES:
+        if group is Group.A:
+            # The save's client count is u32 and CA is at most 200. Pack the three
+            # descending keys into the existing numeric rank, elite clients first.
+            count = agent_elite_client_count * (1 << 32) + agent_priority_client_count
+            return TIER_A, -float(count * 201 + agent_max_client_ca)
+        if group is Group.B:
+            # Every ordinary B job precedes the agent B tier. At equal exposure and CA,
+            # player agents precede intermediaries (who typically have no clients).
+            score = (agent_priority_client_count * 201 + agent_max_client_ca) * 2
+            return TIER_B_AGENT, -float(score + (media_role == AGENT))
     if group is Group.A and at_my_club:
         return TIER_A_MY_CLUB, -float(club_since.toordinal() if club_since else 0)
     return _GROUP_TIER[group], -float(pa or 0)
@@ -205,10 +232,31 @@ def desired_job(s: PlayerPlanState) -> DesiredJob | None:
         or s.age_band is None
     ):
         return None
-    tier, rank = queue_position(group, s.at_my_club, s.club_since, s.pa)
+    agent = s.media_role in AGENT_ROLES
+    if agent and s.image is not None:
+        return None  # agents retain the current portrait until a manual request
+    tier, rank = queue_position(
+        group,
+        s.at_my_club,
+        s.club_since,
+        s.pa,
+        media_role=s.media_role,
+        agent_elite_client_count=s.agent_elite_client_count,
+        agent_priority_client_count=s.agent_priority_client_count,
+        agent_max_client_ca=s.agent_max_client_ca,
+    )
 
     def job(kind: JobKind, reason: str) -> DesiredJob:
-        return DesiredJob(kind, group, tier, rank, s.club_id, s.age_band, reason, s.outfit_period)
+        return DesiredJob(
+            kind,
+            group,
+            tier,
+            rank,
+            s.club_id,
+            s.age_band,
+            reason,
+            None if agent else s.outfit_period,
+        )
 
     img = s.image
     if img is None:
@@ -270,7 +318,7 @@ def plan_player(s: PlayerPlanState) -> Action | None:
                 s.club_id,
                 s.manual_band,
                 active.reason,
-                s.outfit_period,
+                None if s.media_role in AGENT_ROLES else s.outfit_period,
             )
             return (
                 Update(active.job_id, s.unique_id, refreshed)

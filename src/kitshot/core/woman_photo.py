@@ -56,6 +56,7 @@ from kitshot.core.prompt import (
     role_words,
     skin_tags,
 )
+from kitshot.core.records import AGENT_ROLES
 from kitshot.core.shoot import DEFAULT_BACKDROP, Backdrop, ResolvedShot
 from kitshot.core.swatch import skin_key, skin_presentation, skin_shade
 from kitshot.core.traits import (
@@ -224,8 +225,12 @@ def photo_prompt(
     studio = "Professional studio" if photo else "Detailed studio"
     posture = ""
     legacy_posture = ""
+    agent_prop = ""
+    agent = isinstance(wear, Outfit) and wear.role in AGENT_ROLES
     if shot:
-        frame, _, posture = shot.sentence_words("she").partition(". ")
+        frame, _, posture = shot.sentence_words("she", include_prop=not agent).partition(". ")
+        if agent:
+            agent_prop = shot.prop_sentence_words("she", agent=True)
         prefix = f"{studio} headshot" if headshot else studio
         centered = ", centred" if headshot else ""
         subject = f"{prefix} {medium} of {who}{centered}. {frame}."
@@ -243,7 +248,7 @@ def photo_prompt(
     realism_frame = ""
     if realism.active:
         subject = realism_subject(
-            f"{person}, {role_words(wear)}", realism, age=age, headshot=headshot
+            f"{person}, {role_words(wear)}", realism, age=age, headshot=headshot, agent=agent
         )
         realism_frame = (
             f"{frame}."
@@ -267,6 +272,7 @@ def photo_prompt(
         for p in (
             subject,
             f"She wears {clothes}, {FULLY_CLOTHED}.",
+            agent_prop,
             realism_frame,
             legacy_posture,
             _face(sheet, banned, my_club, photo=photo, age=age, realism=realism),

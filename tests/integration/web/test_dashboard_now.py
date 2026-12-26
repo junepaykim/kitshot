@@ -486,17 +486,25 @@ def test_every_players_card_row_links_to_who_it_counts(drawn: TestClient) -> Non
     card = page[page.index("<h2>Players</h2>") :]
     card = card[: card.index("</table>")]
     groups = re.findall(r"<tbody>(.*?)</tbody>", card, re.DOTALL)
-    assert len(groups) == 3
+    assert len(groups) == 4
     links = [re.findall(r'<td><a href="([^"]+)">([\d,]+)</a>', g) for g in groups]
     assert [[href for href, _ in group] for group in links] == [
         ["/players?group=a", "/players?group=b", "/players?group=c"],
+        [
+            "/players?role=agent&amp;group=grouped",
+            "/players?role=intermediary&amp;group=grouped",
+        ],
         ["/players?group=tracked", "/players?group=pinned"],
         ["/players?picture=yes", "/review"],  # "No photo" only once FM27's photos are read
     ]
+    for href, count in links[1]:
+        filtered = drawn.get(unescape(href))
+        assert filtered.status_code == 200
+        assert filtered.context["total"] == int(count.replace(",", ""))
     rows = re.findall(r"<tr>.*?</tr>", card, re.DOTALL)
     assert all('<a href="' in row for row in rows)
     # Auto-update lists exactly those it counts.
-    tracked = dict(links[1])["/players?group=tracked"]
+    tracked = dict(links[2])["/players?group=tracked"]
     assert int(tracked) > 0
     assert f"{tracked} players" in drawn.get("/players?group=tracked").text
     korean = drawn.get("/players?group=tracked", headers=KOREAN_WINDOWS).text

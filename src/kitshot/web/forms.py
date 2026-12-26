@@ -106,6 +106,7 @@ LABELLED_IN_FULL = frozenset(
         "facepacks.ignore_everywhere",
         "media.journalists",
         "media.press_officers",
+        "media.agents",
         "reference.enabled",
         "display.language",
         "display.theme",

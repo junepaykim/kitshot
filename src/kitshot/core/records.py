@@ -33,6 +33,12 @@ CLUB_MEDIA_ROLES = ("press officer", "personal assistant", *CLUB_SUPPORT_ROLES)
 """Club contacts read as media records but drawn with the Staff model."""
 
 
+AGENT = "agent"
+INTERMEDIARY = "intermediary"
+AGENT_ROLES = (AGENT, INTERMEDIARY)
+"""Off-club, one-time media portraits."""
+
+
 def is_first_team_manager(job: str | None) -> bool:
     """Manager title, excluding assistants; the adapter also checks the team's slot."""
     return (job or "").strip().lower() in {"manager", HUMAN_MANAGER_JOB, "head coach"}
@@ -149,7 +155,7 @@ class StaffRecord:
 
 @dataclass(frozen=True, slots=True)
 class MediaRecord:
-    """A journalist or a contact attached to the managed club."""
+    """A journalist, a contact attached to the managed club, or an agent or intermediary."""
 
     unique_id: int
     """The game's unique ID for the person; what FM27's config.xml maps, as for players."""
@@ -157,15 +163,26 @@ class MediaRecord:
     birth_date: date | None
     age: int | None
     role: str
-    """"journalist" or one of CLUB_MEDIA_ROLES."""
+    """"journalist" or one of CLUB_MEDIA_ROLES or AGENT_ROLES."""
     nation_id: int | None
     """Save-local ID of the person's nation, as ClubRecord.nation_id."""
     club_id: int | None
-    """The managed club for a club contact; None for a journalist."""
+    """The managed club for a club contact; None for off-club media."""
     female: bool | None = None
     nation: int | None = None
     """The game's editor database ID of the person's nation (core/nations.py names it); None
     where the save does not give it."""
+
+    agent_status: int | None = None
+    """The save agent record’s status byte, None for other media."""
+    agent_client_count: int = 0
+    agent_elite_client_count: int = 0
+    """Clients with current ability of at least 150."""
+    agent_priority_client_count: int = 0
+    """Clients in the managed nation’s top two divisions, Big 5 top divisions or my league."""
+    agent_max_client_ca: int = 0
+    agent_my_club_client_count: int = 0
+    agent_my_league_client_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,7 +282,7 @@ class Snapshot:
     """False when the staff reader failed: the staff stored before are then left as they were,
     rather than counted as gone from my club."""
     media: tuple[MediaRecord, ...] = ()
-    """Journalists and contacts attached to the managed club."""
+    """Journalists, contacts attached to the managed club, agents and intermediaries."""
     media_read: bool = True
     """False when the media reader failed: the media people stored before are left as they
     were."""
@@ -288,6 +305,9 @@ class Snapshot:
 
     support_contacts_read: bool = True
     """Whether this snapshot can replace both stored managed-club support contacts."""
+
+    agents_read: bool = False
+    """Whether the agent reader completed and can replace the stored agents and intermediaries."""
 
     def __post_init__(self, read_domestic: DomesticMembership | None) -> None:
         from kitshot.core.leagues import domestic_membership

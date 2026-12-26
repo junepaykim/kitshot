@@ -19,6 +19,7 @@ from kitshot.core.man_traits import HAIR_COLOUR as MAN_HAIR_COLOUR
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.prompt import CONTENT_NEGATIVE, CONTENT_POSITIVE, QUALITY, build_prompt
 from kitshot.core.shoot import (
+    AGENT_BACKDROP_WEIGHTS,
     ANGLES,
     ARMS,
     BACKDROP_COLOURS,
@@ -928,3 +929,28 @@ def test_face_prompts_keep_the_default_grey_backdrop() -> None:
         assert "cropped" not in prompt.negative
         assert "crossed arms" not in prompt.positive and "standing" not in prompt.positive
         assert f"simple background, grey background, {clothing}, {QUALITY}" in prompt.positive
+
+
+@pytest.mark.parametrize(
+    "avoid", [frozenset(), frozenset({"grey", "brown"}), frozenset({"black", "white"})]
+)
+def test_agent_backdrop_uses_the_warm_neutral_palette_only(avoid: frozenset[str]) -> None:
+    for seed in range(80):
+        backdrop = pick_backdrop(seed, 1, avoid, media=True, agent=True)
+        assert backdrop.kind in {"plain", "gradient"}
+        assert len(backdrop.colours) == 1
+        colour = backdrop.colours[0]
+        assert colour in AGENT_BACKDROP_WEIGHTS
+        assert not BACKDROP_COLOURS[colour].families & avoid
+
+
+@pytest.mark.parametrize("prop", ["portfolio", "wristwatch", "smartphone"])
+def test_agent_media_shot_frames_held_and_worn_props(prop: str) -> None:
+    for framing in ("face", "varied"):
+        shot = resolve_shot(1, 1, role=MEDIA_ROLE, framing=framing, agent=True, prop=prop)
+        assert shot.prop == (prop if framing == "varied" else "none")
+        if prop != "wristwatch" and framing == "varied":
+            assert shot.gesture == "none"
+            assert prop in shot.tag_words()
+            assert prop in shot.sentence_words("he")
+            assert prop in shot.sentence_words("she")

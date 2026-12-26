@@ -20,8 +20,10 @@ from kitshot.core.domain import display_job_kind
 from kitshot.persistence import photo_index
 from kitshot.persistence.retention import current_job_sql
 from kitshot.persistence.role_filters import (
+    AGENT_ROLE_FILTER,
     CLUB_MEDIA_ROLES_SQL,
     MEDIA_ROLE_FILTER,
+    NON_AGENT_ROLE_FILTER,
     STAFF_ROLE_FILTER,
 )
 
@@ -113,6 +115,7 @@ class PlayerFilter:
 MY_CLUB_ROSTER = (
     "p.career_id = ? AND p.present = 1 AND p.in_scope = 1"
     f" AND (p.at_my_club = 1 OR p.academy = 1 OR p.media_role IN ({CLUB_MEDIA_ROLES_SQL}))"
+    f" AND {NON_AGENT_ROLE_FILTER}"
 )
 
 _KIT_SOURCE = "json_extract(i.render, '$.kit_source')"
@@ -128,7 +131,7 @@ _STORED_KIT_RANK = (
 # and for a picture drawn in one (its kit was changed or reset since).
 # The four ? placeholders take _kit_args(kit_ranks).
 _OLD_KIT = (
-    f"(i.id IS NOT NULL AND cp.unique_id IS NULL AND (CASE {_STORED_KIT_RANK}"
+    f"({NON_AGENT_ROLE_FILTER} AND i.id IS NOT NULL AND cp.unique_id IS NULL AND (CASE {_STORED_KIT_RANK}"
     " WHEN 0 THEN p.club_id IN (SELECT value FROM json_each(?))"
     " WHEN 1 THEN p.club_id IN (SELECT value FROM json_each(?)) ELSE 0 END"
     f" OR ((p.club_id IN (SELECT value FROM json_each(?)) OR {_KIT_SOURCE} = 'custom')"
@@ -170,7 +173,7 @@ def kit_check_clubs(
         source = (
             " FROM images i JOIN players p ON p.career_id=i.career_id AND p.unique_id=i.unique_id"
         )
-        where = "i.career_id = ?"
+        where = f"i.career_id = ? AND {NON_AGENT_ROLE_FILTER}"
     rows = conn.execute(
         f"SELECT DISTINCT p.club_id, ({_STORED_KIT_RANK}) IS NOT NULL, {_KIT_SOURCE} = 'custom'"
         f"{source} WHERE {where} AND i.is_current = 1 AND i.storage_state!='purged'"
@@ -261,11 +264,16 @@ def _where(f: PlayerFilter, career_id: int, kit_ranks: KitRanks = None) -> tuple
         case "players":
             clauses.append("p.is_staff = 0 AND p.media_role IS NULL")
         case "youth":
-            clauses.append("p.youth_team = 1")
+            clauses.append(f"p.youth_team = 1 AND {NON_AGENT_ROLE_FILTER}")
         case "staff":
             clauses.append(STAFF_ROLE_FILTER)
         case "media":
             clauses.append(MEDIA_ROLE_FILTER)
+        case "agents":
+            clauses.append(AGENT_ROLE_FILTER)
+        case "agent" | "intermediary":
+            clauses.append("p.media_role = ?")
+            args.append(f.role)
     match f.group:
         case "grouped":
             clauses.append("p.group_name IS NOT NULL")
@@ -324,7 +332,9 @@ _COLUMNS = (
     "SELECT p.unique_id, p.name, p.age, p.ca, p.pa, p.is_newgen, p.academy, p.at_my_club,"
     " p.in_my_league, p.in_continental, p.in_scope, p.group_name, p.tracked, p.reasons, p.why,"
     " p.pin, p.club_id, p.is_goalkeeper, p.is_staff, p.staff_job, p.media_role,"
-    " p.youth_team, p.local_media, c.name AS club,"
+    " p.youth_team, p.local_media, p.agent_status, p.agent_client_count,"
+    " p.agent_elite_client_count, p.agent_priority_client_count, p.agent_max_client_ca,"
+    " p.agent_my_club_client_count, p.agent_my_league_client_count, c.name AS club,"
     " i.id AS image_id, cp.unique_id IS NOT NULL AS custom_override,"
     " ph.game AS photo_game, ph.facepack AS photo_facepack,"
     " i.published_path, i.group_name AS image_group, i.flagged_at AS flagged,"

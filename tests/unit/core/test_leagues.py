@@ -6,7 +6,10 @@ from factories import club
 
 from kitshot.core.leagues import (
     UEFA_CLUB_COMPETITIONS,
+    DomesticMembership,
     Ladder,
+    League,
+    agent_priority_club_ids,
     clubs_in_competitions,
     competition_name,
     continental_competitions,
@@ -340,3 +343,39 @@ def test_a_uefa_edition_must_be_known_and_match_the_save_date() -> None:
             )
     # The qualifying clubs on the available fixture can both come from one nation.
     assert not my_league_competitions(1, CLUBS, (), fixtures)
+
+
+def test_agent_priority_clubs_union_and_current_fixture_membership() -> None:
+    top = League(101, frozenset({1, 2}), 0)
+    second = League(102, frozenset({3, 4}), 1)
+    third = League(103, frozenset({5}), 2)
+    mine = League(104, frozenset({6, 7}), 3)
+    domestic = DomesticMembership(
+        Ladder((top, second, third, mine), mine), frozenset({104}), mine.club_ids
+    )
+    tables = (
+        T(11, (8, 9)),
+        T(67, (10,)),
+        T(32, (11,)),
+        T(22, (12,)),
+        T(16, (13,)),
+        T(12, (14,)),  # English second division outside my nation's top two
+    )
+    fixtures = {11: {9: 38, 15: 38}, 16: {1: 30, 13: 30}}
+    assert agent_priority_club_ids(domestic, tables, fixtures) == {
+        1,
+        2,
+        3,
+        4,
+        6,
+        7,
+        9,
+        10,
+        11,
+        12,
+        13,
+        15,
+    }
+
+    fallback = DomesticMembership(Ladder(), frozenset({104}), frozenset({6, 7}))
+    assert agent_priority_club_ids(fallback, tables, fixtures) == {1, 6, 7, 9, 10, 11, 12, 13, 15}

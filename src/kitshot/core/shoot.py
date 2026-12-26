@@ -453,6 +453,10 @@ _HELD_WORDS = {
         "holding phone, smartphone",
         "{subject} {holds} a smartphone in one hand at chest height.",
     ),
+    "portfolio": (
+        "holding briefcase, leather portfolio",
+        "{subject} {holds} a leather portfolio case against {possessive} chest.",
+    ),
 }
 """Tags, and an active sentence (FEAT-020: passive "is held" sentences drew loose props)."""
 _STEADY_ORIENTATIONS = frozenset({"front", "slight_left", "slight_right"})
@@ -499,7 +503,12 @@ class ResolvedShot:
         """A media shot says the figure stands, which keeps the waist-line framing."""
         return self.role == MEDIA_ROLE and self.crop == "upper"
 
-    def tag_words(self) -> str:
+    def prop_tag_words(self, *, agent: bool = False) -> str:
+        if agent and self.prop == "wristwatch":
+            return "wristwatch"
+        return _HELD_WORDS.get(self.prop, ("", ""))[0]
+
+    def tag_words(self, *, include_prop: bool = True) -> str:
         """Compose illustration tags from the effective choices in camera-to-action order."""
         words = (
             _CROP_WORDS[self.crop][0],
@@ -507,11 +516,26 @@ class ResolvedShot:
             _GAZE_WORDS[self.gaze][0],
             "standing" if self.standing else "",
             *self._posture_tags(),
-            _HELD_WORDS.get(self.prop, ("", ""))[0],
+            self.prop_tag_words() if include_prop else "",
         )
         return ", ".join(filter(None, words))
 
-    def sentence_words(self, pronoun: str = "they") -> str:
+    def prop_sentence_words(self, pronoun: str, *, agent: bool = False) -> str:
+        """A prop action in a sentence, with a concise first-chunk form for agents."""
+        subject = pronoun.lower()
+        possessive = {"he": "his", "she": "her", "they": "their"}[subject]
+        if agent and self.prop == "wristwatch":
+            return f"{possessive.capitalize()} wristwatch is clearly visible at chest height."
+        template = _HELD_WORDS.get(self.prop, ("", ""))[1]
+        if agent and self.prop == "smartphone":
+            template = "{subject} {holds} a smartphone at chest height."
+        return template.format(
+            subject=subject.capitalize(),
+            holds="hold" if subject == "they" else "holds",
+            possessive=possessive,
+        )
+
+    def sentence_words(self, pronoun: str = "they", *, include_prop: bool = True) -> str:
         """Describe the same composition in sentences for he, she or singular they."""
         subject = pronoun.lower()
         possessive = {"he": "His", "she": "Her", "they": "Their"}[subject]
@@ -524,11 +548,7 @@ class ResolvedShot:
             "The upper body leans a little toward the camera." if self.lean == "forward" else "",
             "The head tips slightly to one side." if self.tilt == "head_tilt" else "",
             _GESTURES[self.gesture].sentence,
-            _HELD_WORDS.get(self.prop, ("", ""))[1].format(
-                subject=subject.capitalize(),
-                holds="hold" if subject == "they" else "holds",
-                possessive=possessive.lower(),
-            ),
+            self.prop_sentence_words(subject) if include_prop else "",
         )
         return " ".join(filter(None, sentences))
 
@@ -567,6 +587,7 @@ def resolve_shot(
     hair_tuckable: bool = False,
     wearing_glasses: bool = False,
     prop: str = "none",
+    agent: bool = False,
     model: str | None = None,
 ) -> ResolvedShot:
     """Resolve one repeatable composition from the subject and the clothes actually worn.
@@ -579,7 +600,7 @@ def resolve_shot(
     if mode not in PALETTE_MODES:
         raise ValueError(f"unknown palette mode {mode!r}")
     crop = shot_crop(base_seed, image_version, framing=framing, role=role)
-    prop = prop if prop and prop_visible(prop, crop) else "none"
+    prop = prop if prop and prop_visible(prop, crop, agent=agent and role == MEDIA_ROLE) else "none"
     if crop == "face":
         return ResolvedShot(crop, prop=prop, role=role, mode=mode)
 
@@ -602,7 +623,10 @@ def resolve_shot(
     steady = orientation in _STEADY_ORIENTATIONS and elevation == "eye" and lean == "none"
 
     gesture = "none"
-    if not look_back and prop not in HELD_PROPS:
+    if agent and media and prop == "wristwatch":
+        # Crossed arms keep the wrist in the standing upper-body crop.
+        gesture = "crossed"
+    elif not look_back and prop not in HELD_PROPS:
         if crop == "waist" and derive_seed(*parts, "behind") % 100 < 7:
             gesture = "behind"
         else:
@@ -711,8 +735,15 @@ BACKDROP_COLOURS: dict[str, BackdropColour] = {
     "blue-grey": _bg("blue-grey", 0, "blue"),
     "charcoal": _bg("charcoal", 0, "black"),
     "off-white": _bg("off-white", 0, "white"),
+    "warm grey": _bg("warm grey", 0, "grey"),
+    "sand": _bg("sand", 0, "brown"),
+    "ivory": _bg("ivory", 0, "white"),
 }
-_MEDIA_ONLY_COLOURS = frozenset({"blue-grey", "charcoal", "off-white"})
+_MEDIA_ONLY_COLOURS = frozenset(
+    {"blue-grey", "charcoal", "off-white", "warm grey", "sand", "ivory"}
+)
+AGENT_BACKDROP_WEIGHTS = {"warm grey": 4, "sand": 3, "ivory": 2, "charcoal": 1}
+"""A neutral or warm off-club studio palette for agents and intermediaries."""
 MEDIA_BACKDROP_WEIGHTS = {"grey": 4, "blue-grey": 2, "charcoal": 0, "off-white": 0}
 """A media backdrop's cool, understated press-room palette (FEAT-020). Steel blue drew a
 saturated sky blue on Animagine and was dropped; black read as a dramatic void, so charcoal
@@ -833,16 +864,19 @@ def pick_backdrop(
     favour: frozenset[str] = frozenset(),
     *,
     media: bool = False,
+    agent: bool = False,
 ) -> Backdrop:
     """A backdrop with no colour in the `avoid` families; colours in `favour` are likelier.
 
     `media` draws from the cool press palette (MEDIA_BACKDROP_WEIGHTS), plain or gradient.
     """
-    weights = (
-        MEDIA_BACKDROP_WEIGHTS
-        if media
-        else {n: c.weight for n, c in BACKDROP_COLOURS.items() if n not in _MEDIA_ONLY_COLOURS}
-    )
+    if agent:
+        weights = AGENT_BACKDROP_WEIGHTS
+        favour = frozenset()
+    elif media:
+        weights = MEDIA_BACKDROP_WEIGHTS
+    else:
+        weights = {n: c.weight for n, c in BACKDROP_COLOURS.items() if n not in _MEDIA_ONLY_COLOURS}
     allowed = {
         name: Option("", weight * (CLUB_FACTOR if colour.families & favour else 1))
         for name, weight in weights.items()
@@ -853,7 +887,9 @@ def pick_backdrop(
             if not BACKDROP_COLOURS[name].families & avoid:
                 return Backdrop("plain", (name,))
         return DEFAULT_BACKDROP
-    kinds = {k: BACKDROP_KINDS[k] for k in MEDIA_BACKDROP_KINDS} if media else BACKDROP_KINDS
+    kinds = (
+        {k: BACKDROP_KINDS[k] for k in MEDIA_BACKDROP_KINDS} if media or agent else BACKDROP_KINDS
+    )
     if len(allowed) == 1:
         kinds = {"plain": BACKDROP_KINDS["plain"]}
     kind = pick(kinds, "shoot", base_seed, image_version, "backdrop")

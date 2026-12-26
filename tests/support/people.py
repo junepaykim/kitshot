@@ -6,6 +6,7 @@ import struct
 from datetime import date
 
 from kitshot.datasource.people import (
+    AGENT_TYPE,
     CLUB_PERSON_TYPE,
     FEMALE_NAME_FLAG,
     JOURNALIST_TYPE,
@@ -161,3 +162,54 @@ def surname_at(i: int) -> str | None:
 
 def common_at(i: int) -> str | None:
     return None
+
+
+def agent(
+    uid: int,
+    first: int,
+    surname: int,
+    *,
+    status: int = 1,
+    clients: tuple[int, ...] = (),
+    history: tuple[tuple[int, int], ...] = (),
+    **kw: object,
+) -> bytes:
+    header = (
+        bytes([status])
+        + bytes([7, 3, 15, 5, 10, 1])
+        + u32(2026 << 16 | 200)
+        + u32(139)
+        + u32(len(clients))
+        + b"".join(map(u32, clients))
+        + u32(len(history))
+        + b"".join(struct.pack("<II", *pair) for pair in history)
+        + bytes([int(bool(clients))])
+    )
+    return person(uid, AGENT_TYPE, header, first, surname, **kw)
+
+
+def agent_manager(*uids: int) -> bytes:
+    refs = tuple(280_001 + uid % 1000 for uid in uids)
+    return bytes(8) + u32(len(refs)) + b"".join(map(u32, refs)) + bytes(4)
+
+
+def agent_fixture() -> tuple[bytes, bytes]:
+    """A contiguous type-18 block just before the first existing type-6 journalist."""
+    previous = person(2002097908, 4, bytes(8), 0, 0)
+    agents = b"".join(
+        (
+            agent(2002097909, 0, 0, clients=(21, 91, 47, 13, 99)),
+            agent(
+                2002097910,
+                1,
+                1,
+                status=2,
+                clients=(61,),
+                history=((2026 << 16 | 18, 2_000_300_100), (2025 << 16 | 300, 37)),
+            ),
+            agent(2002097911, 2, 2, status=3),
+        )
+    )
+    data = db()
+    at = data.index(journalist(2002097912, 0, 0, outlet_ref=1))
+    return data[:at] + previous + agents + data[at:], agent_manager(2002097911)

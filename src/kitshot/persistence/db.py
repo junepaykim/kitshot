@@ -21,7 +21,7 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 40
+LATEST_VERSION = 41
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
 _BASELINE_V18 = """
@@ -422,6 +422,68 @@ def _upgrade_40(conn: sqlite3.Connection) -> str:
     )
 
 
+def _upgrade_41(conn: sqlite3.Connection) -> str:
+    # Keep the existing rowids and schema objects during the role-constraint rebuild.
+    old_roles = (
+        "'journalist', 'press officer', 'personal assistant',"
+        " 'player liaison officer', 'supporter spokesperson'"
+    )
+    table_sql = conn.execute(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'players'"
+    ).fetchone()[0]
+    if f"media_role IN ({old_roles})" not in table_sql:
+        raise RuntimeError("database schema 40 is missing the players media role constraint")
+    definition = table_sql.split("(", 1)[1].replace(
+        old_roles, f"{old_roles}, 'agent', 'intermediary'", 1
+    )
+    columns = ", ".join(
+        ("rowid", *(f'"{row[1]}"' for row in conn.execute("PRAGMA table_info(players)")))
+    )
+    objects = []
+    for name, sql in conn.execute(
+        "SELECT name, sql FROM sqlite_schema WHERE tbl_name = 'players'"
+        " AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY rowid"
+    ):
+        if name == "dashboard_player_update":
+            sql = sql.replace(
+                "media_role, in_scope, is_newgen ON players",
+                "media_role, in_scope, is_newgen, agent_status, agent_elite_client_count ON players",
+            ).replace(
+                "OLD.is_newgen IS NOT NEW.is_newgen",
+                "OLD.is_newgen IS NOT NEW.is_newgen OR\n"
+                "            OLD.agent_status IS NOT NEW.agent_status OR\n"
+                "            OLD.agent_elite_client_count IS NOT NEW.agent_elite_client_count",
+            )
+        objects.append(sql + ";")
+    return "\n".join(
+        (
+            f"CREATE TABLE players_v41 ({definition};",
+            f"INSERT INTO players_v41 ({columns}) SELECT {columns} FROM players;",
+            "DROP TABLE players;",
+            "ALTER TABLE players_v41 RENAME TO players;",
+            """
+            ALTER TABLE players ADD COLUMN agent_status INTEGER
+                CHECK (agent_status BETWEEN 0 AND 255);
+            ALTER TABLE players ADD COLUMN agent_client_count INTEGER NOT NULL DEFAULT 0
+                CHECK (agent_client_count >= 0);
+            ALTER TABLE players ADD COLUMN agent_elite_client_count INTEGER NOT NULL DEFAULT 0
+                CHECK (agent_elite_client_count >= 0);
+            ALTER TABLE players ADD COLUMN agent_priority_client_count INTEGER NOT NULL DEFAULT 0
+                CHECK (agent_priority_client_count >= 0);
+            ALTER TABLE players ADD COLUMN agent_max_client_ca INTEGER NOT NULL DEFAULT 0
+                CHECK (agent_max_client_ca BETWEEN 0 AND 200);
+            ALTER TABLE players ADD COLUMN agent_my_club_client_count INTEGER NOT NULL DEFAULT 0
+                CHECK (agent_my_club_client_count >= 0);
+            ALTER TABLE players ADD COLUMN agent_my_league_client_count INTEGER NOT NULL DEFAULT 0
+                CHECK (agent_my_league_client_count >= 0);
+            """,
+            *objects,
+            # Tier 4 is now reserved for Group B agents, before the former Group C tier.
+            "UPDATE jobs SET tier = 5 WHERE tier = 4 AND group_name = 'c';",
+        )
+    )
+
+
 UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
     19: _V19,
     20: _upgrade_20,
@@ -742,6 +804,7 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
         ALTER TABLE jobs DROP COLUMN legacy_drafts;
     """,
     40: _upgrade_40,
+    41: _upgrade_41,
 }
 
 # The active career: the one whose save was written last (spec section 8). A career synced

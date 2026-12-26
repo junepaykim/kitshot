@@ -23,6 +23,9 @@ ROLES = {
     "youth": "my club's youth teams",
     "staff": "my club's staff",
     "media": "journalists and press officers",
+    "agents": "agents and intermediaries",
+    "agent": "player agents",
+    "intermediary": "intermediaries",
 }
 GROUP_FILTERS = {
     "any": "any group",

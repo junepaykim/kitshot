@@ -18,6 +18,7 @@ from kitshot.core.leagues import (
 )
 from kitshot.core.outfits import outfits_per_season, staff_outfit_cadence, youth_coach_only
 from kitshot.core.records import (
+    AGENT_ROLES,
     CLUB_CHANGE_NUMBERS,
     CLUB_SUPPORT_ROLES,
     HUMAN_MANAGER_JOB,
@@ -82,6 +83,13 @@ class _PlayerRow(NamedTuple):
     conference_regular: int = 0
     youth_coach_only: int = 0
     outfit_requires_youth_squad: int = 0
+    agent_status: int | None = None
+    agent_client_count: int = 0
+    agent_elite_client_count: int = 0
+    agent_priority_client_count: int = 0
+    agent_max_client_ca: int = 0
+    agent_my_club_client_count: int = 0
+    agent_my_league_client_count: int = 0
 
     def upsert_values(self, career_id: int, sync_id: int) -> tuple[int | str | None, ...]:
         return (career_id, *self[:_SYNC_STAMPS_AT], sync_id, sync_id, *self[_SYNC_STAMPS_AT:])
@@ -90,6 +98,9 @@ class _PlayerRow(NamedTuple):
 # The existing INSERT layout places the sync stamps immediately after present.
 # Keep them out of the fact tuple so equality compares only the saved person.
 _SYNC_STAMPS_AT = _PlayerRow._fields.index("present") + 1
+_AGENT_FIELDS_AT = _PlayerRow._fields.index("agent_status")
+_ROSTER_FIELDS = _PlayerRow._fields[:_AGENT_FIELDS_AT]
+_AGENT_FIELDS = _PlayerRow._fields[_AGENT_FIELDS_AT:]
 _PLAYER_COLUMNS = (
     "career_id",
     *_PlayerRow._fields[:_SYNC_STAMPS_AT],
@@ -397,9 +408,19 @@ def prepare_ingest(
     prev = {
         r[0]: _PlayerRow(*r)
         for r in cursor.execute(
-            f"SELECT {', '.join(_PlayerRow._fields)} FROM players WHERE career_id = ?", (cid,)
+            f"SELECT {', '.join(_ROSTER_FIELDS)} FROM players WHERE career_id = ?", (cid,)
         )
     }
+    # Only agents have client facts. Keep the common roster projection narrow, then
+    # fetch the agent-specific columns by primary key for the known agent rows.
+    agent_ids = [uid for uid, row in prev.items() if row.media_role in AGENT_ROLES]
+    if agent_ids:
+        for uid, *values in cursor.execute(
+            f"SELECT unique_id, {', '.join(_AGENT_FIELDS)} FROM players WHERE career_id = ?"
+            " AND unique_id IN (SELECT value FROM json_each(?))",
+            (cid, json.dumps(agent_ids)),
+        ):
+            prev[uid] = prev[uid]._replace(**dict(zip(_AGENT_FIELDS, values, strict=True)))
     prev_clubs = {
         r[0]: _ClubRow(*r)
         for r in cursor.execute(
@@ -615,7 +636,12 @@ def prepare_ingest(
         compare(row, old, archive_outfit(row.outfit_cadence))
     league_ids = leagues.scopes.get("league", ())
     for row in _media_rows(
-        snapshot, prev, seen_uids, league_ids[0] if len(league_ids) == 1 else None, owners
+        snapshot,
+        prev,
+        seen_uids,
+        league_ids[0] if len(league_ids) == 1 else None,
+        owners,
+        keep_leagues=leagues.kept,
     ):
         compare(row, prev.get(row.unique_id), archive_outfit(row.outfit_cadence))
     clear_absent_statics = snapshot.outlets_read and snapshot.media_read
@@ -633,6 +659,10 @@ def prepare_ingest(
             deferred_manager_outfits.append(uid)
         # Confirmed club changes retire old local staff and support contacts even if the
         # corresponding feed was incomplete.
+        if old.media_role in AGENT_ROLES:
+            if snapshot.agents_read:
+                vanished.append((cid, uid))
+            continue
         if old.media_role in CLUB_SUPPORT_ROLES:
             if old.club_id != my_club or (snapshot.media_read and snapshot.support_contacts_read):
                 vanished.append((cid, uid))
@@ -787,8 +817,10 @@ def _media_rows(
     players_and_staff: set[int],
     league_key: int | None,
     owners: Mapping[int, sqlite3.Row],
+    *,
+    keep_leagues: bool = False,
 ) -> list[_PlayerRow]:
-    """Snapshot facts for journalists and contacts attached to the managed club.
+    """Snapshot facts for journalists, club contacts, agents and intermediaries.
 
     They are never newgens or players: CA 0, no club for a journalist. Journalists from my
     club's country and contacts attached to my club are local.
@@ -810,6 +842,9 @@ def _media_rows(
     media_seen: set[int] = set()
     rows = []
     for m in snapshot.media:
+        agent = m.role in AGENT_ROLES
+        if agent and not snapshot.agents_read:
+            continue
         if m.role in CLUB_SUPPORT_ROLES and (my_club is None or m.club_id != my_club):
             continue
         old = prev.get(m.unique_id)
@@ -830,7 +865,14 @@ def _media_rows(
             if regulars is not None
             else bool(old and not reused and old.regular_journalist and not old.conference_regular)
         )
-        at_my_club = regular or (my_club is not None and m.club_id == my_club)
+        # Client exposure is independent of the person's club membership.
+        club_id = None if agent else m.club_id
+        at_my_club = regular or (my_club is not None and club_id == my_club)
+        prior_agent = (
+            old
+            if agent and keep_leagues and old and old.media_role in AGENT_ROLES and not reused
+            else None
+        )
         local = (
             my_nation is not None and m.nation_id == my_nation
             if m.role == "journalist"
@@ -848,10 +890,12 @@ def _media_rows(
                 is_goalkeeper=0,
                 strength=None,
                 personality=None,
-                club_id=m.club_id,
+                club_id=club_id,
                 loan_parent_club_id=None,
                 home_grown_club_ids="[]",
-                club_since=_club_since(old, m.club_id, None, snapshot.meta.game_date),
+                club_since=None
+                if agent
+                else _club_since(old, club_id, None, snapshot.meta.game_date),
                 is_newgen=0,
                 in_scope=1,
                 at_my_club=int(at_my_club),
@@ -866,10 +910,27 @@ def _media_rows(
                 media_role=m.role,
                 regular_journalist=int(regular),
                 conference_regular=int(regular and m.unique_id == observed),
-                outfit_cadence=outfits_per_season(m, my_club, regular_journalist=regular),
+                outfit_cadence=0
+                if agent
+                else outfits_per_season(m, my_club, regular_journalist=regular),
                 local_media=int(local),
                 female=None if m.female is None else int(m.female),
                 nation=_nation(m.nation, old),
+                agent_status=m.agent_status,
+                agent_client_count=m.agent_client_count,
+                agent_elite_client_count=m.agent_elite_client_count,
+                agent_priority_client_count=(
+                    min(prior_agent.agent_priority_client_count, m.agent_client_count)
+                    if prior_agent is not None
+                    else m.agent_priority_client_count
+                ),
+                agent_max_client_ca=m.agent_max_client_ca,
+                agent_my_club_client_count=m.agent_my_club_client_count,
+                agent_my_league_client_count=(
+                    min(prior_agent.agent_my_league_client_count, m.agent_client_count)
+                    if prior_agent is not None
+                    else m.agent_my_league_client_count
+                ),
             )
         )
     return rows

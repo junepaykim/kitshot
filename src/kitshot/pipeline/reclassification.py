@@ -26,7 +26,7 @@ from kitshot.core.classify import (
 from kitshot.core.cutoffs import TIERS, Cutoffs, effective_cutoffs
 from kitshot.core.outfits import outfit_period, period_order
 from kitshot.core.planner import ImageState, JobState, Plan, PlayerPlanState, plan, plan_player
-from kitshot.core.records import HUMAN_MANAGER_JOB
+from kitshot.core.records import AGENT_ROLES, HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import CUTOFF_SCOPES, Settings
 from kitshot.persistence import league_stats, photo_index, publication, retention_owners
 from kitshot.persistence.db import active_career_id, transaction
@@ -122,6 +122,7 @@ def _stored_people(
         "SELECT managed_club_id FROM careers WHERE id = ?", (career_id,)
     ).fetchone()
     my_club = managed[0] if managed is not None else None
+    agents: dict[int, dict[str, Any]] | None = None
     for r in conn.execute(
         "SELECT p.unique_id, p.is_staff, p.is_newgen, p.ca, p.pa, p.in_scope, p.at_my_club,"
         " p.in_my_league, p.in_continental, p.academy, p.pin, p.staff_job, p.youth_coach_only,"
@@ -143,6 +144,22 @@ def _stored_people(
         uid = r["unique_id"]
         staff = bool(r["is_staff"])
         facepack = True if r["has_facepack"] else (False if facepacks_complete else None)
+        agent_facts = {}
+        if r["media_role"] in AGENT_ROLES:
+            if agents is None:
+                # Only agents need the extra client columns. Read them once when an agent
+                # is part of the selection, preserving the compact common roster projection.
+                agents = {}
+                for entry in conn.execute(
+                    "SELECT unique_id, agent_status, agent_client_count, agent_elite_client_count,"
+                    " agent_priority_client_count, agent_max_client_ca,"
+                    " agent_my_club_client_count, agent_my_league_client_count"
+                    " FROM players WHERE career_id = ? AND media_role IN ('agent','intermediary')",
+                    (career_id,),
+                ):
+                    values = dict(entry)
+                    agents[values.pop("unique_id")] = values
+            agent_facts = agents[uid]
         facts = PlayerFacts(
             unique_id=uid,
             is_newgen=bool(r["is_newgen"]),
@@ -172,6 +189,7 @@ def _stored_people(
             # FM27's own photo list could be read.
             facepack=facepack,
             age=r["age"],
+            **agent_facts,
         )
         yield r, facts
 
@@ -216,6 +234,7 @@ def scope_tier_counts(
         where = (
             " AND p.present = 1 AND (p.group_name IS NOT NULL OR p.pin IN ('a','b','c')"
             " OR p.at_my_club OR p.local_media OR (p.in_my_league AND p.is_staff)"
+            " OR p.media_role IN ('agent','intermediary')"
             " OR ((p.is_newgen OR ? OR (? AND ph.unique_id IS NULL)) AND (p.academy"
             " OR p.in_my_league OR p.in_continental OR c.league_offset IN (-1,1) OR p.ca >= ?"
             " OR p.pa >= ?)))"
@@ -390,6 +409,10 @@ def _classify(
                 else None
             ),
             media=who["media"],
+            media_role=facts.media,
+            agent_elite_client_count=facts.agent_elite_client_count,
+            agent_priority_client_count=facts.agent_priority_client_count,
+            agent_max_client_ca=facts.agent_max_client_ca,
             automatic_photo_protection=portrait_protection(
                 pin=r["pin"],
                 at_my_club=bool(r["present"] and r["at_my_club"]),

@@ -4,7 +4,7 @@
 {% from "_page.html" import page_head %}
 {% from "_custom_portraits.html" import target, change_button, editor with context %}
 {% block title %}{{ p.name }}{% endblock %}
-{% block head %}{% set title %}{{ p.name }}{% if p.is_goalkeeper %} <span class="tag">GK</span>{% endif %}{% if p.is_staff %} <span class="tag">{{ p.staff_job or t("tag.staff") }}</span>{% endif %}{% if p.media_role %} <span class="tag">{{ t("tag.media." ~ p.media_role) if tr.has("tag.media." ~ p.media_role) else p.media_role }}</span>{% endif %}{% if p.youth_team %} <span class="tag">{{ t("tag.youth_team") }}</span>{% endif %}{% endset %}{{ page_head(title) }}{% endblock %}
+{% block head %}{% set title %}{{ p.name }}{% if p.is_goalkeeper %} <span class="tag">GK</span>{% endif %}{% if p.is_staff %} <span class="tag">{{ p.staff_job or t("tag.staff") }}</span>{% endif %}{% if p.media_role %} <span class="tag">{{ t("tag.media." ~ media_label_key(p)) if tr.has("tag.media." ~ media_label_key(p)) else p.media_role }}</span>{% endif %}{% if p.youth_team %} <span class="tag">{{ t("tag.youth_team") }}</span>{% endif %}{% endset %}{{ page_head(title) }}{% endblock %}
 {# The attribute ends that favour one expression: "high pressure, high controversy". #}
 {% macro lean_reasons(reasons) %}{% for r in reasons %}{{ t("player.lean_high" if r.high else "player.lean_low", attribute=tr("personality_attr." ~ r.attribute)|lower) }}{{ ", " if not loop.last }}{% endfor %}{% endmacro %}
 {% macro action_fields() -%}
@@ -65,7 +65,7 @@
       {% if can_draw %}
         {% if not cur %}
         <form method="post" action="/players/{{ p.unique_id }}/generate" class="inline">{{ action_fields() }}
-          <label>{{ t("players.draw_in") }} <select name="group">{% for g in groups %}<option value="{{ g }}" {{ "selected" if g == (p.group_name or "b") }}>{{ tr("group." ~ g) }}</option>{% endfor %}</select></label>
+          <label>{{ t("players.draw_in") }} <select name="group">{% for g in groups %}<option value="{{ g }}" {{ "selected" if g == (p.group_name or ("a" if p.media_role in agent_roles and media_label_key(p) in ("super_agent", "top_intermediary") else "b")) }}>{{ tr("group." ~ g) }}</option>{% endfor %}</select></label>
           <button class="primary">{{ t("players.draw") }}</button>
         </form>
         {% endif %}
@@ -104,7 +104,7 @@
         </select>
       </label>
       <button data-change-button>{{ t("player.pin_set") }}</button>
-      {{ tip(t("player.pin_tip_media" if p.media_role else "player.pin_tip")) }}
+      {{ tip(t("player.pin_tip_agent" if p.media_role in agent_roles else "player.pin_tip_media" if p.media_role else "player.pin_tip")) }}
     </form>
 
     <dl class="facts">
@@ -116,6 +116,21 @@
         {% elif photo_status and photo_status.coverage_known %}{{ t("player.photo_none") }}
         {% else %}<span class="muted">{{ t("player.photo_unknown") }}</span>{% endif %}</dd>
       {% if not p.media_role and not display.hide_abilities %}<dt>CA / PA</dt><dd>{{ p.ca if p.ca or not p.is_staff else "?" }} / {{ p.pa if p.pa is not none else "?" }}</dd>{% endif %}
+      {% if p.media_role in agent_roles %}
+        {% if p.media_role == "agent" %}
+        <dt>{{ t("player.agent_clients") }}</dt><dd>{{ p.agent_client_count|num }}</dd>
+        <dt>{{ t("player.agent_priority_clients") }}</dt><dd>{{ p.agent_priority_client_count|num }}</dd>
+        <dt>{{ t("player.agent_club_clients") }}</dt><dd>{{ p.agent_my_club_client_count|num }}</dd>
+        <dt>{{ t("player.agent_league_clients") }}</dt><dd>{{ p.agent_my_league_client_count|num }}</dd>
+        {% if not display.hide_abilities %}
+        <dt>{{ t("player.agent_elite_clients") }}</dt><dd>{{ p.agent_elite_client_count|num }}</dd>
+        <dt>{{ t("player.agent_max_ca") }}</dt><dd>{{ p.agent_max_client_ca if p.agent_client_count else "?" }}</dd>
+        {% endif %}
+        {% endif %}
+        {% if p.agent_status is not none and not display.hide_abilities %}
+        <dt>{{ t("player.agent_status") }}</dt><dd>{{ p.agent_status }}</dd>
+        {% endif %}
+      {% endif %}
       <dt>{{ t("col.why") }}</dt><dd>{{ why_lines(p)|join("; ") or t("player.no_rule") }}</dd>
       <dt>{{ t("player.personality") }}</dt><dd>
         {% if p.personality %}
@@ -136,7 +151,7 @@
   {% set pickable_any = cur.check.passed is sameas true and p.job_status != "running" and (cur.check.candidates or [])|selectattr("passed", "sameas", true)|list|length > 1 %}
   <h2>{{ t("player.current") }}{% if pickable_any %} {{ tip(t("player.pick_tip_detail" if cur.render.detail and cur.render.detail.used else "player.pick_tip")) }}{% endif %}</h2>
   <div class="pic-summary small">
-    <span>{{ t("player.kit", kit=cur.render.kit or tr("common.unknown")) }}{% if cur.render.kit_source == "custom" %} <em>{{ t("player.kit_custom") }}</em>{% elif cur.render.kit_source == "catalog" %} <em>{{ t("player.kit_catalog") }}</em>{% elif cur.render.kit_source == "bundled" %} <em>{{ t("player.kit_bundled") }}</em>{% elif cur.render.kit_known == false %} <em>{{ t("player.kit_fallback") }}</em>{% endif %}</span>
+    <span>{{ t("player.outfit", outfit=cur.render.kit or tr("common.unknown")) if p.media_role in agent_roles else t("player.kit", kit=cur.render.kit or tr("common.unknown")) }}{% if p.media_role in agent_roles %}{% elif cur.render.kit_source == "custom" %} <em>{{ t("player.kit_custom") }}</em>{% elif cur.render.kit_source == "catalog" %} <em>{{ t("player.kit_catalog") }}</em>{% elif cur.render.kit_source == "bundled" %} <em>{{ t("player.kit_bundled") }}</em>{% elif cur.render.kit_known == false %} <em>{{ t("player.kit_fallback") }}</em>{% endif %}</span>
     {% if cur.check.auto %}<span class="badge">{{ t("player.picked_by_hand") }}</span>
     {% elif cur.render.detail is mapping and cur.render.detail.used is boolean %}<span class="badge {{ 'tone-ok' if cur.render.detail.used else 'tone-warn' }}">{{ t("player.detail_used" if cur.render.detail.used else "player.detail_rejected") }}</span>{% endif %}
     {% if cur.render.seconds is number and cur.render.seconds > 0 %}<span class="badge">{{ t("player.took", time=dur(cur.render.seconds)) }}</span>{% endif %}
@@ -226,7 +241,7 @@
 
 {% if d.images|length > (1 if cur and not p.custom_override else 0) %}
 <section class="card">
-  <h2>{{ t("player.history") }} {{ tip(t("player.history_tip")) }}</h2>
+  <h2>{{ t("player.history") }} {{ tip(t("player.history_tip_agent" if p.media_role in agent_roles else "player.history_tip")) }}</h2>
   <div class="table-wrap">
   <table class="list">
     <thead><tr><th></th><th>{{ t("col.version") }}</th><th>{{ t("col.why") }}</th><th>{{ t("col.group") }}</th><th>{{ t("col.club") }}</th><th>{{ t("col.age_band") }}</th><th>{{ t("col.state") }}</th><th>{{ t("col.drawn") }}</th><th></th></tr></thead>

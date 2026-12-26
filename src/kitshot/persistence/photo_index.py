@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from kitshot.persistence.role_filters import CLUB_SUPPORT_ROLES_SQL
+from kitshot.persistence.role_filters import AGENT_ROLES_SQL, CLUB_SUPPORT_ROLES_SQL
 
 if TYPE_CHECKING:
     from kitshot.datasource.photos import PhotoScan
@@ -216,7 +216,14 @@ _GROUP_COUNTS = f"""
                      AND (is_staff OR media_role IN ({CLUB_SUPPORT_ROLES_SQL}))) AS a_staff,
     SUM(youth_team) AS youth,
     COUNT(*) FILTER (WHERE group_name IS NOT NULL
-                     AND media_role NOT IN ({CLUB_SUPPORT_ROLES_SQL})) AS media,
+                     AND media_role NOT IN ({CLUB_SUPPORT_ROLES_SQL}, {AGENT_ROLES_SQL})) AS media,
+    COUNT(*) FILTER (WHERE group_name IS NOT NULL AND media_role = 'agent') AS agents,
+    COUNT(*) FILTER (WHERE group_name IS NOT NULL AND media_role = 'intermediary') AS intermediaries,
+    COUNT(*) FILTER (WHERE group_name = 'a' AND media_role IN ({AGENT_ROLES_SQL})) AS a_agents,
+    COUNT(*) FILTER (WHERE group_name IS NOT NULL AND media_role = 'agent'
+                     AND (agent_status = 2 OR agent_elite_client_count >= 3)) AS super_agents,
+    COUNT(*) FILTER (WHERE group_name IS NOT NULL AND media_role = 'intermediary'
+                     AND agent_status = 3) AS top_intermediaries,
 """
 
 
@@ -235,6 +242,7 @@ def player_counts(
         f"""
         WITH roster AS (
             SELECT group_name, at_my_club, is_staff, tracked, pin, youth_team, media_role,
+                   agent_status, agent_elite_client_count,
                    CASE WHEN :known AND in_scope = 1 AND is_newgen = 0
                              AND is_staff = 0 AND media_role IS NULL THEN unique_id END AS photo_id
             FROM players WHERE career_id = :career AND present = 1

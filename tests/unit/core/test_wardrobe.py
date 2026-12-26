@@ -10,6 +10,7 @@ import pytest
 
 from kitshot.core.age import WORDINGS
 from kitshot.core.kit_values import BAG_PROPS, CROPS
+from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.prompt import (
     CONTENT_NEGATIVE,
     CONTENT_POSITIVE,
@@ -19,9 +20,13 @@ from kitshot.core.prompt import (
     YOUNG_NEGATIVE,
     build_prompt,
 )
-from kitshot.core.shoot import shot_crop
-from kitshot.core.traits import POSE, CharacterSheet
+from kitshot.core.records import AGENT_ROLES
+from kitshot.core.settings_values import IMAGE_MODELS
+from kitshot.core.shoot import MEDIA_ROLE, pick_backdrop, shot_crop
+from kitshot.core.style import portrait_prompt
+from kitshot.core.traits import POSE, CharacterSheet, sample_sheet
 from kitshot.core.wardrobe import (
+    _AGENT_LOOKS,
     HELD_PROPS,
     LOOKS,
     MEDIA_POSES,
@@ -163,9 +168,27 @@ def test_garment_capabilities_follow_each_ensemble_into_the_outfit() -> None:
             "lab coat and tie",
             "lab coat and knit",
             "press trench coat",
+            "double-breasted suit",
+            "pinstripe suit",
+            "monochrome suit",
+            "corduroy jacket",
         ),
-        (True, False, False): ("turtleneck and blazer",),
-        (False, True, False): ("shirt and knit", "cardigan", "press cardigan"),
+        (True, False, False): (
+            "turtleneck and blazer",
+            "monochrome turtleneck suit",
+            "wool coat",
+            "luxury suede jacket",
+            "leather jacket and knit",
+            "suede bomber",
+            "casual checked blazer",
+        ),
+        (False, True, False): (
+            "shirt and knit",
+            "cardigan",
+            "press cardigan",
+            "knitted polo",
+            "zip cardigan",
+        ),
     }
     expected = {name: flags for flags, names in groups.items() for name in names}
     assert expected.keys() == LOOKS.keys()
@@ -182,9 +205,10 @@ def test_garment_capabilities_follow_each_ensemble_into_the_outfit() -> None:
     [
         (
             "face",
-            {"notebook", "clipboard", "microphone", "smartphone", "wristwatch"} | BAG_PROPS,
+            {"notebook", "clipboard", "microphone", "smartphone", "portfolio", "wristwatch"}
+            | BAG_PROPS,
         ),
-        ("bust", {"notebook", "clipboard", "wristwatch"} | BAG_PROPS),
+        ("bust", {"notebook", "clipboard", "portfolio", "wristwatch"} | BAG_PROPS),
         ("upper", {"wristwatch"}),
         ("waist", set()),
     ],
@@ -492,6 +516,8 @@ def test_every_media_role_takes_the_media_shot() -> None:
         "personal assistant",
         "player liaison officer",
         "supporter spokesperson",
+        "agent",
+        "intermediary",
     }
     for job in MEDIA_ROLES:
         assert shot_role(role_for(job)) == "media"
@@ -551,3 +577,131 @@ def test_a_journalist_wears_a_press_pass_in_about_two_fifths_of_pictures() -> No
     assert not any(
         o.press_pass for s in range(300) for o in [outfit_for(RED, "press officer", 40, s, 1)]
     )
+
+
+# --- agents and intermediaries (FEAT-032) -----------------------------------------------------
+
+
+@pytest.mark.parametrize("role", AGENT_ROLES)
+def test_agent_look_weighting_by_group_and_seniority(role: str) -> None:
+    def executive_share(group: str, age: int) -> float:
+        looks = Counter(
+            outfit_for(None, role, age, seed, 1, group=group).look for seed in range(600)
+        )
+        assert set(looks) == set(_AGENT_LOOKS)
+        return sum(n for look, n in looks.items() if LOOKS[look].lean == "senior") / 600
+
+    a_young = executive_share("a", 30)
+    a_mid = executive_share("a", 45)
+    a_senior = executive_share("a", 50)
+    b_young = executive_share("b", 30)
+    b_mid = executive_share("b", 45)
+    b_senior = executive_share("b", 50)
+    assert a_senior > a_mid > a_young > b_young
+    assert b_senior > b_mid > b_young
+    assert a_mid > 0.65 and b_mid < 0.35
+    assert a_senior > 0.8 and b_young < 0.15
+
+
+@pytest.mark.parametrize("role", AGENT_ROLES)
+def test_agent_outfit_is_off_club_and_crop_safe(role: str) -> None:
+    props = set()
+    looks = set()
+    for seed in range(250):
+        upper = outfit_for(None, role, 50, seed, 2, group="a", crop="upper")
+        assert upper == outfit_for(RED, role, 50, seed, 2, group="a", crop="upper")
+        assert upper == outfit_for(COLCHESTER, role, 50, seed, 2, group="a", crop="upper")
+        assert upper.home is None and upper.role == role and not upper.sporty
+        assert not upper.press_pass and upper.look in _AGENT_LOOKS
+        assert "club colour" not in upper.rank_tags()
+        assert upper.words(crop="upper") == upper.text
+        assert upper.rank_tags().get("prop", frozenset()) == PROPS[upper.prop].tags
+        assert not any(
+            word in upper.text for word in ("lanyard", "id card", "microphone", "notebook")
+        )
+        assert upper.backdrop_families()
+        face = outfit_for(None, role, 50, seed, 2, group="a", crop="face")
+        assert face.prop == "none" and "prop" not in face.rank_tags()
+        assert (face.look, face.tone) == (upper.look, upper.tone)
+        shot = staff_shot_for(upper, seed, 2, role=shot_role(upper.role), framing="varied")
+        assert shot.crop == "upper" and shot.role == MEDIA_ROLE and shot.standing
+        assert shot.prop == upper.prop
+        if upper.prop in HELD_PROPS:
+            assert shot.gesture == "none"
+        elif upper.prop == "wristwatch":
+            assert shot.gesture == "crossed"
+        props.add(upper.prop)
+        looks.add(upper.look)
+    assert props == {"smartphone", "wristwatch", "portfolio", "none"}
+    assert looks == set(_AGENT_LOOKS)
+    with pytest.raises(ValueError, match="off-club"):
+        dress(RED, role, "track jacket")
+    with pytest.raises(ValueError, match="off-club"):
+        dress(None, role, "wool coat", "lanyard")
+    assert not dress(None, role, "wool coat", press_pass=True).press_pass
+
+
+@pytest.mark.parametrize("model", IMAGE_MODELS)
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("role", AGENT_ROLES)
+@pytest.mark.parametrize("framing", ["face", "varied"])
+@pytest.mark.parametrize("prop", ["smartphone", "wristwatch", "portfolio", "none"])
+def test_agent_prompt_models_share_role_prop_and_content(
+    model: str, gender: str, role: str, framing: str, prop: str
+) -> None:
+    sheet = sample_sheet("agent", 29, 1)
+    man = sample_man_sheet("agent", 29, 1) if gender == "man" else None
+    outfit = dress(None, role, "monochrome turtleneck suit", prop)
+    shot = staff_shot_for(
+        outfit, sheet.base_seed, 1, framing=framing, role=shot_role(role), model=model
+    )
+    backdrop = pick_backdrop(sheet.base_seed, 1, outfit.backdrop_families(), media=True, agent=True)
+    prompt = portrait_prompt(
+        model,
+        gender,
+        sheet=sheet,
+        man=man,
+        wording="W10",
+        age=55,
+        wear=outfit,
+        pose=shot,
+        backdrop=backdrop,
+        framing=framing,
+        shot=shot,
+    )
+    assert prompt is not None
+    text = prompt.positive
+    assert "sports talent agent" in text
+    assert "black suit" in text or "black turtleneck sweater" in text
+    assert "turtleneck" in text
+    assert backdrop.colours[0] in text
+    assert not any(
+        word in text
+        for word in ("soccer", "jersey", "lanyard", "id card", "notebook", "microphone", "whistle")
+    )
+    prop_word = {
+        "smartphone": "smartphone",
+        "portfolio": "portfolio",
+        "wristwatch": "wristwatch",
+    }.get(prop)
+    if prop_word:
+        assert text.count(prop_word) == (framing == "varied")
+        if framing == "varied":
+            if model == "animagine":
+                assert text.index(prop_word) < text.index("black suit")
+            else:
+                assert text.index("fully clothed") < text.index(prop_word)
+    if model == "animagine":
+        assert "long sleeves" in text
+        assert set(CONTENT_NEGATIVE.split(", ")) <= set(prompt.negative.split(", "))
+        assert STAFF_NEGATIVE in prompt.negative and "sportswear" in prompt.negative
+        assert text.startswith("1boy" if gender == "man" else "1girl")
+    else:
+        assert "fully clothed" in text and "long-sleeved" in text
+        if framing == "varied" and prop in ("smartphone", "portfolio"):
+            assert f"{'He' if gender == 'man' else 'She'} holds a " in text
+        if model == "realvis":
+            assert STAFF_NEGATIVE in prompt.negative and "sportswear" in prompt.negative
+            assert "sleeveless, tank top, basketball jersey" in prompt.negative
+        else:
+            assert not prompt.negative

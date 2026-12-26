@@ -25,7 +25,7 @@
       {# When it was made: the picture's tooltip and the lightbox's caption, in local time. #}
       <div class="thumb-frame"><a class="thumb-pic" href="/pictures/{{ r.id }}" aria-label="{{ r.name }}" data-lightbox="wall" data-caption="{{ r.name }} · v{{ r.version }}" data-player="/players/{{ r.unique_id }}" data-made="{{ r.created_at }}" title="{{ tr('gallery.made', time=r.created_at[:16]|replace('T', ' ')) }}">{{ thumbnail(src, r.name, src ~ " 1x, " ~ large ~ " 2x") }}</a>{{ quick(r.unique_id, r.name, back) }}</div>
       <a class="thumb-name" href="/players/{{ r.unique_id }}">{{ r.name }}</a>
-      <span class="thumb-club muted small">{% if r.club %}{{ r.club }}{% elif r.media_role %}{{ t("players.media_local" if r.local_media else "players.media_elsewhere") }}{% else %}{{ t("common.free_agent") }}{% endif %}</span>
+      <span class="thumb-club muted small">{% if r.club %}{{ r.club }}{% elif r.media_role in agent_roles %}{{ t("player.no_club") }}{% elif r.media_role %}{{ t("players.media_local" if r.local_media else "players.media_elsewhere") }}{% else %}{{ t("common.free_agent") }}{% endif %}</span>
       <span class="thumb-meta">{{ grp(r.group_name) }} {{ role(r) }}</span>
     </div>
     {% endif %}

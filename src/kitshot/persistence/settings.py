@@ -234,6 +234,7 @@ def _load_defaults(
     legacy_mens_only = values.pop("eligibility.mens_football_only", True)
     values.setdefault("eligibility.football", "men" if legacy_mens_only is not False else "all")
     values.setdefault("staff.include_human_manager", True)
+    values.setdefault("media.agents", True)
     values.setdefault("outfits.seasonal", False)
     values.setdefault("facepacks.ignore_at_my_club", False)
     # Older custom defaults predate the all-club override (BUG-020): it stays off, whatever
@@ -574,7 +575,9 @@ def build_settings(
             ignore_everywhere=v["facepacks.ignore_everywhere"],
         ),
         media=MediaSettings(
-            journalists=v["media.journalists"], press_officers=v["media.press_officers"]
+            journalists=v["media.journalists"],
+            press_officers=v["media.press_officers"],
+            agents=v["media.agents"],
         ),
         age=age,
         reference=ReferenceSettings(

@@ -603,7 +603,13 @@ def test_each_persons_nation_is_stored_and_kept_when_not_read(
 
 @pytest.mark.parametrize(
     "missing",
-    ["fm_appearance_players", "youth_coaches", "recovered_player_ids", "support_contacts"],
+    [
+        "fm_appearance_players",
+        "youth_coaches",
+        "recovered_player_ids",
+        "support_contacts",
+        "agents",
+    ],
 )
 def test_unchanged_save_missing_new_facts_is_synced_once(
     conn: sqlite3.Connection, settings: Settings, missing: str

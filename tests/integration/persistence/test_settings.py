@@ -1351,3 +1351,32 @@ def test_older_configs_keep_the_my_club_photo_override_without_the_all_club_one(
     assert not s.existing_candidates  # `no_photo.enabled` is off by default
     s = set_override(conn, "facepacks.ignore_everywhere", True, config_file)
     assert s.facepacks.ignore_everywhere is True and s.existing_candidates
+
+
+def test_agent_setting_defaults_validation_undo_and_redo(
+    conn: sqlite3.Connection, config_file: Path
+) -> None:
+    from kitshot.pipeline import settings_history
+
+    text = config_file.read_text(encoding="utf-8")
+    older = text.replace("agents = true" + chr(10), "")
+    assert older != text
+    config_file.write_text(older, encoding="utf-8")
+    assert load_settings(conn, config_file).media.agents is True
+    assert "media.agents" not in read_overrides(conn)
+    with pytest.raises(SettingsError, match=r"media\.agents"):
+        set_override(conn, "media.agents", "false", config_file)
+    changed = settings_history.save(conn, {"media.agents": False}, defaults_path=config_file)
+    assert changed.settings.media.agents is False
+    assert read_overrides(conn)["media.agents"] is False
+    assert changed.entries[0].before["media.agents"] is None
+    assert changed.entries[0].after["media.agents"] is False
+    assert settings_history.undo(conn, defaults_path=config_file).settings.media.agents is True
+    assert "media.agents" not in read_overrides(conn)
+    assert settings_history.redo(conn, defaults_path=config_file).settings.media.agents is False
+    assert read_overrides(conn)["media.agents"] is False
+    assert (
+        settings_history.save_defaults(conn, defaults_path=config_file).settings.media.agents
+        is True
+    )
+    assert "media.agents" not in read_overrides(conn)

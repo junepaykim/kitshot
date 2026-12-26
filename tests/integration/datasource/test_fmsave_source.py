@@ -1220,3 +1220,105 @@ def test_conversion_drops_owned_rows_after_name_and_appearance_consumers(monkeyp
     assert snap.players[0].female is (None if fail_media else True)
     assert snap.media_read is not fail_media and snap.staff_read and snap.competitions_read
     assert any("fixture partial read" in w for w in snap.meta.warnings) == fail_media
+
+
+@pytest.mark.parametrize("case", ["complete", "corrupt_manager", "absent_manager", "failed_media"])
+def test_agents_read_independently_and_join_clients_by_pindex(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from support.people import agent_fixture, manager_contacts
+
+    from kitshot.datasource import fmsave_source as adapter
+
+    save = FakeSave(people=True)
+    save.info.section_schemas = {} if case == "absent_manager" else {"agent_manager": 2}
+    data, manager = agent_fixture()
+    if case == "corrupt_manager":
+        manager = manager[:-5]
+    manager_contacts_data = manager_contacts(2002071000, 2002070998, 2002070999)
+
+    @contextmanager
+    def section(name: str) -> Iterator[bytes]:
+        if name == "agent_manager" and case == "absent_manager":
+            raise AssertionError("an absent optional section must not be opened")
+        yield {
+            "game_db": data,
+            "agent_manager": manager,
+            "manager_manager": manager_contacts_data,
+        }[name]
+
+    monkeypatch.setattr(save._context, "section", section)
+    # Raw player's local UID, record position, pindex and game-facing ID are distinct.
+    # An unreadable game-facing ID still has a current CA and club by its pindex.
+    rows = [
+        fm_player(2_100_000_005, uid=7005, club_uid=None, ability=NS(current=200, potential=200)),
+        fm_player(2_100_000_002, uid=7002, club_uid=11, ability=NS(current=150, potential=150)),
+        fm_player(2_100_000_001, uid=7001, club_uid=10, ability=NS(current=149, potential=149)),
+        fm_player(None, uid=7003, club_uid=12, ability=NS(current=190, potential=190)),
+        fm_player(2_100_000_004, uid=7004, club_uid=13, ability=NS(current=151, potential=151)),
+    ]
+    monkeypatch.setattr(save, "players", lambda: rows)
+    monkeypatch.setattr(
+        save._context,
+        "player_records",
+        lambda: NS(
+            pindexes=(46, 20, 60, 12, 90),
+            position_by_uid={7003: 0, 7001: 1, 7005: 2, 7004: 3, 7002: 4},
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        save,
+        "clubs",
+        lambda: [fm_club(uid, uid + 1000, nation=1 if uid < 12 else 2) for uid in range(10, 15)],
+    )
+    monkeypatch.setattr(
+        save, "competitions", lambda: [NS(id=7, database_id=11), NS(id=8, database_id=67)]
+    )
+    monkeypatch.setattr(
+        save, "fixtures", lambda: [fixture(7, 2026, 10, 11), fixture(8, 2026, 12, 14)]
+    )
+    if case == "failed_media":
+
+        def failed_media(*args: Any, **kwargs: Any) -> Any:
+            raise ValueError("other media fixture failed")
+
+        monkeypatch.setattr(adapter, "read_people", failed_media)
+    _patch_open(monkeypatch, save)
+    snap = FmsaveDataSource().load(Path("Career.fm"))
+    assert len(snap.players) == 4 and snap.meta.skipped_players == 1
+    assert snap.domestic.club_ids == {1010, 1011}
+    agents = [m for m in snap.media if m.role in ("agent", "intermediary")]
+    if case in ("complete", "failed_media"):
+        assert snap.agents_read
+        assert [(m.unique_id, m.role, m.agent_status, m.name) for m in agents] == [
+            (2002097910, "agent", 1, "Jake Diaz"),
+            (2002097911, "agent", 2, "Emma Collinson"),
+            (2002097912, "intermediary", 3, "Lauren Youngs"),
+        ]
+        assert all(m.club_id is None and m.nation == 765 and m.age == 55 for m in agents)
+        assert [m.female for m in agents] == [False, True, True]
+        assert [
+            (
+                m.agent_client_count,
+                m.agent_elite_client_count,
+                m.agent_priority_client_count,
+                m.agent_max_client_ca,
+                m.agent_my_club_client_count,
+                m.agent_my_league_client_count,
+            )
+            for m in agents
+        ] == [(5, 3, 3, 190, 1, 2), (1, 1, 0, 200, 0, 0), (0, 0, 0, 0, 0, 0)]
+    else:
+        assert not snap.agents_read and not agents
+    assert snap.media_read is (case != "failed_media")
+    assert any("agents unavailable" in note for note in snap.meta.warnings) is (
+        case == "corrupt_manager"
+    )
+    if snap.media_read:
+        assert [m.unique_id for m in snap.media if m.role == "journalist"] == [
+            2002097913,
+            2002097940,
+        ]
+        assert any(m.role == "press officer" for m in snap.media)
+        assert snap.support_contacts_read and snap.outlets_read

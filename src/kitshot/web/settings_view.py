@@ -276,7 +276,7 @@ def _counts(
     conn: sqlite3.Connection, settings: Settings, career_id: int, table: str
 ) -> dict[str, int]:
     """How many people of a counted table have each look now: my club's staff, or the
-    journalists and club contacts who get a picture (in a group)."""
+    media, club contacts, agents and intermediaries who get a picture (in a group)."""
     if table == "staff":
         rows = conn.execute(
             "SELECT age, 'a' AS grp, 1 AS mine FROM players INDEXED BY players_present_staff"
@@ -358,7 +358,9 @@ def age_texts(columns: dict[str, AgeColumn], t: Translator) -> dict[str, str]:
 
 
 ROLE_MODEL_SETTINGS = frozenset({"style.model", "style.staff_model", "style.journalist_model"})
-ROLE_MODEL_TARGETS = frozenset({"staff.enabled", "media.press_officers", "media.journalists"})
+ROLE_MODEL_TARGETS = frozenset(
+    {"staff.enabled", "media.press_officers", "media.journalists", "media.agents"}
+)
 _SELECTION = ("cutoffs.", "staff.", "no_photo.", "facepacks.", "media.")
 # Families read by generation, the desktop or the next sync, outside the feedback readers.
 _DISPLAY_INDEPENDENT = (

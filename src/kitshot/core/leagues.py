@@ -365,6 +365,30 @@ def domestic_membership(
     return DomesticMembership(ladder, ids, members)
 
 
+BIG_FIVE_TOP_DIVISIONS = frozenset({11, 67, 32, 22, 16})
+"""Editor IDs of the men's English, Spanish, Italian, German and French top divisions."""
+
+
+def agent_priority_club_ids(
+    domestic: DomesticMembership,
+    tables: Sequence[LeagueTableRecord],
+    fixture_counts: Mapping[int, Mapping[int, int]],
+) -> frozenset[int]:
+    """Clubs whose players give an agent priority. Count each client once.
+
+    Use the managed pyramid's resolved top two levels, the loaded Big Five top divisions
+    and my current league. A missing domestic ladder supplies no top-two membership.
+    """
+    top_two = frozenset(
+        club_id
+        for league in domestic.ladder.leagues
+        if league.level < 2
+        for club_id in league.club_ids
+    )
+    big_five = clubs_in_competitions(BIG_FIVE_TOP_DIVISIONS, tables, fixture_counts)
+    return top_two | big_five | domestic.club_ids
+
+
 # --- continental competitions ----------------------------------------------------------------
 
 MIN_CONTINENTAL_CLUBS = 8

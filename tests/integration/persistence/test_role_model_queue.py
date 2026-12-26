@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from kitshot.core.job_records import Job, JobFilter
-from kitshot.core.planner import TIER_A, TIER_A_MY_CLUB, TIER_B, TIER_C, TIER_MANUAL
+from kitshot.core.planner import TIER_A, TIER_A_MY_CLUB, TIER_B, TIER_B_AGENT, TIER_C, TIER_MANUAL
 from kitshot.core.settings_values import StyleSettings
 from kitshot.persistence import jobs
 from kitshot.pipeline.worker import PRE_ENCODE_JOBS
@@ -196,9 +196,14 @@ def test_sql_queue_groups_match_the_role_resolver_when_roles_share_keys(
         Pending(8, rank=7, media_role="journalist"),
         Pending(9, rank=8, media_role="player liaison officer"),
         Pending(10, rank=9, media_role="supporter spokesperson"),
+        Pending(11, rank=10, media_role="agent"),
+        Pending(12, rank=11, media_role="intermediary"),
     )
     style = StyleSettings("realvis", staff_model=staff_model, journalist_model=journalist_model)
     eligible = jobs.queued_jobs(queue, 1, JobFilter())
+    for job in eligible:
+        if job.media_role in ("agent", "intermediary"):
+            assert job.portrait_model(style) == style.role_models()[2]
     for resident in (None, *style.active_models()):
         groups: dict[str, list[Job]] = {}
         for job in eligible:
@@ -242,3 +247,23 @@ def test_role_model_selection_sees_priority_arrivals_and_still_revalidates_claim
     assert len(reads) == 2 and reads[0] == reads[1]
     assert people(lookup) == [2] and lookup[0].revision == selected.revision + 1
     assert jobs.claim(queue, 1, lookup[0]).revision == selected.revision + 2
+
+
+def test_agent_b_tier_stays_after_player_and_journalist_b_even_with_model_grouping(
+    queue: sqlite3.Connection,
+) -> None:
+    insert(
+        queue,
+        Pending(1, rank=-1, group="a", tier=TIER_A, media_role="agent"),
+        Pending(2, rank=-1, group="b", tier=TIER_B),
+        Pending(3, rank=-2, group="b", tier=TIER_B, media_role="journalist"),
+        Pending(4, rank=-301, group="b", tier=TIER_B_AGENT, media_role="agent"),
+        Pending(5, rank=-201, group="b", tier=TIER_B_AGENT, media_role="agent"),
+        Pending(6, rank=-200, group="b", tier=TIER_B_AGENT, media_role="intermediary"),
+        Pending(7, rank=-999, group="c", tier=TIER_C),
+    )
+    for model in (None, *MODELS):
+        selected = jobs.queued_jobs(queue, 1, JobFilter(), role_models=MODELS, resident_model=model)
+        assert selected[0].unique_id == 1
+        assert {job.unique_id for job in selected[1:3]} == {2, 3}
+        assert people(selected[3:]) == [4, 5, 6, 7]

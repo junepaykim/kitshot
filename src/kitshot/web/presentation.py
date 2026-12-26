@@ -15,8 +15,9 @@ from fastapi.responses import Response
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
+from kitshot.core.classify import Group, agent_default_group
 from kitshot.core.planner import reference_scale
-from kitshot.core.records import CLUB_SUPPORT_ROLES
+from kitshot.core.records import AGENT, AGENT_ROLES, CLUB_SUPPORT_ROLES
 from kitshot.core.settings_values import Settings
 from kitshot.i18n import GROUPS, Translator
 from kitshot.locations import PROJECT_ROOT
@@ -102,6 +103,20 @@ def uses_reference(
     )
 
 
+def media_label_key(person: Mapping[str, Any]) -> str:
+    """Distinguish top agents using saved facts, including people pinned to another group."""
+    role = person["media_role"]
+    if (
+        role in AGENT_ROLES
+        and agent_default_group(
+            role, person.get("agent_status"), person.get("agent_elite_client_count") or 0
+        )
+        is Group.A
+    ):
+        return "super_agent" if role == AGENT else "top_intermediary"
+    return role
+
+
 def group_chip(group: str, tr: Translator) -> Markup:
     """A picture group as a coloured chip with its name: 정밀, 표준, 간편 (Detailed, Standard,
     Light), so the name reads as Kitshot's group, not the word. Hovering it says what the group
@@ -173,6 +188,8 @@ def create_templates() -> Jinja2Templates:
     env.auto_reload = os.environ.get("KITSHOT_TEMPLATE_RELOAD") == "1" or is_checkout(PROJECT_ROOT)
     env.globals.update(
         club_support_roles=CLUB_SUPPORT_ROLES,
+        agent_roles=AGENT_ROLES,
+        media_label_key=media_label_key,
         gigabytes=gigabytes,
         model_repos=REPOS,
         uses_reference=uses_reference,

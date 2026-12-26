@@ -302,6 +302,11 @@ def _counts(conn: sqlite3.Connection, career_id: int, snapshot: Snapshot) -> dic
         " SUM(media_role = 'journalist' AND local_media) AS local_journalists,"
         " SUM(media_role = 'press officer') AS press_officers,"
         " SUM(media_role IN (?, ?)) AS support_contacts,"
+        " SUM(media_role = 'agent') AS agents,"
+        " SUM(media_role = 'intermediary') AS intermediaries,"
+        " SUM(media_role = 'agent' AND (agent_status = 2 OR agent_elite_client_count >= 3)) AS super_agents,"
+        " SUM(media_role = 'intermediary' AND agent_status = 3) AS top_intermediaries,"
+        " SUM(media_role IN ('agent','intermediary') AND group_name IS NOT NULL) AS agents_picked,"
         " SUM(media_role IS NOT NULL AND group_name IS NOT NULL) AS media_picked"
         " FROM players WHERE career_id = ? AND present = 1",
         (*CLUB_SUPPORT_ROLES, career_id),
@@ -720,8 +725,8 @@ def record_failed_sync(
 def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) -> sqlite3.Row | None:
     """The latest sync, successful or not, that dealt with this version of a save, if any.
 
-    Older successes missing colour, youth coach, ID recovery or support contact counts get
-    one new read.
+    Older successes missing colour, youth coach, ID recovery, support contact or agent counts
+    get one new read.
     Successful 27.2.1 imports also need a read with the compatible reader.
     A failure recorded without a save time (the save was still being written) does not count.
     """
@@ -733,6 +738,7 @@ def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) ->
         " AND json_type(counts, '$.youth_coaches') = 'integer'"
         " AND json_type(counts, '$.recovered_player_ids') = 'integer'"
         " AND json_type(counts, '$.support_contacts') = 'integer'"
+        " AND json_type(counts, '$.agents') = 'integer'"
         " AND (build IS NOT ? OR json_extract(counts, '$.save_reader_revision') = ?))",
         (
             save_file,

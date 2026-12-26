@@ -10,7 +10,7 @@
 
 {# Who the picture shows: Player, the staff job (or Staff), Journalist or Press officer. #}
 {% macro role(r) -%}
-{%- if r.media_role %}{% set words = tr("gallery.role." ~ r.media_role) if tr.has("gallery.role." ~ r.media_role) else r.media_role %}
+{%- if r.media_role %}{% set words = tr("gallery.role." ~ media_label_key(r)) if tr.has("gallery.role." ~ media_label_key(r)) else r.media_role %}
 {%- elif r.is_staff %}{% set words = r.staff_job|capitalize if r.staff_job else tr("gallery.role.staff") %}
 {%- else %}{% set words = tr("gallery.role.player") %}{% endif -%}
 <span class="badge thumb-role" title="{{ words }}">{{ words }}</span>

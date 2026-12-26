@@ -17,7 +17,12 @@ from dataclasses import dataclass, replace
 
 from kitshot.core.kit_values import COLOURS, HELD_PROPS, Kit, families, prop_visible
 from kitshot.core.manager_studio import fill_colours
-from kitshot.core.records import CLUB_MEDIA_ROLES, CLUB_SUPPORT_ROLES, is_first_team_manager
+from kitshot.core.records import (
+    AGENT_ROLES,
+    CLUB_MEDIA_ROLES,
+    CLUB_SUPPORT_ROLES,
+    is_first_team_manager,
+)
 from kitshot.core.shoot import MEDIA_ROLE, ResolvedShot, resolve_shot
 from kitshot.core.traits import POSE, Option, derive_seed, pick
 
@@ -260,6 +265,113 @@ LOOKS: dict[str, Look] = {
     ),
 }
 
+# Agent looks have their own palette, independent of any affiliated club. Executive
+# and casual garments share the same fixed long-sleeved, layered content rule.
+_AGENT_LOOKS: dict[str, Look] = {
+    "double-breasted suit": _look(
+        "{tone} double-breasted suit, white collared shirt, open collar",
+        ("suit", "double-breasted", "business suit"),
+        sporty=False,
+        tones=("charcoal", "navy blue", "dark brown"),
+        lean="senior",
+        has_pockets=True,
+        has_collar=True,
+    ),
+    "pinstripe suit": _look(
+        "{tone} pinstripe suit, black collared shirt, open collar",
+        ("suit", "pinstripe", "business suit"),
+        sporty=False,
+        tones=("charcoal", "navy blue"),
+        lean="senior",
+        has_pockets=True,
+        has_collar=True,
+    ),
+    "monochrome suit": _look(
+        "{tone} suit, black collared shirt",
+        ("suit", "black suit"),
+        sporty=False,
+        tones=("black",),
+        lean="senior",
+        has_pockets=True,
+        has_collar=True,
+    ),
+    "monochrome turtleneck suit": _look(
+        "{tone} suit, black turtleneck sweater",
+        ("suit", "turtleneck"),
+        sporty=False,
+        tones=("black",),
+        lean="senior",
+        has_pockets=True,
+    ),
+    "wool coat": _look(
+        "{tone} long wool coat, dark turtleneck sweater",
+        ("coat", "overcoat", "turtleneck"),
+        sporty=False,
+        tones=("camel", "charcoal"),
+        lean="senior",
+        has_pockets=True,
+    ),
+    "luxury suede jacket": _look(
+        "{tone} suede jacket, cashmere turtleneck sweater",
+        ("jacket", "turtleneck"),
+        sporty=False,
+        tones=("dark brown", "charcoal"),
+        lean="senior",
+        has_pockets=True,
+    ),
+    "leather jacket and knit": _look(
+        "{tone} leather jacket, dark crewneck sweater",
+        ("leather jacket", "sweater"),
+        sporty=False,
+        tones=("dark brown", "black", "burgundy"),
+        lean="young",
+        has_pockets=True,
+    ),
+    "suede bomber": _look(
+        "{tone} suede bomber jacket, dark crewneck sweater",
+        ("bomber jacket", "jacket", "sweater"),
+        sporty=False,
+        tones=("camel", "olive", "dark brown"),
+        lean="young",
+        has_pockets=True,
+    ),
+    "corduroy jacket": _look(
+        "{tone} corduroy jacket, collared shirt",
+        ("jacket", "corduroy"),
+        sporty=False,
+        tones=("olive", "burgundy", "brown"),
+        lean="young",
+        has_pockets=True,
+        has_collar=True,
+    ),
+    "knitted polo": _look(
+        "{tone} long-sleeved knitted polo shirt, undershirt",
+        ("polo shirt", "sweater"),
+        sporty=False,
+        tones=("olive", "charcoal", "beige"),
+        lean="young",
+        has_collar=True,
+    ),
+    "zip cardigan": _look(
+        "{tone} zip-up knit cardigan, collared shirt",
+        ("cardigan", "sweater"),
+        sporty=False,
+        tones=("burgundy", "beige", "dark brown"),
+        lean="young",
+        has_collar=True,
+    ),
+    "casual checked blazer": _look(
+        "{tone} checked blazer, crewneck sweater",
+        ("blazer", "sweater"),
+        sporty=False,
+        tones=("camel", "brown", "beige"),
+        lean="young",
+        has_pockets=True,
+    ),
+}
+LOOKS.update(_AGENT_LOOKS)
+
+
 PROPS: dict[str, Option] = {
     "none": Option(""),
     "whistle": Option("whistle around neck", 1, frozenset({"whistle", "whistle around neck"})),
@@ -273,6 +385,9 @@ PROPS: dict[str, Option] = {
     "clipboard": Option("holding clipboard", 1, frozenset({"holding clipboard", "clipboard"})),
     "smartphone": Option(
         "holding phone, smartphone", 1, frozenset({"holding phone", "phone", "smartphone"})
+    ),
+    "portfolio": Option(
+        "holding briefcase, leather portfolio", 1, frozenset({"briefcase", "holding bag", "bag"})
     ),
     "earpiece": Option("earpiece", 1, frozenset({"earpiece"})),
     "messenger bag": Option("messenger bag", 1, frozenset({"shoulder bag", "bag"})),
@@ -299,7 +414,15 @@ _OFFICE_ROLE = Role(
 )
 
 
+_AGENT_ROLE = Role(
+    dict.fromkeys(_AGENT_LOOKS, 1),
+    {"smartphone": 3, "wristwatch": 2, "portfolio": 3, "none": 4},
+)
+_AGENT_GROUP_FACTOR = 4
+
+
 ROLES: dict[str, Role] = {
+    **dict.fromkeys(AGENT_ROLES, _AGENT_ROLE),
     "manager": Role(
         {
             "suit and tie": 3,
@@ -416,7 +539,7 @@ ROLES: dict[str, Role] = {
     ),
 }
 
-MEDIA_ROLES = frozenset(("journalist", *CLUB_MEDIA_ROLES))
+MEDIA_ROLES = frozenset(("journalist", *CLUB_MEDIA_ROLES, *AGENT_ROLES))
 """Wardrobe roles drawn with the media shot and backdrop (shoot.MEDIA_ROLE, FEAT-020)."""
 
 # First matching word in a lower-case job label wins: specific jobs must precede broad
@@ -450,7 +573,7 @@ def role_for(job: str | None) -> str:
     """The wardrobe role for a staff job in words; "staff" when the save names none."""
     if is_first_team_manager(job):
         return "manager"
-    if job is not None and job in CLUB_SUPPORT_ROLES:
+    if job is not None and job in (*CLUB_SUPPORT_ROLES, *AGENT_ROLES):
         return job
     if job:
         for word, role in _JOB_WORDS:
@@ -477,6 +600,17 @@ def seniority(job: str | None, age: int | None) -> str | None:
     return None
 
 
+_AGENT_TONE_FAMILIES = {
+    "black": frozenset({"black"}),
+    "charcoal": frozenset({"black", "grey"}),
+    "camel": frozenset({"brown", "yellow"}),
+    "navy blue": frozenset({"blue"}),
+    "dark brown": frozenset({"brown"}),
+    "brown": frozenset({"brown"}),
+    "olive": frozenset({"green"}),
+    "burgundy": frozenset({"red", "purple"}),
+    "beige": frozenset({"brown", "white"}),
+}
 _TONE_FAMILIES = {
     tone: families((colour,)) for tone, colour in (("black", "black"), ("grey", "grey"))
 }
@@ -510,6 +644,9 @@ class Outfit:
     def prop_in_headshot(self) -> bool:
         return prop_visible(self.prop, "face")
 
+    def prop_visible(self, crop: str) -> bool:
+        return prop_visible(self.prop, crop, agent=self.role in AGENT_ROLES)
+
     def words(self, *, headshot: bool = False, crop: str | None = None) -> str:
         """Prompt words for the clothes and any visible prop."""
         if self.custom:
@@ -517,13 +654,15 @@ class Outfit:
         if crop is None:
             crop = "face" if headshot else "waist"
         text = self.text
-        if not prop_visible(self.prop, crop):
+        if not self.prop_visible(crop):
             text = text.removesuffix(", " + PROPS[self.prop].words)
         return text.replace(", knee-length dress", "") if crop == "face" else text
 
     def backdrop_families(self) -> frozenset[str]:
         """Colour families the clothes show beside the head, for a media backdrop to avoid:
         the club's colours where the look wears them, and its neutral tone."""
+        if self.role in AGENT_ROLES:
+            return _AGENT_TONE_FAMILIES.get(self.tone or "", frozenset())
         if self.home is None:
             return frozenset()
         look = LOOKS[self.look]
@@ -579,13 +718,14 @@ class PreviousOutfit:
 
 
 def outfit_for(
-    home: Kit,
+    home: Kit | None,
     job: str | None,
     age: int | None,
     base_seed: int,
     image_version: int,
     *,
     previous: PreviousOutfit | None = None,
+    group: str | None = None,
     custom: str = "",
     crop: str | None = None,
 ) -> Outfit:
@@ -594,12 +734,24 @@ def outfit_for(
     `home` is the club's home kit (its colours); `job` the staff job in words, None where
     the save names none; `age` the real age. An out-of-frame prop is replaced by another
     choice from the role's weighted prop list before its words and ranking tags are built.
+    Agents use their own colours and lean toward executive looks in Group A, casual in B.
     """
     role_name = role_for(job)
     role = ROLES[role_name]
     lean = seniority(job, age)
     favoured = frozenset(n for n in role.looks if lean and LOOKS[n].lean == lean)
     looks = _weighted(role.looks, favoured)
+    if role_name in AGENT_ROLES:
+        group_lean = "senior" if group and group.lower() == "a" else "young"
+        looks = {
+            name: replace(
+                option,
+                weight=option.weight * _AGENT_GROUP_FACTOR,
+            )
+            if LOOKS[name].lean == group_lean
+            else option
+            for name, option in looks.items()
+        }
     previous_look = None
     if previous is not None:
         # A previous seasonal selection may itself have excluded a look. Older pictures
@@ -609,8 +761,13 @@ def outfit_for(
             looks.pop(previous_look, None)
     look_name = pick(looks, "outfit", base_seed, image_version, "look")
     prop_name = pick(_weighted(role.props), "outfit", base_seed, image_version, "prop")
-    if crop is not None and not prop_visible(prop_name, crop):
-        allowed = {name: weight for name, weight in role.props.items() if prop_visible(name, crop)}
+    agent = role_name in AGENT_ROLES
+    if crop is not None and not prop_visible(prop_name, crop, agent=agent):
+        allowed = {
+            name: weight
+            for name, weight in role.props.items()
+            if prop_visible(name, crop, agent=agent)
+        }
         prop_name = (
             pick(_weighted(allowed), "outfit", base_seed, image_version, "prop substitute", crop)
             if allowed
@@ -626,7 +783,9 @@ def outfit_for(
         and derive_seed("outfit", base_seed, image_version, "press pass") % 100 < role.press_pass
     )
     outfit = dress(home, role_name, look_name, prop_name, tone, press_pass=press_pass)
-    if custom:
+    if custom and role_name not in AGENT_ROLES:
+        if home is None:
+            raise ValueError("a custom staff outfit requires a home kit")
         words = fill_colours(
             custom, COLOURS[home.shirt[0]].words, COLOURS[accent_colour(home)].words
         )
@@ -671,11 +830,12 @@ def staff_shot_for(
         hair_tuckable=hair_tuckable,
         wearing_glasses=wearing_glasses,
         prop=outfit.prop,
+        agent=outfit.role in AGENT_ROLES,
     )
 
 
 def dress(
-    home: Kit,
+    home: Kit | None,
     role: str,
     look_name: str,
     prop_name: str = "none",
@@ -687,27 +847,35 @@ def dress(
 
     `press_pass` adds a lanyard before the prop, whose words stay last (a hidden or held
     prop's words are removed from the end)."""
+    if role in AGENT_ROLES:
+        if look_name not in _AGENT_LOOKS or prop_name not in _AGENT_ROLE.props:
+            raise ValueError("agent outfits require an off-club look and prop")
+        home = None
+        press_pass = False
     look, prop = LOOKS[look_name], PROPS[prop_name]
     if look.tones and tone not in look.tones:
         if tone is not None:
             raise ValueError(f"{look_name!r} has no tone {tone!r}")
         tone = look.tones[0]
-    club, accent = home.shirt[0], accent_colour(home)
     jacket = "{jacket}" in look.words
-    text = look.words.format(
-        tone=tone or "",
-        club=COLOURS[club].words,
-        accent=COLOURS[accent].words,
-        jacket=track_jacket_words(home) if jacket else "",
-    )
-
     rank: list[tuple[str, frozenset[str]]] = [("outfit", look.tags)]
-    if jacket:
-        for i, colour in enumerate(dict.fromkeys(home.shirt), 1):
-            rank.append((f"jacket colour {i}", colour_tags(colour, "jacket")))
-    elif look.colour_on:
-        colour = accent if "{accent}" in look.words else club
-        rank.append(("club colour", colour_tags(colour, look.colour_on)))
+    colours = {}
+    if home is not None:
+        club, accent = home.shirt[0], accent_colour(home)
+        colours = {
+            "club": COLOURS[club].words,
+            "accent": COLOURS[accent].words,
+            "jacket": track_jacket_words(home) if jacket else "",
+        }
+        if jacket:
+            for i, colour in enumerate(dict.fromkeys(home.shirt), 1):
+                rank.append((f"jacket colour {i}", colour_tags(colour, "jacket")))
+        elif look.colour_on:
+            colour = accent if "{accent}" in look.words else club
+            rank.append(("club colour", colour_tags(colour, look.colour_on)))
+    elif role not in AGENT_ROLES:
+        raise ValueError("a staff outfit requires a home kit")
+    text = look.words.format(tone=tone or "", **colours)
     press_pass = press_pass and prop_name != "lanyard"
     badge = PROPS["lanyard"]
     if press_pass:

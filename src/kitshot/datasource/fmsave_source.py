@@ -20,8 +20,16 @@ from pathlib import Path
 from typing import Any
 
 from kitshot.core.journalists import regular_journalists
-from kitshot.core.leagues import UEFA_CLUB_COMPETITIONS, domestic_membership, uefa_season
+from kitshot.core.leagues import (
+    UEFA_CLUB_COMPETITIONS,
+    DomesticMembership,
+    agent_priority_club_ids,
+    domestic_membership,
+    uefa_season,
+)
 from kitshot.core.records import (
+    AGENT,
+    INTERMEDIARY,
     PLAYER_LIAISON_OFFICER,
     SUPPORTER_SPOKESPERSON,
     Appointment,
@@ -342,6 +350,110 @@ def convert_media(
             )
         )
     return out
+
+
+def _agent_clients(
+    save: Any,
+    raw_players: Iterable[Any],
+    refs: set[int],
+    uid_map: Mapping[int, int],
+) -> dict[int, tuple[int | None, int]]:
+    """Current client ref to (game club ID, CA), through the validated player pindex.
+
+    An agent refers to the player's pindex plus one, which is neither their UID
+    nor their position in the table. Raw players with no recoverable game-facing
+    ID still supply usable club and ability facts for this join.
+    """
+    if not refs:
+        return {}
+    records = save._context.player_records()
+    clients = {}
+    for player in raw_players:
+        position = records.position_by_uid.get(player.uid)
+        if position is None:
+            continue
+        ref = records.pindexes[position] + 1
+        if ref not in refs:
+            continue
+        ca = player.ability.current
+        if 0 <= ca <= 200:
+            clients.setdefault(ref, (uid_map.get(player.club_uid), ca))
+    return clients
+
+
+def read_agents(
+    save: Any,
+    raw_players: Iterable[Any],
+    leagues: Leagues,
+    domestic: DomesticMembership,
+    managed_id: int | None,
+    nations: Mapping[int, int],
+    game_date: date | None,
+) -> tuple[MediaRecord, ...]:
+    """Read agent identities and client metadata independently of other media."""
+    context = save._context
+    pools = context.name_pools()
+    latest_year = game_date.year if game_date is not None else date.today().year
+    with context.section("agent_manager") as manager, context.section("game_db") as db:
+        agents = people.agents(
+            db,
+            manager,
+            start=pools.end_offset,
+            first_names=pools.first_names.entry_count,
+            surnames=pools.surnames.entry_count,
+            common_names=pools.common_names.entry_count,
+            latest_year=latest_year,
+        )
+        if agents is None:
+            raise ValueError("no complete type-18 block matching the intermediary references")
+
+        def first(i: int) -> str | None:
+            return pools.first_names.name_at(db, i)
+
+        def surname(i: int) -> str | None:
+            return pools.surnames.name_at(db, i)
+
+        def common(i: int) -> str | None:
+            return pools.common_names.name_at(db, i)
+
+        names = (first, surname, common)
+        flags = people.first_name_flags(db, pools.first_names.entry_count)
+        if flags is None:
+            raise ValueError("the first names' gender table was not found in the game database")
+        refs = {ref for r in agents for ref in r.clients1}
+        clients = _agent_clients(save, raw_players, refs, leagues.uid_map)
+        if refs and not clients:
+            raise ValueError("no agent client refs joined to the player index")
+        # Career history can leave client references to people the player reader no
+        # longer returns. Keep the raw count and compute CA and club facts for the
+        # currently resolvable clients.
+        priority_clubs = agent_priority_club_ids(domestic, leagues.tables, leagues.fixture_counts)
+        out = []
+        for agent in agents:
+            record = agent.person
+            role = INTERMEDIARY if agent.intermediary else AGENT
+            converted = convert_media((record,), role, names, flags, game_date, require_name=True)
+            if not converted:
+                raise ValueError("an agent name is unreadable")
+            current = [clients[ref] for ref in agent.clients1 if ref in clients]
+            out.append(
+                replace(
+                    converted[0],
+                    nation=nation_of(record.nation_id, nations),
+                    agent_status=agent.status,
+                    agent_client_count=len(agent.clients1),
+                    agent_elite_client_count=sum(ca >= 150 for _, ca in current),
+                    agent_priority_client_count=sum(club in priority_clubs for club, _ in current),
+                    agent_max_client_ca=max((ca for _, ca in current), default=0),
+                    agent_my_club_client_count=sum(
+                        managed_id is not None and club == managed_id for club, _ in current
+                    ),
+                    agent_my_league_client_count=sum(
+                        club in domestic.club_ids for club, _ in current
+                    ),
+                )
+            )
+    return tuple(out)
 
 
 def convert_outlets(
@@ -840,7 +952,6 @@ class FmsaveDataSource:
             )
             del colours
             player_first_names = _player_first_names(raw_players, clubs, uid_map)
-            del raw_players
             managed_uid = leagues.managed_uid
             managed_id = uid_map.get(managed_uid) if managed_uid is not None else None
             notes += leagues.notes
@@ -860,6 +971,22 @@ class FmsaveDataSource:
                 leagues.fixture_seasons,
                 rules,
             )
+            # agent_manager is optional; a missing or incomplete read must leave
+            # already stored agents intact independently of journalists and contacts.
+            agent_media: tuple[MediaRecord, ...] = ()
+            agents_read = False
+            if "agent_manager" in getattr(info, "section_schemas", {}):
+                try:
+                    agent_media = read_agents(
+                        save, raw_players, leagues, domestic, managed_id, nations, info.game_date
+                    )
+                    agents_read = True
+                except Exception as exc:  # noqa: BLE001 - optional agent reader
+                    notes.append(
+                        "agents unavailable "
+                        f"({type(exc).__name__}: {exc}); their pictures are left as they were"
+                    )
+            del raw_players
             staff, staff_read, appointment, first_names = _read_staff(
                 save, fmsave, leagues, domestic.club_ids, nations, info.game_date, notes
             )
@@ -951,8 +1078,9 @@ class FmsaveDataSource:
             read_domestic=domestic,
             staff=staff,
             staff_read=staff_read,
-            media=media,
+            media=media + agent_media,
             media_read=media_read,
+            agents_read=agents_read,
             support_contacts_read=support_contacts_read,
             outlets=outlets or (),
             match_conferences=conferences,

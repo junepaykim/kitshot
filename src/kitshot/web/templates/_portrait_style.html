@@ -4,7 +4,7 @@
 {% set staff_model = values["style.staff_model"] %}
 {% set journalist_model = values["style.journalist_model"] %}
 {% set custom_count = (staff_model != "same")|int + (journalist_model != "same")|int %}
-{% set all_targets_on = values["staff.enabled"] and values["media.press_officers"] and values["media.journalists"] %}
+{% set all_targets_on = values["staff.enabled"] and values["media.press_officers"] and values["media.journalists"] and values["media.agents"] %}
 
 {% macro target_hint(key, label) %}
   <p class="portrait-help muted small" data-role-model-target="{{ key }}"{% if values[key] %} hidden{% endif %}>{{ t(label) }}</p>
@@ -15,6 +15,7 @@
   {{ target_hint("media.press_officers", "settings.role_model.press_officers_disabled") }}
   {{ field(fields["style.journalist_model"], errs, compact=basic, as_select=basic) }}
   {{ target_hint("media.journalists", "settings.role_model.journalists_disabled") }}
+  {{ target_hint("media.agents", "settings.role_model.agents_disabled") }}
   <p class="portrait-help muted small" data-role-model-target-note{% if all_targets_on %} hidden{% endif %}>{{ t("settings.role_model.disabled_targets") }}</p>
 {% endmacro %}
 

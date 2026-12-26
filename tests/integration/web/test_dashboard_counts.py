@@ -10,7 +10,7 @@ from dataclasses import replace
 from threading import Event
 
 import pytest
-from factories import MANUAL, NEWGEN, RIVAL, player, snapshot, staff_member
+from factories import MANUAL, MY_CLUB, NEWGEN, RIVAL, media_person, player, snapshot, staff_member
 from support.config import write_config
 from support.web import StubWorker, client_for
 
@@ -40,11 +40,41 @@ def independent_roster(conn, career):
     return {
         **{g: sum(r["group_name"] == g for r in present) for g in "abc"},
         "a_my_club": sum(r["at_my_club"] for r in present if r["group_name"] == "a"),
-        "a_staff": sum(r["is_staff"] for r in present if r["group_name"] == "a"),
+        "a_staff": sum(
+            bool(
+                r["is_staff"]
+                or r["media_role"] in {"player liaison officer", "supporter spokesperson"}
+            )
+            for r in present
+            if r["group_name"] == "a"
+        ),
         "tracked": sum(r["tracked"] for r in present),
         "youth": sum(r["youth_team"] for r in present),
         "pinned": sum(r["pin"] is not None for r in present),
-        "media": sum(r["media_role"] is not None and r["group_name"] is not None for r in present),
+        "media": sum(
+            r["media_role"] in {"journalist", "press officer", "personal assistant"}
+            and r["group_name"] is not None
+            for r in present
+        ),
+        "agents": sum(r["media_role"] == "agent" and r["group_name"] is not None for r in present),
+        "intermediaries": sum(
+            r["media_role"] == "intermediary" and r["group_name"] is not None for r in present
+        ),
+        "a_agents": sum(
+            r["media_role"] in {"agent", "intermediary"} and r["group_name"] == "a" for r in present
+        ),
+        "super_agents": sum(
+            r["media_role"] == "agent"
+            and r["group_name"] is not None
+            and (r["agent_status"] == 2 or r["agent_elite_client_count"] >= 3)
+            for r in present
+        ),
+        "top_intermediaries": sum(
+            r["media_role"] == "intermediary"
+            and r["group_name"] is not None
+            and r["agent_status"] == 3
+            for r in present
+        ),
         "with_photo": len(eligible) - len(missing),
         "without_photo": len(missing),
         "without_photo_picked": sum(
@@ -96,7 +126,7 @@ def compare_dashboard(client, reader, career, monkeypatch, *, review=0):
             reference = client.get(url)
         assert reference.status_code == 200 and reference.context["counts"] == expected
         # Compare the whole page/fragment, including the guide, queue and review badge
-        # as well as all three group-table bodies. Form tokens are app-scoped.
+        # as well as all four group-table bodies. Form tokens are app-scoped.
         assert response.text == reference.text
     return expected
 
@@ -439,3 +469,34 @@ def test_photo_join_identity_is_derived_from_committed_player_columns(config_fil
             pinned["without_photo"] == missing["without_photo"]
             and pinned["without_photo_picked"] == 0
         )
+
+
+def test_dashboard_oracle_distinguishes_agents_from_assistant_and_other_media(
+    config_file, monkeypatch
+):
+    settings = load_settings(defaults_path=config_file)
+    path = settings.paths.db_path
+    roster = replace(
+        snapshot(
+            media=[
+                media_person(2000400010, role="personal assistant", club_id=MY_CLUB),
+                media_person(2000400011, role="press officer", club_id=MY_CLUB),
+                media_person(2000400012, role="journalist"),
+                replace(media_person(2000400013, role="agent"), agent_status=2),
+                replace(media_person(2000400014, role="intermediary"), agent_status=3),
+                media_person(2000400015, role="player liaison officer", club_id=MY_CLUB),
+            ]
+        ),
+        agents_read=True,
+    )
+    with (
+        closing(db.connect(path)) as writer,
+        client_for(config_file, path, token_path=None) as client,
+    ):
+        career = run_sync(writer, roster, settings, save_file="mixed.fm").career.id
+        counts = compare_dashboard(client, writer, career, monkeypatch)
+        assert counts["media"] == 3
+        assert counts["agents"] == 1 and counts["intermediaries"] == 1
+        assert counts["a_agents"] == 2
+        assert counts["super_agents"] == 1 and counts["top_intermediaries"] == 1
+        assert counts["a_staff"] == 1

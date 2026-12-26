@@ -641,7 +641,7 @@ ALTER TABLE jobs ADD COLUMN drafts INTEGER CHECK (drafts IN (1, 2, 3, 4, 8));
 )
 
 
-GOLDEN_SCHEMA = SCHEMA_V39.replace(
+SCHEMA_V40 = SCHEMA_V39.replace(
     "media_role IN ('journalist', 'press officer', 'personal assistant')",
     "media_role IN ('journalist', 'press officer', 'personal assistant',"
     " 'player liaison officer', 'supporter spokesperson')",
@@ -649,4 +649,46 @@ GOLDEN_SCHEMA = SCHEMA_V39.replace(
     "media_role IN ('press officer', 'personal assistant')",
     "media_role IN ('press officer', 'personal assistant',"
     " 'player liaison officer', 'supporter spokesperson')",
+)
+
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V40.replace(
+        "media_role IN ('journalist', 'press officer', 'personal assistant',"
+        " 'player liaison officer', 'supporter spokesperson')",
+        "media_role IN ('journalist', 'press officer', 'personal assistant',"
+        " 'player liaison officer', 'supporter spokesperson', 'agent', 'intermediary')",
+    )
+    + """
+DROP TRIGGER dashboard_player_update;
+ALTER TABLE players ADD COLUMN agent_status INTEGER CHECK (agent_status BETWEEN 0 AND 255);
+ALTER TABLE players ADD COLUMN agent_client_count INTEGER NOT NULL DEFAULT 0 CHECK (agent_client_count >= 0);
+ALTER TABLE players ADD COLUMN agent_elite_client_count INTEGER NOT NULL DEFAULT 0 CHECK (agent_elite_client_count >= 0);
+ALTER TABLE players ADD COLUMN agent_priority_client_count INTEGER NOT NULL DEFAULT 0 CHECK (agent_priority_client_count >= 0);
+ALTER TABLE players ADD COLUMN agent_max_client_ca INTEGER NOT NULL DEFAULT 0 CHECK (agent_max_client_ca BETWEEN 0 AND 200);
+ALTER TABLE players ADD COLUMN agent_my_club_client_count INTEGER NOT NULL DEFAULT 0 CHECK (agent_my_club_client_count >= 0);
+ALTER TABLE players ADD COLUMN agent_my_league_client_count INTEGER NOT NULL DEFAULT 0 CHECK (agent_my_league_client_count >= 0);
+CREATE TRIGGER dashboard_player_update AFTER UPDATE OF present, unique_id, career_id, group_name, at_my_club, is_staff, tracked, pin, youth_team, media_role, in_scope, is_newgen, agent_status, agent_elite_client_count ON players
+WHEN (OLD.present = 1 OR NEW.present = 1) AND (
+    OLD.present IS NOT NEW.present OR
+    OLD.unique_id IS NOT NEW.unique_id OR
+    OLD.career_id IS NOT NEW.career_id OR
+    OLD.group_name IS NOT NEW.group_name OR
+    OLD.at_my_club IS NOT NEW.at_my_club OR
+    OLD.is_staff IS NOT NEW.is_staff OR
+    OLD.tracked IS NOT NEW.tracked OR
+    OLD.pin IS NOT NEW.pin OR
+    OLD.youth_team IS NOT NEW.youth_team OR
+    OLD.media_role IS NOT NEW.media_role OR
+    OLD.in_scope IS NOT NEW.in_scope OR
+    OLD.is_newgen IS NOT NEW.is_newgen OR
+    OLD.agent_status IS NOT NEW.agent_status OR
+    OLD.agent_elite_client_count IS NOT NEW.agent_elite_client_count
+)
+BEGIN
+    INSERT INTO dashboard_revisions(scope, revision) VALUES (NEW.career_id, 1)
+    ON CONFLICT(scope) DO UPDATE SET revision = revision + 1
+    WHERE batch_start IS NULL OR revision = batch_start;
+END;
+"""
 )

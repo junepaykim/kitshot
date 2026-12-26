@@ -15,14 +15,14 @@ the bundled catalog, or the fallback kit."""
 type RGB = tuple[int, int, int]
 
 CROPS = ("face", "bust", "upper", "waist")
-HELD_PROPS = frozenset({"notebook", "microphone", "clipboard", "smartphone"})
+HELD_PROPS = frozenset({"notebook", "microphone", "clipboard", "smartphone", "portfolio"})
 """Handheld wardrobe props that occupy the hands for a shot."""
 BAG_PROPS = frozenset({"messenger bag", "shoulder bag", "satchel"})
 """Carried on a strap: the bag shows from an upper-body crop down."""
 
 _HIDDEN_PROPS = {
     "face": HELD_PROPS | BAG_PROPS | {"wristwatch"},
-    "bust": BAG_PROPS | {"notebook", "clipboard", "wristwatch"},
+    "bust": BAG_PROPS | {"notebook", "clipboard", "portfolio", "wristwatch"},
     "upper": frozenset({"wristwatch"}),
     "waist": frozenset(),
 }
@@ -50,9 +50,14 @@ def validate_crop(crop: str) -> None:
         raise ValueError(f"unknown portrait crop {crop!r}")
 
 
-def prop_visible(prop: str, crop: str) -> bool:
-    """Whether a wardrobe prop fits inside the given crop."""
+def prop_visible(prop: str, crop: str, *, agent: bool = False) -> bool:
+    """Whether a wardrobe prop fits inside the given crop.
+
+    An agent's standing upper-body composition reaches the waist, including the wrists.
+    """
     validate_crop(crop)
+    if agent and crop == "upper" and prop == "wristwatch":
+        return True
     return prop not in _HIDDEN_PROPS[crop]
 
 

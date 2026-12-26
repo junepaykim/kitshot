@@ -22,7 +22,19 @@ transformers = pytest.importorskip("transformers")
 
 from encoding_reference import encode_pair_before_cache
 
-from kitshot.render.renderer import _encode_text, pair_embeddings
+from kitshot.core.man_traits import sample_man_sheet
+from kitshot.core.prompt import Prompt
+from kitshot.core.settings_values import IMAGE_MODELS
+from kitshot.core.shoot import DEFAULT_BACKDROP, MEDIA_ROLE
+from kitshot.core.style import portrait_prompt
+from kitshot.core.traits import sample_sheet
+from kitshot.core.wardrobe import dress, staff_shot_for
+from kitshot.render.renderer import (
+    _aligned_token_chunks,
+    _content_ids,
+    _encode_text,
+    pair_embeddings,
+)
 
 BOS, EOS = 997, 998
 
@@ -173,6 +185,127 @@ def test_paired_encoding_uses_the_planned_rows_and_pools_only_the_first_chunk(
     assert torch.equal(negative, expected_negative)
     assert torch.equal(positive_pool, expected_positive_pool)
     assert torch.equal(negative_pool, expected_negative_pool)
+
+
+def _agent_prompt(
+    model: str, gender: str, framing: str, prop: str = "portfolio", face_realism: str = "standard"
+) -> Prompt:
+    sheet = sample_sheet("agent encoding", 25, 1, fm_skin_tone=16)
+    man = sample_man_sheet("agent encoding", 25, 1, fm_skin_tone=16) if gender == "man" else None
+    outfit = dress(None, "agent", "double-breasted suit", prop, tone="charcoal")
+    shot = staff_shot_for(outfit, sheet.base_seed, 1, framing=framing, role=MEDIA_ROLE, model=model)
+    prompt = portrait_prompt(
+        model,
+        gender,
+        sheet=sheet,
+        man=man,
+        wording="W10",
+        age=55,
+        wear=outfit,
+        pose=shot,
+        backdrop=DEFAULT_BACKDROP,
+        framing=framing,
+        face_realism=face_realism,
+    )
+    assert prompt is not None
+    return prompt
+
+
+@pytest.mark.parametrize("model", ["realvis", "animagine"])
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("framing", ["face", "varied"])
+def test_agent_prompt_encoding_gives_the_pair_bit_for_bit(
+    model: str, gender: str, framing: str
+) -> None:
+    pipe = _pipe()
+    prompt = _agent_prompt(model, gender, framing)
+    with torch.no_grad():
+        expected = encode_pair_before_cache(pipe, prompt.positive, prompt.negative)
+        pos, neg, empty = (
+            _encode_text(pipe, text) for text in (prompt.positive, prompt.negative, "")
+        )
+        actual = pair_embeddings(pos, neg, empty)
+    for got, ref in zip(actual, expected, strict=True):
+        if isinstance(ref, int):
+            assert got == ref
+        else:
+            assert torch.equal(got, ref)
+
+
+@pytest.mark.parametrize(
+    ("model", "face_realism"),
+    [("realvis", "standard"), ("realvis", "realistic"), ("animagine", "standard")],
+)
+def test_agent_sdxl_first_chunk_with_cached_clip(model: str, face_realism: str) -> None:
+    hub = pytest.importorskip("huggingface_hub")
+    repo = IMAGE_MODELS[model].repo
+    tokenizers = []
+    for folder in ("tokenizer", "tokenizer_2"):
+        config = hub.try_to_load_from_cache(repo, f"{folder}/tokenizer_config.json")
+        if not isinstance(config, str):
+            pytest.skip(f"{model} {folder} is unavailable in the local Hugging Face cache")
+        tokenizers.append(
+            transformers.CLIPTokenizer.from_pretrained(
+                str(Path(config).parent), local_files_only=True
+            )
+        )
+    pipe = SimpleNamespace(tokenizer=tokenizers[0], tokenizer_2=tokenizers[1])
+    for gender in ("man", "woman"):
+        for framing in ("face", "varied"):
+            for prop in ("smartphone", "wristwatch", "portfolio"):
+                prompt = _agent_prompt(model, gender, framing, prop, face_realism)
+                negative_chunks = _aligned_token_chunks(pipe, prompt.negative)
+                positive_chunks = _aligned_token_chunks(pipe, prompt.positive)
+                if model == "realvis":
+                    safety_marker = "sportswear"
+                    if framing == "face":
+                        positive_marker = "fully clothed"
+                    elif prop == "portfolio":
+                        positive_marker = (
+                            "portfolio case against his chest."
+                            if gender == "man"
+                            else "portfolio case against her chest."
+                        )
+                    elif prop == "smartphone":
+                        positive_marker = "smartphone at chest height."
+                    else:
+                        positive_marker = "wristwatch is clearly visible at chest height."
+                else:
+                    safety_marker = "nude"
+                    positive_marker = (
+                        "sports talent agent"
+                        if framing == "face"
+                        else {
+                            "smartphone": "smartphone",
+                            "wristwatch": "wristwatch",
+                            "portfolio": "leather portfolio",
+                        }[prop]
+                    )
+                safety_prefix, marker, _ = prompt.negative.partition(safety_marker)
+                assert marker
+                safety_prefix += marker
+                positive_prefix, marker, _ = prompt.positive.partition(positive_marker)
+                assert marker
+                positive_prefix += marker
+                for tokenizer, negative, positive in zip(
+                    tokenizers, negative_chunks, positive_chunks, strict=True
+                ):
+                    required = _content_ids(tokenizer, safety_prefix)
+                    assert negative[0][: len(required)] == required, (
+                        model,
+                        gender,
+                        framing,
+                        safety_prefix,
+                    )
+                    assert len(negative) <= 2
+                    required = _content_ids(tokenizer, positive_prefix)
+                    assert positive[0][: len(required)] == required, (
+                        model,
+                        gender,
+                        framing,
+                        positive_prefix,
+                    )
+                    assert all(len(chunk) <= 75 for chunk in (*negative, *positive))
 
 
 def test_realism_photo_clothing_stays_in_actual_first_clip_chunk() -> None:

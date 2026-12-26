@@ -29,7 +29,7 @@ from kitshot.core.hair_catalog import (
     legacy_ornament,
 )
 from kitshot.core.kit_values import HELD_PROPS, Kit, join_and
-from kitshot.core.records import PLAYER_LIAISON_OFFICER, SUPPORTER_SPOKESPERSON
+from kitshot.core.records import AGENT_ROLES, PLAYER_LIAISON_OFFICER, SUPPORTER_SPOKESPERSON
 from kitshot.core.shoot import (
     DEFAULT_BACKDROP,
     LOOKS,
@@ -251,7 +251,8 @@ def resolved_pose(
         return pose
     if isinstance(pose, Pose) and pose.shot is not None:
         return pose.shot
-    if sheet.appearance is None and not compose:
+    agent = isinstance(wear, Outfit) and wear.role in AGENT_ROLES
+    if sheet.appearance is None and not compose and not agent:
         return None  # Replay a caller supplying a legacy pose and sheet.
     mode = sheet.palette_mode or "faithful"
     tuck = hair_reaches_ear(sheet)
@@ -293,8 +294,10 @@ def clothing_tags(wear: Wear, shot: ResolvedShot | None, *, headshot: bool = Fal
         return wear.words(headshot=headshot)
     if isinstance(wear, Outfit):
         clothes = wear.words(crop=shot.crop)
-        if not wear.custom and wear.prop in HELD_PROPS:
-            # The shot owns the hand action and its single visible prop.
+        if not wear.custom and (
+            wear.prop in HELD_PROPS or wear.role in AGENT_ROLES and wear.prop == "wristwatch"
+        ):
+            # The shot owns the hand action and the agent's visible wristwatch.
             clothes = clothes.removesuffix(", " + PROPS[wear.prop].words)
         return clothes
     return wear.words(crop=shot.crop, gesture=shot.gesture)
@@ -574,6 +577,7 @@ ROLE_NOUNS = {
     "doctor": "club doctor",
     "medical": "sports physiotherapist",
     "journalist": "sports journalist",
+    **dict.fromkeys(AGENT_ROLES, "sports talent agent"),
     "press officer": "soccer club press officer",
     "personal assistant": "personal assistant to a soccer club manager",
     PLAYER_LIAISON_OFFICER: "player liaison officer at a soccer club",
@@ -593,10 +597,10 @@ def role_words(wear: Wear) -> str:
     return ATHLETE_NOUN
 
 
-def shot_tag_parts(shot: ResolvedShot) -> tuple[str, str]:
+def shot_tag_parts(shot: ResolvedShot, *, include_prop: bool = True) -> tuple[str, str]:
     """Place the crop ahead of identity and longer posture/gesture clauses after it."""
     crop_terms = 2 if shot.crop in ("face", "bust") else 1
-    parts = shot.tag_words().split(", ", crop_terms)
+    parts = shot.tag_words(include_prop=include_prop).split(", ", crop_terms)
     return _join(*parts[:-1]), parts[-1]
 
 
@@ -649,8 +653,9 @@ def build_prompt(
         my_club=my_club,
     )
     headshot = shot.crop == "face" if shot else framing == "face"
+    agent = isinstance(wear, Outfit) and wear.role in AGENT_ROLES
     if shot:
-        frame_words, posture = shot_tag_parts(shot)
+        frame_words, posture = shot_tag_parts(shot, include_prop=not agent)
         if headshot:
             frame_words = _join(frame_words, "centered composition")
     else:
@@ -705,8 +710,9 @@ def build_prompt(
         SUBJECT,
         age.text,
         frame_words,
-        # Role nouns name football/staff, which Danbooru tags read as other things.
-        role_words(wear) if shot and photo else "",
+        # Football/staff role nouns can be misread by Danbooru; agents use a neutral noun.
+        role_words(wear) if shot and (photo or agent) else "",
+        shot.prop_tag_words(agent=True) if shot and agent else "",
         look,
         clothing_tags(wear, shot, headshot=headshot),
         posture,

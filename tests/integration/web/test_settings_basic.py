@@ -58,7 +58,7 @@ def test_basic_holds_who_quality_and_when_and_advanced_holds_everything(
     assert checked(page, "reach") == ["default"] and checked(page, "quality") == ["high"]
     for key in (
         "staff.enabled", "staff.include_human_manager", "media.journalists",
-        "media.press_officers", "no_photo.enabled",
+        "media.press_officers", "media.agents", "no_photo.enabled",
         "schedule.generate_while_fm_running", "schedule.auto_groups",
         "notifications.new_pictures",
     ):  # fmt: skip

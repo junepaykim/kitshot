@@ -33,6 +33,7 @@ from kitshot.core.man_prompt import (
 from kitshot.core.man_traits import LOOKS as MAN_LOOKS
 from kitshot.core.man_traits import ManSheet, ManSheetV2, sample_man_sheet
 from kitshot.core.prompt import CONTENT_NEGATIVE, CONTENT_POSITIVE, QUALITY, content_terms
+from kitshot.core.records import AGENT_ROLES
 from kitshot.core.settings_values import MyClubSettings
 from kitshot.core.shoot import LOOKS as KIT_LOOKS
 from kitshot.core.shoot import Backdrop, KitLook, Pose, ResolvedShot
@@ -138,7 +139,11 @@ def test_who_he_is_follows_the_wear() -> None:
     for role in ROLES:
         look = next(iter(ROLES[role].looks))
         p = photo_prompt(SHEET, 40, dress(HOME, role, look))
-        assert f"{ROLE_WORDS[role]}, head and shoulders" in p.positive
+        if role in AGENT_ROLES:
+            assert f"{ROLE_WORDS[role]}, centred." in p.positive
+            assert "head and shoulders" in p.positive
+        else:
+            assert f"{ROLE_WORDS[role]}, head and shoulders" in p.positive
 
 
 def test_shirts_in_words() -> None:

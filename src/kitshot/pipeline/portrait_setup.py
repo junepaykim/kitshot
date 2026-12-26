@@ -18,7 +18,7 @@ from kitshot.core.face_structure import (
     structure_tags,
 )
 from kitshot.core.job_records import Career, Job
-from kitshot.core.kit_values import HELD_PROPS, Kit, KitSource, KitTable, prop_visible
+from kitshot.core.kit_values import HELD_PROPS, Kit, KitSource, KitTable
 from kitshot.core.man_prompt import grey_hair_override
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.manager_studio import StudioSettings
@@ -37,7 +37,7 @@ from kitshot.core.prompt import (
     hair_structure_words,
     skin_tags,
 )
-from kitshot.core.records import HUMAN_MANAGER_JOB, is_first_team_manager
+from kitshot.core.records import AGENT_ROLES, HUMAN_MANAGER_JOB, is_first_team_manager
 from kitshot.core.settings_values import (
     IMAGE_MODELS,
     RENDER_SIZES,
@@ -514,16 +514,24 @@ def setup_portrait(
         banned_traits=settings.my_club.banned_traits if job.at_my_club else (),
     )
     if job.staff or job.media_role:
-        home, source = kits.kit_for(job.target_club_id, False)
+        agent = job.media_role in AGENT_ROLES
+        outfit_home, source = (
+            (None, "fallback") if agent else kits.kit_for(job.target_club_id, False)
+        )
         manager = job.staff and is_first_team_manager(job.staff_job)
-        outfit_args = (home, job.media_role or job.staff_job, job.age, sheet.base_seed, version)
-        outfit = outfit_for(*outfit_args, previous=previous)
+        outfit_args = (
+            outfit_home,
+            job.media_role or job.staff_job,
+            job.age,
+            sheet.base_seed,
+            version,
+        )
+        outfit = outfit_for(*outfit_args, previous=previous, group=job.group)
         requested_prop = outfit.prop
-        # Journalists and club contacts share the same shot.
         role = shot_role(outfit.role, manager=manager)
         crop = shot_crop(sheet.base_seed, version, framing=framing, role=role)
-        if framing == "varied" and not prop_visible(requested_prop, crop):
-            outfit = outfit_for(*outfit_args, previous=previous, crop=crop)
+        if (framing == "varied" or agent) and not outfit.prop_visible(crop):
+            outfit = outfit_for(*outfit_args, previous=previous, crop=crop, group=job.group)
         shot = staff_shot_for(
             outfit,
             sheet.base_seed,
@@ -535,22 +543,24 @@ def setup_portrait(
             wearing_glasses=glasses,
             model=model_key,
         )
+        pose = shot.to_pose()
         if framing == "face":
             pose = (
                 media_pose(outfit, sheet.base_seed, version)
                 if job.media_role or manager
                 else pick_pose(sheet.base_seed, version)
             )
-            return Setup(
-                outfit, pose, DEFAULT_BACKDROP, source, shot, requested_prop=requested_prop
-            )
+            if not agent:
+                return Setup(
+                    outfit, pose, DEFAULT_BACKDROP, source, shot, requested_prop=requested_prop
+                )
         hair_colour = shoot_hair(sheet, man, job.age)
         media = role == MEDIA_ROLE
-        # Media avoid only the colours their clothes show: a journalist wears no club colour.
-        clothes = outfit.backdrop_families() if media else clothes_families(home)
+        # Media avoid only the colours their clothes show, including agents' off-club palette.
+        clothes = outfit.backdrop_families() if media else clothes_families(outfit_home)
         avoid = clothes | hair_avoid_families(hair_colour, sheet, man, age=job.age)
-        backdrop = pick_backdrop(sheet.base_seed, version, avoid, media=media)
-        return Setup(outfit, shot.to_pose(), backdrop, source, shot, requested_prop=requested_prop)
+        backdrop = pick_backdrop(sheet.base_seed, version, avoid, media=media, agent=agent)
+        return Setup(outfit, pose, backdrop, source, shot, requested_prop=requested_prop)
     kit, source = kits.kit_for(job.target_club_id, job.goalkeeper)
     home: Kit = kit
     if job.goalkeeper:

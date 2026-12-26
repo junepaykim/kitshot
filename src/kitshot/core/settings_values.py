@@ -376,12 +376,14 @@ class OutfitSettings:
 
 @dataclass(frozen=True, slots=True)
 class MediaSettings:
-    """Journalists and press officers, drawn once at group B."""
+    """Automatic portraits for journalists, press officers, agents and intermediaries."""
 
     journalists: bool
     """Journalists from my club's country are drawn without a request."""
     press_officers: bool
     """My club's press officers are drawn without a request."""
+    agents: bool = True
+    """Agents and intermediaries are drawn once, at group A or B quality."""
 
 
 @dataclass(frozen=True, slots=True)

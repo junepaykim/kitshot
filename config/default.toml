@@ -179,6 +179,9 @@ seasonal = false
 # and tracked like any group A person, so re-drawn when their age wording changes.
 journalists = true
 press_officers = true
+# Agents and intermediaries get one off-club portrait. Super-agents and top intermediaries
+# are Detailed, the rest Standard. The scope filters by their clients.
+agents = true
 
 [no_photo]
 # Pre-existing players with no photo in FM27 (a silhouette) are picked like newgens: the

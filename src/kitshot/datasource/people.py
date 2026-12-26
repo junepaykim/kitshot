@@ -1,4 +1,4 @@
-"""Save readers for gender, journalists and club contacts.
+"""Save readers for gender, journalists, agents and club contacts.
 
 Experimental readers over the decompressed game database (`game_db`) of an FM27 save, found by
 reading copies of three careers' saves. See the journalist and press officer reader notes:
@@ -52,6 +52,11 @@ MISSING = 0xFFFFFFFF
 NAME_ROW_BYTES = 12
 FLAGS_OFFSET_IN_ROW = 8
 FEMALE_NAME_FLAG = 0x04
+
+AGENT_TYPE = 18
+AGENT_UID_FLOOR = 2_000_000_000
+# Both observed type-18 blocks follow type-4 records and precede type-6 journalists.
+_BEFORE_AGENTS_TYPE = 4
 
 JOURNALIST_TYPE = 6
 JOURNALIST_HEADER_BYTES = 8
@@ -134,7 +139,7 @@ def female_by_text(
 
 @dataclass(frozen=True, slots=True)
 class PersonRecord:
-    """A journalist's or club person's record, as stored."""
+    """A journalist's, agent's or club person's record, as stored."""
 
     unique_id: int
     person_type: int
@@ -160,12 +165,214 @@ class PersonRecord:
         the in-game UID and portrait resource lookup also confirmed +1 for both support
         contacts. The offset is still inferred for the personal assistant.
         """
-        if self.person_type == JOURNALIST_TYPE or (
+        # FEAT-032: agents use the next UID by analogy with the adjacent type-6 and
+        # type-8 blocks. AC5 must verify +1 versus +0 and live numeric/r- portrait lookup.
+        if self.person_type in (JOURNALIST_TYPE, AGENT_TYPE) or (
             self.person_type == CLUB_PERSON_TYPE
             and (self.role in _SUPPORT_TRIO_ROLES or self.role == PERSONAL_ASSISTANT_ROLE)
         ):
             return self.unique_id + 1
         return self.unique_id
+
+
+@dataclass(frozen=True, slots=True)
+class AgentRecord:
+    person: PersonRecord
+    status: int
+    clients1: tuple[int, ...]
+    """Current client refs, stored as player pindex plus one."""
+    history: tuple[tuple[int, int], ...]
+    """Past client records as (packed date, player UID) pairs."""
+    intermediary: bool
+
+
+def agent_manager_refs(manager: bytes) -> frozenset[int] | None:
+    """The agent_manager section identifies intermediaries by local ID plus one."""
+    if len(manager) < 12:
+        return None
+    count = U32.unpack_from(manager, 8)[0]
+    end = 12 + count * 4
+    # The checked schema has a final zero word; also accept the counted list on its own.
+    if end > len(manager) or manager[end:] not in (b"", bytes(4)):
+        return None
+    refs = frozenset(r[0] for r in struct.iter_unpack("<I", manager[12:end]))
+    if len(refs) != count or 0 in refs or MISSING in refs:
+        return None
+    return refs
+
+
+def _agent_at(
+    db: bytes,
+    pos: int,
+    end: int,
+    intermediary_refs: frozenset[int],
+    *,
+    first_names: int,
+    surnames: int,
+    common_names: int,
+    latest_year: int,
+) -> AgentRecord | None:
+    """Read one candidate, bounded by the next consecutive person header.
+
+    After the common type-18 header, c1 client refs are u32 and c2 history rows
+    are pairs of u32. The variable tail after the personality includes further data
+    we need not interpret.
+    """
+    if end - pos < 37 + 19 + PERSONALITY_OFFSET + PERSONALITY_BYTES:
+        return None
+    local, uid, copy = struct.unpack_from("<III", db, pos)
+    if db[pos + 12] != AGENT_TYPE or uid != copy or not AGENT_UID_FLOOR <= uid < 2**31:
+        return None
+    status = db[pos + 13]
+    if status > 3:
+        return None
+    c1 = U32.unpack_from(db, pos + 28)[0]
+    c2_at = pos + 32 + 4 * c1
+    if c2_at + 4 > end:
+        return None
+    c2 = U32.unpack_from(db, c2_at)[0]
+    flag_at = c2_at + 4 + 8 * c2
+    q = flag_at + 1
+    if q + 19 + PERSONALITY_OFFSET + PERSONALITY_BYTES > end or db[flag_at] > 2:
+        return None
+    if db[q + 4] or db[q + 9] or db[q + 14]:
+        return None
+    first, surname, common = (U32.unpack_from(db, q + k)[0] for k in (0, 5, 10))
+    if not (
+        (first < first_names or first == MISSING)
+        and (surname < surnames or surname == MISSING)
+        and (common < common_names or common == MISSING)
+        and (first != MISSING or surname != MISSING)
+    ):
+        return None
+    legal = U32.unpack_from(db, q + 15)[0]
+    birth_at = q + 19 + legal
+    if legal > LEGAL_NAME_MAX or birth_at + PERSONALITY_OFFSET + PERSONALITY_BYTES > end:
+        return None
+    birth = _birth(db, birth_at, latest_year)
+    if birth is None or not all(
+        1 <= b <= 20
+        for b in db[
+            birth_at + PERSONALITY_OFFSET : birth_at + PERSONALITY_OFFSET + PERSONALITY_BYTES
+        ]
+    ):
+        return None
+    clients = tuple(r[0] for r in struct.iter_unpack("<I", db[pos + 32 : c2_at]))
+    history = tuple(struct.iter_unpack("<II", db[c2_at + 4 : flag_at]))
+    intermediary = local + 1 in intermediary_refs
+    if len(set(clients)) != c1 or 0 in clients or MISSING in clients or (intermediary and c1 != 0):
+        return None
+    person = PersonRecord(
+        unique_id=uid,
+        person_type=AGENT_TYPE,
+        first_name_id=first,
+        surname_id=surname,
+        common_name_id=common,
+        birth_date=birth,
+        nation_id=U16.unpack_from(db, birth_at + NATION_OFFSET)[0],
+        club_index=None,
+        role=None,
+        local_id=local,
+        outlet_ref=None,
+        position=pos,
+    )
+    return AgentRecord(person, status, clients, history, intermediary)
+
+
+def _agent_neighbor(db: bytes, pos: int, step: int, start: int) -> int:
+    """The nearest header with the consecutive local and stored UIDs, or -1."""
+    local, uid = struct.unpack_from("<II", db, pos)
+    local += step
+    uid += step
+    if not (0 <= local < MISSING and 0 <= uid < MISSING):
+        return -1
+    needle = struct.pack("<III", local, uid, uid)
+    if step < 0:
+        return db.rfind(needle, start, pos)
+    return db.find(needle, pos + 13)
+
+
+def _agent_chain(
+    db: bytes,
+    anchor: int,
+    refs: frozenset[int],
+    start: int,
+    **sizes: int,
+) -> list[AgentRecord] | None:
+    # First find the start, then parse forward with the next header as the record's
+    # bound. Both known adjacent person types must be present to establish completeness.
+    pos = anchor
+    while (previous := _agent_neighbor(db, pos, -1, start)) >= 0:
+        kind = db[previous + 12]
+        if kind == _BEFORE_AGENTS_TYPE:
+            break
+        if kind != AGENT_TYPE:
+            return None
+        pos = previous
+    if previous < 0:
+        return None
+    rows = []
+    while (following := _agent_neighbor(db, pos, 1, start)) >= 0 and following + 12 < len(db):
+        if (row := _agent_at(db, pos, following, refs, **sizes)) is None:
+            return None
+        rows.append(row)
+        kind = db[following + 12]
+        if kind == JOURNALIST_TYPE:
+            break
+        if kind != AGENT_TYPE:
+            return None
+        pos = following
+    else:
+        return None
+    if {r.person.local_id + 1 for r in rows if r.intermediary} != refs:
+        return None
+    return rows
+
+
+def agents(
+    db: bytes,
+    manager: bytes,
+    *,
+    start: int,
+    first_names: int,
+    surnames: int,
+    common_names: int,
+    latest_year: int,
+) -> list[AgentRecord] | None:
+    """Read a complete type-18 block from a known intermediary reference.
+
+    Both checked saves store the entire generated agent block with consecutive local
+    and stored UIDs, adjacent to other person types. A missing boundary, malformed
+    record or non-reciprocal manager link makes the read incomplete rather than
+    silently dropping agents.
+    """
+    refs = agent_manager_refs(manager)
+    if not refs:
+        return None  # no manager anchor to establish complete membership
+    needle = U32.pack(min(refs) - 1)
+    pos = start - 1
+    found = None
+    while (pos := db.find(needle, pos + 1)) >= 0 and pos + 12 < len(db):
+        if db[pos + 12] != AGENT_TYPE or db[pos + 4 : pos + 8] != db[pos + 8 : pos + 12]:
+            continue
+        uid = U32.unpack_from(db, pos + 4)[0]
+        if not AGENT_UID_FLOOR <= uid < 2**31:
+            continue
+        rows = _agent_chain(
+            db,
+            pos,
+            refs,
+            start,
+            first_names=first_names,
+            surnames=surnames,
+            common_names=common_names,
+            latest_year=latest_year,
+        )
+        if rows is not None:
+            if found is not None:
+                return None  # ambiguous complete blocks
+            found = rows
+    return found
 
 
 def _birth(db: bytes, at: int, latest_year: int) -> date | None:

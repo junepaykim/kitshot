@@ -40,7 +40,12 @@ from kitshot.datasource import custom_kits, kits
 from kitshot.persistence import club_queries, image_checks, photo_index, player_queries, review_seen
 from kitshot.persistence.jobs import QUEUE_ORDER
 from kitshot.persistence.retention import REVIEWABLE_FAILURE_SQL, current_job_sql
-from kitshot.persistence.role_filters import MEDIA_ROLE_FILTER, STAFF_ROLE_FILTER
+from kitshot.persistence.role_filters import (
+    AGENT_ROLE_FILTER,
+    MEDIA_ROLE_FILTER,
+    NON_AGENT_ROLE_FILTER,
+    STAFF_ROLE_FILTER,
+)
 from kitshot.pipeline import manager_portrait
 from kitshot.web.filters import GALLERY_SORTS, GalleryFilter
 
@@ -513,18 +518,24 @@ def gallery_page(
         case "players":
             clauses.append("p.is_staff = 0 AND p.media_role IS NULL")
         case "youth":
-            clauses.append("p.youth_team = 1")
+            clauses.append(f"p.youth_team = 1 AND {NON_AGENT_ROLE_FILTER}")
         case "staff":
             clauses.append(STAFF_ROLE_FILTER)
         case "media":
             clauses.append(MEDIA_ROLE_FILTER)
+        case "agents":
+            clauses.append(AGENT_ROLE_FILTER)
+        case "agent" | "intermediary":
+            clauses.append("p.media_role = ?")
+            args.append(f.role)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     joins = " FROM portraits i LEFT JOIN players p ON p.career_id = ? AND p.unique_id = i.unique_id"
     total = conn.execute(f"{portraits} SELECT COUNT(*){joins}{where}", args).fetchone()[0]
     rows = conn.execute(
         f"{portraits} SELECT i.id, i.unique_id, i.version, COALESCE(i.group_name,p.group_name)"
         " AS group_name, i.created_at, i.master_path, i.digest, p.name,"
-        " p.at_my_club, p.is_staff, p.staff_job, p.media_role, p.local_media, c.name AS club"
+        " p.at_my_club, p.is_staff, p.staff_job, p.media_role, p.local_media,"
+        " p.agent_status, p.agent_elite_client_count, c.name AS club"
         f"{joins} LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
         f"{where} ORDER BY {GALLERY_SORTS[f.sort]} LIMIT ? OFFSET ?",
         (*args, per_page, (f.page - 1) * per_page),

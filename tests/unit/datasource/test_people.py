@@ -14,6 +14,9 @@ from support.people import (
     FEMALE,
     FIRST,
     SIZES,
+    agent,
+    agent_fixture,
+    agent_manager,
     club_person,
     common_at,
     db,
@@ -29,10 +32,13 @@ from support.people import (
 from kitshot.datasource.conference_source import reporter_links
 from kitshot.datasource.fmsave_source import convert_outlets
 from kitshot.datasource.people import (
+    AGENT_TYPE,
     MISSING,
     PERSONAL_ASSISTANT_ROLE,
     PRESS_OFFICER_ROLE,
     PersonRecord,
+    agent_manager_refs,
+    agents,
     club_contacts,
     display_name,
     female_by_text,
@@ -253,3 +259,80 @@ def test_conflicting_records_with_the_same_local_reference_are_unreadable() -> N
     assert (
         resolve_support_contacts(found.support_candidates, manager_contacts(101, 102, 103)) is None
     )
+
+
+def test_agent_records_variable_fields_and_adjacent_people() -> None:
+    data, manager = agent_fixture()
+    found = agents(data, manager, common_names=0, **SIZES)
+    assert found is not None
+    assert [(r.person.unique_id, r.person.game_unique_id) for r in found] == [
+        (2002097909, 2002097910),
+        (2002097910, 2002097911),
+        (2002097911, 2002097912),
+    ]
+    assert [r.person.person_type for r in found] == [AGENT_TYPE] * 3
+    assert [r.status for r in found] == [1, 2, 3]
+    assert [r.intermediary for r in found] == [False, False, True]
+    assert [r.clients1 for r in found] == [(21, 91, 47, 13, 99), (61,), ()]
+    assert [r.history for r in found] == [
+        (),
+        ((2026 << 16 | 18, 2_000_300_100), (2025 << 16 | 300, 37)),
+        (),
+    ]
+    assert [display_name(r.person, first_at, surname_at, common_at) for r in found] == [
+        "Jake Diaz",
+        "Emma Collinson",
+        "Lauren Youngs",
+    ]
+    assert [r.unique_id for r in journalists(data, **SIZES)] == [
+        r.unique_id for r in journalists(db(), **SIZES)
+    ]
+    assert press_officers(data, [12666], **SIZES)[0].unique_id == 2002070999
+    assert media_sources(data, journalists(data, **SIZES)) is not None
+
+
+@pytest.mark.parametrize("defect", ["status", "copy", "c1", "c2", "name", "personality", "last"])
+def test_agent_unreadable_record_invalidates_complete_block(defect: str) -> None:
+    data, manager = agent_fixture()
+    # The middle record has unequal client and historical list lengths.
+    needle = u32(2002097910) * 2 + bytes([AGENT_TYPE])
+    pos = data.index(needle) - 4
+    broken = bytearray(data)
+    if defect == "status":
+        broken[pos + 13] = 9
+    elif defect == "copy":
+        broken[pos + 8] ^= 1
+    elif defect == "c1":
+        broken[pos + 28 : pos + 32] = u32(0xFFFFFFFF)
+    elif defect == "c2":
+        broken[pos + 36 : pos + 40] = u32(0xFFFFFFFF)
+    elif defect == "name":
+        broken[pos + 62] = 255
+    elif defect == "personality":
+        q = pos + 32 + 4 + 4 + 16 + 1
+        broken[q + 19 + 22] = 0
+    else:
+        next_person = u32(2002097912) * 2
+        broken[data.index(next_person) + 8] = 16  # lost the closing boundary
+    assert agents(bytes(broken), manager, common_names=0, **SIZES) is None
+
+
+def test_agent_manager_links_are_reciprocal_and_unique() -> None:
+    data, manager = agent_fixture()
+    assert agent_manager_refs(manager) == {280912}
+    for invalid in (
+        manager[:-5],
+        agent_manager(2002097911, 2002097911),
+        agent_manager(2002097911, 2002097921),
+        agent_manager(2002097910),  # a represented player agent, not a zero-client intermediary
+        b"",
+    ):
+        assert agents(data, invalid, common_names=0, **SIZES) is None
+
+
+def test_agent_valid_looking_bytes_outside_complete_block_do_not_override_anchor() -> None:
+    data, manager = agent_fixture()
+    chance = agent(2002097911, 0, 1)
+    found = agents(chance + bytes(16) + data, manager, common_names=0, **SIZES)
+    assert found is not None and len(found) == 3
+    assert found[-1].person.first_name_id == 2

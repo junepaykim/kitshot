@@ -126,7 +126,7 @@ def test_youth_and_media_are_drawn_by_default():
     d = load()
     assert "youth" not in d
     assert d["cutoffs"]["my_club"]["youth"] == "b"
-    assert d["media"] == {"journalists": True, "press_officers": True}
+    assert d["media"] == {"journalists": True, "press_officers": True, "agents": True}
 
 
 def test_pictures_are_1_by_1_by_default():

@@ -187,7 +187,7 @@ def _reclassify(
         league_stats.refresh_photo_candidates(conn, career.id, settings.facepacks)
     # Enabling starts with the existing picture. Undoing a disable restores the pending look.
     start_outfits = "outfits.seasonal" in keys and settings.outfits.seasonal and not undo
-    if "cutoffs.scope" in keys or "outfits.seasonal" in keys:
+    if any(k in keys for k in ("cutoffs.scope", "outfits.seasonal", "media.agents")):
         # A named career can be drawn from the CLI before its next save sync.
         for (other_id,) in conn.execute("SELECT id FROM careers WHERE id != ?", (career.id,)):
             classify_and_plan(conn, other_id, settings, start_outfits=start_outfits)

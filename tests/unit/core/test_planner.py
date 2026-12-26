@@ -11,6 +11,7 @@ from kitshot.core.planner import (
     TIER_A,
     TIER_A_MY_CLUB,
     TIER_B,
+    TIER_B_AGENT,
     TIER_C,
     Cancel,
     Enqueue,
@@ -502,3 +503,102 @@ def test_portrait_lock_preserves_jobs_already_requested_or_running() -> None:
             plan_player(replace(person, active_job=job(manual=True, kind="reroll", status=status)))
             is None
         )
+
+
+@pytest.mark.parametrize("role", ["agent", "intermediary"])
+@pytest.mark.parametrize("group", [Group.A, Group.B])
+def test_agent_initial_only_even_if_age_group_and_outfit_change(role: str, group: Group) -> None:
+    c = classified(group, False, [Why(role)])
+    person = state(c, media=True, media_role=role, club_id=None, outfit_period="2026:1")
+    first = desired_job(person)
+    assert first is not None
+    assert first.kind == "initial"
+    assert first.group is group
+    assert first.target_outfit is None
+
+    existing = replace(person, image=ImageState(group, None, "W04", "2026:1"))
+    promoted = classified(Group.A, False, [Why("super_agent")])
+    for changed in (
+        replace(existing, age_band="W08"),
+        replace(existing, outfit_period="2027:1"),
+        replace(existing, classification=promoted),
+        replace(existing, classification=promoted, age_band="W08", outfit_period="2027:1"),
+    ):
+        assert desired_job(changed) is None
+        assert plan_player(changed) is None
+
+
+@pytest.mark.parametrize("role", ["agent", "intermediary"])
+def test_agent_toggle_cancels_automatic_queue_and_keeps_manual_intent(role: str) -> None:
+    person = state(
+        NONE,
+        media=True,
+        media_role=role,
+        club_id=None,
+        active_job=job(target_club_id=None, tier=TIER_B_AGENT),
+    )
+    assert plan_player(person) == Cancel(99, 1, "no longer qualifies")
+    for kind in ("redraw", "reroll"):
+        manual = replace(
+            person,
+            image=ImageState(Group.B, None, "W04"),
+            manual_band="W04",
+            active_job=job(kind, Group.A, tier=0, manual=True, target_club_id=None),
+        )
+        assert plan_player(manual) is None
+        assert plan_player(replace(manual, manual_allowed=False)) == Cancel(
+            99, 1, "player no longer eligible"
+        )
+        assert plan_player(replace(manual, custom_portrait=True)) == Cancel(
+            99, 1, "custom portrait"
+        )
+
+
+def test_agent_manual_and_automatic_photo_protection() -> None:
+    person = state(B, media=True, media_role="agent", club_id=None)
+    assert desired_job(person) is not None
+    for blocked in ("automatic_photo_protection", "custom_portrait", "portrait_locked"):
+        assert desired_job(replace(person, **{blocked: True})) is None
+
+
+def test_agent_queue_tiers_and_lexicographic_order() -> None:
+    player_b = queue_position(Group.B, True, None, 1)
+    reporter_b = queue_position(Group.B, False, None, None, media_role="journalist")
+    player_c = queue_position(Group.C, False, None, 200)
+
+    def agent_pos(
+        group: Group, elite: int, priority: int, ca: int, role: str = "agent"
+    ) -> tuple[int, float]:
+        return queue_position(
+            group,
+            False,
+            None,
+            None,
+            media_role=role,
+            agent_elite_client_count=elite,
+            agent_priority_client_count=priority,
+            agent_max_client_ca=ca,
+        )
+
+    ranked_b = [
+        agent_pos(Group.B, 0, 3, 1),
+        agent_pos(Group.B, 0, 2, 200),
+        agent_pos(Group.B, 0, 2, 150),
+        agent_pos(Group.B, 0, 0, 0),
+        agent_pos(Group.B, 0, 0, 0, "intermediary"),
+    ]
+    assert ranked_b == sorted(set(ranked_b))
+    assert {tier for tier, _ in ranked_b} == {TIER_B_AGENT}
+    assert player_b < reporter_b < ranked_b[0] < ranked_b[-1] < player_c
+
+    ranked_a = [
+        agent_pos(Group.A, 4, 0, 150),
+        agent_pos(Group.A, 3, 5, 150),
+        agent_pos(Group.A, 3, 5, 149),
+        agent_pos(Group.A, 3, 4, 200),
+        agent_pos(Group.A, 0, 200, 200),
+        agent_pos(Group.A, 0, 0, 0, "intermediary"),
+    ]
+    assert ranked_a == sorted(set(ranked_a))
+    assert {tier for tier, _ in ranked_a} == {TIER_A}
+    assert ranked_a[-1] < player_b

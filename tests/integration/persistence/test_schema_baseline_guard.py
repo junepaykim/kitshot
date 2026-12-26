@@ -20,6 +20,7 @@ from fixtures.db.schema_v20 import (
     SCHEMA_V31,
     SCHEMA_V38,
     SCHEMA_V39,
+    SCHEMA_V40,
     normalized_sql,
 )
 from fixtures.db.v18 import install_v18, populate_v18
@@ -27,7 +28,7 @@ from fixtures.db.v18 import install_v18, populate_v18
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.persistence import club_queries, db
 
-EXPECTED_USER_VERSION = 40
+EXPECTED_USER_VERSION = 41
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -423,10 +424,12 @@ def test_v39_upgrade_preserves_people_portraits_pins_and_dashboard_triggers(tmp_
             "dashboard_revisions",
             "portrait_retention_backfill",
         )
-        selects = {
-            table: f"SELECT {'rowid, ' if table == 'players' else ''}* FROM {table} ORDER BY 1"
-            for table in tables
-        }
+        selects = {}
+        for table in tables:
+            columns = [row[1] for row in old.execute(f"PRAGMA table_info({table})")]
+            if table == "players":
+                columns.insert(0, "rowid")
+            selects[table] = f"SELECT {', '.join(columns)} FROM {table} ORDER BY 1"
         before = {table: old.execute(query).fetchall() for table, query in selects.items()}
         revision = old.execute(
             "SELECT revision FROM dashboard_revisions WHERE scope='1'"
@@ -455,3 +458,108 @@ def test_v39_upgrade_preserves_people_portraits_pins_and_dashboard_triggers(tmp_
             == revision + 2
         )
         assert club_queries.tab_uids(upgraded, 1, "staff") == [201, 202]
+
+
+def test_v40_migration_preserves_rows_roles_portraits_and_queue_tiers(tmp_path):
+    path = tmp_path / "agents.db"
+    with closing(sqlite3.connect(path)) as old:
+        old.row_factory = sqlite3.Row
+        old.executescript(SCHEMA_V40)
+        old.executescript("PRAGMA user_version=40; PRAGMA foreign_keys=ON;")
+        populate_v18(old)
+        old.executescript("""
+            UPDATE players SET rowid=12, pin='b' WHERE unique_id=2000000101;
+            INSERT INTO players (
+                rowid, career_id, unique_id, name, ca, is_newgen, in_scope, at_my_club,
+                in_my_league, in_continental, academy, media_role, is_staff, local_media, pin,
+                outfit_cadence
+            ) VALUES (21, 1, 201, 'Coach', 0, 0, 1, 1, 1, 0, 0, NULL, 1, 0, 'a', 2),
+                     (30, 1, 202, 'Press officer', 0, 0, 1, 0, 0, 0, 0, 'press officer', 0, 1, NULL, 3),
+                     (45, 1, 203, 'Journalist', 0, 0, 1, 0, 0, 0, 0, 'journalist', 0, 1, 'never', 3),
+                     (48, 1, 204, 'Liaison', 0, 0, 1, 0, 0, 0, 0, 'player liaison officer', 0, 1, 'a', 2),
+                     (52, 1, 205, 'Spokesperson', 0, 0, 1, 0, 0, 0, 0, 'supporter spokesperson', 0, 1, 'b', 2),
+                     (56, 1, 206, 'Assistant', 0, 0, 1, 0, 0, 0, 0, 'personal assistant', 0, 1, 'a', 2);
+            INSERT INTO portrait_retention_backfill VALUES (1, 'done', NULL, '{}');
+            INSERT INTO custom_portraits (career_id, unique_id, digest, published, png)
+                VALUES (1, 201, 'synthetic', 1, X'010203');
+            INSERT INTO portrait_locks (career_id, unique_id, image_id, locked_at)
+                VALUES (1, 2000000101, 1, '2026-01-02');
+            INSERT INTO jobs (id,career_id,unique_id,kind,group_name,tier,rank,status,manual,
+                reason,created_at,updated_at,revision,skipped)
+            VALUES (2,1,201,'initial','c',4,-100,'queued',0,'fixture','before','now',2,1),
+                   (3,1,202,'initial','c',4,-90,'running',0,'fixture','before','now',3,0),
+                   (4,1,203,'initial','c',4,-80,'done',0,'fixture','before','now',4,2),
+                   (5,1,204,'redraw','c',0,-70,'queued',1,'fixture','before','now',5,0),
+                   (6,1,205,'initial','b',3,-60,'queued',0,'fixture','before','now',6,0);
+        """)
+        tables = (
+            "careers",
+            "players",
+            "images",
+            "jobs",
+            "traits",
+            "settings",
+            "settings_history",
+            "custom_portraits",
+            "portrait_locks",
+            "dashboard_revisions",
+            "portrait_retention_backfill",
+        )
+        selects = {}
+        for table in tables:
+            columns = [row[1] for row in old.execute(f"PRAGMA table_info({table})")]
+            if table == "players":
+                columns.insert(0, "rowid")
+            selects[table] = f"SELECT {', '.join(columns)} FROM {table} ORDER BY 1"
+        before = {
+            table: [dict(row) for row in old.execute(query)] for table, query in selects.items()
+        }
+        for job in before["jobs"]:
+            if job["group_name"] == "c" and job["tier"] == 4:
+                job["tier"] = 5
+        old.commit()
+
+    with closing(db.connect(path)) as upgraded:
+        assert db.schema_version(upgraded) == EXPECTED_USER_VERSION
+        for table, saved in before.items():
+            assert [dict(row) for row in upgraded.execute(selects[table])] == saved, table
+        assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert [
+            tuple(r)
+            for r in upgraded.execute(
+                "SELECT agent_status,agent_client_count,agent_elite_client_count,"
+                "agent_priority_client_count,agent_max_client_ca,agent_my_club_client_count,"
+                "agent_my_league_client_count FROM players"
+            )
+        ] == [(None, 0, 0, 0, 0, 0, 0)] * 7
+        upgraded.execute("""
+            INSERT INTO players (
+                career_id,unique_id,name,ca,is_newgen,in_scope,at_my_club,in_my_league,
+                in_continental,academy,media_role,agent_status,agent_client_count,
+                agent_elite_client_count,agent_priority_client_count,agent_max_client_ca,
+                agent_my_club_client_count,agent_my_league_client_count
+            ) VALUES (1,701,'Agent',0,0,1,0,0,0,0,'agent',2,8,3,5,175,1,2),
+                     (1,702,'Intermediary',0,0,1,0,0,0,0,'intermediary',3,0,0,0,0,0,0);
+        """)
+        assert tuple(
+            upgraded.execute(
+                "SELECT agent_status,agent_client_count,agent_elite_client_count,"
+                "agent_priority_client_count,agent_max_client_ca,agent_my_club_client_count,"
+                "agent_my_league_client_count FROM players WHERE unique_id=701"
+            ).fetchone()
+        ) == (2, 8, 3, 5, 175, 1, 2)
+        for field, value in (
+            ("media_role", "'unknown'"),
+            ("agent_status", 256),
+            ("agent_client_count", -1),
+            ("agent_elite_client_count", -1),
+            ("agent_max_client_ca", 201),
+            ("agent_priority_client_count", -1),
+            ("agent_my_club_client_count", -1),
+            ("agent_my_league_client_count", -1),
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+                upgraded.execute(f"UPDATE players SET {field}={value} WHERE unique_id=701")
+        assert db.migrate(upgraded) == db.LATEST_VERSION
+        assert upgraded.execute("SELECT tier FROM jobs WHERE id=2").fetchone()[0] == 5

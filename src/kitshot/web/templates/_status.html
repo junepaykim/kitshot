@@ -123,6 +123,9 @@
       <table class="kv">
         <tr><th>{{ t("dash.sync.save") }}</th><td>{{ last_sync.save_file }}</td></tr>
         <tr><th>{{ t("dash.sync.when") }}</th><td><time datetime="{{ last_sync.finished_at or last_sync.started_at }}">{{ (last_sync.finished_at or last_sync.started_at)[:16]|replace("T", " ") }}</time></td></tr>
+        {% if last_sync.counts.agents is defined %}
+        <tr><th>{{ t("dash.sync.agent_roster") }}</th><td>{{ t("dash.sync.agent_roster_value", agents=last_sync.counts.agents, intermediaries=last_sync.counts.intermediaries) }}</td></tr>
+        {% endif %}
       </table>
     {% else %}
       <p class="muted">{{ t("dash.sync.never") }}</p>
@@ -158,6 +161,10 @@
         <tr><th>{{ grp("a") }}</th><td><a href="/players?group=a">{{ counts.a|num }}</a> <span class="muted">({{ t("dash.counts.my_club", count=counts.a_my_club) }}{% if counts.a_staff %}{{ t("dash.counts.staff", count=counts.a_staff) }}{% endif %})</span></td></tr>
         <tr><th>{{ grp("b") }}</th><td><a href="/players?group=b">{{ counts.b|num }}</a>{% if counts.youth or counts.media %} <span class="muted">({% if counts.youth %}{{ t("dash.counts.youth", count=counts.youth) }}{% endif %}{% if counts.youth and counts.media %}, {% endif %}{% if counts.media %}{{ t("dash.counts.media", count=counts.media) }}{% endif %})</span>{% endif %}</td></tr>
         <tr><th>{{ grp("c") }}</th><td><a href="/players?group=c">{{ counts.c|num }}</a></td></tr>
+        </tbody>
+        <tbody>
+        <tr><th>{{ t("dash.counts.agents") }}</th><td><a href="/players?role=agent&amp;group=grouped">{{ counts.agents|default(0)|num }}</a>{% if counts.super_agents %} <span class="muted">({{ t("dash.counts.super_agents", count=counts.super_agents) }})</span>{% endif %}</td></tr>
+        <tr><th>{{ t("dash.counts.intermediaries") }}</th><td><a href="/players?role=intermediary&amp;group=grouped">{{ counts.intermediaries|default(0)|num }}</a>{% if counts.top_intermediaries %} <span class="muted">({{ t("dash.counts.top_intermediaries", count=counts.top_intermediaries) }})</span>{% endif %}</td></tr>
         </tbody>
         <tbody>
         <tr><th><span class="term" tabindex="0" data-tip="{{ tr('term.tracked') }}">{{ t("dash.counts.tracked") }}</span></th><td><a href="/players?group=tracked">{{ counts.tracked|num }}</a></td></tr>

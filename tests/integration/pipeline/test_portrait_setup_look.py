@@ -20,6 +20,7 @@ from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.core.shoot import (
+    AGENT_BACKDROP_WEIGHTS,
     DEFAULT_BACKDROP,
     MEDIA_BACKDROP_WEIGHTS,
     MEDIA_ROLE,
@@ -723,3 +724,63 @@ def test_a_club_press_officer_or_assistant_takes_the_media_shot(
         assert setup.shot.role == MEDIA_ROLE and setup.shot.crop == "upper"
         assert setup.shot.orientation != "look_back"
         assert setup.backdrop == _expected_backdrop(setup, SHEET, version, set())
+
+
+@pytest.mark.parametrize("model", ["animagine", "realvis", "zimage_turbo"])
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("framing", ["face", "varied"])
+@pytest.mark.parametrize(("role", "group", "age"), [("agent", "a", 54), ("intermediary", "b", 35)])
+def test_agent_preparation_is_off_club_and_uses_media_style(
+    conn, settings, tmp_path, monkeypatch, model, gender, framing, role, group, age
+):
+    def no_kit(*args, **kwargs):
+        raise AssertionError("agents must not read club kit colours")
+
+    monkeypatch.setattr(KitTable, "kit_for", no_kit)
+    current = replace(
+        settings,
+        style=replace(
+            settings.style,
+            model="realvis" if model != "realvis" else "animagine",
+            staff_model="animagine",
+            journalist_model=model,
+            player_gender="female" if gender == "man" else "male",
+            staff_gender="male" if gender == "man" else "female",
+            framing=framing,
+            face_realism="realistic",
+        ),
+    )
+    job = replace(
+        JOB,
+        media_role=role,
+        group=group,
+        age=age,
+        target_band=None,
+        at_my_club=False,
+        target_club_id=None,
+        staff=False,
+        staff_job=None,
+        reserved_portrait_version=7,
+    )
+    assert job.portrait_gender(current.style) == gender
+    prepared = prepare_portrait(
+        current, KITS, CAREER, ImageStore(conn, tmp_path, CAREER), job, SHEET, MAN, gender
+    )
+    assert prepared.model_key == model and prepared.gender == gender
+    assert prepared.face_realism == "realistic"
+    assert prepared.setup.shot.role == MEDIA_ROLE
+    crop = "upper" if framing == "varied" else "face"
+    assert prepared.setup.shot.crop == crop
+    outfit = prepared.setup.wear
+    assert isinstance(outfit, Outfit) and outfit.role == role and outfit.home is None
+    assert not outfit.press_pass and outfit.prop_visible(crop)
+    assert outfit == outfit_for(None, role, age, SHEET.base_seed, 7, crop=crop, group=group)
+    assert (
+        prepared.setup.requested_prop
+        == outfit_for(None, role, age, SHEET.base_seed, 7, group=group).prop
+    )
+    assert set(prepared.setup.backdrop.colours) <= set(AGENT_BACKDROP_WEIGHTS)
+    assert prepared.prompt is not None
+    words = prepared.prompt.positive.lower()
+    assert "sports talent agent" in words
+    assert "team id" not in words and "lanyard" not in words and "press pass" not in words

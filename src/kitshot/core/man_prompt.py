@@ -14,7 +14,7 @@ from kitshot.core.face_structure import (
     structure_sentence,
     structure_tags,
 )
-from kitshot.core.kit_values import COLOURS, Kit, join_and, prop_visible
+from kitshot.core.kit_values import COLOURS, Kit, join_and
 from kitshot.core.man_traits import (
     EXPRESSION,
     EYE_COLOUR,
@@ -55,6 +55,7 @@ from kitshot.core.prompt import (
     shot_tag_parts,
     skin_tags,
 )
+from kitshot.core.records import AGENT_ROLES
 from kitshot.core.settings_values import MyClubSettings
 from kitshot.core.shoot import DEFAULT_BACKDROP, Backdrop, KitLook, Pose, ResolvedShot
 from kitshot.core.swatch import anime_hair_words, skin_key, skin_presentation, skin_shade
@@ -171,13 +172,15 @@ def anime_prompt(
     eyewear = "glasses" if glasses else ""
     content, wear_negative = content_terms(wear)
     headshot = shot.crop == "face" if shot else framing == "face"
+    agent = isinstance(wear, Outfit) and wear.role in AGENT_ROLES
     if shot:
-        # tag_words begins with the crop. Keep the other directions after the face so a
-        # long gesture or held prop cannot push identity out of the first CLIP chunk.
-        crop, posture = shot_tag_parts(shot)
+        # Keep longer directions after the face. Agent props get a short early cue so
+        # they are visible within CLIP's first chunk.
+        crop, posture = shot_tag_parts(shot, include_prop=not agent)
         clauses = (
             crop,
-            role_words(wear) if photo else "",
+            role_words(wear) if photo or agent else "",
+            shot.prop_tag_words(agent=True) if agent else "",
             _join(skin, hair, eyes, brows, facial, eyewear),
             expression,
             "centered composition" if headshot else "",
@@ -337,9 +340,14 @@ def jacket_sentence(kit: Kit) -> str:
     return text
 
 
-def realism_subject(who: str, realism: FaceRealism, *, age: int, headshot: bool) -> str:
-    """Compact team-ID framing and silhouette before the complete clothing sentence."""
-    prefix = "Unretouched team ID headshot" if headshot else "Unretouched team ID"
+def realism_subject(
+    who: str, realism: FaceRealism, *, age: int, headshot: bool, agent: bool = False
+) -> str:
+    """Compact photo framing and silhouette before the complete clothing sentence."""
+    if agent:
+        prefix = "Unretouched studio headshot" if headshot else "Unretouched studio portrait"
+    else:
+        prefix = "Unretouched team ID headshot" if headshot else "Unretouched team ID"
     centred = ", centred" if headshot else ""
     return f"{prefix}: age {age}, {realism_build(realism)} {who}{centred}."
 
@@ -397,6 +405,22 @@ OUTFIT_SENTENCES: dict[str, str] = {
     "lab coat and knit": "a white lab coat over a {tone} sweater and a collared shirt",
     "press trench coat": "a beige trench coat over a {tone} turtleneck sweater",
     "press cardigan": "a {tone} cardigan over a white collared shirt",
+    "double-breasted suit": (
+        "a long-sleeved {tone} double-breasted suit over a white shirt with an open collar and no tie"
+    ),
+    "pinstripe suit": (
+        "a long-sleeved {tone} pinstripe suit over a black shirt with an open collar and no tie"
+    ),
+    "monochrome suit": "a long-sleeved {tone} suit over a black collared shirt",
+    "monochrome turtleneck suit": "a long-sleeved {tone} suit over a black turtleneck sweater",
+    "wool coat": "a long {tone} wool coat over a dark turtleneck sweater",
+    "luxury suede jacket": "a long-sleeved {tone} suede jacket over a cashmere turtleneck sweater",
+    "leather jacket and knit": "a long-sleeved {tone} leather jacket over a dark crewneck sweater",
+    "suede bomber": "a long-sleeved {tone} suede bomber jacket over a dark crewneck sweater",
+    "corduroy jacket": "a long-sleeved {tone} corduroy jacket over a collared shirt",
+    "knitted polo": "a long-sleeved {tone} knitted polo shirt over an undershirt",
+    "zip cardigan": "a long-sleeved {tone} zip-up knit cardigan over a collared shirt",
+    "casual checked blazer": "a long-sleeved {tone} checked blazer over a crewneck sweater",
 }
 """Each wardrobe look (wardrobe.LOOKS) in words: long-sleeved and layered, as the anime words."""
 PROP_SENTENCES: dict[str, str] = {
@@ -409,6 +433,7 @@ PROP_SENTENCES: dict[str, str] = {
     "microphone": "He is holding a microphone.",
     "clipboard": "He is holding a clipboard.",
     "smartphone": "He is holding a smartphone.",
+    "portfolio": "He is holding a leather portfolio.",
     "earpiece": "a small earpiece in one ear",
     "messenger bag": "a messenger bag on a strap across his body",
     "shoulder bag": "a shoulder bag on one shoulder",
@@ -424,24 +449,35 @@ def prop_sentence(prop: str, *, woman: bool = False) -> str:
 
 
 def outfit_sentence(
-    outfit: Outfit, *, headshot: bool = False, woman: bool = False, crop: str | None = None
+    outfit: Outfit,
+    *,
+    headshot: bool = False,
+    woman: bool = False,
+    crop: str | None = None,
+    include_prop: bool = True,
 ) -> str:
     """A staff or media outfit's clothes in words, with a visible worn prop; `woman` words
     the prop for a woman (woman_photo.py)."""
     if outfit.custom:
         return outfit.custom.removesuffix(".")
-    if outfit.home is None:
-        raise ValueError("the outfit does not say which kit's colours dress it")
     home = outfit.home
-    text = OUTFIT_SENTENCES[outfit.look].format(
-        tone=outfit.tone or "",
-        club=_colour(home.shirt[0]),
-        accent=_colour(accent_colour(home)),
-        jacket=jacket_sentence(home),
+    if home is None and outfit.role not in AGENT_ROLES:
+        raise ValueError("the outfit does not say which kit's colours dress it")
+    colours = (
+        {
+            "club": _colour(home.shirt[0]),
+            "accent": _colour(accent_colour(home)),
+            "jacket": jacket_sentence(home),
+        }
+        if home is not None
+        else {}
     )
+    text = OUTFIT_SENTENCES[outfit.look].format(tone=outfit.tone or "", **colours)
     worn = [prop_sentence("lanyard", woman=woman)] if outfit.press_pass else []
-    if outfit.prop not in HELD_PROPS and prop_visible(
-        outfit.prop, crop or ("face" if headshot else "waist")
+    if (
+        include_prop
+        and outfit.prop not in HELD_PROPS
+        and outfit.prop_visible(crop or ("face" if headshot else "waist"))
     ):
         worn.append(prop_sentence(outfit.prop, woman=woman))
     worn = [w for w in worn if w]
@@ -466,7 +502,9 @@ def clothes_sentence(wear: Wear, shot: ResolvedShot, *, woman: bool = False) -> 
     decisions while wording the shirt and its pattern in natural language.
     """
     if isinstance(wear, Outfit):
-        return outfit_sentence(wear, crop=shot.crop, woman=woman)
+        return outfit_sentence(
+            wear, crop=shot.crop, woman=woman, include_prop=wear.role not in AGENT_ROLES
+        )
     words = wear.words(crop=shot.crop, gesture=shot.gesture).split(", ")
     kit = wear if isinstance(wear, Kit) else wear.kit
     pieces = [kit_sentence(wear)]
@@ -585,16 +623,22 @@ def photo_prompt(
     realism_frame = ""
     posture = ""
     legacy_posture = ""
+    agent_prop = ""
+    agent = isinstance(wear, Outfit) and wear.role in AGENT_ROLES
     if shot is not None:
         clothes = clothes_sentence(wear, shot)
-        crop, _, posture = shot.sentence_words("he").partition(". ")
+        crop, _, posture = shot.sentence_words("he", include_prop=not agent).partition(". ")
+        if agent:
+            agent_prop = shot.prop_sentence_words("he", agent=True)
         medium = "photograph" if photo else "illustration"
         if shot.crop == "face":
             subject = f"Professional studio headshot {medium} of {subject}, centred."
         else:
             subject = f"Professional studio {medium} of {subject}."
         if realism.active:
-            subject = realism_subject(who, realism, age=age, headshot=shot.crop == "face")
+            subject = realism_subject(
+                who, realism, age=age, headshot=shot.crop == "face", agent=agent
+            )
             realism_frame = f"{crop}."
         else:
             subject += f" {crop}."
@@ -616,7 +660,7 @@ def photo_prompt(
             if legacy_pose := pose_words(pose):
                 legacy_posture = f"Pose: {legacy_pose}."
     if realism.active and shot is None:
-        subject = realism_subject(who, realism, age=age, headshot=framing == "face")
+        subject = realism_subject(who, realism, age=age, headshot=framing == "face", agent=agent)
         realism_frame = (
             "Head and shoulders, centred, facing the camera and looking into the lens."
             if framing == "face"
@@ -629,6 +673,7 @@ def photo_prompt(
         for p in (
             subject,
             f"He wears {clothes}, {FULLY_CLOTHED}.",
+            agent_prop,
             realism_frame,
             legacy_posture,
             realism_heritage,

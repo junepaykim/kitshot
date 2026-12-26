@@ -179,7 +179,7 @@ def test_every_literal_key_is_in_the_catalog() -> None:
 
 
 def vocabulary_keys() -> list[str]:
-    keys = [f"kind.{k}" for k in JOB_KINDS] + [f"tier.{n}" for n in range(5)]
+    keys = [f"kind.{k}" for k in JOB_KINDS] + [f"tier.{n}" for n in range(6)]
     keys += [f"manager.preset.{p.id}" for p in manager_studio.BUILTIN_PRESETS]
     keys += [f"worker.state.{s}" for s in WORKER_STATES]
     keys += [f"side.{s}" for s in ("available", "deferred", "latest", "failed")]
@@ -207,7 +207,11 @@ def vocabulary_keys() -> list[str]:
     keys += [f"settings.choice.language.{k}" for k in LANGUAGE_CHOICES]
     keys += [f"settings.choice.theme.{k}" for k in THEME_CHOICES]
     keys += [f"settings.choice.model.{k}" for k in MODEL_CHOICES]
-    keys += ["settings.choice.model_override.same", "settings.field_tip.staff_model"]
+    keys += [
+        "settings.choice.model_override.same",
+        "settings.field_tip.staff_model",
+        "settings.field_tip.journalist_model",
+    ]
     keys += [f"model_role.{role}" for role in ("players", "staff", "journalists")]
     keys += [f"settings.choice.gender.{k}" for k in GENDER_CHOICES]
     keys += [f"settings.choice.generation_gender.{k}" for k in GENERATION_GENDERS]
@@ -226,6 +230,10 @@ def vocabulary_keys() -> list[str]:
         "personal assistant",
         "player liaison officer",
         "supporter spokesperson",
+        "agent",
+        "intermediary",
+        "super_agent",
+        "top_intermediary",
     )
     keys += [f"{namespace}.{role}" for namespace in ("tag.media", "gallery.role") for role in roles]
     keys += [f"dash.sync.trigger.{k}" for k in ("poller", "sync now", "command")]
