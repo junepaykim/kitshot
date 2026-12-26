@@ -43,8 +43,12 @@ Read the relevant local guide for focused checks and constraints before editing
 
 ## Tickets
 
-When creating or updating tickets, including status changes as work progresses, follow
-the [`ticket` skill](.agents/skills/ticket/SKILL.md) and [ticket rules](docs/tickets/README.md).
+Follow the [`ticket` skill](.agents/skills/ticket/SKILL.md) and
+[ticket rules](docs/tickets/README.md) when filing, planning, implementing, reviewing
+or moving tickets. A new ticket covers one high-level outcome. Run Waves in order,
+with parallel Worker Tasks inside each Wave. Pass the integrated Deterministic Gate
+before calling any Reviewer. Require Reviewer approval before advancing a Wave and
+an independent final review before the Orchestrator closes the work.
 
 ## Environment and setup
 
