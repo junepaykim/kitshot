@@ -137,7 +137,7 @@ def test_render_and_detail(gpu: tuple[Any, Any]) -> None:
 
 def test_no_reference_and_no_overlong_prompt(gpu: tuple[Any, Any]) -> None:
     """No IP-Adapter for Z-Image: a reference is refused, never silently dropped. A prompt the
-    pipeline would cut at 512 tokens is refused too."""
+    loaded models cannot represent is refused too."""
     from PIL import Image
 
     from kitshot.core.prompt import Prompt
@@ -148,8 +148,9 @@ def test_no_reference_and_no_overlong_prompt(gpu: tuple[Any, Any]) -> None:
     reference = Reference("gpu-test-zimage", Image.new("RGB", (64, 64)), 0.1)
     with pytest.raises(ValueError, match="no reference adapter"):
         renderer.render(_prompt(27), SEED, reference)
-    with pytest.raises(ValueError, match="reads 512"):
-        renderer.prepare([Prompt("football " * 600, "")])
+    with pytest.raises(ValueError, match="Z-Image-Turbo supports"):
+        renderer.prepare([Prompt("football " * 2000, "")])
+    assert renderer.encoder.text_encoder is None
 
 
 def test_group_a_job_keeps_peak_vram_under_8_gib(gpu: tuple[Any, Any]) -> None:
@@ -192,7 +193,14 @@ def test_cached_prompts_draw_bit_for_bit_what_direct_encoding_draws(
 
     renderer, _ = gpu
     prompt = _prompt(31)
-    prompts = [prompt, Prompt("Studio portrait of a footballer wearing a green kit.", "")]
+    prompts = [
+        prompt,
+        Prompt("Studio portrait of a footballer wearing a green kit.", ""),
+        Prompt(
+            prompt.positive + " Fully clothed in a football kit." * 100 + " Blue background.", ""
+        ),
+    ]
+    assert renderer.prompt_tokens(prompts[-1]) > MAX_TOKENS
     assert renderer.prepare(prompts) == len(prompts)
     assert all(renderer.encoded(p) for p in prompts) and renderer.encoder.text_encoder is None
     transformer = renderer.pipe.transformer
@@ -206,7 +214,9 @@ def test_cached_prompts_draw_bit_for_bit_what_direct_encoding_draws(
         with torch.no_grad():
             expected = [
                 kept._encode_prompt(
-                    [p.positive], device=torch.device("cuda"), max_sequence_length=MAX_TOKENS
+                    [p.positive],
+                    device=torch.device("cuda"),
+                    max_sequence_length=max(MAX_TOKENS, renderer.prompt_tokens(p)),
                 )[0]
                 for p in prompts
             ]
@@ -231,3 +241,59 @@ def test_cached_prompts_draw_bit_for_bit_what_direct_encoding_draws(
             generator=torch.Generator("cuda").manual_seed(SEED),
         ).images[0]
     assert image.tobytes() == direct.tobytes()
+
+
+def test_long_mixed_queue_and_detail(gpu: tuple[Any, Any]) -> None:
+    """Real-tokenizer full-length conditioning, fixed seed suffix variants and memory."""
+    import time
+
+    import torch
+
+    from kitshot.core.prompt import Prompt
+
+    renderer, tagger = gpu
+    short = _prompt(35)
+    # Synthetic Korean descriptions of a fully clothed portrait. Keep the
+    # visible change late enough that a 512-token truncation would lose it.
+    description = "단정한 옷차림으로 정면을 바라보는 축구 감독의 자연스러운 모습. "
+    prefix = short.positive
+    while renderer.prompt_tokens(Prompt(prefix, "")) <= 544:
+        prefix += " " + description
+    prompts = [
+        Prompt(prefix + suffix, "")
+        for suffix in (
+            " 배경은 짙은 파란색이다.",
+            " 배경은 밝은 빨간색이다.",
+        )
+    ]
+    lengths = [renderer.prompt_tokens(p) for p in prompts]
+    assert all(512 < length <= 1504 for length in lengths)
+    torch.cuda.reset_peak_memory_stats()
+    started = time.monotonic()
+    assert renderer.prepare([short, *prompts, prompts[0]]) == 3
+    assert renderer.encoder.text_encoder is None
+    embeddings = [renderer._texts.get(p.positive) for p in prompts]
+    assert [embedding.shape[0] for embedding in embeddings] == lengths
+    assert all(embedding.device.type == "cpu" for embedding in embeddings)
+    assert not torch.equal(*embeddings)
+    images = [renderer.render(prompt, SEED) for prompt in prompts]
+    control = renderer.render(short, SEED)
+    detailed = renderer.detail(images[0], prompts[0], SEED, size=(1344, 1728))
+    for image in [*images, control, detailed]:
+        result = _men_check(tagger, image, 35)
+        assert result.rating == "general", result.failures
+        assert not [f for f in result.failures if f.startswith("content")], result.failures
+    assert _difference(*images) > 0
+    print(
+        "long queue:",
+        torch.cuda.get_device_name(),
+        lengths,
+        renderer.memory(),
+        "seconds",
+        round(time.monotonic() - started, 2),
+    )
+    assert renderer.encoder.text_encoder is None
+    assert renderer.pipe.transformer.device.type == "cuda"
+    assert renderer.prepare([_prompt(36)]) == 1
+    assert renderer.render(_prompt(36), SEED).size == control.size
+    assert renderer.encoder.text_encoder is None

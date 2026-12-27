@@ -42,19 +42,21 @@ class Tokenizer:
 
     def __call__(self, text: str | list[str], **kwargs: Any) -> Any:
         if isinstance(text, str):
+            assert kwargs == {"truncation": False}
             ids = torch.tensor(self._ids(text))
             return SimpleNamespace(input_ids=ids if self.single_ids_dim == 1 else ids.unsqueeze(0))
+        width = kwargs["max_length"]
         assert kwargs == {
             "padding": "max_length",
-            "max_length": MAX_TOKENS,
+            "max_length": width,
             "truncation": True,
             "return_tensors": "pt",
         }
-        padded = torch.zeros((len(text), MAX_TOKENS), dtype=torch.long)
+        padded = torch.zeros((len(text), width), dtype=torch.long)
         mask = torch.zeros_like(padded, dtype=self.mask_dtype)
         for i, item in enumerate(text):
-            ids = self._ids(item)[:MAX_TOKENS]
-            start = MAX_TOKENS - len(ids) if self.padding_side == "left" else 0
+            ids = self._ids(item)[:width]
+            start = width - len(ids) if self.padding_side == "left" else 0
             tokens = slice(start, start + len(ids))
             padded[i, tokens] = torch.tensor(ids)
             mask[i, tokens] = 1
@@ -86,6 +88,9 @@ def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
     pipe._encode_prompt = MethodType(diffusers.ZImagePipeline._encode_prompt, pipe)
     r = object.__new__(ZImageRenderer)
     r.encoder = pipe
+    r.pipe = SimpleNamespace(
+        transformer=SimpleNamespace(rope_embedder=SimpleNamespace(axes_lens=[1536, 512, 512]))
+    )
     r._torch = SimpleNamespace(device=lambda _: torch.device("cpu"), bfloat16=torch.bfloat16)
     r._encoder_on_gpu = torch.no_grad
     r._denoiser_offload = DenoiserOffload()
@@ -147,8 +152,44 @@ def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
         # projections, before rotary positions or attention. On CPU the largest
         # embedding difference was 3.73e-9, including the left-padded rows.
         torch.testing.assert_close(actual, ref, rtol=1e-6, atol=1e-7)
-    with pytest.raises(ValueError, match="the prompt is 513 tokens; Z-Image-Turbo reads 512"):
-        r.prepare([Prompt("football " * 511, "")])
+    long_prompts = [
+        Prompt("football " * (tokens - 3) + suffix, "")
+        for tokens, suffix in [
+            (511, "blue"),
+            (513, "blue"),
+            (639, "blue"),
+            (639, "green"),
+            (1504, "blue"),
+        ]
+    ]
+    r._texts.clear()
+    # Independent, untruncated token IDs and direct model forward. Long rows
+    # have no encoder padding; short rows retain the original Diffusers width.
+    with torch.no_grad():
+        references = []
+        for prompt in long_prompts:
+            ids = Tokenizer._ids(f"user {prompt.positive} assistant")
+            width = max(512, len(ids))
+            padding = [0] * (width - len(ids))
+            padded = padding + ids if padding_side == "left" else ids + padding
+            input_ids = torch.tensor([padded])
+            mask = input_ids != 0
+            reference = model(
+                input_ids=input_ids, attention_mask=mask, output_hidden_states=True
+            ).hidden_states[-2][0][mask[0]]
+            references.append(reference)
+    assert r.prepare([*long_prompts, long_prompts[2]]) == len(long_prompts)
+    for prompt, reference in zip(long_prompts, references, strict=True):
+        actual = r._texts.get(prompt.positive)
+        assert actual.shape == reference.shape == (r.prompt_tokens(prompt), 16)
+        assert actual.device.type == "cpu"
+        torch.testing.assert_close(actual, reference, rtol=1e-6, atol=1e-7)
+    assert not torch.equal(references[2], references[3])
+    assert not torch.equal(
+        r._texts.get(long_prompts[2].positive), r._texts.get(long_prompts[3].positive)
+    )
+    with pytest.raises(ValueError, match="supports 1–1504"):
+        r.prepare([Prompt("football " * 1503, "")])
 
 
 def test_realism_photo_prompts_have_headroom_in_cached_qwen_tokenizer() -> None:
