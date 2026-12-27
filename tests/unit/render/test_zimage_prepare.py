@@ -285,6 +285,25 @@ def test_mixed_lengths_duplicates_suffix_and_backoff(renderer: ZImageRenderer) -
     assert renderer.prepare([Prompt("next", "")]) == 1
 
 
+def test_mixed_backoff_splits_trailing_short_group(renderer: ZImageRenderer) -> None:
+    renderer.encoder.max_batch_size = 2
+    long = "word " * 637
+    texts = ["one", "two", "three", "four", long, "five", "six", "seven", "eight", "nine"]
+    assert renderer.prepare(Prompt(text, "") for text in texts) == len(texts)
+    assert renderer.encoder.batches == [
+        texts[:4],
+        texts[:2],
+        texts[2:4],
+        [long],
+        texts[5:7],
+        texts[7:8],
+        texts[8:],
+    ]
+    assert renderer.encoder.widths == [512, 512, 512, 639, 512, 512, 512]
+    assert [renderer._texts.get(text) for text in texts] == [("cpu", text) for text in texts]
+    assert renderer.encoder.trips == 1 and not renderer.encoder.active
+
+
 def test_long_singleton_oom_keeps_prefix_and_allows_next_trip(renderer: ZImageRenderer) -> None:
     long = "word " * 637
     renderer.encoder.fail_text = long

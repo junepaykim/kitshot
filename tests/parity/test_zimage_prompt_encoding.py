@@ -156,6 +156,7 @@ def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
         Prompt("football " * (tokens - 3) + suffix, "")
         for tokens, suffix in [
             (511, "blue"),
+            (512, "blue"),
             (513, "blue"),
             (639, "blue"),
             (639, "green"),
@@ -178,15 +179,15 @@ def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
                 input_ids=input_ids, attention_mask=mask, output_hidden_states=True
             ).hidden_states[-2][0][mask[0]]
             references.append(reference)
-    assert r.prepare([*long_prompts, long_prompts[2]]) == len(long_prompts)
+    assert r.prepare([*long_prompts, long_prompts[3]]) == len(long_prompts)
     for prompt, reference in zip(long_prompts, references, strict=True):
         actual = r._texts.get(prompt.positive)
         assert actual.shape == reference.shape == (r.prompt_tokens(prompt), 16)
         assert actual.device.type == "cpu"
         torch.testing.assert_close(actual, reference, rtol=1e-6, atol=1e-7)
-    assert not torch.equal(references[2], references[3])
+    assert not torch.equal(references[3], references[4])
     assert not torch.equal(
-        r._texts.get(long_prompts[2].positive), r._texts.get(long_prompts[3].positive)
+        r._texts.get(long_prompts[3].positive), r._texts.get(long_prompts[4].positive)
     )
     with pytest.raises(ValueError, match="supports 1–1504"):
         r.prepare([Prompt("football " * 1503, "")])
