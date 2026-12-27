@@ -61,7 +61,9 @@ def test_long_korean_studio_drafts_and_later_redraw(config_file):
     # All state belongs to the temporary test database, with no FM folder configured.
     config = config_file.read_text(encoding="utf-8")
     config_file.write_text(
-        config.replace(f'fm_user_dir = "{config_file.parent / "fm"}"', 'fm_user_dir = ""'),
+        config.replace(
+            f'fm_user_dir = "{(config_file.parent / "fm").as_posix()}"', 'fm_user_dir = ""'
+        ),
         encoding="utf-8",
     )
     path = load_settings(defaults_path=config_file).paths.db_path

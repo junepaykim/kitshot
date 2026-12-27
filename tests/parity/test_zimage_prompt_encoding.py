@@ -153,7 +153,7 @@ def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
         # embedding difference was 3.73e-9, including the left-padded rows.
         torch.testing.assert_close(actual, ref, rtol=1e-6, atol=1e-7)
     long_prompts = [
-        Prompt("football " * (tokens - 3) + suffix, "")
+        Prompt(" ".join([*(f"word{i}" for i in range(tokens - 3)), suffix]), "")
         for tokens, suffix in [
             (511, "blue"),
             (512, "blue"),
@@ -189,8 +189,12 @@ def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
     assert not torch.equal(
         r._texts.get(long_prompts[3].positive), r._texts.get(long_prompts[4].positive)
     )
-    with pytest.raises(ValueError, match="supports 1–1504"):
-        r.prepare([Prompt("football " * 1503, "")])
+    rejected = Prompt("football " * 1503, "")
+    with pytest.raises(
+        ValueError, match="the prompt is 1505 tokens; Z-Image-Turbo supports 1–1504"
+    ):
+        r.prepare([rejected])
+    assert not r.encoded(rejected)
 
 
 def test_realism_photo_prompts_have_headroom_in_cached_qwen_tokenizer() -> None:
