@@ -222,17 +222,24 @@ def _zimage(events: list[str]) -> ZImageRenderer:
                 assert r.encoder.text_encoder is None, "the encoder is still held"
             return super().to(device)
 
-    r.pipe = SimpleNamespace(transformer=Transformer("transformer", events))
+    transformer = Transformer("transformer", events)
+    transformer.rope_embedder = SimpleNamespace(axes_lens=[1536, 512, 512])
+    r.pipe = SimpleNamespace(transformer=transformer)
 
     def load() -> Model:
         events.append("load")
-        return Model("qwen3", events)
+        encoder = Model("qwen3", events)
+        encoder.config = SimpleNamespace(max_position_embeddings=32768)
+        return encoder
 
     r._load_text_encoder = load  # type: ignore[method-assign]
     return r
 
 
-def test_zimage_encoder_is_read_for_a_trip_and_gone_before_the_transformer_returns() -> None:
+@pytest.mark.parametrize("tokens", [1, 639])
+def test_zimage_encoder_is_read_for_a_trip_and_gone_before_the_transformer_returns(
+    tokens: int,
+) -> None:
     events: list[str] = []
     r = _zimage(events)
     seen: list[weakref.ref[Model]] = []
@@ -241,9 +248,12 @@ def test_zimage_encoder_is_read_for_a_trip_and_gone_before_the_transformer_retur
         encoder = r.encoder.text_encoder
         assert encoder is not None
         seen.extend(weakref.ref(encoder) for _ in texts)
-        return [SimpleNamespace(cpu=lambda value=text: f"emb({value})") for text in texts]
+        return [
+            SimpleNamespace(shape=(tokens, 16), cpu=lambda value=text: f"emb({value})")
+            for text in texts
+        ]
 
-    r.prompt_tokens = lambda prompt: 1  # type: ignore[method-assign]
+    r.prompt_tokens = lambda prompt: tokens  # type: ignore[method-assign]
     r._torch.device = str
     r.encoder._encode_prompt = encode
     assert r.prepare([Prompt("p1", ""), Prompt("p2", "")]) == 2
@@ -259,10 +269,34 @@ def test_zimage_encoder_is_read_for_a_trip_and_gone_before_the_transformer_retur
 def test_zimage_encoder_is_let_go_of_when_the_trip_fails() -> None:
     events: list[str] = []
     r = _zimage(events)
-    with pytest.raises(ValueError, match="512"), r._encoder_on_gpu():
-        raise ValueError("the prompt is 600 tokens; Z-Image-Turbo reads 512")
+    r.prompt_tokens = lambda prompt: 1505  # type: ignore[method-assign]
+    with pytest.raises(ValueError, match="supports 1–1504"):
+        r.prepare([Prompt("too long", "")])
     assert r.encoder.text_encoder is None
     assert events[-1] == "transformer to cuda"
+
+
+def test_zimage_long_singleton_oom_releases_encoder_and_restores_transformer() -> None:
+    events: list[str] = []
+    r = _zimage(events)
+    r.prompt_tokens = lambda prompt: 639  # type: ignore[method-assign]
+    r._torch.device = str
+
+    def fail(texts: list[str], **kwargs: Any) -> list[Any]:
+        assert len(texts) == 1 and kwargs["max_sequence_length"] == 639
+        raise RuntimeError("CUDA out of memory")
+
+    r.encoder._encode_prompt = fail
+    prompt = Prompt("long", "")
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        r.prepare([prompt])
+    assert r.encoder.text_encoder is None and not r.encoded(prompt)
+    assert events == ["transformer to cpu", "load", "qwen3 to cuda", "transformer to cuda"]
+    r.encoder._encode_prompt = lambda texts, **kw: [
+        SimpleNamespace(shape=(639, 16), cpu=lambda text=text: text) for text in texts
+    ]
+    assert r.prepare([prompt]) == 1
+    assert r.encoded(prompt) and r.encoder.text_encoder is None
 
 
 @pytest.mark.parametrize("model", ["sdxl", "zimage"])
@@ -280,7 +314,7 @@ def test_cached_retry_restores_denoiser_after_oom(
         renderer.prompt_tokens = lambda prompt: 1
         renderer._torch.device = str
         renderer.encoder._encode_prompt = lambda texts, **kw: [
-            SimpleNamespace(cpu=lambda text=text: text) for text in texts
+            SimpleNamespace(shape=(1, 16), cpu=lambda text=text: text) for text in texts
         ]
         denoiser = renderer.pipe.transformer
 

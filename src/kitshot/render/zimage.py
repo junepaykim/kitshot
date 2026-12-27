@@ -22,7 +22,7 @@ import contextlib
 import gc
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from itertools import islice
+from itertools import groupby, islice
 from typing import TYPE_CHECKING, Any
 
 from kitshot.core.prompt import Prompt
@@ -49,7 +49,9 @@ GUIDANCE = 0.0
 """Distilled without classifier-free guidance: no negative prompt."""
 SAMPLER = "flow_match_euler"
 MAX_TOKENS = 512
-"""The pipeline's limit; it would cut a longer prompt silently, so a longer one is an error."""
+"""Default padded width for short prompts, matching the Diffusers pipeline."""
+CAPTION_PADDING = 32
+"""Z-Image transformer SEQ_MULTI_OF, used before assigning image positions."""
 ENCODE_BATCH_SIZE = 8
 """Bound Qwen3 activation memory during a multi-prompt encoding trip."""
 TEXT_SCOPE = "layers."
@@ -260,7 +262,7 @@ class ZImageRenderer:
             add_generation_prompt=True,
             enable_thinking=True,
         )
-        ids = tokenizer(text).input_ids
+        ids = tokenizer(text, truncation=False).input_ids
         # Tokenizing a single string normally gives a flat list. A tensor can include
         # a singleton batch dimension, which must not disguise an overlong prompt.
         if hasattr(ids, "tolist"):
@@ -269,50 +271,81 @@ class ZImageRenderer:
             (ids,) = ids
         return len(ids)
 
-    def _cache_batch(self, texts: tuple[str, ...]) -> None:
+    def _prompt_limit(self) -> int:
+        """Safe templated length for the loaded encoder and single-image transformer."""
+        # Caption positions begin at 1, rounded up to a multiple of 32 tokens.
+        # The still image uses position padded_caption_length + 1 on axis zero.
+        axis_length = self.pipe.transformer.rope_embedder.axes_lens[0]
+        caption_limit = (axis_length - 2) // CAPTION_PADDING * CAPTION_PADDING
+        return min(caption_limit, self.encoder.text_encoder.config.max_position_embeddings)
+
+    def _cache_batch(self, inputs: tuple[tuple[str, int], ...], width: int) -> None:
         # Diffusers replaces the strings in its input list with their chat templates.
-        # Diffusers pads singles and batches to the same fixed width. Qwen3 uses
-        # arange(width) positions on a fresh forward, including the padding. Each
-        # row's boolean mask hides pad keys and selects the real output tokens.
+        # Its boolean mask hides pad keys and selects the real output tokens.
         embeddings = self.encoder._encode_prompt(
-            list(texts), device=self._torch.device("cuda"), max_sequence_length=MAX_TOKENS
+            [text for text, _ in inputs],
+            device=self._torch.device("cuda"),
+            max_sequence_length=width,
         )
-        for text, embedding in zip(texts, embeddings, strict=True):
+        for (text, tokens), embedding in zip(inputs, embeddings, strict=True):
+            if embedding.shape[0] != tokens:
+                raise RuntimeError(
+                    f"Z-Image-Turbo encoded {embedding.shape[0]} of {tokens} prompt tokens"
+                )
             self._texts.put(text, embedding.cpu())
 
-    def _cache_with_backoff(self, texts: tuple[str, ...]) -> int:
+    def _cache_with_backoff(self, inputs: tuple[tuple[str, int], ...], width: int) -> int:
         """Cache the batch and return the size that fit for the rest of this trip."""
-        size = len(texts)
-        while texts:
-            batch = texts[:size]
+        size = len(inputs)
+        while inputs:
+            batch = inputs[:size]
             try:
-                self._cache_batch(batch)
+                self._cache_batch(batch, width)
             except RuntimeError as exc:
                 if len(batch) == 1 or not is_cuda_oom(exc) or is_fatal(exc):
                     raise
                 oom_message = str(exc)
             else:
-                texts = texts[size:]
+                inputs = inputs[size:]
                 continue
             # The failed forward's traceback must let go of its tensors before the retry.
             collect_freed(self._torch, after_oom=oom_message)
             size = len(batch) // 2
         return size
 
-    def _prepare_batch(self, texts: tuple[str, ...]) -> int:
-        for i, text in enumerate(texts):
-            try:
+    def _cache_validated(self, inputs: list[tuple[str, int]], short_width: int, size: int) -> int:
+        # Keep fixed-width short batches. Long prompts are encoded individually
+        # at their exact length, limiting padded activation and attention memory.
+        for long, group in groupby(inputs, key=lambda item: item[1] > short_width):
+            if long:
+                for text, tokens in group:
+                    self._cache_with_backoff(((text, tokens),), tokens)
+            else:
+                short = tuple(group)
+                while short:
+                    batch = short[:size]
+                    fitted = self._cache_with_backoff(batch, short_width)
+                    short = short[len(batch) :]
+                    if fitted < len(batch):
+                        size = fitted
+        return size
+
+    def _prepare_batch(self, texts: tuple[str, ...], limit: int, size: int) -> int:
+        short_width = min(MAX_TOKENS, limit)
+        inputs: list[tuple[str, int]] = []
+        try:
+            for text in texts:
                 tokens = self.prompt_tokens(Prompt(text, ""))
-                if tokens > MAX_TOKENS:
+                if not 0 < tokens <= limit:
                     raise ValueError(
-                        f"the prompt is {tokens} tokens; Z-Image-Turbo reads {MAX_TOKENS}"
+                        f"the prompt is {tokens} tokens; Z-Image-Turbo supports 1–{limit} tokens"
                     )
-            except Exception:
-                # An invalid queued prompt must still leave its predecessors prepared.
-                if i:
-                    self._cache_with_backoff(texts[:i])
-                raise
-        return self._cache_with_backoff(texts)
+                inputs.append((text, tokens))
+        except Exception:
+            # An invalid queued prompt must still leave its predecessors prepared.
+            self._cache_validated(inputs, short_width, size)
+            raise
+        return self._cache_validated(inputs, short_width, size)
 
     def prepare(self, prompts: Iterable[Prompt]) -> int:
         """Encode every prompt not cached yet, in one trip of the text encoder; returns how
@@ -321,9 +354,10 @@ class ZImageRenderer:
         if todo:
             with self._encoder_on_gpu():
                 remaining = iter(todo)
+                limit = self._prompt_limit()
                 size = ENCODE_BATCH_SIZE
                 while batch := tuple(islice(remaining, size)):
-                    size = self._prepare_batch(batch)
+                    size = self._prepare_batch(batch, limit, size)
         self._denoiser_offload.restore()
         return len(todo)
 
@@ -449,7 +483,7 @@ class ZImageRenderer:
             ),
             "vae": f"{ZIMAGE_REPO}/vae (bfloat16)",
             "vae_tiling": self.vae_tiling,
-            "prompt_encoding": f"Qwen3 chat template, penultimate layer, up to {MAX_TOKENS} tokens",
+            "prompt_encoding": "Qwen3 chat template, full input, penultimate layer, model-aware length limit",
         }
 
     def detail_settings(self) -> dict[str, Any]:
