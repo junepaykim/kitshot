@@ -3,6 +3,7 @@
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -35,6 +36,7 @@ from kitshot.core.shoot import (
 from kitshot.core.traits import pick_pose, sample_sheet
 from kitshot.core.wardrobe import HELD_PROPS, Outfit, media_pose, outfit_for
 from kitshot.persistence.image_store import ImageStore
+from kitshot.pipeline import portrait_setup
 from kitshot.pipeline.portrait_setup import prepare_portrait, setup_portrait
 
 HOME = Kit(shirt=("red",))
@@ -134,6 +136,44 @@ def test_mixed_role_preparation_matches_the_effective_single_model(
     assert record["capabilities"]["model"] == expected
     assert record["mirrored"] == prepared.mirrored()
     assert record["gender"] == gender
+    if expected == "zimage_turbo":
+        assert record["prompt_recipe"] == "legacy_shared_v1"
+    else:
+        assert "prompt_recipe" not in record
+
+
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("facts", [(187, 16, 45), (None, None, None)])
+def test_player_preparation_passes_optional_prompt_facts(
+    conn, settings, tmp_path, monkeypatch, gender, facts
+):
+    settings = replace(settings, style=replace(settings.style, model="zimage_turbo"))
+    height_cm, strength, nation = facts
+    job = replace(
+        JOB,
+        staff=False,
+        staff_job=None,
+        age=29,
+        height_cm=height_cm,
+        strength=strength,
+        nation=nation,
+    )
+    sheet = sample_sheet("club", 7, 1, palette_mode="free", nation=12)
+    man = sample_man_sheet("club", 7, 1, palette_mode="free")
+    builder = Mock(wraps=portrait_setup.portrait_prompt)
+    monkeypatch.setattr(portrait_setup, "portrait_prompt", builder)
+
+    prepared = prepare_portrait(
+        settings, KITS, CAREER, ImageStore(conn, tmp_path, CAREER), job, sheet, man, gender
+    )
+
+    builder.assert_called_once()
+    kwargs = builder.call_args.kwargs
+    assert (kwargs["height_cm"], kwargs["strength"], kwargs["nation"]) == facts
+    assert kwargs["sheet"] is prepared.sheet is sheet
+    assert kwargs["man"] is prepared.man is man
+    assert prepared.prompt is not None and prepared.prompt.negative == ""
+    assert prepared.render_context(settings, job)["prompt_recipe"] == "legacy_shared_v1"
 
 
 @pytest.mark.parametrize("gender", ["man", "woman"])
