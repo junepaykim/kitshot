@@ -208,3 +208,27 @@ def test_the_table_may_use_the_new_patterns() -> None:
     ):
         with pytest.raises(KitError):
             parse_kit("t", bad, goalkeeper=False)
+
+
+@pytest.mark.parametrize(
+    ("styles", "pattern", "accents"),
+    [
+        ([16], "centre-stripe", 1),
+        ([19, 28, 43], "two-tone", 1),
+        ([20], "sash", 1),
+        ([39], "sash", 2),
+        ([22, 23, 31, 32, 33], "stripes", 2),
+        ([44, 51], "hoops", 1),
+        ([46, 47], "cross", 1),
+    ],
+)
+def test_verified_templates_use_the_correct_colour_slots(
+    styles: list[int], pattern: str, accents: int
+) -> None:
+    for style in styles:
+        source = shirt(style, "FF0000", "0000FF", "FFFFFF")
+        kits = game_kits(source, source)
+        assert kits.home.pattern == kits.goalkeeper.game_pattern == pattern
+        assert kits.home.shirt == ("blue", "red", "white")[: 1 + accents]
+        assert kits.goalkeeper == Kit(("blue",), goalkeeper=True)
+        assert kits.goalkeeper.game_shirt == source

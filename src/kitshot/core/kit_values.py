@@ -643,6 +643,28 @@ SHIRT_STYLES: dict[int, tuple[str, tuple[int, ...]]] = {
     30: ("band", (1, 3)),
     29: ("chevron", (1,)),
     45: ("cross", (1,)),
+    # Wide central panel
+    16: ("centre-stripe", (1,)),
+    # Horizontal or diagonal halves
+    19: ("two-tone", (1,)),
+    28: ("two-tone", (1,)),
+    43: ("two-tone", (1,)),
+    # Reverse diagonal
+    20: ("sash", (1,)),
+    # Two-colour reverse diagonal
+    39: ("sash", (1, 3)),
+    # Paired vertical bands
+    22: ("stripes", (1, 3)),
+    23: ("stripes", (1, 3)),
+    31: ("stripes", (1, 3)),
+    32: ("stripes", (1, 3)),
+    33: ("stripes", (1, 3)),
+    # Alternating horizontal bands
+    44: ("hoops", (1,)),
+    51: ("hoops", (1,)),
+    # Offset crosses
+    46: ("cross", (1,)),
+    47: ("cross", (1,)),
 }
 """FM27's shirt styles whose look is known. Any other style is drawn as its body colour and
 slot 1 without a layout ("mixed"), as the kit catalog's estimates are."""
