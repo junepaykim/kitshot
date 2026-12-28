@@ -913,6 +913,10 @@ def test_mixed_batch_binds_one_renderer_and_encodes_only_its_keys(env, monkeypat
         key = targets[uid]
         render = json.loads(row["render"])
         assert row["model"] == IMAGE_MODELS[key].repo and render["capabilities"]["model"] == key
+        if key == "zimage_turbo":
+            assert render["prompt_recipe"] == "legacy_shared_v1"
+        else:
+            assert "prompt_recipe" not in render
         assert (row["prompt"], row["negative_prompt"]) == (
             preview[uid].prompt.positive,
             preview[uid].prompt.negative,
@@ -3057,8 +3061,30 @@ def test_z_image_turbo_draws_without_a_reference_and_says_why(env: Env) -> None:
     }
     assert image["model"] == IMAGE_MODELS["zimage_turbo"].repo and image["negative_prompt"] == ""
     assert render["prompt_tokens"] == len(image["prompt"].split())
+    assert render["prompt_recipe"] == "legacy_shared_v1"
     assert "prompt_chunks" not in render
     assert all(p.negative == "" for p in r2.prompts)
+
+
+def test_zimage_redraw_accepts_legacy_render_without_recipe(env: Env) -> None:
+    from fakes import FakeZImageRenderer
+
+    turbo = _style(env.settings, "zimage_turbo", "woman")
+    worker, _, _ = env.worker(renderer=FakeZImageRenderer(), settings=turbo)
+    assert len(worker.run(MINE).done) == 2
+    image = env.current(OLD_HAND)
+    legacy = json.loads(image["render"])
+    assert legacy.pop("prompt_recipe") == "legacy_shared_v1"
+    env.conn.execute("UPDATE images SET render=? WHERE id=?", (json.dumps(legacy), image["id"]))
+
+    _queue_job(env, OLD_HAND, "redraw", MY_CLUB, "W08")
+    worker, renderer, _ = env.worker(renderer=FakeZImageRenderer(), settings=turbo)
+    (preview,) = worker.preview(MINE)
+    assert worker.run_job(preview.job).status == "done"
+    assert renderer.prompts and all(prompt == preview.prompt for prompt in renderer.prompts)
+    current = env.current(OLD_HAND)
+    assert current["version"] == image["version"] + 1
+    assert json.loads(current["render"])["prompt_recipe"] == "legacy_shared_v1"
 
 
 @pytest.mark.parametrize("mirrored", [True, False])

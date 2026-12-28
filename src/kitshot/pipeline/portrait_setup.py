@@ -8,7 +8,7 @@ from collections.abc import Collection
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
-from kitshot.core import man_traits, manager_prompt, woman_photo
+from kitshot.core import man_traits, manager_prompt, woman_photo, zimage_prompt
 from kitshot.core.age import age_wording
 from kitshot.core.face_structure import (
     FaceRealism,
@@ -159,6 +159,11 @@ class _PreparedPortrait:
         if self.setup.requested_prop != shot.prop:
             substitutions["prop"] = shot.prop
         return {
+            **(
+                {"prompt_recipe": zimage_prompt.PROMPT_RECIPE}
+                if self.model_key == "zimage_turbo"
+                else {}
+            ),
             "mirrored": self.mirrored(),
             "face_realism": self.face_realism,
             "requested": {
@@ -818,6 +823,9 @@ def prepare_portrait(
             framing=style.framing,
             image_version=version,
             face_realism=face_realism,
+            height_cm=job.height_cm,
+            strength=job.strength,
+            nation=job.nation,
         )
     subject = man if gender == "man" and man is not None else sheet
     model = IMAGE_MODELS[model_key]

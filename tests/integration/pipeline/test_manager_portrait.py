@@ -602,6 +602,10 @@ def test_studio_preview_before_queue_matches_worker_and_saved_draw(
     assert record["appearance_prompt"] == preview.appearance_prompt
     assert record["outfit_prompt"] == preview.outfit_prompt
     assert record["gender"] == gender
+    if model == "zimage_turbo":
+        assert record["prompt_recipe"] == "legacy_shared_v1"
+    else:
+        assert "prompt_recipe" not in record
     assert record["shot"].items() >= preview.setup.shot.context().items()
     assert record["face_realism"] == mode
     if preview.realism.active:
@@ -612,11 +616,12 @@ def test_studio_preview_before_queue_matches_worker_and_saved_draw(
         assert "face_realism" not in record["effective"]
 
 
+@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
 @pytest.mark.parametrize("appearance", ["", "a handsome face with styled hair and makeup"])
-def test_authored_studio_appearance_is_untouched_by_realism(conn, world, appearance):
+def test_authored_studio_appearance_is_untouched_by_realism(conn, world, appearance, model):
     career, settings = world
     settings = replace(
-        settings, style=replace(settings.style, model="realvis", face_realism="realistic")
+        settings, style=replace(settings.style, model=model, face_realism="realistic")
     )
     standard = replace(settings, style=replace(settings.style, face_realism="standard"))
     colours = ClubKits(Kit(("red",)), Kit(("green",)))
@@ -648,6 +653,10 @@ def test_authored_studio_appearance_is_untouched_by_realism(conn, world, appeara
     )
     record = json.loads(row["render"])
     assert record["face_realism"] == "realistic"
+    if model == "zimage_turbo":
+        assert record["prompt_recipe"] == "legacy_shared_v1"
+    else:
+        assert "prompt_recipe" not in record
     assert record["effective"] == {
         "appearance_prompt": appearance,
         "outfit_prompt": "a silver blazer",
