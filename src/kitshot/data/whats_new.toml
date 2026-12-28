@@ -4,18 +4,24 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
-version = "1.1.1"
+version = "1.2.0"
 
 [release.en]
-changed = [
-  "Sync your save again to focus automatic agent portraits on your chosen football, your club, nearby leagues and continental competitions, along with relevant intermediaries. Detailed portraits are reserved for fewer super agents and top intermediaries.",
-  "Existing portraits are kept, and agents and intermediaries still in scope can be drawn manually from Players.",
+improved = [
+  "Fresh downloads are smaller for Z-Image-Turbo (about 9.3 GB) and Animagine XL (about 9.4 GB). You can keep using your installed models.",
+  "First-time setup now recommends a photo model based on your graphics card. Updating keeps your current selection.",
+  "Z-Image-Turbo can now draw portraits with less free video memory.",
+  "Z-Image-Turbo now reads longer descriptions of your manager’s appearance and clothing without cutting them off early.",
+  "Sync your save again to focus automatic agent and intermediary portraits on your club and relevant competitions. Existing portraits are kept.",
 ]
 
 [release.ko]
-changed = [
-  "세이브를 다시 동기화하면 선택한 남녀 축구 범위와 내 구단, 인접 리그, 대륙 대회에 관련된 에이전트와 중개인을 중심으로 자동 생성합니다. 거물 에이전트의 선정 기준을 강화하여 정밀 초상화 생성 대상도 줄어듭니다.",
-  "기존 초상화는 유지되며, 검색 범위에 포함된 에이전트와 중개인은 선수 화면에서 수동으로 생성할 수 있습니다.",
+improved = [
+  "최초 다운로드 용량이 Z-Image-Turbo는 약 9.3GB, Animagine XL은 약 9.4GB로 줄었습니다. 이미 설치한 모델은 그대로 사용할 수 있습니다.",
+  "처음 설치할 때 그래픽카드에 맞는 실사 모델을 추천합니다. 업데이트해도 기존 모델 설정은 유지됩니다.",
+  "Z-Image-Turbo로 초상화를 생성하는 데 필요한 그래픽 메모리가 줄었습니다.",
+  "Z-Image-Turbo로 ‘내 감독’을 그릴 때 긴 외모·의상 설명의 뒷부분이 잘리던 문제를 수정했습니다.",
+  "세이브를 다시 동기화하면 내 구단과 주변 리그, 대륙 대회에 관련된 에이전트와 중개인 위주로 초상화를 자동 생성합니다. 기존 초상화는 유지됩니다.",
 ]
 
 [[release]]
