@@ -29,7 +29,7 @@ from fixtures.db.v18 import install_v18, populate_v18
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.persistence import club_queries, db
 
-EXPECTED_USER_VERSION = 42
+EXPECTED_USER_VERSION = 43
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -605,7 +605,7 @@ def test_v41_migration_preserves_agent_rows_portraits_pins_and_jobs(tmp_path):
         old.commit()
 
     with closing(db.connect(path)) as upgraded:
-        assert db.schema_version(upgraded) == 42
+        assert db.schema_version(upgraded) == 43
         for table, saved in before.items():
             assert [dict(row) for row in upgraded.execute(selects[table])] == saved, table
         fields = (

@@ -1,4 +1,5 @@
 {% from "_settings_field.html" import field with context %}
+{% from "_guide.html" import model_recommendation_note with context %}
 {% set basic = level == "basic" %}
 {% set errs = errors|default({}) %}
 {% set staff_model = values["style.staff_model"] %}
@@ -23,6 +24,7 @@
      data-inherited-label="{{ tr.template('settings.role_model.inherit') }}"
      data-neutral-label="{{ tr('settings.choice.model_override.same') }}">
   {{ field(fields["style.model"], errs, compact=basic) }}
+  {{ model_recommendation_note() }}
   {% if basic %}
   <details class="basic-more role-model-fold"{% if "style.staff_model" in errs or "style.journalist_model" in errs %} open{% endif %}>
     <summary>

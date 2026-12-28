@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any
@@ -25,6 +26,7 @@ from kitshot.pipeline.settings_history import Outcome
 from kitshot.setup import hardware
 from kitshot.setup.gpu_backend import COMPATIBILITY_URL
 from kitshot.setup.models import gigabytes
+from kitshot.web import guide
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import (
     TABS,
@@ -87,6 +89,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     page = presentation.page
     wake = deps.wake
     templates = presentation.templates
+
+    def locked_run(run: Callable[[], Response]) -> Response:
+        with guide.model_lock(deps):
+            return run()
 
     def wake_after_settings(outcome: Outcome) -> None:
         keys = {key for entry in outcome.entries for key in entry.after}
@@ -238,11 +244,14 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
         return await run_in_threadpool(apply)
 
-    def role_model_context(settings: Settings) -> dict[str, str]:
+    def role_model_context(settings: Settings) -> dict[str, Any]:
         status = ctx.models_for(settings)
-        if status is None or status.ready:
+        if status is None:
             return {}
         return {
+            "artifact_choices": guide.artifact_choices(status),
+            "role_model_status": status,
+            "role_model_total": status.total_bytes,
             "missing_role_models": ", ".join(
                 IMAGE_MODELS[key].name for key in status.missing_models
             ),
@@ -257,14 +266,19 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         errors: dict[str, str] | None = None,
     ) -> Response:
         """Who gets a picture, the quality preset and when to draw, on one screen (Phase 12g)."""
+        if request.method == "GET" and not conn.in_transaction:
+            guide.preselect_model(deps)
         defaults = load_defaults(ctx.defaults_path)
         current = settings_now(conn)
         deps.card.start()  # the recommended quality, once the card has answered
         card = deps.card.known()
-        recommended = (
-            hardware.recommend(card.vram_gib).name if card is not None and card.has_gpu else None
-        )
         values = dict(current.values) | (changes or {})
+        models = presets.effective_models(values)
+        recommended = (
+            hardware.recommend(card.vram_gib, models=models).name
+            if card is not None and card.has_gpu
+            else None
+        )
         career = load_career(conn)
         t = deps.translator(request, conn)
         return page(
@@ -279,7 +293,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "cutoffs.scope", values["cutoffs.scope"], defaults["cutoffs.scope"], t
             ),
             **tier_summary(conn, career.id if career else None, current),
-            quality=presets.current("quality", values, defaults),
+            quality=presets.current("quality", values, defaults, models=models),
             quality_options=list(presets.QUALITY),
             recommended=recommended,
             card=_settings_card(card, t),
@@ -301,6 +315,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             },
             **(cutout_context(conn) if values["picture.background"] in MASKED_BACKGROUNDS else {}),
             **role_model_context(current),
+            **guide.model_context(deps, conn, current),
             values=values,
             errors=errors or {},
             err=t("msg.settings.check_field") if errors else request.query_params.get("err"),
@@ -346,6 +361,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             data["card"] = _settings_card(deps.card.known(), t)
         if panel in (None, "quality"):
             data.update(role_model_context(current))
+            data.update(guide.model_context(deps, conn, current))
             if shown["picture.background"] in MASKED_BACKGROUNDS:
                 data.update(cutout_context(conn))
         if panel in (None, "appearance"):
@@ -386,6 +402,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             else None
         )
         if not conn.in_transaction:
+            if request.method == "GET":
+                guide.preselect_model(deps)
             conn.execute("BEGIN")
         data = advanced_context(request, conn, panel, values, errors)
         return page(
@@ -402,6 +420,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     def settings_panel(request: Request, panel: str, conn: sqlite3.Connection = Conn) -> Response:
         if panel not in TABS:
             raise HTTPException(status_code=404)
+        guide.preselect_model(deps)
         conn.execute("BEGIN")
         data = advanced_context(request, conn, panel)
         if panel == "system":
@@ -446,6 +465,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         found = await run_in_threadpool(graphics_card, request.query_params.get("again") == "1")
 
         def render() -> Response:
+            guide.preselect_model(deps)
             conn = deps.connect()
             try:
                 current = settings_now(conn)
@@ -454,6 +474,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 preset = hardware.recommend(
                     found.vram_gib if found and found.has_gpu else None,
                     experimental=bool(found and found.experimental),
+                    models=current.style.active_models(),
                 )
                 lines = [
                     {
@@ -470,6 +491,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     conn,
                     settings=current,
                     card=found,
+                    **guide.model_context(deps, conn, current),
                     preset=preset,
                     lines=lines,
                     vc_runtime_url=hardware.VC_RUNTIME_URL,
@@ -505,7 +527,12 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             conn = deps.connect()
             try:
                 outcome = settings_history.save(
-                    conn, preset.changes, label="auto-configure", defaults_path=ctx.defaults_path
+                    conn,
+                    preset.changes,
+                    label="auto-configure",
+                    preset_keys=preset.changes.keys(),
+                    quality_preset=preset.name if preset.name in presets.QUALITY else None,
+                    defaults_path=ctx.defaults_path,
                 )
             except SettingsError as exc:
                 said = settings_error_text(str(exc), t)
@@ -525,7 +552,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 ),
             )
 
-        return await run_in_threadpool(run)
+        return await run_in_threadpool(locked_run, run)
 
     @router.post("/settings", response_class=HTMLResponse)
     async def settings_post(request: Request) -> Response:
@@ -568,7 +595,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                                 conn,
                                 chosen | values,
                                 label=labels[0] if labels and not values else "edit",
-                                preset_keys=chosen.keys(),
+                                preset_keys=chosen.keys() - values.keys(),
+                                quality_preset=form.get("preset.quality")
+                                if "groups.a.detail_size" in chosen
+                                else None,
                                 defaults_path=ctx.defaults_path,
                                 convert=True,
                             )
@@ -604,7 +634,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             finally:
                 conn.close()
 
-        return await run_in_threadpool(run)
+        return await run_in_threadpool(locked_run, run)
 
     def save_parts(
         texts: dict[str, Any],
@@ -676,6 +706,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     )
                 # A preset alone is named in the history; with other fields it is an edit.
                 label = labels[0] if len(labels) == 1 and not values else "edit"
+                preset_keys = chosen.keys() - values.keys()
                 values = chosen | values
                 view = request.headers.get("X-Settings-View")
                 basic = view == "basic"
@@ -713,7 +744,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         conn,
                         values,
                         label=label,
-                        preset_keys=chosen.keys(),
+                        preset_keys=preset_keys,
+                        quality_preset=form.get("preset.quality")
+                        if "groups.a.detail_size" in chosen
+                        else None,
                         defaults_path=ctx.defaults_path,
                         convert=True,
                         shifts=shifts,
@@ -786,7 +820,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     t,
                 )
                 chosen_now = {
-                    kind: presets.current(kind, current, defaults) for kind in presets.KINDS
+                    kind: presets.current(
+                        kind, current, defaults, models=outcome.settings.style.active_models()
+                    )
+                    for kind in presets.KINDS
                 }
                 history_data = {}
                 if not basic and (legacy or outcome.changed or refresh_shell):
@@ -830,6 +867,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             finally:
                 conn.close()
 
-        return await run_in_threadpool(run)
+        return await run_in_threadpool(locked_run, run)
 
     return router

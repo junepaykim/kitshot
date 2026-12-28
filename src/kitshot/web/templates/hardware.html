@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_icons.html" import info as tip %}
 {% from "_page.html" import page_head %}
+{% from "_guide.html" import model_recommendation_note with context %}
 {% block title %}{{ t("hardware.page_title") }}{% endblock %}
 {% block head %}{% call page_head(t("hardware.heading")) %}<a href="/settings">{{ t("hardware.back") }}</a>{% endcall %}{% endblock %}
 {% block content %}
@@ -31,10 +32,26 @@
   {% endif %}
 </section>
 
+{% include "_model_upgrade_offer.html" %}
+{% if model_choice %}
+<section class="card">
+  <h2>{{ t("model_choice.title") }}</h2>
+  <p>{{ t("model_choice.current", model=tr("settings.choice.model." ~ model_choice)) }}</p>
+  {{ model_recommendation_note() }}
+  {% if model_upgrade_offer %}<p><a href="/#model-upgrade">{{ t("model_choice.upgrade.preview") }}</a></p>{% endif %}
+  {% if setup and setup.models and not setup.models.ready %}
+  <p class="small">{{ t("setup.models.missing", models=setup.missing_model_names, size=gigabytes(setup.models.missing_bytes)) }} <a href="/#setup">{{ t("settings.role_model.dashboard") }}</a></p>
+  {% endif %}
+  <p class="muted small">{{ t("settings.note.style") }}</p>
+  <p><a href="/settings/basic#style">{{ t("model_choice.change_settings") }}</a></p>
+</section>
+{% endif %}
+
 {% if not card or not card.problem %}
 <section class="card">
   <h2>{{ t("hardware.preset_heading", title=t("hardware.preset." ~ preset.name ~ ".title")) }} {{ tip(t("hardware.tip")) }}</h2>
-  <p>{{ t("hardware.preset." ~ preset.name ~ ".note") }}</p>
+  <p>{{ t("hardware.preset." ~ ("medium" if preset.name == "high" and preset.changes.get("groups.a.detail_size") == "smaller" else preset.name) ~ ".note") }}</p>
+  <p class="muted small">{{ t("model_choice.quality_only") }}</p>
   {% if preset.changes %}
     {% if lines %}
     <div class="table-wrap">

@@ -81,6 +81,8 @@ en.CleanupData=Pictures, database and settings
 en.CleanupDataNote=%1. Leave it to keep them for a later install.
 en.CleanupModels=Downloaded picture models
 en.CleanupModelsNote=Only Kitshot's models in %1. Other programs' models stay.
+en.CleanupQuantized=Local Z-Image conversion cache
+en.CleanupQuantizedNote=%1. Included in app data. Keeps original model downloads and portraits.
 en.CleanupCache=Python download cache (uv)
 en.CleanupCacheNote=%1. Other programs that use uv download their files again when needed.
 en.CleanupContinue=Continue
@@ -102,6 +104,8 @@ ko.CleanupData=그림, 데이터베이스와 설정
 ko.CleanupDataNote=%1. 나중에 다시 설치할 때 쓰려면 그대로 두세요.
 ko.CleanupModels=내려받은 그림 모델
 ko.CleanupModelsNote=%1 안의 Kitshot 모델만 지웁니다. 다른 프로그램의 모델은 남습니다.
+ko.CleanupQuantized=Z-Image 로컬 변환 캐시
+ko.CleanupQuantizedNote=%1. 앱 데이터에 포함된 용량입니다. 원본 모델과 초상화는 그대로 둡니다.
 ko.CleanupCache=Python 다운로드 캐시(uv)
 ko.CleanupCacheNote=%1. uv를 쓰는 다른 프로그램은 필요할 때 다시 내려받습니다.
 ko.CleanupContinue=계속
@@ -210,13 +214,14 @@ const
   DataItem = 1;
   ModelsItem = 2;
   CacheItem = 3;
-  LastItem = 3;
+  QuantizedItem = 4;
+  LastItem = 4;
 
 var
-  ItemFound: array[0..3] of Boolean;
-  ItemChosen: array[0..3] of Boolean;
-  ItemSize: array[0..3] of String;
-  ItemWhere: array[0..3] of String;
+  ItemFound: array[0..4] of Boolean;
+  ItemChosen: array[0..4] of Boolean;
+  ItemSize: array[0..4] of String;
+  ItemWhere: array[0..4] of String;
 
 function ItemKey(I: Integer): String;
 begin
@@ -224,6 +229,7 @@ begin
     PackItem: Result := 'pack';
     DataItem: Result := 'data';
     ModelsItem: Result := 'models';
+    QuantizedItem: Result := 'quantized-cache';
   else
     Result := 'python-cache';
   end;
@@ -235,6 +241,7 @@ begin
     PackItem: Result := CustomMessage('CleanupPack');
     DataItem: Result := CustomMessage('CleanupData');
     ModelsItem: Result := CustomMessage('CleanupModels');
+    QuantizedItem: Result := CustomMessage('CleanupQuantized');
   else
     Result := CustomMessage('CleanupCache');
   end;
@@ -246,6 +253,7 @@ begin
     PackItem: Result := CustomMessage('CleanupPackNote');
     DataItem: Result := FmtMessage(CustomMessage('CleanupDataNote'), [ItemWhere[I]]);
     ModelsItem: Result := FmtMessage(CustomMessage('CleanupModelsNote'), [ItemWhere[I]]);
+    QuantizedItem: Result := FmtMessage(CustomMessage('CleanupQuantizedNote'), [ItemWhere[I]]);
   else
     Result := FmtMessage(CustomMessage('CleanupCacheNote'), [ItemWhere[I]]);
   end;
@@ -315,8 +323,8 @@ procedure ChooseItems();
 var
   Form: TSetupForm;
   Intro: TNewStaticText;
-  Boxes: array[0..3] of TNewCheckBox;
-  Notes: array[0..3] of TNewStaticText;
+  Boxes: array[0..4] of TNewCheckBox;
+  Notes: array[0..4] of TNewStaticText;
   ContinueButton: TNewButton;
   I, Y, Inner: Integer;
   Caption: String;
@@ -469,7 +477,7 @@ begin
     ItemChosen[ModelsItem] := ItemFound[ModelsItem];
     ItemChosen[CacheItem] := ItemFound[CacheItem];
     if not (ItemFound[PackItem] or ItemFound[DataItem] or ItemFound[ModelsItem]
-            or ItemFound[CacheItem]) then
+            or ItemFound[CacheItem] or ItemFound[QuantizedItem]) then
       Exit;
     ChooseItems();
     if FileExists(Python) then

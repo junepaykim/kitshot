@@ -79,6 +79,67 @@ def drawing_key(kind: str, t: Translator, fallback: str) -> str:
 
 
 def worker_sentence(status: WorkerStatus, t: Translator) -> str:
+    """Localize the worker's reason and any drawing-device execution observation."""
+    execution = zimage_sentence(status, t)
+    if (
+        execution
+        and status.state == "waiting"
+        and status.reason
+        in ("retrying", "zimage_insufficient_free_memory", "zimage_recheck_memory")
+        and status.zimage
+        and status.zimage["mode"] == "waiting"
+    ):
+        return execution
+    reason = _worker_reason_sentence(status, t)
+    return f"{reason} · {execution}" if execution else reason
+
+
+def zimage_sentence(status: WorkerStatus, t: Translator) -> str:
+    observation = status.zimage
+    if not isinstance(observation, Mapping):
+        return ""
+    if status.current and status.current.admitted_model not in (None, "zimage_turbo"):
+        return ""
+    mode, reason = observation.get("mode"), observation.get("reason")
+    if mode not in ("normal", "reduced", "waiting") or not isinstance(reason, str):
+        return ""
+    if status.paused or status.state in (
+        "idle",
+        "paused",
+        "stopped",
+        "error",
+        "gpu-fault",
+        "setup",
+    ):
+        return ""
+    if reason == "zimage_oom_retry" and status.reason != "drawing":
+        return ""
+    if mode == "waiting" and status.reason not in (
+        "drawing",
+        "retrying",
+        "zimage_insufficient_free_memory",
+        "zimage_recheck_memory",
+    ):
+        return ""
+    reason_key = f"hardware.zimage.reason.{reason}"
+    if not t.has(reason_key):
+        return ""
+    device, tier = observation.get("device"), observation.get("tier")
+    if device is not None and (type(device) is not int or device < 0):
+        return ""
+    if tier is not None and (type(tier) is not int or tier <= 0):
+        return ""
+    unknown = t("worker.zimage.unknown")
+    return t(
+        "worker.zimage.status",
+        device=device if device is not None else unknown,
+        tier=t("worker.zimage.tier", gb=tier) if tier is not None else unknown,
+        mode=t(f"hardware.zimage.mode.{mode}"),
+        reason=t(reason_key),
+    )
+
+
+def _worker_reason_sentence(status: WorkerStatus, t: Translator) -> str:
     """What the worker is doing or waiting for, in plain words: its reason code worded by the
     catalog ("worker.reason.<code>"), or its English detail line when it gives none."""
     key = f"worker.reason.{status.reason}"

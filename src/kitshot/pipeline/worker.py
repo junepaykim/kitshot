@@ -15,6 +15,7 @@ Fakes can run the orchestration without a GPU or save.
 
 from __future__ import annotations
 
+import gc
 import sqlite3
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from kitshot.core.job_records import Career, Job, JobFilter
 from kitshot.core.kit_values import KitSource, KitTable
@@ -162,6 +163,10 @@ def _default_content_check(_settings: Settings, _job: Job) -> bool:
     return True
 
 
+def _default_execution_mode(_settings: Settings, _job: Job) -> Literal["normal", "reduced"]:
+    return "normal"
+
+
 class Worker:
     def __init__(
         self,
@@ -179,6 +184,10 @@ class Worker:
         models_ready: Callable[[str], bool] | None = None,
         mask_processor: MaskProcessor | None = None,
         content_check_for: Callable[[Settings, Job], bool] = _default_content_check,
+        execution_mode_for: Callable[[Settings, Job], Literal["normal", "reduced"]] = (
+            _default_execution_mode
+        ),
+        reduced_retry: Callable[[Job], bool] | None = None,
     ) -> None:
         self.conn = conn
         self._custom_mask_processor = mask_processor is not None
@@ -187,6 +196,12 @@ class Worker:
         self._read_settings = read_settings
         self._models_ready = models_ready
         self._content_check_for = content_check_for
+        self._execution_mode_for = execution_mode_for
+        self._reduced_retry = reduced_retry
+        self._master_handoff_started = False
+        self._tagger_retry_used = False
+        self._bounded_tagger_retry = False
+        self._execution_mode: Literal["normal", "reduced"] = "normal"
         self._read_kits = kits if callable(kits) else None
         self._kits = None if callable(kits) else kits
         self.career = career
@@ -267,7 +282,7 @@ class Worker:
         """Change placement on the drawing thread without loading an unused tagger."""
         set_keep = getattr(self._tagger, "set_keep_on_gpu", None)
         if set_keep is not None:
-            set_keep(keep and not self._tagger_residency_oom)
+            set_keep(keep and not self._tagger_residency_oom and self._execution_mode == "normal")
 
     def _retry_after_tagger_offload[T, **P](
         self, stage: str, operation: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
@@ -277,12 +292,15 @@ class Worker:
             return operation(*args, **kwargs)
         except RuntimeError as exc:
             if (
-                not getattr(self._tagger, "gpu_resident", False)
+                (self._bounded_tagger_retry and self._tagger_retry_used)
+                or not getattr(self._tagger, "gpu_resident", False)
                 or not is_cuda_oom(exc)
                 or is_fatal(exc)
+                or getattr(self._renderer, "_placement_failed", False)
             ):
                 raise
         # Leave the failed call's traceback and its tensors behind before reclaiming VRAM.
+        self._tagger_retry_used = True
         self._tagger_residency_oom = True
         self.set_tagger_residency(False)
         release_free_memory()
@@ -296,19 +314,20 @@ class Worker:
     def models_loaded(self) -> bool:
         return self._renderer is not None or self._tagger is not None
 
-    def unload(self, *, faulted: bool = False) -> bool:
+    def unload(self, *, faulted: bool = False, propagate_fatal: bool = False) -> bool:
         """Free the GPU: drop the model and the tagger; they load again on the next job.
 
-        Returns whether anything was loaded. Never raises: the models are let go of first,
+        Returns whether anything was loaded. Models are let go of first,
         so a `close` that fails (after a CUDA fault every GPU call does) cannot leave a
-        closed model behind for the next job.
+        closed model behind for the next job. A caller preparing another draw can request
+        propagation of fatal cleanup faults.
         """
         self.cutouts.unload()
         models = (self._renderer, self._tagger)
         self._renderer = self._tagger = self._renderer_model = None
         if not faulted:  # Closing a model can issue CUDA calls on a dead context.
             for model in models:
-                self._close(model)
+                self._close(model, propagate_fatal=propagate_fatal)
         release_free_memory()
         return any(m is not None for m in models)
 
@@ -685,14 +704,46 @@ class Worker:
     ) -> None:
         """Render on the GPU thread. The claim owner commits after master handoff."""
         try:
-            if not self.settings.render.tagger_keep_on_gpu:
+            self._execution_mode = self._execution_mode_for(self.settings, job)
+            self._master_handoff_started = False
+            self._tagger_retry_used = False
+            self._bounded_tagger_retry = job.portrait_model(self.settings.style) == "zimage_turbo"
+            if self._execution_mode == "reduced" or not self.settings.render.tagger_keep_on_gpu:
                 self.set_tagger_residency(False)
+            try:
+                self._run_job(job, upcoming, files, publish, remote_writers=remote_writers)
+                return
+            except RuntimeError as exc:
+                if (
+                    self._master_handoff_started
+                    or self._reduced_retry is None
+                    or job.portrait_model(self.settings.style) != "zimage_turbo"
+                    or not is_cuda_oom(exc)
+                    or is_fatal(exc)
+                    or not self._reduced_retry(job)
+                ):
+                    raise
+            # Candidate writers have settled and the failed call's tensors are released.
+            # Keep the durable claim and sheet, including the original deterministic seeds.
+            self._execution_mode = "reduced"
+            if getattr(self._renderer, "_placement_failed", False):
+                self._renderer = self._renderer_model = None
+            gc.collect()
+            release_free_memory()
+            self.log("Z-Image ran out of VRAM. Retrying this job in reduced mode.", "warning")
+            self.offload_tagger()
+            self._require_running(job)
             self._run_job(job, upcoming, files, publish, remote_writers=remote_writers)
         except BaseException as exc:
+            # A failed placement restoration closes the renderer inside Z-Image.
+            if getattr(self._renderer, "_placement_failed", False):
+                self._renderer = self._renderer_model = None
             tagger, self._tagger = self._tagger, None
             if not is_fatal(exc):
                 self._close(tagger, original=exc)
             raise
+        finally:
+            self._execution_mode = "normal"
 
     def offload_tagger(self) -> None:
         """Park the tagger or discard it if the transfer fails. Propagate fatal GPU faults."""
@@ -941,6 +992,7 @@ class Worker:
         meta = self._image_record(
             renderer, winner.seed, {"detail": detail_info, **context}, check_result, t0
         )
+        self._master_handoff_started = True
         files.master(
             MasterRecord(
                 job=job,
@@ -1029,6 +1081,9 @@ class Worker:
 
     def _configure_renderer(self, renderer: Renderer) -> None:
         """Apply this job's render settings before it prepares any prompts."""
+        set_mode = getattr(renderer, "set_execution_mode", None)
+        if set_mode is not None:
+            set_mode(self._execution_mode)
         set_tiling = getattr(renderer, "set_vae_tiling", None)
         if set_tiling is not None:
             set_tiling(self.settings.render.vae_tiling)
@@ -1100,6 +1155,7 @@ class Worker:
                 },
                 t0,
             )
+        self._master_handoff_started = True
         files.master(
             MasterRecord(
                 job=job,

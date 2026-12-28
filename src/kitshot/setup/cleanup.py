@@ -27,13 +27,15 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
@@ -41,13 +43,15 @@ from typing import Any, TextIO
 from kitshot.core.settings_values import MASKED_BACKGROUNDS, Paths, StyleSettings
 from kitshot.locations import PROJECT_ROOT
 from kitshot.platform import fm_paths, procs
-from kitshot.setup import models
+from kitshot.platform.locking import LockBusy, file_lock
+from kitshot.setup import model_catalog, models
 from kitshot.setup.models import HubCache, gigabytes
 
 PACK, DATA, MODELS, PYTHON_CACHE = "pack", "data", "models", "python-cache"
-KEYS = (PACK, DATA, MODELS, PYTHON_CACHE)
+QUANTIZED_CACHE = "quantized-cache"
+KEYS = (PACK, DATA, MODELS, PYTHON_CACHE, QUANTIZED_CACHE)
 """In the order the uninstaller lists them."""
-REMOVABLE = (PYTHON_CACHE, MODELS, PACK)
+REMOVABLE = (PYTHON_CACHE, MODELS, QUANTIZED_CACHE, PACK)
 """What `remove` deletes, in the order it does (see the module docstring)."""
 
 UV_WAITING = "waiting for other uv processes"
@@ -145,6 +149,106 @@ def remove_tree(path: Path) -> bool:
     return True
 
 
+_PUBLISHED = re.compile(r"(transformer|text_encoder)-[0-9a-f]{40}-v[0-9]+")
+_STAGING = re.compile(r"\.conversion-[a-z0-9_]{8}")
+_COMPONENT_FILES = {"manifest.json", "weights.safetensors"}
+
+
+def _redirected(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+@contextmanager
+def quantized_cache_lock(cache: Path) -> Iterator[None]:
+    """Exclude conversion and removal without waiting for another worker.
+
+    Keep the lock beside the cache so removing the cache cannot replace the locked file.
+    """
+    lock = cache.with_name(f"{cache.name}.lock")
+    for path in (*reversed(cache.absolute().parents), cache, lock):
+        if _redirected(path):
+            raise OSError("Quantized cache path is redirected")
+    if lock.exists() and not lock.is_file():
+        raise OSError("Invalid quantized cache lock")
+    with file_lock(lock, blocking=False):
+        yield
+
+
+def quantized_entry_files(entry: Path) -> list[Path] | None:
+    """Recognize only the local codec layout, including interrupted writes.
+
+    None means the entire entry must be left alone. The cache root and its ancestors
+    are checked separately by the lock holder (or by read-only inventory).
+    """
+    staging = _STAGING.fullmatch(entry.name)
+    if not staging and not _PUBLISHED.fullmatch(entry.name):
+        return None
+    if _redirected(entry) or not entry.is_dir():
+        return None
+    files = list(entry.iterdir())
+    if staging and files:
+        if len(files) != 1 or files[0].name != "component":
+            return None
+        component = files[0]
+        if _redirected(component) or not component.is_dir():
+            return None
+        files = list(component.iterdir())
+    for file in files:
+        if file.name not in _COMPONENT_FILES or _redirected(file):
+            return None
+        info = file.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return None
+    return files
+
+
+def remove_quantized_entry(entry: Path) -> None:
+    """Under quantized_cache_lock, recheck ownership before unlinking individual files."""
+    files = quantized_entry_files(entry)
+    if files is None:
+        return
+    for file in files:
+        file.unlink()
+    if _STAGING.fullmatch(entry.name) and (entry / "component").exists():
+        (entry / "component").rmdir()
+    entry.rmdir()
+
+
+def reclaim_quantized_cache(cache: Path, *, current: Path | None = None) -> None:
+    """Under the lock, reclaim staging and obsolete versions of the requested component.
+
+    An explicit cleanup (no current component) removes both kinds of derived weights.
+    """
+    component = None
+    if current is not None:
+        match = _PUBLISHED.fullmatch(current.name)
+        if current.parent != cache or match is None:
+            raise ValueError("Invalid local component path")
+        component = match[1]
+    if not cache.is_dir():
+        return
+    for entry in cache.iterdir():
+        published = _PUBLISHED.fullmatch(entry.name)
+        if entry == current or (component and published and published[1] != component):
+            continue
+        remove_quantized_entry(entry)
+    if current is None and not any(cache.iterdir()):
+        cache.rmdir()
+
+
+def _quantized_size(cache: Path) -> int | None:
+    try:
+        if any(_redirected(p) for p in (*cache.absolute().parents, cache)) or not cache.is_dir():
+            return None
+        return sum(
+            file.lstat().st_size
+            for entry in cache.iterdir()
+            for file in quantized_entry_files(entry) or ()
+        )
+    except OSError:
+        return None
+
+
 # --- the models ---------------------------------------------------------------------------
 
 
@@ -164,7 +268,7 @@ def model_folders(cache: HubCache) -> list[Path]:
 
 def _repo_usage(model: str | StyleSettings, background: str) -> dict[str, tuple[str, ...]]:
     if isinstance(model, str):
-        usage = {f.repo: () for f in models.files_for(model)}
+        usage = {f.repo: () for f in model_catalog.variant_files(model)}
     else:
         usage = models.repo_roles(model)
     if background in MASKED_BACKGROUNDS:
@@ -386,6 +490,10 @@ def inventory(places: Places) -> list[Item]:
     data = places.root / "data"
     if data.is_dir():
         found[DATA] = Item(DATA, folder_size(data), data)
+    quantized = data / "quantized-zimage"
+    if (size := _quantized_size(quantized)) is not None:
+        # The uninstaller's data total includes this optional, independently removable cache.
+        found[QUANTIZED_CACHE] = Item(QUANTIZED_CACHE, size, quantized)
     hub = places.hub()
     folders = model_folders(hub)
     if folders:
@@ -419,11 +527,16 @@ def remove(keys: Collection[str], places: Places) -> list[Outcome]:
                 hub = places.hub()
                 where = hub.root
                 remove_models(hub)
+            elif key == QUANTIZED_CACHE:
+                where = places.root / "data" / "quantized-zimage"
+                fm_paths.require_outside_fm(places.paths.fm_user_dir, where)
+                with quantized_cache_lock(where):
+                    reclaim_quantized_cache(where)
             else:
                 fm = places.paths.fm_user_dir
                 where = fm / "graphics" if fm is not None else None
                 remove_pack(places.paths)
-        except (OSError, CleanupError) as exc:
+        except (OSError, CleanupError, LockBusy) as exc:
             outcomes.append(Outcome(key, where, str(exc) or type(exc).__name__))
         else:
             outcomes.append(Outcome(key, where))

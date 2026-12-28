@@ -2,11 +2,14 @@
 
 import pytest
 
+from kitshot.core.presets import QUALITY, quality_values
 from kitshot.core.settings_values import (
     FACE_REALISM_MODES,
     IMAGE_MODELS,
+    MODEL_CHOICES,
     PALETTE_MODES,
     PROMPT_DIALECTS,
+    ROLE_MODEL_CHOICES,
     ImageModel,
     MediaSettings,
     StyleSettings,
@@ -65,3 +68,24 @@ def test_agent_default_and_non_club_media_model() -> None:
 def test_default_style_uses_realistic_facial_diversity() -> None:
     assert StyleSettings("realvis").face_realism == "realistic"
     assert FACE_REALISM_MODES == ("realistic", "standard")
+
+
+@pytest.mark.parametrize("name", ("high", "medium", "low", "low_6gb"))
+def test_quality_values_require_exclusive_zimage_selection(name: str) -> None:
+    expected = QUALITY[name] | ({"groups.a.detail_size": "smaller"} if name == "high" else {})
+    assert quality_values(name, models=("zimage_turbo",)) == expected
+    for models in ((), ("realvis",), ("animagine",), ("zimage_turbo", "realvis")):
+        assert quality_values(name, models=models) == QUALITY[name]
+    assert QUALITY["high"]["groups.a.detail_size"] == "x1.5"
+
+
+def test_initial_zimage_speed_matches_three_candidates_and_one_detail_pass() -> None:
+    seconds = 3 * (10.27 + 16.125) / 2 + (9.68 + 15.266) / 2
+    assert IMAGE_MODELS["zimage_turbo"].speed == round(seconds / 24, 1)
+    assert IMAGE_MODELS["animagine"].speed == 1.0
+    assert IMAGE_MODELS["realvis"].speed == 1.1
+
+
+def test_model_selector_order_keeps_persisted_keys() -> None:
+    assert tuple(IMAGE_MODELS) == MODEL_CHOICES == ("zimage_turbo", "realvis", "animagine")
+    assert ROLE_MODEL_CHOICES == ("same", *MODEL_CHOICES)

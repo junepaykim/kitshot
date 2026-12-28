@@ -23,11 +23,23 @@ Kitshot reads a copy of your FM27 save, ranks who matters from your league's own
 
 ## Quick start
 
-**Requirements:** 64-bit Windows 10/11, FM27, an NVIDIA Turing+ GPU (GTX 16 / RTX 20 or newer, 6 GB+ VRAM; 10 GB+ for Z-Image-Turbo; [experimental AMD Radeon](#installation-and-troubleshooting)), and ~20 GB free disk space (~40 GB for Z-Image-Turbo).
+**Requirements:** 64-bit Windows 10/11, FM27, an NVIDIA Turing+ GPU (GTX 16 / RTX 20 or newer, 6 GB+ VRAM; [experimental AMD Radeon](#installation-and-troubleshooting)), and ~20 GB free disk space for a fresh installation with one portrait model and its dependencies.
 
 1. Download and run `Kitshot-setup-<version>.exe` from the [latest Windows release](https://github.com/junepaykim/kitshot/releases/latest).
-2. First launch sets up Python and PyTorch, then asks once before downloading the configured model files (RealVisXL V5.0 by default, ~11.6 GB).
+2. First launch sets up Python and PyTorch. The setup guide checks your GPU and preselects Z-Image-Turbo on eligible new installations. You can choose any of the three portrait models before reviewing the missing files, download size and applicable model license and use terms. Downloading requires confirmation. Cached files are reused. The model choice is separate from applying the suggested picture-quality settings.
 3. Kitshot copies your latest save, queues portraits, and publishes to `graphics/kitshot/`. Choose **Reload Skin** in FM27 when ready.
+
+| Portrait model (selector order) | Recommended use | Fresh model download (including required dependencies) |
+|---|---|---:|
+| **Photo (Z-Image-Turbo)** | Standard realistic portraits on eligible GPUs. Generation is slower than with RealVisXL, and face-reference redraws are unavailable. | ~9.3 GB |
+| **Photo · Low-spec (RealVisXL)** | Realistic portraits on lower-spec GPUs, with face-reference redraws. | ~11.6 GB |
+| **Anime (Animagine XL)** | Anime portraits, with face-reference redraws. | ~9.4 GB |
+
+These fresh download estimates assume the pre-quantized variants are enabled. Animagine uses compact INT8 UNet weights, while Z-Image-Turbo uses compact NF4 transformer and INT8 Qwen3 text encoder weights. Both reuse the applicable upstream components and auxiliary models. RealVisXL continues to use its original files. A complete upstream model cache is preferred when present, so existing installations can keep using it without a forced replacement download, deletion or model-setting change. Missing dependencies can still be downloaded with confirmation.
+
+The default Z-Image-Turbo recommendation requires a supported NVIDIA GPU with CUDA compute capability 8.0 or newer, native BF16 and 12 GB+ VRAM. With 12 GB+ VRAM and at least 8 GiB free, it recommends normal mode. The 10–11 GB tier and larger cards under memory pressure can use reduced mode with at least 5.5 GiB free. Below that free-memory threshold, generation waits for memory. The 8–9 GB tier requires explicit opt-in and sufficient free VRAM. RealVisXL is the fallback for unknown or ineligible hardware. Physical 8 GB and 10 GB rollout hardware remains unverified.
+
+If there is insufficient space during setup, select another model folder with enough free space. The guide asks for permission before downloading any missing model files.
 
 ## Engineering at a glance
 
@@ -78,7 +90,7 @@ flowchart TB
 
 - **Pure-PyTorch weight-only INT8 & NF4** ([`quantise.py`](src/kitshot/render/quantise.py)):
   - **SDXL (`Animagine XL 4.0`, `RealVisXL V5.0`)**: 700 transformer-block `Linear` layers store per-output-channel INT8 weights (`4.78 → 2.75 GiB`), unpacked to fp16 one layer at a time with `allow_fp16_accumulation` enabled only inside the image pipeline (fp32 preserved for encoders and tagger). On RTX 4080 (3:4 `896×1152 → 1344×1728`), Group A peak reserved VRAM fell from **10.95 → 6.88 GiB** (no ref) and **11.82 → 7.70 GiB** (IP-Adapter reference). Under the current **1:1 default** (`1024² → 1536²`), both SDXL models peak at **7.76 GiB** reserved (`7.08 GiB` allocated, ~21–23 s/job).
-  - **Z-Image-Turbo (6B DiT, 9 steps)**: 238 transformer `Linear` layers use 4-bit NormalFloat (QLoRA 16-value codebook, block size 64, 2 codes/byte) unpacked via a **256-entry `F.embedding` byte-pair LUT** — **3.4× faster** than nibble indexing (`2.2 → 0.65 ms` on a `10240×3840` layer, near parity with `bitsandbytes` without `bitsandbytes`). [`zimage.py`](src/kitshot/render/zimage.py) builds the transformer tensor-by-tensor straight from its 24.6 GB fp32 shards onto CUDA, cutting load private RAM from **12.2 → 4.3 GiB** and load time from **20.3 → 13.0–13.8 s** with byte-identical outputs (**6.24 GiB** reserved in both 3:4 and 1:1).
+  - **Z-Image-Turbo (6B DiT, 9 steps)**: 238 transformer `Linear` layers use 4-bit NormalFloat (QLoRA 16-value codebook, block size 64, 2 codes/byte) unpacked via a **256-entry `F.embedding` byte-pair LUT** — **3.4× faster** than nibble indexing (`2.2 → 0.65 ms` on a `10240×3840` layer, near parity with `bitsandbytes` without `bitsandbytes`). [`zimage.py`](src/kitshot/render/zimage.py) builds the transformer tensor-by-tensor straight from its 24.6 GB legacy upstream fp32 shards onto CUDA, cutting load private RAM from **12.2 → 4.3 GiB** and load time from **20.3 → 13.0–13.8 s** with byte-identical outputs (**6.24 GiB** reserved in both 3:4 and 1:1).
 - **Late CFG Skip** ([`renderer.py`](src/kitshot/render/renderer.py), [`test_sdxl_cfg.py`](tests/parity/test_sdxl_cfg.py)): Drops negative conditioning for the final `floor(N/4)` denoising steps (default on, `sdxl_late_cfg_skip = true`). On RTX 4080 (3:4, 3 synthetic players/model): Animagine **18.61 → 17.03 s** (**1.09×**, detail SSIM `0.9513`), RealVisXL **20.89 → 18.38 s** (**1.14×**, detail SSIM `0.9684`), 6/6 EVA02 QC pass, 0 VRAM cost.
 - **Encoder lifetime, batched lookahead & tagger residency** ([`worker.py`](src/kitshot/pipeline/worker.py), [`prompt_cache.py`](src/kitshot/render/prompt_cache.py)): On a cache miss, the worker loads text encoders on demand, encodes up to **32 same-model upcoming jobs** (Qwen3-4B mini-batches of ≤8 run **5.8×** faster: `0.662 → 0.115 s`, halving batch size on recoverable OOM), caches up to 128 embeddings, and **immediately releases the text encoders** — cutting WSL warm-cache `RssAnon` while drawing from **2.84 → 1.31 GiB** (Animagine) and **5.50 → 1.34 GiB** (Z-Image-Turbo). On default / 10 GB+ presets, the EVA02 quality tagger stays GPU-resident (`0.273 → 0.066 s`/3-image batch, ~0.6 GiB); 6–9 GB presets offload it between checks and add tiled VAE / UNet offload (targeting down to **3.66 GiB** no-ref / **4.92 GiB** with ref on the `low_6gb` preset under a 5 GiB RTX 4080 cap; physical 6–10 GB cards unverified).
 - **Isolated Windows ROCm SDPA probing *(experimental)*** ([`rocm_probe.py`](src/kitshot/render/rocm_probe.py)): Probes Flash and Efficient attention in disposable child processes bound to Windows Job Objects (15 s budget, finite + softmax checks) per exact `(batch, heads, q_len, k_len)` shape before admitting a kernel; untested shapes fall back to ~32 MiB sliced attention.
@@ -165,14 +177,14 @@ Instead of brute-forcing 20,000+ players or asking for static CA/PA cutoffs that
 
 1. **Snapshot & read** — Copies the newest save (local, Steam Cloud or Epic Cloud) and reads league rules, clubs, players, staff, and media.
 2. **Relative league shares** — Ranks each league's candidates into CA/PA histograms and picks the top N% of your league, the divisions above/below, and continental competitions, automatically following promotion and relegation.
-3. **Character sheet + gentle face reference** — Seeds hair, eyes, skin, build, facial hair and personality-weighted expression from `(career, unique_id, version)` (incorporating FM27's in-game hair and skin colours where supported). On age-band or transfer redraws for SDXL models, a face crop of the current portrait conditions **IP-Adapter plus-face** at strength **0.1** (tested 0.1–0.8; ≥0.4 degraded kit accuracy by 5–10 points).
+3. **Character sheet + gentle face reference** — Seeds hair, eyes, skin, build, facial hair and personality-weighted expression from `(career, unique_id, version)` (incorporating FM27's in-game hair and skin colours where supported). On age-band or transfer redraws for RealVisXL and Animagine XL, a face crop of the current portrait conditions **IP-Adapter plus-face** at strength **0.1** (tested 0.1–0.8; ≥0.4 degraded kit accuracy by 5–10 points). Z-Image-Turbo carries the character sheet forward without face-reference conditioning.
 4. **QC gate & publish** — Every generated portrait must pass EVA02 content/subject/head-framing checks before publishing as studio, transparent cutout (optional BiRefNet), or card output. Existing FM27 and external facepack photos are protected by default; custom uploaded portraits stay locked through redraws.
 
 | Age 22 | Age 27 | Age 31 |
 |---|---|---|
 | <img src="docs/images/age-22.jpg" width="165" alt="Test character at age 22"> | <img src="docs/images/age-27.jpg" width="165" alt="The same character at age 27"> | <img src="docs/images/age-31.jpg" width="165" alt="The same character at age 31"> |
 
-<sub>One made-up player drawn at three ages from the same character sheet with her initial portrait as the IP-Adapter reference. Players, Staff and Journalists can each select RealVisXL, Z-Image-Turbo or Animagine XL independently; the UI supports English and Korean.</sub>
+<sub>One made-up player drawn at three ages from the same character sheet with her initial portrait as the IP-Adapter reference. Players can use Z-Image-Turbo, RealVisXL or Animagine XL. Staff and Journalists inherit the player model by default and can each select a different model. The UI supports English and Korean.</sub>
 
 <details>
 <summary>Default selection tiers (Detailed / Standard / Light)</summary>
@@ -199,8 +211,8 @@ Real players without an existing photo can optionally qualify (`no_photo.enabled
 
 Download `Kitshot-setup-<version>.exe` from the [latest Windows release](https://github.com/junepaykim/kitshot/releases/latest) (SHA-256 checksum published alongside; installer is unsigned).
 
-- **Disk space:** ~3 GB for Python + CUDA PyTorch on NVIDIA, plus model weights (~11.6 GB for RealVisXL or Animagine; ~34.1 GB for Z-Image-Turbo; ~51.4 GB for all three with shared files counted once). Optional Cutout background removal adds ~89 MB.
-- **Updates:** Daily update check (configurable under **Settings → Advanced → System**); **Update now** preserves portraits, database and settings.
+- **Disk space** — Allow ~3 GB for Python + CUDA PyTorch on NVIDIA, plus ~9.4 GB for compact Animagine XL, ~9.3 GB for compact Z-Image-Turbo, or ~11.6 GB for RealVisXL, including required model dependencies. Allow additional space for saves, portraits and caches. For multiple models, the download preview counts shared files once. Original upstream (legacy) download totals were ~11.6 GB for Animagine XL and ~34.1 GB for Z-Image-Turbo (~51.4 GB for all three original model sets with shared files counted once). Existing caches may therefore occupy more space. Optional Cutout background removal adds ~89 MB.
+- **Updates:** Daily update check (configurable under **Settings → Advanced → System**); **Update now** preserves portraits, database and settings. Eligible existing RealVisXL users receive a one-time optional invitation to switch their player model to Z-Image-Turbo. Dismissal is remembered across restarts and careers. Confirming the switch requires permission for the missing files shown in the download preview, and the previous model remains active until the required files are ready. The switch applies to future drawings for players and roles inheriting their model. Existing portraits and explicit Staff and Journalist model choices are preserved.
 - **Uninstall:** Remove **Kitshot** from **Windows Settings → Apps**. The uninstaller removes the app and `.venv`, then offers a single checklist (with sizes) for `data/`, FM27's `graphics/kitshot/`, Kitshot's Hugging Face model repos, and `uv`'s cache.
 
 <details>
@@ -216,6 +228,13 @@ Download `Kitshot-setup-<version>.exe` from the [latest Windows release](https:/
 On first run, `Start.bat` offers the experimental AMD setup (~1.7 GB) when a listed Radeon is detected with no NVIDIA GPU. To switch manually, quit Kitshot from the tray and run `Start.bat --amd` or `Start.bat --nvidia` in the install folder. Try RealVisXL first, and include your GPU, Adrenalin driver, ROCm/torch versions from the Hardware page and Copy report when reporting results.
 
 </details>
+
+## Pre-quantized model components and licenses
+
+The compact variants are component packages for Kitshot's compatible loader and require the original dependencies, including the upstream tokenizer, scheduler and VAE. The model licenses and use terms apply separately from Kitshot's MIT license.
+
+- [junpyungk/Animagine-XL-4.0-INT8](https://huggingface.co/junpyungk/Animagine-XL-4.0-INT8) — Derived from cagliostrolab's Animagine XL 4.0 under CreativeML Open RAIL++-M. junpyungk converted 700 UNet transformer-block Linear weights from FP16 to per-output-channel INT8 for storage, kept the other UNet weights in FP16 and did no retraining. The original text encoders and IP-Adapter dependencies are also required. Review the license, including Attachment A use restrictions. Downstream users must be notified of these restrictions, and enforceable distribution and use terms must include them.
+- [junpyungk/Z-Image-Turbo-NF4-INT8](https://huggingface.co/junpyungk/Z-Image-Turbo-NF4-INT8) — Derived from Tongyi-MAI's Z-Image-Turbo under Apache-2.0, with NF4 transformer weights and per-output-channel INT8 Qwen3 text encoder weights. Review the license and applicable attribution and notice requirements.
 
 ## Development and verification
 

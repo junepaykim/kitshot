@@ -14,9 +14,11 @@ import os
 import shutil
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, replace
+from hmac import compare_digest
 from pathlib import Path
 
-from kitshot.core.settings_values import CUTOUT_MODEL, StyleSettings
+from kitshot.core.settings_values import CUTOUT_MODEL, MODEL_CHOICES, StyleSettings
+from kitshot.setup import model_catalog
 from kitshot.setup.model_catalog import (
     ANIMAGINE,
     CUTOUT_FILE,
@@ -36,6 +38,7 @@ from kitshot.setup.model_catalog import (
     unique_files,
 )
 from kitshot.setup.model_download import (
+    DownloadPlanChanged,
     DownloadStatus,
     ModelDownload,
     run_child,
@@ -56,6 +59,7 @@ __all__ = [
     "TAGGER",
     "ZIMAGE_TURBO",
     "ConfiguredModelsStatus",
+    "DownloadPlan",
     "DownloadStatus",
     "HubCache",
     "ModelDownload",
@@ -63,6 +67,7 @@ __all__ = [
     "ModelsStatus",
     "apply_cache_env",
     "cache_env",
+    "compact_components",
     "download_token",
     "files_for",
     "files_for_models",
@@ -72,10 +77,12 @@ __all__ = [
     "missing",
     "ready_now",
     "repo_roles",
+    "resolve_download_plan",
     "run_child",
     "status",
     "status_for_style",
     "total_size",
+    "validate_download_plan",
     "wait_and_print",
 ]
 
@@ -152,7 +159,7 @@ def _snapshot_has(snapshot: Path | None, filename: str) -> bool:
         return False
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=128)
 def _file_digest(path: Path, stat_key: tuple[int, ...]) -> str:
     """Avoid re-reading unchanged weights on every settings/status poll."""
     with path.open("rb") as source:
@@ -190,7 +197,12 @@ class HubCache:
                 return path.is_file()
             st = path.stat()
             key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-            return st.st_size == f.size and _file_digest(path, key) == f.sha256
+            return (
+                path.is_file()
+                and st.st_size == f.size
+                and _file_digest(path, key) == f.sha256
+                and _valid_component_manifest(f, path)
+            )
         except OSError:
             return False
 
@@ -220,6 +232,99 @@ class HubCache:
         except OSError:
             return 0
         return total
+
+
+def _valid_component_manifest(f: ModelFile, path: Path) -> bool:
+    """Check pinned format identity and its cross-reference to the weight pin."""
+    if not f.filename.endswith("/manifest.json"):
+        return True
+    for model, pins in model_catalog.COMPACT_PINS.items():
+        if f not in pins:
+            continue
+        component = f.filename.split("/")[0]
+        weight = next(
+            other for other in pins if other.filename == f"{component}/weights.safetensors"
+        )
+        codec, dtype, source_dtype, count = {
+            "transformer": ("nf4", "torch.bfloat16", "torch.float32", 238),
+            "text_encoder": ("int8", "torch.bfloat16", "torch.bfloat16", 252),
+            "unet": ("int8", "torch.float16", "torch.float16", 700),
+        }[component]
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict):
+                return False
+            layers = manifest.get("layers")
+            tensors = manifest.get("tensors")
+            parameters = manifest.get("parameters")
+            if (
+                not isinstance(layers, dict)
+                or len(layers) != count
+                or not isinstance(tensors, dict)
+                or not tensors
+                or not isinstance(parameters, dict)
+            ):
+                return False
+            if codec == "nf4":
+                codebook = parameters.get("codebook")
+                if (
+                    parameters.get("group_size") != 64
+                    or parameters.get("packing") != "low-nibble-first"
+                    or not isinstance(codebook, list)
+                    or len(codebook) != 16
+                ):
+                    return False
+            elif parameters != {"axis": 0, "maximum": 127, "minimum_scale": 1e-8}:
+                return False
+            return all(
+                manifest.get(key) == value
+                for key, value in {
+                    "format_version": 1,
+                    "source_repo": files_for(model)[0].repo,
+                    "source_revision": model_catalog.COMPACT_SOURCE_REVISIONS[model],
+                    "component": component,
+                    "codec": codec,
+                    "dtype": dtype,
+                    "source_dtype": source_dtype,
+                    "layer_count": count,
+                    "file": {
+                        "name": "weights.safetensors",
+                        "bytes": weight.size,
+                        "sha256": weight.sha256,
+                    },
+                }.items()
+            )
+        except (OSError, ValueError):
+            return False
+    return True
+
+
+def selected_files(model: str, cache: HubCache) -> tuple[ModelFile, ...]:
+    """Prefer a complete upstream model body, otherwise the compact variant.
+
+    Shared dependencies can be downloaded independently of an existing model.
+    """
+    legacy = files_for(model)
+    compact = model_catalog.compact_files(model)
+    if compact and cache.missing_files(f for f in legacy if f not in compact):
+        return compact
+    return legacy
+
+
+def compact_components(model: str, cache: HubCache | None = None) -> dict[str, Path]:
+    """Validated component directories for the selected ready model."""
+    cache = cache or HubCache(hub_cache_root())
+    files = selected_files(model, cache)
+    pins = model_catalog.COMPACT_PINS.get(model, ())
+    if not pins or pins[0] not in files:
+        return {}
+    if cache.missing_files(files):
+        raise ValueError(f"The compact {model} cache is incomplete or invalid")
+    return {
+        f.filename.split("/")[0]: cache.pinned_path(f).parent
+        for f in pins
+        if f.filename.endswith("/manifest.json")
+    }
 
 
 def free_space(path: Path) -> int | None:
@@ -313,8 +418,8 @@ def status(
 ) -> ModelsStatus:
     """The files of the image model `model` (a `style.model` key) in the cache: `cache`, or
     the one for `model_cache_dir` (this PC's Hugging Face cache when None)."""
-    files = files_for(model)
     cache = cache or HubCache(hub_cache_root(model_cache_dir=model_cache_dir))
+    files = selected_files(model, cache)
     return ModelsStatus(
         model=model,
         cache=cache.root,
@@ -354,7 +459,7 @@ def status_for_style(
         )
 
     cache = cache or HubCache(hub_cache_root(model_cache_dir=model_cache_dir))
-    required = tuple((key, files_for(key)) for key in active)
+    required = tuple((key, selected_files(key, cache)) for key in active)
     files = unique_files(f for _, model_files in required for f in model_files)
     absent_files = tuple(cache.missing_files(files))
     absent = set(absent_files)
@@ -371,26 +476,72 @@ def status_for_style(
 def download_token(style: StyleSettings, snapshot: ConfiguredModelsStatus) -> str:
     """Identify the shown download plan. Consent and fresh space checks are separate."""
     identity = {
-        "version": 1,
+        "version": 2,
         "settings": {
             "style.model": style.model,
             "style.staff_model": style.staff_model,
             "style.journalist_model": style.journalist_model,
         },
         "models": snapshot.active_models,
-        "cache": str(snapshot.cache),
+        "cache": str(snapshot.cache.absolute()),
+        "files": [asdict(f) for f in snapshot.files],
         "missing": [asdict(f) for f in snapshot.missing],
     }
     payload = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 
+@dataclass(frozen=True, slots=True)
+class DownloadPlan:
+    """The cache inspection and consent identity for a proposed portrait style."""
+
+    snapshot: ConfiguredModelsStatus
+    token: str
+
+
+def resolve_download_plan(
+    style: StyleSettings,
+    cache: HubCache | None = None,
+    *,
+    model_cache_dir: Path | None = None,
+    status_provider: Callable[[str], ModelsStatus] | None = None,
+) -> DownloadPlan:
+    """Inspect the proposed role choices without saving settings or starting a download."""
+    if any(key not in MODEL_CHOICES for key in style.role_models()):
+        raise ValueError("the proposed style needs valid portrait model choices")
+    snapshot = status_for_style(
+        style, cache, model_cache_dir=model_cache_dir, status_provider=status_provider
+    )
+    return DownloadPlan(snapshot, download_token(style, snapshot))
+
+
+def validate_download_plan(
+    style: StyleSettings,
+    token: str,
+    cache: HubCache | None = None,
+    *,
+    model_cache_dir: Path | None = None,
+    status_provider: Callable[[str], ModelsStatus] | None = None,
+) -> DownloadPlan:
+    """Rebuild the proposal using current inputs before accepting its consent token."""
+    plan = resolve_download_plan(
+        style, cache, model_cache_dir=model_cache_dir, status_provider=status_provider
+    )
+    if not token.isascii() or not compare_digest(token, plan.token):
+        raise DownloadPlanChanged(
+            "the model choices, files or cache changed; check the download again"
+        )
+    if not plan.snapshot.ready and not plan.snapshot.enough_space:
+        raise DownloadPlanChanged("not enough free space; check the download again")
+    return plan
+
+
 def repo_roles(style: StyleSettings) -> dict[str, tuple[str, ...]]:
-    """The roles served by each required repository, in Players, Staff, Journalists order."""
+    """The roles each supported variant repository can serve, for cleanup protection."""
     usage: dict[str, list[str]] = {}
     roles = ("players", "staff", "journalists")
     for role, key in zip(roles, style.role_models(), strict=True):
-        for repo in dict.fromkeys(f.repo for f in files_for(key)):
+        for repo in dict.fromkeys(f.repo for f in model_catalog.variant_files(key)):
             usage.setdefault(repo, []).append(role)
     return {repo: tuple(roles) for repo, roles in usage.items()}
 
@@ -401,4 +552,4 @@ def ready_now(model: str, *, model_cache_dir: Path | None = None) -> bool:
     try:
         return status(model, model_cache_dir=model_cache_dir).ready
     except Exception:  # noqa: BLE001 - a cache it cannot read: loading reports the real error
-        return True
+        return model not in model_catalog.COMPACT_PINS

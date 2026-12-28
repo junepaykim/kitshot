@@ -31,7 +31,7 @@ from kitshot.persistence import db, masks
 from kitshot.persistence.settings import DEFAULTS_PATH, load_settings, set_overrides
 from kitshot.runtime.sync_service import SyncService
 from kitshot.runtime.worker_service import WorkerService
-from kitshot.setup import models
+from kitshot.setup import model_catalog, models
 from kitshot.setup.hardware import Hardware
 from kitshot.setup.models import (
     ConfiguredModelsStatus,
@@ -343,8 +343,14 @@ def download_confirmation(page: str) -> dict[str, str]:
     return {"confirm": "download", "download_token": match.group(1)}
 
 
+@pytest.fixture
+def upstream_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The original-path cache and child fixtures write upstream files only."""
+    monkeypatch.setattr(model_catalog, "COMPACT_PINS", {})
+
+
 def test_missing_models_ask_for_one_confirmation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upstream_catalog: None
 ) -> None:
     hub = HubCache(tmp_path / "hub")
     monkeypatch.setattr(models, "free_space", lambda _: 10**12)
@@ -548,18 +554,32 @@ def test_download_confirmation_detects_raw_role_changes_with_the_same_model_set(
         )
         old = download_confirmation(env.client.get("/status").text)
         after = set_overrides(conn, changes, env.config)
-    assert models.status_for_style(before.style, hub) == models.status_for_style(after.style, hub)
-    text = env.follow(env.client.post("/setup/models", data=old))
-    assert "Review the current download details on the dashboard and confirm again." in text
-    assert download.started == 0
+    compact = model_catalog.compact_files("animagine")
+    expected = models.unique_files((*(compact or files_for("animagine")), *files_for("realvis")))
+    shown = models.status_for_style(before.style, hub)
+    assert shown == models.status_for_style(after.style, hub)
+    assert shown.files == shown.missing == expected
+    for stale in (old, {**old, "model_terms": "accept"}):
+        text = env.follow(env.client.post("/setup/models", data=stale))
+        assert "Review the current download details on the dashboard and confirm again." in text
+        assert download.started == 0 and not download.plans
     new = download_confirmation(text)
     assert old != new
+    if compact:
+        assert 'name="model_terms" value="accept" required' in text
+        refused = env.follow(env.client.post("/setup/models", data=new))
+        assert "Review and accept the model license and use terms before downloading." in refused
+        assert download.started == 0 and not download.plans
+        new = {**new, "model_terms": "accept"}
     env.follow(env.client.post("/setup/models", data=new))
     assert download.started == 1 and download.now.model_keys == ("animagine", "realvis")
+    [plan] = download.plans
+    assert plan == shown
+    assert plan.missing == expected and plan.cache == hub.root
 
 
 def test_dashboard_names_missing_secondary_models_and_separates_cutout_progress(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upstream_catalog: None
 ) -> None:
     hub = HubCache(tmp_path / "hub")
     put_files(hub, "realvis")
@@ -628,7 +648,7 @@ def test_dashboard_names_missing_secondary_models_and_separates_cutout_progress(
 
 
 def test_dashboard_confirmed_batch_uses_one_child_and_retries_only_the_remainder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upstream_catalog: None
 ) -> None:
     hub = HubCache(tmp_path / "hub")
     put_files(hub, "realvis")
@@ -641,8 +661,9 @@ def test_dashboard_confirmed_batch_uses_one_child_and_retries_only_the_remainder
         import json, os, sys
         from pathlib import Path
         from kitshot.cli import main
-        from kitshot.setup import model_download, models
+        from kitshot.setup import model_catalog, model_download, models
 
+        model_catalog.COMPACT_PINS.clear()
         trace = Path({str(trace)!r})
         marker = Path({str(interrupted)!r})
         os.environ['HF_HUB_OFFLINE'] = '1'

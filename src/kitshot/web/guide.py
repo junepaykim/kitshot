@@ -13,16 +13,141 @@ closed, so a new user sees how it ended; an install whose first pictures are old
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
+from kitshot.core.presets import effective_models
+from kitshot.core.settings_values import MODEL_CHOICES, Settings
+from kitshot.persistence.settings import read_model_onboarding
+from kitshot.pipeline.settings_history import decide_model_onboarding
 from kitshot.runtime.contracts import ERROR_REASONS, WorkerStatus
-from kitshot.setup import hardware
+from kitshot.setup import hardware, model_catalog
 from kitshot.setup.gpu_backend import COMPATIBILITY_URL
 from kitshot.setup.hardware import Hardware
-from kitshot.setup.models import CUTOUT_MODEL, ConfiguredModelsStatus, DownloadStatus
+from kitshot.setup.models import (
+    CUTOUT_MODEL,
+    ConfiguredModelsStatus,
+    DownloadPlan,
+    DownloadStatus,
+    resolve_download_plan,
+)
+from kitshot.web.context import ModelStatusProvider
+from kitshot.web.dependencies import AppDependencies
+
+
+def model_lock(deps: AppDependencies) -> RLock:
+    """Serialize web model decisions and settings writes within this app."""
+    return vars(deps).setdefault("_model_decision_lock", RLock())
+
+
+def model_plan(deps: AppDependencies, current: Settings, model: str) -> DownloadPlan:
+    style = replace(current.style, model=model)
+    provider = deps.ctx.models
+    if provider is None:
+        raise ValueError("model setup unavailable")
+    return resolve_download_plan(
+        style,
+        model_cache_dir=current.paths.model_cache_dir,
+        status_provider=None if isinstance(provider, ModelStatusProvider) else provider,
+    )
+
+
+def artifact_choices(snapshot: ConfiguredModelsStatus | None) -> list[dict[str, Any]]:
+    """Describe the exact selected catalog for each role model."""
+    if snapshot is None:
+        return []
+    result = []
+    for status in snapshot.by_model:
+        if not status.files:
+            continue
+        pins = model_catalog.COMPACT_PINS.get(status.model, ())
+        compact = bool(pins and all(f in status.files for f in pins))
+        result.append(
+            {
+                "model": status.model,
+                "compact": compact,
+                "available": bool(pins),
+                "ready": status.ready,
+                "total_bytes": status.total_bytes,
+                "missing_bytes": status.missing_bytes,
+                "repo": pins[0].repo if compact else status.files[0].repo,
+                "revision": pins[0].revision if compact else status.files[0].revision,
+            }
+        )
+    return result
+
+
+def needs_model_terms(snapshot: ConfiguredModelsStatus) -> bool:
+    return not snapshot.ready and any(choice["compact"] for choice in artifact_choices(snapshot))
+
+
+def _onboarding_recommendation(card: Hardware) -> hardware.ZImageRecommendation:
+    recommendation = hardware.recommend_zimage(card)
+    # The 8–11 GB tiers remain manual choices pending physical validation.
+    if recommendation.eligible and (card.memory_gb or 0) < 12:
+        return hardware.ZImageRecommendation(False, None, "zimage_opt_in_required")
+    return recommendation
+
+
+def preselect_model(deps: AppDependencies) -> None:
+    """Persist the fresh recommendation before presenting download consent."""
+    if deps.ctx.models is None or not deps.card.available:
+        return
+    deps.card.start()
+    card = deps.card.known()
+    if card is None or card.blocked:
+        return
+    with model_lock(deps), closing(deps.connect()) as conn:
+        state = read_model_onboarding(conn)
+        if state.origin != "new" or not state.pending:
+            return
+        recommended = _onboarding_recommendation(card)
+        current = deps.settings_now(conn)
+        if "style.model" in current.overridden:
+            decide_model_onboarding(conn, None, defaults_path=deps.ctx.defaults_path)
+        elif card.has_gpu:
+            model = (
+                "zimage_turbo"
+                if recommended.eligible and current.style.model == "realvis"
+                else current.style.model
+            )
+            outcome = decide_model_onboarding(conn, model, defaults_path=deps.ctx.defaults_path)
+            if outcome.changed:
+                deps.wake()
+
+
+def model_context(
+    deps: AppDependencies, conn: sqlite3.Connection, current: Settings
+) -> dict[str, Any]:
+    state = read_model_onboarding(conn)
+    card = deps.card.known()
+    recommendation = _onboarding_recommendation(card) if card is not None else None
+    offer = bool(
+        deps.ctx.models is not None
+        and state.origin == "upgrade"
+        and state.pending
+        and current.style.model == "realvis"
+        and recommendation
+        and recommendation.eligible
+    )
+    download = deps.ctx.download.status() if deps.ctx.download is not None else None
+    return {
+        "model_cancel_token": getattr(deps, "model_cancel_token", None)
+        if download and download.running and download.model != CUTOUT_MODEL
+        else None,
+        "model_onboarding": state,
+        "model_recommendation": recommendation,
+        "model_upgrade_offer": offer,
+        "model_choice": current.style.model,
+        "model_choices": MODEL_CHOICES,
+        "model_probe_pending": deps.card.available and card is None,
+    }
+
 
 FRESH_HOURS = 24.0
 """How long the finished guide stays after the first picture, unless closed."""
@@ -95,7 +220,7 @@ def _card_step(f: Facts) -> Step | None:
                 **f.card.problem_values,
             },
         )
-    preset = hardware.recommend(f.card.vram_gib)
+    preset = hardware.recommend(f.card.vram_gib, models=effective_models(f.current_values))
     data = {
         "card": f.card.name,
         "gib": round(f.card.vram_gib or 0),

@@ -87,7 +87,7 @@ def renderer() -> ZImageRenderer:
 
 
 @pytest.mark.parametrize(
-    "count,batch_sizes", [(0, []), (1, [1]), (7, [7]), (8, [8]), (73, [8] * 9 + [1])]
+    "count,batch_sizes", [(0, []), (1, [1]), (7, [2, 2, 2, 1]), (8, [2] * 4), (73, [2] * 36 + [1])]
 )
 def test_prepares_bounded_batches_in_one_trip(
     renderer: ZImageRenderer, count: int, batch_sizes: list[int]
@@ -101,19 +101,19 @@ def test_prepares_bounded_batches_in_one_trip(
     assert renderer.encoder.trips == bool(count)
 
 
-@pytest.mark.parametrize("limit", [4, 1])
+@pytest.mark.parametrize("limit", [2, 1])
 def test_oom_halves_batches_in_one_trip(renderer: ZImageRenderer, limit: int) -> None:
     renderer.encoder.max_batch_size = limit
     texts = [str(i) for i in range(19)]
     assert renderer.prepare(Prompt(text, "") for text in texts) == len(texts)
     sizes = list(map(len, renderer.encoder.batches))
-    assert sizes == ([8, 4, 4, 4, 4, 3] if limit == 4 else [8, 4, 2] + [1] * len(texts))
+    assert sizes == ([2] * 9 + [1] if limit == 2 else [2] + [1] * len(texts))
     assert [renderer._texts.get(text) for text in texts] == [("cpu", text) for text in texts]
     assert renderer.encoder.trips == 1 and not renderer.encoder.active
 
 
 def test_fatal_cache_cleanup_stops_oom_backoff(renderer: ZImageRenderer) -> None:
-    renderer.encoder.max_batch_size = 4
+    renderer.encoder.max_batch_size = 1
     fault = RuntimeError("CUDA error: illegal memory access")
     cleanup = RuntimeError("cache release failed")
 
@@ -121,31 +121,32 @@ def test_fatal_cache_cleanup_stops_oom_backoff(renderer: ZImageRenderer) -> None
         raise cleanup from fault
 
     renderer._torch.cuda.empty_cache = empty_cache
+    encoder = renderer.encoder
     with pytest.raises(RuntimeError) as caught:
         renderer.prepare(Prompt(str(i), "") for i in range(8))
     assert caught.value is cleanup and caught.value.__cause__ is fault
     assert any("CUDA out of memory" in note for note in caught.value.__notes__)
-    assert list(map(len, renderer.encoder.batches)) == [8]
-    assert not renderer.encoder.active
+    assert list(map(len, encoder.batches)) == [2]
+    assert not encoder.active and renderer._placement_failed
 
 
 def test_nonfatal_cache_cleanup_allows_oom_backoff(renderer: ZImageRenderer) -> None:
-    renderer.encoder.max_batch_size = 4
+    renderer.encoder.max_batch_size = 1
 
     def empty_cache() -> None:
         raise RuntimeError("cache release unavailable")
 
     renderer._torch.cuda.empty_cache = empty_cache
     assert renderer.prepare(Prompt(str(i), "") for i in range(8)) == 8
-    assert list(map(len, renderer.encoder.batches)) == [8, 4, 4]
+    assert list(map(len, renderer.encoder.batches)) == [2] + [1] * 8
 
 
 @pytest.mark.parametrize(
     "error,attempts",
     [
-        ("CUDA out of memory", [8, 4, 2, 1]),
-        ("encoding failed", [8]),
-        ("CUDA error: illegal memory access", [8]),
+        ("CUDA out of memory", [2, 1]),
+        ("encoding failed", [2]),
+        ("CUDA error: illegal memory access", [2]),
     ],
 )
 def test_encoding_error_propagates(
@@ -153,10 +154,11 @@ def test_encoding_error_propagates(
 ) -> None:
     renderer.encoder.max_batch_size = 0
     renderer.encoder.batch_error = error
+    encoder = renderer.encoder
     with pytest.raises(RuntimeError, match=error):
         renderer.prepare(Prompt(str(i), "") for i in range(8))
-    assert list(map(len, renderer.encoder.batches)) == attempts
-    assert renderer.encoder.trips == 1 and not renderer.encoder.active
+    assert list(map(len, encoder.batches)) == attempts
+    assert encoder.trips == 1 and not encoder.active
 
 
 def test_only_unique_misses_are_batched_and_hits_survive_eviction(renderer: ZImageRenderer) -> None:
@@ -166,7 +168,7 @@ def test_only_unique_misses_are_batched_and_hits_survive_eviction(renderer: ZIma
     prompts = [Prompt(str(i), "") for i in range(9)]
     prompts[3:3] = [prompts[2], Prompt("hit", "")]
     assert renderer.prepare(prompts) == 9
-    assert renderer.encoder.batches == [[str(i) for i in range(8)], ["8"]]
+    assert renderer.encoder.batches == [[str(i), str(i + 1)] for i in range(0, 8, 2)] + [["8"]]
     assert renderer._texts.get("hit") == ("prior", "hit")
     assert "old" not in renderer._texts
     with pytest.raises(ValueError, match="11 prompt texts, but the cache holds 10"):
@@ -187,7 +189,7 @@ def test_invalid_text_keeps_valid_prefix_and_closes_session(
     valid = [Prompt(str(i), "") for i in range(8)] + [Prompt("word " * 510, "")]
     with pytest.raises(error, match=message):
         renderer.prepare([*valid, Prompt(invalid, ""), Prompt("later", "")])
-    assert list(map(len, renderer.encoder.batches)) == [8, 1]
+    assert list(map(len, renderer.encoder.batches)) == [2] * 4 + [1]
     assert all(renderer.encoded(prompt) for prompt in valid)
     assert invalid not in renderer._texts and "later" not in renderer._texts
     assert not renderer.encoder.active

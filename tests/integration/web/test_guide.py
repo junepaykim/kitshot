@@ -6,22 +6,31 @@ import os
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from factories import player, snapshot
 from fastapi.testclient import TestClient
-from support.config import old_style
-from support.web import KOREAN_WINDOWS, client_for, fake_worker
+from support.config import old_style, write_config
+from support.web import KOREAN_WINDOWS, autosave, client_for, fake_worker
 
 from kitshot.core.records import Snapshot
 from kitshot.core.settings_values import StyleSettings
 from kitshot.i18n import Translator
-from kitshot.persistence.settings import DEFAULTS_PATH, load_defaults, load_settings
+from kitshot.persistence import db
+from kitshot.persistence.settings import (
+    DEFAULTS_PATH,
+    load_defaults,
+    load_settings,
+    read_model_onboarding,
+)
+from kitshot.pipeline import settings_history
 from kitshot.runtime.contracts import WorkerStatus
 from kitshot.runtime.sync_service import SyncService
 from kitshot.runtime.worker_service import WorkerService
@@ -447,3 +456,354 @@ def test_radeon_hardware_page_and_dashboard_guide(tmp_path, problem):
             )
         if problem == "amd_runtime":
             assert COMPATIBILITY_URL in page and COMPATIBILITY_URL in dash
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_model_recommendation_after_delayed_probe(tmp_path: Path, manual: bool) -> None:
+    config = write_config(tmp_path, style=True)
+    path = load_settings(defaults_path=config).paths.db_path
+    entered, release = Event(), Event()
+
+    def detect() -> Hardware:
+        entered.set()
+        assert release.wait(15)
+        return Hardware(
+            "Synthetic Ampere", 16 * GIB, capability="8.6", native_bf16=True, free_bytes=14 * GIB
+        )
+
+    def provider(key: str) -> ModelsStatus:
+        return ModelsStatus(key, tmp_path / "hub", files_for(key), files_for(key), 100 * GIB)
+
+    with client_for(
+        config, path, models=provider, hardware=detect, token_path="/settings/advanced"
+    ) as client:
+        try:
+            client.get("/status")
+            assert entered.wait(5)
+            with closing(db.connect(path)) as conn:
+                assert load_settings(conn, config).style.model == "realvis"
+                assert read_model_onboarding(conn).pending
+            if manual:
+                assert autosave(client, **{"style.model": "animagine"})["ok"]
+        finally:
+            release.set()
+        client.get("/hardware")
+        client.get("/status")
+        expected = "animagine" if manual else "zimage_turbo"
+        with closing(db.connect(path)) as conn:
+            assert load_settings(conn, config).style.model == expected
+            assert not read_model_onboarding(conn).pending
+
+    with client_for(config, path, models=provider, hardware=detect) as restarted:
+        restarted.get("/hardware")
+        restarted.get("/status")
+        with closing(db.connect(path)) as conn:
+            assert load_settings(conn, config).style.model == expected
+
+
+def test_rejected_basic_post_does_not_preselect_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = write_config(tmp_path, style=True)
+    path = load_settings(defaults_path=config).paths.db_path
+    release = Event()
+    card = Hardware(
+        "Synthetic Ampere", 16 * GIB, capability="8.6", native_bf16=True, free_bytes=14 * GIB
+    )
+
+    def detect() -> Hardware:
+        assert release.wait(15)
+        return card
+
+    def provider(key: str) -> ModelsStatus:
+        files = files_for(key)
+        return ModelsStatus(key, tmp_path / "hub", files, files, 100 * GIB)
+
+    preselect = Mock(wraps=guide.preselect_model)
+    monkeypatch.setattr(guide, "preselect_model", preselect)
+    try:
+        client = client_for(
+            config, path, models=provider, hardware=detect, token_path="/settings/basic"
+        )
+        deps = preselect.call_args.args[0]
+        with closing(db.connect(path)) as conn:
+            before = load_settings(conn, config)
+            onboarding = read_model_onboarding(conn)
+            history = settings_history.entries(conn)
+            assert before.style.model == "realvis" and "style.model" not in before.overridden
+            assert onboarding.origin == "new" and onboarding.pending
+    finally:
+        release.set()
+
+    with client:
+        assert deps.card.wait(5) == card
+        preselect.reset_mock()
+        wake = Mock(wraps=deps.wake)
+        monkeypatch.setattr(deps, "wake", wake)
+        rejected = client.post(
+            "/settings",
+            data={
+                "action": "apply-some",
+                "next": "/settings/basic",
+                "picture.background": "invalid",
+                "style.framing": "varied",
+            },
+        )
+        assert rejected.status_code == 200
+        assert rejected.template.name == "settings_basic.html"
+        assert "picture.background" in rejected.context["errors"]
+        assert rejected.context["values"]["style.framing"] == "varied"
+        assert rejected.context["values"]["style.model"] == "realvis"
+        preselect.assert_not_called()
+        wake.assert_not_called()
+        with closing(db.connect(path)) as conn:
+            after = load_settings(conn, config)
+            assert after.values == before.values and after.overridden == before.overridden
+            assert read_model_onboarding(conn) == onboarding
+            assert settings_history.entries(conn) == history
+
+        response = client.get("/settings/basic")
+        assert response.status_code == 200
+        assert response.context["values"]["style.model"] == "zimage_turbo"
+        preselect.assert_called_once_with(deps)
+        wake.assert_called_once_with()
+        with closing(db.connect(path)) as conn:
+            assert load_settings(conn, config).style.model == "zimage_turbo"
+            assert not read_model_onboarding(conn).pending
+            assert len(settings_history.entries(conn)) == len(history) + 1
+
+
+@pytest.mark.parametrize(
+    ("card", "reason", "pending"),
+    [
+        (
+            Hardware("Synthetic 8 GB", 8 * GIB, capability="8.6", native_bf16=True),
+            "zimage_opt_in_required",
+            False,
+        ),
+        (Hardware(reason="synthetic probe failure"), "no_gpu", True),
+        (
+            Hardware("Synthetic 4 GB", 4 * GIB, problem=hardware.SMALL_CARD),
+            hardware.SMALL_CARD,
+            True,
+        ),
+    ],
+    ids=["ineligible", "failed", "blocked"],
+)
+def test_model_recommendation_fallbacks(
+    tmp_path: Path, card: Hardware, reason: str, pending: bool
+) -> None:
+    config = write_config(tmp_path, style=True)
+    path = load_settings(defaults_path=config).paths.db_path
+
+    def provider(key: str) -> ModelsStatus:
+        files = files_for(key)
+        return ModelsStatus(key, tmp_path / "hub", files, files, 100 * GIB)
+
+    with client_for(config, path, models=provider, hardware=lambda: card) as client:
+        for route in ("/hardware", "/status", "/settings/advanced"):
+            response = client.get(route)
+            assert response.status_code == 200
+            context = response.context
+            assert context["model_choice"] == "realvis"
+            assert context["model_choices"] == ("zimage_turbo", "realvis", "animagine")
+            assert context["model_onboarding"].pending is pending
+            assert not context["model_recommendation"].eligible
+            assert context["model_recommendation"].reason == reason
+            assert not context["model_upgrade_offer"]
+            assert not context["model_probe_pending"]
+        dashboard = client.get("/status").context
+        assert states(dashboard["guide"])["gpu"] == ("ask" if card.has_gpu else "problem")
+        assert dashboard["setup"].models.active_models == ("realvis",)
+        with closing(db.connect(path)) as conn:
+            assert load_settings(conn, config).style.model == "realvis"
+            assert read_model_onboarding(conn).pending is pending
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_preselection_uses_durable_choice_after_background_answer(
+    tmp_path: Path, manual: bool
+) -> None:
+    from kitshot.pipeline.settings_history import save
+    from kitshot.web.context import AppContext
+    from kitshot.web.dependencies import AppDependencies
+
+    config = write_config(tmp_path, style=True)
+    path = load_settings(defaults_path=config).paths.db_path
+    release = Event()
+
+    def detect() -> Hardware:
+        assert release.wait(5)
+        return Hardware(
+            "Synthetic Ampere",
+            16 * GIB,
+            capability="8.6",
+            native_bf16=True,
+            free_bytes=14 * GIB,
+        )
+
+    def provider(key: str) -> ModelsStatus:
+        files = files_for(key)
+        return ModelsStatus(key, tmp_path / "hub", files, files, 100 * GIB)
+
+    deps = AppDependencies(AppContext(path, config, hardware=detect, models=provider))
+    try:
+        guide.preselect_model(deps)
+        with closing(deps.connect()) as conn:
+            assert read_model_onboarding(conn).pending
+            if manual:
+                save(conn, {"style.model": "animagine"}, defaults_path=config)
+    finally:
+        release.set()
+    deps.card.get()
+    guide.preselect_model(deps)
+    with closing(deps.connect()) as conn:
+        current = deps.settings_now(conn)
+        assert current.style.model == ("animagine" if manual else "zimage_turbo")
+        assert not read_model_onboarding(conn).pending
+        assert "style.model" in current.overridden
+        assert guide.model_plan(deps, current, current.style.model).snapshot.active_models == (
+            current.style.model,
+        )
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_first_run_model_choice_and_download_render_without_http(tmp_path: Path, lang: str) -> None:
+    from types import SimpleNamespace
+
+    from kitshot.core.settings_values import MODEL_CHOICES
+    from kitshot.persistence.settings import ModelOnboarding
+    from kitshot.web.presentation import create_templates, text_context
+
+    config = write_config(tmp_path, style=True)
+    settings = load_settings(defaults_path=config)
+    t = Translator(lang)
+    template = create_templates().env.get_template("_guide.html")
+    card = Hardware(
+        "Synthetic Ampere", 16 * GIB, capability="8.6", native_bf16=True, free_bytes=14 * GIB
+    )
+
+    def models(model: str, free: int, *, ready: bool = False):
+        return status_for_style(
+            StyleSettings(model),
+            status_provider=lambda key: ModelsStatus(
+                key, tmp_path / "hub", files_for(key), () if ready else files_for(key), free
+            ),
+        )
+
+    def render(f: guide.Facts, model: str, *, pending: bool = False) -> str:
+        return template.render(
+            **text_context(t, settings),
+            settings=settings,
+            guide=guide.build(f),
+            csrf_token="synthetic",
+            model_choices=MODEL_CHOICES,
+            model_choice=model,
+            model_onboarding=ModelOnboarding("new", "pending" if pending else "accepted"),
+            model_probe_pending=f.card is None,
+            model_recommendation=hardware.recommend_zimage(f.card) if f.card else None,
+            setup=SimpleNamespace(
+                missing_model_names=t(f"settings.choice.model.{model}"),
+                download=f.download,
+                browse=False,
+            ),
+            download_token="synthetic-plan",
+        )
+
+    pending = facts(models=models("realvis", 100 * GIB))
+    page = render(pending, "realvis", pending=True)
+    assert t("model_choice.checking") in page
+    assert '<option value="realvis" selected>' in page
+    assert '<button class="primary" disabled>' in page
+
+    selected = replace(pending, card=card, models=models("zimage_turbo", 100 * GIB))
+    page = render(selected, "zimage_turbo")
+    assert '<option value="zimage_turbo" selected>' in page
+    assert page.index('value="zimage_turbo" selected') < page.index('<option value="realvis">')
+    assert page.index('<option value="realvis">') < page.index('<option value="animagine">')
+    assert t("model_choice.reason.zimage_normal") in page
+    assert t("setup.models.download", size="34.1 GB") in page
+    assert t("settings.note.style") in page
+    assert 'name="action" value="choose"' in page
+    assert 'name="confirm" value="download"' in page
+
+    low_space = replace(selected, models=models("zimage_turbo", 2 * GIB))
+    page = render(low_space, "zimage_turbo")
+    assert t("model_choice.low_space") in page
+    assert t("model_choice.use_low_spec", model=t("settings.choice.model.realvis")) in page
+    assert 'name="model_choice" value="realvis"' in page
+    assert 'action="/setup/model-folder"' in page
+    assert '<button class="primary" disabled>' in page
+
+    manual = replace(selected, models=models("realvis", 100 * GIB))
+    page = render(manual, "realvis")
+    assert '<option value="realvis" selected>' in page
+    assert '<option value="zimage_turbo" selected>' not in page
+
+    downloading = replace(selected, download=DownloadStatus(running=True, model="zimage_turbo"))
+    page = render(downloading, "zimage_turbo")
+    assert t("setup.models.stop_note") in page
+    assert 'name="confirm" value="download"' not in page
+
+    synced = replace(
+        selected,
+        folder_ok=True,
+        folder="/synthetic/fm",
+        models=models("zimage_turbo", 100 * GIB, ready=True),
+        career="Synthetic career",
+        game_date="2026-03-01",
+    )
+    page = render(synced, "zimage_turbo")
+    assert t("guide.models.done") in page
+    assert 'name="confirm" value="download"' not in page
+    assert t("guide.sync.done", career="Synthetic career", date="2026-03-01") in page
+    done = replace(synced, pictures=1, first_picture_at=NOW.isoformat())
+    page = render(done, "zimage_turbo")
+    assert t("guide.title_done") in page
+    assert t("guide.pictures.done", count=1) in page
+    assert 'action="/setup/guide"' in page
+
+
+@pytest.mark.parametrize("origin", ["new", "upgrade"])
+@pytest.mark.parametrize("gib", [10, 11, 12])
+def test_onboarding_recommendation_requires_high_memory_tier(
+    tmp_path: Path, origin: str, gib: int
+) -> None:
+    from kitshot.pipeline.settings_history import save
+    from kitshot.web.context import AppContext
+    from kitshot.web.dependencies import AppDependencies
+
+    config = write_config(tmp_path, style=True)
+    path = load_settings(defaults_path=config).paths.db_path
+    card = Hardware(
+        "Synthetic Ampere", gib * GIB, capability="8.6", native_bf16=True, free_bytes=9 * GIB
+    )
+
+    def provider(key: str) -> ModelsStatus:
+        files = files_for(key)
+        return ModelsStatus(key, tmp_path / "hub", files, files, 100 * GIB)
+
+    deps = AppDependencies(AppContext(path, config, hardware=lambda: card, models=provider))
+    with closing(deps.connect()) as conn:
+        if origin == "upgrade":
+            conn.execute("UPDATE model_onboarding SET origin='upgrade' WHERE id=1")
+    assert deps.card.get() == card
+    assert hardware.recommend_zimage(card).eligible
+    guide.preselect_model(deps)
+    with closing(deps.connect()) as conn:
+        current = deps.settings_now(conn)
+        context = guide.model_context(deps, conn, current)
+        assert context["model_recommendation"].eligible is (gib >= 12)
+        assert context["model_upgrade_offer"] is (origin == "upgrade" and gib >= 12)
+        assert current.style.model == (
+            "zimage_turbo" if origin == "new" and gib >= 12 else "realvis"
+        )
+        assert read_model_onboarding(conn).pending is (origin == "upgrade")
+        assert "zimage_turbo" in context["model_choices"]
+        if gib < 12:
+            assert context["model_recommendation"].reason == "zimage_opt_in_required"
+            save(conn, {"style.model": "zimage_turbo"}, defaults_path=config)
+    if gib < 12:
+        guide.preselect_model(deps)
+        with closing(deps.connect()) as conn:
+            assert deps.settings_now(conn).style.model == "zimage_turbo"

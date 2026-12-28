@@ -645,6 +645,33 @@ def read_overrides(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class ModelOnboarding:
+    """Installation-wide origin and one-time model decision, independent of settings history."""
+
+    origin: str
+    decision: str
+
+    @property
+    def pending(self) -> bool:
+        return self.decision == "pending"
+
+
+def read_model_onboarding(conn: sqlite3.Connection) -> ModelOnboarding:
+    """Read the durable onboarding record without changing settings or consuming an offer."""
+    row = conn.execute("SELECT origin, decision FROM model_onboarding WHERE id = 1").fetchone()
+    return ModelOnboarding(*row)
+
+
+def finish_model_onboarding(conn: sqlite3.Connection, *, accepted: bool) -> bool:
+    """Consume a pending decision inside the caller's write transaction, at most once."""
+    result = conn.execute(
+        "UPDATE model_onboarding SET decision = ? WHERE id = 1 AND decision = 'pending'",
+        ("accepted" if accepted else "dismissed",),
+    )
+    return result.rowcount == 1
+
+
 def picture_background(conn: sqlite3.Connection, defaults_path: Path | None = None) -> str:
     """Read the background for a picture request, including a saved override."""
     key = "picture.background"
@@ -700,6 +727,7 @@ class SettingsInputs:
         *,
         current: Settings | None = None,
         keep_defaults: bool = False,
+        keep_keys: frozenset[str] = frozenset(),
     ) -> tuple[Settings, dict[str, Any]]:
         """Validate an edit and return the settings and rows to write.
 
@@ -714,7 +742,9 @@ class SettingsInputs:
         overridden = set(current.overridden) | set(changes)
         if not keep_defaults:
             overridden -= {
-                k for k, v in changes.items() if v == defaults[k] and type(v) is type(defaults[k])
+                k
+                for k, v in changes.items()
+                if k not in keep_keys and v == defaults[k] and type(v) is type(defaults[k])
             }
         if merged[_TAGGER] != _tagger_default(merged, defaults if self.explicit_tagger else None):
             # An edit can cross an old preset boundary. Preserve the switch the user sees
@@ -849,6 +879,8 @@ def _save_overrides(
         inputs = read_settings_inputs(conn, defaults_path)
         result, writes = inputs.plan_overrides(changes, keep_defaults=keep_defaults)
         write_overrides(conn, writes, updated_at=datetime.now(UTC).isoformat())
+        if "style.model" in changes:
+            finish_model_onboarding(conn, accepted=False)
     return result
 
 
@@ -865,7 +897,10 @@ def set_overrides(
 
 def reset_overrides(conn: sqlite3.Connection, keys: list[str] | None = None) -> None:
     """Remove overrides, all of them or only the given keys."""
-    if keys is None:
-        conn.execute("DELETE FROM settings")
-    else:
-        conn.executemany("DELETE FROM settings WHERE key = ?", [(k,) for k in keys])
+    with nullcontext() if conn.in_transaction else transaction(conn):
+        if keys is None:
+            conn.execute("DELETE FROM settings")
+        else:
+            conn.executemany("DELETE FROM settings WHERE key = ?", [(k,) for k in keys])
+        if keys is None or "style.model" in keys:
+            finish_model_onboarding(conn, accepted=False)

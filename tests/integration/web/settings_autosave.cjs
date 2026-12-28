@@ -109,13 +109,13 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
     const field = fieldBox(() => setting, modelFold);
     const setting = input(key, selected ?? "same", false, field);
     setting.type = "select-one";
-    setting.options = ["same", "realvis", "zimage_turbo", "animagine"].map((value) => ({ value }));
+    setting.options = ["same", "zimage_turbo", "realvis", "animagine"].map((value) => ({ value }));
     setting.querySelector = (s) => s === 'option[value="same"]' ? setting.options[0] : null;
     return setting;
   };
   const staffModel = roleSelect("style.staff_model", models?.staff);
   const journalistModel = roleSelect("style.journalist_model", models?.journalist);
-  const playerModel = segments("style.model", ["realvis", "zimage_turbo", "animagine"], models?.player ?? "realvis");
+  const playerModel = segments("style.model", ["zimage_turbo", "realvis", "animagine"], models?.player ?? "realvis");
   if (models) {
     playerModel.forEach((radio) => { radio.dataset.modelLabel = models.labels[radio.value]; });
     roleInputs.push(...playerModel, staffModel, journalistModel, ...modelTargets.map(({ setting }) => setting));
@@ -411,7 +411,7 @@ async function roleModelsSaveSerially(words) {
   assert.equal(p.requests.length, 1);
   assert.equal(p.modelCount.textContent, words.double);
   assert.equal(staffInherit.textContent, inherited("realvis"));
-  assert.equal(p.vram.hidden, false); // the Journalist choice still needs 10 GB
+  assert.equal(p.vram.hidden, false); // the Journalist choice still needs the Z-Image help
   assert.equal(p.modelTargets[1].hint.hidden, false);
   assert.equal(p.modelTargetNote.hidden, false);
 
@@ -618,12 +618,12 @@ async function main() {
 
   await clubPolicySavesEditsInOrder();
   await roleModelsSaveSerially({
-    labels: { realvis: "Standard photo", zimage_turbo: "High-quality photo", animagine: "Anime" },
+    labels: { realvis: "Low-spec photo", zimage_turbo: "Photo", animagine: "Anime" },
     neutral: "Same as players", inherit: "Same as players ({model})", single: "1 custom choice",
     double: "2 custom choices", missing: "Missing model files", bad: "Unknown model",
   });
   await roleModelsSaveSerially({
-    labels: { realvis: "실사·표준", zimage_turbo: "실사·고퀄", animagine: "애니" },
+    labels: { realvis: "실사·저사양", zimage_turbo: "실사", animagine: "애니" },
     neutral: "선수 모델과 동일", inherit: "선수 모델과 동일 ({model})", single: "직접 선택 1개",
     double: "직접 선택 2개", missing: "모델 파일을 내려받아야 합니다", bad: "모델을 확인하세요",
   });

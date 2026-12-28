@@ -713,7 +713,7 @@ def test_schema_41_agent_upgrade_replans_queue_and_retains_published_art(
         assert db.schema_version(conn) == 41
 
     with closing(db.connect(database)) as conn:
-        assert db.schema_version(conn) == 42
+        assert db.schema_version(conn) == 43
         assert {uid: (row["rowid"], row["pin"]) for uid, row in rows(conn).items()} == original_rows
         assert sync_of_save(conn, "career.fm", 100) is None
         changed = replace(
@@ -812,7 +812,7 @@ def test_legacy_exposure_waits_for_complete_read_without_losing_queued_agents(
         conn.execute("UPDATE sync_runs SET counts=json_remove(counts, '$.agent_exposure_revision')")
 
     with closing(db.connect(database)) as conn:
-        assert db.schema_version(conn) == 42
+        assert db.schema_version(conn) == 43
         assert sync_of_save(conn, "career.fm", 100) is None
         # Reclassification from saved facts before the migration replay cannot
         # distinguish real zeros from the v42 columns' default zeros.

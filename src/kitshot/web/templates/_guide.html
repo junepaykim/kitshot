@@ -1,6 +1,31 @@
 {# The first run as one guided flow (Phase 12f): each step with its state, asking only when it
    cannot work it out. `guide` is web.guide.Guide. #}
 {% from "_problem.html" import problem %}
+{% macro model_recommendation_note() %}
+  {% if model_probe_pending %}
+    <p class="muted small">{{ t("model_choice.checking") }}</p>
+  {% elif model_recommendation %}
+    {% set r = model_recommendation %}
+    <p class="muted small">
+      {% if r.eligible %}{{ t("model_choice.recommended", model=tr("settings.choice.model.zimage_turbo")) }}
+      {% elif r.reason in ("zimage_small_card", "zimage_opt_in_required", "cuda_capability", "native_bf16_required", "experimental_amd") %}{{ t("model_choice.recommended", model=tr("settings.choice.model.realvis")) }}
+      {% endif %}
+      {{ t("model_choice.reason." ~ r.reason) if tr.has("model_choice.reason." ~ r.reason) else t("model_choice.unavailable") }}
+    </p>
+  {% endif %}
+{% endmacro %}
+{% macro model_selector() %}
+  <form method="post" action="/setup/models" data-model-decision>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="action" value="choose">
+    <label>{{ t("settings.label.model") }}
+      <select name="model_choice" data-model-choice>
+        {% for key in model_choices %}<option value="{{ key }}"{% if key == model_choice %} selected{% endif %}>{{ t("settings.choice.model." ~ key) }}</option>{% endfor %}
+      </select>
+    </label>
+    <button>{{ t("model_choice.use") }}</button>
+  </form>
+{% endmacro %}
 {% if guide %}
 <section class="card guide{{ ' complete' if guide.complete }}" id="setup">
   <h2>{{ t("guide.title_done" if guide.complete else "guide.title") }}</h2>
@@ -54,26 +79,63 @@
           </form>
         {% elif s.key == "gpu" and s.state == "problem" %}
           {% if s.data.why %}<details class="problem-detail" id="gpu-detail"><summary>{{ t("problem.details") }}</summary><pre>{{ s.data.why }}</pre></details>{% endif %}
+        {% elif s.key == "models" and s.state == "done" %}
+          {% include "_model_artifacts.html" %}
+          {% if artifact_choices and artifact_choices|selectattr("available")|list %}<p class="small">{{ t("model_choice.review_total", size=gigabytes(setup.models.total_bytes)) }}</p>{% endif %}
+          {% if model_onboarding and model_onboarding.origin == "new" and not guide.complete and not (setup.download and setup.download.running) %}
+            {{ model_selector() }}
+            {{ model_recommendation_note() }}
+            {% if model_choice == "zimage_turbo" %}<p class="muted small">{{ t("settings.note.style") }}</p>{% endif %}
+          {% endif %}
         {% elif s.key == "models" and s.state == "working" %}
           {% set d = s.data.download %}
           <p><progress max="100" value="{{ d.percent }}">{{ d.percent }}%</progress> {{ t("setup.models.progress", percent=d.percent, done=gigabytes(d.done_bytes), total=gigabytes(d.total_bytes)) }}</p>
           <p class="muted small">{{ t("setup.models.stop_note") }}</p>
+          {% if model_cancel_token %}
+          <form method="post" action="/setup/models" data-model-decision>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="action" value="cancel">
+            <input type="hidden" name="download_token" value="{{ model_cancel_token }}">
+            <button>{{ t("model_choice.cancel_download") }}</button>
+          </form>
+          {% endif %}
         {% elif s.key == "models" and s.state == "ask" %}
           {% set m = s.data.models %}
+          {% set model_folder_locked = setup.download and setup.download.running %}
+          {% set awaiting_probe = model_onboarding and model_onboarding.origin == "new" and model_onboarding.pending and model_probe_pending %}
+          {% if model_onboarding and model_onboarding.origin == "new" and not model_folder_locked %}
+            {{ model_selector() }}
+          {% endif %}
+          {{ model_recommendation_note() }}
+          {% if "zimage_turbo" in m.active_models %}<p class="muted small">{{ t("settings.note.style") }}</p>{% endif %}
+          {% include "_model_artifacts.html" %}
+          {% if artifact_choices and artifact_choices|selectattr("available")|list %}<p class="small">{{ t("model_choice.review_total", size=gigabytes(setup.models.total_bytes)) }}</p>{% endif %}
           {% if download_problem %}{{ problem(download_problem) }}{% endif %}
           <div class="table-wrap"><table class="kv">
             {% for repo in m.missing_repos() %}<tr><th>{{ t("models.repo." ~ repo) if tr.has("models.repo." ~ repo) else model_repos[repo] }}</th><td><code>{{ repo }}</code></td></tr>{% endfor %}
             <tr><th>{{ t("setup.models.saved_in") }}</th><td><code>{{ m.cache }}</code></td></tr>
             <tr><th>{{ t("setup.models.free") }}</th><td>{{ gigabytes(m.free_bytes) if m.free_bytes is not none else t("common.unknown") }}</td></tr>
           </table></div>
-          {% if not m.enough_space %}<p class="bad small">{{ t("setup.models.no_space", size=gigabytes(m.missing_bytes)) }}</p>{% endif %}
+          {% if not m.enough_space %}
+            <p class="bad small">{{ t("setup.models.no_space", size=gigabytes(m.missing_bytes)) }}</p>
+            {% if model_choice == "zimage_turbo" and model_onboarding and model_onboarding.origin == "new" and not model_folder_locked %}
+            <p class="small">{{ t("model_choice.low_space") }}</p>
+            <form method="post" action="/setup/models" data-model-decision>
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="action" value="choose">
+              <input type="hidden" name="model_choice" value="realvis">
+              <button>{{ t("model_choice.use_low_spec", model=tr("settings.choice.model.realvis")) }}</button>
+            </form>
+            {% endif %}
+          {% endif %}
           {# Another drive or folder for the files (FEAT-015), before downloading. #}
           <p class="muted small">{{ t("setup.model_folder.hint") }}</p>
-          {% set model_folder_next = "/" %}{% set model_folder_custom = settings.paths.model_cache_dir or "" %}{% set model_folder_locked = setup.download and setup.download.running %}{% set model_folder_browse = setup.browse %}
+          {% set model_folder_next = "/" %}{% set model_folder_custom = settings.paths.model_cache_dir or "" %}{% set model_folder_browse = setup.browse %}
           {% include "_model_folder.html" %}
           {% if model_folder_locked %}<p class="muted small">{{ t("msg.models.running") }}</p>{% endif %}
-          <form method="post" action="/setup/models"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="confirm" value="download"><input type="hidden" name="download_token" value="{{ download_token }}">
-            <div class="buttons"><button class="primary" {{ "disabled" if not m.enough_space or model_folder_locked }}>{{ t("setup.models.confirm_batch", size=gigabytes(m.missing_bytes)) if m.active_models|length > 1 else t("setup.models.download", size=gigabytes(m.missing_bytes)) }}</button></div>
+          <form method="post" action="/setup/models" data-model-decision><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="confirm" value="download"><input type="hidden" name="download_token" value="{{ download_token }}">
+            {% if requires_model_terms %}<label><input type="checkbox" name="model_terms" value="accept" required> {{ t("model_choice.accept_terms") }}</label>{% endif %}
+            <div class="buttons"><button class="primary" {{ "disabled" if not m.enough_space or model_folder_locked or awaiting_probe }}>{{ t("setup.models.confirm_batch", size=gigabytes(m.missing_bytes)) if m.active_models|length > 1 else t("setup.models.download", size=gigabytes(m.missing_bytes)) }}</button></div>
           </form>
         {% elif s.key == "sync" and s.state in ("ask", "wait") %}
           {% if sync_problem %}{{ problem(sync_problem) }}{% endif %}

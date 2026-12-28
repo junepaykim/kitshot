@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +13,8 @@ from kitshot.core.job_records import Job, JobFilter
 from kitshot.core.planner import TIER_A, TIER_A_MY_CLUB, TIER_B, TIER_B_AGENT, TIER_C, TIER_MANUAL
 from kitshot.core.settings_values import StyleSettings
 from kitshot.persistence import jobs
+from kitshot.persistence.settings import load_settings, set_override
+from kitshot.pipeline import settings_history
 from kitshot.pipeline.worker import PRE_ENCODE_JOBS
 
 MODELS = ("realvis", "animagine", "zimage_turbo")
@@ -267,3 +270,30 @@ def test_agent_b_tier_stays_after_player_and_journalist_b_even_with_model_groupi
         assert selected[0].unique_id == 1
         assert {job.unique_id for job in selected[1:3]} == {2, 3}
         assert people(selected[3:]) == [4, 5, 6, 7]
+
+
+def test_model_onboarding_changes_future_role_resolution_without_requeue(
+    queue: sqlite3.Connection, config_file: Path
+) -> None:
+    insert(
+        queue,
+        Pending(1, rank=0),
+        Pending(2, rank=1, staff=True),
+        Pending(3, rank=2, media_role="journalist"),
+    )
+    set_override(queue, "style.staff_model", "realvis", config_file)
+    before = queue.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+    original = load_settings(queue, config_file).style
+    assert original.role_models() == ("animagine", "realvis", "animagine")
+    chosen = settings_history.decide_model_onboarding(
+        queue, "zimage_turbo", defaults_path=config_file
+    )
+    style = chosen.settings.style
+    assert style.role_models() == ("zimage_turbo", "realvis", "zimage_turbo")
+    selected = jobs.queued_jobs(queue, 1, JobFilter(), role_models=style.role_models())
+    assert {job.unique_id: job.portrait_model(style) for job in selected} == {
+        1: "zimage_turbo",
+        2: "realvis",
+        3: "zimage_turbo",
+    }
+    assert queue.execute("SELECT * FROM jobs ORDER BY id").fetchall() == before

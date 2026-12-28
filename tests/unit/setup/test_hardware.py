@@ -1,13 +1,19 @@
 """Kernel compatibility uses the architectures reported by the installed build."""
 
+from dataclasses import replace
+
 import pytest
 
 from kitshot.setup.hardware import (
     SMALL_CARD,
     UNSUPPORTED_CARD,
+    ZIMAGE_NORMAL_BYTES,
+    ZIMAGE_REDUCED_BYTES,
     Hardware,
     arch_supported,
     card_problem,
+    recommend,
+    recommend_zimage,
 )
 
 CU132 = ["sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120"]
@@ -52,6 +58,97 @@ def test_card_problem(capability, gib, expected):
 def test_from_json_preserves_the_probe_result():
     card = Hardware.from_json({"name": "Test card", "total_bytes": 4 * 2**30})
     assert card.reason is None and card.problem is None and not card.blocked
+    assert card.native_bf16 is None and card.free_bytes is None
+
+
+GIB = 2**30
+ZIMAGE_CARD = Hardware(
+    name="Synthetic NVIDIA",
+    total_bytes=16 * GIB,
+    capability="8.0",
+    native_bf16=True,
+    free_bytes=8 * GIB,
+    cuda="13.2",
+    device=0,
+)
+
+
+@pytest.mark.parametrize(
+    ("gib", "opt_in", "eligible", "mode", "reason"),
+    [
+        (6, False, False, None, "zimage_small_card"),
+        (7.49, True, False, None, "zimage_small_card"),
+        (7.5, False, False, None, "zimage_opt_in_required"),
+        (8, False, False, None, "zimage_opt_in_required"),
+        (8, True, True, "reduced", "zimage_reduced_tier"),
+        (9.49, False, False, None, "zimage_opt_in_required"),
+        (9, True, True, "reduced", "zimage_reduced_tier"),
+        (9.5, False, True, "reduced", "zimage_reduced_tier"),
+        (10, False, True, "reduced", "zimage_reduced_tier"),
+        (11.49, False, True, "reduced", "zimage_reduced_tier"),
+        (11.5, False, True, "normal", "zimage_normal"),
+        (12, False, True, "normal", "zimage_normal"),
+        (16, False, True, "normal", "zimage_normal"),
+    ],
+)
+def test_zimage_tiers(gib, opt_in, eligible, mode, reason):
+    card = replace(ZIMAGE_CARD, total_bytes=int(gib * GIB), free_bytes=min(8 * GIB, int(gib * GIB)))
+    result = recommend_zimage(card, allow_8gb=opt_in)
+    assert (result.eligible, result.mode, result.reason) == (eligible, mode, reason)
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"problem": UNSUPPORTED_CARD}, UNSUPPORTED_CARD),
+        ({"problem": SMALL_CARD}, SMALL_CARD),
+        ({"name": None}, "no_gpu"),
+        ({"hip": "10.2"}, "experimental_amd"),
+        ({"capability": "7.5"}, "cuda_capability"),
+        ({"capability": None}, "cuda_capability"),
+        ({"native_bf16": False}, "native_bf16_required"),
+        ({"native_bf16": None}, "native_bf16_required"),
+    ],
+)
+def test_zimage_static_ineligibility(changes, reason):
+    result = recommend_zimage(replace(ZIMAGE_CARD, **changes), allow_8gb=True)
+    assert (result.eligible, result.mode, result.reason) == (False, None, reason)
+
+
+@pytest.mark.parametrize("tier", [8, 10, 12, 16])
+@pytest.mark.parametrize(
+    ("free", "high_mode", "lower_mode"),
+    [
+        (None, "waiting", "waiting"),
+        (0, "waiting", "waiting"),
+        (ZIMAGE_REDUCED_BYTES - 1, "waiting", "waiting"),
+        (ZIMAGE_REDUCED_BYTES, "reduced", "reduced"),
+        (ZIMAGE_REDUCED_BYTES + 1, "reduced", "reduced"),
+        (ZIMAGE_NORMAL_BYTES - 1, "reduced", "reduced"),
+        (ZIMAGE_NORMAL_BYTES, "normal", "reduced"),
+        (ZIMAGE_NORMAL_BYTES + 1, "normal", "reduced"),
+    ],
+)
+def test_zimage_free_memory(tier, free, high_mode, lower_mode):
+    card = replace(ZIMAGE_CARD, total_bytes=tier * GIB, free_bytes=free)
+    result = recommend_zimage(card, allow_8gb=True)
+    assert result.eligible
+    assert result.mode == (high_mode if tier >= 12 else lower_mode)
+    if free is None:
+        assert result.reason == "zimage_recheck_memory"
+    elif free < ZIMAGE_REDUCED_BYTES:
+        assert result.reason == "zimage_insufficient_free_memory"
+    elif tier >= 12 and free < ZIMAGE_NORMAL_BYTES:
+        assert result.reason == "zimage_memory_pressure"
+
+
+def test_stale_sample_keeps_static_eligibility():
+    result = recommend_zimage(ZIMAGE_CARD, sample_fresh=False)
+    assert (result.eligible, result.mode, result.reason) == (
+        True,
+        "waiting",
+        "zimage_recheck_memory",
+    )
 
 
 @pytest.mark.parametrize(
@@ -135,3 +232,23 @@ def test_installed_targets_ignore_family_packages():
         raise PackageNotFoundError(name)
 
     assert installed_targets(version) == {"gfx1101"}
+
+
+@pytest.mark.parametrize(
+    ("gib", "detail"),
+    [(8, "off"), (9, "off"), (10, "smaller"), (11, "smaller"), (12, "smaller"), (16, "smaller")],
+)
+def test_zimage_only_detail_policy(gib: int, detail: str) -> None:
+    card = replace(ZIMAGE_CARD, total_bytes=gib * GIB, free_bytes=6 * GIB)
+    assert recommend_zimage(card, allow_8gb=True).detail_size == detail
+    assert recommend_zimage(card, allow_8gb=True, sample_fresh=False).detail_size == detail
+    tuned = recommend(gib, models=("zimage_turbo",))
+    shared = recommend(gib)
+    assert tuned.changes == shared.changes | {"groups.a.detail_size": detail}
+    for models in (("realvis",), ("animagine",), ("zimage_turbo", "animagine")):
+        assert recommend(gib, models=models) is shared
+
+
+def test_ineligible_zimage_recommends_no_detail_choice() -> None:
+    card = replace(ZIMAGE_CARD, total_bytes=8 * GIB)
+    assert recommend_zimage(card).detail_size is None

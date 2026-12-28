@@ -311,9 +311,9 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
     korean = unescape(client.get("/settings/basic", headers=KOREAN_WINDOWS).text)
     for label in (
         "화풍",
-        "실사·표준",
-        "실사·고퀄",
-        "애니",
+        "실사 (Z-Image-Turbo)",
+        "실사·저사양 (RealVisXL)",
+        "애니 (Animagine XL)",
         "스튜디오 배경 (기본)",
         "컷아웃 (투명)",
         "건조폼",
@@ -334,7 +334,9 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
         assert label in korean
 
 
-def test_the_picture_style_says_z_image_turbo_needs_10_gb_for_any_role(client: TestClient) -> None:
+def test_the_picture_style_shows_z_image_turbo_hardware_and_redraw_help_for_any_role(
+    client: TestClient,
+) -> None:
     cases = (
         ("realvis", "same", "same", False),
         ("zimage_turbo", "same", "same", True),
@@ -345,8 +347,23 @@ def test_the_picture_style_says_z_image_turbo_needs_10_gb_for_any_role(client: T
         ("realvis", "animagine", "realvis", False),
     )
     notes = (
-        ({}, "Z-Image-Turbo needs a graphics card with 10 GB or more."),
-        (KOREAN_WINDOWS, "Z-Image-Turbo는 그래픽카드 메모리가 10 GB 이상 필요합니다."),
+        (
+            {},
+            (
+                "Z-Image-Turbo is slower than RealVisXL and does not support reference-face redraws. "
+                "A compatible NVIDIA GPU with 12 GB or more is recommended. "
+                "Cards with 8–11 GB require manual selection. "
+                "Memory pressure may require reduced-memory mode or delay generation."
+            ),
+        ),
+        (
+            KOREAN_WINDOWS,
+            (
+                "Z-Image-Turbo는 RealVisXL보다 생성 시간이 길고 기존 얼굴을 참조하는 다시 그리기를 지원하지 않습니다. "
+                "호환되는 NVIDIA 그래픽카드와 12 GB 이상의 그래픽 메모리를 권장하며, 8~11 GB에서는 직접 선택해야 합니다. "
+                "여유 메모리에 따라 저메모리 모드로 전환하거나 생성을 기다릴 수 있습니다."
+            ),
+        ),
     )
     for primary, staff, journalist, visible in cases:
         saved = client.post(
@@ -367,6 +384,59 @@ def test_the_picture_style_says_z_image_turbo_needs_10_gb_for_any_role(client: T
     advanced = unescape(client.get("/settings/advanced").text)
     assert "Regular journalists at my club get" in advanced
     assert "drawn as women" not in advanced
+
+
+@pytest.mark.parametrize("gib", [10, 11])
+@pytest.mark.parametrize(
+    ("headers", "title", "recommended", "reason", "note"),
+    [
+        (
+            {},
+            "Portrait model",
+            "Recommended for this card: Photo · Low-spec (RealVisXL).",
+            "Z-Image-Turbo on an 8–11 GB card requires manual selection.",
+            (
+                "A compatible NVIDIA GPU with 12 GB or more is recommended. "
+                "Cards with 8–11 GB require manual selection."
+            ),
+        ),
+        (
+            KOREAN_WINDOWS,
+            "초상화 모델",
+            "이 그래픽카드의 추천 모델: 실사·저사양 (RealVisXL).",
+            "8~11 GB 그래픽카드에서 Z-Image-Turbo를 사용하려면 직접 선택해야 합니다.",
+            (
+                "호환되는 NVIDIA 그래픽카드와 12 GB 이상의 그래픽 메모리를 권장하며, "
+                "8~11 GB에서는 직접 선택해야 합니다."
+            ),
+        ),
+    ],
+    ids=["en", "ko"],
+)
+def test_hardware_model_note_agrees_with_manual_selection_reason(
+    tmp_path: Path,
+    gib: int,
+    headers: dict[str, str],
+    title: str,
+    recommended: str,
+    reason: str,
+    note: str,
+) -> None:
+    config = write_config(tmp_path, style=True)
+    db_path = load_settings(defaults_path=config).paths.db_path
+    card = Hardware(
+        "Synthetic Ampere", gib * GIB, capability="8.6", native_bf16=True, free_bytes=9 * GIB
+    )
+    assert hardware.recommend_zimage(card).eligible
+    with client_for(config, db_path, hardware=lambda: card, token_path=None) as client:
+        response = client.get("/hardware", headers=headers)
+    assert response.status_code == 200
+    model_section = (
+        unescape(response.text).split(f"<h2>{title}</h2>", 1)[1].split("</section>", 1)[0]
+    )
+    assert recommended in model_section
+    assert reason in model_section
+    assert note in model_section
 
 
 def test_without_the_script_basic_saves_what_it_shows(
@@ -506,10 +576,10 @@ def test_basic_style_help_follows_the_choice_and_the_tip_moves_to_the_title(
     title = card.split("</h2>", 1)[0]
     assert 'class="tip" aria-hidden="true">Style, framing and gender changes apply' in title
     assert '<p class="portrait-help muted small">Style, framing' not in card
-    assert "data-role-model-vram hidden>Z-Image-Turbo needs" in card
+    assert "data-role-model-vram hidden>Z-Image-Turbo is slower than RealVisXL" in card
     assert 'class="portrait-help cutout-help muted small">Remove the background' in card
     advanced = unescape(client.get("/settings/advanced").text)
-    assert "data-role-model-vram hidden>Z-Image-Turbo needs" in advanced
+    assert "data-role-model-vram hidden>Z-Image-Turbo is slower than RealVisXL" in advanced
     assert '<p class="portrait-help muted small">Style, framing and gender changes' in advanced
     css = (Path(create_app.__code__.co_filename).parent / "static" / "style.css").read_text(
         encoding="utf-8"
@@ -630,22 +700,22 @@ def test_model_targets_show_hints_without_disabling_overrides(client: TestClient
         (
             {},
             ("Staff model", "Journalist model"),
-            ("Same", "Standard photo", "High-quality photo", "Anime"),
+            ("Same", "Photo", "Low-spec photo", "Anime"),
             (
-                "Same as players (High-quality photo)",
-                "Photo · Standard (RealVisXL)",
-                "Photo · High quality (Z-Image-Turbo)",
+                "Same as players (Photo)",
+                "Photo (Z-Image-Turbo)",
+                "Photo · Low-spec (RealVisXL)",
                 "Anime (Animagine XL)",
             ),
         ),
         (
             KOREAN_WINDOWS,
             ("스태프 모델", "기자 모델"),
-            ("선수 동일", "실사·표준", "실사·고퀄", "애니"),
+            ("선수 동일", "실사", "실사·저사양", "애니"),
             (
-                "선수 모델과 동일 (실사·고퀄)",
-                "실사·표준 (RealVisXL)",
-                "실사·고퀄 (Z-Image-Turbo)",
+                "선수 모델과 동일 (실사)",
+                "실사 (Z-Image-Turbo)",
+                "실사·저사양 (RealVisXL)",
                 "애니 (Animagine XL)",
             ),
         ),
@@ -689,7 +759,7 @@ def test_advanced_role_models_use_segments_even_when_targets_are_off(
             r'<span( data-role-inherit-title)? title="([^"]+)">([^<]+)</span>',
             group[0],
         )
-        assert [value for value, *_ in options] == ["same", "realvis", "zimage_turbo", "animagine"]
+        assert [value for value, *_ in options] == ["same", "zimage_turbo", "realvis", "animagine"]
         for (value, attrs, marker, title, short), expected_title, expected_short in zip(
             options, titles, short_labels, strict=True
         ):
@@ -788,3 +858,66 @@ def test_model_only_saves_merge_independent_tabs_and_reconcile_the_coupled_contr
         stored["style.journalist_model"],
     ) == ("realvis", "realvis", "zimage_turbo")
     assert stored["media.press_officers"] is False
+
+
+def test_zimage_quality_preset_and_manual_override(client: TestClient, config_file: Path) -> None:
+    data = client.post(
+        "/settings/save",
+        data={
+            "style.model": "zimage_turbo",
+            "style.staff_model": "same",
+            "style.journalist_model": "same",
+            "preset.quality": "high",
+        },
+    ).json()
+    assert data["ok"] and data["presets"]["quality"] == "high"
+    assert data["fields"]["groups.a.detail_size"]["value"] == "smaller"
+    assert checked(client.get("/settings/basic").text, "quality") == ["high"]
+
+    data = client.post("/settings/save", data={"groups.a.detail_size": "x1.5"}).json()
+    assert data["ok"] and data["presets"]["quality"] is None
+    assert values(config_file)["groups.a.detail_size"] == "x1.5"
+    data = client.post("/settings/save", data={"preset.quality": "high"}).json()
+    assert data["ok"] and data["presets"]["quality"] == "high"
+    assert values(config_file)["groups.a.detail_size"] == "smaller"
+    assert "· Picture quality: Best" in unescape(client.get("/settings/advanced").text)
+    client.post("/settings", data={"action": "undo"})
+    assert values(config_file)["groups.a.detail_size"] == "x1.5"
+    client.post("/settings", data={"action": "redo"})
+    assert values(config_file)["groups.a.detail_size"] == "smaller"
+
+    data = client.post(
+        "/settings/save", data={"style.staff_model": "realvis", "preset.quality": "high"}
+    ).json()
+    assert data["ok"] and data["presets"]["quality"] == "high"
+    assert values(config_file)["groups.a.detail_size"] == "x1.5"
+
+
+def test_zimage_auto_configure_and_form_quality(config_file: Path) -> None:
+    db_path = synced(config_file, [player(1001, name="Mine")])
+    with client_for(
+        config_file, db_path, hardware=lambda: Hardware("Fake 16 GB", 16 * GIB)
+    ) as client:
+        response = client.post(
+            "/settings/save",
+            data={"style.model": "zimage_turbo", "groups.a.detail_size": "x1.5"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["ok"]
+        page = client.get("/hardware").text
+        assert "Smaller (low VRAM)" in page
+        r = client.post("/settings/auto-configure", data={"next": "/settings"})
+        assert r.status_code == 303 and r.headers["location"].startswith("/settings?msg=")
+        assert values(config_file)["groups.a.detail_size"] == "smaller"
+
+        r = client.post(
+            "/settings",
+            data={
+                "action": "apply-some",
+                "next": "/settings",
+                "preset.quality": "high",
+                "style.staff_model": "animagine",
+            },
+        )
+        assert r.status_code == 303 and r.headers["location"].startswith("/settings?msg=")
+        assert values(config_file)["groups.a.detail_size"] == "x1.5"

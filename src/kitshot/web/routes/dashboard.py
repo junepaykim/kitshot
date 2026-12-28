@@ -26,7 +26,7 @@ from kitshot.web import guide, live, queries, thumbnail_identity
 from kitshot.web.context import SetupState
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.forms import describe_key, value_text
-from kitshot.web.messages import problem, seconds_since, worker_sentence
+from kitshot.web.messages import problem, seconds_since, worker_sentence, zimage_sentence
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to, wants_json
 
@@ -104,6 +104,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             raw = worker.cpu_active_error
         return {
             "worker_problem": problem("worker", "", raw, t),
+            "zimage_text": zimage_sentence(worker, t) if worker else "",
             "worker_text": worker_sentence(worker, t) if worker else "",
             "drawing": drawing,
             "estimate": estimate,
@@ -189,6 +190,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         return {
             **now_context(conn, career, settings, worker, t),
             "career": career,
+            **guide.model_context(deps, conn, settings),
             "guide": first_run(conn, career, settings, setup, worker, sync, counts, t),
             "counts": counts,
             "queue": queries.queue(conn, career.id) if career else [],
@@ -200,6 +202,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "club_changes": queries.club_change_counts(club_change_numbers),
             "sync_problem": problem("sync", t("problem.sync"), sync_raw, t),
             "download_problem": problem("download", t("problem.download"), download_error, t),
+            "artifact_choices": guide.artifact_choices(setup.models),
+            "requires_model_terms": bool(setup.models and guide.needs_model_terms(setup.models)),
             "download_token": download_token(settings.style, setup.models)
             if setup.models is not None and not setup.models.ready
             else None,
@@ -212,6 +216,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     def dashboard(request: Request, conn: sqlite3.Connection = Conn) -> Response:
         # What app.js compares events with.
         sync = ctx.syncer.status() if ctx.syncer else None
+        guide.preselect_model(deps)
         conn.execute("BEGIN")
         # The guide can start the card probe while building this first page. Its
         # answer must change the next event even if it arrives before rendering ends.
@@ -241,6 +246,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
     @router.get("/status", response_class=HTMLResponse)
     def status(request: Request, conn: sqlite3.Connection = Conn) -> Response:
+        guide.preselect_model(deps)
         conn.execute("BEGIN")
         sync = ctx.syncer.status() if ctx.syncer else None
         return presentation.fragment(

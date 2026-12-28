@@ -22,7 +22,7 @@ from kitshot.persistence.settings import load_settings
 from kitshot.render import rocm_attention, rocm_probe
 from kitshot.render.rocm_diagnostics import RocmSnapshot
 from kitshot.runtime.contracts import LogLine, PollerStatus
-from kitshot.setup import models
+from kitshot.setup import model_catalog, models
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
 LINES = (
@@ -410,6 +410,11 @@ def test_copy_report_uses_the_same_aggregate_provider_as_setup(
         report = c.get("/log/report")
     assert report.status_code == 200
     manifest = models.unique_files((*models.files_for("animagine"), *models.files_for("realvis")))
-    assert checked == [manifest]
+    # Variant selection checks the original body before the single aggregate scan.
+    compact = model_catalog.compact_files("animagine")
+    body_checks = (
+        [tuple(f for f in models.files_for("animagine") if f not in compact)] if compact else []
+    )
+    assert checked == [*body_checks, manifest]
     assert "files on this PC [animagine · Players, Journalists]" in report.text
     assert "files missing [realvis · Staff]" in report.text

@@ -1059,7 +1059,7 @@ picture = "Applies to pictures drawn from now on."
 media = "Regular journalists at my club get {a} portraits. Other local journalists and my press officers get {b} portraits. Eligible super-agents and top intermediaries get one {a} portrait. Other agents and intermediaries relevant to my club get one {b} portrait."
 my_club = "Applies to pictures drawn from now on."
 body = "Applies to new characters."
-style = "Z-Image-Turbo needs a graphics card with 10 GB or more."
+style = "Z-Image-Turbo is slower than RealVisXL and does not support reference-face redraws. A compatible NVIDIA GPU with 12 GB or more is recommended. Cards with 8–11 GB require manual selection. Memory pressure may require reduced-memory mode or delay generation."
 
 [settings.tip]
 no_photo = "When enabled, existing players at other clubs with neither a built-in FM27 photo nor a facepack photo can be picked automatically using the same ability cutoffs as newgens. When disabled, they are not drawn automatically and keep FM27's silhouette; only players you request are drawn."
@@ -1218,8 +1218,8 @@ light = "Light"
 dark = "Dark"
 
 [settings.choice.model]
-realvis = "Photo · Standard (RealVisXL)"
-zimage_turbo = "Photo · High quality (Z-Image-Turbo)"
+zimage_turbo = "Photo (Z-Image-Turbo)"
+realvis = "Photo · Low-spec (RealVisXL)"
 animagine = "Anime (Animagine XL)"
 
 [settings.choice.model_override]
@@ -1270,8 +1270,8 @@ gunzo = "Gunzo card"
 
 [settings.short_model]
 same = "Same"
-realvis = "Standard photo"
-zimage_turbo = "High-quality photo"
+zimage_turbo = "Photo"
+realvis = "Low-spec photo"
 animagine = "Anime"
 
 [settings.short_choice.background]
@@ -1453,6 +1453,30 @@ preset_heading = "Preset: {title}"
 tip = "Who gets a picture never changes here: a smaller card is slower, it does not draw fewer people. Pictures already made stay as they are."
 apply = { one = "Apply this {count:,} change", other = "Apply these {count:,} changes" }
 nothing = "Nothing to change: the settings already suit this card."
+
+[hardware.zimage.mode]
+normal = "Normal"
+reduced = "Reduced"
+waiting = "Waiting"
+
+[hardware.zimage.reason]
+no_gpu = "No usable graphics card was detected."
+unsupported_card = "The graphics card is unsupported."
+small_card = "Kitshot requires at least 6 GB of VRAM."
+amd_runtime = "The experimental AMD runtime is unavailable."
+amd_wrong_target = "The installed AMD runtime does not match the graphics card."
+vc_runtime = "The Microsoft Visual C++ runtime is unavailable."
+experimental_amd = "Z-Image is not recommended automatically on experimental AMD hardware."
+cuda_capability = "Z-Image recommendation requires CUDA compute capability 8.0 or higher."
+native_bf16_required = "Native BF16 support could not be confirmed."
+zimage_small_card = "Z-Image recommendation requires at least 8 GB of VRAM."
+zimage_opt_in_required = "The 8–9 GB tier requires explicit selection pending physical GPU validation."
+zimage_recheck_memory = "Available VRAM could not be confirmed. Waiting to recheck the GPU."
+zimage_normal = "The 12 GB or higher tier has at least 8 GiB of available VRAM."
+zimage_memory_pressure = "Available VRAM is below the 8 GiB normal-mode budget."
+zimage_reduced_tier = "Reduced mode is preferred on the 8–11 GB tier."
+zimage_insufficient_free_memory = "Close other programs using the GPU to free VRAM and continue. Z-Image needs at least 5.5 GiB of available VRAM."
+zimage_oom_retry = "The job ran out of VRAM and is being retried in reduced mode."
 
 [hardware.col]
 setting = "Setting"
@@ -1673,6 +1697,8 @@ fixed = "Fixed"
 notes = "Notes"
 
 [worker.reason]
+zimage_insufficient_free_memory = "Close other programs using the GPU to free VRAM and continue. Z-Image needs at least 5.5 GiB of available VRAM."
+zimage_recheck_memory = "Available VRAM could not be confirmed. Waiting to recheck the GPU."
 card_blocked = "{why}"
 draining = "Finishing background work."
 cutout = "Removing the portrait background"
@@ -1697,6 +1723,11 @@ restarting = "{cause}{then}. Starting again in {seconds} s."
 gave_up = "Stopped: the graphics card or its driver failed {count:,} times within {minutes} minutes. The queue is kept. Resume tries again; if it keeps happening, close other programs that use the graphics card, or restart the PC."
 stopped = "Stopped."
 
+[worker.zimage]
+status = "Z-Image-Turbo · GPU {device} · VRAM tier {tier} · {mode}. {reason}"
+tier = "{gb} GB"
+unknown = "Unknown"
+
 # The picture being drawn, by job kind (Phase 17e): an upgrade names its group once.
 [worker.drawing]
 season_outfit = "Generating {name} · season outfit · {group}"
@@ -1708,6 +1739,8 @@ reroll = "Generating {name} · new face · {group}"
 redraw = "Generating {name} · new picture · {group}"
 
 [worker.short]
+zimage_insufficient_free_memory = "Waiting for GPU memory"
+zimage_recheck_memory = "Checking GPU memory"
 card_blocked = "Graphics card unavailable"
 draining = "Finishing"
 cutout = "Background removal"
@@ -1862,6 +1895,62 @@ server = "Something went wrong"
 server_text = "Kitshot hit an unexpected error. The rest of Kitshot still works."
 back = "Back to the dashboard"
 
+[model_choice]
+title = "Portrait model"
+current = "Selected model: {model}"
+recommended = "Recommended for this card: {model}."
+checking = "Checking which portrait model suits your graphics card. You can choose a model now."
+unavailable = "A model recommendation is unavailable until a usable graphics card is detected."
+use = "Use this model"
+change_settings = "Change portrait model in Settings"
+low_space = "You can choose another model folder or switch to the smaller low-spec photo model."
+use_low_spec = "Use {model}"
+cancel_download = "Cancel download"
+quality_only = "These changes apply only to quality settings. Choose the portrait model separately."
+
+artifact_compact = "{model}: pre-quantized files ({size} total)."
+artifact_legacy = "{model}: existing upstream files ({size} total)."
+terms_zimage_turbo = "Z-Image-Turbo compact weights use NF4 transformer and INT8 Qwen3 storage, distributed under Apache-2.0."
+terms_animagine = "Animagine XL 4.0 is distributed under CreativeML Open RAIL++-M, including Attachment A use restrictions. junpyungk converted 700 UNet transformer-block Linear weights from FP16 to per-output-channel INT8 for storage, retained the other UNet weights in FP16, and did no retraining. Downstream users must be notified and the restrictions must be included in enforceable distribution and use terms."
+license = "License and use restrictions"
+distribution_terms = "Distribution terms"
+accept_terms = "I have reviewed and accept the applicable model license and use terms."
+terms_required = "Review and accept the model license and use terms before downloading."
+upgrade_review = "Review the recommended Z-Image-Turbo model"
+upgrade_dismiss = "Keep the current model"
+review_title = "Review picture model download"
+review_total = "Total required files: {size}"
+review_missing = "Download required: {size}"
+review_ready = "All required files are ready."
+confirm_switch = "Use this model"
+
+[model_choice.upgrade]
+title = "Try the recommended portrait model"
+invitation = "Your graphics card can use {model} for future portraits. Switching is optional. Kitshot will use your current model until the required files are ready."
+roles = "The switch applies to players and any staff or journalist models set to Same as players. Existing portraits and explicit role selections are kept."
+preview = "Review model upgrade"
+dismiss = "Keep my current model"
+active = "Models after switching"
+missing = "Models with missing files"
+size = "Download required"
+ready = "All required files are already here."
+low_space = "There is not enough free space. Choose another model folder or keep Photo · Low-spec (RealVisXL)."
+accept = "Download and switch model"
+accept_cached = "Switch model"
+close_preview = "Cancel preview"
+
+[model_choice.reason]
+zimage_normal = "The card supports native BF16 and has enough graphics memory for normal generation."
+zimage_reduced_tier = "The card supports Z-Image-Turbo in reduced-memory mode."
+zimage_memory_pressure = "Available graphics memory currently requires reduced-memory mode."
+zimage_recheck_memory = "Available graphics memory will be checked again before drawing."
+zimage_insufficient_free_memory = "Generation will wait for enough free graphics memory."
+zimage_opt_in_required = "Z-Image-Turbo on an 8–11 GB card requires manual selection."
+zimage_small_card = "The card has less than 8 GB of graphics memory."
+cuda_capability = "Z-Image-Turbo requires NVIDIA CUDA capability 8.0 or later."
+native_bf16_required = "Z-Image-Turbo requires native BF16 support."
+experimental_amd = "Z-Image-Turbo is not recommended on the experimental Radeon setup."
+
 [guide]
 title = "Getting started"
 title_done = "Ready"
@@ -1883,7 +1972,7 @@ hint = "It holds the <code>games</code> and <code>graphics</code> folders, usual
 asking = "Checking the graphics card…"
 fine = "{card}, {gib} GB: the settings suit it."
 suggest = { one = "{card}, {gib} GB: {count:,} setting should change for this card.", other = "{card}, {gib} GB: {count:,} settings should change for this card." }
-apply = "Apply"
+apply = "Apply quality settings"
 none = "No NVIDIA graphics card with CUDA was found, so pictures cannot be made on this PC."
 
 [guide.models]
@@ -1941,8 +2030,10 @@ journalists = "Journalists"
 [models.repo]
 "ZhengPeng7/BiRefNet_lite-matting" = "BiRefNet Lite Matting · transparent portrait backgrounds"
 "cagliostrolab/animagine-xl-4.0" = "Animagine XL 4.0, the image model"
+"junpyungk/Animagine-XL-4.0-INT8" = "Animagine XL 4.0, compact INT8 model component"
 "SG161222/RealVisXL_V5.0" = "RealVisXL V5.0, the image model"
 "Tongyi-MAI/Z-Image-Turbo" = "Z-Image-Turbo, the image model"
+"junpyungk/Z-Image-Turbo-NF4-INT8" = "Z-Image-Turbo, compact NF4 and INT8 model components"
 "h94/IP-Adapter" = "IP-Adapter plus-face, for re-draws that keep the face"
 "SmilingWolf/wd-eva02-large-tagger-v3" = "WD EVA02 tagger, for the quality check"
 

@@ -10,6 +10,7 @@ import runpy
 import sqlite3
 import sys
 import textwrap
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -305,6 +306,47 @@ def test_detect_with_a_card(monkeypatch, name, capability, gib, arches, problem,
         assert recommend(found.vram_gib) is preset
 
 
+@pytest.mark.parametrize("native_bf16", [True, False, RuntimeError("BF16 query failed")])
+@pytest.mark.parametrize("free", [0, 8 * GIB, RuntimeError("memory query failed")])
+def test_probe_facts_follow_selected_cuda_device(monkeypatch, native_bf16, free):
+    props = [
+        SimpleNamespace(name="Synthetic first card", total_memory=6 * GIB),
+        SimpleNamespace(name="Synthetic second card", total_memory=12 * GIB),
+    ]
+    bf16 = Mock()
+    if isinstance(native_bf16, Exception):
+        bf16.side_effect = native_bf16
+    else:
+        bf16.return_value = native_bf16
+    mem = Mock()
+    if isinstance(free, Exception):
+        mem.side_effect = free
+    else:
+        mem.return_value = (free, 12 * GIB)
+    cuda = SimpleNamespace(
+        is_available=lambda: True,
+        get_device_properties=Mock(side_effect=props.__getitem__),
+        get_device_capability=Mock(return_value=(8, 6)),
+        get_arch_list=lambda: ["sm_86"],
+        device=Mock(return_value=nullcontext()),
+        is_bf16_supported=bf16,
+        mem_get_info=mem,
+    )
+    fake = SimpleNamespace(__version__="test", version=SimpleNamespace(cuda="13.2"), cuda=cuda)
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    found = hardware.detect(device=1)
+    assert found.has_gpu and found.device == 1 and found.name == props[1].name
+    assert found.total_bytes == props[1].total_memory
+    assert found.native_bf16 is (None if isinstance(native_bf16, Exception) else native_bf16)
+    assert found.free_bytes == (None if isinstance(free, Exception) else free)
+    cuda.get_device_properties.assert_called_once_with(1)
+    cuda.get_device_capability.assert_called_once_with(1)
+    cuda.device.assert_called_once_with(1)
+    bf16.assert_called_once_with(including_emulation=False)
+    mem.assert_called_once_with(1)
+    assert Hardware.from_json(json.loads(json.dumps(found.to_json()))) == found
+
+
 # --- the probe: `kitshot hardware --json` in a child process -----------------------------------
 
 
@@ -328,6 +370,30 @@ def test_the_probe_reads_the_childs_answer(tmp_path: Path) -> None:
     found = hardware.probe(prog)
     assert found.capability is None
     assert found.name == "Fake 8 GB" and recommend(found.vram_gib) is LOW
+    assert found.native_bf16 is None and found.free_bytes is None
+
+
+def test_probe_reads_new_facts_without_loading_torch(tmp_path: Path, monkeypatch) -> None:
+    prog = program(
+        tmp_path,
+        """
+        import json
+        print(json.dumps({"name": "Synthetic 12 GB", "total_bytes": 12 * 2**30,
+                          "capability": "8.6", "device": 0, "native_bf16": True,
+                          "free_bytes": 8 * 2**30}))
+        """,
+    )
+    real_import = builtins.__import__
+
+    def no_torch(name, *args, **kwargs):
+        assert name != "torch"
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_torch)
+    card = hardware.probe(prog)
+    assert card.device == 0 and card.native_bf16 is True and card.free_bytes == 8 * GIB
+    result = hardware.recommend_zimage(card)
+    assert result.eligible and result.mode == "normal"
 
 
 def test_a_probe_that_fails_or_hangs_is_an_answer(tmp_path: Path) -> None:
@@ -368,3 +434,175 @@ def test_kitshot_hardware(monkeypatch: pytest.MonkeyPatch) -> None:
     out = io.StringIO()
     none = Hardware(reason="no driver")
     assert cmd_hardware(argparse.Namespace(json=False), out, detect=lambda: none) == 1
+
+
+def test_explicit_zimage_tuning_uses_normal_settings_history(
+    conn: sqlite3.Connection, config_file: Path
+) -> None:
+    from kitshot.core import presets
+    from kitshot.pipeline import settings_history as history
+    from kitshot.web.forms import value_text
+
+    saved = history.save(conn, {"style.model": "zimage_turbo"}, defaults_path=config_file)
+    preset = recommend(16, models=saved.settings.style.active_models())
+    outcome = history.save(conn, preset.changes, label="auto-configure", defaults_path=config_file)
+    assert outcome.entries[0].label == "auto-configure"
+    assert outcome.settings.groups.a.detail == "smaller"
+    assert (
+        value_text(outcome.settings.groups.a.detail, key="groups.a.detail_size")
+        == "Smaller (low VRAM)"
+    )
+    defaults = load_defaults(config_file)
+    assert presets.current("quality", outcome.settings.values, defaults) == "medium"
+
+    edit = history.save(conn, {"groups.a.detail_size": "x1.5"}, defaults_path=config_file)
+    assert edit.settings.groups.a.detail == "x1.5"
+    assert load_settings(conn, defaults_path=config_file).groups.a.detail == "x1.5"
+    undone = history.undo(conn, defaults_path=config_file)
+    assert undone.settings.groups.a.detail == "smaller"
+    assert undone.entries[0].label == "edit"
+    assert history.redo(conn, defaults_path=config_file).settings.groups.a.detail == "x1.5"
+    history.undo(conn, defaults_path=config_file)
+    undone = history.undo(conn, defaults_path=config_file)
+    assert undone.settings.groups.a.detail == "x1.5"
+    assert undone.entries[0].label == "auto-configure"
+    assert history.redo(conn, defaults_path=config_file).settings.groups.a.detail == "smaller"
+
+
+@pytest.mark.parametrize(
+    ("gib", "staff", "journalist", "detail"),
+    [
+        (8, "same", "same", "off"),
+        (9, "same", "same", "off"),
+        (10, "same", "same", "smaller"),
+        (11, "same", "same", "smaller"),
+        (12, "same", "zimage_turbo", "smaller"),
+        (16, "zimage_turbo", "same", "smaller"),
+        (16, "realvis", "same", "x1.5"),
+        (16, "same", "animagine", "x1.5"),
+    ],
+)
+def test_zimage_role_union_auto_configure(
+    conn: sqlite3.Connection, config_file: Path, gib: int, staff: str, journalist: str, detail: str
+) -> None:
+    from kitshot.core import presets
+    from kitshot.pipeline import settings_history as history
+
+    history.save(
+        conn,
+        {
+            "style.model": "zimage_turbo",
+            "style.staff_model": staff,
+            "style.journalist_model": journalist,
+        },
+        defaults_path=config_file,
+    )
+    preset = recommend(gib)
+    outcome = history.save(
+        conn,
+        preset.changes,
+        label="auto-configure",
+        preset_keys=preset.changes.keys(),
+        quality_preset=preset.name,
+        defaults_path=config_file,
+    )
+    assert outcome.settings.groups.a.detail == detail
+    current = outcome.settings.values
+    models = presets.effective_models(current)
+    assert models == outcome.settings.style.active_models()
+    assert recommend(gib, models=models).changes["groups.a.detail_size"] == detail
+    if outcome.changed:
+        assert outcome.entries[0].label == "auto-configure"
+        assert history.undo(conn, defaults_path=config_file).settings.groups.a.detail == "x1.5"
+        assert history.redo(conn, defaults_path=config_file).settings.groups.a.detail == detail
+    out = io.StringIO()
+    before = dict(current) | {"groups.a.detail_size": "off" if detail != "off" else "x1.5"}
+    assert (
+        cmd_hardware(
+            argparse.Namespace(json=False),
+            out,
+            detect=lambda: Hardware("Fake card", gib * GIB),
+            current=before,
+        )
+        == 0
+    )
+    assert f"groups.a.detail_size: {before['groups.a.detail_size']} -> {detail}" in out.getvalue()
+
+
+def test_quality_preset_resolves_same_save_roles_and_preserves_manual_detail(
+    conn: sqlite3.Connection, config_file: Path
+) -> None:
+    from kitshot.core import presets
+    from kitshot.pipeline import settings_history as history
+
+    high = presets.QUALITY["high"]
+    outcome = history.save(
+        conn,
+        high | {"style.model": "zimage_turbo"},
+        preset_keys=high.keys(),
+        quality_preset="high",
+        defaults_path=config_file,
+    )
+    assert outcome.settings.groups.a.detail == "smaller"
+    defaults = load_defaults(config_file)
+    assert (
+        presets.current(
+            "quality",
+            outcome.settings.values,
+            defaults,
+            models=outcome.settings.style.active_models(),
+        )
+        == "high"
+    )
+    outcome = history.save(
+        conn,
+        high | {"groups.a.detail_size": "off"},
+        preset_keys=high.keys() - {"groups.a.detail_size"},
+        quality_preset="high",
+        defaults_path=config_file,
+    )
+    assert outcome.settings.groups.a.detail == "off"
+    outcome = history.save(conn, {"style.staff_model": "realvis"}, defaults_path=config_file)
+    assert outcome.settings.groups.a.detail == "off"
+
+
+@pytest.mark.parametrize(("staff", "after"), [("same", "smaller"), ("realvis", "x1.5")])
+def test_guide_recommends_detail_for_the_role_union(
+    config_file: Path, staff: str, after: str
+) -> None:
+    from datetime import UTC, datetime
+
+    from kitshot.web import guide
+
+    current = load_defaults(config_file) | {
+        "style.model": "zimage_turbo",
+        "style.staff_model": staff,
+        "style.journalist_model": "same",
+        "groups.a.detail_size": "off",
+    }
+    facts = guide.Facts(
+        folder_ok=False,
+        folder=None,
+        folder_gone=False,
+        models=None,
+        download=None,
+        card_available=True,
+        card=Hardware("Fake 16 GB", 16 * GIB),
+        current_values=current,
+        career=None,
+        game_date=None,
+        syncing=False,
+        can_sync=False,
+        watching=False,
+        worker=None,
+        pictures=0,
+        first_picture_at=None,
+        closed=False,
+        now=datetime(2026, 12, 26, tzinfo=UTC),
+    )
+    result = guide.build(facts)
+    assert result is not None
+    gpu = next(step for step in result.steps if step.key == "gpu")
+    assert gpu.state == guide.ASK and gpu.data["preset"] == "high"
+    detail = next(c for c in gpu.data["changes"] if c.key == "groups.a.detail_size")
+    assert detail.after == after

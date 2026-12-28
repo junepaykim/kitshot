@@ -51,6 +51,16 @@ class ImageModel:
 SDXL_WEIGHTS = "fp16, INT8 UNet blocks"
 
 IMAGE_MODELS: dict[str, ImageModel] = {
+    "zimage_turbo": ImageModel(
+        "Z-Image-Turbo",
+        "Tongyi-MAI/Z-Image-Turbo",
+        photo=True,
+        dialect="sentences",
+        reference=False,
+        negative=False,
+        weights="BF16, NF4 transformer blocks, INT8 text encoder",
+        speed=2.2,
+    ),
     "realvis": ImageModel(
         "RealVisXL V5.0",
         "SG161222/RealVisXL_V5.0",
@@ -60,16 +70,6 @@ IMAGE_MODELS: dict[str, ImageModel] = {
         negative=True,
         weights=SDXL_WEIGHTS,
         speed=1.1,
-    ),
-    "zimage_turbo": ImageModel(
-        "Z-Image-Turbo",
-        "Tongyi-MAI/Z-Image-Turbo",
-        photo=True,
-        dialect="sentences",
-        reference=False,
-        negative=False,
-        weights="BF16, NF4 transformer blocks, INT8 text encoder",
-        speed=2.0,
     ),
     "animagine": ImageModel(
         "Animagine XL 4.0",
@@ -82,12 +82,15 @@ IMAGE_MODELS: dict[str, ImageModel] = {
     ),
 }
 """`speed`: on this PC's pictures (RTX 4080, 2026-11-29), group A took Animagine 24 s on average
-and Z-Image-Turbo 44-54 s, B and C 6 s against 14-15 s; RealVisXL takes about Animagine's time
-(21-22 s against 20 s). For the Phase 15i preset measurements, see
+and Z-Image-Turbo 44-54 s, B and C 6 s against 14-15 s. The 2026-12-26 paired RTX 4080
+reduced-mode benchmark measured 10.27-16.125 s per base candidate and 9.68-15.266 s for
+the smaller detail pass. Three candidates plus one detail pass give roughly 52 s at
+the midpoints, or 2.2 times the 24 s Animagine Group A baseline. RealVisXL takes about
+Animagine's time (21-22 s against 20 s). For the Phase 15i preset measurements, see
 docs/research/graphics-and-models.md#production-renderers-downloads--per-model-presets-phase-15b15k-2026-11-20--2026-11-21
 """
 MODEL_CHOICES = tuple(IMAGE_MODELS)
-"""Image models in Settings order: RealVisXL, Z-Image-Turbo, then Animagine."""
+"""Image models in Settings order: Z-Image-Turbo, RealVisXL, then Animagine."""
 ROLE_MODEL_CHOICES = ("same", *MODEL_CHOICES)
 """Staff and journalist choices, including inheritance from the players' model."""
 WOMAN, MAN = "woman", "man"

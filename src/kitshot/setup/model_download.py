@@ -27,10 +27,17 @@ from typing import TYPE_CHECKING, Any, TextIO
 from kitshot.core.settings_values import CUTOUT_MODEL
 from kitshot.platform import procs
 from kitshot.platform.pipes import JsonWriter, drain_lines
-from kitshot.setup.model_catalog import ModelFile, files_for_models, gigabytes, missing, total_size
+from kitshot.setup.model_catalog import (
+    ModelFile,
+    files_for,
+    gigabytes,
+    missing,
+    total_size,
+    unique_files,
+)
 
 if TYPE_CHECKING:
-    from kitshot.setup.models import ConfiguredModelsStatus, HubCache, ModelsStatus
+    from kitshot.setup.models import ConfiguredModelsStatus, DownloadPlan, HubCache, ModelsStatus
 
 logger = logging.getLogger("kitshot")
 
@@ -102,18 +109,33 @@ class DownloadPlanChanged(ValueError):
     """The approved files or destination cannot be used for this transfer."""
 
 
-def approved_files(model_keys: Sequence[str]) -> tuple[ModelFile, ...]:
-    """Reconstruct an approved plan from catalog keys only."""
+def _validate_model_keys(model_keys: Sequence[str]) -> None:
     if not model_keys or len(set(model_keys)) != len(model_keys):
         raise ValueError("the download needs distinct model keys")
     if len(model_keys) > 1 and CUTOUT_MODEL in model_keys:
         raise ValueError("background removal files require a separate download")
-    return files_for_models(model_keys)
+    for key in model_keys:
+        files_for(key)
 
 
-def manifest_id(root: Path, files: Sequence[ModelFile]) -> str:
-    """Identify the approved destination and missing descriptors across the child boundary."""
+def approved_files(
+    model_keys: Sequence[str], cache: HubCache | None = None
+) -> tuple[ModelFile, ...]:
+    """Reconstruct an approved plan from catalog keys only."""
+    _validate_model_keys(model_keys)
+    from kitshot.setup.models import HubCache, hub_cache_root, selected_files
+
+    cache = cache or HubCache(hub_cache_root())
+    return unique_files(f for model in model_keys for f in selected_files(model, cache))
+
+
+def manifest_id(
+    root: Path, files: Sequence[ModelFile], *, required: Sequence[ModelFile] | None = None
+) -> str:
+    """Identify the destination and missing files, optionally binding the full required catalog."""
     payload = {"version": 1, "cache": str(root.absolute()), "files": [asdict(f) for f in files]}
+    if required is not None:
+        payload.update(version=2, required=[asdict(f) for f in required])
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -137,12 +159,30 @@ def run_child(
     def send(message: dict[str, Any]) -> None:
         writer.send(out, message)
 
+    files = unique_files(files)
+    if approved_manifest is None:
+        from kitshot.setup import model_catalog
+        from kitshot.setup.models import selected_files
+
+        # The older direct child entry point passes the static upstream list.
+        # Refuse an unconfirmed transfer if that is no longer the selected variant.
+        for model in model_catalog.COMPACT_PINS:
+            if files == model_catalog.files_for(model) and files != selected_files(model, cache):
+                send({"type": "error", "message": "confirm the compact model download first"})
+                return 1
     todo = missing(files, cache.has)
     total = total_size(todo)
+    compact = any(f.filename.endswith("/manifest.json") for f in files)
+    if compact and approved_manifest is None:
+        send({"type": "error", "message": "confirm the compact model download first"})
+        return 1
     if approved_manifest is not None:
         from kitshot.setup.models import SPACE_MARGIN, free_space
 
-        if manifest_id(cache.root, todo) != approved_manifest:
+        accepted = {manifest_id(cache.root, todo, required=files)}
+        if not compact:
+            accepted.add(manifest_id(cache.root, todo))
+        if approved_manifest not in accepted:
             send(
                 {
                     "type": "error",
@@ -278,26 +318,36 @@ class ModelDownload:
         """Start a single-model transfer for legacy callers that obtain consent separately."""
         return self._start((model,))
 
-    def start_approved(self, snapshot: ModelsStatus | ConfiguredModelsStatus) -> bool:
+    def start_approved(
+        self, snapshot: ModelsStatus | ConfiguredModelsStatus | DownloadPlan
+    ) -> bool:
         """Start the approved snapshot, or return False while a transfer is running.
 
+        For a proposed style, pass the plan returned by validate_download_plan after consent.
         A changed cache raises DownloadPlanChanged. The child rechecks files and disk space.
         """
-        from kitshot.setup.models import ConfiguredModelsStatus
+        from kitshot.setup.models import ConfiguredModelsStatus, DownloadPlan
 
+        full_manifest = isinstance(snapshot, DownloadPlan)
+        if isinstance(snapshot, DownloadPlan):
+            snapshot = snapshot.snapshot
         keys = (
             snapshot.active_models
             if isinstance(snapshot, ConfiguredModelsStatus)
             else (snapshot.model,)
         )
-        return self._start(keys, snapshot)
+        return self._start(keys, snapshot, full_manifest=full_manifest)
 
     def _start(
-        self, keys: tuple[str, ...], snapshot: ModelsStatus | ConfiguredModelsStatus | None = None
+        self,
+        keys: tuple[str, ...],
+        snapshot: ModelsStatus | ConfiguredModelsStatus | None = None,
+        *,
+        full_manifest: bool = False,
     ) -> bool:
         from kitshot.setup.models import hub_cache_root
 
-        approved_files(keys)  # refuse invalid keys before starting a process
+        _validate_model_keys(keys)  # refuse invalid keys before starting a process
         with self.idle_guard() as idle:
             if not idle:
                 return False
@@ -313,7 +363,13 @@ class ModelDownload:
                 if hub_cache_root(env).absolute() != root:
                     raise DownloadPlanChanged("the model cache changed; check the download again")
                 env["HF_HUB_CACHE"] = str(root)
-                command.extend(("--approved-manifest", manifest_id(root, snapshot.missing)))
+                compact = any(f.filename.endswith("/manifest.json") for f in snapshot.files)
+                manifest = manifest_id(
+                    root,
+                    snapshot.missing,
+                    required=snapshot.files if full_manifest or compact else None,
+                )
+                command.extend(("--approved-manifest", manifest))
             else:
                 command.append("--frozen-cache")
             model = keys[0] if len(keys) == 1 else None
@@ -437,7 +493,7 @@ class ModelDownload:
 
 def wait_and_print(
     download: ModelDownload,
-    plan: str | ModelsStatus | ConfiguredModelsStatus,
+    plan: str | ModelsStatus | ConfiguredModelsStatus | DownloadPlan,
     out: TextIO,
     *,
     every: float = 2.0,

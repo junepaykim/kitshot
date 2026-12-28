@@ -8,6 +8,8 @@ from itertools import product
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
+from weakref import ref as weak_ref
 
 import pytest
 
@@ -61,13 +63,7 @@ class Tokenizer:
         return SimpleNamespace(input_ids=padded, attention_mask=mask)
 
 
-@pytest.mark.parametrize(
-    "padding_side,mask_dtype,single_ids_dim", [("left", torch.int64, 2), ("right", torch.bool, 1)]
-)
-def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
-    padding_side: str, mask_dtype: Any, single_ids_dim: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    tokenizer = Tokenizer(padding_side, mask_dtype, single_ids_dim)
+def _tiny_qwen() -> Any:
     with torch.random.fork_rng(devices=[]):
         torch.default_generator.manual_seed(19)
         model = transformers.Qwen3Model(
@@ -82,6 +78,17 @@ def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
                 use_cache=True,
             )
         ).eval()
+    return model
+
+
+@pytest.mark.parametrize(
+    "padding_side,mask_dtype,single_ids_dim", [("left", torch.int64, 2), ("right", torch.bool, 1)]
+)
+def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
+    padding_side: str, mask_dtype: Any, single_ids_dim: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tokenizer = Tokenizer(padding_side, mask_dtype, single_ids_dim)
+    model = _tiny_qwen()
     pipe = SimpleNamespace(tokenizer=tokenizer, text_encoder=model, scheduler=None)
     pipe._encode_prompt = MethodType(diffusers.ZImagePipeline._encode_prompt, pipe)
     r = object.__new__(ZImageRenderer)
@@ -149,6 +156,85 @@ def test_cached_embeddings_match_single_text_including_padding_and_token_limit(
         torch.testing.assert_close(actual, ref, rtol=1e-6, atol=1e-7)
     with pytest.raises(ValueError, match="the prompt is 513 tokens; Z-Image-Turbo reads 512"):
         r.prepare([Prompt("football " * 511, "")])
+
+
+@pytest.mark.parametrize("pressure", [False, True], ids=["two_rows", "oom_backoff"])
+def test_normal_and_reduced_prompt_trips_match_with_cache_hits(
+    pressure: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tokenizer = Tokenizer("left", torch.int64, 2)
+    model = _tiny_qwen()
+    prompts = [
+        Prompt(text, "")
+        for text in (
+            "adult footballer",
+            "adult coach in navy",
+            "football " * 510,
+            "adult scout",
+            "adult goalkeeper in green",
+        )
+    ]
+    reference_pipe = SimpleNamespace(tokenizer=tokenizer, text_encoder=model)
+    with torch.no_grad():
+        expected = [
+            diffusers.ZImagePipeline._encode_prompt(
+                reference_pipe, [p.positive], device="cpu", max_sequence_length=MAX_TOKENS
+            )[0]
+            for p in prompts
+        ]
+
+    renderer = object.__new__(ZImageRenderer)
+    renderer.encoder = SimpleNamespace(tokenizer=tokenizer, text_encoder=None)
+    renderer.pipe = SimpleNamespace(vae=Mock(), transformer=Mock())
+    renderer._torch = SimpleNamespace(
+        device=lambda _: torch.device("cpu"),
+        no_grad=torch.no_grad,
+        cuda=Mock(),
+    )
+    renderer._denoiser_offload = DenoiserOffload()
+    renderer._texts = EmbeddingCache(8)
+    renderer.transformer_off_for_encoding = True
+    renderer.release_text_encoder = True
+    renderer.vae_tiling = False
+    renderer.detail_vae_tiling = True
+    batches = []
+    loads = []
+
+    def load_encoder() -> Any:
+        encoder = deepcopy(model)
+        encoder.config.use_cache = False
+        # Emulate the CUDA placement while executing the real Qwen forward on CPU.
+        encoder.to = Mock(return_value=encoder)
+        loads.append(weak_ref(encoder))
+        return encoder
+
+    def encode(texts: list[str], **kwargs: Any) -> Any:
+        batches.append(len(texts))
+        assert renderer.encoder.text_encoder is loads[-1]()
+        if pressure and renderer.execution_mode == "reduced" and len(texts) == 2:
+            raise torch.cuda.OutOfMemoryError("synthetic CUDA out of memory")
+        return diffusers.ZImagePipeline._encode_prompt(renderer.encoder, texts, **kwargs)
+
+    monkeypatch.setattr(renderer, "_load_text_encoder", load_encoder)
+    renderer.encoder._encode_prompt = encode
+    for mode in ("normal", "reduced", "normal"):
+        renderer.set_execution_mode(mode)
+        renderer._texts.clear()
+        batches.clear()
+        loads.clear()
+        assert renderer.prepare(prompts[:1]) == 1
+        assert renderer.prepare([prompts[0], *prompts[1:], prompts[2]]) == 4
+        assert renderer.prepare(prompts) == 0
+        assert batches == ([1, 2, 1, 1, 1, 1] if pressure and mode == "reduced" else [1, 2, 2])
+        assert len(loads) == 2
+        assert all(loaded() is None for loaded in loads)
+        assert renderer.encoder.text_encoder is None
+        for prompt, ref in zip(prompts, expected, strict=True):
+            actual = renderer._texts.get(prompt.positive)
+            assert actual.device.type == "cpu"
+            assert actual.dtype == ref.dtype
+            assert actual.shape == ref.shape == (renderer.prompt_tokens(prompt), 16)
+            torch.testing.assert_close(actual, ref, rtol=1e-6, atol=1e-7)
 
 
 def test_realism_photo_prompts_have_headroom_in_cached_qwen_tokenizer() -> None:

@@ -23,9 +23,9 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from kitshot.core.presets import QUALITY
+from kitshot.core.presets import QUALITY, quality_values
 from kitshot.platform import procs
 from kitshot.setup import gpu_backend
 
@@ -39,6 +39,8 @@ UNSUPPORTED_CARD = "unsupported_card"
 SMALL_CARD = "small_card"
 AMD_RUNTIME = "amd_runtime"
 AMD_WRONG_TARGET = "amd_wrong_target"
+ZIMAGE_NORMAL_BYTES = 8 * 2**30
+ZIMAGE_REDUCED_BYTES = 11 * 2**29
 
 VC_RUNTIME = "vc_runtime"
 """`Hardware.problem` when torch's DLLs could not load and Windows lacks the Visual C++ runtime."""
@@ -75,6 +77,10 @@ class Hardware:
     hip: str | None = None
     arch: str | None = None
     device: int | None = None
+    native_bf16: bool | None = None
+    """Native BF16 support on this device, or None when the check was unavailable."""
+    free_bytes: int | None = None
+    """Driver-reported free VRAM at probe time, or None when sampling failed."""
 
     @property
     def experimental(self) -> bool:
@@ -134,6 +140,8 @@ class Hardware:
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> Hardware:
         total = data.get("total_bytes")
+        free = data.get("free_bytes")
+        bf16 = data.get("native_bf16")
         return cls(
             name=str(data["name"]) if data.get("name") else None,
             total_bytes=int(total) if total is not None else None,
@@ -145,6 +153,8 @@ class Hardware:
             hip=str(data["hip"]) if data.get("hip") else None,
             arch=str(data["arch"]) if data.get("arch") else None,
             device=int(data["device"]) if data.get("device") is not None else None,
+            native_bf16=bf16 if isinstance(bf16, bool) else None,
+            free_bytes=int(free) if free is not None else None,
         )
 
 
@@ -269,8 +279,28 @@ def _detect_hip(torch: Any, card: Hardware) -> Hardware:
         return replace(card, problem=AMD_RUNTIME, reason=f"ROCm: {type(exc).__name__}: {exc}")
 
 
-def detect() -> Hardware:
-    """This PC's drawing card, through torch. Never raises: a failure is the reason."""
+def _cuda_memory_facts(torch: Any, card: Hardware) -> Hardware:
+    """Optional facts for a usable NVIDIA card. A failed sample leaves its preset intact."""
+    free_bytes = None
+    try:
+        with torch.cuda.device(card.device):
+            native_bf16 = bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    except Exception:  # noqa: BLE001 - unknown support must not imply native BF16
+        native_bf16 = None
+    try:
+        free, total = torch.cuda.mem_get_info(card.device)
+        if 0 <= free <= total:
+            free_bytes = int(free)
+    except Exception:  # noqa: BLE001 - memory availability is sampled independently
+        free_bytes = None
+    return replace(card, native_bf16=native_bf16, free_bytes=free_bytes)
+
+
+def detect(*, device: int = 0) -> Hardware:
+    """This PC's drawing card through torch; `device` selects the NVIDIA index.
+
+    Never raises: a failure is the reason. AMD retains its own device selection.
+    """
     try:
         from kitshot.render.gpu import prepare_environment
 
@@ -306,8 +336,8 @@ def detect() -> Hardware:
                 torch=version,
                 cuda=cuda,
             )
-        props = torch.cuda.get_device_properties(0)
-        capability = torch.cuda.get_device_capability(0)
+        props = torch.cuda.get_device_properties(device)
+        capability = torch.cuda.get_device_capability(device)
         try:
             arches = torch.cuda.get_arch_list()
         except Exception:  # noqa: BLE001 - an unavailable arch list is inconclusive
@@ -315,16 +345,17 @@ def detect() -> Hardware:
         name = str(props.name)
         total_bytes = int(props.total_memory)
         problem, reason = card_problem(name, capability, arches, total_bytes / 2**30)
-        return Hardware(
+        card = Hardware(
             name=name,
             total_bytes=total_bytes,
             reason=reason,
             torch=version,
             cuda=cuda,
             capability=f"{capability[0]}.{capability[1]}",
-            device=0,
+            device=device,
             problem=problem,
         )
+        return _cuda_memory_facts(torch, card) if card.has_gpu else card
     except Exception as exc:  # noqa: BLE001 - a driver error is an answer too
         return Hardware(
             reason=f"the card could not be read: {type(exc).__name__}: {exc}",
@@ -424,13 +455,20 @@ NONE = Preset(
 NONE_AMD = Preset("none_amd", "no usable Radeon", {}, "A supported Radeon is needed to draw.")
 
 
-def recommend(vram_gib: float | None, *, experimental: bool = False) -> Preset:
+def recommend(
+    vram_gib: float | None, *, experimental: bool = False, models: Sequence[str] = ()
+) -> Preset:
     """The preset for a card with this much memory (GiB, as torch reports it); None: no card.
-    Pure."""
+    Pass all effective role models when explicitly applying model-specific tuning.
+    The shared preset is retained for mixed models and unspecified models. Pure.
+    """
     if vram_gib is None:
         return NONE_AMD if experimental else NONE
     whole = round(vram_gib)  # as Hardware.memory_gb
     if whole >= 12:
+        values = quality_values("high", models=models)
+        if values != HIGH.changes:
+            return replace(HIGH, changes=values, note=MEDIUM.note)
         return HIGH
     if whole >= 10:
         return MEDIUM
@@ -439,6 +477,50 @@ def recommend(vram_gib: float | None, *, experimental: bool = False) -> Preset:
     if whole >= MIN_MEMORY_GB:
         return LOW_6GB
     return NONE_AMD if experimental else NONE
+
+
+@dataclass(frozen=True, slots=True)
+class ZImageRecommendation:
+    eligible: bool
+    """Static recommendation eligibility, independent of transient memory pressure."""
+    mode: Literal["normal", "reduced", "waiting"] | None
+    reason: str
+    """Stable reason code for localization by the caller."""
+    detail_size: str | None = None
+    """Group A detail choice for explicit Z-Image-only tuning on an eligible card."""
+
+
+def recommend_zimage(
+    card: Hardware, *, allow_8gb: bool = False, sample_fresh: bool = True
+) -> ZImageRecommendation:
+    """Pure Z-Image-Turbo recommendation for a cold worker on the selected card.
+
+    Callers recheck cached probe samples before drawing and pass sample_fresh=False
+    when a sample has expired. The 8–9 GB tier requires explicit opt-in.
+    """
+    if not card.has_gpu:
+        return ZImageRecommendation(False, None, card.problem or "no_gpu")
+    if card.experimental:
+        return ZImageRecommendation(False, None, "experimental_amd")
+    capability = re.fullmatch(r"(\d+)\.\d+", card.capability or "")
+    if capability is None or int(capability[1]) < 8:
+        return ZImageRecommendation(False, None, "cuda_capability")
+    if card.native_bf16 is not True:
+        return ZImageRecommendation(False, None, "native_bf16_required")
+    tier = card.memory_gb or 0
+    if tier < 8:
+        return ZImageRecommendation(False, None, "zimage_small_card")
+    if tier < 10 and not allow_8gb:
+        return ZImageRecommendation(False, None, "zimage_opt_in_required")
+    detail = recommend(card.vram_gib, models=("zimage_turbo",)).changes["groups.a.detail_size"]
+    if not sample_fresh or card.free_bytes is None or card.free_bytes < 0:
+        return ZImageRecommendation(True, "waiting", "zimage_recheck_memory", detail)
+    if tier >= 12 and card.free_bytes >= ZIMAGE_NORMAL_BYTES:
+        return ZImageRecommendation(True, "normal", "zimage_normal", detail)
+    if card.free_bytes >= ZIMAGE_REDUCED_BYTES:
+        reason = "zimage_memory_pressure" if tier >= 12 else "zimage_reduced_tier"
+        return ZImageRecommendation(True, "reduced", reason, detail)
+    return ZImageRecommendation(True, "waiting", "zimage_insufficient_free_memory", detail)
 
 
 @dataclass(frozen=True, slots=True)

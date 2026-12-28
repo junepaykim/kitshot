@@ -14,8 +14,8 @@ from kitshot.core.settings_values import (
 
 
 def test_model_choices_keep_the_renderer_keys_and_order() -> None:
-    assert MODEL_CHOICES == ("realvis", "zimage_turbo", "animagine")
-    assert ROLE_MODEL_CHOICES == ("same", "realvis", "zimage_turbo", "animagine")
+    assert MODEL_CHOICES == ("zimage_turbo", "realvis", "animagine")
+    assert ROLE_MODEL_CHOICES == ("same", "zimage_turbo", "realvis", "animagine")
     assert "same" not in IMAGE_MODELS
 
 

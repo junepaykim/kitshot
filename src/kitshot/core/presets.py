@@ -10,10 +10,11 @@ in `setup.hardware`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from kitshot.core.cutoffs import LEAGUE_CELLS, OFF, OTHER_CELLS
+from kitshot.core.settings_values import StyleSettings
 
 SHARE_KEYS = tuple(f"cutoffs.share.{c}" for c in (*LEAGUE_CELLS, *OTHER_CELLS))
 NUMBER_KEYS = tuple(
@@ -64,10 +65,36 @@ QUALITY: dict[str, dict[str, Any]] = {
 }  # fmt: skip
 """The existing low setting is Memory saver. Low for 6 GB also offloads the SDXL UNet."""
 
+
+def effective_models(values: Mapping[str, Any]) -> tuple[str, ...]:
+    """Resolve the configured role union from a settings values mapping."""
+    if "style.model" not in values:
+        return ()
+    return StyleSettings(
+        model=values["style.model"],
+        staff_model=values.get("style.staff_model", "same"),
+        journalist_model=values.get("style.journalist_model", "same"),
+    ).active_models()
+
+
+def quality_values(name: str, *, models: Iterable[str] = ()) -> dict[str, Any]:
+    """Quality values for an explicitly selected set of effective model keys.
+
+    Group settings are shared by every portrait role. Only an exclusively Z-Image
+    configuration can use the measured smaller detail pass for High quality.
+    """
+    values = dict(QUALITY[name])
+    if name == "high" and set(models) == {"zimage_turbo"}:
+        values["groups.a.detail_size"] = "smaller"
+    return values
+
+
 KINDS = ("reach", "quality")
 
 
-def options(kind: str, defaults: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+def options(
+    kind: str, defaults: Mapping[str, Any], *, models: Iterable[str] = ()
+) -> dict[str, dict[str, Any]]:
     """Each preset of a kind by name, as the setting values it sets. KeyError: no such kind."""
     if kind == "reach":
         return {
@@ -76,18 +103,30 @@ def options(kind: str, defaults: Mapping[str, Any]) -> dict[str, dict[str, Any]]
             for name, (factor, step) in REACH_STEPS.items()
         }
     if kind == "quality":
-        return {name: dict(values) for name, values in QUALITY.items()}
+        return {name: quality_values(name, models=models) for name in QUALITY}
     raise KeyError(kind)
 
 
-def values_of(kind: str, name: str, defaults: Mapping[str, Any]) -> dict[str, Any]:
+def values_of(
+    kind: str, name: str, defaults: Mapping[str, Any], *, models: Iterable[str] = ()
+) -> dict[str, Any]:
     """The setting values one preset sets. KeyError: no such kind or preset."""
-    return options(kind, defaults)[name]
+    return options(kind, defaults, models=models)[name]
 
 
-def current(kind: str, values: Mapping[str, Any], defaults: Mapping[str, Any]) -> str | None:
-    """The preset the current values match, or None when they were set by hand."""
-    for name, wanted in options(kind, defaults).items():
+def current(
+    kind: str,
+    values: Mapping[str, Any],
+    defaults: Mapping[str, Any],
+    *,
+    models: Iterable[str] = (),
+) -> str | None:
+    """The first matching preset, or None for custom settings.
+
+    High and Medium coincide for Z-Image-only configurations, so High is
+    the canonical value match. The history still records the chosen action.
+    """
+    for name, wanted in options(kind, defaults, models=models).items():
         if all(values.get(k) == v for k, v in wanted.items()):
             return name
     return None

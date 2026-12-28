@@ -53,6 +53,72 @@ def _difference(a: Any, b: Any) -> float:
     return max(ImageStat.Stat(ImageChops.difference(a.convert("RGB"), b.convert("RGB"))).mean)
 
 
+@pytest.mark.skipif(
+    not os.environ.get("KITSHOT_TEST_COMPACT_ANIMAGINE"),
+    reason="set KITSHOT_TEST_COMPACT_ANIMAGINE to a validated local export",
+)
+def test_compact_export_parity(case: tuple[Any, Any, Any]) -> None:
+    """Sequential, same-GPU legacy and compact runs, including adapter switching."""
+    import hashlib
+    from pathlib import Path
+
+    import torch
+
+    from kitshot.render import quality_checks as qc
+    from kitshot.render.picture import crop_to_aspect, face_box
+    from kitshot.render.renderer import AnimagineRenderer, Reference
+    from kitshot.render.tagger import Eva02Tagger
+
+    directory = Path(os.environ["KITSHOT_TEST_COMPACT_ANIMAGINE"])
+    sheet, kit, prompt = case
+    seed = sheet.base_seed
+    tagger = Eva02Tagger()
+    results = []
+    reference = None
+    try:
+        for components in ({}, {"unet": directory / "unet"}):
+            torch.cuda.reset_peak_memory_stats()
+            start = time.perf_counter()
+            r = AnimagineRenderer(compact_components=components)
+            print("load seconds:", time.perf_counter() - start)
+            try:
+                state = {
+                    name: hashlib.sha256(
+                        tensor.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy()
+                    ).hexdigest()
+                    for name, tensor in r.pipe.unet.state_dict().items()
+                }
+                start = time.perf_counter()
+                plain = r.render(prompt, seed)
+                print("first picture seconds:", time.perf_counter() - start)
+                if reference is None:
+                    existing = crop_to_aspect(r.render(prompt, seed + 1))
+                    reference = Reference("compact-parity", existing.crop(face_box(existing)), 0.1)
+                referenced = r.render(prompt, seed, reference)
+                detailed = r.detail(referenced, prompt, seed, reference, size=(1344, 1728))
+                again = r.render(prompt, seed)
+                images = (plain, referenced, detailed, again)
+                checks = []
+                for image in images:
+                    tags = tagger([image])[0]
+                    checks.append(
+                        qc.check(tags, qc.expectation(sheet, kit), qc.head_top(image)).to_json(tags)
+                    )
+                results.append(
+                    (
+                        state,
+                        tuple(hashlib.sha256(image.tobytes()).hexdigest() for image in images),
+                        checks,
+                    )
+                )
+                print("memory:", r.memory())
+            finally:
+                r.close()
+        assert results[0] == results[1]
+    finally:
+        tagger.close()
+
+
 def test_render_check_and_detail(gpu: tuple[Any, Any], case: tuple[Any, Any, Any]) -> None:
     from kitshot.render import quality_checks as qc
     from kitshot.render.picture import crop_to_aspect
@@ -216,7 +282,9 @@ def test_pre_encoded_prompts_draw_bit_for_bit_what_encoding_per_job_drew(
     assert all(renderer.encoded(p) for p in prompts)
     pipe = renderer.pipe
     assert pipe.text_encoder is None  # let go of after the trip
-    whole = StableDiffusionXLPipeline.from_pretrained(renderer.spec.repo, **renderer._load_options)
+    whole = StableDiffusionXLPipeline.from_pretrained(
+        renderer.spec.repo, unet=None, vae=None, **renderer._load_options
+    )
     kept = SimpleNamespace(
         tokenizer=pipe.tokenizer,
         tokenizer_2=pipe.tokenizer_2,

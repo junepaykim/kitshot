@@ -24,7 +24,7 @@ from support.web import Opener, client_for, settings_client, synced
 
 from kitshot.persistence.settings import load_model_cache_dir, load_paths, local_path
 from kitshot.runtime.contracts import WorkerStatus
-from kitshot.setup import models
+from kitshot.setup import model_catalog, models
 from kitshot.setup.folder_setup import write_local_path
 from kitshot.setup.models import DownloadStatus, HubCache
 
@@ -146,6 +146,7 @@ def test_new_model_folder_rejects_the_old_download_confirmation(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    compact = model_catalog.compact_files("animagine")
     old = re.search(
         r'name="download_token" value="([0-9a-f]{64})"', world.client.get("/status").text
     )
@@ -153,25 +154,36 @@ def test_new_model_folder_rejects_the_old_download_confirmation(
     folder = world.config.parent / "another drive" / "models"
     response = world.client.post("/setup/model-folder", data={"model_folder": str(folder)})
     assert said(response)[0] == "msg"
-    response = world.client.post(
-        "/setup/models", data={"confirm": "download", "download_token": old[1]}
-    )
-    assert said(response) == (
-        "err",
-        "Review the current download details on the dashboard and confirm again.",
-    )
-    assert not world.download.plans
+    old_approval = {"confirm": "download", "download_token": old[1]}
+    for stale in (old_approval, {**old_approval, "model_terms": "accept"}):
+        response = world.client.post("/setup/models", data=stale)
+        assert said(response) == (
+            "err",
+            "Review the current download details on the dashboard and confirm again.",
+        )
+        assert not world.download.plans
 
-    new = re.search(
-        r'name="download_token" value="([0-9a-f]{64})"', world.client.get("/status").text
-    )
+    page = world.client.get("/status").text
+    new = re.search(r'name="download_token" value="([0-9a-f]{64})"', page)
     assert new is not None and new[1] != old[1]
-    response = world.client.post(
-        "/setup/models", data={"confirm": "download", "download_token": new[1]}
-    )
+    approval = {"confirm": "download", "download_token": new[1]}
+    if compact:
+        assert 'name="model_terms" value="accept" required' in page
+        pin = model_catalog.COMPACT_PINS["animagine"][0]
+        assert f"https://huggingface.co/{pin.repo}/blob/{pin.revision}/LICENSE" in page
+        assert f"https://huggingface.co/{pin.repo}/blob/{pin.revision}/TERMS.md" in page
+        response = world.client.post("/setup/models", data=approval)
+        assert said(response) == (
+            "err",
+            "Review and accept the model license and use terms before downloading.",
+        )
+        assert not world.download.plans
+        approval["model_terms"] = "accept"
+    response = world.client.post("/setup/models", data=approval)
     assert said(response)[0] == "msg"
     [plan] = world.download.plans
-    assert plan.cache == folder / "hub" and plan.missing == models.files_for("animagine")
+    assert plan.cache == folder / "hub"
+    assert plan.missing == plan.files == (compact or models.files_for("animagine"))
 
 
 def test_refusals_keep_the_text_and_the_file(world: World) -> None:

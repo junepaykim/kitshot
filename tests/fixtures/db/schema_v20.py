@@ -694,11 +694,22 @@ END;
 )
 
 
-GOLDEN_SCHEMA = (
+SCHEMA_V42 = (
     SCHEMA_V41
     + """
 ALTER TABLE players ADD COLUMN agent_adjacent_client_count INTEGER NOT NULL DEFAULT 0 CHECK (agent_adjacent_client_count >= 0);
 ALTER TABLE players ADD COLUMN agent_continental_client_count INTEGER NOT NULL DEFAULT 0 CHECK (agent_continental_client_count >= 0);
 ALTER TABLE players ADD COLUMN agent_in_my_continent INTEGER NOT NULL DEFAULT 0 CHECK (agent_in_my_continent IN (0, 1));
+"""
+)
+
+GOLDEN_SCHEMA = (
+    SCHEMA_V42
+    + """
+CREATE TABLE model_onboarding (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    origin TEXT NOT NULL CHECK (origin IN ('new', 'upgrade')),
+    decision TEXT NOT NULL CHECK (decision IN ('pending', 'accepted', 'dismissed'))
+);
 """
 )

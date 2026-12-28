@@ -13,13 +13,14 @@ from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import closing
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from kitshot.core.job_records import Job, JobFilter
 from kitshot.core.kit_values import KitError, KitTable
-from kitshot.core.settings_values import Paths
+from kitshot.core.settings_values import Paths, Settings
 from kitshot.datasource.kits import KitInputs, kit_inputs, load_kits
 from kitshot.persistence import db, jobs, masks, publication
 from kitshot.persistence.jobs import JobGone, load_career, queued_counts
@@ -45,6 +46,7 @@ from kitshot.runtime.contracts import (
     LogLevel,
     LogLine,
     WorkerStatus,
+    ZImageExecution,
 )
 from kitshot.runtime.locks import fm_running
 from kitshot.runtime.logging import LOG_LINES, PYTHON_LEVELS, logger, stamp, utc_now
@@ -58,6 +60,7 @@ from kitshot.runtime.worker_wire import (
     STOPPED_EXIT,
     current_queue_career,
 )
+from kitshot.setup import hardware
 
 if TYPE_CHECKING:
     from kitshot.runtime.companion_rpc import RemoteCompanion
@@ -112,6 +115,9 @@ class WorkerService:
     ) -> None:
         self.db_path = db_path
         self._card_check = cache(card_check) if card_check is not None else None
+        self._sample_card = card_check
+        self._zimage: ZImageExecution | None = None
+        self._zimage_card: Hardware | None = None
         self._mask_processor = mask_processor
         self._companion = companion
         self._cpu_stage: str | None = None
@@ -288,7 +294,7 @@ class WorkerService:
                 last_error=self._last_error,
                 log=tuple(self._log),
                 reason=self._reason,
-                values=dict(self._values),
+                values={**self._values, **({"zimage": dict(self._zimage)} if self._zimage else {})},
                 since=self._since,
                 cpu_stage=self._cpu_stage,
                 cpu_pending=self._cpu_pending,
@@ -334,6 +340,12 @@ class WorkerService:
                 self._since = utc_now()
             self._state, self._detail, self._current = state, detail, current
             self._reason, self._values = reason, values
+            if (
+                self._zimage
+                and self._zimage["mode"] == "waiting"
+                and reason not in ("zimage_insufficient_free_memory", "zimage_recheck_memory")
+            ):
+                self._zimage = None
         if self._link is not None:
             self._link.status(self.status)
 
@@ -630,6 +642,8 @@ class WorkerService:
                 read_settings=lambda: load_settings(conn, self.defaults_path),
                 models_ready=self._models_ready,
                 log=self.log,
+                execution_mode_for=self._execution_mode_for,
+                reduced_retry=self._reduced_retry,
             )
         else:
             if self._worker.career.id != career.id:
@@ -701,9 +715,16 @@ class WorkerService:
             worker, generate_now, lambda: sum(queued_counts(conn, worker.career.id, f).values())
         ):
             return FM_POLL_SECONDS
-        if self._card_blocked(request):
-            return FM_POLL_SECONDS
-        return self._draw(worker, ready[0], ready[1:], generate_now)
+        job = ready[0]
+        if job.portrait_model(settings.style) == "zimage_turbo" and self._sample_card is not None:
+            if not self._select_zimage(worker, request):
+                return FM_POLL_SECONDS
+        else:
+            with self._lock:
+                self._zimage = None
+            if self._card_blocked(request):
+                return FM_POLL_SECONDS
+        return self._draw(worker, job, ready[1:], generate_now)
 
     def _poll_before_step(self) -> tuple[bool, float | None]:
         if self._leave_if_paused():
@@ -887,9 +908,112 @@ class WorkerService:
             self._wake_on_release(companion)
         return FM_POLL_SECONDS
 
-    def _card_blocked(self, request: GenerateNow | None) -> bool:
-        if self._card_check is None or not (card := self._card_check()).blocked:
+    def _drawing_card(self) -> Hardware:
+        assert self._sample_card is not None
+        if self._sample_card is not hardware.detect:
+            return self._sample_card()
+        # Torch is used only here, on the drawing thread, with the production factory.
+        from kitshot.render.gpu import prepare_environment
+
+        prepare_environment()
+        try:
+            import torch
+        except (ImportError, OSError):
+            return hardware.detect()
+
+        if getattr(torch.version, "hip", None):
+            assert self._card_check is not None
+            return self._card_check()
+        if not torch.cuda.is_available():
+            return hardware.detect()
+        device = torch.cuda.current_device()
+        card = hardware.detect(device=device)
+        if card.reason and is_fatal(RuntimeError(card.reason)):
+            raise RuntimeError(card.reason)
+        if card.has_gpu:
+            try:
+                free, total = torch.cuda.mem_get_info(device)
+                # Reserved memory belongs to this allocator, including resident weights.
+                # Compare the cold budget to the capacity available to this process.
+                free = (
+                    min(total, free + torch.cuda.memory_reserved(device))
+                    if 0 <= free <= total
+                    else None
+                )
+            except (RuntimeError, AttributeError) as exc:
+                if is_fatal(exc):
+                    raise
+                free = None
+            card = replace(card, free_bytes=free)
+        return card
+
+    def _select_zimage(self, worker: Worker, request: GenerateNow | None) -> bool:
+        if worker.resident_model not in (None, "zimage_turbo"):
+            worker.unload(propagate_fatal=True)
+        for _ in range(2):
+            card = self._drawing_card()
+            if self._card_blocked(request, card):
+                return False
+            if not card.has_gpu and self._zimage_card is not None:
+                card = replace(self._zimage_card, free_bytes=None)
+            recommendation = hardware.recommend_zimage(card, allow_8gb=True)
+            self._zimage_card = card if recommendation.eligible else None
+            if recommendation.mode != "waiting" or not worker.models_loaded:
+                break
+            # Release a resident model once before waiting if its allocation was not
+            # visible in the sample. Never hold a claim while waiting for memory.
+            worker.unload(propagate_fatal=True)
+        if recommendation.mode == "waiting":
+            self._flush_on_wait(worker)
+        with self._lock:
+            self._zimage = {
+                "tier": card.memory_gb,
+                "device": card.device,
+                "mode": recommendation.mode or "normal",
+                "reason": recommendation.reason,
+                "eligible": recommendation.eligible,
+            }
+        if recommendation.mode == "waiting":
+            detail = (
+                "Z-Image needs at least 5.5 GiB of available VRAM. Free GPU memory to continue."
+            )
+            if recommendation.reason == "zimage_recheck_memory":
+                detail = "Z-Image memory could not be checked. Waiting to recheck the GPU."
+            self._set("waiting", detail, reason=recommendation.reason)
             return False
+        return True
+
+    def _execution_mode_for(self, settings: Settings, job: Job) -> Literal["normal", "reduced"]:
+        if (
+            job.portrait_model(settings.style) == "zimage_turbo"
+            and self._zimage is not None
+            and self._zimage["mode"] == "reduced"
+        ):
+            return "reduced"
+        return "normal"
+
+    def _reduced_retry(self, job: Job) -> bool:
+        with self._lock:
+            if (
+                self._zimage is None
+                or not self._zimage["eligible"]
+                or self._paused
+                or self._stop.is_set()
+            ):
+                return False
+            self._zimage.update({"mode": "reduced", "reason": "zimage_oom_retry"})
+        if self._link is not None:
+            self._link.status(self.status)
+        return True
+
+    def _card_blocked(self, request: GenerateNow | None, card: Hardware | None = None) -> bool:
+        if card is None:
+            card = self._card_check() if self._card_check is not None else None
+        if card is None or not card.blocked:
+            return False
+        with self._lock:
+            self._zimage = None
+        self._zimage_card = None
         if request is not None:
             self._finish_generate_now(request)
         self._set(
@@ -1096,13 +1220,7 @@ class WorkerService:
         running = self._release_for_fm(worker, generate_now)
         if running is False:
             return False
-        checked = self._publish_pending(worker, flush_masks=True)
-        if checked and self._companion is not None and self._cpu_pending:
-            if self._link is None:
-                self._companion.drain()
-                self._collect_cpu()
-            else:
-                self._wake_on_release(self._companion)
+        self._flush_on_wait(worker)
         why = (
             "FM27 is running"
             if running
@@ -1116,6 +1234,15 @@ class WorkerService:
             count=count,
         )
         return True
+
+    def _flush_on_wait(self, worker: Worker) -> None:
+        checked = self._publish_pending(worker, flush_masks=True)
+        if checked and self._companion is not None and self._cpu_pending:
+            if self._link is None:
+                self._companion.drain()
+                self._collect_cpu()
+            else:
+                self._wake_on_release(self._companion)
 
     def _idle(self, worker: Worker) -> None:
         """Why nothing is drawn: the queue is empty, or what is held back."""

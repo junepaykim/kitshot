@@ -33,9 +33,11 @@ from typing import TextIO
 
 from kitshot.core.job_records import Career, JobFilter
 from kitshot.core.kit_values import KitError
-from kitshot.core.settings_values import Paths, Settings
+from kitshot.core.presets import effective_models
+from kitshot.core.settings_values import Paths, Settings, StyleSettings
 from kitshot.datasource.base import DataSource
 from kitshot.datasource.kits import load_kits
+from kitshot.i18n import Translator
 from kitshot.persistence import db, photo_index
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import (
@@ -67,7 +69,7 @@ from kitshot.runtime.dependencies import default_source as _default_source
 from kitshot.runtime.locks import WorkerBusy
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.runtime.report import describe_club_changes
-from kitshot.setup import hardware, models, native_wheel
+from kitshot.setup import hardware, model_catalog, models, native_wheel
 from kitshot.setup import operations as setup_operations
 from kitshot.setup.model_download import approved_files
 
@@ -338,19 +340,118 @@ def cmd_models(
         model = args.model or load_saved_settings(args.config).style.model
         models.apply_cache_env(folder)
         return models.run_child(out, files=models.files_for(model))
+    supplied_cache = cache is not None
     cache = cache or models.HubCache(models.hub_cache_root(model_cache_dir=folder))
     env = models.cache_env(folder)
     env["HF_HUB_CACHE"] = str(cache.root)
+    chosen = args.model or load_saved_settings(args.config).style
+    shown = (
+        models.status(chosen, cache)
+        if isinstance(chosen, str)
+        else models.status_for_style(chosen, cache)
+    )
+    by_model = (shown,) if isinstance(shown, models.ModelsStatus) else shown.by_model
+    terms = False
+    tr = Translator(getattr(args, "language", "en"))
+    for item in by_model:
+        pins = model_catalog.COMPACT_PINS.get(item.model, ())
+        if not pins:
+            continue
+        compact = all(f in item.files for f in pins)
+        print(
+            tr(
+                "model_choice.artifact_compact" if compact else "model_choice.artifact_legacy",
+                model=item.model,
+                size=models.gigabytes(item.total_bytes),
+            ),
+            file=out,
+        )
+        if compact:
+            terms = True
+            print(tr("model_choice.terms_" + item.model), file=out)
+            url = f"https://huggingface.co/{pins[0].repo}/blob/{pins[0].revision}"
+            print(f"{tr('model_choice.license')}: {url}/LICENSE", file=out)
+            if item.model == "animagine":
+                print(f"{tr('model_choice.distribution_terms')}: {url}/TERMS.md", file=out)
+
+    if (
+        terms
+        and args.download
+        and args.yes
+        and not shown.ready
+        and not getattr(args, "accept_model_terms", False)
+    ):
+        print(
+            tr("model_choice.review_missing", size=models.gigabytes(shown.missing_bytes)), file=out
+        )
+        print(tr("model_choice.terms_required") + " (--accept-model-terms)", file=out)
+        return 3
+
+    def confirm(question: str) -> str:
+        if terms:
+            question = tr("model_choice.accept_terms") + " " + question
+        return ask(question)
+
+    def transfer(
+        snapshot: models.ModelsStatus | models.ConfiguredModelsStatus,
+    ) -> models.DownloadStatus:
+        if (
+            snapshot.cache != shown.cache
+            or snapshot.files != shown.files
+            or snapshot.missing != shown.missing
+        ):
+            return models.DownloadStatus(
+                error="the model files or cache changed; check the download again"
+            )
+        current_folder = load_model_cache_dir(args.config)
+        roles_changed = False
+        if not isinstance(chosen, str):
+            current_style = load_saved_settings(args.config).style
+            roles_changed = (
+                current_style.model,
+                current_style.staff_model,
+                current_style.journalist_model,
+            ) != (chosen.model, chosen.staff_model, chosen.journalist_model)
+        if (
+            current_folder != folder
+            or roles_changed
+            or (
+                not supplied_cache
+                and models.hub_cache_root(model_cache_dir=current_folder) != cache.root
+            )
+        ):
+            return models.DownloadStatus(
+                error="the model choices or cache changed; check the download again"
+            )
+        if chosen == models.CUTOUT_MODEL:
+            approved = models.status(chosen, cache)
+            current = approved
+        else:
+            style = StyleSettings(chosen) if isinstance(chosen, str) else chosen
+            approved = models.resolve_download_plan(style, cache)
+            current = approved.snapshot
+        if (
+            current.cache != shown.cache
+            or current.files != shown.files
+            or current.missing != shown.missing
+        ):
+            return models.DownloadStatus(
+                error="the model files or cache changed; check the download again"
+            )
+        if not current.enough_space:
+            return models.DownloadStatus(error="not enough free space; check the download again")
+        return models.wait_and_print(
+            models.ModelDownload(command, env=env, config=args.config), approved, out
+        )
+
     return setup_operations.prepare_models(
-        model=args.model or load_saved_settings(args.config).style,
+        model=chosen,
         download=args.download,
         confirmed=args.yes,
         report=partial(print, file=out),
-        ask=ask,
+        ask=confirm,
         interactive=interactive,
-        run_download=lambda snapshot: models.wait_and_print(
-            models.ModelDownload(command, env=env, config=args.config), snapshot, out
-        ),
+        run_download=transfer,
         cache=cache,
     )
 
@@ -373,7 +474,7 @@ def cmd_hardware(
         print(f"torch          {found.torch}, {runtime}", file=out)
     if not found.has_gpu:
         return 1
-    preset = hardware.recommend(found.vram_gib)
+    preset = hardware.recommend(found.vram_gib, models=effective_models(current or {}))
     print(f"Preset         {preset.title}: {preset.note}", file=out)
     if current is not None:
         for c in hardware.changes(preset, current):
@@ -830,6 +931,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--download", action="store_true", help="download the missing files (asks first)"
     )
     m.add_argument("--yes", action="store_true", help="with --download: do not ask")
+    m.add_argument(
+        "--accept-model-terms",
+        action="store_true",
+        help="with --yes: accept the applicable compact model licenses and use terms",
+    )
+    m.add_argument("--language", choices=("en", "ko"), default="en", help="model terms language")
     m.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     m.add_argument("--child-models", nargs="+", choices=models.MODELS, help=argparse.SUPPRESS)
     m.add_argument("--approved-manifest", help=argparse.SUPPRESS)

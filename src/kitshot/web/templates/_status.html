@@ -1,5 +1,75 @@
 {% from "_problem.html" import problem %}{% from "_cards.html" import quick with context %}<span hidden data-career="{{ career.id if career else '' }}"></span>
 {% include "_guide.html" %}
+{% if model_upgrade_offer %}
+{% from "_guide.html" import model_recommendation_note with context %}
+<section class="card" id="model-upgrade"
+  data-upgrade-labels="{{ {'zimage_turbo': tr('settings.choice.model.zimage_turbo'), 'realvis': tr('settings.choice.model.realvis'), 'animagine': tr('settings.choice.model.animagine')}|tojson|forceescape }}"
+  data-upgrade-error="{{ tr('msg.models.stale') }}">
+  <h2>{{ t("model_choice.upgrade.title") }}</h2>
+  <p>{{ t("model_choice.upgrade.invitation", model=tr("settings.choice.model.zimage_turbo")) }}</p>
+  {{ model_recommendation_note() }}
+  <p class="small">{{ t("model_choice.upgrade.roles") }}</p>
+  <table class="kv">
+    {% for role, selected in (("staff_model", settings.style.staff_model), ("journalist_model", settings.style.journalist_model)) %}
+      <tr><th>{{ t("settings.label." ~ role) }}</th><td>{{ t("settings.choice.model_override.same") if selected == "same" else t("settings.choice.model." ~ selected) }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="muted small">{{ t("settings.note.style") }}</p>
+  {% if download_problem %}{{ problem(download_problem) }}{% endif %}
+  {% if setup.download and setup.download.running %}
+    {% set d = setup.download %}
+    <p><progress max="100" value="{{ d.percent }}">{{ d.percent }}%</progress> {{ t("setup.models.progress", percent=d.percent, done=gigabytes(d.done_bytes), total=gigabytes(d.total_bytes)) }}</p>
+    {% if model_cancel_token %}
+    <form method="post" action="/setup/models" data-model-decision>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="cancel">
+      <input type="hidden" name="download_token" value="{{ model_cancel_token }}">
+      <button>{{ t("model_choice.cancel_download") }}</button>
+    </form>
+    {% endif %}
+  {% else %}
+    <div class="buttons">
+      <form method="post" action="/setup/models" data-model-upgrade-preview>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="preview">
+        <input type="hidden" name="model_choice" value="zimage_turbo">
+        <button>{{ t("model_choice.upgrade.preview") }}</button>
+      </form>
+      <form method="post" action="/setup/models" data-model-decision>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="dismiss">
+        <button>{{ t("model_choice.upgrade.dismiss") }}</button>
+      </form>
+    </div>
+    <p class="bad small" data-upgrade-feedback role="alert" hidden></p>
+    <div data-upgrade-details hidden>
+      <table class="kv">
+        <tr><th>{{ t("model_choice.upgrade.active") }}</th><td data-upgrade-active></td></tr>
+        <tr><th>{{ t("model_choice.upgrade.missing") }}</th><td data-upgrade-missing></td></tr>
+        <tr><th>{{ t("model_choice.upgrade.size") }}</th><td data-upgrade-size></td></tr>
+        <tr><th>{{ t("setup.models.saved_in") }}</th><td><code data-upgrade-cache></code></td></tr>
+      </table>
+      <p class="small" data-upgrade-ready hidden>{{ t("model_choice.upgrade.ready") }}</p>
+      <p class="bad small" data-upgrade-space hidden>{{ t("model_choice.upgrade.low_space") }}</p>
+      <div data-upgrade-folder hidden>
+        {% set model_folder_next = "/" %}{% set model_folder_custom = settings.paths.model_cache_dir or "" %}{% set model_folder_locked = false %}{% set model_folder_browse = setup.browse %}
+        {% include "_model_folder.html" %}
+      </div>
+      <form method="post" action="/setup/models" data-model-decision data-upgrade-select>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="select">
+        <input type="hidden" name="model_choice" value="zimage_turbo">
+        <input type="hidden" name="confirm" value="download">
+        <input type="hidden" name="download_token" value="">
+        <div class="buttons">
+          <button class="primary" disabled data-download-label="{{ tr('model_choice.upgrade.accept') }}" data-cached-label="{{ tr('model_choice.upgrade.accept_cached') }}">{{ t("model_choice.upgrade.accept") }}</button>
+          <button type="button" data-upgrade-close>{{ t("model_choice.upgrade.close_preview") }}</button>
+        </div>
+      </form>
+    </div>
+  {% endif %}
+</section>
+{% endif %}
 {% set first_run = guide and not career %}
 {% if last_sync and last_sync.unsupported %}
 <section class="card alert" id="unsupported">
@@ -24,6 +94,7 @@
     {% if drawing %}
       {% set who %}<a href="/players/{{ drawing.job.unique_id }}">{{ drawing.job.name }}</a>{% endset %}
       <p class="now-text">{{ t(drawing_key(drawing.job.display_kind), name=who, kind=tr("kind." ~ drawing.job.display_kind), group=grp(drawing.job.group)) }}</p>
+      {% if zimage_text %}<p class="muted small">{{ zimage_text }}</p>{% endif %}
       {# No end is known, so no percentage: a shimmer, and the time so far against the usual. #}
       <div class="now-progress">
         <span class="shimmer shimmer-bar" aria-hidden="true"></span>
