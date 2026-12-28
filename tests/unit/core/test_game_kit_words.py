@@ -13,6 +13,7 @@ from kitshot.core.kit_values import (
     Kit,
     KitError,
     colour_name,
+    fine_shade_name,
     game_home_kit,
     game_kits,
     parse_kit,
@@ -53,6 +54,29 @@ NAMES = {
 @pytest.mark.parametrize(("hex_colour", "name"), NAMES.items())
 def test_fm27s_colours_get_their_names(hex_colour: str, name: str) -> None:
     assert colour_name(rgb(hex_colour)) == name
+
+
+SHADE_FAMILIES = {
+    "red": {"crimson", "scarlet red", "claret burgundy"},
+    "claret": {"claret burgundy"},
+    "pink": {"rose pink", "magenta pink"},
+    "white": {"bright white", "ivory white", "cream"},
+    "black": {"jet black", "charcoal"},
+    "grey": {"charcoal", "slate grey", "silver grey"},
+    "sky": {"sky blue"},
+    "blue": {"royal blue", "midnight navy"},
+    "navy": {"midnight navy"},
+    "yellow": {"bright yellow", "golden yellow"},
+    "amber": {"amber gold", "golden yellow", "mustard gold"},
+    "orange": {"vivid orange", "rust orange"},
+    "green": {"forest green", "emerald green", "bright green", "lime green", "mint green"},
+    "purple": {"deep purple", "plum purple", "lavender"},
+}
+
+
+@pytest.mark.parametrize(("hex_colour", "name"), NAMES.items())
+def test_fm27s_colours_get_shades_in_their_colour_family(hex_colour: str, name: str) -> None:
+    assert fine_shade_name(rgb(hex_colour), name) in SHADE_FAMILIES[name]
 
 
 def test_the_body_is_slot_2_and_the_pattern_slot_1() -> None:

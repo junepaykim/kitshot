@@ -513,22 +513,26 @@ def fine_shade_name(rgb: RGB | None, canonical_colour: str) -> str:
     r, g, b = (channel / 255 for channel in rgb)
     hue, s, v = colorsys.rgb_to_hsv(r, g, b)
     h = hue * 360
+    chroma = max(r, g, b) - min(r, g, b)
     if v < 0.17:
         return "jet black"
     if v >= 0.85 and s < 0.30 and 25 <= h < 70 and r > b:
         return "cream" if s >= 0.12 else "ivory white"
-    if s < 0.15:
+    if s < 0.15 or (chroma < 0.16 and s < 0.30):
         if v >= 0.85:
             return "bright white"
         if v >= 0.65:
             return "silver grey"
         return "charcoal" if v < 0.35 else "slate grey"
-    if h < 15 or h >= 345:
+    if h < 15 or h >= 330:
         if v < 0.50:
             return "claret burgundy"
-        if s < 0.55 and v >= 0.75:
-            return "rose pink"
-        return "crimson" if h >= 345 or v < 0.85 else "scarlet red"
+        if v >= 0.75:
+            if s < 0.65:
+                return "rose pink"
+            if 330 <= h < 345 and s < 0.80:
+                return "magenta pink"
+        return "crimson" if h >= 330 or v < 0.85 else "scarlet red"
     if h < 45:
         if v < 0.55:
             return "rust orange"
@@ -537,21 +541,27 @@ def fine_shade_name(rgb: RGB | None, canonical_colour: str) -> str:
         if v < 0.70:
             return "mustard gold"
         return "golden yellow" if h < 48 else "bright yellow"
-    if h < 165:
+    if h < 170:
         if v < 0.50:
             return "forest green"
         if s < 0.50 and v >= 0.75:
             return "mint green"
-        return "lime green" if h < 100 else "emerald green"
-    if h < 195:
+        if h < 100:
+            return "lime green"
+        return "bright green" if h < 125 and s >= 0.75 and v >= 0.85 else "emerald green"
+    if h < 190:
         return "teal" if v < 0.75 else "turquoise"
     if h < 255:
         if v < 0.55:
             return "midnight navy"
-        if h < 210 or (s < 0.60 and v >= 0.75):
+        if (
+            (h < 200 and v >= 0.60)
+            or (h < 215 and s < 0.70 and v >= 0.85)
+            or (s < 0.60 and v >= 0.75)
+        ):
             return "sky blue"
         return "royal blue"
-    if h < 290:
+    if h < 300:
         return "lavender" if s < 0.50 and v >= 0.75 else "deep purple"
     if v < 0.55:
         return "claret burgundy" if h >= 325 else "plum purple"
