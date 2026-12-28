@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% from "_page.html" import page_head %}
+{% block title %}{{ t("model_choice.review_title") }}{% endblock %}
+{% block head %}{{ page_head(t("model_choice.review_title")) }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>{{ t("settings.choice.model." ~ proposed_model) }}</h2>
+  {% include "_model_artifacts.html" %}
+  <p>{{ t("model_choice.review_total", size=gigabytes(snapshot.total_bytes)) }}</p>
+  <p>{{ t("model_choice.review_ready") if snapshot.ready else t("model_choice.review_missing", size=gigabytes(snapshot.missing_bytes)) }}</p>
+  <p>{{ t("setup.models.saved_in") }} <code>{{ snapshot.cache }}</code></p>
+  <p>{{ t("setup.models.free") }} {{ gigabytes(snapshot.free_bytes) if snapshot.free_bytes is not none else t("common.unknown") }}</p>
+  {% if snapshot.missing %}<ul>{% for repo in snapshot.missing_repos() %}<li><code>{{ repo }}</code></li>{% endfor %}</ul>{% endif %}
+  {% if not snapshot.enough_space and not snapshot.ready %}<p class="bad">{{ t("setup.models.no_space", size=gigabytes(snapshot.missing_bytes)) }}</p>{% endif %}
+  {% if download_running %}<p>{{ t("msg.models.running") }}</p>{% endif %}
+  <form method="post" action="/setup/models" data-model-decision>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ back }}">
+    <input type="hidden" name="action" value="select">
+    <input type="hidden" name="model_choice" value="{{ proposed_model }}">
+    <input type="hidden" name="download_token" value="{{ download_token }}">
+    <input type="hidden" name="confirm" value="download">
+    {% if requires_model_terms %}<label><input type="checkbox" name="model_terms" value="accept" required> {{ t("model_choice.accept_terms") }}</label>{% endif %}
+    <div class="buttons"><button class="primary" {% if download_running or (not snapshot.ready and not snapshot.enough_space) %}disabled{% endif %}>{{ t("model_choice.confirm_switch") if snapshot.ready else t("setup.models.download", size=gigabytes(snapshot.missing_bytes)) }}</button><a href="{{ back }}">{{ t("dash.queue.cancel") }}</a></div>
+  </form>
+</section>
+{% endblock %}

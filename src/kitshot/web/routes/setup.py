@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import sqlite3
 from contextlib import closing, nullcontext
+from dataclasses import asdict, replace
 from functools import partial
 from hmac import compare_digest
 from pathlib import Path
+from threading import Thread
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from kitshot.core.settings_values import MODEL_CHOICES, Settings
 from kitshot.i18n import Translator
 from kitshot.persistence.settings import (
     SettingsError,
@@ -21,15 +26,26 @@ from kitshot.persistence.settings import (
     load_settings,
     local_label,
     local_path,
+    read_model_onboarding,
 )
+from kitshot.pipeline import settings_history
 from kitshot.platform import platform_info
 from kitshot.setup import cleanup, folder_setup
 from kitshot.setup.model_download import DownloadPlanChanged
-from kitshot.setup.models import HubCache, ModelDownload, download_token, gigabytes, hub_cache_root
+from kitshot.setup.models import (
+    DownloadPlan,
+    HubCache,
+    ModelDownload,
+    gigabytes,
+    hub_cache_root,
+    validate_download_plan,
+)
 from kitshot.web import guide
+from kitshot.web.context import ModelStatusProvider
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import form_of
 from kitshot.web.messages import problem_line
+from kitshot.web.presentation import Presentation, create_templates
 from kitshot.web.responses import _redirect, back_to
 
 
@@ -37,6 +53,10 @@ def create_router(deps: AppDependencies) -> APIRouter:
     router = APIRouter()
     ctx = deps.ctx
     wake = deps.wake
+    lock = guide.model_lock(deps)
+    pending_switch = None
+    active_token = None
+    proposal_generation = 0
 
     def folder_back(target: str, text: str, err: str, field: str = "folder") -> RedirectResponse:
         """Back to the page with the error, and the folder as typed in `field`, so it can be
@@ -152,7 +172,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
 
     def use_model_folder(text: str | None, back: str, t: Translator) -> Response:
         guard = ctx.download.idle_guard() if ctx.download is not None else nullcontext(True)
-        with guard as idle:
+        with lock, guard as idle:
             if not idle:
                 return folder_back(
                     back, text or "", t("msg.model_folder.downloading"), "model_folder"
@@ -254,44 +274,331 @@ def create_router(deps: AppDependencies) -> APIRouter:
         await run_in_threadpool(guide.close, deps.data_dir)
         return _redirect("/")
 
-    def approve_models(token: str, download: ModelDownload, t: Translator) -> Response:
-        try:
+    def validated(current: Settings, model: str, token: str) -> DownloadPlan:
+        provider = ctx.models
+        return validate_download_plan(
+            replace(current.style, model=model),
+            token,
+            model_cache_dir=current.paths.model_cache_dir,
+            status_provider=None if isinstance(provider, ModelStatusProvider) else provider,
+        )
+
+    def decision_stamp(conn: sqlite3.Connection, current: Settings) -> tuple:
+        state = read_model_onboarding(conn)
+        history = conn.execute(
+            """SELECT id, undone FROM settings_history
+            WHERE EXISTS (
+                SELECT 1 FROM json_each(settings_history.after)
+                WHERE key IN ('style.model', 'style.staff_model', 'style.journalist_model')
+            ) ORDER BY id"""
+        ).fetchall()
+        return (
+            state,
+            current.style.model,
+            current.style.staff_model,
+            current.style.journalist_model,
+            current.paths.model_cache_dir,
+            tuple(tuple(row) for row in history),
+        )
+
+    def proposal_token(stamp: tuple, plan: DownloadPlan) -> str:
+        return hashlib.sha256(
+            repr((deps.thumbnail_namespace, proposal_generation, stamp, plan.token)).encode()
+        ).hexdigest()
+
+    def can_propose(conn: sqlite3.Connection, current: Settings, model: str) -> bool:
+        state = read_model_onboarding(conn)
+        if state.origin == "new":
+            return model in MODEL_CHOICES
+        return (
+            model == "zimage_turbo"
+            and guide.model_context(deps, conn, current)["model_upgrade_offer"]
+        )
+
+    def apply_switch(conn: sqlite3.Connection, model: str) -> None:
+        state = read_model_onboarding(conn)
+        if state.pending:
+            outcome = settings_history.decide_model_onboarding(
+                conn, model, defaults_path=ctx.defaults_path
+            )
+        else:
+            outcome = settings_history.save(
+                conn, {"style.model": model}, defaults_path=ctx.defaults_path
+            )
+        if outcome.changed:
+            wake()
+
+    def finish_switch(
+        download: ModelDownload, approval: object, stamp: tuple, model: str, plan: DownloadPlan
+    ) -> None:
+        nonlocal pending_switch
+        download.join()
+        with lock:
+            if pending_switch is not approval:
+                return
+            pending_switch = None
+            status = download.status()
+            if (
+                deps.closing.is_set()
+                or not status.finished
+                or status.running
+                or status.model_keys != plan.snapshot.active_models
+            ):
+                return
             with closing(deps.connect()) as conn:
                 current = deps.settings_now(conn)
-            now = ctx.models_for(current)
-        except (OSError, ValueError):
-            return _redirect("/", err=t("msg.models.stale"))
-        if now is None:
-            return _redirect("/", err=t("msg.models.absent"))
-        if not compare_digest(token, download_token(current.style, now)):
-            return _redirect("/", err=t("msg.models.stale"))
-        if now.ready:
-            return _redirect("/", msg=t("msg.models.here"))
-        if not now.enough_space:
-            return _redirect(
-                "/",
-                err=t("msg.models.space", size=gigabytes(now.missing_bytes), folder=now.cache),
-            )
-        try:
-            if not download.start_approved(now):
-                return _redirect("/", err=t("msg.models.running"))
-        except DownloadPlanChanged:
-            return _redirect("/", err=t("msg.models.stale"))
-        return _redirect("/", msg=t("msg.models.started", size=gigabytes(now.missing_bytes)))
+                if decision_stamp(conn, current) != stamp or not can_propose(conn, current, model):
+                    return
+                try:
+                    now = guide.model_plan(deps, current, model).snapshot
+                except (OSError, ValueError):
+                    return
+                if (
+                    now.ready
+                    and now.cache == plan.snapshot.cache
+                    and now.files == plan.snapshot.files
+                ):
+                    apply_switch(conn, model)
+
+    def model_action(
+        action: str,
+        model: str | None,
+        token: str | None,
+        download: ModelDownload,
+        back: str,
+        t: Translator,
+        accepted_terms: bool = False,
+        review_request: Request | None = None,
+        csrf_token: str = "",
+    ) -> Response:
+        nonlocal pending_switch, active_token, proposal_generation
+        with lock, closing(deps.connect()) as conn:
+            if action == "select":
+                guide.preselect_model(deps)
+            current = deps.settings_now(conn)
+            state = read_model_onboarding(conn)
+            if action == "cancel":
+                if not token or token != active_token:
+                    return _redirect(back, err=t("msg.models.stale"))
+                pending_switch = None
+                active_token = None
+                deps.model_cancel_token = None
+                proposal_generation += 1
+                if download.status().running and download.status().model != guide.CUTOUT_MODEL:
+                    download.stop()
+                return _redirect(back)
+            if action == "dismiss":
+                if state.origin == "upgrade" and state.pending:
+                    pending_switch = None
+                    proposal_generation += 1
+                    settings_history.decide_model_onboarding(
+                        conn, None, defaults_path=ctx.defaults_path
+                    )
+                return _redirect(back)
+            if action == "choose":
+                if state.origin != "new" or model not in MODEL_CHOICES:
+                    return _redirect(back, err=t("msg.models.stale"))
+                pending_switch = None
+                proposal_generation += 1
+                apply_switch(conn, model)
+                return _redirect(back)
+            if action not in ("preview", "review", "select"):
+                return _redirect(back, err=t("msg.models.stale"))
+            if model not in MODEL_CHOICES or not can_propose(conn, current, model):
+                return _redirect(back, err=t("msg.models.stale"))
+            try:
+                plan = guide.model_plan(deps, current, model)
+                stamp = decision_stamp(conn, current)
+                expected = proposal_token(stamp, plan)
+                if action == "review" and review_request is not None:
+                    return Presentation(deps, create_templates()).page(
+                        review_request,
+                        "model_download_preview.html",
+                        conn,
+                        settings=current,
+                        csrf_token=csrf_token,
+                        proposed_model=model,
+                        snapshot=plan.snapshot,
+                        artifact_choices=guide.artifact_choices(plan.snapshot),
+                        requires_model_terms=guide.needs_model_terms(plan.snapshot),
+                        download_token=expected,
+                        download_running=download.status().running,
+                        back=back,
+                    )
+                if action == "preview":
+                    snapshot = plan.snapshot
+                    status = download.status()
+                    return JSONResponse(
+                        {
+                            "model_choice": model,
+                            "download_token": expected,
+                            "active_models": snapshot.active_models,
+                            "missing_models": snapshot.missing_models,
+                            "missing_files": [asdict(file) for file in snapshot.missing],
+                            "total_bytes": snapshot.total_bytes,
+                            "artifact_choices": guide.artifact_choices(snapshot),
+                            "requires_terms": guide.needs_model_terms(snapshot),
+                            "terms": [
+                                t(
+                                    "model_choice.terms_animagine"
+                                    if choice["model"] == "animagine"
+                                    else "model_choice.terms_zimage_turbo"
+                                )
+                                for choice in guide.artifact_choices(snapshot)
+                                if choice["compact"]
+                            ],
+                            "missing_bytes": snapshot.missing_bytes,
+                            "download_size": gigabytes(snapshot.missing_bytes),
+                            "cache": str(snapshot.cache),
+                            "free_bytes": snapshot.free_bytes,
+                            "enough_space": snapshot.enough_space,
+                            "ready": snapshot.ready,
+                            "running": status.running,
+                            "cancel_token": active_token
+                            if status.running and status.model != guide.CUTOUT_MODEL
+                            else None,
+                        }
+                    )
+                if state.origin == "new" and (
+                    model != current.style.model
+                    or (state.pending and deps.card.available and deps.card.known() is None)
+                ):
+                    return _redirect(back, err=t("msg.models.stale"))
+                if not compare_digest(token, expected):
+                    raise DownloadPlanChanged("stale proposal")
+                if not plan.snapshot.ready and not plan.snapshot.enough_space:
+                    return _redirect(
+                        back,
+                        err=t(
+                            "msg.models.space",
+                            size=gigabytes(plan.snapshot.missing_bytes),
+                            folder=plan.snapshot.cache,
+                        ),
+                    )
+                if guide.needs_model_terms(plan.snapshot) and not accepted_terms:
+                    return _redirect(back, err=t("model_choice.terms_required"))
+                plan = validated(current, model, plan.token)
+                if download.status().running:
+                    return _redirect(back, err=t("msg.models.running"))
+                if plan.snapshot.ready:
+                    proposal_generation += 1
+                    apply_switch(conn, model)
+                    return _redirect(back, msg=t("msg.models.here"))
+                if not download.start_approved(plan):
+                    return _redirect(back, err=t("msg.models.running"))
+                if state.origin == "new" and state.pending:
+                    apply_switch(conn, model)
+                    stamp = decision_stamp(conn, deps.settings_now(conn))
+                proposal_generation += 1
+                approval = object()
+                pending_switch = approval
+                active_token = token
+                deps.model_cancel_token = token
+                Thread(
+                    target=finish_switch,
+                    args=(download, approval, stamp, model, plan),
+                    name="kitshot-model-choice",
+                    daemon=True,
+                ).start()
+                return _redirect(
+                    back, msg=t("msg.models.started", size=gigabytes(plan.snapshot.missing_bytes))
+                )
+            except (OSError, ValueError):
+                return _redirect(back, err=t("msg.models.stale"))
+
+    def approve_models(
+        token: str, download: ModelDownload, t: Translator, accepted_terms: bool
+    ) -> Response:
+        nonlocal active_token, pending_switch, proposal_generation
+        with lock:
+            guide.preselect_model(deps)
+            try:
+                with closing(deps.connect()) as conn:
+                    current = deps.settings_now(conn)
+                    state = read_model_onboarding(conn)
+                if (
+                    state.origin == "new"
+                    and state.pending
+                    and deps.card.available
+                    and deps.card.known() is None
+                ):
+                    return _redirect("/", err=t("msg.models.stale"))
+                plan = guide.model_plan(deps, current, current.style.model)
+                now = plan.snapshot
+            except (OSError, ValueError):
+                return _redirect("/", err=t("msg.models.stale"))
+            if not compare_digest(token, plan.token):
+                return _redirect("/", err=t("msg.models.stale"))
+            if now.ready:
+                if state.origin == "new" and state.pending:
+                    with closing(deps.connect()) as conn:
+                        apply_switch(conn, current.style.model)
+                return _redirect("/", msg=t("msg.models.here"))
+            if guide.needs_model_terms(now) and not accepted_terms:
+                return _redirect("/", err=t("model_choice.terms_required"))
+            if not now.enough_space:
+                return _redirect(
+                    "/",
+                    err=t("msg.models.space", size=gigabytes(now.missing_bytes), folder=now.cache),
+                )
+            try:
+                plan = validated(current, current.style.model, token)
+                # The historical snapshot interface remains available to injected providers.
+                if not download.start_approved(
+                    plan if isinstance(download, ModelDownload) else now
+                ):
+                    return _redirect("/", err=t("msg.models.running"))
+            except DownloadPlanChanged:
+                return _redirect("/", err=t("msg.models.stale"))
+            proposal_generation += 1
+            active_token = hashlib.sha256(
+                repr((deps.thumbnail_namespace, proposal_generation, token)).encode()
+            ).hexdigest()
+            deps.model_cancel_token = active_token
+            pending_switch = None
+            if state.origin == "new" and state.pending:
+                with closing(deps.connect()) as conn:
+                    apply_switch(conn, current.style.model)
+            return _redirect("/", msg=t("msg.models.started", size=gigabytes(now.missing_bytes)))
 
     @router.post("/setup/models")
     async def setup_models(request: Request) -> Response:
-        """One explicit confirmation covering the shown missing role-model files."""
+        """Confirm a legacy configured plan or preview/confirm a proposed player model."""
         form = await form_of(request)
         t = await run_in_threadpool(deps.translator, request)
         download = ctx.download
         if download is None or ctx.models is None:
             return _redirect("/", err=t("msg.models.absent"))
+        action = form.get("action")
+        model = form.get("model_choice")
+        token = form.get("download_token")
+        back = back_to(form, "/")
+        if action == "review":
+            return await run_in_threadpool(
+                model_action,
+                action,
+                model,
+                token,
+                download,
+                back,
+                t,
+                False,
+                request,
+                str(request.headers.get("x-csrf-token") or form.get("csrf_token") or ""),
+            )
+        if action in ("preview", "cancel", "dismiss", "choose"):
+            return await run_in_threadpool(model_action, action, model, token, download, back, t)
         if form.get("confirm") != "download":
             return _redirect("/", err=t("msg.models.confirm"))
-        token = form.get("download_token")
         if not isinstance(token, str) or len(token) != 64 or not token.isascii():
             return _redirect("/", err=t("msg.models.stale"))
-        return await run_in_threadpool(approve_models, token, download, t)
+        accepted_terms = form.get("model_terms") == "accept"
+        if action == "select":
+            return await run_in_threadpool(
+                model_action, action, model, token, download, back, t, accepted_terms
+            )
+        if action or model:
+            return _redirect("/", err=t("msg.models.stale"))
+        return await run_in_threadpool(approve_models, token, download, t, accepted_terms)
 
     return router

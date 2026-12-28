@@ -106,6 +106,7 @@ def test_zimage_detail_still_tiles_and_restores_base(
         renderer.set_vae_tiling(configured)
         with renderer._detail_tiling():
             assert renderer.vae_tiling
+            assert (vae.tile_sample_min_size, vae.tile_latent_min_size) == (512, 64)
     (applied,) = seen
     assert applied.renderer == "Z-Image" and applied.slicing is None
     assert applied.base_tiling is configured and applied.detail_tiling is True
@@ -120,3 +121,6 @@ def test_zimage_detail_still_tiles_and_restores_base(
     renderer.detail(original, Prompt("portrait", "negative"), 41, size=(128, 128))
     assert vae.use_tiling is vae.use_slicing is configured
     assert renderer.detail_settings()["vae_tiling"] is True
+    assert (vae.tile_sample_min_size, vae.tile_latent_min_size) == (
+        (512, 64) if configured else (1024, 128)
+    )

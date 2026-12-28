@@ -3,9 +3,11 @@
 `--open-running` runs before uv sync to avoid replacing files in use: exit 0 means the
 running app accepted activation, 1 means no app, and 4 means an app did not answer.
 Normal launch installs the optional native wheel, then offers the configured image models'
-missing files after showing their combined size and obtaining consent. Either step
-may fail without blocking startup (exit 0); declining models leaves the dashboard's
-download option available.
+missing files after showing their combined size and obtaining consent. Fresh installations
+with the default model choices defer this step to the dashboard's hardware recommendation,
+including restarts while that choice is pending. Either step may fail without blocking
+startup (exit 0); declining models leaves the dashboard's download option available.
+Incomplete plans selecting compact model files also defer to the dashboard for terms review.
 
 Unreadable settings produce a plain error (exit 2). Converting a copied WSL folder path
 to Windows form requires confirmation and preserves the local file's other text.
@@ -23,6 +25,7 @@ import sys
 import time
 import tomllib
 from collections.abc import Callable
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 from typing import TextIO
@@ -240,8 +243,14 @@ def refresh_shortcuts(
 
 def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
     """`kitshot launch` (module docstring)."""
-    from kitshot.persistence.settings import load_model_cache_dir, load_saved_settings
-    from kitshot.setup import models
+    from kitshot.persistence import db
+    from kitshot.persistence.settings import (
+        load_model_cache_dir,
+        load_saved_settings,
+        load_settings,
+        read_model_onboarding,
+    )
+    from kitshot.setup import model_catalog, models
     from kitshot.setup import operations as setup_operations
 
     log = open_log(args.log)
@@ -272,11 +281,74 @@ def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
             return 2
 
         def models_step(o: TextIO) -> int:
+            settings = load_settings(defaults_path=args.config)
+            pending_new = True
+            if settings.paths.db_path.is_file():
+                with closing(db.connect(settings.paths.db_path)) as conn:
+                    settings = load_settings(conn, args.config)
+                    state = read_model_onboarding(conn)
+                    pending_new = state.origin == "new" and state.pending
+            style = settings.style
+            if (
+                pending_new
+                and style.model == "realvis"
+                and style.staff_model == style.journalist_model == "same"
+                and "style.model" not in settings.overridden
+            ):
+                print("The dashboard will recommend a model and offer the download.", file=o)
+                return 0
             folder = load_model_cache_dir(args.config)  # FEAT-015: maybe on another drive
             cache = models.HubCache(models.hub_cache_root(model_cache_dir=folder))
+            pins = {
+                f for key in style.active_models() for f in model_catalog.COMPACT_PINS.get(key, ())
+            }
+            terms_message = (
+                "Review the compact model terms and confirm the download on the dashboard."
+            )
+            shown = models.resolve_download_plan(style, cache)
+            if pins.intersection(shown.snapshot.files):
+                if shown.snapshot.ready:
+                    print("All model files are here; nothing to download.", file=o)
+                    return 0
+                print(terms_message, file=o)
+                return 3
             env = models.cache_env(folder)
             env["HF_HUB_CACHE"] = str(cache.root)
-            style = load_saved_settings(args.config).style
+
+            def transfer(
+                snapshot: models.ModelsStatus | models.ConfiguredModelsStatus,
+            ) -> models.DownloadStatus:
+                current_style = load_saved_settings(args.config).style
+                current_folder = load_model_cache_dir(args.config)
+                current_cache = models.HubCache(
+                    models.hub_cache_root(model_cache_dir=current_folder)
+                )
+                plan = models.resolve_download_plan(current_style, current_cache)
+                current_pins = {
+                    f
+                    for key in current_style.active_models()
+                    for f in model_catalog.COMPACT_PINS.get(key, ())
+                }
+                if current_pins.intersection(plan.snapshot.files):
+                    return models.DownloadStatus(error=terms_message)
+                if (
+                    current_folder != folder
+                    or plan.token != shown.token
+                    or snapshot.cache != plan.snapshot.cache
+                    or snapshot.files != plan.snapshot.files
+                    or snapshot.missing != plan.snapshot.missing
+                ):
+                    return models.DownloadStatus(
+                        error="the model choices, files or cache changed; check the download again"
+                    )
+                if not plan.snapshot.enough_space:
+                    return models.DownloadStatus(
+                        error="not enough free space; check the download again"
+                    )
+                return models.wait_and_print(
+                    models.ModelDownload(env=env, config=args.config), plan, o
+                )
+
             return setup_operations.prepare_models(
                 model=style if len(style.active_models()) > 1 else style.model,
                 download=True,
@@ -284,9 +356,7 @@ def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
                 report=partial(print, file=o),
                 ask=asker(o),
                 interactive=interactive,
-                run_download=lambda snapshot: models.wait_and_print(
-                    models.ModelDownload(env=env, config=args.config), snapshot, o
-                ),
+                run_download=transfer,
                 cache=cache,
                 folder_tip=True,
             )

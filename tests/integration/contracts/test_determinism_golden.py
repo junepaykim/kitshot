@@ -102,7 +102,10 @@ ROLES = {
 }
 
 cases = []
-for model in IMAGE_MODELS:
+# Keep the digest's original row order independent of the Settings selector.
+canonical_models = ("realvis", "zimage_turbo", "animagine")
+assert set(IMAGE_MODELS) == set(canonical_models)
+for model in canonical_models:
     for gender in (WOMAN, MAN):
         for role, (uid, age, wording, job, media) in ROLES.items():
             for version, framing in ((1, "face"), (8, "varied")):

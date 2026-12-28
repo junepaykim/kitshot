@@ -22,6 +22,8 @@ from kitshot.render.prompt_cache import prepare as prepare_texts
 from kitshot.render.rocm_diagnostics import applied
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from PIL.Image import Image
 
     from kitshot.render.sdxl_attention import SdxlRocmAttention
@@ -341,6 +343,27 @@ TEXT_CACHE_SIZE = 128
 the full cache holds 80 to 120 MiB."""
 
 
+def load_animagine_unet_int8(directory: Path, device: str = "cuda") -> tuple[Any, int]:
+    """Load a compact Animagine UNet directly from its local component directory."""
+    gpu.prepare_environment()
+    from accelerate import init_empty_weights
+    from diffusers import UNet2DConditionModel
+
+    from kitshot.render.quantise import Int8Linear
+    from kitshot.render.quantized_weights import ANIMAGINE_UNET, load_component, read_json
+
+    with init_empty_weights():
+        model = UNet2DConditionModel.from_config(read_json(directory / "config.json"))
+    model = load_component(model, ANIMAGINE_UNET, directory, device=device)
+    # PyTorch linear dispatch can depend on parameter flags even during inference.
+    # Match legacy UNet parameters while keeping quantized Linear layers frozen.
+    for module in model.modules():
+        if not isinstance(module, Int8Linear):
+            for parameter in module.parameters(recurse=False):
+                parameter.requires_grad_(True)
+    return model, ANIMAGINE_UNET.layer_count
+
+
 class SdxlRenderer:
     """An SDXL model (`SdxlModel`) in fp16 with the fp16-fix VAE; no compile warm-up.
 
@@ -367,6 +390,7 @@ class SdxlRenderer:
         int8_weights: bool = True,
         offload_text_encoders: bool = True,
         release_text_encoders: bool = True,
+        compact_components: dict[str, Path] | None = None,
     ) -> None:
         gpu.prepare_environment()
         import torch
@@ -387,10 +411,22 @@ class SdxlRenderer:
         }
         """How the checkpoint's parts are read, the same for a trip's text encoders."""
         self.release_text_encoders = release_text_encoders and offload_text_encoders
+        if compact_components is None and spec == ANIMAGINE and int8_weights:
+            from kitshot.setup.models import compact_components as selected_components
+
+            compact_components = selected_components("animagine")
+        compact_parts = {}
+        self.int8_layers = 0
+        if compact_components:
+            if spec != ANIMAGINE or not int8_weights or set(compact_components) != {"unet"}:
+                raise ValueError("Incompatible compact SDXL components")
+            unet, self.int8_layers = load_animagine_unet_int8(compact_components["unet"])
+            compact_parts["unet"] = unet
         released = {"text_encoder": None, "text_encoder_2": None}
         pipe = StableDiffusionXLPipeline.from_pretrained(
             spec.repo,
             **self._load_options,
+            **compact_parts,
             **(released if self.release_text_encoders else {}),
         )
         if spec.vae_upcast_off:
@@ -398,8 +434,7 @@ class SdxlRenderer:
         if spec.vae_tile is not None:
             pipe.vae.tile_sample_min_size = spec.vae_tile
             pipe.vae.tile_latent_min_size = spec.vae_tile // 8
-        self.int8_layers = 0
-        if int8_weights:
+        if int8_weights and not compact_parts:
             from kitshot.render.quantise import quantise_linears
 
             # Layer by layer straight onto the GPU, before the rest of the model follows.
@@ -854,6 +889,7 @@ class AnimagineRenderer(SdxlRenderer):
         int8_weights: bool = True,
         offload_text_encoders: bool = True,
         release_text_encoders: bool = True,
+        compact_components: dict[str, Path] | None = None,
     ) -> None:
         super().__init__(
             ANIMAGINE,
@@ -862,4 +898,5 @@ class AnimagineRenderer(SdxlRenderer):
             int8_weights=int8_weights,
             offload_text_encoders=offload_text_encoders,
             release_text_encoders=release_text_encoders,
+            compact_components=compact_components,
         )

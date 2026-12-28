@@ -31,8 +31,10 @@ from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import (
     SettingsError,
     SettingsInputs,
+    finish_model_onboarding,
     load_settings,
     load_settings_values,
+    read_model_onboarding,
     read_overrides,
     read_settings_inputs,
 )
@@ -275,6 +277,7 @@ def save(
     *,
     label: str = "edit",
     preset_keys: Collection[str] = (),
+    quality_preset: str | None = None,
     defaults_path: Path | None = None,
     convert: bool = False,
     shifts: Mapping[str, int] | None = None,
@@ -286,7 +289,8 @@ def save(
     The changes are checked together and nothing is stored unless all
     are valid: SettingsError otherwise. Values equal to the current ones are left out; a value
     equal to its default removes the override. `preset_keys` identifies settings supplied by
-    a preset even when other edits share its entry. With `convert` (an edit on the page), a mode
+    a preset even when other edits share its entry. A quality_preset resolves these
+    keys against the effective role models inside the write transaction. With `convert` (an edit on the page), a mode
     switch also converts the values it switches between (`mode_changes`), in the same entry.
     `shifts` moves every used age of the named custom tables by its years (`shifted_ages`),
     after the changes, in the same entry; one table's shift alone is named in the history.
@@ -298,6 +302,10 @@ def save(
             raise CareerChanged()
         inputs = read_settings_inputs(conn, defaults_path)
         current = inputs.build()
+        if quality_preset is not None:
+            models = presets.effective_models(dict(current.values) | dict(changes))
+            tuned = presets.quality_values(quality_preset, models=models)
+            changes = dict(changes) | {k: v for k, v in tuned.items() if k in preset_keys}
         if convert:
             changes = mode_changes(conn, changes, current, inputs)
         shifts = {table: delta for table, delta in (shifts or {}).items() if delta}
@@ -305,7 +313,58 @@ def save(
             if not changes and len(shifts) == 1:
                 label = shift_label(*next(iter(shifts.items())))
             changes = dict(changes) | shifted_ages(dict(current.values) | dict(changes), shifts)
-        return _record_save(conn, current, changes, label, inputs, preset_keys=preset_keys)
+        keep_keys: frozenset[str] = frozenset()
+        # A full Settings form also posts the unchanged player model. Only a
+        # deliberate model edit (including a single-key default) settles onboarding.
+        model_edit = "style.model" in changes and (
+            len(changes) == 1 or changes["style.model"] != current.style.model
+        )
+        if model_edit:
+            state = read_model_onboarding(conn)
+            if state.origin == "new" and state.pending:
+                keep_keys = frozenset({"style.model"})
+        outcome = _record_save(
+            conn, current, changes, label, inputs, preset_keys=preset_keys, keep_keys=keep_keys
+        )
+        if model_edit:
+            finish_model_onboarding(conn, accepted=False)
+        return outcome
+
+
+def decide_model_onboarding(
+    conn: sqlite3.Connection, model: str | None, *, defaults_path: Path | None = None
+) -> Outcome:
+    """Record a one-time model choice or dismissal atomically with settings history.
+
+    Fresh installs can select any concrete model; established installs can accept
+    Z-Image-Turbo only while the player model is RealVisXL. None dismisses the offer.
+    The caller checks hardware before preselecting on a fresh install, and checks
+    download readiness before accepting an upgrade.
+    A repeated or superseded decision returns the current settings without a new entry.
+    """
+    with transaction(conn):
+        inputs = read_settings_inputs(conn, defaults_path)
+        current = inputs.build()
+        state = read_model_onboarding(conn)
+        if not state.pending:
+            return Outcome(current, current.values)
+        if model is None:
+            finish_model_onboarding(conn, accepted=False)
+            return Outcome(current, current.values)
+        if state.origin == "upgrade" and (
+            current.style.model != "realvis" or model != "zimage_turbo"
+        ):
+            return Outcome(current, current.values)
+        outcome = _record_save(
+            conn,
+            current,
+            {"style.model": model},
+            "edit",
+            inputs,
+            keep_keys=frozenset({"style.model"}),
+        )
+        finish_model_onboarding(conn, accepted=True)
+        return outcome
 
 
 def save_defaults(conn: sqlite3.Connection, *, defaults_path: Path | None = None) -> Outcome:
@@ -314,7 +373,10 @@ def save_defaults(conn: sqlite3.Connection, *, defaults_path: Path | None = None
         inputs = read_settings_inputs(conn, defaults_path)
         current = inputs.build()
         changes = {k: inputs.defaults[k] for k in current.overridden | {_TAGGER}}
-        return _record_save(conn, current, changes, "defaults", inputs)
+        outcome = _record_save(conn, current, changes, "defaults", inputs)
+        if "style.model" in changes:
+            finish_model_onboarding(conn, accepted=False)
+        return outcome
 
 
 def _record_save(
@@ -325,6 +387,7 @@ def _record_save(
     inputs: SettingsInputs,
     *,
     preset_keys: Collection[str] = (),
+    keep_keys: frozenset[str] = frozenset(),
 ) -> Outcome:
     """Apply changes and record their effects inside the caller's write transaction."""
     inherit_tagger = (
@@ -338,13 +401,14 @@ def _record_save(
         for k, v in changes.items()
         if k not in current.values
         or v != current.values[k]
+        or (k in keep_keys and k not in current.overridden)
         # A preset can return an explicit residency choice to inheritance even
         # when both show the same value.
         or (k in current.overridden and (label == "defaults" or (k == _TAGGER and inherit_tagger)))
     }
     if not changes:
         return Outcome(current, current.values)
-    applied, writes = inputs.plan_overrides(changes, current=current)
+    applied, writes = inputs.plan_overrides(changes, current=current, keep_keys=keep_keys)
     changed_values = {k for k in changes if current.values[k] != applied.values[k]}
     if not changed_values and current.overridden == applied.overridden:
         return Outcome(applied, current.values)
@@ -402,6 +466,8 @@ def _step(
         conn.execute("UPDATE settings_history SET undone = ? WHERE id = ?", (int(undo), r["id"]))
     settings = load_settings(conn, defaults_path)
     keys = sorted({k for r in targets for k in json.loads(r["after"])})
+    if "style.model" in keys:
+        finish_model_onboarding(conn, accepted=False)
     report = _reclassify(conn, settings, keys, undo)
     ids = [r["id"] for r in targets]
     rows = conn.execute(

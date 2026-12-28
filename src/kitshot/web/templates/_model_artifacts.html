@@ -1,0 +1,10 @@
+{% for choice in artifact_choices if choice.available %}
+<p class="small">{{ t("model_choice.artifact_compact" if choice.compact else "model_choice.artifact_legacy", model=tr("settings.choice.model." ~ choice.model), size=gigabytes(choice.total_bytes)) }}
+{{ t("model_choice.review_ready") if choice.ready else t("model_choice.review_missing", size=gigabytes(choice.missing_bytes)) }}
+{% if choice.compact %}
+  {{ t("model_choice.terms_animagine" if choice.model == "animagine" else "model_choice.terms_zimage_turbo") }}
+  <a href="https://huggingface.co/{{ choice.repo }}/blob/{{ choice.revision }}/LICENSE" target="_blank" rel="noopener noreferrer">{{ t("model_choice.license") }}</a>
+  {% if choice.model == "animagine" %}<a href="https://huggingface.co/{{ choice.repo }}/blob/{{ choice.revision }}/TERMS.md" target="_blank" rel="noopener noreferrer">{{ t("model_choice.distribution_terms") }}</a>{% endif %}
+{% endif %}
+</p>
+{% endfor %}

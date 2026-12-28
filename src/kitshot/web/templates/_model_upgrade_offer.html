@@ -1,0 +1,11 @@
+{% if model_upgrade_offer and not (setup.download and setup.download.running) %}
+<section class="card">
+  <h2>{{ t("model_choice.upgrade_review") }}</h2>
+  <form method="post" action="/setup/models" data-model-decision>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="model_choice" value="zimage_turbo">
+    <button name="action" value="review">{{ t("model_choice.upgrade_review") }}</button>
+    <button name="action" value="dismiss">{{ t("model_choice.upgrade_dismiss") }}</button>
+  </form>
+</section>
+{% endif %}

@@ -6,6 +6,7 @@ IP-Adapter. Configured role models can share dependencies.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
@@ -34,6 +35,8 @@ class ModelFile:
 ANIMAGINE = IMAGE_MODELS["animagine"].repo
 REALVIS = IMAGE_MODELS["realvis"].repo
 ZIMAGE_TURBO = IMAGE_MODELS["zimage_turbo"].repo
+ANIMAGINE_COMPACT = "junpyungk/Animagine-XL-4.0-INT8"
+ZIMAGE_TURBO_COMPACT = "junpyungk/Z-Image-Turbo-NF4-INT8"
 IP_ADAPTER = "h94/IP-Adapter"
 TAGGER = "SmilingWolf/wd-eva02-large-tagger-v3"
 
@@ -48,8 +51,10 @@ CUTOUT_FILE = ModelFile(
 
 REPOS = {
     ANIMAGINE: "Animagine XL 4.0, the image model",
+    ANIMAGINE_COMPACT: "Animagine XL 4.0, compact INT8 model component",
     REALVIS: "RealVisXL V5.0, the image model",
     ZIMAGE_TURBO: "Z-Image-Turbo, the image model",
+    ZIMAGE_TURBO_COMPACT: "Z-Image-Turbo, compact NF4 and INT8 model components",
     IP_ADAPTER: "IP-Adapter plus-face, for re-draws that keep the face",
     TAGGER: "WD EVA02 tagger, for the quality check",
     CUTOUT_FILE.repo: "BiRefNet Lite Matting, optional transparent portrait backgrounds",
@@ -149,12 +154,134 @@ TAGGER_FILES = _files(  # main at b25b82a0
 
 DEFAULT_MODEL = "realvis"
 MODELS: dict[str, tuple[ModelFile, ...]] = {
-    "realvis": (*REALVIS_FILES, *IP_ADAPTER_FILES, *TAGGER_FILES),
     "zimage_turbo": (*ZIMAGE_TURBO_FILES, *TAGGER_FILES),
+    "realvis": (*REALVIS_FILES, *IP_ADAPTER_FILES, *TAGGER_FILES),
     "animagine": (*ANIMAGINE_FILES, *IP_ADAPTER_FILES, *TAGGER_FILES),
 }
 """The files each `style.model` loads (sizes from the Hub API, 2026-11-20). Z-Image-Turbo takes
 no reference picture, so it needs no IP-Adapter."""
+
+
+COMPACT_PINS: dict[str, tuple[ModelFile, ...]] = {
+    "animagine": (
+        ModelFile(
+            ANIMAGINE_COMPACT,
+            "unet/config.json",
+            1_772,
+            revision="02dc9506184a300268bff52cbcfddcf131b6e1a2",
+            sha256="bc592d0b27ebb7eae3891d714a63b4866e25d18a9086197a0be0db7b2b095ebf",
+        ),
+        ModelFile(
+            ANIMAGINE_COMPACT,
+            "unet/manifest.json",
+            553_089,
+            revision="02dc9506184a300268bff52cbcfddcf131b6e1a2",
+            sha256="5dfdc801eefc055ca4c0f84b95069b0c1bd212aa09b613be807c52deb68a1907",
+        ),
+        ModelFile(
+            ANIMAGINE_COMPACT,
+            "unet/weights.safetensors",
+            2_954_092_840,
+            revision="02dc9506184a300268bff52cbcfddcf131b6e1a2",
+            sha256="b7e3810b32379e2d5a0cc3d3004fc2d02966ad48c0290dd19107415cb4ec8ecf",
+        ),
+    ),
+    "zimage_turbo": (
+        ModelFile(
+            ZIMAGE_TURBO_COMPACT,
+            "text_encoder/config.json",
+            726,
+            revision="dec1ea0b368c340a302c0642ef6c585a4adf35f6",
+            sha256="8ba006f74fecfaaeb392872a60f4a480e7ec9860153d2e1b769ec81f9a147f8a",
+        ),
+        ModelFile(
+            ZIMAGE_TURBO_COMPACT,
+            "text_encoder/manifest.json",
+            136_655,
+            revision="dec1ea0b368c340a302c0642ef6c585a4adf35f6",
+            sha256="c276f975f7f185b1ec89be3d304e98404a1f4c68b0b2304708cc5f9b84c57bce",
+        ),
+        ModelFile(
+            ZIMAGE_TURBO_COMPACT,
+            "text_encoder/weights.safetensors",
+            4_413_904_760,
+            revision="dec1ea0b368c340a302c0642ef6c585a4adf35f6",
+            sha256="d0c2b018003d083e6eef3730da10574f172d2b78945acffc0ac3b75eadbeff64",
+        ),
+        ModelFile(
+            ZIMAGE_TURBO_COMPACT,
+            "transformer/config.json",
+            473,
+            revision="dec1ea0b368c340a302c0642ef6c585a4adf35f6",
+            sha256="06d49d1ae533f825c4704cc616fc8bc7826e9d449dde292cc7a95163c69af24a",
+        ),
+        ModelFile(
+            ZIMAGE_TURBO_COMPACT,
+            "transformer/manifest.json",
+            156_280,
+            revision="dec1ea0b368c340a302c0642ef6c585a4adf35f6",
+            sha256="3630e12ee49d6d7ee95b0bb0d4d468c667727557bb0fcd7460ccf3ab35c90164",
+        ),
+        ModelFile(
+            ZIMAGE_TURBO_COMPACT,
+            "transformer/weights.safetensors",
+            3_473_599_240,
+            revision="dec1ea0b368c340a302c0642ef6c585a4adf35f6",
+            sha256="1ab1127c128322ec091af66b977f27dbdc572b9cf51602ecbd4421371ced9ce8",
+        ),
+    ),
+}
+COMPACT_COMPONENTS = {
+    "zimage_turbo": ("transformer", "text_encoder"),
+    "animagine": ("unet",),
+}
+COMPACT_SOURCE_REVISIONS = {
+    "zimage_turbo": "f332072aa78be7aecdf3ee76d5c247082da564a6",
+    "animagine": "2b7c1b397761bf5bd3cc42e5b39ec99314a75a96",
+}
+
+
+def compact_files(model: str) -> tuple[ModelFile, ...]:
+    """Complete compact variant with the original unmodified dependencies."""
+    pins = COMPACT_PINS.get(model)
+    if pins is None:
+        return ()
+    components = COMPACT_COMPONENTS[model]
+    expected = {
+        f"{component}/{name}"
+        for component in components
+        for name in ("config.json", "manifest.json", "weights.safetensors")
+    }
+    legacy = files_for(model)
+    if (
+        len(pins) != len(expected)
+        or {f.filename for f in pins} != expected
+        or len({(f.repo, f.revision) for f in pins}) != 1
+        or any(
+            f.repo in {item.repo for files in MODELS.values() for item in files}
+            or f.repo == CUTOUT_FILE.repo
+            or f.repo not in REPOS
+            or not re.fullmatch(r"[\w.-]+/[\w.-]+", f.repo)
+            or not re.fullmatch(r"[0-9a-f]{40}", f.revision)
+            or f.size <= 0
+            or not re.fullmatch(r"[0-9a-f]{64}", f.sha256 or "")
+            for f in pins
+        )
+    ):
+        raise ValueError(f"Invalid compact catalog for {model}")
+    return (
+        *pins,
+        *(
+            f
+            for f in legacy
+            if f.repo != legacy[0].repo or f.filename.split("/")[0] not in components
+        ),
+    )
+
+
+def variant_files(model: str) -> tuple[ModelFile, ...]:
+    """All possible files, for conservative protection of configured caches."""
+    return unique_files((*files_for(model), *compact_files(model)))
 
 
 def files_for(model: str) -> tuple[ModelFile, ...]:

@@ -17,7 +17,7 @@ from unittest.mock import Mock
 
 import pytest
 from factories import MANUAL, MY_CLUB, NEWGEN, RIVAL, media_person, player, snapshot, staff_member
-from fakes import FakeRenderer, FakeTagger, figure
+from fakes import FakeRenderer, FakeTagger, FakeZImageRenderer, figure
 from PIL import Image
 
 from kitshot.core.job_records import JobFilter
@@ -42,6 +42,7 @@ from kitshot.runtime.companion_server import _report_state
 from kitshot.runtime.locks import worker_lock
 from kitshot.runtime.worker_process import WorkerProxy
 from kitshot.runtime.worker_service import WorkerService
+from kitshot.setup.hardware import Hardware
 
 
 class Files:
@@ -183,10 +184,24 @@ def test_elapsed_cadence_publishes_the_whole_deferred_batch(world, monkeypatch):
         assert not publication.worker_due(worker.conn)
 
 
-@pytest.mark.parametrize("trigger", ["queue_empty", "pause", "fm_running", "quit"])
+@pytest.mark.parametrize("trigger", ["queue_empty", "pause", "fm_running", "quit", "vram_wait"])
 def test_service_flushes_deferred_draws_on_queue_and_control_transitions(world, trigger):
     worker, config, renderer = world
     fm_running = Mock(return_value=False)
+    card_check = None
+    if trigger == "vram_wait":
+        worker.settings = set_overrides(worker.conn, {"style.model": "zimage_turbo"}, config)
+        renderer = FakeZImageRenderer()
+        card_check = Mock(
+            return_value=Hardware(
+                "Synthetic GPU",
+                12 * 2**30,
+                capability="8.9",
+                device=2,
+                native_bf16=True,
+                free_bytes=8 * 2**30,
+            )
+        )
     with companion_client(worker.settings.paths.db_path, config) as cpu:
         service = WorkerService(
             worker.settings.paths.db_path,
@@ -196,6 +211,7 @@ def test_service_flushes_deferred_draws_on_queue_and_control_transitions(world, 
             tagger_factory=FakeTagger,
             clock=lambda: 100,
             fm_check=fm_running,
+            card_check=card_check,
             companion=cpu,
         )
         count = 3 if trigger == "queue_empty" else 2
@@ -217,7 +233,18 @@ def test_service_flushes_deferred_draws_on_queue_and_control_transitions(world, 
                 service.pause()
             if trigger == "fm_running":
                 fm_running.return_value = True
+            if trigger == "vram_wait":
+                assert card_check is not None
+                card_check.return_value = replace(card_check.return_value, free_bytes=5 * 2**30)
             service.step()
+            if trigger == "vram_wait":
+                assert service.status().zimage["mode"] == "waiting"
+                assert (
+                    worker.conn.execute(
+                        "SELECT count(*) FROM jobs WHERE status='queued'"
+                    ).fetchone()[0]
+                    == 1
+                )
             if cpu.poll()["pending"]:
                 cpu.ticket_released().result(timeout=5)
             assert not publication.worker_due(worker.conn)

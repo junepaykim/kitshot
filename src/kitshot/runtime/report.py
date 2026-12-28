@@ -132,6 +132,49 @@ def _card(facts: ReportFacts) -> str:
     return card.describe() + (f" ({extra})" if extra else "")
 
 
+def _zimage_probe(card: Hardware | None) -> list[str]:
+    if card is None:
+        return []
+    tier = f"{card.memory_gb} GB" if card.memory_gb is not None else "unavailable"
+    device = card.device if card.device is not None else "unavailable"
+    free = f"{card.free_bytes / 2**30:.2f} GiB" if card.free_bytes is not None else "unavailable"
+    bf16 = {True: "yes", False: "no", None: "unavailable"}[card.native_bf16]
+    return [
+        f"Graphics probe: tier {tier}; device {device}; native BF16 {bf16}; free at probe {free}"
+    ]
+
+
+def _zimage_worker(worker: WorkerStatus | None) -> list[str]:
+    observation = worker.zimage if worker is not None else None
+    if not isinstance(observation, Mapping):
+        return []
+    if not {"tier", "device", "mode", "reason", "eligible"} <= observation.keys():
+        return []
+    tier, device = observation["tier"], observation["device"]
+    if tier is not None and (type(tier) is not int or tier <= 0):
+        return []
+    if device is not None and (type(device) is not int or device < 0):
+        return []
+    if observation["mode"] not in ("normal", "reduced", "waiting"):
+        return []
+    if not isinstance(observation["reason"], str) or type(observation["eligible"]) is not bool:
+        return []
+    tier_text = f"{tier} GB" if tier is not None else "unavailable"
+    mode_key = f"hardware.zimage.mode.{observation['mode']}"
+    reason_key = f"hardware.zimage.reason.{observation['reason']}"
+    if not ENGLISH.has(reason_key):
+        return []
+    reason = ENGLISH(reason_key)
+    mode = ENGLISH(mode_key) if ENGLISH.has(mode_key) else "Unknown"
+    return [
+        (
+            f"Z-Image execution (last worker observation): tier {tier_text};"
+            f" device {device if device is not None else 'unavailable'}; mode {mode};"
+            f" eligible {'yes' if observation['eligible'] else 'no'}; reason: {reason}"
+        )
+    ]
+
+
 def _group(name: str, spec: GroupSpec, aspect: str) -> str:
     detail = detail_size(spec.detail, aspect)
     pass_text = (
@@ -382,10 +425,12 @@ def build(facts: ReportFacts) -> str:
         f"Version: {facts.version}" + (f" ({facts.install})" if facts.install else ""),
         f"System: {facts.system}; Python {facts.python}",
         f"Graphics card: {_card(facts)}",
+        *_zimage_probe(facts.card),
         *_settings(facts),
         "",
         f"Career: {facts.career or 'none yet'}",
         *_worker(facts.worker),
+        *_zimage_worker(facts.worker),
         *_attention(facts.worker),
         _watcher(facts),
         *_sync(facts),

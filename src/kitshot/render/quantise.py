@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from typing import Self
 
 import torch
 import torch.nn.functional as F
@@ -48,6 +49,19 @@ class Int8Linear(torch.nn.Module):
         self.in_features = linear.in_features
         self.out_features = linear.out_features
 
+    @classmethod
+    def from_buffers(
+        cls, linear: torch.nn.Linear, buffers: dict[str, torch.Tensor], dtype: torch.dtype
+    ) -> Self:
+        shapes = {
+            "weight_int8": (torch.int8, (linear.out_features, linear.in_features)),
+            "weight_scale": (dtype, (linear.out_features, 1)),
+        }
+        layer = _restore_linear(cls, linear, buffers, dtype, shapes)
+        if (layer.weight_int8.min() == -128) or not _valid_scale(layer.weight_scale):
+            raise ValueError("Invalid INT8 codes or scales")
+        return layer
+
     def weight(self) -> torch.Tensor:
         """The rebuilt weight: int8 times the per-channel scale, one kernel, in fp16."""
         return self.weight_int8 * self.weight_scale
@@ -83,8 +97,7 @@ class Nf4Linear(torch.nn.Module):
         idx = torch.bucketize(groups / scale, (code[1:] + code[:-1]) / 2).to(torch.uint8)
         self.register_buffer("packed", (idx[..., 0::2] | (idx[..., 1::2] << 4)).contiguous())
         self.register_buffer("absmax", absmax)
-        byte = torch.arange(256, device=w.device)
-        self.register_buffer("pairs", torch.stack((code[byte & 15], code[byte >> 4]), -1).to(dtype))
+        self.register_buffer("pairs", _nf4_pairs(dtype, w.device))
         bias = linear.bias
         self.bias = (
             None
@@ -94,6 +107,23 @@ class Nf4Linear(torch.nn.Module):
         self.in_features = in_features
         self.out_features = out_features
 
+    @classmethod
+    def from_buffers(
+        cls, linear: torch.nn.Linear, buffers: dict[str, torch.Tensor], dtype: torch.dtype
+    ) -> Self:
+        if linear.in_features % NF4_GROUP:
+            raise ValueError(f"NF4 needs inputs in groups of {NF4_GROUP}")
+        groups = linear.in_features // NF4_GROUP
+        shapes = {
+            "packed": (torch.uint8, (linear.out_features, groups, NF4_GROUP // 2)),
+            "absmax": (dtype, (linear.out_features, groups, 1)),
+        }
+        layer = _restore_linear(cls, linear, buffers, dtype, shapes)
+        if not _valid_scale(layer.absmax):
+            raise ValueError("Invalid NF4 scales")
+        layer.register_buffer("pairs", _nf4_pairs(dtype, layer.packed.device))
+        return layer
+
     def weight(self) -> torch.Tensor:
         """The rebuilt weight: each code's value times its group's absmax, in the weight's dtype."""
         packed = self.packed
@@ -102,6 +132,49 @@ class Nf4Linear(torch.nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return F.linear(x, self.weight(), self.bias)
+
+
+def _nf4_pairs(dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+    code = torch.tensor(NF4_CODE, device=device)
+    byte = torch.arange(256, device=device)
+    return torch.stack((code[byte & 15], code[byte >> 4]), -1).to(dtype)
+
+
+def _valid_scale(scale: torch.Tensor) -> bool:
+    return bool(torch.isfinite(scale).all() and (scale >= 0).all())
+
+
+def _restore_linear[T: torch.nn.Module](
+    cls: type[T],
+    linear: torch.nn.Linear,
+    buffers: dict[str, torch.Tensor],
+    dtype: torch.dtype,
+    shapes: dict[str, tuple[torch.dtype, tuple[int, ...]]],
+) -> T:
+    if linear.bias is not None:
+        shapes["bias"] = (dtype, (linear.out_features,))
+    if buffers.keys() != shapes.keys():
+        raise ValueError("Quantized Linear tensor names differ")
+    devices = {tensor.device for tensor in buffers.values()}
+    if len(devices) != 1 or any(tensor.is_meta for tensor in buffers.values()):
+        raise ValueError("Quantized Linear tensors must be on one real device")
+    layer = cls.__new__(cls)
+    torch.nn.Module.__init__(layer)
+    for name, (expected_dtype, shape) in shapes.items():
+        tensor = buffers[name]
+        if tensor.dtype != expected_dtype or tensor.shape != shape:
+            raise ValueError(f"Invalid dtype or shape for {name}")
+        if name == "bias":
+            if not torch.isfinite(tensor).all():
+                raise ValueError("Nonfinite Linear bias")
+            layer.bias = torch.nn.Parameter(tensor, requires_grad=False)
+        else:
+            layer.register_buffer(name, tensor)
+    if linear.bias is None:
+        layer.bias = None
+    layer.in_features = linear.in_features
+    layer.out_features = linear.out_features
+    return layer
 
 
 def _replace(

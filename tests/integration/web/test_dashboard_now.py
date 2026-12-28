@@ -780,3 +780,23 @@ def test_dashboard_moves_completed_draw_from_queue_to_recent_on_both_routes(env:
             assert published == [completed, *recent]
             waiting, recent = remaining, published
         assert len(fills) == 1
+
+
+def test_drawing_shows_zimage_execution(env: Env, drawn: TestClient) -> None:
+    status = drawing(MINE[1], "Mine 1", 10)
+    execution = {
+        "mode": "reduced",
+        "tier": 16,
+        "device": 0,
+        "eligible": True,
+        "reason": "zimage_memory_pressure",
+    }
+    assert status.current
+    current = replace(status.current, admitted_model="zimage_turbo")
+    worker = StubWorker(
+        replace(status, current=current, values={**status.values, "zimage": execution})
+    )
+    client = client_for(env.config, env.db_path, worker)
+    page = client.get("/status").text
+    assert "Z-Image-Turbo · GPU 0 · VRAM tier 16 GB · Reduced" in page
+    assert "Mine 1" in page

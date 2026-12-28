@@ -21,8 +21,18 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
 BASELINE_VERSION = 18
-LATEST_VERSION = 42
+LATEST_VERSION = 43
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
+
+# Record fresh origin in the baseline transaction so an interrupted initial migration
+# cannot be mistaken for an established installation when it resumes.
+_MODEL_ONBOARDING_SCHEMA = """
+CREATE TABLE IF NOT EXISTS model_onboarding (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    origin TEXT NOT NULL CHECK (origin IN ('new', 'upgrade')),
+    decision TEXT NOT NULL CHECK (decision IN ('pending', 'accepted', 'dismissed'))
+);
+"""
 
 _BASELINE_V18 = """
 CREATE TABLE careers (
@@ -813,6 +823,10 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
         ALTER TABLE players ADD COLUMN agent_in_my_continent INTEGER NOT NULL DEFAULT 0
             CHECK (agent_in_my_continent IN (0, 1));
     """,
+    43: _MODEL_ONBOARDING_SCHEMA
+    + """
+        INSERT OR IGNORE INTO model_onboarding VALUES (1, 'upgrade', 'pending');
+    """,
 }
 
 # The active career: the one whose save was written last (spec section 8). A career synced
@@ -852,7 +866,9 @@ def migrate(conn: sqlite3.Connection) -> int:
         ):
             raise RuntimeError("unversioned database already contains tables")
         conn.executescript(
-            f"BEGIN;\n{_BASELINE_V18}\nPRAGMA user_version = {BASELINE_VERSION};\nCOMMIT;"
+            f"BEGIN;\n{_BASELINE_V18}\n{_MODEL_ONBOARDING_SCHEMA}"
+            "INSERT INTO model_onboarding VALUES (1, 'new', 'pending');\n"
+            f"PRAGMA user_version = {BASELINE_VERSION};\nCOMMIT;"
         )
         version = BASELINE_VERSION
     for number in range(version + 1, LATEST_VERSION + 1):

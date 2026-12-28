@@ -32,8 +32,8 @@ def test_each_model_counts_its_own_pictures() -> None:
     drawn += [Drawn("a", at(3000 + i * 60), 42.0, PHOTO) for i in range(3)]
     drawn += [Drawn("b", at(4000 + i * 60), 6.0, ANIME) for i in range(3)]
     assert seconds_per_picture(drawn, ANIME) == {"a": 21.0, "b": 6.0}
-    # B has no Z-Image-Turbo pictures yet: Animagine's time at Z-Image-Turbo's speed (2.0).
-    assert seconds_per_picture(drawn, PHOTO) == {"a": 42.0, "b": 12.0}
+    # B has no Z-Image-Turbo pictures yet: Animagine's time at Z-Image-Turbo's speed (2.2).
+    assert seconds_per_picture(drawn, PHOTO) == {"a": 42.0, "b": pytest.approx(13.2)}
 
 
 def test_a_model_not_drawn_yet_borrows_the_model_with_the_most_pictures() -> None:
@@ -90,3 +90,10 @@ def test_a_group_with_no_times_yet_borrows_the_slowest_and_none_known_is_unknown
     unknown = estimate_queue({"a": (2, 0)}, {}, auto_groups="abc")
     assert unknown.seconds() is None and unknown.groups[0].each is None
     assert estimate_queue({}, {}, auto_groups="abc").seconds() == 0.0  # nothing to draw
+
+
+def test_initial_zimage_group_a_estimate_scales_animagine_once() -> None:
+    drawn = [Drawn("a", at(i * 60), 24.0, ANIME) for i in range(3)]
+    assert seconds_per_picture(drawn, PHOTO) == {"a": pytest.approx(52.8)}
+    drawn += [Drawn("a", at(300 + i * 60), 47.0, PHOTO) for i in range(3)]
+    assert seconds_per_picture(drawn, PHOTO) == {"a": 47.0}

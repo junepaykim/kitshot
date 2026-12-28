@@ -25,6 +25,7 @@ from kitshot.core.planner import TIER_A, TIER_A_MY_CLUB, TIER_B, TIER_C, TIER_MA
 from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.datasource.kits import load_kits
+from kitshot.i18n import Translator, catalog
 from kitshot.persistence import db, jobs, publication
 from kitshot.persistence.settings import load_settings
 from kitshot.persistence.sheet_store import load_sheet
@@ -35,7 +36,10 @@ from kitshot.platform import procs
 from kitshot.runtime.companion_process import CompanionChild
 from kitshot.runtime.companion_rpc import RemoteCompanion
 from kitshot.runtime.policy import FM_POLL_SECONDS
+from kitshot.runtime.report import ReportFacts, build
 from kitshot.runtime.worker_service import WorkerService
+from kitshot.runtime.worker_wire import status_from_json, status_to_json
+from kitshot.setup.hardware import Hardware
 
 QUEUE = JobFilter(manual_always=True)
 PRIORITY = 10
@@ -580,3 +584,170 @@ def test_interrupted_role_draw_keeps_claim_sheet_version_and_seed(world, monkeyp
         assert current["model"] == IMAGE_MODELS[first_key].repo
         assert [renderer.key for renderer in trace.renderers] == ["realvis", "realvis"]
         worker.unload()
+
+
+def test_zimage_execution_diagnostics_follow_selected_device(world, monkeypatch):
+    world.apply({"style.staff_model": "zimage_turbo"})
+    world.conn.execute("UPDATE jobs SET status='cancelled' WHERE unique_id<>?", (WARM,))
+    trace = Trace()
+    service = trace.attached(world, None, monkeypatch)
+    probe = Hardware(
+        "Synthetic setup GPU",
+        16 * 2**30,
+        capability="8.9",
+        device=0,
+        native_bf16=True,
+        free_bytes=9 * 2**30,
+    )
+    card = replace(probe, name="Synthetic drawing GPU", device=1, free_bytes=4 * 2**30)
+    monkeypatch.setattr(service, "_sample_card", lambda: card)
+    monkeypatch.setattr(service, "_drawing_card", lambda: card)
+    assert service.step() == FM_POLL_SECONDS
+    assert not trace.renderers and not world.drawn()
+    status = status_from_json(status_to_json(service.status()))
+    assert status.zimage == {
+        "tier": 16,
+        "device": 1,
+        "mode": "waiting",
+        "reason": "zimage_insufficient_free_memory",
+        "eligible": True,
+    }
+
+    facts = ReportFacts(
+        made_at="2026-12-26 12:00:00",
+        version="synthetic",
+        install="",
+        system="Synthetic",
+        python="3.12",
+        card=probe,
+        card_asked=True,
+        settings=world.settings,
+        models_ready=None,
+        career=None,
+        worker=status,
+        poller=None,
+        watching=False,
+        last_sync=None,
+        sync=None,
+        homes=(str(world.gate.parent),),
+    )
+    text = build(facts)
+    assert "Graphics probe: tier 16 GB; device 0; native BF16 yes; free at probe 9.00 GiB" in text
+    assert "tier 16 GB; device 1; mode Waiting; eligible yes" in text
+    assert Translator("en")("hardware.zimage.reason.zimage_insufficient_free_memory") in text
+
+    card = replace(card, free_bytes=6 * 2**30)
+    assert service.step() == 0
+    status = status_from_json(status_to_json(service.status()))
+    assert status.zimage is not None
+    assert status.zimage["reason"] == "zimage_memory_pressure"
+    # Only the typed observation goes into the new diagnostic line.
+    status.values["prompt"] = "synthetic prompt marker"
+    status.values["path"] = "/synthetic/private/model"
+    text = build(replace(facts, worker=status))
+    assert "tier 16 GB; device 1; mode Reduced; eligible yes" in text
+    assert Translator("en")("hardware.zimage.reason.zimage_memory_pressure") in text
+    assert "synthetic prompt marker" not in text
+    assert "/synthetic/private/model" not in text
+    for invalid in (
+        "/synthetic/private/model",
+        ["/synthetic/private/model"],
+        {},
+        {**status.zimage, "device": "/synthetic/private/model"},
+        {**status.zimage, "tier": "/synthetic/private/model"},
+        {**status.zimage, "device": True},
+        {**status.zimage, "tier": 12.5},
+        {**status.zimage, "reason": "/synthetic/private/model"},
+        {**status.zimage, "mode": ["/synthetic/private/model"]},
+        {**status.zimage, "eligible": "/synthetic/private/model"},
+    ):
+        malformed = replace(status, values={"zimage": invalid})
+        report = build(replace(facts, worker=malformed))
+        assert "Z-Image execution" not in report
+        assert "/synthetic/private/model" not in report
+    previous_status = replace(status, values={})
+    old_probe = replace(probe, device=None, native_bf16=None, free_bytes=None)
+    old_report = build(replace(facts, worker=previous_status, card=old_probe))
+    assert "Z-Image execution" not in old_report
+    assert "device unavailable; native BF16 unavailable; free at probe unavailable" in old_report
+    assert world.settings.style.staff_model == "zimage_turbo"
+    assert service._worker is not None
+    service._worker.unload()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_zimage_diagnostic_catalog(lang):
+    for reason in (
+        "no_gpu",
+        "unsupported_card",
+        "small_card",
+        "amd_runtime",
+        "amd_wrong_target",
+        "vc_runtime",
+        "experimental_amd",
+        "cuda_capability",
+        "native_bf16_required",
+        "zimage_small_card",
+        "zimage_opt_in_required",
+        "zimage_recheck_memory",
+        "zimage_normal",
+        "zimage_memory_pressure",
+        "zimage_reduced_tier",
+        "zimage_insufficient_free_memory",
+        "zimage_oom_retry",
+    ):
+        key = f"hardware.zimage.reason.{reason}"
+        assert key in catalog(lang)
+        assert Translator(lang)(key)
+    for mode in ("normal", "reduced", "waiting"):
+        assert f"hardware.zimage.mode.{mode}" in catalog(lang)
+    for reason in ("zimage_recheck_memory", "zimage_insufficient_free_memory"):
+        assert Translator(lang)(f"worker.reason.{reason}") == Translator(lang)(
+            f"hardware.zimage.reason.{reason}"
+        )
+        assert f"worker.short.{reason}" in catalog(lang)
+
+
+def test_zimage_role_switch_releases_previous_model_before_sampling(world, monkeypatch):
+    world.conn.execute(
+        "UPDATE jobs SET status='cancelled' WHERE unique_id NOT IN (?,?,?)", (WARM, COACH, REPORTER)
+    )
+    world.apply({"style.staff_model": "realvis", "style.journalist_model": "realvis"})
+    trace = Trace()
+    service = trace.attached(world, None, monkeypatch)
+    card = Hardware(
+        "Synthetic GPU",
+        12 * 2**30,
+        capability="8.9",
+        device=1,
+        native_bf16=True,
+        free_bytes=8 * 2**30,
+    )
+    assert service.step() == 0
+    assert service._worker.resident_model == "realvis"
+    assert world.drawn() == [WARM]
+    world.apply({"style.staff_model": "zimage_turbo"})
+    # The scheduler normally prefers the loaded model within a priority tier.
+    world.conn.execute("UPDATE jobs SET status='cancelled' WHERE unique_id=?", (REPORTER,))
+
+    def sample():
+        assert trace.renderers[0].closed == 1
+        assert service._worker.resident_model is None
+        return card
+
+    check = Mock(side_effect=sample)
+    monkeypatch.setattr(service, "_sample_card", check)
+    assert service.step() == 0
+    assert service._worker.resident_model == "zimage_turbo"
+    assert service.status().zimage["mode"] == "normal"
+    check.assert_called_once()
+    assert world.drawn() == [WARM, COACH]
+    world.conn.execute("UPDATE jobs SET status='queued' WHERE unique_id=?", (REPORTER,))
+    assert service.step() == 0
+    assert service._worker.resident_model == "realvis"
+    assert trace.renderers[1].closed == 1
+    assert service.status().zimage is None
+    assert world.drawn() == [WARM, COACH, REPORTER]
+    check.assert_called_once()
+    assert world.settings.style.staff_model == "zimage_turbo"
+    service._worker.unload()

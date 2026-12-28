@@ -204,7 +204,8 @@ def test_only_outside_pages_open_in_the_web_browser() -> None:
     update's "What's new" and the What's new window's release notes (both on GitHub) may,
     Microsoft's Visual C++ runtime download where the card check misses it (BUG-012), and
     AMD's compatibility list for the experimental AMD setup (FEAT-004), and the BepInEx
-    setup guide for the optional manager portrait plugin (BUG-022.6)."""
+    setup guide for the optional manager portrait plugin (BUG-022.6), and the compact
+    models' pinned license and distribution terms on Hugging Face (FEAT-037)."""
     templates = ROOT / "src" / "kitshot" / "web" / "templates"
     blank = {p.name for p in templates.glob("*.html") if "_blank" in p.read_text(encoding="utf-8")}
     assert blank == {
@@ -213,6 +214,7 @@ def test_only_outside_pages_open_in_the_web_browser() -> None:
         "_guide.html",
         "hardware.html",
         "_portrait_plugin.html",
+        "_model_artifacts.html",
     }
     for name, urls in (
         ("_guide.html", ["s.data.url"]),
@@ -222,6 +224,19 @@ def test_only_outside_pages_open_in_the_web_browser() -> None:
             r'<a href="([^"]+)" target="_blank"', (templates / name).read_text("utf-8")
         )
         assert links == ["{{ " + url + " }}" for url in urls]
+    artifact_links = re.findall(
+        r'<a href="([^"]+)"([^>]*)>', (templates / "_model_artifacts.html").read_text("utf-8")
+    )
+    assert artifact_links == [
+        (
+            "https://huggingface.co/{{ choice.repo }}/blob/{{ choice.revision }}/LICENSE",
+            ' target="_blank" rel="noopener noreferrer"',
+        ),
+        (
+            "https://huggingface.co/{{ choice.repo }}/blob/{{ choice.revision }}/TERMS.md",
+            ' target="_blank" rel="noopener noreferrer"',
+        ),
+    ]
 
 
 def test_find_tick_and_generate_a_pre_existing_player(env: Env) -> None:

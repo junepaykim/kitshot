@@ -20,14 +20,25 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import logging
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from itertools import groupby, islice
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
 
 from kitshot.core.prompt import Prompt
 from kitshot.core.settings_values import IMAGE_MODELS
-from kitshot.render.gpu import DenoiserOffload, is_cuda_oom, is_fatal, on_gpu, prepare_environment
+from kitshot.locations import PROJECT_ROOT
+from kitshot.platform.memory import release_free_memory
+from kitshot.render.gpu import (
+    DenoiserOffload,
+    is_cuda_oom,
+    is_fatal,
+    on_gpu,
+    prepare_environment,
+    temporary_placement,
+)
 from kitshot.render.prompt_cache import EmbeddingCache
 from kitshot.render.renderer import (
     DETAIL_STRENGTH,
@@ -52,13 +63,84 @@ MAX_TOKENS = 512
 """Default padded width for short prompts, matching the Diffusers pipeline."""
 CAPTION_PADDING = 32
 """Z-Image transformer SEQ_MULTI_OF, used before assigning image positions."""
-ENCODE_BATCH_SIZE = 8
-"""Bound Qwen3 activation memory during a multi-prompt encoding trip."""
+ENCODE_BATCH_SIZE = 2
+"""Limit short prompts per batch. Longer prompts run alone at their full width."""
 TEXT_SCOPE = "layers."
 """Qwen3-4B's Linear layers stored as INT8: all of them sit in its 36 decoder layers."""
 
 
-def load_transformer_nf4(device: str = "cuda") -> tuple[Any, int]:
+def _cached_component(
+    component: str, cache_root: Path | None, compact: Path | None, device: str
+) -> Any:
+    if cache_root is None and compact is None:
+        return None
+    from accelerate import init_empty_weights
+    from diffusers import ZImageTransformer2DModel
+    from huggingface_hub import hf_hub_download
+    from transformers import Qwen3Config, Qwen3Model
+
+    from kitshot.render.quantized_weights import (
+        ZIMAGE_TEXT_ENCODER,
+        ZIMAGE_TRANSFORMER,
+        load_component,
+        load_local_component,
+        read_json,
+    )
+
+    spec = ZIMAGE_TRANSFORMER if component == "transformer" else ZIMAGE_TEXT_ENCODER
+
+    def fetch(name: str) -> str:
+        return hf_hub_download(
+            spec.repo, f"{component}/{name}", revision=spec.revision, local_files_only=True
+        )
+
+    try:
+        if compact is not None:
+            config = compact / "config.json"
+        else:
+            # Match the active upstream snapshot used by the existing streaming loader.
+            # A changed Hub revision must never reuse the pinned derivative.
+            config = Path(
+                hf_hub_download(spec.repo, f"{component}/config.json", local_files_only=True)
+            )
+            if config.parent.parent.name != spec.revision:
+                raise ValueError("Upstream revision differs from the component codec")
+        with init_empty_weights():
+            if component == "transformer":
+                model = ZImageTransformer2DModel.from_config(read_json(config))
+            else:
+                model = Qwen3Model(Qwen3Config.from_dict(read_json(config)))
+    except Exception as exc:
+        if compact is not None or is_fatal(exc):
+            raise
+        logging.getLogger("kitshot").warning(
+            "Z-Image %s local cache configuration unavailable (%s); using streaming conversion",
+            component,
+            type(exc).__name__,
+        )
+        return None
+
+    if compact is not None:
+        return load_component(model, spec, compact, device=device), spec.layer_count
+    assert cache_root is not None
+    loaded = load_local_component(model, spec, cache_root, fetch, device=device)
+    return None if loaded is None else (loaded, spec.layer_count)
+
+
+def load_text_encoder_int8(directory: Path, device: str = "cuda") -> tuple[Any, int]:
+    """Load a compact Qwen3 encoder directly from its local component directory."""
+    prepare_environment()
+    model, count = _cached_component("text_encoder", None, directory, device)
+    model.config.use_cache = False
+    return model, count
+
+
+def load_transformer_nf4(
+    device: str = "cuda",
+    *,
+    cache_root: Path | None = PROJECT_ROOT / "data" / "quantized-zimage",
+    compact: Path | None = None,
+) -> tuple[Any, int]:
     """The transformer on `device`, built tensor by tensor from its FP32 shards: the block
     Linear layers (`quantise.block_linears`) in NF4, everything else in BF16. Returns it and
     how many layers are NF4.
@@ -71,7 +153,6 @@ def load_transformer_nf4(device: str = "cuda") -> tuple[Any, int]:
     """
     prepare_environment()
     import json
-    from pathlib import Path
 
     import torch
     from accelerate import init_empty_weights
@@ -80,6 +161,10 @@ def load_transformer_nf4(device: str = "cuda") -> tuple[Any, int]:
     from safetensors import safe_open
 
     from kitshot.render.quantise import NF4_GROUP, Nf4Linear, block_linears
+
+    cached = _cached_component("transformer", cache_root, compact, device)
+    if cached is not None:
+        return cached
 
     def fetch(name: str) -> str:
         return hf_hub_download(ZIMAGE_REPO, f"transformer/{name}", local_files_only=True)
@@ -130,6 +215,9 @@ class ZImageRenderer:
     model = ZIMAGE_REPO
     reference_adapter = False
     """No IP-Adapter for Z-Image: re-draws are drawn without a reference."""
+    execution_mode: Literal["normal", "reduced"] = "normal"
+    _configured_vae_tiling = False
+    _placement_failed = False
     negative_prompt = False
     """Without guidance the negative prompt is not used."""
 
@@ -141,6 +229,8 @@ class ZImageRenderer:
         release_text_encoder: bool = True,
         transformer_off_for_encoding: bool = True,
         detail_vae_tiling: bool = True,
+        cache_root: Path | None = PROJECT_ROOT / "data" / "quantized-zimage",
+        compact_components: dict[str, Path] | None = None,
     ) -> None:
         prepare_environment()
         import torch
@@ -152,6 +242,15 @@ class ZImageRenderer:
         )
 
         self._torch = torch
+        self._cache_root = cache_root
+        if compact_components is None:
+            from kitshot.setup.models import compact_components as selected_components
+
+            compact_components = selected_components("zimage_turbo")
+        if compact_components and set(compact_components) != {"transformer", "text_encoder"}:
+            raise ValueError("Incomplete or incompatible compact Z-Image components")
+        self._compact_components = dict(compact_components)
+        self._compact_text_encoder = self._compact_components.get("text_encoder")
         bf16 = torch.bfloat16
         # The tokenizer and the scheduler, without a transformer, VAE or text encoder.
         # local_files_only: sharded weights look up the Hub otherwise, even with HF_HUB_OFFLINE.
@@ -177,7 +276,12 @@ class ZImageRenderer:
             gc.collect()
             torch.cuda.empty_cache()
 
-        transformer, self.nf4_layers = load_transformer_nf4("cuda")
+        if self._compact_components:
+            transformer, self.nf4_layers = load_transformer_nf4(
+                "cuda", compact=self._compact_components["transformer"]
+            )
+        else:
+            transformer, self.nf4_layers = load_transformer_nf4("cuda", cache_root=self._cache_root)
         gc.collect()
 
         vae = AutoencoderKL.from_pretrained(
@@ -202,10 +306,23 @@ class ZImageRenderer:
         # The current job's embedding on the GPU, so its renders do not copy it again.
         self._embeds: dict[str, Any] = {}
 
-    def _load_text_encoder(self) -> Any:
-        """Qwen3-4B read from disk as the whole repository is read (memory-mapped, so it costs
-        little private memory), its decoder layers made INT8 on the card one by one; the rest
-        stays in system memory. Only the encoder loads: the tokenizer and scheduler are passed."""
+    def _load_text_encoder(self, *, device: str = "cuda") -> Any:
+        """Load the INT8 Qwen3 component or quantize upstream decoder layers on demand."""
+        compact = getattr(self, "_compact_text_encoder", None)
+        if compact is not None:
+            text_encoder, self.int8_text_layers = load_text_encoder_int8(compact, device)
+            return text_encoder
+        cached = _cached_component(
+            "text_encoder",
+            getattr(self, "_cache_root", None),
+            getattr(self, "_compact_components", {}).get("text_encoder"),
+            device,
+        )
+        if cached is not None:
+            text_encoder, self.int8_text_layers = cached
+            text_encoder.config.use_cache = False
+            return text_encoder
+
         from diffusers import ZImagePipeline
 
         from kitshot.render.quantise import quantise_linears
@@ -221,9 +338,9 @@ class ZImageRenderer:
         )
         text_encoder = part.text_encoder.eval()
         # This private encoder embeds complete prompts in one pass. Qwen's generation
-        # KV cache would retain 576 MiB of unused keys and values at 8 x 512 tokens.
+        # KV cache would retain unused keys and values for every input token.
         text_encoder.config.use_cache = False
-        self.int8_text_layers = quantise_linears(text_encoder, TEXT_SCOPE, "cuda")
+        self.int8_text_layers = quantise_linears(text_encoder, TEXT_SCOPE, device)
         return text_encoder
 
     @contextmanager
@@ -232,26 +349,54 @@ class ZImageRenderer:
         try:
             self.encoder.text_encoder = self._load_text_encoder().to("cuda")
             yield
-        finally:
+        except BaseException as exc:
             self.encoder.text_encoder = None
-            collect_freed(self._torch)
+            if not is_fatal(exc):
+                try:
+                    self._release_text_memory()
+                except Exception as secondary:
+                    secondary.add_note(f"Original text encoding error: {exc}")
+                    raise
+            raise
+        else:
+            self.encoder.text_encoder = None
+            self._release_text_memory()
+
+    def _release_text_memory(self) -> None:
+        # Detect a fatal fault here before the placement scopes restore GPU weights.
+        for release in (gc.collect, self._torch.cuda.empty_cache, release_free_memory):
+            try:
+                release()
+            except Exception as exc:
+                if is_fatal(exc):
+                    raise
 
     @contextmanager
     def _encoder_on_gpu(self) -> Iterator[None]:
         """The text encoder on the card for one trip; the transformer waits in system memory
         meanwhile, so the two never sit on the card together."""
-        with (
-            self._torch.no_grad(),
-            self._denoiser_offload.on_cpu(
-                self.pipe.transformer, enabled=self.transformer_off_for_encoding
-            ),
-        ):
-            if self.release_text_encoder:
-                with self._text_encoder_loaded():
+        with self._torch.no_grad():
+            if self.execution_mode == "reduced":
+                with (
+                    temporary_placement(
+                        self.pipe.vae, "cpu", "cuda", failed=self._invalidate_placement
+                    ),
+                    temporary_placement(
+                        self.pipe.transformer, "cpu", "cuda", failed=self._invalidate_placement
+                    ),
+                    self._text_encoder_loaded(),
+                ):
                     yield
             else:
-                with on_gpu(self.encoder.text_encoder, enabled=self.offload_text_encoder):
-                    yield
+                with self._denoiser_offload.on_cpu(
+                    self.pipe.transformer, enabled=self.transformer_off_for_encoding
+                ):
+                    if self.release_text_encoder:
+                        with self._text_encoder_loaded():
+                            yield
+                    else:
+                        with on_gpu(self.encoder.text_encoder, enabled=self.offload_text_encoder):
+                            yield
 
     def prompt_tokens(self, prompt: Prompt) -> int:
         """The prompt's length in Qwen3 tokens, chat template included; needs no encoder."""
@@ -341,24 +486,27 @@ class ZImageRenderer:
                         f"the prompt is {tokens} tokens; Z-Image-Turbo supports 1–{limit} tokens"
                     )
                 inputs.append((text, tokens))
-        except Exception:
+        except Exception as exc:
             # An invalid queued prompt must still leave its predecessors prepared.
-            self._cache_validated(inputs, short_width, size)
+            if inputs and not is_fatal(exc):
+                self._cache_validated(inputs, short_width, size)
             raise
         return self._cache_validated(inputs, short_width, size)
 
     def prepare(self, prompts: Iterable[Prompt]) -> int:
         """Encode every prompt not cached yet, in one trip of the text encoder; returns how
         many texts were encoded. The negative is not used."""
+        self._check_placement()
         todo = self._texts.prepare_keys(p.positive for p in prompts)
-        if todo:
-            with self._encoder_on_gpu():
-                remaining = iter(todo)
-                limit = self._prompt_limit()
-                size = ENCODE_BATCH_SIZE
-                while batch := tuple(islice(remaining, size)):
-                    size = self._prepare_batch(batch, limit, size)
-        self._denoiser_offload.restore()
+        with self._placement_session():
+            if todo:
+                with self._encoder_on_gpu():
+                    remaining = iter(todo)
+                    limit = self._prompt_limit()
+                    size = ENCODE_BATCH_SIZE
+                    while batch := tuple(islice(remaining, size)):
+                        size = self._prepare_batch(batch, limit, size)
+            self._denoiser_offload.restore()
         return len(todo)
 
     def encoded(self, prompt: Prompt) -> bool:
@@ -367,16 +515,20 @@ class ZImageRenderer:
 
     def _embeddings(self, prompt: Prompt) -> list[Any]:
         """The prompt's embedding on the GPU, as the pipeline takes it; encoded if needed."""
+        self._check_placement()
         text = prompt.positive
-        if text not in self._embeds:
-            self.prepare([prompt])
-            self._embeds = {text: self._texts.get(text).to("cuda")}
-        return [self._embeds[text]]
+        with self._placement_session():
+            self._denoiser_offload.restore()
+            if text not in self._embeds:
+                self.prepare([prompt])
+                self._embeds = {text: self._texts.get(text).to("cuda")}
+            return [self._embeds[text]]
 
     def set_vae_tiling(self, on: bool) -> None:
         """Decode in tiles and one picture at a time (`render.vae_tiling`), for renders; the
         detail pass tiles regardless (`detail_vae_tiling`)."""
-        self._set_vae_tiling(on)
+        self._configured_vae_tiling = on
+        self._set_vae_tiling(on or self.execution_mode == "reduced")
         applied(
             renderer="Z-Image",
             slicing=None,
@@ -389,9 +541,13 @@ class ZImageRenderer:
             return
         vae = self.pipe.vae
         if on:
+            vae.tile_sample_min_size = 512
+            vae.tile_latent_min_size = 64
             vae.enable_tiling()
             vae.enable_slicing()
         else:
+            vae.tile_sample_min_size = 1024
+            vae.tile_latent_min_size = 128
             vae.disable_tiling()
             vae.disable_slicing()
         self.vae_tiling = on
@@ -404,6 +560,76 @@ class ZImageRenderer:
             yield
         finally:
             self._set_vae_tiling(before)
+
+    def set_execution_mode(self, mode: Literal["normal", "reduced"]) -> None:
+        """Select the per-job placement and tiling policy before preparing prompts."""
+        if mode not in ("normal", "reduced"):
+            raise ValueError(f"Unknown Z-Image execution mode: {mode}")
+        self._check_placement()
+        if mode == "reduced" and not self.release_text_encoder:
+            raise ValueError("Reduced Z-Image mode requires a released text encoder")
+        with self._placement_session():
+            self._denoiser_offload.restore()
+            self.execution_mode = mode
+            self.set_vae_tiling(self._configured_vae_tiling)
+
+    def _check_placement(self) -> None:
+        if self._placement_failed:
+            raise RuntimeError("Z-Image placement failed; reload the renderer before reuse")
+
+    def _invalidate_placement(self) -> None:
+        self._placement_failed = True
+
+    @contextmanager
+    def _placement_session(self) -> Iterator[None]:
+        """Discard a renderer whose reduced-mode transfers could not be restored."""
+        try:
+            yield
+        except BaseException as exc:
+            if is_fatal(exc):
+                self._invalidate_placement()
+            raise
+        finally:
+            if self._placement_failed:
+                self.close()
+
+    @contextmanager
+    def _vae_placement(self) -> Iterator[None]:
+        """Park the shared VAE during denoising, and the transformer during VAE calls."""
+        self._check_placement()
+        if self.execution_mode == "normal":
+            yield
+            return
+        vae = self.pipe.vae
+        transformer = self.pipe.transformer
+
+        def wrap(method: Any) -> Any:
+            def call(*args: Any, **kwargs: Any) -> Any:
+                with (
+                    temporary_placement(
+                        transformer, "cpu", "cuda", failed=self._invalidate_placement
+                    ),
+                    temporary_placement(vae, "cuda", "cpu", failed=self._invalidate_placement),
+                ):
+                    return method(*args, **kwargs)
+
+            return call
+
+        # Both pipelines share the VAE. Scope method overrides to this invocation,
+        # leaving Diffusers' latent handling, scheduler and RNG order intact.
+        originals = {name: getattr(vae, name) for name in ("encode", "decode")}
+        prior = {name: vars(vae)[name] for name in originals if name in vars(vae)}
+        try:
+            for name, method in originals.items():
+                setattr(vae, name, wrap(method))
+            with temporary_placement(vae, "cpu", "cuda", failed=self._invalidate_placement):
+                yield
+        finally:
+            for name in originals:
+                if name in prior:
+                    setattr(vae, name, prior[name])
+                else:
+                    delattr(vae, name)
 
     @staticmethod
     def _no_reference(reference: Reference | None) -> None:
@@ -421,7 +647,7 @@ class ZImageRenderer:
         self._no_reference(reference)
         embeds = self._embeddings(prompt)
         generator = self._torch.Generator("cuda").manual_seed(seed)
-        with self._torch.no_grad():
+        with self._placement_session(), self._torch.no_grad(), self._vae_placement():
             return self.pipe(
                 prompt_embeds=embeds,
                 width=size[0],
@@ -452,7 +678,12 @@ class ZImageRenderer:
         big = image.resize((width, height), PILImage.Resampling.LANCZOS)
         embeds = self._embeddings(prompt)
         generator = self._torch.Generator("cuda").manual_seed(seed)
-        with self._torch.no_grad(), self._detail_tiling():
+        with (
+            self._placement_session(),
+            self._torch.no_grad(),
+            self._detail_tiling(),
+            self._vae_placement(),
+        ):
             return self.img2img(
                 prompt_embeds=embeds,
                 image=big,
@@ -499,8 +730,9 @@ class ZImageRenderer:
         self._texts.clear()
         self._embeds = {}
         gc.collect()
-        with contextlib.suppress(Exception):
-            self._torch.cuda.empty_cache()
+        if not self._placement_failed:
+            with contextlib.suppress(Exception):
+                self._torch.cuda.empty_cache()
 
     def memory(self) -> dict[str, float]:
         cuda = self._torch.cuda

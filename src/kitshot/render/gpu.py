@@ -218,7 +218,18 @@ class DenoiserOffload:
         try:
             module.to("cpu")
             yield
-        finally:
+        except BaseException as original:
+            if is_fatal(original):
+                raise
+            try:
+                self.restore()
+            except BaseException as secondary:
+                if is_fatal(secondary):
+                    secondary.add_note(f"Original GPU error: {original}")
+                    raise
+                original.add_note(f"GPU placement restoration failed: {secondary}")
+            raise
+        else:
             self.restore()
 
     def restore(self) -> None:
@@ -227,6 +238,35 @@ class DenoiserOffload:
             self._parked.to("cuda")
             self._parked = None
             release_free_memory()
+
+
+@contextmanager
+def temporary_placement(
+    module: Any, device: str, restore_device: str, *, failed: Callable[[], None]
+) -> Iterator[None]:
+    """Restore even a partial transfer, and invalidate the owner if restoration fails."""
+    try:
+        module.to(device)
+        yield
+    except BaseException as original:
+        if is_fatal(original):
+            failed()
+            raise
+        try:
+            module.to(restore_device)
+        except BaseException as secondary:
+            failed()
+            if is_fatal(secondary):
+                secondary.add_note(f"Original GPU error: {original}")
+                raise
+            original.add_note(f"GPU placement restoration failed: {secondary}")
+        raise
+    else:
+        try:
+            module.to(restore_device)
+        except BaseException:
+            failed()
+            raise
 
 
 @contextmanager
@@ -251,6 +291,9 @@ def on_gpu(*modules: Any, device: str = "cuda", enabled: bool = True) -> Iterato
                 module.to(device)
             yield
         except BaseException as original:
+            if is_fatal(original):
+                cleanup.pop_all()
+                raise
             try:
                 cleanup.close()
             except Exception as secondary:

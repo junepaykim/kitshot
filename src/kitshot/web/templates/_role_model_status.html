@@ -1,3 +1,7 @@
-{%- if missing_role_models %}
+{%- if missing_role_models -%}
 <p class="role-model-notice small">{{ t("settings.role_model.missing", models=missing_role_models, size=missing_role_model_size) }} <a href="/#setup">{{ t("settings.role_model.dashboard") }}</a></p>
+{%- endif -%}
+{%- if artifact_choices and artifact_choices|selectattr("available")|list -%}
+{% include "_model_artifacts.html" %}
+<p class="small">{{ t("model_choice.review_total", size=gigabytes(role_model_total)) }}</p>
 {%- endif -%}

@@ -24,6 +24,8 @@ ANIMAGINE = models.ANIMAGINE
 ZIMAGE = models.ZIMAGE_TURBO
 IP = models.IP_ADAPTER
 TAGGER = models.TAGGER
+COMPACT_ANIMAGINE = "junpyungk/Animagine-XL-4.0-INT8"
+COMPACT_ZIMAGE = "junpyungk/Z-Image-Turbo-NF4-INT8"
 OTHER = "openai/clip-vit-large-patch14"
 """Another program's model in the same cache: never touched."""
 REF = len("abc123")
@@ -167,6 +169,8 @@ def test_storage_roles_and_protection_share_the_configured_dependencies(tmp_path
         REALVIS: ("players",),
         ANIMAGINE: ("staff",),
         ZIMAGE: ("journalists",),
+        COMPACT_ANIMAGINE: ("staff",),
+        COMPACT_ZIMAGE: ("journalists",),
         IP: ("players", "staff"),
         TAGGER: ("players", "staff", "journalists"),
     }
@@ -185,9 +189,11 @@ def test_storage_roles_and_protection_share_the_configured_dependencies(tmp_path
     )
     merged = {r.repo: r for r in cleanup.stored_models(cache, staff_and_media)}
     assert merged[ANIMAGINE].roles == ("staff", "journalists")
+    assert merged[COMPACT_ANIMAGINE].roles == ("staff", "journalists")
     assert merged[IP].roles == ("players", "staff", "journalists")
     assert not merged[ZIMAGE].in_use and merged[ZIMAGE].roles == ()
-    assert cleanup.used_repos(StyleSettings("zimage_turbo")) == {ZIMAGE, TAGGER}
+    assert not merged[COMPACT_ZIMAGE].in_use and merged[COMPACT_ZIMAGE].roles == ()
+    assert cleanup.used_repos(StyleSettings("zimage_turbo")) == {ZIMAGE, COMPACT_ZIMAGE, TAGGER}
 
 
 def test_remove_model_deletes_that_repository_with_its_locks_and_nothing_else(
@@ -492,3 +498,86 @@ def test_the_cleanup_loads_nothing_compiled_from_the_environment() -> None:
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == ""
+
+
+def test_quantized_cache_can_be_inspected_and_removed_independently(world: dict[str, Path]) -> None:
+    places = places_for(world)
+    cache = world["root"] / "data" / "quantized-zimage"
+    component = cache / f"transformer-{'a' * 40}-v1"
+    component.mkdir(parents=True)
+    (component / "weights.safetensors").write_bytes(b"q" * 123)
+    (component / "manifest.json").write_bytes(b"{}")
+    rows = {item.key: item for item in cleanup.inventory(places)}
+    assert rows[cleanup.QUANTIZED_CACHE].size == 125
+    assert rows[cleanup.DATA].size == 425
+    assert cleanup.remove([cleanup.QUANTIZED_CACHE], places)[0].removed
+    assert not cache.exists()
+    assert (world["root"] / "data" / "masters" / "v001.png").is_file()
+    assert HubCache(world["hub"]).repo_dir(ANIMAGINE).is_dir()
+    assert (world["fm"] / "graphics" / "kitshot" / "career-1" / "1001.png").is_file()
+
+
+def test_quantized_cache_removal_respects_conversion_lock(world: dict[str, Path]) -> None:
+    places = places_for(world)
+    cache = world["root"] / "data" / "quantized-zimage"
+    staging = cache / ".conversion-12345678" / "component"
+    staging.mkdir(parents=True)
+    (staging / "weights.safetensors").write_bytes(b"partial")
+    with cleanup.quantized_cache_lock(cache):
+        rows = {item.key: item for item in cleanup.inventory(places)}
+        assert rows[cleanup.QUANTIZED_CACHE].size == 7
+        assert not cleanup.remove([cleanup.QUANTIZED_CACHE], places)[0].removed
+        assert (staging / "weights.safetensors").read_bytes() == b"partial"
+    assert cleanup.remove([cleanup.QUANTIZED_CACHE], places)[0].removed
+    assert not cache.exists()
+
+
+def test_quantized_cleanup_only_counts_and_removes_owned_entries(world: dict[str, Path]) -> None:
+    places = places_for(world)
+    cache = world["root"] / "data" / "quantized-zimage"
+    owned = cache / f"text_encoder-{'b' * 40}-v2"
+    owned.mkdir(parents=True)
+    (owned / "manifest.json").write_bytes(b"{}")
+    (owned / "weights.safetensors").write_bytes(b"owned")
+    mixed = cache / f"transformer-{'a' * 40}-v1"
+    mixed.mkdir()
+    (mixed / "notes.txt").write_bytes(b"preserve")
+    unrelated = cache / "transformer-revision-v1"
+    unrelated.mkdir()
+    staging = cache / ".conversion-12345678" / "component"
+    staging.mkdir(parents=True)
+    (staging / "extra").mkdir()
+    for folder in (mixed, unrelated, staging):
+        (folder / "weights.safetensors").write_bytes(b"unrelated")
+        (folder / "manifest.json").write_bytes(b"{}")
+    rows = {item.key: item for item in cleanup.inventory(places)}
+    assert rows[cleanup.QUANTIZED_CACHE].size == 7
+    assert cleanup.remove([cleanup.QUANTIZED_CACHE], places)[0].removed
+    assert not owned.exists()
+    for folder in (mixed, unrelated, staging):
+        assert (folder / "weights.safetensors").read_bytes() == b"unrelated"
+        assert (folder / "manifest.json").read_bytes() == b"{}"
+    assert (mixed / "notes.txt").read_bytes() == b"preserve"
+    assert (staging / "extra").is_dir()
+
+
+@pytest.mark.parametrize("redirect", ["data", "cache", "component", "weights"])
+def test_quantized_cleanup_preserves_redirected_paths(world, monkeypatch, redirect):
+    places = places_for(world)
+    data = world["root"] / "data"
+    cache = data / "quantized-zimage"
+    component = cache / f"transformer-{'a' * 40}-v1"
+    component.mkdir(parents=True)
+    weights = component / "weights.safetensors"
+    weights.write_bytes(b"outside")
+    manifest = component / "manifest.json"
+    manifest.write_bytes(b"{}")
+    junction = {"data": data, "cache": cache, "component": component, "weights": weights}[redirect]
+    original = Path.is_junction
+    monkeypatch.setattr(Path, "is_junction", lambda path: path == junction or original(path))
+    rows = {item.key: item for item in cleanup.inventory(places)}
+    assert cleanup.QUANTIZED_CACHE not in rows or rows[cleanup.QUANTIZED_CACHE].size == 0
+    outcome = cleanup.remove([cleanup.QUANTIZED_CACHE], places)[0]
+    if redirect in ("data", "cache"):
+        assert not outcome.removed
+    assert weights.read_bytes() == b"outside" and manifest.read_bytes() == b"{}"

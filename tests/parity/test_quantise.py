@@ -179,3 +179,51 @@ def test_block_scope_takes_block_attention_and_feed_forward_only() -> None:
     assert type(model.final_layer.linear) is torch.nn.Linear
     x = torch.randn(3, NF4_GROUP)
     assert model.layers[0].feed_forward.w1(x).shape == (3, 2 * NF4_GROUP)
+
+
+@pytest.mark.parametrize("codec", [Int8Linear, Nf4Linear])
+@pytest.mark.parametrize("bias", [True, False])
+def test_restore_packed_linear_without_conversion(codec, bias):
+    linear = _linear(bias=bias).to(torch.bfloat16)
+    original = codec(linear)
+    buffers = {
+        name: tensor.clone() for name, tensor in original.state_dict().items() if name != "pairs"
+    }
+    restored = codec.from_buffers(linear, buffers, torch.bfloat16)
+    assert torch.equal(restored.weight(), original.weight())
+    x = torch.randn(3, 64, dtype=torch.bfloat16)
+    assert torch.equal(restored(x), original(x))
+    for name, value in original.state_dict().items():
+        assert torch.equal(restored.state_dict()[name], value)
+    bad = dict(buffers, extra=torch.zeros(1))
+    with pytest.raises(ValueError, match="tensor names"):
+        codec.from_buffers(linear, bad, torch.bfloat16)
+    scale = "absmax" if codec is Nf4Linear else "weight_scale"
+    bad = dict(buffers)
+    bad[scale] = torch.full_like(buffers[scale], float("nan"))
+    with pytest.raises(ValueError, match="scales"):
+        codec.from_buffers(linear, bad, torch.bfloat16)
+
+
+@pytest.mark.parametrize("buffer", ["packed", "absmax"])
+@pytest.mark.parametrize("problem", ["shape", "dtype"])
+def test_nf4_restore_rejects_malformed_buffers(buffer, problem):
+    linear = _linear().to(torch.bfloat16)
+    original = Nf4Linear(linear)
+    buffers = {
+        name: tensor.clone() for name, tensor in original.state_dict().items() if name != "pairs"
+    }
+    if problem == "shape":
+        buffers[buffer] = buffers[buffer][:1]
+    else:
+        buffers[buffer] = buffers[buffer].float()
+    with pytest.raises(ValueError, match=f"Invalid dtype or shape for {buffer}"):
+        Nf4Linear.from_buffers(linear, buffers, torch.bfloat16)
+
+
+def test_int8_restore_rejects_reserved_code():
+    linear = _linear()
+    buffers = Int8Linear(linear).state_dict()
+    buffers["weight_int8"][0, 0] = -128
+    with pytest.raises(ValueError, match="Invalid INT8 codes"):
+        Int8Linear.from_buffers(linear, buffers, torch.float32)

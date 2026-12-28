@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, TypedDict
 
 from kitshot.core.job_records import Job
 from kitshot.core.records import CLUB_CHANGE_NUMBERS
@@ -69,6 +69,16 @@ class GenerateNow:
     """The supervisor numbers clicks so only the matching completion clears a request."""
 
 
+class ZImageExecution(TypedDict):
+    """Observed drawing-device policy, carried in WorkerStatus.values across the pipe."""
+
+    tier: int | None
+    device: int | None
+    mode: Literal["normal", "reduced", "waiting"]
+    reason: str
+    eligible: bool
+
+
 @dataclass(frozen=True, slots=True)
 class WorkerStatus:
     """What the dashboard shows about the worker."""
@@ -93,7 +103,8 @@ class WorkerStatus:
     ("fm_running", "drawing", "queue_empty"...; WORKER_REASONS); empty when unknown. `detail`
     keeps the English line for the log and the tray."""
     values: dict[str, Any] = field(default_factory=dict)
-    """The reason's values: counts, a name, a job kind, an error text."""
+    """The reason's values and optional `zimage` execution observation."""
+
     since: str | None = None
     """When this state and reason began (UTC, ISO 8601): for a job, when it started."""
 
@@ -114,11 +125,16 @@ class WorkerStatus:
     rocm_historical: bool = False
     """The observation belongs to a stopped or faulted worker."""
 
+    @property
+    def zimage(self) -> ZImageExecution | None:
+        return self.values.get("zimage")
+
 
 WORKER_REASONS = (
     "starting", "no_career", "queue_empty", "held", "paused", "paused_error", "models_missing", "card_blocked",
     "fm_running", "fm_unknown", "other_worker", "drawing", "cutout", "next_job", "job_error", "retrying",
     "crashed", "gpu_fault", "gpu_fault_child", "restarting", "gave_up", "draining", "stopped",
+    "zimage_insufficient_free_memory", "zimage_recheck_memory",
 )  # fmt: skip
 """Every WorkerStatus.reason: a page words each one (message catalog "worker.reason.<code>")."""
 ERROR_REASONS = frozenset(

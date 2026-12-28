@@ -9,6 +9,7 @@ import sqlite3
 import sys
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import replace
 from html import unescape
 from pathlib import Path
 from textwrap import dedent
@@ -20,22 +21,24 @@ from fakes import FakeRenderer, FakeTagger, FakeZImageRenderer
 from fastapi.testclient import TestClient
 from support.config import write_config
 from support.hub import put
-from support.paths import TESTS
+from support.paths import ROOT, TESTS
 from support.web import autosave, client_for
 
 from kitshot.core.job_records import JobFilter
 from kitshot.core.records import Snapshot
 from kitshot.core.settings_values import IMAGE_MODELS
 from kitshot.datasource.kits import load_kits
+from kitshot.i18n import Translator
 from kitshot.persistence import db, jobs, publication
-from kitshot.persistence.settings import load_model_cache_dir, load_settings
+from kitshot.persistence.settings import load_model_cache_dir, load_settings, read_model_onboarding
 from kitshot.pipeline.pack_files import pack_dir
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import Preview, Worker
 from kitshot.runtime.companion_process import companion_client
 from kitshot.runtime.companion_rpc import RemoteCompanion
 from kitshot.runtime.worker_service import WorkerService
-from kitshot.setup import models
+from kitshot.setup import model_catalog, models
+from kitshot.setup.hardware import Hardware
 from kitshot.web.context import ModelStatusProvider
 
 PLAYER, COACH, MANAGER, ASSISTANT, PRESS, JOURNALIST = tuple(NEWGEN + n for n in range(1, 7))
@@ -65,7 +68,13 @@ def _world(coach_age: int = 45) -> Snapshot:
     )
 
 
-def _transfer(
+@pytest.fixture
+def upstream_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the companion flow's complete original-path transfer and history coverage."""
+    monkeypatch.setattr(model_catalog, "COMPACT_PINS", {})
+
+
+def _upstream_transfer(
     trace: Path, cache_dir: Callable[[], Path | None], wake: Callable[[], None]
 ) -> models.ModelDownload:
     script = dedent("""
@@ -84,7 +93,10 @@ def _transfer(
         os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
         from kitshot.cli import main
-        from kitshot.setup import model_download, models
+        from kitshot.setup import model_catalog, model_download, models
+
+        # This transfer covers the original upstream catalog, matching the parent fixture.
+        model_catalog.COMPACT_PINS.clear()
         from support.hub import put
 
         trace = Path(sys.argv[1])
@@ -107,15 +119,24 @@ def _transfer(
     return models.ModelDownload(
         [sys.executable, "-c", script, str(trace)],
         cache_dir=cache_dir,
-        env={**os.environ, "PYTHONPATH": str(TESTS)},
+        env={**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT / "src"), str(TESTS)))},
         on_done=wake,
     )
 
 
 def _confirmation(page: str) -> dict[str, str]:
-    form = re.search(r'<form method="post" action="/setup/models">(.*?)</form>', page, re.DOTALL)
-    assert form is not None
-    values = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]+)">', form[1]))
+    forms = re.findall(
+        r'<form method="post" action="/setup/models" data-model-decision>(.*?)</form>',
+        page,
+        re.DOTALL,
+    )
+    confirmations = [
+        form for form in forms if '<input type="hidden" name="confirm" value="download">' in form
+    ]
+    assert len(confirmations) == 1
+    values = dict(
+        re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]+)">', confirmations[0])
+    )
     assert set(values) == {"csrf_token", "confirm", "download_token"}
     return values
 
@@ -218,6 +239,7 @@ def _selected(page: str, key: str, *, level: str) -> tuple[str, str]:
 def test_role_models_flow_from_settings_to_companion_draws_and_history(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    upstream_catalog: None,
 ) -> None:
     config = write_config(tmp_path, style=True)
     # A user TOML written before the two override keys existed.
@@ -273,7 +295,7 @@ def test_role_models_flow_from_settings_to_companion_draws_and_history(
             wakes.append(True)
             service.wake()
 
-        download = _transfer(trace, cache_dir, wake)
+        download = _upstream_transfer(trace, cache_dir, wake)
         with client_for(
             config,
             path,
@@ -537,11 +559,11 @@ def test_role_models_flow_from_settings_to_companion_draws_and_history(
                     page = client.get(f"/settings/{level}").text
                     assert _selected(page, "style.staff_model", level=level) == (
                         staff,
-                        "Same as players (Standard photo)",
+                        "Same as players (Low-spec photo)",
                     )
                     assert _selected(page, "style.journalist_model", level=level) == (
                         journalist,
-                        "Same as players (Standard photo)",
+                        "Same as players (Low-spec photo)",
                     )
                 studio_preview(key)
             assert autosave(client, **{"style.model": "animagine"})["ok"]
@@ -556,3 +578,632 @@ def test_role_models_flow_from_settings_to_companion_draws_and_history(
             )
             studio_preview("animagine")
             assert _state(path) == history_state
+
+
+@pytest.mark.parametrize("dismiss", [False, True])
+def test_upgrade_preview_requires_current_role_choices_and_persists_decision(
+    tmp_path: Path, dismiss: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = write_config(tmp_path, style=True)
+    path = load_settings(defaults_path=config).paths.db_path
+    with closing(db.connect(path)) as conn:
+        conn.execute("UPDATE model_onboarding SET origin='upgrade' WHERE id=1")
+    hub = tmp_path / "hub"
+    ready_keys = {"realvis"}
+
+    def provider(key: str) -> models.ModelsStatus:
+        files = models.files_for(key)
+        return models.ModelsStatus(key, hub, files, () if key in ready_keys else files, 10**12)
+
+    def detect() -> Hardware:
+        return Hardware(
+            "Synthetic Ampere",
+            16 * 2**30,
+            capability="8.6",
+            native_bf16=True,
+            free_bytes=14 * 2**30,
+        )
+
+    # No actual transfer: the proposal is either stale or entirely cached.
+    download = models.ModelDownload(["unused"])
+
+    def unexpected_transfer(plan: models.DownloadPlan) -> bool:
+        pytest.fail("A stale or cached proposal must not start a transfer")
+
+    monkeypatch.setattr(download, "start_approved", unexpected_transfer)
+    with client_for(config, path, models=provider, hardware=detect, download=download) as client:
+        client.get("/hardware")
+        preview = {"action": "preview", "model_choice": "zimage_turbo"}
+        first = client.post("/setup/models", data=preview).json()
+        assert first["active_models"] == ["zimage_turbo"]
+        assert first["missing_bytes"] > 0
+        with closing(db.connect(path)) as conn:
+            before = load_settings(conn, config)
+            assert before.style.model == "realvis"
+        for token in (None, "é" * 64, first["download_token"]):
+            choose = {**preview, "action": "choose"}
+            if token is not None:
+                choose["download_token"] = token
+            refused = client.post("/setup/models", data=choose)
+            assert refused.status_code == 303
+            assert parse_qs(urlsplit(refused.headers["location"]).query)["err"] == [
+                Translator("en")("msg.models.stale")
+            ]
+            assert download.status() == models.DownloadStatus()
+            with closing(db.connect(path)) as conn:
+                after = load_settings(conn, config)
+                assert after.values == before.values and after.overridden == before.overridden
+                assert read_model_onboarding(conn).pending
+        assert autosave(client, **{"style.staff_model": "realvis"})["ok"]
+        select = {"action": "select", "model_choice": "zimage_turbo", "confirm": "download"}
+        stale = client.post(
+            "/setup/models", data={**select, "download_token": first["download_token"]}
+        )
+        assert "err=" in stale.headers["location"] and not download.status().running
+        ready_keys.add("zimage_turbo")
+        latest = client.post("/setup/models", data=preview).json()
+        assert latest["ready"] and latest["active_models"] == ["zimage_turbo", "realvis"]
+        if dismiss:
+            assert client.post("/setup/models", data={"action": "dismiss"}).status_code == 303
+        else:
+            selected = client.post(
+                "/setup/models", data={**select, "download_token": latest["download_token"]}
+            )
+            assert selected.status_code == 303 and "err=" not in selected.headers["location"]
+            with closing(db.connect(path)) as conn:
+                assert load_settings(conn, config).style.role_models() == (
+                    "zimage_turbo",
+                    "realvis",
+                    "zimage_turbo",
+                )
+        stale = client.post(
+            "/setup/models", data={**select, "download_token": latest["download_token"]}
+        )
+        assert "err=" in stale.headers["location"]
+    with client_for(config, path, models=provider, hardware=detect, download=download) as restarted:
+        restarted.get("/hardware")
+        assert "err=" in restarted.post("/setup/models", data=preview).headers["location"]
+        with closing(db.connect(path)) as conn:
+            assert read_model_onboarding(conn).decision == ("dismissed" if dismiss else "accepted")
+            assert load_settings(conn, config).style.model == (
+                "realvis" if dismiss else "zimage_turbo"
+            )
+        if not dismiss:
+            assert restarted.post("/settings", data={"action": "undo"}).status_code == 303
+            with closing(db.connect(path)) as conn:
+                assert load_settings(conn, config).style.model == "realvis"
+                assert not read_model_onboarding(conn).pending
+
+
+@pytest.mark.parametrize("action", ["choose", "select"])
+def test_fresh_choice_after_failed_probe_survives_retry_and_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    config = write_config(tmp_path, style=True)
+    path = load_settings(defaults_path=config).paths.db_path
+    calls = 0
+
+    def detect() -> Hardware:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("synthetic probe failure")
+        return Hardware(
+            "Synthetic Ampere",
+            16 * 2**30,
+            capability="8.6",
+            native_bf16=True,
+            free_bytes=14 * 2**30,
+        )
+
+    def provider(key: str) -> models.ModelsStatus:
+        files = models.files_for(key)
+        return models.ModelsStatus(key, tmp_path / "hub", files, files, 10**12)
+
+    download = models.ModelDownload(["unused"])
+    plans: list[models.DownloadPlan] = []
+
+    def start(plan: models.DownloadPlan) -> bool:
+        plans.append(plan)
+        return True
+
+    monkeypatch.setattr(download, "start_approved", start)
+    with client_for(config, path, models=provider, hardware=detect, download=download) as client:
+        assert "synthetic probe failure" in client.get("/hardware").text
+        with closing(db.connect(path)) as conn:
+            assert read_model_onboarding(conn).pending
+        model = "realvis" if action == "select" else "animagine"
+        form = {"action": action, "model_choice": model}
+        if action == "select":
+            preview = client.post("/setup/models", data={**form, "action": "preview"}).json()
+            assert preview["active_models"] == [model] and not preview["ready"]
+            form.update(confirm="download", download_token=preview["download_token"])
+        else:
+            invalid = client.post("/setup/models", data={**form, "model_choice": "same"})
+            assert "err=" in invalid.headers["location"]
+        response = client.post("/setup/models", data=form)
+        assert response.status_code == 303 and "err=" not in response.headers["location"]
+        assert len(plans) == (1 if action == "select" else 0)
+        with closing(db.connect(path)) as conn:
+            current = load_settings(conn, config)
+            assert current.style.model == model and "style.model" in current.overridden
+            assert read_model_onboarding(conn).decision == "accepted"
+        assert "Synthetic Ampere" in client.get("/hardware?again=1").text
+        assert client.get("/status").context["model_choice"] == model
+    with client_for(config, path, models=provider, hardware=detect) as restarted:
+        restarted.get("/hardware")
+        assert restarted.get("/status").context["model_choice"] == model
+        with closing(db.connect(path)) as conn:
+            assert load_settings(conn, config).style.model == model
+            assert read_model_onboarding(conn).decision == "accepted"
+
+
+@pytest.mark.parametrize("ending", ["complete", "cancel", "role-edit", "failure"])
+def test_upgrade_transfer_keeps_current_style_until_matching_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    from threading import Event, Thread
+
+    from kitshot.web.routes import setup
+
+    config = write_config(tmp_path, style=True)
+    path = load_settings(defaults_path=config).paths.db_path
+    with closing(db.connect(path)) as conn:
+        conn.execute("UPDATE model_onboarding SET origin='upgrade' WHERE id=1")
+    hub = tmp_path / "hub"
+    ready = set(models.files_for("realvis"))
+
+    def provider(key: str) -> models.ModelsStatus:
+        files = models.files_for(key)
+        return models.ModelsStatus(
+            key, hub, files, tuple(file for file in files if file not in ready), 10**12
+        )
+
+    def detect() -> Hardware:
+        return Hardware(
+            "Synthetic Ampere",
+            16 * 2**30,
+            capability="8.6",
+            native_bf16=True,
+            free_bytes=14 * 2**30,
+        )
+
+    finished = Event()
+    monitors: list[Thread] = []
+
+    def monitor(*args, **kwargs) -> Thread:
+        thread = Thread(*args, **kwargs)
+        monitors.append(thread)
+        return thread
+
+    monkeypatch.setattr(setup, "Thread", monitor)
+
+    class ControlledDownload(models.ModelDownload):
+        def __init__(self) -> None:
+            super().__init__(["unused"])
+            self.plans: list[models.DownloadPlan] = []
+
+        def start_approved(self, plan: models.DownloadPlan) -> bool:
+            assert not self.status().running
+            self.plans.append(plan)
+            self._status = models.DownloadStatus(
+                running=True, model="zimage_turbo", model_keys=plan.snapshot.active_models
+            )
+            return True
+
+        def join(self, timeout: float | None = None) -> None:
+            assert finished.wait(timeout or 15)
+
+        def stop(self) -> None:
+            self._status = models.DownloadStatus(error="cancelled")
+            finished.set()
+
+        def complete(self, success: bool) -> None:
+            if success:
+                ready.update(self.plans[0].snapshot.files)
+            self._status = models.DownloadStatus(
+                finished=success, model="zimage_turbo", model_keys=("zimage_turbo",)
+            )
+            finished.set()
+
+    download = ControlledDownload()
+    with client_for(config, path, hardware=detect, models=provider, download=download) as client:
+        client.get("/hardware")
+        preview = {"action": "preview", "model_choice": "zimage_turbo"}
+        shown = client.post("/setup/models", data=preview).json()
+        approval = {
+            "action": "select",
+            "model_choice": "zimage_turbo",
+            "confirm": "download",
+            "download_token": shown["download_token"],
+        }
+        try:
+            accepted = client.post("/setup/models", data=approval)
+            assert accepted.status_code == 303 and "err=" not in accepted.headers["location"]
+            duplicate = client.post("/setup/models", data=approval)
+            assert "err=" in duplicate.headers["location"] and len(download.plans) == 1
+            with closing(db.connect(path)) as conn:
+                assert load_settings(conn, config).style.model == "realvis"
+                assert read_model_onboarding(conn).pending
+
+            if ending == "cancel":
+                response = client.post(
+                    "/setup/models",
+                    data={"action": "cancel", "download_token": shown["download_token"]},
+                )
+                assert "err=" not in response.headers["location"]
+                # Even if files became ready concurrently, cancellation invalidates the switch.
+                download.complete(True)
+            elif ending == "role-edit":
+                assert autosave(client, **{"style.staff_model": "animagine"})["ok"]
+                download.complete(True)
+            else:
+                download.complete(ending == "complete")
+        finally:
+            finished.set()
+            for thread in monitors:
+                thread.join(5)
+                assert not thread.is_alive()
+        with closing(db.connect(path)) as conn:
+            current = load_settings(conn, config)
+            assert current.style.model == ("zimage_turbo" if ending == "complete" else "realvis")
+            assert read_model_onboarding(conn).pending is (ending != "complete")
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_compact_upgrade_preview_terms_and_mixed_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    from kitshot.setup import model_catalog
+
+    for model, components in model_catalog.COMPACT_COMPONENTS.items():
+        repo = f"synthetic/{model}"
+        monkeypatch.setitem(
+            model_catalog.COMPACT_PINS,
+            model,
+            tuple(
+                models.ModelFile(repo, f"{component}/{name}", 17, "a" * 40, "b" * 64)
+                for component in components
+                for name in ("config.json", "manifest.json", "weights.safetensors")
+            ),
+        )
+        monkeypatch.setitem(models.REPOS, repo, "Synthetic model")
+    config = write_config(tmp_path, style=True)
+    path = load_settings(defaults_path=config).paths.db_path
+    with closing(db.connect(path)) as conn:
+        conn.execute("UPDATE model_onboarding SET origin='upgrade' WHERE id=1")
+    hub = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    for f in models.files_for("realvis"):
+        put(hub, f)
+    download = models.ModelDownload(["unused"])
+
+    def no_transfer(plan: models.DownloadPlan) -> bool:
+        pytest.fail("Unaccepted terms or changed files cannot start a download")
+
+    monkeypatch.setattr(download, "start_approved", no_transfer)
+    with client_for(
+        config,
+        path,
+        models=ModelStatusProvider(lambda: None),
+        download=download,
+        hardware=lambda: Hardware(
+            "Synthetic Ampere",
+            16 * 2**30,
+            capability="8.6",
+            native_bf16=True,
+            free_bytes=14 * 2**30,
+        ),
+    ) as client:
+        client.headers["Accept-Language"] = lang
+        assert autosave(client, **{"style.staff_model": "animagine"})["ok"]
+        client.get("/hardware")
+        model = {"model_choice": "zimage_turbo"}
+        shown = client.post("/setup/models", data={**model, "action": "preview"}).json()
+        assert shown["requires_terms"] and len(shown["terms"]) == 2
+        assert {c["model"] for c in shown["artifact_choices"] if c["compact"]} == {
+            "animagine",
+            "zimage_turbo",
+        }
+        with closing(db.connect(path)) as conn:
+            style = load_settings(conn, config).style
+        snapshot = models.status_for_style(
+            replace(style, model="zimage_turbo"), models.HubCache(hub)
+        )
+        assert shown["missing_bytes"] == snapshot.missing_bytes
+        assert shown["total_bytes"] == snapshot.total_bytes
+        page = client.post("/setup/models", data={**model, "action": "review"})
+        assert page.status_code == 200
+        assert "CreativeML Open RAIL++-M" in page.text
+        assert Translator(lang)("model_choice.accept_terms") in page.text
+        assert models.gigabytes(snapshot.missing_bytes) in page.text
+        approval = {
+            **model,
+            "action": "select",
+            "confirm": "download",
+            "download_token": shown["download_token"],
+        }
+        refused = client.post("/setup/models", data=approval)
+        assert "err=" in refused.headers["location"]
+        for f in models.files_for("zimage_turbo"):
+            put(hub, f)
+        stale = client.post("/setup/models", data={**approval, "model_terms": "accept"})
+        assert "err=" in stale.headers["location"]
+        current = client.post("/setup/models", data={**model, "action": "preview"}).json()
+        assert not next(c for c in current["artifact_choices"] if c["model"] == "zimage_turbo")[
+            "compact"
+        ]
+        assert current["download_token"] != shown["download_token"]
+
+        accepted_plans: list[models.DownloadPlan] = []
+
+        def capture(plan: models.DownloadPlan) -> bool:
+            accepted_plans.append(plan)
+            return False  # simulate a busy controller without launching a child
+
+        monkeypatch.setattr(download, "start_approved", capture)
+        client.post(
+            "/setup/models",
+            data={**approval, "download_token": current["download_token"], "model_terms": "accept"},
+        )
+        [approved] = accepted_plans
+        assert (
+            approved.snapshot.files
+            == models.status_for_style(
+                replace(style, model="zimage_turbo"), models.HubCache(hub)
+            ).files
+        )
+        assert approved.snapshot.missing_bytes == current["missing_bytes"]
+
+
+def _synthetic_compact_pins(monkeypatch: pytest.MonkeyPatch) -> dict[models.ModelFile, bytes]:
+    """Small on-disk artifacts with real digest and component-manifest validation."""
+    import hashlib
+
+    from kitshot.setup import model_catalog
+
+    payloads: dict[models.ModelFile, bytes] = {}
+
+    def pin(repo: str, filename: str, data: bytes) -> models.ModelFile:
+        f = models.ModelFile(repo, filename, len(data), "a" * 40, hashlib.sha256(data).hexdigest())
+        payloads[f] = data
+        return f
+
+    for model, components in model_catalog.COMPACT_COMPONENTS.items():
+        repo = f"synthetic/{model}"
+
+        for component in components:
+            codec, dtype, source_dtype, count = {
+                "transformer": ("nf4", "torch.bfloat16", "torch.float32", 238),
+                "text_encoder": ("int8", "torch.bfloat16", "torch.bfloat16", 252),
+                "unet": ("int8", "torch.float16", "torch.float16", 700),
+            }[component]
+            weight = pin(repo, f"{component}/weights.safetensors", b"synthetic weights")
+            pin(repo, f"{component}/config.json", b"{}")
+            parameters = (
+                {"group_size": 64, "packing": "low-nibble-first", "codebook": list(range(16))}
+                if codec == "nf4"
+                else {"axis": 0, "maximum": 127, "minimum_scale": 1e-8}
+            )
+            pin(
+                repo,
+                f"{component}/manifest.json",
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "source_repo": models.files_for(model)[0].repo,
+                        "source_revision": model_catalog.COMPACT_SOURCE_REVISIONS[model],
+                        "component": component,
+                        "codec": codec,
+                        "dtype": dtype,
+                        "source_dtype": source_dtype,
+                        "layer_count": count,
+                        "layers": {str(i): {} for i in range(count)},
+                        "tensors": {"fixture": {}},
+                        "parameters": parameters,
+                        "file": {
+                            "name": "weights.safetensors",
+                            "bytes": weight.size,
+                            "sha256": weight.sha256,
+                        },
+                    }
+                ).encode(),
+            )
+        monkeypatch.setitem(
+            model_catalog.COMPACT_PINS, model, tuple(f for f in payloads if f.repo == repo)
+        )
+        monkeypatch.setitem(models.REPOS, repo, "Synthetic compact model")
+    return payloads
+
+
+def _assert_compact_disclosures(html: str, lang: str, compact_keys: set[str]) -> None:
+    t = Translator(lang)
+    for model in compact_keys:
+        url = f"https://huggingface.co/synthetic/{model}/blob/{'a' * 40}"
+        assert t(f"model_choice.terms_{model}") in unescape(html)
+        assert f'href="{url}/LICENSE"' in html
+        if model == "animagine":
+            assert f'href="{url}/TERMS.md"' in html
+            for notice in (
+                "CreativeML Open RAIL++-M",
+                "Attachment A" if lang == "en" else "부록 A",
+                "junpyungk",
+                "700",
+            ):
+                assert notice in html
+        else:
+            assert "Apache-2.0" in html
+
+
+@pytest.mark.parametrize("state", ["fresh", "legacy", "compact_ready", "mixed"])
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_model_cache_agreement_across_setup_surfaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, lang: str
+) -> None:
+    import argparse
+    import io
+    from dataclasses import asdict
+
+    from kitshot.cli import cmd_models
+    from kitshot.persistence.settings import set_overrides
+    from kitshot.setup import model_catalog
+    from kitshot.setup.folder_setup import write_local_path
+
+    config = write_config(tmp_path, style=True)
+    folder = tmp_path / "models"
+    write_local_path(config.with_name("local.toml"), "model_cache_dir", str(folder))
+    cache = models.HubCache(folder / "hub")
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "unused-hub"))
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    payloads = _synthetic_compact_pins(monkeypatch)
+    path = load_settings(defaults_path=config).paths.db_path
+    with closing(db.connect(path)) as conn:
+        set_overrides(
+            conn, {"style.model": "animagine", "style.staff_model": "zimage_turbo"}, config
+        )
+        conn.execute("UPDATE model_onboarding SET origin='new', decision='pending' WHERE id=1")
+        style = load_settings(conn, config).style
+
+    legacy_keys = (
+        {"animagine", "zimage_turbo"}
+        if state == "legacy"
+        else ({"animagine"} if state == "mixed" else set())
+    )
+    compact_keys = set(style.active_models()) - legacy_keys
+    by_key = {
+        key: models.files_for(key) if key in legacy_keys else model_catalog.compact_files(key)
+        for key in style.active_models()
+    }
+    required = tuple(dict.fromkeys(f for files in by_key.values() for f in files))
+    present = set()
+    if state in ("legacy", "compact_ready"):
+        present.update(required)
+    elif state == "mixed":
+        present.update(by_key["animagine"])
+        # Include only some of the pinned secondary model files.
+        present.add(by_key["zimage_turbo"][0])
+    for f in present:
+        if f in payloads:
+            target = cache.pinned_path(f)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payloads[f])
+            assert cache.has(f)
+        else:
+            put(cache.root, f)
+    missing = tuple(f for f in required if f not in present)
+    total_bytes = sum(f.size for f in required)
+    missing_bytes = sum(f.size for f in missing)
+    assert sum(sum(f.size for f in files) for files in by_key.values()) > total_bytes
+
+    def check(snapshot):
+        assert snapshot.cache == cache.root
+        assert snapshot.files == required
+        assert snapshot.missing == missing
+        assert snapshot.ready == (not missing)
+        assert snapshot.total_bytes == total_bytes
+        assert snapshot.missing_bytes == missing_bytes
+
+    download = models.ModelDownload(["unused"])
+    transfers = []
+
+    def capture(plan: models.DownloadPlan) -> bool:
+        check(plan.snapshot)
+        transfers.append(plan)
+        return False
+
+    monkeypatch.setattr(download, "start_approved", capture)
+    with client_for(
+        config, path, models=ModelStatusProvider(lambda: folder), download=download
+    ) as client:
+        client.headers["Accept-Language"] = lang
+        dashboard = client.get("/")
+        assert dashboard.status_code == 200
+        context = dashboard.context
+        check(context["setup"].models)
+        assert context["model_onboarding"].origin == "new"
+        assert context["model_onboarding"].pending
+        step = next(s for s in context["guide"].steps if s.key == "models")
+        assert step.state == ("ask" if missing else "done")
+        _assert_compact_disclosures(dashboard.text, lang, compact_keys)
+        assert context["requires_model_terms"] == bool(missing and compact_keys)
+        for level in ("basic", "advanced"):
+            page = client.get(f"/settings/{level}")
+            assert page.status_code == 200
+            check(page.context["role_model_status"])
+            assert page.context["role_model_total"] == total_bytes
+            assert page.context["missing_role_model_size"] == models.gigabytes(missing_bytes)
+            _assert_compact_disclosures(page.text, lang, compact_keys)
+
+        form = {"model_choice": "animagine"}
+        preview = client.post("/setup/models", data={**form, "action": "preview"}).json()
+        assert preview["ready"] == (not missing)
+        assert preview["missing_files"] == [asdict(f) for f in missing]
+        assert preview["total_bytes"] == total_bytes
+        assert preview["missing_bytes"] == missing_bytes
+        assert preview["download_size"] == models.gigabytes(missing_bytes)
+        for choice in preview["artifact_choices"]:
+            key = choice["model"]
+            assert choice["compact"] == (key in compact_keys)
+            assert choice["total_bytes"] == sum(f.size for f in by_key[key])
+        review = client.post("/setup/models", data={**form, "action": "review"})
+        assert review.status_code == 200
+        check(review.context["snapshot"])
+        _assert_compact_disclosures(review.text, lang, compact_keys)
+
+        if missing and compact_keys:
+            approval = {"confirm": "download", "download_token": context["download_token"]}
+            assert 'name="model_terms" value="accept" required' in dashboard.text
+            assert 'name="model_terms" value="accept" required' in review.text
+            review_refused = client.post(
+                "/setup/models",
+                data={
+                    **form,
+                    "action": "select",
+                    "confirm": "download",
+                    "download_token": preview["download_token"],
+                },
+            )
+            assert parse_qs(urlsplit(review_refused.headers["location"]).query)["err"] == [
+                Translator(lang)("model_choice.terms_required")
+            ]
+            assert not transfers
+            refused = client.post("/setup/models", data=approval)
+            assert parse_qs(urlsplit(refused.headers["location"]).query)["err"] == [
+                Translator(lang)("model_choice.terms_required")
+            ]
+            assert not transfers
+            client.post("/setup/models", data={**approval, "model_terms": "accept"})
+            assert len(transfers) == 1
+
+    def cli_transfer(controller, plan, out):
+        check(plan.snapshot)
+        transfers.append(plan)
+        return models.DownloadStatus(finished=True)
+
+    monkeypatch.setattr(models, "wait_and_print", cli_transfer)
+    cli_out = io.StringIO()
+    args = argparse.Namespace(
+        model=None,
+        config=config,
+        child=False,
+        download=True,
+        yes=True,
+        accept_model_terms=True,
+        language=lang,
+    )
+    web_transfer_count = len(transfers)
+    assert cmd_models(args, cli_out) == 0
+    output = cli_out.getvalue()
+    if missing:
+        assert len(transfers) == web_transfer_count + 1
+        assert models.gigabytes(missing_bytes) in output
+        assert transfers[-1].snapshot.missing == missing
+    else:
+        assert "nothing to download" in output
+        assert not transfers
+    for repo in dict.fromkeys(f.repo for f in required):
+        line = next(line for line in output.splitlines() if line.startswith(repo))
+        assert models.gigabytes(sum(f.size for f in required if f.repo == repo)) in line
+        count = sum(f.repo == repo for f in missing)
+        assert ("ready" if not count else f"{count} file(s) missing") in line

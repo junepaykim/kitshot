@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from unittest.mock import Mock
 
 import pytest
@@ -38,7 +38,7 @@ from PIL import Image
 from support.sdxl import fake_sdxl
 from support.tagger import TaggerBackend
 
-from kitshot.core.job_records import JobFilter
+from kitshot.core.job_records import Job, JobFilter
 from kitshot.core.prompt import CONTENT_NEGATIVE, YOUNG_NEGATIVE, Prompt
 from kitshot.core.records import Appointment
 from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
@@ -98,6 +98,7 @@ class Env:
         fm: bool | None = False,
         settings: Settings | None = None,
         read_settings: Callable[[], Settings] | None = None,
+        execution_mode_for: Callable[[Settings, Job], Literal["normal", "reduced"]] | None = None,
     ) -> tuple[Worker, FakeRenderer, FakeTagger]:
         s = settings or self.settings
         # The fake tagger sees whom the settings draw: one girl, or one man.
@@ -115,6 +116,7 @@ class Env:
             fm_check=lambda: fm,
             log=lambda *_: None,
             read_settings=read_settings,
+            **({"execution_mode_for": execution_mode_for} if execution_mode_for else {}),
         )
         return w, r, t
 
@@ -1576,6 +1578,113 @@ def test_prompt_encoding_oom_offloads_resident_tagger_and_retries_the_batch(
     first, second = renderer.trips
     assert len(first) == len(second) == 2
     assert attempts == [(first, "cpu"), (second, "cuda"), (second, "cpu")]
+
+
+@pytest.mark.parametrize("keep_on_gpu", [True, False])
+def test_execution_mode_applies_to_warm_and_uncached_jobs(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep_on_gpu: bool
+) -> None:
+    from fakes import FakeZImageRenderer
+
+    settings = _style(env.settings, "zimage_turbo")
+    settings = replace(settings, render=replace(settings.render, tagger_keep_on_gpu=keep_on_gpu))
+    mode: Literal["normal", "reduced"] = "normal"
+    worker, renderer, _ = env.worker(
+        FakeZImageRenderer(), settings=settings, execution_mode_for=lambda *_: mode
+    )
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    tagger = backend.load()
+    monkeypatch.setattr(worker, "_tagger_factory", lambda: tagger)
+    selected = []
+    checks = []
+    prepare = renderer.prepare
+    encoded = renderer.encoded
+
+    def select(value):
+        selected.append(value)
+        assert value == mode
+        if value == "reduced":
+            assert backend.device == "cpu"
+
+    def check_encoded(prompt):
+        assert selected[-1] == mode
+        return encoded(prompt)
+
+    def encode(prompts):
+        assert selected[-1] == mode
+        if mode == "reduced":
+            assert backend.device == "cpu" and not tagger.gpu_resident
+        return prepare(prompts)
+
+    predict = tagger._predict
+
+    def check(batch):
+        assert tagger.gpu_resident == (keep_on_gpu and mode == "normal")
+        checks.append(mode)
+        return predict(batch)
+
+    monkeypatch.setattr(renderer, "set_execution_mode", select, raising=False)
+    monkeypatch.setattr(renderer, "encoded", check_encoded)
+    monkeypatch.setattr(renderer, "prepare", encode)
+    monkeypatch.setattr(tagger, "_predict", check)
+    first, second, third, fourth = worker.runnable(EVERY)
+    assert worker.run_job(first, [second], offload_when_idle=False, publish=False).status == "done"
+    assert len(renderer.trips) == 1
+    mode = "reduced"
+    assert worker.run_job(second, offload_when_idle=False, publish=False).status == "done"
+    assert len(renderer.trips) == 1 and backend.device == "cpu" and not tagger.gpu_resident
+    assert checks.count("reduced") == 2  # candidate batch and detail check
+    mode = "normal"
+    assert worker.run_job(third, offload_when_idle=False, publish=False).status == "done"
+    assert len(renderer.trips) == 2
+    mode = "reduced"
+    assert worker.run_job(fourth, offload_when_idle=False, publish=False).status == "done"
+    assert len(renderer.trips) == 3 and backend.device == "cpu" and not tagger.gpu_resident
+    assert selected == ["normal", "reduced", "normal", "reduced"]
+    assert checks.count("reduced") == 3  # group B has only the candidate check
+    assert renderer.closed == 0
+
+
+@pytest.mark.parametrize("fatal", [False, True])
+def test_poisoned_renderer_is_discarded_without_oom_retry(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fatal: bool
+) -> None:
+    from fakes import FakeZImageRenderer
+
+    settings = _style(env.settings, "zimage_turbo")
+    settings = replace(settings, render=replace(settings.render, tagger_keep_on_gpu=True))
+    worker, renderer, _ = env.worker(FakeZImageRenderer(), settings=settings)
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    monkeypatch.setattr(worker, "_tagger_factory", backend.load)
+    assert worker.tagger.gpu_resident
+    fault = RuntimeError("CUDA error: illegal memory access" if fatal else "CUDA out of memory")
+
+    def poison(_prompts):
+        renderer._placement_failed = True
+        renderer.close()
+        raise fault
+
+    prepare = Mock(side_effect=poison)
+    monkeypatch.setattr(renderer, "prepare", prepare)
+    select = Mock()
+    monkeypatch.setattr(renderer, "set_execution_mode", select, raising=False)
+    job = worker.runnable(EVERY)[0]
+    before = backend.moves[:], backend.empty_cache.call_count
+    with pytest.raises(RuntimeError) as caught:
+        worker.run_job(job, publish=False)
+    assert caught.value is fault
+    select.assert_called_once_with("normal")
+    assert prepare.call_count == 1 and renderer.closed == 1
+    assert worker.resident_model is None and not worker.models_loaded
+    assert env.jobs()[job.unique_id] == "queued"
+    if fatal:
+        assert (backend.moves, backend.empty_cache.call_count) == before
+    else:
+        replacement = FakeZImageRenderer()
+        monkeypatch.setattr(worker, "_renderer_factory", lambda _: replacement)
+        retry = next(j for j in worker.runnable(EVERY) if j.id == job.id)
+        assert worker.run_job(retry, publish=False).status == "done"
+        assert worker.renderer is replacement
 
 
 def test_the_trips_follow_the_window_and_the_run_limit(
@@ -3528,3 +3637,120 @@ def test_passing_master_mirrors_selected_original_after_failed_detail(env, monke
     assert expected.tobytes() != im.crop((1, 0, 55, 72)).tobytes()
     with Image.open(env.data / row["master_path"]) as master:
         assert master.size == (54, 72) and master.convert("RGB").tobytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize("stage", ["load", "prepare", "render", "detail", "qc"])
+@pytest.mark.parametrize("repeat", [False, True])
+@pytest.mark.parametrize("initial_mode", ["normal", "reduced"])
+def test_zimage_reduced_retry_keeps_claim_and_is_bounded(
+    env, monkeypatch, stage, repeat, initial_mode
+):
+    from fakes import FakeZImageRenderer
+
+    settings = _style(env.settings, "zimage_turbo")
+    worker, renderer, tagger = env.worker(
+        FakeZImageRenderer(), settings=settings, execution_mode_for=lambda *_: initial_mode
+    )
+    retries = Mock(return_value=True)
+    monkeypatch.setattr(worker, "_reduced_retry", retries)
+    modes = Mock()
+    monkeypatch.setattr(renderer, "set_execution_mode", modes, raising=False)
+    if stage == "load":
+        owner, attr = worker, "_renderer_factory"
+    elif stage == "qc":
+        owner, attr = type(tagger), "__call__"
+    else:
+        owner, attr = renderer, stage
+    real = getattr(owner, attr)
+    attempted = []
+
+    def fail(*args, **kwargs):
+        attempted.append((args, kwargs))
+        if len(attempted) == 1 or repeat:
+            raise RuntimeError("CUDA out of memory")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, attr, fail)
+    job = worker.runnable(EVERY)[0]
+    if repeat:
+        with pytest.raises(RuntimeError, match="CUDA out of memory"):
+            worker.run_job(job, publish=False)
+        assert env.jobs()[job.unique_id] == "queued"
+        assert len(attempted) == 2
+    else:
+        assert worker.run_job(job, publish=False).status == "done"
+        assert env.jobs()[job.unique_id] == "done"
+    assert env.conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == (0 if repeat else 1)
+    retries.assert_called_once()
+    assert [call.args[0] for call in modes.call_args_list] == (
+        ["reduced"]
+        if stage == "load" and not repeat
+        else []
+        if stage == "load"
+        else [initial_mode, "reduced"]
+    )
+    if stage in ("prepare", "render", "detail"):
+        assert attempted[0][0][:2] == attempted[1][0][:2]
+
+
+@pytest.mark.parametrize("master_handoff", [False, True])
+def test_zimage_never_retries_fatal_or_master_handoff_failure(env, monkeypatch, master_handoff):
+    from fakes import FakeZImageRenderer
+
+    from kitshot.pipeline.draw_files import InlineDrawFiles
+
+    worker, renderer, _ = env.worker(
+        FakeZImageRenderer(), settings=_style(env.settings, "zimage_turbo")
+    )
+    retry = Mock(return_value=True)
+    monkeypatch.setattr(worker, "_reduced_retry", retry)
+    fault = RuntimeError(
+        "CUDA out of memory" if master_handoff else "CUDA error: illegal memory access"
+    )
+    failing = Mock(side_effect=fault)
+    if master_handoff:
+        monkeypatch.setattr(InlineDrawFiles, "master", failing)
+    else:
+        monkeypatch.setattr(renderer, "prepare", failing)
+    job = worker.runnable(EVERY)[0]
+    with pytest.raises(RuntimeError) as caught:
+        worker.run_job(job, publish=False)
+    assert caught.value is fault
+    failing.assert_called_once()
+    retry.assert_not_called()
+    assert env.conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 0
+
+
+def test_zimage_tagger_offload_and_reduced_retry_share_bounded_attempts(env, tmp_path, monkeypatch):
+    from fakes import FakeZImageRenderer
+
+    settings = _style(env.settings, "zimage_turbo")
+    settings = replace(settings, render=replace(settings.render, tagger_keep_on_gpu=True))
+    worker, renderer, _ = env.worker(FakeZImageRenderer(), settings=settings)
+    backend = TaggerBackend(monkeypatch, tmp_path)
+    monkeypatch.setattr(worker, "_tagger_factory", backend.load)
+    retry = Mock(return_value=True)
+    monkeypatch.setattr(worker, "_reduced_retry", retry)
+    modes = Mock()
+    monkeypatch.setattr(renderer, "set_execution_mode", modes, raising=False)
+    first, second, *_ = worker.runnable(EVERY)
+    assert worker.run_job(first, offload_when_idle=False, publish=False).status == "done"
+    assert backend.device == "cuda"
+    attempts = []
+
+    def fail(prompt, seed, reference=None, *, size):
+        attempts.append((backend.device, modes.call_args.args[0], prompt, seed))
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(renderer, "render", fail)
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        worker.run_job(second, publish=False)
+    assert [(device, mode) for device, mode, *_ in attempts] == [
+        ("cuda", "normal"),
+        ("cpu", "normal"),
+        ("cpu", "reduced"),
+    ]
+    assert all(attempt[2:] == attempts[0][2:] for attempt in attempts)
+    retry.assert_called_once()
+    assert env.jobs()[second.unique_id] == "queued"
+    assert env.conn.execute("SELECT count(*) FROM images").fetchone()[0] == 1
