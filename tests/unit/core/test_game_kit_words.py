@@ -232,3 +232,11 @@ def test_verified_templates_use_the_correct_colour_slots(
         assert kits.home.shirt == ("blue", "red", "white")[: 1 + accents]
         assert kits.goalkeeper == Kit(("blue",), goalkeeper=True)
         assert kits.goalkeeper.game_shirt == source
+
+
+@pytest.mark.parametrize("style", [22, 23, 31, 32, 33, 39])
+def test_new_third_slot_does_not_recolour_estimated_goalkeeper(style: int) -> None:
+    source = shirt(style, "FF0000", "0000FF", "00FF00")
+    kits = game_kits(source, None)
+    assert kits.home.shirt == ("blue", "red", "green")
+    assert kits.goalkeeper == Kit(("green",), goalkeeper=True)

@@ -695,5 +695,12 @@ def game_kits(home: GameShirt, keeper: GameShirt | None) -> ClubKits:
     """A club's kits from FM27's database: the home shirt, and the goalkeeper's shirt colour
     (its body) where the database gives one, else a colour unlike the home shirt's."""
     kit = game_home_kit(home)
-    gk = colour_name(keeper.colours[1]) if keeper is not None else keeper_colour(kit)
+    if keeper is not None:
+        gk = colour_name(keeper.colours[1])
+    elif home.style in (22, 23, 31, 32, 33, 39):
+        # Before 1.3 these templates used only the body and slot 1. A new
+        # third colour must not invalidate the inferred goalkeeper portrait.
+        gk = keeper_colour(game_home_kit(GameShirt(0, home.colours)))
+    else:
+        gk = keeper_colour(kit)
     return ClubKits(home=kit, goalkeeper=Kit(shirt=(gk,), goalkeeper=True, game_shirt=keeper))
