@@ -12,7 +12,9 @@ import pytest
 from support import game_db
 from support.paths import ROOT
 
+from kitshot.core.kit_values import GameShirt
 from kitshot.core.prompt import CONTENT_NEGATIVE
+from kitshot.datasource import game_kits as game_reader
 from kitshot.datasource import kits as kit_sources
 from kitshot.datasource.kits import (
     BUNDLE_NAME,
@@ -37,6 +39,101 @@ from kitshot.datasource.kits import (
 
 UNKNOWN_CLUB = 987654321
 """An ID in no kit source: not in the table or the bundle."""
+
+
+@pytest.fixture
+def synthetic_kit_install(tmp_path: Path) -> Path:
+    install = tmp_path / "fm"
+    game_db.install(
+        install,
+        [
+            game_db.Club(
+                UNKNOWN_CLUB,
+                kits=(
+                    game_db.Entry(("FF0000", "0000FF", "FFFFFF"), style=24),
+                    game_db.Entry(("FFFFFF", "00FF00", "000000"), style=12, wearer=0),
+                ),
+            ),
+            game_db.Club(
+                UNKNOWN_CLUB + 1,
+                kits=(game_db.Entry(("FF0000", "0000FF", "FFFFFF"), style=255),),
+            ),
+        ],
+    )
+    return install
+
+
+def test_game_cache_keeps_the_existing_raw_shirt_format(
+    tmp_path: Path, synthetic_kit_install: Path
+) -> None:
+    found = game_reader.load_game_kits(synthetic_kit_install, tmp_path)
+    assert found is not None
+    cache = tmp_path / game_reader.CACHE_NAME
+    payload = json.loads(cache.read_text(encoding="utf-8"))
+    assert payload["reader"] == 1
+    assert payload["clubs"] == {
+        str(UNKNOWN_CLUB): [[24, "FF0000", "0000FF", "FFFFFF"], [12, "FFFFFF", "00FF00", "000000"]],
+        str(UNKNOWN_CLUB + 1): [[255, "FF0000", "0000FF", "FFFFFF"], None],
+    }
+    restored = game_reader.read_cache(cache, found.database)
+    assert restored is not None
+    assert restored.shirts == found.shirts
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("lookup", ["worker", "single", "targeted"])
+def test_game_kit_lookups_preserve_raw_shirts(
+    tmp_path: Path,
+    synthetic_kit_install: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cached: bool,
+    lookup: str,
+) -> None:
+    data = tmp_path / "data"
+    install = synthetic_kit_install
+    if cached:
+        assert game_reader.load_game_kits(install, data) is not None
+        monkeypatch.setattr(
+            game_reader, "read_tables", Mock(side_effect=AssertionError("cache was bypassed"))
+        )
+
+    if lookup == "worker":
+        table = load_kits(data_dir=data, install_dir=install, bundled=False)
+        home, home_source = table.kit_for(UNKNOWN_CLUB, False)
+        keeper, keeper_source = table.kit_for(UNKNOWN_CLUB, True)
+        unknown, unknown_source = table.kit_for(UNKNOWN_CLUB + 1, False)
+        estimated_keeper, estimated_source = table.kit_for(UNKNOWN_CLUB + 1, True)
+    else:
+        club, source = kit_sources.load_club_kit(
+            UNKNOWN_CLUB,
+            data_dir=data,
+            install_dir=install,
+            prepare_worker_cache=lookup == "single",
+        )
+        other, other_source = kit_sources.load_club_kit(
+            UNKNOWN_CLUB + 1,
+            data_dir=data,
+            install_dir=install,
+            prepare_worker_cache=lookup == "single",
+        )
+        home, keeper = club.home, club.goalkeeper
+        unknown, estimated_keeper = other.home, other.goalkeeper
+        home_source = keeper_source = source
+        unknown_source = estimated_source = other_source
+
+    assert (home_source, keeper_source, unknown_source, estimated_source) == ("game",) * 4
+    assert home.signature() == "home|blue+red+white|stripes|trim=|shorts="
+    assert keeper.signature() == "gk|green|plain|trim=|gloves="
+    assert keeper.words() == "goalkeeper, green shirt, long sleeves, black gloves"
+    assert unknown.signature() == "home|blue+red|mixed|trim=|shorts="
+    assert home.game_shirt == GameShirt(24, ((255, 0, 0), (0, 0, 255), (255, 255, 255)))
+    assert home.game_pattern == "stripes"
+    assert keeper.game_shirt == GameShirt(12, ((255, 255, 255), (0, 255, 0), (0, 0, 0)))
+    assert keeper.game_pattern == "pinstripes"
+    assert unknown.game_shirt == GameShirt(255, ((255, 0, 0), (0, 0, 255), (255, 255, 255)))
+    assert unknown.game_pattern == "mixed"
+    assert estimated_keeper.game_shirt is None
+    assert estimated_keeper.game_pattern is None
 
 
 def table(**clubs: dict) -> dict:

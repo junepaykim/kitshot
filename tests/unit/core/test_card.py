@@ -12,7 +12,7 @@ from kitshot.core.card import (
     background_kind,
     card_colours,
 )
-from kitshot.core.kit_values import COLOURS, Kit
+from kitshot.core.kit_values import COLOURS, GameShirt, Kit, game_home_kit
 
 WHITE = (240, 240, 240)
 BLACK = (20, 20, 20)
@@ -38,6 +38,13 @@ def test_every_kit_colour_has_a_card_colour() -> None:
 )
 def test_card_colours(kit: Kit | None, expected: tuple) -> None:
     assert card_colours(kit) == expected
+
+
+def test_game_rgb_metadata_keeps_canonical_card_colours() -> None:
+    source = GameShirt(3, ((250, 250, 250), (180, 10, 40), (20, 120, 50)))
+    kit = game_home_kit(source)
+    assert kit.game_shirt == source
+    assert card_colours(kit) == (CARD_RGB["red"], CARD_RGB["white"])
 
 
 def test_published_background_names_the_card() -> None:

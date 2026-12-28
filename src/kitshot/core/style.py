@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING
 
-from kitshot.core import woman_photo
+from kitshot.core import woman_photo, zimage_prompt
 from kitshot.core.man_prompt import anime_prompt, photo_prompt
 from kitshot.core.man_traits import HAIR_STYLE, ManSheet, drawn
 from kitshot.core.prompt import Prompt, Wear, build_prompt
@@ -33,9 +33,32 @@ def portrait_prompt(
     image_version: int = 1,
     shot: ResolvedShot | None = None,
     face_realism: str = "standard",
+    height_cm: int | None = None,
+    strength: int | None = None,
+    nation: int | None = None,
 ) -> Prompt | None:
     """Serialize a sheet and its composition. Sentence prompts and men's age tags need an age."""
     spec = IMAGE_MODELS[model] if isinstance(model, str) else model
+    if model == "zimage_turbo" or spec is IMAGE_MODELS["zimage_turbo"]:
+        if nation is None and gender == WOMAN and sheet.companion_inputs is not None:
+            nation = sheet.companion_inputs.nation
+        return zimage_prompt.portrait_prompt(
+            gender,
+            sheet=sheet,
+            man=man,
+            age=age,
+            wear=wear,
+            pose=pose,
+            backdrop=backdrop,
+            my_club=my_club,
+            framing=framing,
+            image_version=image_version,
+            shot=shot,
+            face_realism=face_realism,
+            height_cm=height_cm,
+            strength=strength,
+            nation=nation,
+        )
     if gender == MAN:
         if man is None:
             raise ValueError("a picture of a man needs his sheet")

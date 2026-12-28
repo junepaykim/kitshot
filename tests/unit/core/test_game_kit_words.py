@@ -112,6 +112,30 @@ def test_the_goalkeeper_wears_the_body_of_fm27s_keeper_shirt() -> None:
     assert no_keeper.goalkeeper == Kit(shirt=("green",), goalkeeper=True)  # unlike red
 
 
+@pytest.mark.parametrize(
+    ("style", "slot1", "body", "slot3", "pattern"),
+    [
+        (1, "FFFFFF", "AA0022", "121212", "plain"),
+        (24, "D02050", "202080", "2050DD", "stripes"),
+        (12, "229944", "116633", "337755", "pinstripes"),
+        (255, "EEEEEE", "AA0022", "121212", "mixed"),
+    ],
+)
+def test_game_shirt_metadata_survives_legacy_kit_conversion(
+    style: int, slot1: str, body: str, slot3: str, pattern: str
+) -> None:
+    source = shirt(style, slot1, body, slot3)
+    kits = game_kits(source, source)
+    assert kits.home.game_shirt == source
+    assert kits.goalkeeper.game_shirt == source
+    assert kits.home.game_pattern == kits.goalkeeper.game_pattern == pattern
+    assert kits.goalkeeper.pattern == "plain"
+    assert kits.goalkeeper.trim is None
+    assert kits.goalkeeper.shirt == (colour_name(rgb(body)),)
+    assert game_kits(source, None).goalkeeper.game_shirt is None
+    assert game_kits(source, None).goalkeeper.game_pattern is None
+
+
 NEW = {
     "stripes": (("navy", "claret", "blue"),
                 "vertical-striped shirt, navy blue shirt, dark red shirt, blue shirt",
@@ -184,3 +208,35 @@ def test_the_table_may_use_the_new_patterns() -> None:
     ):
         with pytest.raises(KitError):
             parse_kit("t", bad, goalkeeper=False)
+
+
+@pytest.mark.parametrize(
+    ("styles", "pattern", "accents"),
+    [
+        ([16], "centre-stripe", 1),
+        ([19, 28, 43], "two-tone", 1),
+        ([20], "sash", 1),
+        ([39], "sash", 2),
+        ([22, 23, 31, 32, 33], "stripes", 2),
+        ([44, 51], "hoops", 1),
+        ([46, 47], "cross", 1),
+    ],
+)
+def test_verified_templates_use_the_correct_colour_slots(
+    styles: list[int], pattern: str, accents: int
+) -> None:
+    for style in styles:
+        source = shirt(style, "FF0000", "0000FF", "FFFFFF")
+        kits = game_kits(source, source)
+        assert kits.home.pattern == kits.goalkeeper.game_pattern == pattern
+        assert kits.home.shirt == ("blue", "red", "white")[: 1 + accents]
+        assert kits.goalkeeper == Kit(("blue",), goalkeeper=True)
+        assert kits.goalkeeper.game_shirt == source
+
+
+@pytest.mark.parametrize("style", [22, 23, 31, 32, 33, 39])
+def test_new_third_slot_does_not_recolour_estimated_goalkeeper(style: int) -> None:
+    source = shirt(style, "FF0000", "0000FF", "00FF00")
+    kits = game_kits(source, None)
+    assert kits.home.shirt == ("blue", "red", "green")
+    assert kits.goalkeeper == Kit(("green",), goalkeeper=True)

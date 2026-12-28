@@ -672,3 +672,46 @@ def test_realism_routing_preserves_anime_legacy_and_standard_tier(gender: str) -
                     assert ("no makeup" in result.positive) == (gender == "woman")
                     assert bool(result.negative) == (model == "realvis")
                     assert ("glamour" in result.negative) == (model == "realvis")
+
+
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("palette", [None, "faithful"])
+@pytest.mark.parametrize("framing", ["face", "varied"])
+@pytest.mark.parametrize("mode", ["standard", "realistic"])
+def test_zimage_recipe_routes_with_legacy_parity(monkeypatch, gender, palette, framing, mode):
+    from kitshot.core import zimage_prompt
+
+    sheet = sample_sheet("recipe", 7, 1, palette_mode=palette, nation=765)
+    man = sample_man_sheet("recipe", 7, 1, palette_mode=palette)
+    if palette:
+        seed = next(
+            n
+            for n in range(100)
+            if resolve_face_realism(n, mode="realistic", appearance_schema=2, photo=True).active
+        )
+        sheet = replace(sheet, base_seed=seed)
+        man = replace(man, base_seed=seed)
+    original = zimage_prompt.portrait_prompt
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(zimage_prompt, "portrait_prompt", record)
+    inputs = {"sheet": sheet, "man": man, "framing": framing, "face_realism": mode}
+    legacy = prompt("realvis", gender, **inputs)
+    assert legacy is not None
+    for nation in (None, 123):
+        turbo = prompt("zimage_turbo", gender, **inputs, height_cm=193, strength=18, nation=nation)
+        assert turbo is not None
+        assert (turbo.positive, turbo.negative) == (legacy.positive, "")
+        assert calls[-1]["height_cm"] == 193 and calls[-1]["strength"] == 18
+        assert calls[-1]["nation"] == (
+            765 if nation is None and palette and gender == "woman" else nation
+        )
+        assert calls[-1]["sheet"] is sheet
+    assert len(calls) == 2
+    prompt("animagine", gender, **inputs)
+    assert len(calls) == 2
+    assert zimage_prompt.PROMPT_RECIPE == "legacy_shared_v1"

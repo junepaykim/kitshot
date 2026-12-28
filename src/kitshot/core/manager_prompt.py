@@ -2,7 +2,7 @@
 
 from collections.abc import Collection, Iterable
 
-from kitshot.core import hair_catalog, man_prompt, man_traits, prompt, woman_photo
+from kitshot.core import hair_catalog, man_prompt, man_traits, prompt, woman_photo, zimage_prompt
 from kitshot.core.face_structure import (
     FaceRealism,
     realism_build,
@@ -271,11 +271,46 @@ def assemble(
     """Assemble the editor fields, using realism only for an automatic appearance."""
     if gender not in GENDERS:
         raise ValueError(f"unknown manager gender {gender!r}")
-    man = gender == "man"
-    appearance, outfit = normalize_prompt(appearance_prompt), normalize_prompt(outfit_prompt)
     if model_key is None:
         model_key = style.model_for(staff=True, media_role=None)
-    model = IMAGE_MODELS[model_key]
+    if model_key == "zimage_turbo":
+        return zimage_prompt.assemble_manager(
+            style,
+            gender,
+            appearance_prompt,
+            outfit_prompt,
+            shot=shot,
+            automatic_subject=automatic_subject,
+            age=age,
+            banned_traits=banned_traits,
+        )
+    return _assemble_legacy(
+        style,
+        gender,
+        appearance_prompt,
+        outfit_prompt,
+        model=IMAGE_MODELS[model_key],
+        shot=shot,
+        automatic_subject=automatic_subject,
+        age=age,
+        banned_traits=banned_traits,
+    )
+
+
+def _assemble_legacy(
+    style: StyleSettings,
+    gender: str,
+    appearance_prompt: str,
+    outfit_prompt: str,
+    *,
+    model: ImageModel,
+    shot: ResolvedShot | None,
+    automatic_subject: CharacterSheet | man_traits.ManSheet | None,
+    age: int | None,
+    banned_traits: Collection[str],
+) -> prompt.Prompt:
+    man = gender == "man"
+    appearance, outfit = normalize_prompt(appearance_prompt), normalize_prompt(outfit_prompt)
     headshot = style.framing == "face"
     realism = automatic_face_realism(automatic_subject, model, style.face_realism)
     if realism.active:

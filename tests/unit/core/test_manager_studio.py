@@ -377,3 +377,44 @@ def test_manager_varied_prompt_uses_shot_and_independent_capabilities(
     assert "hair" not in empty.positive and "wears " not in empty.positive
     if dialect == "tags":
         assert prompt.STAFF_POSITIVE in words and prompt.STAFF_POSITIVE in empty.positive
+
+
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("framing", ["face", "varied"])
+@pytest.mark.parametrize("mode", ["standard", "realistic"])
+def test_studio_zimage_recipe_routes_with_legacy_parity(
+    monkeypatch, gender, automatic, framing, mode
+):
+    from kitshot.core import zimage_prompt
+
+    original = zimage_prompt.assemble_manager
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(zimage_prompt, "assemble_manager", record)
+    sample = sample_man_sheet if gender == "man" else sample_sheet
+    subject = sample("studio-recipe", 7, 1, palette_mode="faithful")
+    seed = next(
+        n
+        for n in range(100)
+        if resolve_face_realism(n, mode="realistic", appearance_schema=2, photo=True).active
+    )
+    subject = replace(subject, base_seed=seed)
+    style = StyleSettings("realvis", staff_model="zimage_turbo", framing=framing, face_realism=mode)
+    args = (style, gender, "green eyes", "a navy coat")
+    kwargs = {
+        "automatic_subject": subject if automatic else None,
+        "age": 46,
+        "shot": ResolvedShot("face" if framing == "face" else "upper"),
+    }
+    legacy = manager_prompt.assemble(*args, model_key="realvis", **kwargs)
+    assert not calls
+    for model_key in (None, "zimage_turbo"):
+        actual = manager_prompt.assemble(*args, model_key=model_key, **kwargs)
+        assert (actual.positive, actual.negative) == (legacy.positive, "")
+        assert calls[-1]["automatic_subject"] is kwargs["automatic_subject"]
+    assert len(calls) == 2
