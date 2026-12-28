@@ -4,6 +4,19 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "1.3.0"
+
+[release.en]
+improved = [
+  "Kitshot now recognizes 15 more home shirt designs in FM27, including diagonal sashes, split colours and offset crosses.",
+]
+
+[release.ko]
+improved = [
+  "FM27 홈 유니폼에서 대각선 띠, 투톤 배색, 좌우로 치우친 십자무늬 등 15가지 디자인을 추가로 인식합니다.",
+]
+
+[[release]]
 version = "1.2.0"
 
 [release.en]
