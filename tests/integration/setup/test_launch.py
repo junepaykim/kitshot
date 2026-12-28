@@ -140,9 +140,22 @@ def test_kitshot_launch_open_running_from_the_command_line(config_file: Path) ->
     assert not (config_file.parent / "data" / "facegen.db").exists()  # no database needed
 
 
+def cache_upstream_animagine(cache: Path) -> None:
+    """Keep the console model step active, independent of the machine's model cache."""
+    from support.hub import put
+
+    from kitshot.setup import models
+
+    for f in models.files_for("animagine"):
+        put(cache, f)
+
+
 def test_kitshot_launch_runs_the_wheel_and_the_models_steps(config_file: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     from kitshot.setup import operations as setup_operations
 
+    cache = config_file.parent / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    cache_upstream_animagine(cache)
     seen: list[tuple[str, object]] = []
 
     def fake_native(*, install, report):  # type: ignore[no-untyped-def]
@@ -219,7 +232,10 @@ def test_kitshot_launch_offers_the_model_chosen_in_settings(config_file: Path, m
     assert chosen == ["realvis"]
 
 
-def test_pending_first_launch_preserves_custom_role_model(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("cached", [True, False])
+def test_pending_first_launch_preserves_custom_role_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cached: bool
+) -> None:
     from kitshot.persistence import db
     from kitshot.persistence.settings import load_settings, read_model_onboarding, set_override
     from kitshot.setup import operations
@@ -229,13 +245,32 @@ def test_pending_first_launch_preserves_custom_role_model(tmp_path: Path, monkey
     with closing(db.connect(path)) as conn:
         set_override(conn, "style.staff_model", "animagine", config)
         assert read_model_onboarding(conn).pending
+    cache = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    if cached:
+        cache_upstream_animagine(cache)
     seen: list[tuple[str, ...]] = []
     monkeypatch.setattr(operations, "prepare_native", lambda **kw: 0)
     monkeypatch.setattr(
         operations, "prepare_models", lambda *, model, **kw: seen.append(model.role_models()) or 0
     )
-    assert main(["--config", str(config), "launch"], out=io.StringIO()) == 0
-    assert seen == [("realvis", "animagine", "realvis")]
+    out = io.StringIO()
+    assert main(["--config", str(config), "launch"], out=out) == 0
+    if cached:
+        assert seen == [("realvis", "animagine", "realvis")]
+    else:
+        assert seen == []
+        assert (
+            "Review the compact model terms and confirm the download on the dashboard"
+            in out.getvalue()
+        )
+    with closing(db.connect(path)) as conn:
+        assert load_settings(conn, config).style.role_models() == (
+            "realvis",
+            "animagine",
+            "realvis",
+        )
+        assert read_model_onboarding(conn).pending
 
 
 @pytest.mark.parametrize("origin", ["new", "upgrade"])
