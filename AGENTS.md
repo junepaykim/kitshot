@@ -50,6 +50,19 @@ with parallel Worker Tasks inside each Wave. Pass the integrated Deterministic G
 before calling any Reviewer. Require Reviewer approval before advancing a Wave and
 an independent final review before the Orchestrator closes the work.
 
+## Repository-local provider approval
+
+Check Git's local configuration before dispatch. A true value from
+`git config --local --bool --get kitshot.solImplementation` records standing
+user approval for Codex GPT-6.2 Sol (`gpt-6.2-sol`) to receive scoped Kitshot
+implementation requirements, relevant code and tests. A true value from
+`git config --local --bool --get kitshot.opusReview` records standing approval
+for Claude Opus 5.6 (`claude-opus-5-6`) to review ticket requirements, scoped
+diffs and sanitized verification results. Do not ask again within these bounds.
+Inspect each handoff. Exclude saves, player records, images, credentials, local
+settings, home paths and raw logs. These grants do not extend to other models,
+repositories, commits, publishing or Personal updates. Respect later revocation.
+
 ## Environment and setup
 
 - Develop and test on WSL2/Linux with Python 3.12+ and `uv`. Run the web UI there
