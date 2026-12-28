@@ -165,6 +165,15 @@ class Kit:
     """Collar colour."""
     gloves: str | None = None
     goalkeeper: bool = False
+    game_shirt: GameShirt | None = field(default=None, compare=False, repr=False)
+    """Original FM27 template and RGB slots, available for enriched prompts."""
+
+    @property
+    def game_pattern(self) -> str | None:
+        """The source template's pattern, including patterns collapsed in the legacy kit."""
+        if self.game_shirt is None:
+            return None
+        return SHIRT_STYLES.get(self.game_shirt.style, ("mixed", (1,)))[0]
 
     def words(
         self, *, headshot: bool = False, crop: str | None = None, gesture: str | None = None
@@ -475,6 +484,80 @@ def estimated_kits(primary: Any, secondary: Any = None) -> ClubKits | None:
 # --- FM27's own kits (datasource/game_kits.py reads them from the game's database) ----------
 
 
+_FINE_SHADES = {
+    "red": "crimson",
+    "claret": "claret burgundy",
+    "white": "ivory white",
+    "black": "jet black",
+    "blue": "royal blue",
+    "sky": "sky blue",
+    "navy": "midnight navy",
+    "yellow": "bright yellow",
+    "amber": "amber gold",
+    "orange": "vivid orange",
+    "green": "emerald green",
+    "purple": "deep purple",
+    "grey": "slate grey",
+    "pink": "rose pink",
+}
+
+
+def fine_shade_name(rgb: RGB | None, canonical_colour: str) -> str:
+    """An enriched textile colour phrase, derived from RGB when available.
+
+    HSV thresholds are independent of the legacy colour buckets. Without RGB,
+    use a fixed descriptor for the canonical kit colour.
+    """
+    if rgb is None:
+        return _FINE_SHADES[canonical_colour]
+    r, g, b = (channel / 255 for channel in rgb)
+    hue, s, v = colorsys.rgb_to_hsv(r, g, b)
+    h = hue * 360
+    if v < 0.17:
+        return "jet black"
+    if v >= 0.85 and s < 0.30 and 25 <= h < 70 and r > b:
+        return "cream" if s >= 0.12 else "ivory white"
+    if s < 0.15:
+        if v >= 0.85:
+            return "bright white"
+        if v >= 0.65:
+            return "silver grey"
+        return "charcoal" if v < 0.35 else "slate grey"
+    if h < 15 or h >= 345:
+        if v < 0.50:
+            return "claret burgundy"
+        if s < 0.55 and v >= 0.75:
+            return "rose pink"
+        return "crimson" if h >= 345 or v < 0.85 else "scarlet red"
+    if h < 45:
+        if v < 0.55:
+            return "rust orange"
+        return "amber gold" if h >= 32 else "vivid orange"
+    if h < 70:
+        if v < 0.70:
+            return "mustard gold"
+        return "golden yellow" if h < 48 else "bright yellow"
+    if h < 165:
+        if v < 0.50:
+            return "forest green"
+        if s < 0.50 and v >= 0.75:
+            return "mint green"
+        return "lime green" if h < 100 else "emerald green"
+    if h < 195:
+        return "teal" if v < 0.75 else "turquoise"
+    if h < 255:
+        if v < 0.55:
+            return "midnight navy"
+        if h < 210 or (s < 0.60 and v >= 0.75):
+            return "sky blue"
+        return "royal blue"
+    if h < 290:
+        return "lavender" if s < 0.50 and v >= 0.75 else "deep purple"
+    if v < 0.55:
+        return "claret burgundy" if h >= 325 else "plum purple"
+    return "rose pink" if s < 0.60 else "magenta pink"
+
+
 def colour_name(rgb: RGB) -> str:
     """The vocabulary colour closest to one of FM27's kit colours (0-255 per channel).
 
@@ -579,11 +662,11 @@ def game_home_kit(shirt: GameShirt) -> Kit:
             words.add(COLOURS[name].words)
             others.append(name)
     if pattern == "plain":
-        return Kit(shirt=(body,), trim=others[0] if others else None)
+        return Kit(shirt=(body,), trim=others[0] if others else None, game_shirt=shirt)
     if not others:
-        return Kit(shirt=(body,))
+        return Kit(shirt=(body,), game_shirt=shirt)
     most = PATTERNS[pattern][1]
-    return Kit(shirt=(body, *others[: most - 1]), pattern=pattern)
+    return Kit(shirt=(body, *others[: most - 1]), pattern=pattern, game_shirt=shirt)
 
 
 def game_kits(home: GameShirt, keeper: GameShirt | None) -> ClubKits:
@@ -591,4 +674,4 @@ def game_kits(home: GameShirt, keeper: GameShirt | None) -> ClubKits:
     (its body) where the database gives one, else a colour unlike the home shirt's."""
     kit = game_home_kit(home)
     gk = colour_name(keeper.colours[1]) if keeper is not None else keeper_colour(kit)
-    return ClubKits(home=kit, goalkeeper=Kit(shirt=(gk,), goalkeeper=True))
+    return ClubKits(home=kit, goalkeeper=Kit(shirt=(gk,), goalkeeper=True, game_shirt=keeper))

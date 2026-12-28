@@ -112,6 +112,30 @@ def test_the_goalkeeper_wears_the_body_of_fm27s_keeper_shirt() -> None:
     assert no_keeper.goalkeeper == Kit(shirt=("green",), goalkeeper=True)  # unlike red
 
 
+@pytest.mark.parametrize(
+    ("style", "slot1", "body", "slot3", "pattern"),
+    [
+        (1, "FFFFFF", "AA0022", "121212", "plain"),
+        (24, "D02050", "202080", "2050DD", "stripes"),
+        (12, "229944", "116633", "337755", "pinstripes"),
+        (255, "EEEEEE", "AA0022", "121212", "mixed"),
+    ],
+)
+def test_game_shirt_metadata_survives_legacy_kit_conversion(
+    style: int, slot1: str, body: str, slot3: str, pattern: str
+) -> None:
+    source = shirt(style, slot1, body, slot3)
+    kits = game_kits(source, source)
+    assert kits.home.game_shirt == source
+    assert kits.goalkeeper.game_shirt == source
+    assert kits.home.game_pattern == kits.goalkeeper.game_pattern == pattern
+    assert kits.goalkeeper.pattern == "plain"
+    assert kits.goalkeeper.trim is None
+    assert kits.goalkeeper.shirt == (colour_name(rgb(body)),)
+    assert game_kits(source, None).goalkeeper.game_shirt is None
+    assert game_kits(source, None).goalkeeper.game_pattern is None
+
+
 NEW = {
     "stripes": (("navy", "claret", "blue"),
                 "vertical-striped shirt, navy blue shirt, dark red shirt, blue shirt",
