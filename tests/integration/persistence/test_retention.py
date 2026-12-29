@@ -316,3 +316,224 @@ def test_redraw_reads_bounded_upload_history_after_seeding(conn, owner):
             "SELECT identity_evidence FROM portrait_retention_owners WHERE id=?", (owner,)
         ).fetchone()[0]
         assert json.loads(evidence)["upload_seqs"] == [100002, 100000, *range(99998, 99989, -1)]
+
+
+def _hold_owner(conn, career_id, uid, *, current=True, archive=False, name=None):
+    return conn.execute(
+        "INSERT INTO portrait_retention_owners"
+        " (career_id,unique_id,current_identity,is_archive_tier,identity_evidence)"
+        " VALUES(?,?,?,?,?) RETURNING id",
+        (career_id, uid, current, archive, json.dumps({"name": name})),
+    ).fetchone()[0]
+
+
+def _held_image(conn, owner, version, *, hold=True, state="full"):
+    return conn.execute(
+        "INSERT INTO images(career_id,unique_id,retention_owner,version,reason,group_name,model,"
+        " prompt,negative_prompt,seed,created_at,master_path,apply_seq,legacy_hold,storage_state)"
+        " SELECT career_id,unique_id,id,?,'initial','a','m','p','n',0,'0','missing.png',?,?,?"
+        " FROM portrait_retention_owners WHERE id=? RETURNING id",
+        (version, version, hold, state, owner),
+    ).fetchone()[0]
+
+
+def _other_career(conn):
+    conn.execute(
+        "INSERT INTO careers(id,key,display_name,fingerprint,created_at,updated_at)"
+        " VALUES(2,'other','Other Career','y','0','0')"
+    )
+    conn.execute("UPDATE careers SET last_save_mtime=1 WHERE id=1")
+
+
+def test_held_status_disambiguation_and_sqlite_pagination(conn, owner, monkeypatch):
+    from pathlib import Path
+
+    from kitshot.persistence.retention_status import cleanup_status
+
+    _other_career(conn)
+    conn.execute("INSERT INTO clubs(career_id,club_id,name,gender) VALUES(1,8,'Club','men')")
+    conn.execute("UPDATE players SET club_id=8 WHERE career_id=1 AND unique_id=7")
+    conn.execute(
+        "INSERT INTO players(career_id,unique_id,name,ca,is_newgen,in_scope,at_my_club,"
+        " in_my_league,in_continental,academy,is_staff,staff_job,media_role)"
+        " VALUES(2,7,'Person',1,1,1,0,0,0,0,1,'manager',NULL),"
+        " (1,8,'Coach',1,0,1,0,0,0,0,1,'coach',NULL),"
+        " (1,9,'Contact',1,0,1,0,0,0,0,0,NULL,'journalist')"
+    )
+    duplicate = _hold_owner(conn, 2, 7)
+    closed = _hold_owner(conn, 1, 7, current=False, name="Former Person")
+    missing = _hold_owner(conn, 1, 10, name="Missing")
+    conn.execute("UPDATE portrait_retention_owners SET was_human_manager=1 WHERE id=?", (missing,))
+    staff = _hold_owner(conn, 1, 8)
+    media = _hold_owner(conn, 1, 9)
+    ids = {
+        person: _held_image(conn, person, 1 if person != closed else 5)
+        for person in (owner, duplicate, closed, missing, staff, media)
+    }
+    preview = _held_image(conn, owner, 2)
+    _held_image(conn, owner, 3, hold=False)
+    _held_image(conn, owner, 4, state="archived")
+    for uid in range(100, 125):
+        person = _hold_owner(conn, 2, uid, name="Other Person")
+        _held_image(conn, person, 1)
+
+    def no_io(*args, **kwargs):
+        pytest.fail("Held status accessed the filesystem")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", no_io)
+        patch.setattr(Path, "open", no_io)
+        patch.setattr("builtins.open", no_io)
+        first = cleanup_status(conn, 0, held_page=-1)
+        last = cleanup_status(conn, 0, held_page=10**100)
+        active = cleanup_status(conn, 0, held_scope="active_career", held_page=99)
+        small = cleanup_status(conn, 0, held_scope="active_career", held_page_size=2, held_page=3)
+    assert (first.held_people, first.held_versions) == (31, 32)
+    assert first.held_active_career_id == 1
+    assert (first.held_active_career_people, first.held_active_career_versions) == (5, 6)
+    assert (first.held_page, first.held_total_pages, first.held_page_size) == (1, 2, 20)
+    assert (last.held_page, len(last.held)) == (2, 11)
+    assert len({p.owner for p in first.held + last.held}) == 31
+    assert (active.held_page, active.held_total_pages, len(active.held)) == (1, 1, 5)
+    assert (active.held_people, active.held_versions) == (31, 32)
+    assert all(p.is_active_career for p in active.held)
+    assert (small.held_page, small.held_total_pages, len(small.held)) == (3, 3, 1)
+    people = {p.owner: p for p in first.held}
+    person = people[owner]
+    assert (person.name, person.unique_id, person.club_name, person.role_kind) == (
+        "Person",
+        7,
+        "Club",
+        "player",
+    )
+    assert (person.career_id, person.career_name, person.is_active_career, person.linked) == (
+        1,
+        "Career",
+        True,
+        True,
+    )
+    assert (person.versions, person.preview_image_id) == (2, preview)
+    other = people[duplicate]
+    assert (other.name, other.unique_id, other.career_id, other.career_name) == (
+        "Person",
+        7,
+        2,
+        "Other Career",
+    )
+    assert (other.is_active_career, other.linked, other.role_kind) == (False, False, "manager")
+    prior = people[closed]
+    assert (prior.name, prior.current_identity, prior.linked, prior.club_name, prior.role_kind) == (
+        "Former Person",
+        False,
+        False,
+        None,
+        None,
+    )
+    assert (people[missing].name, people[missing].linked) == ("Missing", False)
+    assert people[missing].role_kind == "manager"
+    assert people[staff].role_kind == "staff"
+    assert people[media].role_kind == "media"
+    for person in (duplicate, closed, missing, staff, media):
+        assert people[person].preview_image_id == ids[person]
+    conn.execute("UPDATE images SET legacy_hold=0 WHERE career_id=1")
+    empty = cleanup_status(conn, 0, held_scope="active_career", held_page=99)
+    assert (empty.held_page, empty.held_total_pages, empty.held) == (1, 1, ())
+
+
+@pytest.mark.parametrize("choice", ["album", "standard"])
+@pytest.mark.parametrize("scoped", [False, True])
+def test_bulk_resolution_counts_sticky_album_and_grace(conn, owner, choice, scoped, monkeypatch):
+    from kitshot.persistence.retention_owners import BulkHoldOutcome, resolve_holds_bulk
+
+    _other_career(conn)
+    album = _hold_owner(conn, 1, 8, archive=True)
+    other = _hold_owner(conn, 2, 7)
+    holds = {}
+    for person in (owner, album, other):
+        holds[person] = [_held_image(conn, person, version) for version in (1, 2)]
+        _held_image(conn, person, 3, hold=False)
+    monkeypatch.setattr("kitshot.persistence.retention.time.time", lambda: 500)
+    career_id = 1 if scoped else None
+    selected = [owner, album] if scoped else [owner, album, other]
+    with pytest.raises(RuntimeError, match="transaction"):
+        resolve_holds_bulk(conn, choice=choice, career_id=career_id)
+    with db.transaction(conn):
+        with pytest.raises(ValueError, match="choice"):
+            resolve_holds_bulk(conn, choice="invalid", career_id=career_id)
+        assert not queued(conn)
+    with db.transaction(conn, rollback=True):
+        outcome = resolve_holds_bulk(conn, choice=choice, career_id=career_id)
+        assert outcome.resolved_people == len(selected)
+    assert not queued(conn)
+    assert conn.execute("SELECT SUM(legacy_hold) FROM images").fetchone()[0] == 6
+    with db.transaction(conn):
+        outcome = resolve_holds_bulk(conn, choice=choice, career_id=career_id)
+    album_count = len(selected) if choice == "album" else 1
+    assert outcome == BulkHoldOutcome(
+        len(selected), album_count, len(selected) - album_count, 2 * len(selected)
+    )
+    expected = {
+        image_id: (
+            "archive_version" if choice == "album" or person == album else "delete_version",
+            500,
+            500 + RETENTION_GRACE_SECONDS,
+        )
+        for person in selected
+        for image_id in holds[person]
+    }
+    assert queued(conn) == expected
+    for person, ids in holds.items():
+        tier, evidence = conn.execute(
+            "SELECT is_archive_tier,identity_evidence FROM portrait_retention_owners WHERE id=?",
+            (person,),
+        ).fetchone()
+        assert bool(tier) == (person == album or (person in selected and choice == "album"))
+        if person in selected and person != album and choice == "standard":
+            assert json.loads(evidence)["legacy_standard"] == 1
+        for image_id in ids:
+            assert conn.execute(
+                "SELECT legacy_hold FROM images WHERE id=?", (image_id,)
+            ).fetchone()[0] == (person not in selected)
+    with db.transaction(conn):
+        assert resolve_holds_bulk(conn, choice=choice, career_id=career_id) == BulkHoldOutcome(
+            0, 0, 0, 0
+        )
+    assert queued(conn) == expected
+
+
+def test_bulk_resolution_wakes_once_after_commit(tmp_path):
+    from contextlib import closing
+    from threading import Event
+
+    from kitshot.persistence import retention_events
+    from kitshot.persistence.retention_owners import resolve_holds_bulk
+
+    class WakeCounter(Event):
+        count = 0
+
+        def set(self):
+            self.count += 1
+            super().set()
+
+    path = tmp_path / "retention.db"
+    event = WakeCounter()
+    with closing(db.connect(path)) as conn:
+        conn.execute(
+            "INSERT INTO careers(id,key,display_name,fingerprint,created_at,updated_at)"
+            " VALUES(1,'career','Career','x','0','0')"
+        )
+        for uid in (7, 8):
+            person = _hold_owner(conn, 1, uid)
+            _held_image(conn, person, 1)
+            _held_image(conn, person, 2, hold=False)
+        with retention_events.listen(path, event):
+            with db.transaction(conn, rollback=True):
+                resolve_holds_bulk(conn, choice="album")
+            assert event.count == 0
+            with db.transaction(conn):
+                resolve_holds_bulk(conn, choice="album")
+                assert event.count == 0
+            assert event.count == 1
+            with db.transaction(conn):
+                resolve_holds_bulk(conn, choice="album")
+            assert event.count == 1
