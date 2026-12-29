@@ -5,12 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from kitshot.core.problems import diagnose, problem_values
+from kitshot.core.settings_values import Paths
 from kitshot.datasource.snapshots import SaveVersion, copy_snapshot, find_latest_save, list_saves
 from kitshot.pipeline.sync_operation import (
     UNSUPPORTED_ADVICE,
     FolderNotSetError,
     NoSaveError,
     SaveUnreadableError,
+    no_save_message,
     sync_save,
 )
 
@@ -46,14 +49,14 @@ class WatchDecision:
     reason: str = ""
     """The code the Log page words (contracts.WATCHER_REASONS, Phase 17i)."""
     values: dict[str, Any] = field(default_factory=dict)
-    """The save's name and, once synced, when it was saved ("YYYY-MM-DD HH:MM")."""
+    """The searched folders or save name and, once synced, when it was saved."""
 
 
 class SaveWatcher:
     """Decides when the newest save in FM27's games and cloud folders is due for a sync.
 
-    Pure apart from the clock time passed in; the caller finds the newest save and asks the
-    database whether that version is already synced.
+    The caller finds the newest save and asks the database whether that version is already
+    synced. When paths are supplied, missing saves include read-only folder diagnostics.
     """
 
     def __init__(self, settle_seconds: float = SETTLE_SECONDS) -> None:
@@ -61,10 +64,22 @@ class SaveWatcher:
         self._pending: tuple[SaveVersion, float] | None = None
 
     def look(
-        self, newest: SaveVersion | None, already_synced: bool, now: float, interval: float
+        self,
+        newest: SaveVersion | None,
+        already_synced: bool,
+        now: float,
+        interval: float,
+        *,
+        paths: Paths | None = None,
     ) -> WatchDecision:
         if newest is None:
             self._pending = None
+            if paths is not None and paths.games_dir is not None:
+                detail = no_save_message(paths)
+                reason = diagnose(detail)
+                return WatchDecision(
+                    None, interval, "no save", detail, reason, problem_values(reason, detail)
+                )
             return WatchDecision(
                 None, interval, "no save", "no save in FM27's games or cloud folders yet", "no_save"
             )

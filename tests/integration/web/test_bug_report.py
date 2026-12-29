@@ -2,16 +2,25 @@
 
 import json
 import re
-from pathlib import Path
-from unittest.mock import patch
+from pathlib import Path, PureWindowsPath
+from unittest.mock import Mock, patch
 
 import pytest
 from support.web import BASE, KOREAN_WINDOWS, client_for, players_world, synced
 
 import kitshot
 from kitshot.persistence.settings import load_settings
+from kitshot.platform import fm_paths
 from kitshot.runtime import bug_report
+from kitshot.runtime.contracts import PollerStatus
 from kitshot.runtime.logging import LOG_FILE
+
+
+@pytest.fixture(autouse=True)
+def synthetic_xbox_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fm_paths, "_info_cache", {})
+    monkeypatch.setattr(fm_paths, "system_info", lambda kind, disk: fm_paths.WindowsInfo())
+
 
 URL = "/log/bug-report"
 RELAY = "https://relay.invalid/reports"
@@ -106,3 +115,56 @@ def test_no_transport_for_unconfigured_or_insecure_relay() -> None:
         for url in ("", "http://relay.invalid/reports", "https://user@relay.invalid/reports"):
             assert bug_report.send(url, b"{}") == (503, "")
         https.assert_not_called()
+
+
+def test_preview_redacts_watcher_and_sync_warning_with_cloud_diagnostics(
+    config_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path
+    monkeypatch.setattr(Path, "home", lambda: home)
+    local = home / "AppData" / "Local"
+    cloud = local / "Sports Interactive" / "Football Manager 27"
+    cloud_games = cloud / "cloud" / "games"
+    cloud_games.mkdir(parents=True)
+    wgs = local / "Packages" / "SportsInteractive.FootballManager27_x" / "SystemAppData" / "wgs"
+    container = wgs / "synthetic-user" / "synthetic-container"
+    container.mkdir(parents=True)
+    (container / "blob").write_bytes(b"SYNTHETIC_SAVE_PAYLOAD")
+    config_file.write_text(
+        config_file.read_text(encoding="utf-8").replace(
+            (home / "fm-cloud").as_posix(), cloud.as_posix()
+        ),
+        encoding="utf-8",
+    )
+    db_path = synced(config_file, players_world())
+    paths = load_settings(defaults_path=config_file).paths
+    warning = f"No save found in {paths.games_dir}, {cloud_games}. Xbox cloud containers detected."
+    windows_games = PureWindowsPath("C:/", "Users", "Synthetic User", "games")
+    windows_warning = f"No save found in {windows_games}."
+    poller = Mock()
+    poller.status.return_value = PollerStatus("no save", warning, None, "cloud_save_unnamed")
+    log = paths.data_dir / LOG_FILE
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(f"WARNING {warning}\nWARNING {windows_warning}\n", encoding="utf-8")
+    with client_for(config_file, db_path, poller=poller) as client:
+        copied = client.get("/log/report")
+        response = client.get(URL + "/preview")
+    assert copied.status_code == 200
+    assert response.status_code == 200
+    text = response.json()["report"]
+    marker = "%USERPROFILE%" if home.drive else "~"
+    cloud_display = Path(marker) / cloud.relative_to(home)
+    games_display = Path(marker) / paths.games_dir.relative_to(home)
+    cloud_games_display = cloud_display / "cloud" / "games"
+    checked = f"{games_display}, {cloud_games_display}"
+    for report_text in (text, copied.text):
+        assert f"FM27 cloud folder: {cloud_display}" in report_text
+        assert f"Save folders checked: {checked}" in report_text
+        assert "Xbox cloud saves: containers detected, save names unavailable" in report_text
+        assert f"Save watcher: no save: No save found in {checked}" in report_text
+        assert str(home) not in report_text and "Synthetic User" not in report_text
+        assert (
+            "SYNTHETIC_SAVE_PAYLOAD" not in report_text and "synthetic-container" not in report_text
+        )
+    assert f"WARNING No save found in {checked}" in text
+    assert r"WARNING No save found in %USERPROFILE%\games." in text

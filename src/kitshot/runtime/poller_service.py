@@ -14,7 +14,6 @@ from kitshot.persistence import db, publication
 from kitshot.persistence.settings import folder_not_set_message, load_settings
 from kitshot.pipeline.sync import sync_of_save
 from kitshot.pipeline.sync_operation import refresh_photos
-from kitshot.platform.fm_paths import xbox_save_names
 from kitshot.runtime.contracts import FAILED, SYNCED, PollerStatus, SyncControl
 from kitshot.runtime.logging import stamp
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS, FM_POLL_SECONDS
@@ -92,7 +91,9 @@ class PollerService:
             self._set("error", f"cannot look at {where}: {exc}", "cannot_look", error=str(exc))
             return interval
         done = sync_of_save(conn, newest.path.name, newest.mtime) if newest else None
-        decision = self._watcher.look(newest, done is not None, self._clock(), interval)
+        decision = self._watcher.look(
+            newest, done is not None, self._clock(), interval, paths=settings.paths
+        )
         if decision.due is None:
             if recovery_error is not None:
                 return decision.wait
@@ -104,12 +105,6 @@ class PollerService:
                     self._set("error", detail, "unsupported", name=name)
                 else:
                     self._set("error", detail, "unreadable", name=name, error=done["error"])
-            elif newest is None and (xbox := self._xbox_saves(settings.paths.fm_cloud_dir)):
-                detail = (
-                    f"no save Kitshot can read; the Xbox app's cloud save ({xbox}) was found:"
-                    " save the game in FM27 as Local"
-                )
-                self._set(decision.state, detail, "cloud_save", name=xbox)
             else:
                 self._set(decision.state, decision.detail, decision.reason, **decision.values)
             return decision.wait
@@ -134,11 +129,6 @@ class PollerService:
             else:
                 self._set("error", detail, "unreadable", name=name, error=status.error or "")
         return interval
-
-    @staticmethod
-    def _xbox_saves(cloud_dir: Path | None) -> str:
-        """The Xbox app's FM27 cloud saves by name, which Kitshot cannot read (FEAT-023)."""
-        return ", ".join(xbox_save_names(cloud_dir)) if cloud_dir is not None else ""
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._main, name="kitshot-poller", daemon=True)

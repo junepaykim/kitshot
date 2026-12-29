@@ -6,7 +6,8 @@ readiness, picture settings, worker state, save watcher, last sync, FM27 folders
 with warnings and the worker log, oldest first. Player and career names remain visible.
 The report uses English and redacts home paths with %USERPROFILE% on Windows or ~ on Linux.
 
-`build` is pure: the caller gathers the facts (web/routes/log.py).
+The caller gathers runtime facts (web/routes/log.py); `build` also checks which configured
+cloud save folders exist.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from kitshot.setup.hardware import Hardware
 
 if TYPE_CHECKING:
     from kitshot.persistence.photo_index import PhotoStatus
+    from kitshot.platform.fm_paths import XboxCloudStatus
 
 GROUP_NAMES = {"a": "Detailed", "b": "Standard", "c": "Light"}
 WINDOWS_HOME = "%USERPROFILE%"
@@ -93,6 +95,8 @@ class ReportFacts:
     """Home folders to hide, besides any C:\\Users\\<name>: this process's, as found."""
     photos: PhotoStatus | None = None
     """The last stored photo scan; None before the first."""
+    xbox_cloud: XboxCloudStatus | None = None
+    """Read-only Xbox package and container metadata, if inspected."""
 
 
 def redact(text: str, homes: Iterable[str] = ()) -> str:
@@ -416,6 +420,19 @@ def log_line(line: LogLine) -> str:
     return f"{line.time} {line.level.upper():<7} {line.text}"
 
 
+def _xbox_cloud(facts: ReportFacts) -> list[str]:
+    xbox = facts.xbox_cloud
+    if xbox is None or not (xbox.package_found or xbox.has_containers or xbox.save_names):
+        return []
+    if xbox.save_names:
+        summary = f"{len(xbox.save_names)} named save(s) detected"
+    elif xbox.has_containers:
+        summary = "containers detected, save names unavailable"
+    else:
+        summary = "package or install detected, no readable containers"
+    return [f"Xbox cloud saves: {summary}"]
+
+
 def build(facts: ReportFacts) -> str:
     """The report's text, the home folder hidden in every path."""
     s = facts.settings
@@ -438,6 +455,10 @@ def build(facts: ReportFacts) -> str:
         f"Data folder: {s.paths.data_dir}",
         f"FM27 folder: {s.paths.fm_user_dir or 'not set'}",
         f"FM27 install folder: {s.paths.fm_install_dir or 'not set / not found'}",
+        f"FM27 cloud folder: {s.paths.fm_cloud_dir or 'not set / not found'}",
+        "Save folders checked: "
+        + (", ".join(str(folder) for folder in s.paths.searched_save_dirs) or "none"),
+        *_xbox_cloud(facts),
         *_photos(facts.photos),
         "",
     ]

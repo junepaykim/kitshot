@@ -4,14 +4,17 @@ and the worker's log oldest first with its levels."""
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
 from kitshot.core.job_records import Job
 from kitshot.core.settings_values import Settings
 from kitshot.persistence.photo_index import PhotoStatus
+from kitshot.platform.fm_paths import XboxCloudStatus
+from kitshot.runtime import bug_report
 from kitshot.runtime.contracts import LogLine, PollerStatus, SyncStatus, WorkerStatus
+from kitshot.runtime.logging import LOG_FILE
 from kitshot.runtime.report import ReportFacts, build, log_line, redact
 from kitshot.runtime.worker_wire import status_from_json, status_to_json
 from kitshot.setup.hardware import Hardware
@@ -374,3 +377,64 @@ def test_partial_rocm_status_bounds_and_filters_untrusted_fields(settings: Setti
     assert "SDXL slicing: unavailable" in text
     assert "VAE tiling (effective detail): unavailable" in text
     assert "(default)" not in text and "(override)" not in text
+
+
+@pytest.mark.parametrize(
+    ("xbox", "summary"),
+    [
+        (XboxCloudStatus(False, False, ()), None),
+        (XboxCloudStatus(True, False, ()), "package or install detected, no readable containers"),
+        (XboxCloudStatus(True, True, ()), "containers detected, save names unavailable"),
+        (XboxCloudStatus(True, True, ("synthetic.fm",)), "1 named save(s) detected"),
+    ],
+)
+def test_cloud_diagnostics_redact_all_paths(
+    settings: Settings, tmp_path: Path, xbox: XboxCloudStatus, summary: str | None
+) -> None:
+    home = tmp_path / "synthetic-home"
+    cloud = home / "fm-cloud"
+    steam = cloud / "cloud" / "games"
+    steam.mkdir(parents=True)
+    report = facts(settings, homes=[str(home), HOME], xbox_cloud=xbox)
+    paths = replace(report.settings.paths, fm_cloud_dir=cloud, data_dir=home / "data")
+    warning = f"No save found in {paths.games_dir}, {steam}"
+    assert report.worker is not None
+    report = replace(
+        report,
+        settings=replace(report.settings, paths=paths),
+        poller=PollerStatus("no save", warning, None, "no_save"),
+        worker=replace(report.worker, log=(LogLine("09:00:00", warning, "warning"),)),
+        sync=SyncStatus(error=warning),
+    )
+    text = build(report)
+    marker = "%USERPROFILE%" if home.drive else "~"
+    cloud_display = str(Path(marker) / "fm-cloud")
+    steam_display = str(Path(marker) / "fm-cloud" / "cloud" / "games")
+    redacted_folders = (
+        r"%USERPROFILE%\Documents\Sports Interactive\Football Manager 27\games"
+        f", {steam_display}"
+    )
+    assert f"FM27 cloud folder: {cloud_display}" in text
+    assert f"Save folders checked: {redacted_folders}" in text
+    assert text.count(f"No save found in {redacted_folders}") == 3
+    assert str(home) not in text and HOME not in text
+    if summary is None:
+        assert "Xbox cloud saves:" not in text
+    else:
+        assert f"Xbox cloud saves: {summary}" in text
+    assert "synthetic.fm" not in text
+    log = paths.data_dir / LOG_FILE
+    log.parent.mkdir(parents=True)
+    log.write_text(f"WARNING {warning}\n", encoding="utf-8")
+    preview = bug_report.preview(report)
+    assert f"WARNING No save found in {redacted_folders}" in preview
+    assert str(home) not in preview and HOME not in preview
+    assert text.strip() in preview
+
+
+def test_report_without_save_folders(settings: Settings) -> None:
+    report = facts(settings)
+    paths = replace(report.settings.paths, fm_user_dir=None, fm_cloud_dir=None)
+    text = build(replace(report, settings=replace(report.settings, paths=paths)))
+    assert "FM27 cloud folder: not set / not found" in text
+    assert "Save folders checked: none" in text

@@ -19,6 +19,7 @@ from kitshot.persistence import photo_index
 from kitshot.persistence.jobs import load_career
 from kitshot.pipeline.publish import packs_root
 from kitshot.platform import platform_info
+from kitshot.platform.fm_paths import inspect_xbox_cloud
 from kitshot.runtime import bug_report, report
 from kitshot.web import live, queries
 from kitshot.web.dependencies import AppDependencies, translator_for
@@ -117,13 +118,16 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             sync=ctx.syncer.status() if ctx.syncer else None,
             homes=[str(Path.home())],
             photos=photos,
+            xbox_cloud=inspect_xbox_cloud(
+                settings.paths.fm_cloud_dir, fm_install_dir=settings.paths.fm_install_dir
+            ),
         )
 
     @router.get("/log/report", response_class=PlainTextResponse)
-    async def log_report() -> Response:
+    def log_report() -> Response:
         """The report Copy report puts on the clipboard (D11): plain text, no pictures, the
         home folder hidden."""
-        text = report.build(await run_in_threadpool(report_facts))
+        text = report.build(report_facts())
         return PlainTextResponse(text, headers={"Cache-Control": "no-store"})
 
     @router.get("/log/bug-report/preview")

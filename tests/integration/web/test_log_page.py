@@ -19,10 +19,18 @@ from support.desktop import FakeWorker, status
 from support.web import KOREAN_WINDOWS, Opener, client_for, fake_worker, synced
 
 from kitshot.persistence.settings import load_settings
+from kitshot.platform import fm_paths
 from kitshot.render import rocm_attention, rocm_probe
 from kitshot.render.rocm_diagnostics import RocmSnapshot
 from kitshot.runtime.contracts import LogLine, PollerStatus
 from kitshot.setup import model_catalog, models
+
+
+@pytest.fixture(autouse=True)
+def synthetic_xbox_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fm_paths, "_info_cache", {})
+    monkeypatch.setattr(fm_paths, "system_info", lambda kind, disk: fm_paths.WindowsInfo())
+
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
 LINES = (
@@ -418,3 +426,23 @@ def test_copy_report_uses_the_same_aggregate_provider_as_setup(
     assert checked == [*body_checks, manifest]
     assert "files on this PC [animagine · Players, Journalists]" in report.text
     assert "files missing [realvis · Staff]" in report.text
+
+
+def test_missing_save_watcher_messages_in_both_languages(config_file: Path, db_path: Path) -> None:
+    folders = "synthetic/games, synthetic/cloud/games"
+    poller = StubPoller(
+        PollerStatus(
+            "no save", f"No save found in {folders}", None, "no_save", {"folders": folders}
+        )
+    )
+    with client(config_file, db_path, poller=poller) as c:
+        assert f"No save in the folders checked ({folders}) yet." in watcher(c.get("/log").text)
+        assert f"확인한 폴더({folders})에" in watcher(c.get("/log", headers=KOREAN_WINDOWS).text)
+        poller.s = PollerStatus(
+            "no save", "Xbox cloud containers detected.", None, "cloud_save_unnamed"
+        )
+        assert "Xbox cloud save containers were detected." in watcher(c.get("/log").text)
+        ko = watcher(c.get("/log", headers=KOREAN_WINDOWS).text)
+        assert "Xbox 클라우드 세이브 컨테이너가 감지되었습니다." in ko and "로컬" in ko
+        poller.s = PollerStatus("no save", "", None, "no_save")
+        assert "No save in FM27" in watcher(c.get("/log").text)
