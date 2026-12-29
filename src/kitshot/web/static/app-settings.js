@@ -581,8 +581,12 @@ const pluginStatusReader = (() => {
     const focused = document.activeElement;
     const focusSelector = guide && ["summary", "[data-plugin-retry]", "a:not([data-plugin-retry])"]
       .find(selector => guide.querySelector(selector) === focused);
+    const retryFocused = !guide && focused && output.querySelector("[data-plugin-retry]") === focused;
     output.innerHTML = html;
-    if (!guide) return;
+    if (!guide) {
+      if (retryFocused) output.querySelector("[data-plugin-retry]")?.focus({ preventScroll: true });
+      return;
+    }
     const next = output.querySelector("[data-manager-plugin-guide]");
     if (next) {
       next.open = guide.open;
@@ -626,7 +630,7 @@ const pluginStatusReader = (() => {
     const target = host;
     const message = target.querySelector("[data-plugin-message]");
     const output = target.querySelector("[data-plugin-content]");
-    const folder = target.closest("#portrait-plugin")?.querySelector('input[name="fm_install"]');
+    const folder = target.closest("#portrait-plugin")?.querySelector('input[type="text"][name="fm_install"]');
     if (folder && folder.value !== folder.defaultValue) {
       cancel();
       settled = false;
@@ -647,6 +651,10 @@ const pluginStatusReader = (() => {
       settled = true;
       if (response.ok) {
         render(target, output, html);
+        if (output.querySelector("[data-plugin-folder-problem]")) {
+          const disclosure = target.closest("#portrait-plugin")?.querySelector("[data-plugin-folder]");
+          if (disclosure) disclosure.open = true;
+        }
         const install = folder && output.querySelector("form[data-plugin-install]");
         if (install) await previewInstall(install, folder, owner, message);
         else message.textContent = "";

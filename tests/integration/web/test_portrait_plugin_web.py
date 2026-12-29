@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field, replace
 from html import unescape
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
@@ -13,6 +14,7 @@ from support.web import KOREAN_WINDOWS, response_form_token, settings_client
 
 from kitshot.i18n import Translator
 from kitshot.setup.portrait_plugin import PluginError, PluginPreview, PluginStatus
+from kitshot.web.presentation import HtmlText, create_templates
 
 CONTROL = "/settings/advanced"
 ROUTE = "/settings/portrait-plugin"
@@ -134,11 +136,61 @@ def select_target(client, selection: Path) -> str:
 
 
 @pytest.mark.parametrize("language", ["en", "ko"])
+@pytest.mark.parametrize("standalone", [False, True])
+def test_system_status_disclosures_and_consent_markup(language, standalone):
+    tr = Translator(language)
+    template = create_templates().get_template("_portrait_plugin.html")
+    context = {
+        "t": HtmlText(tr),
+        "tr": tr,
+        "lang": language,
+        "display": SimpleNamespace(theme="light"),
+        "csrf_token": "test-token",
+        "plugin_fragment": "system",
+        "plugin_standalone": standalone,
+        "plugin_selection": "",
+        "plugin_checked_at": "12:34:56",
+        "plugin_return": CONTROL,
+    }
+    healthy = PluginStatus(
+        root=Path("example-fm27"),
+        source="auto",
+        build=AFFECTED,
+        storefront="steam",
+        loader="ready",
+        plugin="current",
+        installed_version="1.1.0",
+        reasons=("game_running",),
+        scope="example-scope",
+        auto_update=True,
+    )
+    markup = template.render(**context, plugin_status=healthy)
+    assert markup.count("data-plugin-retry") == 1
+    assert 'role="status" class="muted small plugin-notice"' in markup
+    assert '<details class="plugin-details">' in markup
+    assert 'class="plugin-details" open' not in markup
+    assert 'role="switch" aria-checked="true"' in markup
+    assert 'name="local_action" value="disable"' in markup
+    assert 'name="csrf_token" value="test-token"' in markup
+    assert ".Kitshot.ManagerPortrait.*.stage.tmp" in markup
+    assert ".Kitshot.ManagerPortrait.*.old.tmp" in markup
+    missing = replace(healthy, root=None, reasons=("root_missing",), scope="")
+    markup = template.render(**context, plugin_status=missing)
+    assert "data-plugin-folder-problem" in markup
+    assert '<details class="plugin-details" open>' in markup
+    if standalone:
+        assert "data-plugin-folder open" in markup
+    else:
+        assert "data-plugin-folder open" not in markup
+
+
+@pytest.mark.parametrize("language", ["en", "ko"])
 @pytest.mark.parametrize(
     ("loader", "plugin_state", "reasons", "actions", "guide"),
     [
         ("ready", "absent", (), ("install",), False),
         ("ready", "current", (), ("uninstall",), False),
+        ("ready", "current", ("game_running",), (), False),
         ("ready", "update_available", (), ("update", "uninstall"), False),
         ("absent", "absent", ("loader_absent",), (), True),
         ("disabled", "owned", ("loader_disabled", "build_untested"), ("uninstall",), False),
@@ -169,6 +221,16 @@ def test_status_is_localized(
         fragment = client.get(ROUTE + "/status", headers={"X-Kitshot-Fragment": "1"})
         assert ("data-plugin-install" in fragment.text) == (actions == ("install",))
         assert plugin.plans == {}
+        assert shell.count("data-plugin-retry") == 1
+        assert "data-plugin-folder open" in shell
+        assert page.count("data-plugin-retry") == fragment.text.count("data-plugin-retry") == 1
+        for markup in (page, fragment.text):
+            assert 'class="plugin-status-head"' in markup
+            assert ('class="plugin-details" open' in markup) == bool(
+                any(reason != "game_running" for reason in reasons) or loader != "ready"
+            )
+            if reasons == ("game_running",):
+                assert 'role="status" class="muted small plugin-notice"' in markup
     t = Translator(language)
     result = page.split('role="status"', 1)[1].split("</div>", 1)[0]
     checked_time = re.search(r"\d{2}:\d{2}:\d{2}", result)[0]
@@ -701,6 +763,9 @@ def test_portrait_plugin_scoped_consent_and_explicit_retry(
             status = client.get(ROUTE + "/status", headers={"X-Kitshot-Recheck": "1"})
             assert response_form_token(status) == client.headers["X-CSRF-Token"]
             assert f'name="local_action" value="{name}"' in status.text
+            assert 'role="switch"' in status.text
+            assert ".Kitshot.ManagerPortrait.*.stage.tmp" in status.text
+            assert ".Kitshot.ManagerPortrait.*.old.tmp" in status.text
             scope = re.search(r'name="scope" value="([^"]+)"', status.text)[1]
             return {"scope": scope, "local_action": name}
 

@@ -191,17 +191,24 @@
 {% endif %}
 
 {# --- System: folders, this run, and how Kitshot runs --------------------------------- #}
-{# FM27's folders across the page, About this run under them; then the settings, the database IDs
-   folded at the bottom (Phase 17k). #}
+{# Everyday settings first, then integration, storage and diagnostics. #}
 {% if not panel or panel == "system" %}
 <section class="tab-panel" id="tab-system" data-tab-panel="system">
   <h2 class="tab-title">{{ t("settings.tab.system") }}</h2>
+  <form method="post" action="/settings" class="settings" data-autosave>{{ form_head("system") }}
+    {% for section, title, note, fds in tabs.system if section != "database_ids" %}
+      {{ section_box(section, title, note, fds) }}
+    {% endfor %}
+    {{ save_button() }}
+  </form>
   {% include "_settings_folder.html" %}
   {% with plugin_controls=true %}{% include "_portrait_plugin.html" %}{% endwith %}
 
+  <div data-part="storage">{% include "_storage.html" %}</div>
+  {% include "_portrait_storage.html" %}
   <div class="card" id="about">
     <h2>{{ t("settings.info.title") }}</h2>
-    <table class="kv">
+    <table class="kv diagnostic-summary">
       <tbody>
       {% if info.worker %}
       <tr><th>{{ t("settings.info.model") }}</th><td>{{ t("settings.info.model_loaded" if info.worker.models_loaded else "settings.info.model_not_loaded") }}</td></tr>
@@ -217,19 +224,13 @@
     </table>
     {% if update %}<form method="post" action="/update/check" class="buttons"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="/settings/advanced#about"><button data-busy="{{ tr('side.checking') }}">{{ t("settings.info.update_check") }}</button></form>{% endif %}
   </div>
-  <div data-part="storage">{% include "_storage.html" %}</div>
-  {% include "_portrait_storage.html" %}
   <form method="post" action="/settings" class="settings" data-autosave>{{ form_head("system") }}
-    {% for section, title, note, fds in tabs.system %}
-      {% if section == "database_ids" %}
-        {% set ids = namespace(bad=false) %}{% for fd in fds %}{% if fd.key in errors %}{% set ids.bad = true %}{% endif %}{% endfor %}
-        <details class="fold-card" id="section-database_ids"{% if ids.bad %} open{% endif %}>
-          <summary>{{ title }}</summary>
-          {% for fd in fds %}{{ field(fd, errors) }}{% endfor %}
-        </details>
-      {% else %}
-        {{ section_box(section, title, note, fds) }}
-      {% endif %}
+    {% for section, title, note, fds in tabs.system if section == "database_ids" %}
+      {% set ids = namespace(bad=false) %}{% for fd in fds %}{% if fd.key in errors %}{% set ids.bad = true %}{% endif %}{% endfor %}
+      <details class="fold-card" id="section-database_ids"{% if ids.bad %} open{% endif %}>
+        <summary>{{ title }}</summary>
+        {% for fd in fds %}{{ field(fd, errors) }}{% endfor %}
+      </details>
     {% endfor %}
     {{ save_button() }}
   </form>
