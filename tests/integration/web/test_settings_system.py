@@ -17,6 +17,7 @@ from support.web import KOREAN_WINDOWS, Opener, settings_client
 from kitshot.i18n import Translator
 from kitshot.persistence.db import CONVERTED_SETTINGS
 from kitshot.persistence.settings import load_defaults, load_settings
+from kitshot.setup.models import HubCache
 from kitshot.web.forms import KEY_SECTIONS, describe_key, settings_sections, settings_tabs
 
 MOVED = (
@@ -30,7 +31,7 @@ MOVED = (
 
 @pytest.fixture
 def client(config_file: Path) -> Iterator[TestClient]:
-    c = settings_client(config_file)
+    c = settings_client(config_file, model_cache=lambda: HubCache(config_file.parent / "hub"))
     yield c
     c.close()
 
@@ -75,7 +76,7 @@ def test_moved_settings_keep_their_keys_and_are_shown_where_they_belong() -> Non
     assert set(KEY_SECTIONS) <= set(defaults) and not set(MOVED) & set(CONVERTED_SETTINGS)
     # The database IDs are the last section of System, in the defaults file's order.
     system = [section for section, *_ in tabs["system"]]
-    assert system[-1] == "database_ids" and "notifications" not in system
+    assert system == ["display", "schedule", "updates", "database_ids"]
     ids = [f.key for section, _, _, fs in tabs["system"] if section == "database_ids" for f in fs]
     assert ids == ["eligibility.continental_competition_ids", "newgen.fallback_min_unique_id"]
     # A history line still names the setting by its own section.
@@ -154,7 +155,20 @@ def test_the_folders_card_spans_the_page_with_no_change_button(
     system = panel(page, "system")
     # Across the page, above About this run; no longer beside it in a row of cards.
     assert 'class="cards"' not in system
-    assert system.index('id="folders"') < system.index('id="about"') < system.index("data-autosave")
+    anchors = (
+        "section-display",
+        "section-schedule",
+        "section-updates",
+        "folders",
+        "portrait-plugin",
+        "storage",
+        "portrait-storage",
+        "about",
+        "section-database_ids",
+    )
+    positions = [system.index(f'id="{anchor}"') for anchor in anchors]
+    assert positions == sorted(positions)
+    assert system.count("data-autosave") == 2
     card = re.search(r'<div class="card" id="folders" data-notes>.*?</form>', system, re.DOTALL)[0]
     assert "Change" not in card and "<button>Change</button>" not in page
     # A typed folder applies on Enter or when the box is left; without the script, a button.
@@ -163,7 +177,10 @@ def test_the_folders_card_spans_the_page_with_no_change_button(
     assert "<noscript><button>Use this folder</button></noscript>" in card
     # The path whole, where it came from beside it, never split.
     fm = load_settings(defaults_path=config_file).paths.fm_user_dir
-    assert f'<span class="path">{fm}</span> <span class="muted small origin">from ' in card
+    assert card.count(str(fm)) == 1
+    assert f'value="{fm}"' in card
+    assert "Set in config file</span>" in card
+    assert f'title="{config_file}"' in card
 
 
 def test_a_folder_not_set_and_where_one_came_from_in_korean(config_file: Path) -> None:
@@ -173,14 +190,10 @@ def test_a_folder_not_set_and_where_one_came_from_in_korean(config_file: Path) -
     config_file.write_text(text.replace(install[0], 'fm_install_dir = ""'), encoding="utf-8")
     with settings_client(config_file) as c:
         page = c.get("/settings/advanced").text
-        assert (
-            '<th>Install</th><td><span class="muted small origin">'
-            "not set, and not found on this PC</span>" in page
-        )
+        assert "not set, and not found on this PC</span>" in page
         korean = c.get("/settings/advanced", headers=KOREAN_WINDOWS).text
         assert re.search(
-            r'<th>세이브와 그래픽</th><td><span class="path">[^<]+</span> '
-            r'<span class="muted small origin">\S+에서 지정</span>',
+            r'<span class="muted small origin" title="[^"]+">설정 파일에서 지정</span>',
             korean,
         )
         assert "지정되지 않았고 이 PC에서도 찾지 못함" in korean and "바꾸기" not in korean
@@ -263,7 +276,9 @@ def test_the_group_ticks_and_the_scope_take_one_line_with_their_default(
 
 def test_the_database_ids_are_folded_at_the_bottom_of_system(client: TestClient) -> None:
     page = client.get("/settings/advanced").text
-    form = settings_form(panel(page, "system"))
+    form = panel(page, "system").rsplit(
+        '<form method="post" action="/settings" class="settings"', 1
+    )[1]
     fold = re.search(
         r'<details class="fold-card" id="section-database_ids">\s*<summary>([^<]*)</summary>(.*?)</details>',
         form,

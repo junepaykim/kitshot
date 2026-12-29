@@ -66,7 +66,7 @@ from kitshot.web.settings_view import (
     remembered_level,
     tier_summary,
 )
-from kitshot.web.storage_view import storage_view
+from kitshot.web.storage_view import folder_origin, storage_view
 
 OTHER_TABLES = tuple(name for name in TABLES if name not in PLAYER_TABLES)
 """Staff and media: the second age table, below the players' (Phase 17l)."""
@@ -154,22 +154,25 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         return note
 
     def folder_row(name: str, current: Any, t: Translator) -> dict[str, str]:
-        """One of FM27's folders and where it came from, said apart so the path is not cut
-        (Phase 17k): found on this PC, from config/local.toml, or not set."""
+        """Present the folder and its concise origin, keeping source detail in a tooltip."""
         key = f"paths.fm_{name}_dir"
         path = getattr(current.paths, f"fm_{name}_dir")
         origin = current.paths.origins.get(key)
         if path is None:
             said = t("settings.folders.none")
-        elif origin == FOUND:
-            said = t("settings.folders.found")
         else:
-            said = t("settings.folders.from", file=origin) if origin else ""
-        return {"name": name, "path": str(path) if path is not None else "", "origin": said}
+            said = folder_origin(origin, t)
+        return {
+            "name": name,
+            "path": str(path) if path is not None else "",
+            "origin": said,
+            "source": origin if path and origin != FOUND else "",
+        }
 
     def folders_of(request: Request, current: Any, t: Translator) -> dict[str, Any]:
         return {
-            "rows": [folder_row(name, current, t) for name in ("user", "install")],
+            "user": folder_row("user", current, t),
+            "install": folder_row("install", current, t),
             "user_missing": current.paths.fm_user_dir is None,
             "not_set": folder_not_set_message(),
             "value": request.query_params.get("folder") or current.paths.fm_user_dir or "",
@@ -383,6 +386,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 folders=folders_of(request, current, t),
                 plugin_available=ctx.portrait_plugin is not None,
                 plugin_selection=selected or "",
+                plugin_folder_missing=current.paths.fm_install_dir is None,
                 plugin_browse=ctx.browse is not None,
             )
         return data

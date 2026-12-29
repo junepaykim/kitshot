@@ -74,6 +74,19 @@ def test_only_opened_providers_run(config_file: Path, monkeypatch: pytest.Monkey
                 assert calls == {"storage_view": 1, "cleanup_status": 1}
                 plugin.status.assert_not_called()
                 assert 'href="/settings/portrait-plugin/status" data-plugin-retry' in response.text
+                assert response.text.count("data-autosave") == 2
+                anchors = (
+                    "section-display",
+                    "section-schedule",
+                    "section-updates",
+                    "folders",
+                    "portrait-plugin",
+                    "portrait-storage",
+                    "about",
+                    "section-database_ids",
+                )
+                positions = [response.text.index(f'id="{anchor}"') for anchor in anchors]
+                assert positions == sorted(positions)
                 assert client.get("/settings/portrait-plugin/status").status_code == 503
                 plugin.status.assert_called_once()
             else:
@@ -103,7 +116,7 @@ def test_panel_matches_fallback_after_save(config_file: Path, lang: str) -> None
             assert "≈ CA" not in unescape(response.text)
             assert "≈ PA" not in unescape(response.text)
             assert 'name="csrf_token" value=""' not in response.text
-        assert page.count('value="apply-some"') == 5
+        assert page.count('value="apply-some"') == 6
         assert 'data-role-model-target="staff.enabled" hidden' not in section(page, "quality")
 
 

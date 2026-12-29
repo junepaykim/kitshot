@@ -25,14 +25,16 @@ from support.portrait_io import portrait_io
 from support.web import KOREAN_WINDOWS, MINE, client_for, synced
 
 from kitshot.core.retention import RETENTION_GRACE_SECONDS
+from kitshot.i18n import Translator
 from kitshot.persistence import db, publication, retention_backfill
 from kitshot.persistence.retention import reconcile_retention, stamp_image
 from kitshot.persistence.retention_owners import ensure_owner, promote_owner
-from kitshot.persistence.retention_status import cleanup_status
+from kitshot.persistence.retention_status import CleanupStatus, cleanup_status
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.retention_cleanup import run_due_batch
 from kitshot.runtime import retention_service
 from kitshot.runtime.retention_service import RetentionService
+from kitshot.web.presentation import HtmlText, create_templates
 
 ADVANCED = "/settings/advanced"
 RIVAL_PLAYER = 2002
@@ -105,7 +107,7 @@ def card(page: str) -> str:
 
 
 def count(part: str, name: str) -> str:
-    found = re.search(rf'data-count="{name}">(.*?)</td>', part, re.DOTALL)
+    found = re.search(rf'data-count="{name}">(.*?)</dd>', part, re.DOTALL)
     assert found is not None
     return re.sub(r"<[^>]+>|\s+", " ", found[1]).strip()
 
@@ -117,6 +119,48 @@ def message(response) -> tuple[str, str]:
     return kind, location.split(f"{kind}=", 1)[1].split("#", 1)[0]
 
 
+@pytest.mark.parametrize("due", [0, 1])
+def test_portrait_history_summary_markup(due: int) -> None:
+    t = Translator("en")
+    status = CleanupStatus(
+        waiting=2,
+        due=due,
+        working=0,
+        to_archive=1,
+        to_delete=0,
+        next_at=1_893_456_000,
+        errors=1,
+        parked=0,
+        archived_versions=0,
+        deleted_versions=0,
+        freed_bytes=0,
+        archive_bytes=0,
+        held_versions=0,
+        held_people=0,
+        held=(),
+        backfill_pass="done",
+        backfill_step=0,
+        backfill_percent=100,
+    )
+    markup = (
+        create_templates()
+        .get_template("_portrait_storage.html")
+        .render(
+            t=HtmlText(t),
+            tr=t,
+            portrait_storage=status,
+            csrf_token="test-token",
+        )
+    )
+    for key in ("waiting", "due", "plan", "done", "saved", "problems"):
+        assert f'data-count="{key}"' in markup
+    assert count(markup, "due") == str(due)
+    assert 'class="info"' in markup
+    assert 'class="portrait-cleanup"' in markup
+    assert bool(re.search(r'<button data-busy="[^"]+" disabled', markup)) == (due == 0)
+    assert 'action="/storage/portraits/retry"' in markup
+
+
 def test_card_counts_come_from_the_queue_and_counters_without_picture_io(
     album: History, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -126,6 +170,8 @@ def test_card_counts_come_from_the_queue_and_counters_without_picture_io(
     assert [c for c in calls if "/thumb-cache" not in c[1].as_posix()] == []
     part = card(page.text)
     assert "Portrait history" in part
+    assert 'class="info"' in part and 'class="portrait-cleanup"' in part
+    assert not re.search(r'<button data-busy="[^"]+" disabled', part)
     assert count(part, "due") == "1"
     assert count(part, "plan") == "1 to archive · 0 to delete"
     assert count(part, "done") == "0 archived · 0 deleted"
@@ -218,6 +264,9 @@ def test_clean_up_now_reports_the_next_grace_end_and_a_missing_service(
         "UPDATE portrait_cleanup SET scheduled_at=? WHERE image_id=?",
         (int(time.time()) + 3 * 86400, standard.ids[0]),
     )
+    part = card(standard.client.get(ADVANCED).text)
+    assert count(part, "due") == "0"
+    assert re.search(r'<button data-busy="[^"]+" disabled', part)
     event = threading.Event()
     from kitshot.persistence import retention_events
 
