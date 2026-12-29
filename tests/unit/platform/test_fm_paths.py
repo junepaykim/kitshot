@@ -271,3 +271,23 @@ def test_powershell_package_lines_are_read() -> None:
     info = parse_powershell_info(text, ["F:\\"])
     assert info.packages == ((PACKAGE, rf"F:\게임\{TITLE}\Content"),)
     assert info.steam_path == "c:/program files (x86)/steam"
+
+
+@pytest.mark.parametrize(
+    "full_name,expected",
+    [
+        (PACKAGE, "SportsInteractive.FootballManager27_8wekyb3d8bbwe"),
+        ("SEGA.Codename_27.1.2.3_arm64_en-US_8wekyb3d8bbwe", "SEGA.Codename_8wekyb3d8bbwe"),
+        ("FM27_1.0.0.0_neutral__abc", "FM27_abc"),
+        ("SEGA.FM27_1.0.0.0_neutral_~_abc", "SEGA.FM27_abc"),
+        ("", None),
+        ("SEGA.Codename_8wekyb3d8bbwe", None),
+        ("SEGA.Codename_bad_x64__abc", None),
+        ("SEGA.Codename_1.0.0.0_bad__abc", None),
+        ("SEGA.Codename_1.0.0.0_x64__", None),
+        ("_1.0.0.0_x64__abc", None),
+        ("../Name_1.0.0.0_x64__abc", None),
+    ],
+)
+def test_package_family_name(full_name: str, expected: str | None) -> None:
+    assert fm_paths.package_family_name(full_name) == expected

@@ -525,3 +525,159 @@ def test_detection_is_cached_and_a_missing_folder_is_looked_for_again(
         assert len(calls) == 2
     finally:
         fm_paths.forget()
+
+
+@pytest.fixture
+def synthetic_xbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    monkeypatch.setattr(fm_paths.platform_info, "current", lambda: "linux")
+    monkeypatch.setattr(fm_paths, "_info_cache", {})
+    monkeypatch.setattr(fm_paths, "system_info", lambda kind, disk: WindowsInfo())
+    return tmp_path.joinpath(*FM)
+
+
+def _wgs(cloud: Path, family: str) -> Path:
+    return cloud.parents[1] / "Packages" / family / "SystemAppData" / "wgs"
+
+
+@pytest.mark.parametrize("identity", ["SEGA.Codename", "SEGA.FM27"])
+def test_xbox_registered_package_resolves_opaque_family(
+    synthetic_xbox: Path, monkeypatch: pytest.MonkeyPatch, identity: str
+) -> None:
+    publisher = "8wekyb3d8bbwe"
+    full_name = f"{identity}_1.0.0.0_x64__{publisher}"
+    info = WindowsInfo(packages=((full_name, r"F:\XboxGames\Football Manager 27\Content"),))
+    monkeypatch.setattr(fm_paths, "system_info", lambda kind, disk: info)
+    user = _wgs(synthetic_xbox, f"{identity}_{publisher}") / "user"
+    user.mkdir(parents=True)
+    (user / "containers.index").write_bytes(b"\x01\x02")
+    assert fm_paths.inspect_xbox_cloud(synthetic_xbox) == fm_paths.XboxCloudStatus(True, True, ())
+    assert fm_paths.inspect_xbox_cloud(None, packages=info.packages) == fm_paths.XboxCloudStatus(
+        True, False, ()
+    )
+
+
+@pytest.mark.parametrize(
+    "identity,expected",
+    [
+        ("SportsInteractive.FootballManager27", True),
+        ("SportsInteractive.Football.Manager.27", True),
+        ("SportsInteractive_Football_Manager_27", True),
+        ("Sports Interactive Football Manager 27", True),
+        ("SEGA.FM27", True),
+        ("SportsInteractiveFM27", True),
+        ("SEGA.FM26", False),
+        ("SEGA.FM270", False),
+        ("SportsInteractive.FootballManager27Editor", False),
+        ("SportsInteractive.FootballManager27.Touch", False),
+        ("SEGA.FM27_Console", False),
+        ("SEGA.FM27.Demo", False),
+        ("SEGA.FM27Beta", False),
+        ("UnrelatedFootballManager27", False),
+        ("SEGA.FM27Backup", False),
+    ],
+)
+def test_xbox_fallback_package_names(synthetic_xbox: Path, identity: str, expected: bool) -> None:
+    user = _wgs(synthetic_xbox, f"{identity}_publisher") / "user"
+    user.mkdir(parents=True)
+    (user / "containers.index").write_bytes(b"\x01\x02")
+    assert fm_paths.inspect_xbox_cloud(synthetic_xbox, packages=()) == fm_paths.XboxCloudStatus(
+        expected, expected, ()
+    )
+
+
+@pytest.mark.parametrize(
+    "entries,active",
+    [
+        ([], False),
+        (["user/t/ignored"], False),
+        (["t/ignored"], False),
+        (["user/empty/"], False),
+        (["user/container/t/"], False),
+        (["user/containers.index/"], False),
+        (["user/blob"], True),
+        (["user/container/blob"], True),
+        (["user/containers.index"], True),
+    ],
+)
+def test_xbox_container_presence(synthetic_xbox: Path, entries: list[str], active: bool) -> None:
+    wgs = _wgs(synthetic_xbox, "SEGA.FM27_publisher")
+    (wgs / "user").mkdir(parents=True)
+    for entry in entries:
+        path = wgs / entry
+        if entry.endswith("/"):
+            path.mkdir(parents=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"\x01\x02")
+    assert fm_paths.inspect_xbox_cloud(synthetic_xbox, packages=()) == fm_paths.XboxCloudStatus(
+        True, active, ()
+    )
+
+
+def test_xbox_names_wrapper_and_unreadable_wgs(
+    synthetic_xbox: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wgs = _wgs(synthetic_xbox, "SEGA.FM27_publisher")
+    user = wgs / "user"
+    user.mkdir(parents=True)
+    index = user / "containers.index"
+    index.write_bytes("\0Zulu.fm\0Alpha.fm\0Last Save Overwrite Backup.fm\0".encode("utf-16-le"))
+    blob = user / "container" / "blob"
+    blob.parent.mkdir()
+    blob.write_bytes("\0Ignored.fm\0".encode("utf-16-le"))
+    assert fm_paths.xbox_save_names(synthetic_xbox) == ["Alpha.fm", "Zulu.fm"]
+    list_dir = fm_paths.RealDisk.list_dir
+
+    def inaccessible(self: fm_paths.RealDisk, path: PurePath) -> list[str]:
+        return [] if path == wgs else list_dir(self, path)
+
+    monkeypatch.setattr(fm_paths.RealDisk, "list_dir", inaccessible)
+    assert fm_paths.inspect_xbox_cloud(synthetic_xbox, packages=()) == fm_paths.XboxCloudStatus(
+        True, False, ()
+    )
+
+
+@pytest.mark.parametrize(
+    "relative,expected",
+    [
+        ("XboxGames/Football Manager 27/Content", True),
+        ("XboxGames/Football Manager 27", True),
+        ("WindowsApps/SEGA.FM27_1.0.0.0_x64__publisher", True),
+        ("XboxGames/Football Manager 26/Content", False),
+        ("XboxGames/Football Manager 27 Editor/Content", False),
+        ("XboxGames backup/Football Manager 27/Content", False),
+        ("Steam/Football Manager 27", False),
+    ],
+)
+def test_xbox_install_hint(synthetic_xbox: Path, relative: str, expected: bool) -> None:
+    install = synthetic_xbox.parents[1] / relative
+    assert fm_paths.inspect_xbox_cloud(None, packages=(), fm_install_dir=install) == (
+        fm_paths.XboxCloudStatus(expected, False, ())
+    )
+
+
+def test_xbox_empty_index_and_missing_wgs(synthetic_xbox: Path) -> None:
+    wgs = _wgs(synthetic_xbox, "SEGA.FM27_publisher")
+    wgs.parents[1].mkdir(parents=True)
+    expected = fm_paths.XboxCloudStatus(True, False, ())
+    assert fm_paths.inspect_xbox_cloud(synthetic_xbox, packages=()) == expected
+    user = wgs / "user"
+    user.mkdir(parents=True)
+    (user / "containers.index").touch()
+    assert fm_paths.inspect_xbox_cloud(synthetic_xbox, packages=()) == expected
+
+
+def test_xbox_custom_library_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fm_paths.platform_info, "current", lambda: "wsl")
+    monkeypatch.setattr(fm_paths, "_info_cache", {})
+    monkeypatch.setattr(fm_paths, "system_info", lambda kind, disk: WindowsInfo(drives=("F:\\",)))
+
+    def read_bytes(self: fm_paths.RealDisk, path: PurePath, limit: int) -> bytes | None:
+        assert path == PurePosixPath("/mnt/f/.GamingRoot")
+        return b"RGBX\0\0\0\0" + "CustomLibrary\0".encode("utf-16-le")
+
+    monkeypatch.setattr(fm_paths.RealDisk, "read_bytes", read_bytes)
+    install = Path("/mnt/f/CustomLibrary/Football Manager 27/Content")
+    assert fm_paths.inspect_xbox_cloud(None, fm_install_dir=install) == fm_paths.XboxCloudStatus(
+        True, False, ()
+    )

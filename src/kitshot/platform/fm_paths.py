@@ -63,9 +63,17 @@ _FM27_TITLE = re.compile(r"\bfootball manager (?:20)?27\b", re.IGNORECASE)
 _NOT_THE_GAME = re.compile(r"\b(?:editor|touch|console|demo|beta)\b", re.IGNORECASE)
 _WINDOWS_ACCOUNTS = frozenset({"all users", "default", "default user", "public", "defaultapppool"})
 _SAVE_BACKUP_PREFIX = "last save overwrite backup"
-_XBOX_PACKAGE = re.compile(r"football_?manager_?(?:20)?27(?![0-9])", re.IGNORECASE)
-"""An Xbox app package folder's name for FM27 (`SportsInteractive.FootballManager27_<id>`, as
-the earlier editions' are named; not seen with FM27 yet)."""
+_XBOX_PACKAGE = re.compile(
+    r"(?:(?:sports[._ ]*interactive|sega)[._ ]*)?"
+    r"(?:football[._ ]*manager|fm)[._ ]*(?:20)?27",
+    re.IGNORECASE,
+)
+"""Known FM27 package identities, without the version or publisher suffix."""
+_PACKAGE_FULL_NAME = re.compile(
+    r"([A-Za-z0-9.-]+)_[0-9]+(?:\.[0-9]+){3}_"
+    r"(?:x86|x64|arm|arm64|neutral|x86a64)_(?:[A-Za-z0-9.-]*|~)_([A-Za-z0-9]+)",
+    re.IGNORECASE,
+)
 _XBOX_INDEX = "containers.index"
 _XBOX_INDEX_LIMIT = 4 * 1024 * 1024
 _UTF16_SAVE_NAME = re.compile(
@@ -225,7 +233,7 @@ POWERSHELL_QUERY = (
     "'steam='+(Get-ItemProperty 'HKCU:\\Software\\Valve\\Steam').SteamPath;"
     "foreach($k in Get-ChildItem 'HKCU:\\" + XBOX_PACKAGES_KEY + "'){"
     "$r=$k.GetValue('PackageRootFolder');"
-    "if($r -and ($k.PSChildName+'|'+$r) -match 'football.?manager'){"
+    "if($r -and ($k.PSChildName+'|'+$r) -match 'football[._ ]*manager|fm[._ ]*(20)?27'){"
     "'package='+$k.PSChildName+'|'+$r}}"
 )
 """Asked of Windows's PowerShell from WSL: one `key=value` line each, in UTF-8 whatever the
@@ -493,40 +501,126 @@ def _utf16_save_names(data: bytes) -> list[str]:
     return [n for n in names if n and not n.lower().startswith(_SAVE_BACKUP_PREFIX)]
 
 
-def xbox_save_names(cloud_dir: Path) -> list[str]:
-    """The FM27 saves the Xbox app (PC Game Pass) keeps in its own cloud-synced containers,
-    by name, sorted; [] when there are none or they cannot be read.
+def package_family_name(package_full_name: str) -> str | None:
+    """The AppModel package's Local AppData folder name, without version or architecture."""
+    match = _PACKAGE_FULL_NAME.fullmatch(package_full_name)
+    if match is None:
+        return None
+    name, publisher = match.groups()
+    return f"{name}_{publisher}"
 
-    Kitshot does not read these (FEAT-023): it names them so the user can be told to save
-    the game locally. `cloud_dir` is FM27's folder in Local AppData, as
-    `paths.fm_cloud_dir`; the containers are in `<Local AppData>/Packages/<FM27's
-    package>/SystemAppData/wgs/<user>/`. Only looked at, never written.
-    """
-    if len(cloud_dir.parts) < 3 or cloud_dir.parent.name.casefold() != FM_SUBPATH[0].casefold():
-        return []
-    packages = cloud_dir.parent.parent / "Packages"
+
+@dataclass(frozen=True, slots=True)
+class XboxCloudStatus:
+    package_found: bool
+    has_containers: bool
+    save_names: tuple[str, ...]
+
+
+def _xbox_install_matches(install: Path, kind: Kind, info: WindowsInfo, disk: RealDisk) -> bool:
+    """Recognize a configured Xbox install by its library or WindowsApps location."""
+    game = install.parent if install.name.casefold() == "content" else install
+    library = game.parent
+    if _XBOX_PACKAGE.fullmatch(game.name):
+        if library.name.casefold() == "xboxgames":
+            return True
+        if any(
+            _comparison_path(library) == _comparison_path(folder)
+            for folder in xbox_library_folders(kind, info, disk)
+        ):
+            return True
+    return (
+        library.name.casefold() == "windowsapps"
+        and package_family_name(game.name) is not None
+        and is_fm27_package(game.name, "")
+    )
+
+
+def _inspect_wgs(wgs: Path, disk: RealDisk) -> tuple[bool, set[str]]:
+    """Inspect container metadata and directory entries, without opening save blobs."""
+    active = False
     names: set[str] = set()
-    try:
-        package_names = os.listdir(packages)
-    except OSError:
-        return []
-    for package in package_names:
-        if not _XBOX_PACKAGE.search(package):
+    for user in disk.list_dir(wgs):
+        if user.casefold() == "t":
             continue
-        wgs = packages / package / "SystemAppData" / "wgs"
-        try:
-            users = os.listdir(wgs)
-        except OSError:
-            continue
-        for user in users:
-            index = wgs / user / _XBOX_INDEX
+        folder = wgs / user
+        for entry in disk.list_dir(folder):
+            if entry.casefold() == "t":
+                continue
+            path = folder / entry
             try:
-                with index.open("rb") as stream:
-                    data = stream.read(_XBOX_INDEX_LIMIT)
+                if path.is_dir():
+                    active |= any(child.casefold() != "t" for child in disk.list_dir(path))
+                elif path.is_file():
+                    active |= path.stat().st_size > 0
+                    if entry.casefold() == _XBOX_INDEX:
+                        data = disk.read_bytes(path, _XBOX_INDEX_LIMIT)
+                        if data:
+                            names.update(_utf16_save_names(data))
+                            active = True
             except OSError:
                 continue
-            names.update(_utf16_save_names(data))
-    return sorted(names, key=str.casefold)
+    return active, names
+
+
+def inspect_xbox_cloud(
+    cloud_dir: Path | None,
+    *,
+    packages: Sequence[tuple[str, str]] | None = None,
+    fm_install_dir: Path | None = None,
+) -> XboxCloudStatus:
+    """Report FM27's Xbox package and WGS metadata through read-only inspection.
+
+    Explicit packages supply AppModel registrations for synthetic or offline inspection.
+    Otherwise reuse the Windows information cached by folder discovery.
+    """
+    kind = platform_info.current()
+    disk = RealDisk()
+    if packages is None:
+        with _cache_lock:
+            if kind not in _info_cache:
+                _info_cache[kind] = system_info(kind, disk)
+            info = _info_cache[kind]
+    else:
+        info = WindowsInfo(packages=tuple(packages))
+    registered = [(name, root) for name, root in info.packages if is_fm27_package(name, root)]
+    families = {
+        family.casefold()
+        for name, _ in registered
+        if (family := package_family_name(name)) is not None
+    }
+    package_found = bool(registered) or (
+        fm_install_dir is not None and _xbox_install_matches(fm_install_dir, kind, info, disk)
+    )
+    active = False
+    names: set[str] = set()
+    if (
+        cloud_dir is not None
+        and len(cloud_dir.parts) >= 3
+        and cloud_dir.parent.name.casefold() == FM_SUBPATH[0].casefold()
+    ):
+        package_dir = cloud_dir.parent.parent / "Packages"
+        for package in disk.list_dir(package_dir):
+            identity, separator, publisher = package.rpartition("_")
+            if package.casefold() not in families and not (
+                separator and publisher and _XBOX_PACKAGE.fullmatch(identity)
+            ):
+                continue
+            location = package_dir / package
+            if not disk.is_dir(location):
+                continue
+            package_found = True
+            found, save_names = _inspect_wgs(location / "SystemAppData" / "wgs", disk)
+            active |= found
+            names.update(save_names)
+    return XboxCloudStatus(
+        package_found, active, tuple(sorted(names, key=lambda n: (n.casefold(), n)))
+    )
+
+
+def xbox_save_names(cloud_dir: Path) -> list[str]:
+    """The names of FM27's Xbox saves, sorted; [] when none can be named."""
+    return list(inspect_xbox_cloud(cloud_dir).save_names)
 
 
 _VDF_PATH = re.compile(r'"path"\s+"((?:[^"\\]|\\.)*)"', re.IGNORECASE)
@@ -660,10 +754,13 @@ def is_fm27_package(name: str, root: str) -> bool:
     """Whether an app package (full name, PackageRootFolder) is FM27: by its folder's title
     (`…\\Football Manager 27\\Content`, as seen on a Game Pass install) or by its name
     (`SportsInteractive.FootballManager27_…`, as the earlier editions' are named)."""
-    if any(is_fm27_title(part) for part in PureWindowsPath(root).parts):
-        return True
     identity = name.split("_", 1)[0]
-    return any(is_fm27_title(_CAMEL_CASE.sub(" ", piece)) for piece in identity.split("."))
+    if _NOT_THE_GAME.search(_CAMEL_CASE.sub(" ", identity).replace(".", " ")):
+        return False
+    folder = PureWindowsPath(root)
+    if folder.name.casefold() == "content":
+        folder = folder.parent
+    return bool(_XBOX_PACKAGE.fullmatch(identity) or _XBOX_PACKAGE.fullmatch(folder.name))
 
 
 def xbox_package_candidates(kind: Kind, info: WindowsInfo) -> list[PurePath]:

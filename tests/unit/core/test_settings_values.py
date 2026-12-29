@@ -1,5 +1,7 @@
 """Portrait model capabilities and defaults used by policy code."""
 
+from pathlib import Path
+
 import pytest
 
 from kitshot.core.presets import QUALITY, quality_values
@@ -12,6 +14,7 @@ from kitshot.core.settings_values import (
     ROLE_MODEL_CHOICES,
     ImageModel,
     MediaSettings,
+    Paths,
     StyleSettings,
 )
 
@@ -89,3 +92,21 @@ def test_initial_zimage_speed_matches_three_candidates_and_one_detail_pass() -> 
 def test_model_selector_order_keeps_persisted_keys() -> None:
     assert tuple(IMAGE_MODELS) == MODEL_CHOICES == ("zimage_turbo", "realvis", "animagine")
     assert ROLE_MODEL_CHOICES == ("same", *MODEL_CHOICES)
+
+
+def test_searched_save_dirs_tracks_existing_cloud_folders(tmp_path: Path) -> None:
+    local = tmp_path / "fm"
+    cloud = tmp_path / "cloud"
+    paths = Paths(local, tmp_path / "data", None, fm_cloud_dir=cloud)
+    assert paths.searched_save_dirs == (local / "games",)
+    steam = cloud / "cloud" / "games"
+    epic = cloud / "epic_cloud" / "games"
+    epic.mkdir(parents=True)
+    steam.parent.mkdir(parents=True)
+    steam.touch()
+    assert paths.searched_save_dirs == (local / "games", epic)
+    steam.unlink()
+    steam.mkdir()
+    assert paths.searched_save_dirs == (local / "games", steam, epic)
+    assert Paths(None, tmp_path / "data", None, fm_cloud_dir=cloud).searched_save_dirs == ()
+    assert Paths(local, tmp_path / "data", None).searched_save_dirs == (local / "games",)
