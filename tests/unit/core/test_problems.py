@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from kitshot.core.problems import KINDS, UNKNOWN, diagnose
+from kitshot.core.problems import KINDS, UNKNOWN, diagnose, problem_values
 
 
 @pytest.mark.parametrize(
@@ -53,3 +53,54 @@ def test_diagnose(text: str | None, kind: str) -> None:
 
 def test_every_kind_is_listed_once() -> None:
     assert len(set(KINDS)) == len(KINDS) and KINDS[-1] == UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("raw", "kind", "values"),
+    [
+        (
+            "No save found in /fm/games. The Xbox app's cloud save (Career (2027).fm) was found.",
+            "cloud_save",
+            {"name": "Career (2027).fm"},
+        ),
+        (
+            "No save found in /fm/games. Xbox cloud containers detected. Save as Local.",
+            "cloud_save_unnamed",
+            {},
+        ),
+        (
+            (
+                "NoSaveError: No save found in C:\\FM\\games, C:\\FM\\cloud\\games"
+                ". Xbox / PC Game Pass may require saving as Local."
+            ),
+            "no_save",
+            {"folders": "C:\\FM\\games, C:\\FM\\cloud\\games"},
+        ),
+        (
+            "No save found in /fm/Cloud save (archive)/Xbox cloud containers detected./games",
+            "no_save",
+            {"folders": "/fm/Cloud save (archive)/Xbox cloud containers detected./games"},
+        ),
+        (
+            "No save found in /fm/CUDA error/permission denied/games",
+            "no_save",
+            {"folders": "/fm/CUDA error/permission denied/games"},
+        ),
+        (
+            "No save found in /fm/games, /fm/cloud/games",
+            "no_save",
+            {"folders": "/fm/games, /fm/cloud/games"},
+        ),
+        ("No save found", "no_save", {}),
+        ("No save found in ", "no_save", {}),
+        ("No such save: cloud save (2027).fm", "no_save", {}),
+    ],
+)
+def test_missing_save_contract(raw: str, kind: str, values: dict[str, str]) -> None:
+    assert diagnose(raw) == kind
+    assert problem_values(kind, raw) == values
+
+
+def test_cloud_kinds_precede_no_save() -> None:
+    start = KINDS.index("cloud_save")
+    assert KINDS[start : start + 3] == ("cloud_save", "cloud_save_unnamed", "no_save")

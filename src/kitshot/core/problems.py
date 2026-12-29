@@ -67,6 +67,7 @@ _KINDS: tuple[tuple[str, tuple[str | re.Pattern[str], ...]], ...] = (
     ("folder", ("folder is not set", "fm27's folder is not")),
     # Before no_save: its text also says "No save found" (FEAT-023).
     ("cloud_save", ("cloud save (",)),
+    ("cloud_save_unnamed", ("xbox cloud containers detected.",)),
     ("no_save", ("no save found", "no such save")),
     ("save_busy", ("kept changing while it was copied",)),
     ("age_unknown", (re.compile(r"\bage unknown\b"),)),
@@ -98,20 +99,46 @@ _KINDS: tuple[tuple[str, tuple[str | re.Pattern[str], ...]], ...] = (
 KINDS = (*(kind for kind, _ in _KINDS), UNKNOWN)
 
 _CLOUD_SAVE_NAME = re.compile(r"cloud save \((.+)\) was found", re.IGNORECASE)
+_NO_SAVE_FOLDERS = re.compile(r"^(?:[\w.]+: )?No save found in ", re.IGNORECASE)
+_NO_SUCH_SAVE = re.compile(r"^(?:[\w.]+: )?No such save:", re.IGNORECASE)
+_XBOX_NOTICE = re.compile(
+    r"\. (?=(?:(?:The )?Xbox app's |A |Xbox )?cloud save \(.+\) was found(?:[.,: ]|$)"
+    r"|Xbox cloud containers detected\.(?: |$)|Xbox / PC Game Pass(?: |$))",
+    re.IGNORECASE,
+)
 
 
 def problem_values(kind: str, text: str | None) -> dict[str, str]:
-    """What a kind's words name, taken from the error's text: for `cloud_save`, the save's
-    name (`name`); nothing for the other kinds."""
-    if kind != "cloud_save":
-        return {}
-    m = _CLOUD_SAVE_NAME.search(text or "")
-    return {"name": m.group(1) if m else "?"}
+    """Extract the save name or searched folders from the raw error."""
+    raw = text or ""
+    if kind == "cloud_save":
+        if start := _NO_SAVE_FOLDERS.match(raw):
+            raw = _XBOX_NOTICE.split(raw[start.end() :], maxsplit=1)[-1]
+        m = _CLOUD_SAVE_NAME.search(raw)
+        return {"name": m.group(1) if m else "?"}
+    if kind == "no_save" and (m := _NO_SAVE_FOLDERS.match(raw)):
+        folders = _XBOX_NOTICE.split(raw[m.end() :], maxsplit=1)[0].strip()
+        if folders:
+            return {"folders": folders}
+    return {}
 
 
 def diagnose(text: str | None) -> str:
     """The kind of problem an error's text describes; UNKNOWN when none fits."""
-    low = (text or "").lower()
+    raw = text or ""
+    # Folder names can contain error keywords. Only the appended Xbox notice
+    # can change the classification of a missing-save message.
+    if m := _NO_SAVE_FOLDERS.match(raw):
+        parts = _XBOX_NOTICE.split(raw[m.end() :], maxsplit=1)
+        notice = parts[1].lower() if len(parts) > 1 else ""
+        if notice.startswith("xbox cloud containers detected."):
+            return "cloud_save_unnamed"
+        if notice and not notice.startswith("xbox / pc game pass"):
+            return "cloud_save"
+        return "no_save"
+    if _NO_SUCH_SAVE.match(raw):
+        return "no_save"
+    low = raw.lower()
     for kind, patterns in _KINDS:
         if any(pat in low if isinstance(pat, str) else pat.search(low) for pat in patterns):
             return kind

@@ -216,6 +216,8 @@ def watcher_line(status: PollerStatus, t: Translator, today: str | None = None) 
     if "saved" in values:
         values["saved"] = short_time(str(values["saved"]), today)
     key = f"log.watcher.{status.reason}"
+    if status.reason == "no_save" and values.get("folders"):
+        key = "log.watcher.no_save_in"
     text = status.detail
     if status.reason and t.has(key):
         try:
@@ -312,7 +314,15 @@ LINKS = {
     "unsupported_card": ("/hardware", "hardware.page_title"),
     "models_missing": ("/#setup", "problem.link.models"),
     "folder": ("/settings#folders", "problem.link.settings"),
+    "no_save": ("/settings#folders", "problem.link.settings"),
 }
+
+
+def _problem_cause(kind: str, raw: str, t: Translator) -> str:
+    values = problem_values(kind, raw)
+    if kind == "no_save" and values:
+        return t("problem.cause.no_save_in", **values)
+    return t(f"problem.cause.{kind}", **values)
 
 
 def problem(
@@ -331,7 +341,7 @@ def problem(
     return Problem(
         id=id,
         title=title,
-        cause=t(f"problem.cause.{kind}", **problem_values(kind, raw)),
+        cause=_problem_cause(kind, raw, t),
         todo=t(f"problem.do.{kind}"),
         detail=raw,
         more=t("problem.details"),
@@ -344,7 +354,7 @@ def problem_line(raw: str, t: Translator) -> str:
     details away: what happened and what to do; the error's text only when its kind is
     unknown."""
     kind = diagnose(raw)
-    cause = t(f"problem.cause.{kind}", **problem_values(kind, raw))
+    cause = _problem_cause(kind, raw, t)
     line = f"{cause} {t(f'problem.do.{kind}')}"
     return f"{line} ({raw})" if kind == UNKNOWN else line
 

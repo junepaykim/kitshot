@@ -459,3 +459,22 @@ def test_role_model_names_and_customized_summary(lang, role_labels, summary) -> 
         ("personal assistants", "press officers") if lang == "en" else ("비서", "홍보 담당자")
     ):
         assert role in tooltip
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_save_problem_and_watcher_placeholders(lang: str) -> None:
+    texts = base_keys(lang)
+    expected = {
+        "problem.cause.no_save_in": {"folders"},
+        "problem.cause.no_save": set(),
+        "problem.do.no_save": set(),
+        "problem.cause.cloud_save": {"name"},
+        "problem.cause.cloud_save_unnamed": set(),
+        "problem.do.cloud_save_unnamed": set(),
+        "log.watcher.no_save_in": {"folders"},
+        "log.watcher.no_save": set(),
+        "log.watcher.cloud_save": {"name"},
+        "log.watcher.cloud_save_unnamed": set(),
+    }
+    for key, wanted in expected.items():
+        assert all(fields(text) == wanted for text in texts[key]), key
