@@ -6,6 +6,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from kitshot.core import woman_photo, zimage_prompt
+from kitshot.core.body import DEFAULT_BODY, BodyThresholds
 from kitshot.core.man_prompt import anime_prompt, photo_prompt
 from kitshot.core.man_traits import HAIR_STYLE, ManSheet, drawn
 from kitshot.core.prompt import Prompt, Wear, build_prompt
@@ -36,6 +37,7 @@ def portrait_prompt(
     height_cm: int | None = None,
     strength: int | None = None,
     nation: int | None = None,
+    body: BodyThresholds = DEFAULT_BODY,
 ) -> Prompt | None:
     """Serialize a sheet and its composition. Sentence prompts and men's age tags need an age."""
     spec = IMAGE_MODELS[model] if isinstance(model, str) else model
@@ -58,6 +60,7 @@ def portrait_prompt(
             height_cm=height_cm,
             strength=strength,
             nation=nation,
+            body=body,
         )
     if gender == MAN:
         if man is None:

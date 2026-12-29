@@ -193,7 +193,24 @@ def test_study_harness_does_not_mutate_production_prompts() -> None:
     )
 
     study = _load_study_module()
-    _ = study.prepare_manifest()
+    items = study.prepare_manifest()
+    rows = [
+        [
+            i.case.case_id,
+            i.arm,
+            i.prompt.positive,
+            i.prompt.negative,
+            i.seed,
+            i.shot.context(),
+            i.backdrop.describe(),
+        ]
+        for i in items
+    ]
+    assert len(rows) == 128
+    assert (
+        hashlib.sha256(json.dumps(rows, ensure_ascii=True, sort_keys=True).encode()).hexdigest()
+        == "3aed5694c581f8309f093a928a5d7a6ca7189c3f145d5272ec3799cd1090daf5"
+    )
 
     after = portrait_prompt(
         "zimage_turbo",
@@ -213,7 +230,7 @@ def test_study_harness_does_not_mutate_production_prompts() -> None:
     )
     assert before == after
     assert before_studio == after_studio
-    assert before is not None and "Unretouched team ID" in before.positive
+    assert before is not None and "An unretouched editorial" in before.positive
 
 
 @pytest.mark.parametrize(

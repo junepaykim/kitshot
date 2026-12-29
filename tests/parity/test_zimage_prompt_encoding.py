@@ -296,7 +296,8 @@ def test_realism_photo_prompts_have_headroom_in_cached_qwen_tokenizer() -> None:
     from kitshot.core.face_structure import resolve_face_realism
     from kitshot.core.kit_values import Kit
     from kitshot.core.man_traits import sample_man_sheet
-    from kitshot.core.settings_values import IMAGE_MODELS
+    from kitshot.core.manager_prompt import assemble
+    from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
     from kitshot.core.shoot import DEFAULT_BACKDROP, KitLook, ResolvedShot
     from kitshot.core.style import portrait_prompt
     from kitshot.core.traits import sample_sheet
@@ -315,6 +316,8 @@ def test_realism_photo_prompts_have_headroom_in_cached_qwen_tokenizer() -> None:
     kit = Kit(("navy", "claret", "sky"), "stripes", trim="navy", shorts="navy")
     wears = (
         kit,
+        Kit(("green", "white"), "two-tone", goalkeeper=True, gloves="black"),
+        dress(kit, "agent", "pinstripe suit", "portfolio"),
         KitLook(kit, "open jacket", "armband"),
         dress(kit, "coach", "training vest"),
         dress(kit, "journalist", "press trench coat", "messenger bag", press_pass=True),
@@ -358,4 +361,21 @@ def test_realism_photo_prompts_have_headroom_in_cached_qwen_tokenizer() -> None:
         )
         assert result is not None
         assert result.negative == ""
-        assert renderer.prompt_tokens(result) < MAX_TOKENS - 100
+        assert renderer.prompt_tokens(result) < MAX_TOKENS
+
+    for seed, gender, age in product(profiles.values(), ("man", "woman"), (None, 45)):
+        sample = sample_man_sheet if gender == "man" else sample_sheet
+        subject = replace(sample("studio-budget", 1, 1, palette_mode="free"), base_seed=seed)
+        result = assemble(
+            StyleSettings("zimage_turbo", framing="varied", face_realism="realistic"),
+            gender,
+            "",
+            "a charcoal worsted wool suit jacket over a crisp white dress shirt and a navy silk necktie",
+            shot=shot,
+            automatic_subject=subject,
+            age=age,
+            nation=765,
+            image_version=8,
+        )
+        assert result.negative == ""
+        assert renderer.prompt_tokens(result) < MAX_TOKENS

@@ -509,7 +509,13 @@ def test_varied_studio_preview_drafts_and_detail_share_one_composition(
         if model == "animagine"
         else shot.sentence_words("he" if gender == "man" else "she")
     )
-    assert words in preview.prompt.positive
+    if model == "zimage_turbo":
+        from kitshot.core.zimage_prompt import _framing_and_posture_clauses
+
+        frame, posture = _framing_and_posture_clauses(shot, pronoun="He", poss="His")
+        assert frame in preview.prompt.positive and posture in preview.prompt.positive
+    else:
+        assert words in preview.prompt.positive
     assert ("looking at viewer" in preview.prompt.positive) == (
         model == "animagine" and shot.gaze == "viewer"
     )
@@ -603,12 +609,18 @@ def test_studio_preview_before_queue_matches_worker_and_saved_draw(
     assert record["outfit_prompt"] == preview.outfit_prompt
     assert record["gender"] == gender
     if model == "zimage_turbo":
-        assert record["prompt_recipe"] == "legacy_shared_v1"
+        assert record["prompt_recipe"] == "zimage_v2"
     else:
         assert "prompt_recipe" not in record
     assert record["shot"].items() >= preview.setup.shot.context().items()
     assert record["face_realism"] == mode
-    if preview.realism.active:
+    if model == "zimage_turbo":
+        assert record["effective"]["face_structure"]["words"] in row["prompt"]
+        assert ("face_realism" in record["effective"]) == preview.realism.active
+        if preview.realism.active:
+            assert record["effective"]["face_realism"] == asdict(preview.realism)
+        assert "85mm portrait lens" in row["prompt"]
+    elif preview.realism.active:
         assert record["effective"]["face_realism"] == asdict(preview.realism)
         assert record["effective"]["face_structure"]["words"] in row["prompt"]
         assert "Unretouched team ID" in row["prompt"]
@@ -654,7 +666,7 @@ def test_authored_studio_appearance_is_untouched_by_realism(conn, world, appeara
     record = json.loads(row["render"])
     assert record["face_realism"] == "realistic"
     if model == "zimage_turbo":
-        assert record["prompt_recipe"] == "legacy_shared_v1"
+        assert record["prompt_recipe"] == "zimage_v2"
     else:
         assert "prompt_recipe" not in record
     assert record["effective"] == {

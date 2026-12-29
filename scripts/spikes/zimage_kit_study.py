@@ -1546,7 +1546,8 @@ def _resolve_case_context(
             1,
             age=case.age,
             framing=case.framing,
-            model="zimage_turbo",
+            # Replay the pre-K3-B look selection for the frozen study manifest.
+            model=None,
         ).backdrop
     )
     return kit_look, shot, backdrop
@@ -1592,8 +1593,9 @@ def prepare_manifest(cases: Sequence[StudyCase] | None = None) -> list[PreparedI
         pronoun = "She" if woman else "He"
         seed = derive_seed("feat042 render", case.case_id, sheet.base_seed)
 
+        # The frozen RealVis sentence builder is the shared 1.2.0 control.
         control_prompt = portrait_prompt(
-            "zimage_turbo",
+            "realvis",
             case.gender,
             sheet=sheet,
             man=man,
@@ -1608,6 +1610,7 @@ def prepare_manifest(cases: Sequence[StudyCase] | None = None) -> list[PreparedI
             face_realism=case.face_realism,
         )
         assert control_prompt is not None
+        control_prompt = Prompt(control_prompt.positive, "")
         control_clothes = clothes_sentence(wear, shot, woman=woman)
         control_wear_clause = f"{pronoun} wears {control_clothes}, fully clothed."
         if control_prompt.positive.count(control_wear_clause) != 1:

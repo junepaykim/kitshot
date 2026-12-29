@@ -6,11 +6,11 @@ import pytest
 
 from kitshot.core.kit_values import Kit
 from kitshot.core.man_traits import SKIN as MAN_SKIN
-from kitshot.core.man_traits import sample_man_sheet
+from kitshot.core.man_traits import ManSheet, sample_man_sheet
 from kitshot.core.settings_values import IMAGE_MODELS, PALETTE_MODES, ImageModel
 from kitshot.core.shoot import DEFAULT_BACKDROP
 from kitshot.core.style import portrait_prompt
-from kitshot.core.swatch import skin_presentation, swatch_by_id
+from kitshot.core.swatch import expanded_hair_shade, skin_presentation, skin_shade, swatch_by_id
 from kitshot.core.traits import sample_sheet
 from kitshot.core.woman_photo import SKIN as WOMAN_SKIN
 
@@ -48,6 +48,47 @@ def prompts(sheet, man):
             yield person, spec, result
 
 
+def assert_zimage_palette(person, text, mode):
+    appearance = person.appearance
+    swatch = swatch_by_id(appearance.swatch_id)
+    male = isinstance(person, ManSheet)
+    poss = "His" if male else "Her"
+    shade = expanded_hair_shade(swatch.shade, photo=True, free=mode == "free")
+    if swatch.placement == "split":
+        hair_start = f"{poss} hair "
+    elif " with " in shade:
+        lead, tail = shade.split(" with ", 1)
+        hair_start = f"{poss} {lead} hair with {tail} "
+    elif swatch.photo.startswith("Natural roots show"):
+        hair_start = f"{poss} {shade}-dyed hair "
+    else:
+        hair_start = f"{poss} {shade} hair "
+    hair_sentence = next(
+        (sentence for sentence in text.split(". ") if sentence.startswith(hair_start)), ""
+    )
+    assert hair_sentence, (hair_start, text)
+    if swatch.accent:
+        accent = expanded_hair_shade(swatch.accent, photo=True, free=mode == "free")
+        placement = {
+            "inner": f"a subtle {accent} underlayer beneath the outer strands",
+            "streak": f"fine {accent} highlights woven through",
+            "tip": f"a gradual blend into {accent} tips",
+            "split": f"{shade} dye on the left and {accent} dye on the right beneath natural roots",
+        }[swatch.placement]
+        assert placement in hair_sentence
+    elif swatch.photo.startswith("Natural roots show"):
+        assert "visible natural roots" in hair_sentence
+
+    if appearance.skin_step is None:
+        skin = MAN_SKIN[person.skin].photo if male else WOMAN_SKIN[person.skin]
+    else:
+        skin = skin_shade(appearance.skin_step, mode=mode)
+    assert (
+        f"{poss} natural {skin} skin has a clean, even texture" in text
+        or f"{poss} natural, unretouched {skin} skin shows fine visible pores" in text
+    )
+
+
 @pytest.mark.parametrize("mode", PALETTE_MODES)
 def test_assigned_hair_and_skin_reach_every_prompt_dialect(mode):
     for code in range(1, 19):
@@ -61,6 +102,8 @@ def test_assigned_hair_and_skin_reach_every_prompt_dialect(mode):
                 if spec.dialect == "tags":
                     tags = set(result.positive.split(", "))
                     assert set(hair.tags) | set(skin.tags) <= tags
+                elif spec is IMAGE_MODELS["zimage_turbo"]:
+                    assert_zimage_palette(person, result.positive, mode)
                 else:
                     assert (hair.photo if spec.photo else hair.illustration) in result.positive
                     assert (skin.photo if spec.photo else skin.illustration) in result.positive
@@ -93,6 +136,8 @@ def test_missing_or_invalid_fm_inputs_preserve_each_independent_fallback(mode):
             swatch = swatch_by_id(a.swatch_id)
             if spec.dialect == "tags":
                 assert set(swatch.tags) <= set(result.positive.split(", "))
+            elif spec is IMAGE_MODELS["zimage_turbo"]:
+                assert_zimage_palette(person, result.positive, mode)
             else:
                 assert (swatch.photo if spec.photo else swatch.illustration) in result.positive
                 if valid_skin is None:

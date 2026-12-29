@@ -907,6 +907,70 @@ def test_staff_model_label_and_prompt_follow_settings_history(world, client):
     assert state("zimage_turbo", "Z-Image-Turbo") == pinned
 
 
+@pytest.mark.parametrize("gender", ["man", "woman"])
+def test_auto_outfit_preset_follows_effective_staff_model(world, client, gender):
+    import json
+
+    from kitshot.core import manager_prompt
+    from kitshot.core.records import HUMAN_MANAGER_JOB
+    from kitshot.core.traits import derive_seed
+    from kitshot.core.wardrobe import outfit_for
+    from kitshot.core.zimage_kit import outfit_clothes_and_prop
+
+    conn, career = world.conn, world.career
+    # Select a deterministic track jacket whose wording differs between model families.
+    career = replace(career, key="studio-auto-1")
+    conn.execute("UPDATE careers SET key=? WHERE id=?", (career.key, career.id))
+    club_queries.store_studio(conn, career.id, UID, StudioSettings(gender))
+    person = manager.studio_person(conn, career.id, UID)
+    shirts, source = queries.club_kits_with_source(person["club_id"], world.settings)
+    home = manager_prompt.NEUTRAL_KIT if source == "fallback" else shirts.home
+    age = person["age"]
+    seed = derive_seed("seed", career.key, UID, 1)
+    wardrobe = outfit_for(home, HUMAN_MANAGER_JOB, age, seed, 1)
+    legacy = manager_prompt.auto_outfit(home, career.key, UID, age)
+    zimage, _ = outfit_clothes_and_prop(wardrobe, woman=gender == "woman")
+    assert zimage != legacy
+
+    def state(expected_auto, expected_outfit, appearance=None):
+        page = client.get(PAGE).text
+        outfit = unescape(
+            re.search(r'<textarea [^>]*name="outfit_prompt"[^>]*>(.*?)</textarea>', page)[1]
+        )
+        auto = re.search(r'<button [^>]*data-preset-id="auto"[^>]*>', page)[0]
+        assert unescape(re.search(r'data-preset-prompt="([^"]*)"', auto)[1]) == expected_auto
+        assert outfit == expected_outfit
+        assert f'aria-pressed="{str(expected_auto == expected_outfit).lower()}"' in auto
+        fragment = client.get("/manager/part", params={"uid": UID, "career_id": career.id}).text
+        refreshed = json.loads(re.search(r"data-preset-prompts='([^']+)'", card(fragment))[1])
+        assert refreshed["auto"] == expected_auto
+        if appearance is not None:
+            assert (
+                unescape(
+                    re.search(
+                        r'<textarea [^>]*name="appearance_prompt"[^>]*>(.*?)</textarea>', page
+                    )[1]
+                )
+                == appearance
+            )
+
+    set_overrides(conn, {"style.model": "realvis", "style.staff_model": "same"}, world.config)
+    state(legacy, legacy)
+    set_overrides(conn, {"style.staff_model": "zimage_turbo"}, world.config)
+    state(zimage, zimage)
+    set_overrides(conn, {"style.model": "animagine"}, world.config)
+    state(zimage, zimage)
+
+    appearance = "작은 주근깨 & 안경"
+    # Choosing Auto with custom appearance submits the resolved preset as editable text.
+    club_queries.store_studio(conn, career.id, UID, StudioSettings(gender, zimage, appearance))
+    state(zimage, zimage, appearance)
+    set_overrides(conn, {"style.staff_model": "same"}, world.config)
+    state(legacy, zimage, appearance)
+    club_queries.store_studio(conn, career.id, UID, StudioSettings(gender, "", appearance))
+    state(legacy, "", appearance)
+
+
 def test_live_studio_preview_tracks_model_framing_and_next_image(world, client):
     import json
 

@@ -155,7 +155,24 @@ def test_study_harness_does_not_mutate_production_prompts() -> None:
     )
 
     study = _load_study_module()
-    _ = study.prepare_manifest()
+    items = study.prepare_manifest()
+    rows = [
+        [
+            i.case.case_id,
+            i.arm,
+            i.prompt.positive,
+            i.prompt.negative,
+            i.seed,
+            i.shot.context(),
+            i.backdrop.describe(),
+        ]
+        for i in items
+    ]
+    assert len(rows) == 87
+    assert (
+        hashlib.sha256(json.dumps(rows, ensure_ascii=True, sort_keys=True).encode()).hexdigest()
+        == "42faa211e343542f23ea61a1c35e9020967abcfb81efefb31d3ac51a8e4daeb3"
+    )
 
     after = portrait_prompt(
         "zimage_turbo",
@@ -170,7 +187,7 @@ def test_study_harness_does_not_mutate_production_prompts() -> None:
         framing="face",
     )
     assert before == after
-    assert before is not None and "sports shirt" in before.positive
+    assert before is not None and "athletic match jersey" in before.positive
 
 
 @pytest.mark.parametrize("gpu_flag", ["--render", "--verify-refinements"])

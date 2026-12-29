@@ -51,7 +51,15 @@ def _case(age: int, unique_id: int = 1) -> tuple[Any, Any, Any]:
     sheet = sample_sheet("gpu-test-zimage", unique_id, 1)
     man = sample_man_sheet("gpu-test-zimage", unique_id, 1, nation=NATION)
     kit = Kit(shirt=("orange",), trim="black", shorts="black")
-    shoot = shoot_for(kit, shoot_hair(sheet, man, age), sheet.base_seed, 1, age=age)
+    shoot = shoot_for(
+        kit,
+        shoot_hair(sheet, man, age),
+        sheet.base_seed,
+        1,
+        age=age,
+        framing="face",
+        model="zimage_turbo",
+    )
     prompt = portrait_prompt(
         "zimage_turbo",
         "man",
@@ -61,6 +69,7 @@ def _case(age: int, unique_id: int = 1) -> tuple[Any, Any, Any]:
         age=age,
         wear=shoot.wear,
         pose=shoot.pose,
+        shot=shoot.shot,
         backdrop=shoot.backdrop,
     )
     assert prompt is not None
@@ -190,7 +199,9 @@ def test_render_and_detail(gpu: tuple[Any, Any]) -> None:
     settings = renderer.settings()
     assert (settings["steps"], settings["cfg"]) == (9, 0.0)
     prompt = _prompt(27)
-    assert prompt.positive.startswith("Professional studio headshot photograph of a 27-year-old")
+    assert prompt.positive.startswith(
+        "An editorial club media-day headshot photograph of a 27-year-old"
+    )
     assert prompt.negative == ""  # it draws without guidance: no negative is given or stored
     assert 50 < renderer.prompt_tokens(prompt) < MAX_TOKENS
 

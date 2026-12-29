@@ -1380,8 +1380,9 @@ def build_arm_prompt(
         return _build_studio_arm(arm, case=case, sheet=sheet, man=man, shot=shot)
 
     if arm == "control":
+        # The frozen RealVis sentence builder is the shared 1.2.0 control.
         ctrl = portrait_prompt(
-            "zimage_turbo",
+            "realvis",
             case.gender,
             sheet=sheet,
             man=man,
@@ -1400,6 +1401,7 @@ def build_arm_prompt(
             nation=case.nation,
         )
         assert ctrl is not None
+        ctrl = Prompt(ctrl.positive, "")
         return ctrl, {"lighting_id": "control_120", "body_phrase": "", "anatomy_axes": {}}
 
     male = case.gender == MAN
@@ -1719,11 +1721,14 @@ def _build_studio_arm(
             app_text,
             out_text,
             shot=shot,
-            model_key="zimage_turbo",
+            model_key="realvis",
             automatic_subject=auto_subj,
             age=case.age,
         )
-        return ctrl, {"lighting_id": "control_studio", "studio_custom": auto_subj is None}
+        return Prompt(ctrl.positive, ""), {
+            "lighting_id": "control_studio",
+            "studio_custom": auto_subj is None,
+        }
 
     # 1.3.0 Z-Image Studio editorial wrapper: preserves custom text 100% verbatim!
     headshot = case.framing == "face"
@@ -2965,7 +2970,8 @@ def _resolve_case_context(
             case.image_version,
             age=case.age,
             framing=case.framing,
-            model="zimage_turbo",
+            # Replay the pre-K3-B look selection for the frozen study manifest.
+            model=None,
         ).backdrop
     )
     return kit_look, shot, backdrop, my_club

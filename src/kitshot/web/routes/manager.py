@@ -238,7 +238,15 @@ def _card_context(
             prompt = studio_preview(
                 conn, career, uid, submitted, settings, kit=kit, new_face=new_face
             ).prompt
-    presets = _presets(conn, t, home, manager_prompt.auto_outfit(home, career.key, uid, m["age"]))
+    auto, _ = manager_prompt.automatic_outfit(
+        home,
+        career.key,
+        uid,
+        m["age"],
+        model_key=preview.model_key,
+        female=preview.gender == "woman",
+    )
+    presets = _presets(conn, t, home, auto)
     staff_model_name = IMAGE_MODELS[preview.model_key].name
     return {
         "plugin_available": plugin_available,
