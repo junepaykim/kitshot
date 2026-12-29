@@ -1,0 +1,89 @@
+{% set ps = portrait_storage %}
+{% macro hold_fields() %}
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<input type="hidden" name="page" value="{{ ps.held_page }}">
+<input type="hidden" name="scope" value="{{ ps.held_scope }}">
+<input type="hidden" name="next" value="/settings/advanced?held_page={{ ps.held_page }}&amp;held_scope={{ ps.held_scope }}#portrait-storage">
+{% endmacro %}
+{% macro bulk(choice, scope, label, people, versions, scope_label) %}
+<form method="post" action="/storage/portraits/hold/bulk" data-hold-form data-hold-confirm="{{ tr('settings.portrait_storage.bulk_confirm', action=label, scope=scope_label, people=people|num, versions=versions|num) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="page" value="{{ ps.held_page }}">
+  <input type="hidden" name="scope" value="{{ scope }}">
+  <input type="hidden" name="view_scope" value="{{ ps.held_scope }}">
+  <input type="hidden" name="people" value="{{ people }}">
+  <input type="hidden" name="versions" value="{{ versions }}">
+  <input type="hidden" name="choice" value="{{ choice }}">
+  <input type="hidden" name="next" value="/settings/advanced#portrait-storage">
+  {% if scope == "active_career" %}<input type="hidden" name="career_id" value="{{ ps.held_active_career_id }}">{% endif %}
+  <noscript><label><input type="checkbox" name="confirmed" value="yes" required> {{ tr('settings.portrait_storage.bulk_confirm', action=label, scope=scope_label, people=people|num, versions=versions|num) }}</label></noscript>
+  <button>{{ label }}</button>
+</form>
+{% endmacro %}
+{% if ps.held_versions %}
+<section class="portrait-held-banner">
+  <h3>{{ t("settings.portrait_storage.held_title") }}</h3>
+  <p class="muted small" data-count="held">{{ t("settings.portrait_storage.held", versions=ps.held_versions|num, people=ps.held_people|num) }}</p>
+  {% if ps.held_active_career_people != ps.held_people %}
+  <p class="muted small">{{ t("settings.portrait_storage.active_held", people=ps.held_active_career_people|num, versions=ps.held_active_career_versions|num) }}</p>
+  {% endif %}
+  <div class="buttons portrait-bulk">
+    {{ bulk("standard", "all", tr("settings.portrait_storage.standard_all"), ps.held_people, ps.held_versions, tr("settings.portrait_storage.all_careers")) }}
+    {% if ps.held_active_career_people %}
+    {{ bulk("album", "active_career", tr("settings.portrait_storage.album_active"), ps.held_active_career_people, ps.held_active_career_versions, tr("settings.portrait_storage.active_career")) }}
+    {% endif %}
+    {{ bulk("album", "all", tr("settings.portrait_storage.album_all"), ps.held_people, ps.held_versions, tr("settings.portrait_storage.all_careers")) }}
+  </div>
+  <details data-hold-details{% if holds_open %} open{% endif %}>
+    <summary>{{ t("settings.portrait_storage.individual", people=ps.held_people|num) }}</summary>
+    {% if ps.held_active_career_people != ps.held_people or ps.held_scope == "active_career" %}
+    <nav class="buttons portrait-hold-pages" aria-label="{{ tr('settings.portrait_storage.scope') }}">
+      <a data-hold-page="1" data-hold-scope="all" href="/settings/advanced?held_page=1&amp;held_scope=all#portrait-storage"{% if ps.held_scope == 'all' %} aria-current="true"{% endif %}>{{ t("settings.portrait_storage.all_careers") }}</a>
+      <a data-hold-page="1" data-hold-scope="active_career" href="/settings/advanced?held_page=1&amp;held_scope=active_career#portrait-storage"{% if ps.held_scope == 'active_career' %} aria-current="true"{% endif %}>{{ t("settings.portrait_storage.active_career") }}</a>
+    </nav>
+    {% endif %}
+    {% if not ps.held %}<p class="muted small">{{ t("settings.portrait_storage.empty_scope") }}</p>{% endif %}
+    <table class="kv storage-models portrait-holds">
+      {% for h in ps.held %}
+      <tr>
+        <th>
+          <div class="portrait-held-person">
+            {% if h.preview_image_id %}
+            <img loading="lazy" data-hold-src="/pictures/{{ h.preview_image_id }}?size=96" alt="" width="40" height="54">
+            <noscript><img loading="lazy" src="/pictures/{{ h.preview_image_id }}?size=96" alt="" width="40" height="54"></noscript>
+            {% endif %}
+            <div>
+              {% if h.linked %}<a href="/players/{{ h.unique_id }}">{{ h.name or h.unique_id }}</a>{% else %}{{ h.name or h.unique_id }}{% endif %}
+              <div class="small muted">{{ t("settings.portrait_storage.uid", uid=h.unique_id) }}</div>
+              <div class="portrait-held-chips small">
+                <span>{{ h.career_name or (t("settings.portrait_storage.active_career") if h.is_active_career else t("settings.portrait_storage.other_career")) }}</span>
+                {% if not h.is_active_career %}<span>{{ t("settings.portrait_storage.other_career") }}</span>{% endif %}
+                {% if not h.current_identity %}<span>{{ t("settings.portrait_storage.previous_identity") }}</span>{% endif %}
+                {% if h.club_name %}<span>{{ h.club_name }}</span>{% endif %}
+                {% if h.role_kind == "player" %}<span>{{ t("settings.portrait_storage.role_player") }}</span>
+                {% elif h.role_kind == "manager" %}<span>{{ t("settings.portrait_storage.role_manager") }}</span>
+                {% elif h.role_kind == "staff" %}<span>{{ t("settings.portrait_storage.role_staff") }}</span>
+                {% elif h.role_kind == "media" %}<span>{{ t("settings.portrait_storage.role_media") }}</span>{% endif %}
+              </div>
+            </div>
+          </div>
+        </th>
+        <td>{{ t("settings.portrait_storage.held_versions", n=h.versions|num) }}</td>
+        <td class="storage-action">
+          <form method="post" action="/storage/portraits/hold" data-hold-form>
+            {{ hold_fields() }}<input type="hidden" name="owner" value="{{ h.owner }}">
+            <button name="choice" value="album">{{ t("settings.portrait_storage.hold.album") }}</button>
+            <button name="choice" value="standard">{{ t("settings.portrait_storage.hold.standard") }}</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+    <nav class="buttons portrait-hold-pages" aria-label="{{ tr('settings.portrait_storage.pages') }}">
+      {% if ps.held_page > 1 %}<a data-hold-page="{{ ps.held_page - 1 }}" data-hold-scope="{{ ps.held_scope }}" href="/settings/advanced?held_page={{ ps.held_page - 1 }}&amp;held_scope={{ ps.held_scope }}#portrait-storage" aria-label="{{ tr('settings.portrait_storage.previous_page') }}">‹</a>{% endif %}
+      <span>{{ ps.held_page }} / {{ ps.held_total_pages }}</span>
+      {% if ps.held_page < ps.held_total_pages %}<a data-hold-page="{{ ps.held_page + 1 }}" data-hold-scope="{{ ps.held_scope }}" href="/settings/advanced?held_page={{ ps.held_page + 1 }}&amp;held_scope={{ ps.held_scope }}#portrait-storage" aria-label="{{ tr('settings.portrait_storage.next_page') }}">›</a>{% endif %}
+    </nav>
+  </details>
+</section>
+{% endif %}

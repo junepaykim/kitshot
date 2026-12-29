@@ -43,21 +43,8 @@
     </div>
     {% endif %}
   </dl>
-  {% if ps.held_versions %}
-  <h3>{{ t("settings.portrait_storage.held_title") }}</h3>
-  <p class="muted small" data-count="held">{{ t("settings.portrait_storage.held", versions=ps.held_versions|num, people=ps.held_people|num) }}</p>
-  <table class="kv storage-models portrait-holds">
-    {% for h in ps.held %}
-    <tr>
-      <th>{% if h.linked %}<a href="/players/{{ h.unique_id }}">{{ h.name or h.unique_id }}</a>{% else %}{{ h.name or h.unique_id }}{% endif %}</th>
-      <td>{{ t("settings.portrait_storage.held_versions", n=h.versions|num) }}</td>
-      <td class="storage-action">
-        {% for choice in ("album", "standard") %}<form method="post" action="/storage/portraits/hold"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="owner" value="{{ h.owner }}"><input type="hidden" name="next" value="/settings/advanced#portrait-storage"><button name="choice" value="{{ choice }}">{{ t("settings.portrait_storage.hold." ~ choice) }}</button></form>{% endfor %}
-      </td>
-    </tr>
-    {% endfor %}
-  </table>
-  {% endif %}
+  {% include "_portrait_holds.html" %}
+  <p data-hold-feedback role="status" class="small" hidden></p>
   <form method="post" action="/storage/portraits/cleanup" class="buttons"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="/settings/advanced#portrait-storage"><button data-busy="{{ tr('settings.portrait_storage.button.cleaning') }}"{% if not ps.due %} disabled{% endif %}>{{ t("settings.portrait_storage.button.cleanup") }}</button>{% if ps.next_at %}<span class="muted small">{{ t("settings.portrait_storage.next", date=ps.next_at|epoch_date) }}</span>{% endif %}</form>
   <p class="muted small">{{ t("settings.portrait_storage.thumbnails") }}</p>
 </div>

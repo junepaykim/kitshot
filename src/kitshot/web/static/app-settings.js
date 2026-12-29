@@ -1059,3 +1059,90 @@ document.addEventListener("click", (e) => {
   select.querySelector("button.primary").disabled = true;
   card.querySelector("[data-upgrade-details]").hidden = true;
 });
+
+// Held portrait history: serialize navigation and writes against the displayed snapshot.
+function loadHeldThumbnails(details) {
+  if (!details?.open) return;
+  details.querySelectorAll("img[data-hold-src]").forEach((img) => {
+    img.src = img.dataset.holdSrc;
+    delete img.dataset.holdSrc;
+  });
+}
+document.addEventListener("toggle", (e) => {
+  if (e.target.matches?.("[data-hold-details]")) loadHeldThumbnails(e.target);
+}, true);
+document.querySelectorAll("[data-hold-details]").forEach(loadHeldThumbnails);
+
+async function refreshHeldPortraits(card, url, options) {
+  if (card.dataset.holdBusy) return;
+  card.dataset.holdBusy = "true";
+  const feedback = card.querySelector("[data-hold-feedback]");
+  feedback.hidden = true;
+  const buttons = Array.from(card.querySelectorAll("form[data-hold-form] button:not(:disabled)"));
+  buttons.forEach((button) => { button.disabled = true; });
+  let failure = text("js.hold_failed");
+  try {
+    const reply = await fetch(url, options);
+    failure = failText(reply.status);
+    const data = await reply.json();
+    if (!reply.ok || !data.ok || typeof data.html !== "string") {
+      failure = data.message || failure;
+      throw new Error(failure);
+    }
+    if (!card.isConnected) return;
+    // Parse in the scripting-enabled document. A template's inert document
+    // turns noscript fallbacks into live required checkboxes after insertion.
+    const container = document.createElement("div");
+    container.innerHTML = data.html.trim();
+    const replacement = container.firstElementChild;
+    if (replacement?.id !== "portrait-storage") throw new Error(text("js.hold_failed"));
+    const details = replacement.querySelector("[data-hold-details]");
+    if (details) details.open = Boolean(card.querySelector("[data-hold-details]")?.open);
+    const position = { x: window.scrollX, y: window.scrollY };
+    card.replaceWith(replacement);
+    loadHeldThumbnails(details);
+    const result = replacement.querySelector("[data-hold-feedback]");
+    result.textContent = data.message || "";
+    result.hidden = !data.message;
+    window.scrollTo(position.x, position.y);
+  } catch {
+    if (card.isConnected) {
+      feedback.textContent = failure;
+      feedback.classList.add("error");
+      feedback.hidden = false;
+    }
+  } finally {
+    delete card.dataset.holdBusy;
+    buttons.forEach((button) => { button.disabled = false; });
+  }
+}
+
+document.addEventListener("submit", (e) => {
+  const form = e.target;
+  if (!form.matches?.("form[data-hold-form]") || e.defaultPrevented) return;
+  const card = form.closest("#portrait-storage");
+  e.preventDefault();
+  if (card.dataset.holdBusy) return;
+  const body = new FormData(form);
+  if (e.submitter?.name) body.set(e.submitter.name, e.submitter.value);
+  if (form.dataset.holdConfirm) {
+    if (!window.confirm(form.dataset.holdConfirm)) return;
+    body.set("confirmed", "yes");
+  }
+  refreshHeldPortraits(card, form.getAttribute("action"), {
+    method: "POST", body,
+    headers: { "Accept": "application/json", "X-CSRF-Token": body.get("csrf_token") },
+  });
+});
+document.addEventListener("click", (e) => {
+  const link = e.target.closest?.("a[data-hold-page]");
+  if (!link || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const card = link.closest("#portrait-storage");
+  e.preventDefault();
+  if (card.dataset.holdBusy) return;
+  const query = new URLSearchParams({ page: link.dataset.holdPage, scope: link.dataset.holdScope });
+  const token = card.querySelector('input[name="csrf_token"]').value;
+  refreshHeldPortraits(card, "/storage/portraits/holds?" + query, {
+    headers: { "Accept": "application/json", "X-CSRF-Token": token },
+  });
+});

@@ -974,9 +974,31 @@ problems = "문제"
 errors = "{n}개 실패, 다시 시도합니다"
 parked = "{n}개는 예전 모습을 그대로 다시 만들 수 없어 원본으로 둡니다"
 held_title = "보류된 예전 기록"
-held = "이번 업데이트 전의 {people}명, {versions}개 버전이 보류되어 있습니다. 1군이었는지 Kitshot이 알 수 없습니다. 사람마다 골라 주세요."
+held = "이번 업데이트 전의 {people}명, {versions}개 버전이 보류되어 있습니다. 1군이었는지 Kitshot이 알 수 없습니다."
 held_versions = "{n}개 버전"
 thumbnails = "미리보기 이미지는 최대 128 MB만 쓰고 스스로 정리됩니다."
+
+active_held = "현재 커리어: {people}명 · {versions}개 버전"
+standard_all = "모두 일반 규칙 적용"
+album_active = "현재 커리어만 앨범에 남기기"
+album_all = "모두 앨범에 남기기"
+bulk_confirm = "{action} · {scope}: {people}명, {versions}개 버전. 보류 해제 후 정리까지 30일의 새 유예 기간이 적용됩니다. 기존 앨범 소속은 유지됩니다. 계속할까요?"
+individual = "개별 선택 · {people}명"
+all_careers = "모든 커리어"
+active_career = "현재 커리어"
+other_career = "다른 커리어"
+previous_identity = "이전 인물 기록"
+role_player = "선수"
+role_manager = "감독"
+role_staff = "스태프"
+role_media = "미디어"
+scope = "커리어 범위"
+pages = "보류 기록 페이지"
+previous_page = "이전 페이지"
+next_page = "다음 페이지"
+
+uid = "FM UID {uid}"
+empty_scope = "이 커리어에 보류된 기록이 없습니다."
 
 [settings.portrait_storage.button]
 cleanup = "지금 정리"
@@ -1581,6 +1603,13 @@ no_service = "이 프로세스에서는 초상화 정리가 돌고 있지 않습
 retrying = "실패한 정리 {n}개를 다시 시도합니다."
 no_hold = "그 사람은 보류된 기록이 없습니다."
 
+invalid_hold = "잘못된 보류 기록 선택입니다."
+confirm_hold = "계속하기 전에 일괄 처리를 확인하세요."
+career_changed = "현재 커리어가 변경되었습니다. 보류 기록을 새로 고치고 수량을 확인하세요."
+bulk_resolved = "{people}명의 {versions}개 버전 보류를 해제했습니다. 새 30일 유예 기간이 적용됩니다."
+
+count_changed = "보류 기록 수량이 변경되었습니다. 새로 고치고 수량을 다시 확인하세요."
+
 [msg.portrait_storage.hold]
 album = "예전 버전마다 30일 뒤 WebP 한 장씩 앨범에 남습니다."
 standard = "예전 버전은 30일 뒤 일반 규칙대로 정리됩니다."
@@ -1782,6 +1811,7 @@ hours_minutes = "{hours}시간 {minutes}분"
 minutes_seconds = "{minutes}분 {seconds}초"
 
 [js]
+hold_failed = "보류된 초상화 기록을 업데이트하지 못했습니다. 다시 시도하세요."
 saving = "저장 중…"
 no_answer = "저장하지 못했습니다. Kitshot이 응답하지 않습니다. 실행 중인지 확인하세요."
 unsaved_confirm = "저장하지 못한 변경이 있습니다(빨간 칸). 저장하지 않고 넘어갈까요?"

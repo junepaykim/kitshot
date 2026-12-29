@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import threading
 import time
 from collections.abc import Iterator
@@ -21,6 +22,7 @@ import pytest
 from factories import RIVAL, player
 from fastapi.testclient import TestClient
 from PIL import Image
+from support.paths import ROOT
 from support.portrait_io import portrait_io
 from support.web import KOREAN_WINDOWS, MINE, client_for, synced
 
@@ -32,6 +34,7 @@ from kitshot.persistence.retention_owners import ensure_owner, promote_owner
 from kitshot.persistence.retention_status import CleanupStatus, cleanup_status
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.retention_cleanup import run_due_batch
+from kitshot.platform.procs import run_quiet
 from kitshot.runtime import retention_service
 from kitshot.runtime.retention_service import RetentionService
 from kitshot.web.presentation import HtmlText, create_templates
@@ -137,6 +140,13 @@ def test_portrait_history_summary_markup(due: int) -> None:
         archive_bytes=0,
         held_versions=0,
         held_people=0,
+        held_active_career_id=None,
+        held_active_career_people=0,
+        held_active_career_versions=0,
+        held_page=1,
+        held_page_size=20,
+        held_total_pages=1,
+        held_scope="all",
         held=(),
         backfill_pass="done",
         backfill_step=0,
@@ -312,7 +322,10 @@ def test_held_history_resolves_per_person_with_fresh_grace(standard: History, ch
         conn.execute("SELECT 1 FROM portrait_cleanup WHERE image_id=?", (old,)).fetchone() is None
     )
     part = card(standard.client.get(ADVANCED).text)
-    assert "1 versions of 1 people from before this update are on hold" in part
+    assert (
+        "First-team membership before this update is unknown. People on hold: 1 · Versions: 1"
+        in part
+    )
     assert f'href="/players/{RIVAL_PLAYER}">Rival Kept</a>' in part
     assert f'name="owner" value="{owner}"' in part
     before = int(time.time())
@@ -395,7 +408,7 @@ def test_held_person_of_another_career_is_listed_without_a_link(standard: Histor
             " VALUES('other','Other','y','0','0',9e18)"
         )
     part = card(standard.client.get(ADVANCED).text)
-    assert "<th>Rival Kept</th>" in part and f"/players/{RIVAL_PLAYER}" not in part
+    assert "Rival Kept" in part and f"/players/{RIVAL_PLAYER}" not in part
 
 
 @pytest.mark.parametrize("member", [False, True])
@@ -425,3 +438,171 @@ def test_standard_choice_releases_every_hold_and_never_demotes(
             "SELECT action FROM portrait_cleanup WHERE image_id=?", (old,)
         ).fetchone()[0]
         assert (tier, action) == ((1, "archive_version") if member else (0, "delete_version"))
+
+
+HOLDS = "/storage/portraits/holds"
+HOLD = "/storage/portraits/hold"
+BULK = "/storage/portraits/hold/bulk"
+JSON_HEADERS = {"Accept": "application/json"}
+
+
+def _add_hold(conn, career, uid, name):
+    owner = conn.execute(
+        "INSERT INTO portrait_retention_owners(career_id,unique_id,current_identity,"
+        " identity_evidence) VALUES(?,?,0,?) RETURNING id",
+        (career, uid, json.dumps({"name": name})),
+    ).fetchone()[0]
+    image = conn.execute(
+        "INSERT INTO images(career_id,unique_id,retention_owner,version,reason,group_name,model,"
+        " prompt,negative_prompt,seed,created_at,master_path,apply_seq,legacy_hold,storage_state)"
+        " VALUES(?,?,?,1,'initial','a','m','p','n',0,'0','masters/synthetic.png',1,1,'full')"
+        " RETURNING id",
+        (career, uid, owner),
+    ).fetchone()[0]
+    return owner, image
+
+
+def test_held_pages_and_async_resolution_without_picture_io(
+    standard: History, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn, client = standard.conn, standard.client
+    active = conn.execute("SELECT id FROM careers").fetchone()[0]
+    with db.transaction(conn):
+        conn.execute("UPDATE images SET legacy_hold=1 WHERE id=?", (standard.ids[0],))
+        reconcile_retention(conn, standard.owner, changed=[standard.ids[0]])
+        other = conn.execute(
+            "INSERT INTO careers(key,display_name,fingerprint,created_at,updated_at)"
+            " VALUES('other','Other Career','other','0','0') RETURNING id"
+        ).fetchone()[0]
+        for uid in range(100, 120):
+            owner, image = _add_hold(conn, other, uid, "Rival Kept")
+    with portrait_io(monkeypatch, standard.root) as calls:
+        page = client.get(ADVANCED)
+        partial = client.get(HOLDS, params={"page": "9" * 5000})
+        last = client.get(HOLDS, params={"page": 100}, headers=JSON_HEADERS)
+        scoped = client.get(HOLDS, params={"scope": "active_career"}, headers=JSON_HEADERS)
+    assert [c for c in calls if "/thumb-cache" not in c[1].as_posix()] == []
+    assert page.status_code == partial.status_code == last.status_code == scoped.status_code == 200
+    assert partial.headers["cache-control"] == last.headers["cache-control"] == "no-store"
+    assert "<details data-hold-details>" in page.text
+    assert 'data-hold-src="/pictures/' in page.text
+    assert "Previous identity" in partial.text and "Other Career" in partial.text
+    assert "2 / 2" in partial.text
+    assert last.json()["page"] == 2 and last.json()["held_people"] == 21
+    assert f'name="owner" value="{owner}"' in last.json()["html"]
+    assert f'data-hold-src="/pictures/{image}?size=96"' in last.json()["html"]
+    assert scoped.json()["page"] == 1 and scoped.json()["scope"] == "active_career"
+    assert f'name="career_id" value="{active}"' in scoped.json()["html"]
+    response = client.post(
+        HOLD, data={"owner": owner, "choice": "album", "page": 2}, headers=JSON_HEADERS
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["ok"] and result["page"] == 1 and result["held_people"] == 20
+    assert f'name="owner" value="{owner}"' not in result["html"]
+
+
+def test_bulk_hold_requires_consent_and_current_career(
+    standard: History, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.persistence import retention_events
+
+    conn, client = standard.conn, standard.client
+    active = conn.execute("SELECT id FROM careers").fetchone()[0]
+    with db.transaction(conn):
+        conn.execute("UPDATE images SET legacy_hold=1 WHERE id=?", (standard.ids[0],))
+        reconcile_retention(conn, standard.owner, changed=[standard.ids[0]])
+        other = conn.execute(
+            "INSERT INTO careers(key,display_name,fingerprint,created_at,updated_at)"
+            " VALUES('other','Other Career','other','0','0') RETURNING id"
+        ).fetchone()[0]
+        _, image = _add_hold(conn, other, 777, "Other Person")
+
+    wakes = []
+    monkeypatch.setattr(retention_events, "_wake_database", lambda path: wakes.append(path))
+    fields = {
+        "choice": "album",
+        "scope": "active_career",
+        "career_id": str(active),
+        "confirmed": "yes",
+    }
+    for change in (
+        {"confirmed": ""},
+        {"choice": "bad"},
+        {"scope": "bad"},
+        {"scope": ""},
+        {"career_id": ""},
+        {"career_id": "bad"},
+        {"career_id": str(other)},
+        {"people": "99"},
+    ):
+        response = client.post(BULK, data=fields | change, headers=JSON_HEADERS)
+        assert response.status_code in (400, 409)
+        assert not response.json()["ok"]
+    assert client.post(BULK, data=fields, headers={"X-CSRF-Token": "bad"}).status_code == 403
+    assert (
+        client.post(BULK, data=fields, headers={"Origin": "https://example.com"}).status_code == 403
+    )
+    assert client.get(HOLDS, headers={"X-CSRF-Token": "bad"}).status_code == 403
+    assert client.get(HOLDS, headers={"Host": "example.com"}).status_code == 403
+    assert client.get(HOLDS, headers={"Origin": "https://example.com"}).status_code == 403
+    assert client.get(HOLDS, params={"scope": "bogus"}).status_code == 400
+    assert cleanup_status(conn, 0).held_people == 2 and wakes == []
+    response = client.post(BULK, data=fields, headers=JSON_HEADERS)
+    assert response.status_code == 200
+    result = response.json()
+    assert (result["resolved_people"], result["album_people"], result["released_versions"]) == (
+        1,
+        1,
+        1,
+    )
+    assert result["held_people"] == 1 and len(wakes) == 1
+    assert conn.execute("SELECT legacy_hold FROM images WHERE id=?", (image,)).fetchone()[0] == 1
+    response = client.post(
+        BULK,
+        data={
+            "choice": "standard",
+            "scope": "all",
+            "confirmed": "yes",
+            "next": "https://example.com/",
+        },
+    )
+    assert response.status_code == 303 and message(response)[0] == "msg"
+    assert cleanup_status(conn, 0).held_people == 0 and len(wakes) == 2
+
+
+def test_held_history_browser_script() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is needed to exercise browser JavaScript")
+    run_quiet(
+        [
+            node,
+            Path(__file__).with_name("portrait_holds.cjs"),
+            ROOT / "src/kitshot/web/static/app-settings.js",
+        ],
+        check=True,
+        timeout=15,
+    )
+
+
+def test_held_markup_uses_snapshot_and_defers_thumbnails(conn) -> None:
+    career = conn.execute(
+        "INSERT INTO careers(key,display_name,fingerprint,created_at,updated_at)"
+        " VALUES('sample','Sample Career','sample','0','0') RETURNING id"
+    ).fetchone()[0]
+    owner, image = _add_hold(conn, career, 42, "Sample Person")
+    status = cleanup_status(conn, 0)
+    t = Translator("en")
+    markup = (
+        create_templates()
+        .get_template("_portrait_storage.html")
+        .render(t=HtmlText(t), tr=t, portrait_storage=status, csrf_token="test-token")
+    )
+    assert "<details data-hold-details>" in markup
+    assert f'name="owner" value="{owner}"' in markup
+    assert f'name="career_id" value="{career}"' in markup
+    assert f'data-hold-src="/pictures/{image}?size=96"' in markup
+    assert "Sample Career" in markup and "Previous identity" in markup
+    assert 'name="confirmed" value="yes" required' in markup
+    assert "People: 1 · Versions: 1" in markup and "fresh 30-day grace period" in markup

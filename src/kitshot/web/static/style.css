@@ -1434,3 +1434,25 @@ details.fold-card#section-database_ids > summary { font-size: 16px; font-weight:
 @media (max-width: 640px) {
   details.fold-card#section-database_ids { padding: 10px 12px; }
 }
+
+.portrait-held-banner { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 12px 0; }
+.portrait-held-banner h3 { margin-top: 0; }
+.portrait-bulk { flex-wrap: wrap; }
+.portrait-bulk form, .portrait-holds form { margin: 0; }
+.portrait-held-banner details { margin-top: 12px; }
+.portrait-held-banner summary { cursor: pointer; }
+.portrait-held-person { display: flex; gap: 8px; align-items: flex-start; text-align: left; }
+.portrait-held-person img { flex: none; object-fit: cover; border-radius: 4px; }
+.portrait-held-person img:not([src]) { display: none; }
+.portrait-held-chips { display: flex; flex-wrap: wrap; gap: 4px; font-weight: normal; }
+.portrait-held-chips span { border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; }
+.portrait-hold-pages { align-items: center; justify-content: center; margin: 8px 0; }
+.portrait-hold-pages a[aria-current] { font-weight: bold; text-decoration: underline; }
+#portrait-storage[data-hold-busy] .portrait-hold-pages { opacity: .6; }
+#portrait-storage [data-hold-feedback].error { color: var(--bad); }
+@media (max-width: 640px) {
+  table.portrait-holds tr { display: flex; flex-wrap: wrap; align-items: center; }
+  table.portrait-holds th { flex: 1 1 70%; }
+  table.portrait-holds td.storage-action { flex: 1 1 100%; }
+  table.portrait-holds td button { margin: 2px 0; }
+}

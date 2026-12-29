@@ -49,6 +49,7 @@ from kitshot.web.live import selection_revision
 from kitshot.web.messages import report_summary, sentence, settings_error_text
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to
+from kitshot.web.routes.storage import create_hold_router, held_page, held_scope
 from kitshot.web.settings_view import (
     ROLE_MODEL_SETTINGS,
     ROLE_MODEL_TARGETS,
@@ -83,6 +84,7 @@ def _settings_card(card: hardware.Hardware | None, t: Translator) -> hardware.Ha
 
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
     router = APIRouter()
+    router.include_router(create_hold_router(deps, presentation))
     ctx = deps.ctx
     settings_now = deps.settings_now
     Conn = deps.connection
@@ -382,7 +384,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 storage=storage_view(
                     ctx, current.style, current.picture.background, current.paths, t=t
                 ),
-                portrait_storage=cleanup_status(conn, int(time.time())),
+                portrait_storage=cleanup_status(
+                    conn,
+                    int(time.time()),
+                    held_page=held_page(request.query_params.get("held_page")),
+                    held_scope=held_scope(request.query_params.get("held_scope")),
+                ),
+                holds_open="held_page" in request.query_params,
                 folders=folders_of(request, current, t),
                 plugin_available=ctx.portrait_plugin is not None,
                 plugin_selection=selected or "",
