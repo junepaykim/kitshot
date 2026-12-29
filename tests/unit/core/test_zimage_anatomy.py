@@ -1,5 +1,8 @@
 """Z-Image-only anatomy, physique and editorial wording contracts."""
 
+from hashlib import sha256
+from itertools import product
+
 import pytest
 
 from kitshot.core.body import BodyThresholds
@@ -221,4 +224,97 @@ def test_expanded_shade_words_and_grammar():
     assert (
         join_oxford(["a broad nose", "full brows", "a wide face"])
         == "a broad nose, full brows, and a wide face"
+    )
+
+
+@pytest.mark.parametrize("look", ["east asian", "southeast asian"])
+@pytest.mark.parametrize("tier", ["standard", "ordinary", "distinctive", "characterful"])
+@pytest.mark.parametrize(
+    "male,age,facial_hair",
+    [
+        (True, 28, "none"),
+        (True, 28, "full beard"),
+        (True, 18, "none"),
+        (False, 28, "none"),
+        (False, 18, "none"),
+        (False, None, "none"),
+    ],
+)
+def test_regional_anatomy_options(look, tier, male, age, facial_hair):
+    seen = set()
+    for seed in range(1000):
+        kwargs = {
+            "male": male,
+            "age": age,
+            "realism": FaceRealism(tier),
+            "facial_hair": facial_hair,
+        }
+        anatomy = select_combinatorial_anatomy(seed, **kwargs, look=look)
+        assert anatomy == select_combinatorial_anatomy(seed, **kwargs, look=look)
+        baseline = select_combinatorial_anatomy(seed, **kwargs)
+        assert anatomy.axes.keys() == baseline.axes.keys()
+        if tier in ("standard", "ordinary"):
+            assert anatomy == baseline
+        for axis in anatomy.axes.keys() - {"nose", "brows"}:
+            assert anatomy.axes[axis] == baseline.axes[axis]
+        text = " ".join((*anatomy.cues, anatomy.grooming_nuance))
+        assert not any(
+            term in text
+            for term in (
+                "hooked",
+                "aquiline",
+                "high-bridged",
+                "prominent brow ridge",
+                "deep-set eyes",
+                "weak receding chin",
+                "blotchy skin",
+                "acne scars",
+                "overweight",
+            )
+        )
+        if facial_hair == "full beard" or (age is not None and age < 19):
+            assert "jaw" not in anatomy.axes
+        if age is not None and age < 19:
+            assert not any(
+                term in text for term in ("gaunt", "hollow-cheeked", "uneven natural hairline")
+            )
+        seen.update(anatomy.axes.values())
+    if tier == "distinctive" and (age is None or age >= 19):
+        assert "low_wide" in seen
+    if tier == "characterful":
+        if male and age is not None and age >= 19:
+            assert {"thick_straight", "uneven_sparse", "wide_low", "broad_bulbous"} <= seen
+        else:
+            assert {"thick_uneven", "heavy_asym", "short_fleshy", "large_round"} <= seen
+
+
+def _nonregional_anatomy_digest():
+    digest = sha256()
+    for seed, tier, male, age, bias, beard in product(
+        range(100),
+        ("standard", "ordinary", "distinctive", "characterful"),
+        (True, False),
+        (17, 28, None),
+        ("neutral", "slim", "broad"),
+        ("none", "full beard"),
+    ):
+        kwargs = {
+            "male": male,
+            "age": age,
+            "realism": FaceRealism(tier),
+            "body_bias": bias,
+            "facial_hair": beard,
+        }
+        baseline = select_combinatorial_anatomy(seed, **kwargs)
+        for look in LOOKS.keys() - {"east asian", "southeast asian"}:
+            assert select_combinatorial_anatomy(seed, **kwargs, look=look) == baseline
+        digest.update(repr(baseline).encode())
+    return digest.hexdigest()
+
+
+def test_nonregional_anatomy_freeze():
+    # FEAT-044 baseline: cue text, keys, ordering, trim and grooming.
+    assert (
+        _nonregional_anatomy_digest()
+        == "4e62007a0a68c45f30052983e6307944a50a8c27c467ce423521d0b2b24d59a8"
     )

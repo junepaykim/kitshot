@@ -712,7 +712,7 @@ def _prepare_studio(
         my_club=settings.my_club if job.at_my_club else None,
     )
     anatomy = (
-        zimage_prompt.studio_anatomy(automatic_subject, job.age, realism)
+        zimage_prompt.studio_anatomy(automatic_subject, job.age, realism, nation=job.nation)
         if model_key == "zimage_turbo" and automatic_subject is not None
         else None
     )
@@ -886,6 +886,7 @@ def prepare_portrait(
             strength=job.strength,
             banned_traits=my_club.banned_traits if my_club else (),
             body=settings.body,
+            nation=job.nation,
         )
     return _PreparedPortrait(
         version,

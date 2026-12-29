@@ -380,6 +380,36 @@ _NOSE_TABLES: dict[str, dict[str, tuple[str, int]]] = {
     },
 }
 
+# Preserve the original weights and option order while replacing regionally atypical cues.
+_EAST_ASIAN_BROW_TABLES: dict[str, dict[str, tuple[str, int]]] = {
+    "characterful_adult_m": {
+        "thick_straight": ("very thick, straight unstyled eyebrows", 55),
+        "uneven_sparse": ("uneven, noticeably sparse natural eyebrows", 45),
+    },
+    "characterful_other": {
+        "thick_uneven": ("very thick, uneven natural eyebrows", 55),
+        "heavy_asym": ("heavy, asymmetrical unstyled eyebrows", 45),
+    },
+}
+
+_EAST_ASIAN_NOSE_TABLES: dict[str, dict[str, tuple[str, int]]] = {
+    "distinctive_adult": {
+        "broad_flat": ("a broad, flat-bridged nose", 22),
+        "low_wide": ("a low-bridged, wide nose", 22),
+        "bulbous": ("a noticeable bulbous nose tip", 20),
+        "crooked": ("a long, slightly crooked nose", 18),
+        "wide_nostrils": ("a wide nose with broad nostrils", 18),
+    },
+    "characterful_adult_m": {
+        "wide_low": ("a broad, low-bridged nose with wide nostrils", 50),
+        "broad_bulbous": ("a broad, prominent bulbous nose", 50),
+    },
+    "characterful_other": {
+        "short_fleshy": ("a short, rounded nose with a fleshy tip", 50),
+        "large_round": ("a large, noticeably broad nose", 50),
+    },
+}
+
 _MIDFACE_TABLES: dict[str, dict[str, tuple[str, int]]] = {
     "standard": {
         "none": ("", 45),
@@ -495,6 +525,7 @@ def select_combinatorial_anatomy(
     facial_hair: str = "none",
     body_bias: str = "neutral",
     ears_visible: bool = True,
+    look: str | None = None,
 ) -> AnatomySelection:
     """Select deterministic `base_seed`-stable combinatorial facial anatomy cues."""
     tier = realism.tier if realism.active else "standard"
@@ -513,33 +544,26 @@ def select_combinatorial_anatomy(
         safe_contours = {k: v for k, v in contour_table.items() if k not in ("hollow", "gaunt")}
         c_key, c_txt = _pick_weighted(safe_contours, "zimage anat contour", base_seed)
 
-    # Eyebrows
+    # Brows and nose share the tier and age routing, with regional overrides for selected tables.
     if tier in ("standard", "ordinary"):
-        b_key, b_txt = _pick_weighted(_BROW_TABLES[tier], "zimage anat brows", base_seed)
+        brow_table = nose_table = tier
     elif tier == "distinctive":
-        b_tbl = _BROW_TABLES["distinctive_youth" if young else "distinctive"]
-        b_key, b_txt = _pick_weighted(b_tbl, "zimage anat brows", base_seed)
+        brow_table = "distinctive_youth" if young else "distinctive"
+        nose_table = "distinctive_youth" if young else "distinctive_adult"
     else:
-        b_tbl = _BROW_TABLES[
+        brow_table = nose_table = (
             "characterful_adult_m"
             if (male and age is not None and not young)
             else "characterful_other"
-        ]
-        b_key, b_txt = _pick_weighted(b_tbl, "zimage anat brows", base_seed)
-
-    # Nose
-    if tier in ("standard", "ordinary"):
-        n_key, n_txt = _pick_weighted(_NOSE_TABLES[tier], "zimage anat nose", base_seed)
-    elif tier == "distinctive":
-        n_tbl = _NOSE_TABLES["distinctive_youth" if young else "distinctive_adult"]
-        n_key, n_txt = _pick_weighted(n_tbl, "zimage anat nose", base_seed)
-    else:
-        n_tbl = _NOSE_TABLES[
-            "characterful_adult_m"
-            if (male and age is not None and not young)
-            else "characterful_other"
-        ]
-        n_key, n_txt = _pick_weighted(n_tbl, "zimage anat nose", base_seed)
+        )
+    regional = look in ("east asian", "southeast asian")
+    b_tbl = _BROW_TABLES[brow_table]
+    n_tbl = _NOSE_TABLES[nose_table]
+    if regional:
+        b_tbl = _EAST_ASIAN_BROW_TABLES.get(brow_table, b_tbl)
+        n_tbl = _EAST_ASIAN_NOSE_TABLES.get(nose_table, n_tbl)
+    b_key, b_txt = _pick_weighted(b_tbl, "zimage anat brows", base_seed)
+    n_key, n_txt = _pick_weighted(n_tbl, "zimage anat nose", base_seed)
 
     # Midface / cheekbones
     m_key, m_txt = _pick_weighted(_MIDFACE_TABLES[tier], "zimage anat midface", base_seed)

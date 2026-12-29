@@ -300,8 +300,9 @@ def test_realism_photo_prompts_have_headroom_in_cached_qwen_tokenizer() -> None:
     from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
     from kitshot.core.shoot import DEFAULT_BACKDROP, KitLook, ResolvedShot
     from kitshot.core.style import portrait_prompt
-    from kitshot.core.traits import sample_sheet
+    from kitshot.core.traits import effective_palette_mode, sample_sheet
     from kitshot.core.wardrobe import dress
+    from kitshot.core.zimage_anatomy import derive_female_look
 
     config = try_to_load_from_cache(
         IMAGE_MODELS["zimage_turbo"].repo, "tokenizer/tokenizer_config.json"
@@ -362,6 +363,56 @@ def test_realism_photo_prompts_have_headroom_in_cached_qwen_tokenizer() -> None:
         assert result is not None
         assert result.negative == ""
         assert renderer.prompt_tokens(result) < MAX_TOKENS
+
+    for look, nation in (("east asian", 135), ("southeast asian", 140)):
+        sheet = sample_sheet(
+            "regional", 31, 1, palette_mode="faithful", nation=nation, fm_skin_tone=5
+        )
+        man = replace(sample_man_sheet("regional", 31, 1, palette_mode="faithful"), look=look)
+        for seed, gender in product(range(200), ("man", "woman")):
+            woman = replace(sheet, base_seed=seed)
+            if (
+                gender == "woman"
+                and derive_female_look(
+                    seed,
+                    nation,
+                    skin_step=woman.skin_step,
+                    palette_mode=effective_palette_mode(woman),
+                )
+                != look
+            ):
+                continue
+            male_subject = replace(man, base_seed=seed, facial_hair="full beard")
+            for wear, age in product(wears, (17, 28, 55)):
+                result = portrait_prompt(
+                    "zimage_turbo",
+                    gender,
+                    sheet=woman,
+                    man=male_subject,
+                    wording="W07",
+                    age=age,
+                    wear=wear,
+                    pose="",
+                    backdrop=DEFAULT_BACKDROP,
+                    shot=shot,
+                    face_realism="realistic",
+                    nation=nation,
+                )
+                assert result is not None and result.negative == ""
+                assert renderer.prompt_tokens(result) < MAX_TOKENS
+            subject = male_subject if gender == "man" else woman
+            result = assemble(
+                StyleSettings("zimage_turbo", framing="varied", face_realism="realistic"),
+                gender,
+                "",
+                "a charcoal worsted wool suit jacket over a crisp white dress shirt and a navy silk necktie",
+                shot=shot,
+                automatic_subject=subject,
+                age=45,
+                nation=nation,
+                image_version=8,
+            )
+            assert renderer.prompt_tokens(result) < MAX_TOKENS
 
     for seed, gender, age in product(profiles.values(), ("man", "woman"), (None, 45)):
         sample = sample_man_sheet if gender == "man" else sample_sheet

@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from kitshot.core.face_structure import (
+    FaceRealism,
     realism_structure_sentence,
     resolve_face_realism,
     structure_cues,
@@ -33,8 +34,9 @@ from kitshot.core.shoot import (
     shoot_for,
     studio_shot,
 )
-from kitshot.core.traits import pick_pose, sample_sheet
+from kitshot.core.traits import effective_palette_mode, pick_pose, sample_sheet
 from kitshot.core.wardrobe import HELD_PROPS, Outfit, media_pose, outfit_for
+from kitshot.core.zimage_anatomy import derive_female_look, select_combinatorial_anatomy
 from kitshot.persistence.image_store import ImageStore
 from kitshot.pipeline import portrait_setup
 from kitshot.pipeline.portrait_setup import prepare_portrait, setup_portrait
@@ -860,3 +862,109 @@ def test_zimage_keeper_game_shirt_direction_disables_mirroring(
     )
     assert prepared.mirrored() is not directional
     assert prepared.render_context(settings, job)["mirrored"] is not directional
+
+
+@pytest.mark.parametrize("look,nation", [("east asian", 135), ("southeast asian", 140)])
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("staff_job", [None, "coach", HUMAN_MANAGER_JOB])
+def test_zimage_regional_render_structure(
+    conn, settings, tmp_path, look, nation, gender, staff_job
+):
+    sheet = sample_sheet("regional", 31, 1, palette_mode="faithful", nation=765, fm_skin_tone=5)
+    man = replace(sample_man_sheet("regional", 31, 1, palette_mode="faithful"), look=look)
+    seed = next(
+        seed
+        for seed in range(1000)
+        if resolve_face_realism(seed, mode="realistic", appearance_schema=2, photo=True).tier
+        == "characterful"
+        and derive_female_look(
+            seed, nation, skin_step=sheet.skin_step, palette_mode=effective_palette_mode(sheet)
+        )
+        == look
+        and (
+            gender == "man"
+            or select_combinatorial_anatomy(
+                seed, male=False, age=28, realism=FaceRealism("characterful")
+            ).axes["brows"]
+            == "very_thick"
+        )
+    )
+    sheet = replace(sheet, base_seed=seed)
+    man = replace(man, base_seed=seed)
+    job = replace(
+        JOB,
+        age=28,
+        nation=nation,
+        staff=staff_job is not None,
+        staff_job=staff_job,
+        admitted_model="zimage_turbo",
+        admitted_face_realism="realistic",
+    )
+    prepared = prepare_portrait(
+        settings, KITS, CAREER, ImageStore(conn, tmp_path, CAREER), job, sheet, man, gender
+    )
+    structure = prepared.render_context(settings, job)["effective"]["face_structure"]
+    assert structure["brows"] in (
+        {"thick_straight", "uneven_sparse"} if gender == "man" else {"thick_uneven"}
+    )
+    assert structure["words"] in prepared.prompt.positive
+    assert structure == {
+        **prepared.zimage_anatomy.axes,
+        "words": portrait_setup.zimage_prompt.join_oxford(prepared.zimage_anatomy.cues),
+    }
+    assert not any(
+        term in structure["words"]
+        for term in (
+            "hooked",
+            "aquiline",
+            "high-bridged",
+            "prominent brow ridge",
+            "deep-set eyes",
+        )
+    )
+
+
+def test_zimage_render_structure_uses_stored_companion_nation(conn, settings, tmp_path):
+    nation = 135
+    sheet = sample_sheet("regional", 31, 1, palette_mode="faithful", nation=nation, fm_skin_tone=5)
+    seed = next(
+        seed
+        for seed in range(1000)
+        if resolve_face_realism(seed, mode="realistic", appearance_schema=2, photo=True).tier
+        == "characterful"
+        and derive_female_look(
+            seed, nation, skin_step=sheet.skin_step, palette_mode=effective_palette_mode(sheet)
+        )
+        == "east asian"
+        and derive_female_look(
+            seed, None, skin_step=sheet.skin_step, palette_mode=effective_palette_mode(sheet)
+        )
+        not in {"east asian", "southeast asian"}
+        and select_combinatorial_anatomy(
+            seed, male=False, age=28, realism=FaceRealism("characterful")
+        ).axes["brows"]
+        == "very_thick"
+    )
+    sheet = replace(sheet, base_seed=seed)
+    assert sheet.companion_inputs.nation == nation
+    job = replace(
+        JOB,
+        age=28,
+        nation=None,
+        staff=False,
+        staff_job=None,
+        admitted_model="zimage_turbo",
+        admitted_face_realism="realistic",
+    )
+    prepared = prepare_portrait(
+        settings, KITS, CAREER, ImageStore(conn, tmp_path, CAREER), job, sheet, None, "woman"
+    )
+    structure = prepared.render_context(settings, job)["effective"]["face_structure"]
+    assert "East Asian" in prepared.prompt.positive
+    assert structure["words"] in prepared.prompt.positive
+    assert structure["brows"] == "thick_uneven"
+    assert structure == {
+        **prepared.zimage_anatomy.axes,
+        "words": portrait_setup.zimage_prompt.join_oxford(prepared.zimage_anatomy.cues),
+    }
+    assert "fully clothed" in prepared.prompt.positive

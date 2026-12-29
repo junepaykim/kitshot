@@ -1,6 +1,8 @@
 """Narrative integration contracts for the Z-Image-only recipe."""
 
 from dataclasses import replace
+from hashlib import sha256
+from itertools import product
 
 import pytest
 
@@ -9,13 +11,13 @@ from kitshot.core.body import BodyThresholds
 from kitshot.core.face_structure import resolve_face_realism
 from kitshot.core.hair_catalog import BASE_CUTS
 from kitshot.core.kit_values import Kit
-from kitshot.core.man_traits import sample_man_sheet
+from kitshot.core.man_traits import LOOKS, sample_man_sheet
 from kitshot.core.settings_values import MyClubSettings, StyleSettings
 from kitshot.core.shoot import DEFAULT_BACKDROP, ResolvedShot
 from kitshot.core.swatch import _SWATCH_BY_ID, expanded_hair_shade
-from kitshot.core.traits import sample_sheet
+from kitshot.core.traits import effective_palette_mode, sample_sheet
 from kitshot.core.wardrobe import dress
-from kitshot.core.zimage_anatomy import select_editorial_lighting
+from kitshot.core.zimage_anatomy import derive_female_look, select_editorial_lighting
 
 
 def _prompt(sheet, man=None, **kwargs):
@@ -153,3 +155,154 @@ def test_compound_iris_colours_and_intensity_are_grammatical():
     words = zimage_prompt._cohesive_eye_phrase(hetero, base_seed=1, my_club=None, male=False)
     assert "left iris grey with a violet undertone" in words
     assert "right iris hazel with a copper undertone" in words
+
+
+@pytest.mark.parametrize("look,nation", [("east asian", 135), ("southeast asian", 140)])
+@pytest.mark.parametrize("tier", ["standard", "ordinary", "distinctive", "characterful"])
+@pytest.mark.parametrize(
+    "male,age,beard",
+    [
+        (True, 28, "none"),
+        (True, 28, "full beard"),
+        (True, 18, "none"),
+        (False, 28, "none"),
+        (False, 18, "none"),
+    ],
+)
+def test_regional_prompts_across_tiers(look, nation, tier, male, age, beard):
+    sheet = sample_sheet("regional", 31, 1, palette_mode="faithful", nation=nation, fm_skin_tone=5)
+    man = (
+        replace(
+            sample_man_sheet("regional", 31, 1, palette_mode="faithful"),
+            look=look,
+            facial_hair=beard,
+        )
+        if male
+        else None
+    )
+    count = 0
+    for seed in range(100000):
+        realism = resolve_face_realism(seed, mode="realistic", appearance_schema=2, photo=True)
+        if realism.tier != tier:
+            continue
+        if (
+            not male
+            and derive_female_look(
+                seed, nation, skin_step=sheet.skin_step, palette_mode=effective_palette_mode(sheet)
+            )
+            != look
+        ):
+            continue
+        woman = replace(sheet, base_seed=seed)
+        man_for_seed = replace(man, base_seed=seed) if man else None
+        subject = man_for_seed or woman
+        _, anatomy = zimage_prompt.portrait_anatomy(
+            subject,
+            woman,
+            age=age,
+            realism=realism,
+            is_player=True,
+            nation=nation,
+        )
+        for version in (1, 2):
+            prompt = _prompt(
+                woman,
+                man_for_seed,
+                age=age,
+                nation=nation,
+                face_realism="realistic",
+                image_version=version,
+            )
+            text = prompt.positive
+            assert LOOKS[look].words in text
+            assert all(cue in text for cue in anatomy.cues)
+            assert not any(
+                term in text
+                for term in (
+                    "hooked",
+                    "aquiline",
+                    "high-bridged",
+                    "prominent brow ridge",
+                    "deep-set eyes",
+                    "weak receding chin",
+                    "blotchy skin",
+                    "acne scars",
+                    "overweight",
+                )
+            )
+            assert "fully clothed" in text and prompt.negative == ""
+            if age < 19 or beard == "full beard":
+                assert "jaw" not in anatomy.axes
+            if age < 19:
+                assert not any(term in text for term in ("full beard", "gaunt", "hollow-cheeked"))
+        count += 1
+        if count == 1000:
+            break
+    assert count == 1000
+
+
+def _nonregional_prompt_digest(monkeypatch):
+    digest = sha256()
+    sheet = sample_sheet("freeze regional", 31, 1, palette_mode="faithful")
+    # Freeze the input eye colour independently of future sheet sampling changes.
+    sheet = replace(
+        sheet, eye_colour="green", appearance=replace(sheet.appearance, eye_primary="green")
+    )
+    man = sample_man_sheet("freeze regional", 31, 1, palette_mode="faithful")
+    for look in sorted(LOOKS.keys() - {"east asian", "southeast asian"}):
+        # Isolate every regional key, including looks with small nation-specific priors.
+        monkeypatch.setattr(zimage_prompt, "derive_female_look", lambda *a, look=look, **kw: look)
+        for seed, male, age in product(range(100), (True, False), (17, 28, 45)):
+            woman = replace(sheet, base_seed=seed)
+            man_for_seed = replace(man, base_seed=seed, look=look) if male else None
+            prompt = _prompt(woman, man_for_seed, age=age, face_realism="realistic")
+            digest.update(repr(prompt).encode())
+    return digest.hexdigest()
+
+
+def test_nonregional_prompt_freeze(monkeypatch):
+    # FEAT-044 baseline for the complete narrative, including punctuation and wardrobe.
+    assert (
+        _nonregional_prompt_digest(monkeypatch)
+        == "87284af019fef695a0badf63473305502bcc1d79fb9ec834256c7fcd19d72da8"
+    )
+
+
+@pytest.mark.parametrize("look,nation", [("east asian", 135), ("southeast asian", 140)])
+def test_automatic_female_studio_uses_companion_nation_and_skin(look, nation):
+    sheet = sample_sheet(
+        "regional studio", 31, 1, palette_mode="faithful", nation=nation, fm_skin_tone=5
+    )
+    seed = next(
+        seed
+        for seed in range(1000)
+        if resolve_face_realism(seed, mode="realistic", appearance_schema=2, photo=True).tier
+        == "characterful"
+        and derive_female_look(seed, nation, skin_step=sheet.skin_step) == look
+    )
+    sheet = replace(sheet, base_seed=seed)
+    realism = resolve_face_realism(seed, mode="realistic", appearance_schema=2, photo=True)
+    style = StyleSettings("zimage_turbo", face_realism="realistic")
+    kwargs = {"automatic_subject": sheet, "age": 28}
+    for version in (1, 8):
+        automatic = zimage_prompt.assemble_manager(
+            style, "woman", "", "a navy coat", image_version=version, **kwargs
+        )
+        explicit = zimage_prompt.assemble_manager(
+            style, "woman", "", "a navy coat", image_version=version, nation=nation, **kwargs
+        )
+        anatomy = zimage_prompt.studio_anatomy(sheet, 28, realism)
+        assert automatic == explicit
+        assert LOOKS[look].words in automatic.positive
+        assert all(cue in automatic.positive for cue in anatomy.cues)
+        assert not any(
+            term in automatic.positive
+            for term in (
+                "hooked",
+                "aquiline",
+                "high-bridged",
+                "prominent brow ridge",
+                "deep-set eyes",
+            )
+        )
+        assert anatomy == zimage_prompt.studio_anatomy(sheet, 28, realism, nation=nation)
