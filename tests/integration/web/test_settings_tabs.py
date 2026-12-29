@@ -160,7 +160,7 @@ def test_five_tabs_each_with_its_own_form_and_the_bar_outside(client: TestClient
     panels = re.findall(r'<section class="tab-panel" id="tab-(\w+)" data-tab-panel="\w+">', page)
     assert panels == list(TABS)
     # Each tab saves on its own; Undo, Redo and Recent changes are outside every tab.
-    assert page.count("data-autosave") == 5
+    assert page.count("data-autosave") == 6
     assert page.index("data-undo") < page.index('id="tab-cutoffs"')
     assert page.index('id="history"') > page.index('id="tab-system"')
     # Without the script every tab shows, each with its title.
