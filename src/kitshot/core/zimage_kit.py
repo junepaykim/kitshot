@@ -92,7 +92,7 @@ def _two_tone(kit: Kit, shades: list[str]) -> str:
 
 
 def _crest_clause() -> str:
-    """Restrained, text-free woven chest-crest patch cue (Arm K2 only)."""
+    """Restrained, text-free woven chest-crest patch cue."""
     return (
         ", with a small minimalist embroidered geometric shield emblem stitched on the left chest"
         " and an otherwise clean unbranded front"
@@ -395,7 +395,11 @@ def outfit_clothes_and_prop(
     else:
         colours = _club_colours(home) if home is not None else {}
         template = _K4_OUTFIT_SENTENCES.get(outfit.look, OUTFIT_SENTENCES[outfit.look])
-        text = template.format(tone=outfit.tone or "", **colours)
+        values = {"tone": outfit.tone or "", **colours}
+        for name, value in values.items():
+            if value:
+                template = template.replace("a {" + name + "}", _a(value))
+        text = template.format(**values)
 
     prop = _visible_prop(outfit, shot)
     worn: list[str] = []

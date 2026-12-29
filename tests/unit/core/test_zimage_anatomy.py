@@ -126,6 +126,19 @@ def test_body_youth_and_banned_traits(male, age):
     )
     slim = resolve_zimage_body(**kwargs, height_cm=166, strength=3, banned_traits={"short", "slim"})
     assert (slim.height_band, slim.strength_band) == ("average", "average")
+    for seed in range(16):
+        for height in (180, 193):
+            limited = resolve_zimage_body(
+                **{**kwargs, "base_seed": seed},
+                height_cm=height,
+                strength=3,
+                banned_traits={"slim"},
+            )
+            assert limited.anatomy_bias != "slim"
+            assert not any(
+                word in limited.opener_phrase
+                for word in ("lean", "rangy", "narrow", "slender", "lanky")
+            )
     if age < 19:
         youth = resolve_zimage_body(**kwargs, height_cm=166, strength=18)
         assert youth.opener_phrase == "compact, sturdy-framed"

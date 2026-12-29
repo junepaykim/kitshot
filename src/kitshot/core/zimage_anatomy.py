@@ -242,8 +242,11 @@ def resolve_zimage_body(
                 else "narrow-faced"
             )
             bias = "broad" if phrase == "broad-faced" else "slim"
-    if "slim" in banned and phrase == "tall, lean-framed":
-        phrase = "tall, athletic-framed"
+    if "slim" in banned:
+        if phrase in {"tall, lean-framed", "tall, rangy"}:
+            phrase = "tall, athletic-framed"
+        elif bias == "slim":
+            phrase, bias = "average-built", "neutral"
     return BodyResolution(h_band, s_band, phrase, bias)
 
 
@@ -571,7 +574,7 @@ def select_combinatorial_anatomy(
     non_empty = [(ax, k, txt) for ax, k, txt in ordered if txt]
     cap = {"standard": 3, "ordinary": 3, "distinctive": 4, "characterful": 5}[tier]
     if len(non_empty) > cap:
-        # Keep contour + nose/brows anchored; deterministically rotate optional tail cues.
+        # Keep contour and brows anchored; deterministically rotate optional tail cues.
         anchored = non_empty[:2]
         extras = non_empty[2:]
         start = derive_seed("zimage anat trim", base_seed) % len(extras)
