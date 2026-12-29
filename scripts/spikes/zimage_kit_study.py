@@ -1471,6 +1471,10 @@ def _build_sheets(case: StudyCase) -> tuple[CharacterSheet, ManSheet | None]:
         if case.gender == MAN
         else None
     )
+    if man is not None:
+        # The audited cohort used the legacy facial-hair weights before FEAT-045.
+        legacy = sample_man_sheet(STUDY_CAREER, case.unique_id, 1, palette_mode=None)
+        man = dataclasses.replace(man, facial_hair=legacy.facial_hair)
     return sheet, man
 
 
