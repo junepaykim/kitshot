@@ -889,18 +889,109 @@ def _removal_folder(
 
 def _retire_picture(conn: sqlite3.Connection, career_id: int, uid: int) -> int:
     """Retain the masters and commit a retryable removal in the caller's transaction."""
-    with portrait_mutation(conn, career_id, uid):
-        portrait_locks.clear(conn, career_id, uid)
-        conn.execute(
-            "UPDATE images SET published_path = NULL, is_current = 0"
-            " WHERE career_id = ? AND unique_id = ? AND (is_current=1 OR published_path IS NOT NULL)",
-            (career_id, uid),
-        )
+    return _retire_pictures(conn, career_id, (uid,))
+
+
+def _retire_pictures(conn: sqlite3.Connection, career_id: int, uids: Collection[int]) -> int:
+    """Retire a batch with one publication intent, retaining all master history."""
+    for uid in uids:
+        with portrait_mutation(conn, career_id, uid):
+            portrait_locks.clear(conn, career_id, uid)
+            conn.execute(
+                "UPDATE images SET published_path = NULL, is_current = 0"
+                " WHERE career_id = ? AND unique_id = ? AND (is_current=1 OR published_path IS NOT NULL)",
+                (career_id, uid),
+            )
     mark_pictures_changed(conn, career_id)
     publication.mark_worker_due(conn, career_id)
     generation = publication.worker_generation(conn, career_id)
     assert generation is not None
     return generation
+
+
+@contextmanager
+def _rollback_removal_files(fm_user_dir: Path) -> Iterator[dict[Path, bytes | None]]:
+    """Restore the original pack on failure, attempting every saved path.
+
+    If restoration itself fails or the process is interrupted before commit, the
+    unchanged DB remains authoritative. The worker's initial full publish repairs
+    missing PNGs and mappings even when no worker publication generation is due.
+    """
+    originals: dict[Path, bytes | None] = {}
+    try:
+        yield originals
+    except BaseException as error:
+        for path, data in originals.items():
+            try:
+                _guard(path, fm_user_dir)
+                if data is None:
+                    if path.exists():
+                        path.unlink()
+                elif not path.exists() or path.read_bytes() != data:
+                    _write_atomic(path, data)
+            except (OSError, PublishError, RuntimeError) as restore_error:
+                error.add_note(f"Could not restore {path.name}: {restore_error}")
+        raise
+
+
+def _prepare_bulk_removal(
+    folder: Path,
+    fm_user_dir: Path,
+    uids: Collection[int],
+    originals: dict[Path, bytes | None],
+) -> tuple[Path, ...]:
+    """Preflight all selected slots and the XML before changing either store."""
+    if _is_link(folder):
+        raise PublishError("Invalid linked portrait pack")
+    entries = _folder_entries(folder)
+    slots: dict[str, list[Path]] = {}
+    for uid in uids:
+        for name in (f"{uid}.png", f"r-{uid}.png"):
+            _guard(folder / name, fm_user_dir)
+            slots[name] = []
+    # On case-sensitive filesystems more than one spelling can occupy a slot.
+    for name, entry in entries.items():
+        if name == entry.name and name.casefold() in slots:
+            slots[name.casefold()].append(folder / name)
+    paths = [path for aliases in slots.values() for path in aliases]
+    config = folder / "config.xml"
+    for path in (*paths, config):
+        _guard(path, fm_user_dir)
+        if _is_link(path) or (path.exists() and not path.is_file()):
+            raise PublishError("Invalid portrait pack file")
+        originals[path] = path.read_bytes() if path.exists() else None
+    return tuple(paths)
+
+
+def _finish_bulk_removal(
+    folder: Path,
+    paths: Collection[Path],
+    settings: Settings,
+    pictures: Collection[sqlite3.Row],
+    removed: Collection[int],
+    *,
+    active: bool,
+) -> None:
+    """Apply file changes from the snapshot before the retirement transaction."""
+    fm_user_dir = settings.paths.fm_user_dir
+    assert fm_user_dir is not None
+    removed_ids = set(removed)
+    ids = [
+        row["unique_id"]
+        for row in pictures
+        if row["unique_id"] not in removed_ids
+        and not _withheld_reason(
+            row,
+            settings.facepacks.ignore_at_my_club,
+            settings.paths.data_dir,
+            settings.facepacks.ignore_everywhere,
+        )
+    ]
+    for path in paths:
+        _guard(path, fm_user_dir)
+        path.unlink()
+    if folder.exists():
+        write_config(folder, ids if active else (), fm_user_dir)
 
 
 def _finish_removal(

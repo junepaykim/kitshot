@@ -328,6 +328,39 @@ def test_unpublish_removes_file_and_mapping(conn: sqlite3.Connection, tmp_path: 
     assert publish_career(conn, 1, "k", fm, SIZES, data_dir=data).written == 0
 
 
+def test_bulk_removal_preflight_checks_all_paths_before_unlink(tmp_path):
+    from kitshot.pipeline import publish
+
+    fm = tmp_path / "fm"
+    folder = publish.pack_dir(fm, "k")
+    folder.mkdir(parents=True)
+    first = folder / "10.png"
+    first.write_bytes(b"synthetic first")
+    (folder / "20.png").mkdir()
+    originals = {}
+    with pytest.raises(PublishError, match="Invalid portrait pack file"):
+        publish._prepare_bulk_removal(folder, fm, [10, 20], originals)
+    assert first.read_bytes() == b"synthetic first"
+
+
+def test_bulk_removal_preflight_collects_case_variants_and_aliases(tmp_path):
+    from kitshot.pipeline import publish
+
+    fm = tmp_path / "fm"
+    folder = publish.pack_dir(fm, "k")
+    folder.mkdir(parents=True)
+    for name in ("10.PNG", "R-10.PnG", "20.png", "r-20.png", "30.png"):
+        (folder / name).write_bytes(b"synthetic")
+    if not (folder / "10.png").exists():
+        (folder / "10.png").write_bytes(b"synthetic duplicate")
+    originals = {}
+    paths = publish._prepare_bulk_removal(folder, fm, [10, 20], originals)
+    expected = {p for p in folder.iterdir() if p.name != "30.png"}
+    assert set(paths) == expected
+    assert set(originals) == expected | {folder / "config.xml"}
+    assert originals[folder / "config.xml"] is None
+
+
 def test_unpublish_in_a_caller_transaction_recovers_only_after_commit(
     conn, pack_settings, monkeypatch
 ):

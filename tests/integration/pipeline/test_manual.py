@@ -40,6 +40,7 @@ from kitshot.pipeline.publish import publish_active
 from kitshot.pipeline.reclassification import reclassify, reconcile_facepacks
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import Worker
+from kitshot.runtime.worker_service import WorkerService
 from kitshot.web import queries
 from kitshot.web.filters import GalleryFilter
 
@@ -317,6 +318,435 @@ def test_remove_picture_brings_back_the_games_photo(env: Env) -> None:
     # A new sync does not queue the player again.
     report = run_sync(env.conn, snapshot(world()), env.settings, save_file="career.fm")
     assert env.active(MINE) == [] and not report.enqueued
+
+
+def test_bulk_remove_mixed_selection_is_one_transaction(env):
+    env.draw(JobFilter(groups=frozenset({"a", "b"})))
+    manual.generate(env.conn, env.cid, [STAR], env.settings)
+    env.draw(ONLY_MANUAL)
+    source = BytesIO()
+    Image.new("RGB", (64, 64), "navy").save(source, "PNG")
+    set_portrait(env.conn, env.settings, env.cid, STAR, normalize_picture(source.getvalue()))
+    manual.new_picture(env.conn, env.cid, B_NEWGEN, env.settings)
+    env.conn.execute(
+        "UPDATE jobs SET status='running' WHERE unique_id=? AND status='queued'", (B_NEWGEN,)
+    )
+    manual.lock_portrait(env.conn, env.cid, MINE, _image(env, MINE, 1)["id"], env.settings)
+    manual.flag(env.conn, env.cid, A_NEWGEN, env.settings)
+    assert A_NEWGEN in _in_review(env)
+    manual.new_picture(env.conn, env.cid, A_NEWGEN, env.settings)
+    pack = publish.pack_dir(env.settings.paths.fm_user_dir, env.key)
+    removed = [MINE, A_NEWGEN]
+    skipped = [STAR, B_NEWGEN, OTHER]
+    alias = pack / f"R-{MINE}.PNG"
+    alias.write_bytes((pack / f"{MINE}.png").read_bytes())
+    before = {
+        (table, uid): env.conn.execute(
+            f"SELECT * FROM {table} WHERE unique_id=?", (uid,)
+        ).fetchall()
+        for table in ("players", "jobs", "images", "custom_portraits")
+        for uid in skipped
+    }
+    masters = [env.settings.paths.data_dir / _image(env, uid, 1)["master_path"] for uid in removed]
+    statements = []
+    env.conn.set_trace_callback(statements.append)
+    with (
+        patch.object(manual, "publish_lock", wraps=manual.publish_lock) as lock,
+        patch.object(publish, "write_config", wraps=publish.write_config) as write,
+    ):
+        result = manual.remove_pictures(
+            env.conn,
+            env.cid,
+            env.key,
+            [*removed, *skipped, 999, MINE],
+            env.settings,
+            active_only=True,
+        )
+    env.conn.set_trace_callback(None)
+    assert result.removed == removed
+    assert result.skipped == [
+        (STAR, manual.REFUSALS["custom_portrait"]),
+        (B_NEWGEN, manual.REFUSALS["drawing"]),
+        (OTHER, manual.REFUSALS["no_picture"]),
+        (999, "no player 999 in this career"),
+    ]
+    assert lock.call_count == write.call_count == 1
+    assert not alias.exists()
+    assert statements.count("BEGIN IMMEDIATE") == statements.count("COMMIT") == 1
+    for (table, uid), rows in before.items():
+        assert (
+            env.conn.execute(f"SELECT * FROM {table} WHERE unique_id=?", (uid,)).fetchall() == rows
+        )
+    for uid, master in zip(removed, masters, strict=True):
+        assert env.player(uid)["pin"] == "never" and not env.active(uid)
+        assert _image(env, uid, 1)["is_current"] == 0
+        assert _image(env, uid, 1)["published_path"] is None
+        assert not (pack / f"{uid}.png").exists()
+        assert master.is_file()
+        assert uid not in _in_review(env)
+    assert env.conn.execute("SELECT * FROM portrait_locks").fetchall() == []
+    assert (
+        env.conn.execute(
+            "SELECT status FROM jobs WHERE unique_id=? AND kind='redraw'", (A_NEWGEN,)
+        ).fetchone()[0]
+        == "cancelled"
+    )
+    assert (pack / "config.xml").read_text() == publish.config_xml([B_NEWGEN])
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "unlink",
+        "xml",
+        "xml_after_write",
+        "database",
+        "migration",
+        "stale",
+        "missing_folder",
+        "nonexistent_folder",
+    ],
+)
+def test_bulk_remove_failure_rolls_back_db_and_pack(env, monkeypatch, failure):
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    manual.flag(env.conn, env.cid, A_NEWGEN, env.settings)
+    pack = publish.pack_dir(env.settings.paths.fm_user_dir, env.key)
+    before = {p.name: p.read_bytes() for p in pack.iterdir()}
+    if failure == "migration":
+        env.conn.execute(
+            "INSERT INTO journalist_pack_repairs SELECT career_id, ?, unique_id, id"
+            " FROM images WHERE unique_id=?",
+            (MINE, A_NEWGEN),
+        )
+    database = list(env.conn.iterdump())
+    unlink = Path.unlink
+    write = publish.write_config
+
+    def fail_unlink(path, *args, **kwargs):
+        if path == pack / f"{A_NEWGEN}.png":
+            raise OSError("synthetic unlink failure")
+        return unlink(path, *args, **kwargs)
+
+    def fail_xml(*args, **kwargs):
+        if failure == "xml_after_write":
+            write(*args, **kwargs)
+        raise OSError("synthetic XML failure")
+
+    def fail_database(*args, **kwargs):
+        raise OSError("synthetic database action failure")
+
+    settings, career_id = env.settings, env.cid
+    error = OSError
+    if failure == "unlink":
+        monkeypatch.setattr(Path, "unlink", fail_unlink)
+    elif failure == "database":
+        monkeypatch.setattr(manual.retention, "reconcile_review_changes", fail_database)
+    elif failure == "migration":
+        error = publish.PublishConflictError
+    elif failure in ("xml", "xml_after_write"):
+        monkeypatch.setattr(publish, "write_config", fail_xml)
+    elif failure == "stale":
+        career_id += 1
+        error = manual.CareerChanged
+    else:
+        root = None if failure == "missing_folder" else env.tmp / "missing-fm"
+        settings = replace(settings, paths=replace(settings.paths, fm_user_dir=root))
+        error = publish.FolderNotSetError
+    with pytest.raises(error):
+        manual.remove_pictures(
+            env.conn, career_id, env.key, [MINE, A_NEWGEN], settings, active_only=True
+        )
+    assert list(env.conn.iterdump()) == database
+    assert {p.name: p.read_bytes() for p in pack.iterdir()} == before
+
+
+@pytest.mark.parametrize("change", ["unrelated", "mapping", "eligibility"])
+def test_bulk_removal_revalidates_snapshot_and_keeps_pack_io_outside_write_lock(
+    env, monkeypatch, change
+):
+    env.draw(JobFilter(groups=frozenset({"a", "b"})))
+    manual.new_picture(env.conn, env.cid, A_NEWGEN, env.settings)
+    cid, key = env.cid, env.key
+    folder = publish.pack_dir(env.settings.paths.fm_user_dir, key)
+    mine, other_selected = folder / f"{MINE}.png", folder / f"{A_NEWGEN}.png"
+    remaining = folder / f"{B_NEWGEN}.png"
+    original = {p: p.read_bytes() for p in (mine, other_selected, remaining, folder / "config.xml")}
+    path = env.tmp / "bulk-removal.db"
+    with closing(db.connect(path)) as conn, closing(db.connect(path, busy_timeout_ms=0)) as other:
+        env.conn.backup(conn)
+        stages = []
+        unlink, write = Path.unlink, publish.write_config
+
+        def probe(stage):
+            stages.append(stage)
+            assert not conn.in_transaction
+            with transaction(other):
+                assert (
+                    other.execute(
+                        "SELECT is_current FROM images WHERE unique_id=?", (MINE,)
+                    ).fetchone()[0]
+                    == 1
+                )
+                other.execute("UPDATE players SET name=? WHERE unique_id=?", (stage, OTHER))
+
+        def check_unlink(path, *args, **kwargs):
+            if path == mine:
+                probe("unlink")
+                # A new request must start from a fully restored pack.
+                assert all(p.read_bytes() == data for p, data in original.items())
+            return unlink(path, *args, **kwargs)
+
+        def check_config(*args):
+            probe("config")
+            changed = write(*args)
+            if stages.count("config") == 1:
+                with transaction(other):
+                    if change == "mapping":
+                        other.execute(
+                            "UPDATE players SET pin='never' WHERE unique_id=?", (B_NEWGEN,)
+                        )
+                    elif change == "eligibility":
+                        other.execute(
+                            "UPDATE jobs SET status='running' WHERE unique_id=? AND status='queued'",
+                            (A_NEWGEN,),
+                        )
+            return changed
+
+        monkeypatch.setattr(Path, "unlink", check_unlink)
+        monkeypatch.setattr(publish, "write_config", check_config)
+        if change != "unrelated":
+            with pytest.raises(publish.PublishConflictError):
+                manual.remove_pictures(
+                    conn, cid, key, [MINE, A_NEWGEN], env.settings, active_only=True
+                )
+            assert stages == ["unlink", "config"]
+            assert all(p.read_bytes() == data for p, data in original.items())
+            assert conn.execute("SELECT count(*) FROM images WHERE is_current=1").fetchone()[0] == 3
+        # A new request uses fresh eligibility and mapping information.
+        result = manual.remove_pictures(
+            conn, cid, key, [MINE, A_NEWGEN], env.settings, active_only=True
+        )
+        assert stages == ["unlink", "config"] * (1 if change == "unrelated" else 2)
+        assert not mine.exists()
+        assert remaining.read_bytes() == original[remaining]
+        if change == "eligibility":
+            assert result.removed == [MINE]
+            assert result.skipped == [(A_NEWGEN, manual.REFUSALS["drawing"])]
+            assert other_selected.read_bytes() == original[other_selected]
+            assert (
+                conn.execute("SELECT pin FROM players WHERE unique_id=?", (A_NEWGEN,)).fetchone()[0]
+                is None
+            )
+            mapped = [A_NEWGEN, B_NEWGEN]
+        else:
+            assert result.removed == [MINE, A_NEWGEN]
+            assert result.skipped == []
+            assert not other_selected.exists()
+            mapped = [] if change == "mapping" else [B_NEWGEN]
+        assert (folder / "config.xml").read_text() == publish.config_xml(mapped)
+        assert publication.worker_generation(conn, cid) is None
+
+
+def test_bulk_removal_stale_during_file_io_restores_original_pack(env, monkeypatch):
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    cid, key = env.cid, env.key
+    folder = publish.pack_dir(env.settings.paths.fm_user_dir, key)
+    original = {p.name: p.read_bytes() for p in folder.iterdir()}
+    path = env.tmp / "bulk-stale.db"
+    with closing(db.connect(path)) as conn, closing(db.connect(path, busy_timeout_ms=0)) as other:
+        env.conn.backup(conn)
+        write = publish.write_config
+
+        def switch_career(*args):
+            changed = write(*args)
+            with transaction(other):
+                other.execute(
+                    "INSERT INTO careers (key, display_name, fingerprint, created_at, updated_at,"
+                    " last_save_mtime) VALUES ('next', 'Next', 'next', '', '', 9999999999)"
+                )
+            return changed
+
+        monkeypatch.setattr(publish, "write_config", switch_career)
+        with pytest.raises(manual.CareerChanged):
+            manual.remove_pictures(conn, cid, key, [MINE, A_NEWGEN], env.settings, active_only=True)
+        for table in ("players", "jobs", "images", "portrait_locks", "worker_pack_due"):
+            assert (
+                conn.execute(f"SELECT * FROM {table}").fetchall()
+                == env.conn.execute(f"SELECT * FROM {table}").fetchall()
+            )
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == original
+
+
+def test_bulk_removal_retries_changed_settings_before_pack_io(env):
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    fm = env.settings.paths.fm_user_dir
+    folder = publish.pack_dir(fm, env.key)
+    old_fm = env.tmp / "old-fm"
+    old_folder = publish.pack_dir(old_fm, env.key)
+    old_folder.mkdir(parents=True)
+    sentinel = old_folder / f"{MINE}.png"
+    sentinel.write_bytes(b"untouched")
+    path = env.tmp / "bulk-settings.db"
+    with closing(db.connect(path)) as conn, closing(db.connect(path, busy_timeout_ms=0)) as other:
+        env.conn.backup(conn)
+        reads = []
+
+        def read_settings():
+            if not reads:
+                with transaction(other):
+                    other.execute(
+                        "INSERT INTO settings VALUES ('paths.fm_user_dir', ?, '')",
+                        (json.dumps(str(fm)),),
+                    )
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key='paths.fm_user_dir'"
+            ).fetchone()
+            root = Path(json.loads(row[0])) if row else old_fm
+            reads.append(root)
+            return replace(env.settings, paths=replace(env.settings.paths, fm_user_dir=root))
+
+        with patch.object(publish, "write_config", wraps=publish.write_config) as write:
+            result = manual.remove_pictures(
+                conn, env.cid, env.key, [MINE], env.settings, read_settings=read_settings
+            )
+        assert result.removed == [MINE]
+        assert reads == [old_fm, fm]
+        assert write.call_count == 1
+    assert sentinel.read_bytes() == b"untouched"
+    assert not (folder / f"{MINE}.png").exists()
+
+
+def test_bulk_removal_preserves_older_pending_publication(env):
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    publication.mark_worker_due(env.conn, env.cid)
+    publication.mark_worker_due(env.conn, env.cid)
+    assert publication.worker_generation(env.conn, env.cid) == 2
+    result = manual.remove_pictures(env.conn, env.cid, env.key, [MINE], env.settings)
+    assert result.removed == [MINE]
+    assert publication.worker_generation(env.conn, env.cid) == 3
+    publish_active(env.conn, env.settings)
+    assert publication.worker_generation(env.conn, env.cid) is None
+
+
+def test_bulk_removal_inactive_career_keeps_active_pack(env):
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    cid, key = env.cid, env.key
+    folder = publish.pack_dir(env.settings.paths.fm_user_dir, key)
+    run_sync(
+        env.conn,
+        snapshot(world(), career="two", file_name="two.fm"),
+        env.settings,
+        save_file="two.fm",
+        save_mtime=1_800_000_000.0,
+    )
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    active = publish.pack_dir(env.settings.paths.fm_user_dir, env.key)
+    before = {p.name: p.read_bytes() for p in active.iterdir()}
+    assert env.cid != cid
+    result = manual.remove_pictures(env.conn, cid, key, [MINE], env.settings, active_only=False)
+    assert result.removed == [MINE]
+    assert not (folder / f"{MINE}.png").exists()
+    assert (folder / f"{A_NEWGEN}.png").is_file()
+    assert (folder / "config.xml").read_text() == publish.config_xml([])
+    assert {p.name: p.read_bytes() for p in active.iterdir()} == before
+    assert (
+        env.conn.execute(
+            "SELECT pin FROM players WHERE career_id=? AND unique_id=?", (cid, MINE)
+        ).fetchone()[0]
+        == "never"
+    )
+    assert (
+        env.conn.execute(
+            "SELECT pin FROM players WHERE career_id=? AND unique_id=?", (env.cid, MINE)
+        ).fetchone()[0]
+        is None
+    )
+
+
+def test_bulk_removal_all_skipped_leaves_db_and_pack_unchanged(env):
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    folder = publish.pack_dir(env.settings.paths.fm_user_dir, env.key)
+    before = list(env.conn.iterdump())
+    files = {p.name: p.read_bytes() for p in folder.iterdir()}
+    with patch.object(publish, "write_config", wraps=publish.write_config) as write:
+        result = manual.remove_pictures(env.conn, env.cid, env.key, [OTHER, 999], env.settings)
+    assert result.removed == []
+    assert result.skipped == [
+        (OTHER, manual.REFUSALS["no_picture"]),
+        (999, "no player 999 in this career"),
+    ]
+    assert write.call_count == 0
+    assert list(env.conn.iterdump()) == before
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == files
+
+
+def test_bulk_removal_restores_remaining_paths_after_restore_failure(env, monkeypatch):
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    folder = publish.pack_dir(env.settings.paths.fm_user_dir, env.key)
+    first = folder / f"{MINE}.png"
+    second = folder / f"{A_NEWGEN}.png"
+    config = folder / "config.xml"
+    before = {p: p.read_bytes() for p in (first, second, config)}
+    database = list(env.conn.iterdump())
+    atomic = publish._write_atomic
+    write = publish.write_config
+    original_error = OSError("synthetic XML failure")
+
+    def fail_xml(*args):
+        write(*args)
+        raise original_error
+
+    def fail_restore(path, data):
+        if path == first:
+            raise OSError("synthetic restoration failure")
+        atomic(path, data)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(publish, "write_config", fail_xml)
+        patcher.setattr(publish, "_write_atomic", fail_restore)
+        with pytest.raises(OSError) as failure:
+            manual.remove_pictures(env.conn, env.cid, env.key, [MINE, A_NEWGEN], env.settings)
+    assert failure.value is original_error
+    assert any("synthetic restoration failure" in note for note in failure.value.__notes__)
+    assert list(env.conn.iterdump()) == database
+    assert not first.exists()
+    assert second.read_bytes() == before[second]
+    assert config.read_bytes() == before[config]
+    publish_active(env.conn, env.settings)
+    assert {p: p.read_bytes() for p in before} == before
+
+
+def test_bulk_removal_interrupted_before_commit_is_repaired_by_worker_initial_publish(env):
+    worker = env.draw(JobFilter(groups=frozenset({"a"})))
+    folder = publish.pack_dir(env.settings.paths.fm_user_dir, env.key)
+    original = {p.name: p.read_bytes() for p in folder.iterdir()}
+    before = list(env.conn.iterdump())
+    removed = [MINE, A_NEWGEN]
+    # Simulate process loss after the file phase, before the action transaction.
+    with publish.publish_lock(env.settings.paths.data_dir):
+        paths = publish._prepare_bulk_removal(folder, env.settings.paths.fm_user_dir, removed, {})
+        publish._finish_bulk_removal(
+            folder,
+            paths,
+            env.settings,
+            tuple(publish._current_pictures(env.conn, env.cid, published_only=True)),
+            removed,
+            active=True,
+        )
+    assert list(env.conn.iterdump()) == before
+    assert not (folder / f"{MINE}.png").exists()
+    assert (folder / "config.xml").read_text() == publish.config_xml([])
+    assert publication.worker_generation(env.conn, env.cid) is None
+    service = WorkerService(
+        env.settings.paths.db_path,
+        conn=env.conn,
+        renderer_factory=lambda _: FakeRenderer(),
+        tagger_factory=FakeTagger,
+        fm_check=lambda: False,
+    )
+    assert service._publish_pending(worker)
+    assert not service._initial_publish
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == original
 
 
 @pytest.mark.parametrize("action", ["manual", "direct"])

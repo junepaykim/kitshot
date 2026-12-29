@@ -45,7 +45,7 @@ from collections.abc import Iterable
 
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import Settings
-from kitshot.persistence import jobs
+from kitshot.persistence import jobs, publication, retention
 from kitshot.persistence.retention import current_job_sql
 from kitshot.pipeline import manual_common
 from kitshot.pipeline.manual_common import (
@@ -56,6 +56,7 @@ from kitshot.pipeline.manual_common import (
     ActionResult,
     CareerChanged,
     ManualError,
+    RemovalResult,
     SettingsReader,
     _generate_reason,
     _player,
@@ -85,11 +86,22 @@ from kitshot.pipeline.picture_history import (
     restore_picture,
 )
 from kitshot.pipeline.publish import (
+    _MAX_ATTEMPTS,
+    FolderNotSetError,
+    PublishConflictError,
+    _current_pictures,
+    _finish_bulk_removal,
     _finish_removal,
+    _pack_metadata,
+    _prepare_bulk_removal,
     _removal_folder,
     _removal_settings,
     _retire_picture,
+    _retire_pictures,
+    _rollback_removal_files,
     _settings_rows,
+    _version,
+    pack_dir,
     publish_lock,
 )
 from kitshot.pipeline.reclassification import classify_and_plan
@@ -104,6 +116,7 @@ __all__ = [
     "CareerChanged",
     "ManualError",
     "Picked",
+    "RemovalResult",
     "Restored",
     "SettingsReader",
     "apply",
@@ -120,6 +133,7 @@ __all__ = [
     "new_pictures",
     "pick_candidate",
     "remove_picture",
+    "remove_pictures",
     "request_rank",
     "restore_picture",
     "retry",
@@ -344,6 +358,106 @@ def remove_picture(
             read_settings=read_settings,
             ignore_everywhere=current.facepacks.ignore_everywhere,
         )
+
+
+def _removal_selection(
+    conn: sqlite3.Connection, career_id: int, selected: list[int]
+) -> tuple[list[sqlite3.Row | None], RemovalResult]:
+    players = []
+    result = RemovalResult()
+    for uid in selected:
+        try:
+            p = _player(conn, career_id, uid)
+        except ManualError as exc:
+            players.append(None)
+            result.skipped.append((uid, str(exc)))
+            continue
+        players.append(p)
+        if p["custom_portrait"]:
+            reason = REFUSALS["custom_portrait"]
+        elif p["job_status"] == "running":
+            reason = REFUSALS["drawing"]
+        elif p["image_id"] is None:
+            reason = REFUSALS["no_picture"]
+        else:
+            result.removed.append(uid)
+            continue
+        result.skipped.append((uid, reason))
+    return players, result
+
+
+def remove_pictures(
+    conn: sqlite3.Connection,
+    career_id: int,
+    career_key: str,
+    uids: Iterable[int],
+    settings: Settings,
+    *,
+    active_only: bool = False,
+    read_settings: SettingsReader | None = None,
+) -> RemovalResult:
+    """Remove selected current AI portraits together, skipping ineligible players."""
+    selected = list(dict.fromkeys(uids))
+    with publish_lock(settings.paths.data_dir):
+        for _ in range(_MAX_ATTEMPTS):
+            before = _version(conn)
+            saved, current = (
+                _removal_settings(conn, read_settings) if read_settings else (None, settings)
+            )
+            metadata = _pack_metadata(conn, career_id)
+            if active_only and metadata.active_id != career_id:
+                raise CareerChanged()
+            if metadata.career is not None and metadata.career["key"] != career_key:
+                raise PublishConflictError("Career pack changed during picture removal")
+            if saved is not None and saved != metadata.settings:
+                continue
+            fm_user_dir = current.paths.fm_user_dir
+            if fm_user_dir is None or not fm_user_dir.is_dir():
+                raise FolderNotSetError()
+            players, result = _removal_selection(conn, career_id, selected)
+            pictures = tuple(_current_pictures(conn, career_id, published_only=True))
+            with _rollback_removal_files(fm_user_dir) as originals:
+                if result.removed:
+                    # Media repairs may still own a selected numeric filename.
+                    if metadata.repairs:
+                        raise PublishConflictError("Media ID repair pending during picture removal")
+                    folder = pack_dir(fm_user_dir, career_key)
+                    paths = _prepare_bulk_removal(folder, fm_user_dir, result.removed, originals)
+                    _finish_bulk_removal(
+                        folder,
+                        paths,
+                        current,
+                        pictures,
+                        result.removed,
+                        active=metadata.active_id == career_id,
+                    )
+                with manual_common._action_transaction(conn, career_id, active_only, current, None):
+                    # Other connections can write during file I/O. Unrelated commits
+                    # need not force another attempt, but the pack and eligibility
+                    # snapshots must still match before retiring any selected image.
+                    if _version(conn) != before and (
+                        metadata != _pack_metadata(conn, career_id)
+                        or players != _removal_selection(conn, career_id, selected)[0]
+                        or pictures
+                        != tuple(_current_pictures(conn, career_id, published_only=True))
+                    ):
+                        raise PublishConflictError("Selection changed during picture removal")
+                    if not result.removed:
+                        return result
+                    for uid in result.removed:
+                        conn.execute(
+                            "UPDATE jobs SET status = 'cancelled', error = 'picture removed', updated_at = ?"
+                            " WHERE career_id = ? AND unique_id = ? AND status = 'queued'",
+                            (jobs.now(), career_id, uid),
+                        )
+                        _set_pin(conn, career_id, uid, "never")
+                    generation = _retire_pictures(conn, career_id, result.removed)
+                    classify_and_plan(conn, career_id, current, only=result.removed)
+                    retention.reconcile_review_changes(conn, career_id, result.removed)
+                    if generation == 1:
+                        publication.clear_worker_due(conn, career_id, generation)
+                return result
+    raise PublishConflictError("Database changed repeatedly during picture removal")
 
 
 def retry(

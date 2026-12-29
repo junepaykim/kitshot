@@ -80,6 +80,12 @@ REFUSAL_CODES = {text: code for code, text in REFUSALS.items()}
 
 
 @dataclass
+class RemovalResult:
+    removed: list[int] = field(default_factory=list)
+    skipped: list[tuple[int, str]] = field(default_factory=list)
+
+
+@dataclass
 class ActionResult:
     queued: list[int] = field(default_factory=list)
     """Players with a manual job queued by this request."""
