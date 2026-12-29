@@ -179,6 +179,8 @@ def test_editions_and_editors_in_a_library_are_not_fm27() -> None:
 @pytest.mark.parametrize(
     "name,root,expected",
     [
+        ("Publisher.FootballManager27_1.0_x64__x", r"D:\Somewhere", True),
+        ("Anything_1.0_x64__x", rf"F:\Library\{TITLE}\Game\Content", True),
         ("Anything_1.0_x64__x", rf"F:\게임\{TITLE}\Content", True),
         (PACKAGE, rf"C:\Program Files\WindowsApps\{PACKAGE}", True),
         ("SportsInteractive.FootballManager2027_1.0_x64__x", r"D:\Somewhere", True),

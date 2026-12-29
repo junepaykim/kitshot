@@ -603,7 +603,10 @@ def inspect_xbox_cloud(
         for package in disk.list_dir(package_dir):
             identity, separator, publisher = package.rpartition("_")
             if package.casefold() not in families and not (
-                separator and publisher and _XBOX_PACKAGE.fullmatch(identity)
+                separator
+                and publisher
+                and not _NOT_THE_GAME.fullmatch(publisher)
+                and _XBOX_PACKAGE.fullmatch(identity)
             ):
                 continue
             location = package_dir / package
@@ -760,7 +763,13 @@ def is_fm27_package(name: str, root: str) -> bool:
     folder = PureWindowsPath(root)
     if folder.name.casefold() == "content":
         folder = folder.parent
-    return bool(_XBOX_PACKAGE.fullmatch(identity) or _XBOX_PACKAGE.fullmatch(folder.name))
+    # Keep registered title and dotted publisher matches from install discovery.
+    return bool(
+        _XBOX_PACKAGE.fullmatch(identity)
+        or any(is_fm27_title(_CAMEL_CASE.sub(" ", piece)) for piece in identity.split("."))
+        or any(is_fm27_title(part) for part in folder.parts)
+        or _XBOX_PACKAGE.fullmatch(folder.name)
+    )
 
 
 def xbox_package_candidates(kind: Kind, info: WindowsInfo) -> list[PurePath]:
