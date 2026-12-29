@@ -541,6 +541,12 @@ def test_male_portrait_opens_with_its_own_sheet_and_gender(env: Env) -> None:
         )
         result = worker.run(JobFilter(groups=frozenset({"a"})), limit=1)
         assert result.done[0].job.unique_id == MINE
+        # The page omits "none" traits. Give the stored test sheet visible stubble.
+        conn.execute(
+            "UPDATE traits SET man_sheet = json_set(man_sheet, '$.facial_hair', 'stubble')"
+            " WHERE unique_id = ? AND man_sheet IS NOT NULL",
+            (MINE,),
+        )
         set_overrides(
             conn, {"style.player_gender": "female", "style.staff_gender": "female"}, env.config
         )

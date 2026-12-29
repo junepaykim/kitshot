@@ -169,6 +169,7 @@ def matrix_cases():
     man = replace(
         sample_man_sheet("freeze", 7, 1, palette_mode="faithful", nation=765, fm_skin_tone=17),
         base_seed=seed,
+        facial_hair="short beard",
     )
     for colour, pattern, gender, framing, mode, role in product(
         colours,

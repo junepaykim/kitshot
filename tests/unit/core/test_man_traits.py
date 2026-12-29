@@ -9,6 +9,7 @@ from dataclasses import replace
 import pytest
 from factories import PLAIN_PERSONALITY
 
+from kitshot.core import man_traits
 from kitshot.core.hair_catalog import legacy_hair_style
 from kitshot.core.man_traits import (
     EXPRESSION,
@@ -27,13 +28,18 @@ from kitshot.core.man_traits import (
 )
 from kitshot.core.man_traits import EYE_COLOUR as MAN_EYES
 from kitshot.core.traits import EXPRESSION as WOMEN_EXPRESSION
-from kitshot.core.traits import sample_sheet
+from kitshot.core.traits import Option, pick, sample_sheet
 
 ENGLAND, JAPAN, NIGERIA = 765, 116, 38
 
 
-def sheets(nation: int | None, n: int = 2000, career: str = "c") -> list[ManSheet]:
-    return [sample_man_sheet(career, uid, 1, nation=nation) for uid in range(1, n + 1)]
+def sheets(
+    nation: int | None, n: int = 2000, career: str = "c", *, palette_mode: str | None = None
+) -> list[ManSheet]:
+    return [
+        sample_man_sheet(career, uid, 1, nation=nation, palette_mode=palette_mode)
+        for uid in range(1, n + 1)
+    ]
 
 
 def test_same_inputs_same_sheet_and_the_womens_base_seed() -> None:
@@ -109,6 +115,78 @@ def test_every_option_is_drawn_and_the_rare_ones_stay_rare() -> None:
     assert {s.facial_hair for s in many} == set(FACIAL_HAIR)
     assert 0.08 < sum(s.glasses for s in many) / 4000 < 0.22  # 1 in 7
     assert {s.greying_from for s in many} == set(range(33, 66))
+
+
+@pytest.mark.parametrize(
+    ("nation", "clean_shaven", "stubble", "heavier"),
+    [
+        (ENGLAND, (0.48, 0.56), (0.18, 0.26), (0.22, 0.30)),
+        (None, (0.48, 0.56), (0.18, 0.26), (0.22, 0.30)),
+        (135, (0.80, 0.88), (0.07, 0.14), (0, 0.09)),  # South Korea
+        (JAPAN, (0.80, 0.88), (0.07, 0.14), (0, 0.09)),
+        (140, (0.67, 0.77), (0.12, 0.20), (0.08, 0.17)),  # Thailand
+        (145, (0.67, 0.77), (0.12, 0.20), (0.08, 0.17)),  # Vietnam
+    ],
+)
+def test_v2_facial_hair_distribution(nation, clean_shaven, stubble, heavier):
+    n = 4000
+    counts = Counter(s.facial_hair for s in sheets(nation, n, palette_mode="faithful"))
+    assert set(counts) == set(FACIAL_HAIR)
+    assert clean_shaven[0] <= counts["none"] / n <= clean_shaven[1]
+    assert stubble[0] <= counts["stubble"] / n <= stubble[1]
+    heavier_share = (n - counts["none"] - counts["stubble"]) / n
+    assert heavier[0] <= heavier_share <= heavier[1]
+
+
+def test_v2_facial_hair_prior_follows_the_sampled_look(monkeypatch):
+    weights = {
+        "northern european": (52, 22, 14, 6, 2, 2, 2),
+        "east asian": (84, 10, 2, 1, 1, 1, 1),
+        "southeast asian": (72, 16, 5, 2, 2, 2, 1),
+    }
+    monkeypatch.setattr(man_traits, "WORLD", dict.fromkeys(weights, 1))
+    many = sheets(None, 300, palette_mode="faithful")
+    assert {s.look for s in many} == set(weights)
+    for uid, sheet in enumerate(many, 1):
+        options = {
+            name: Option("", weight) for name, weight in zip(FACIAL_HAIR, weights[sheet.look])
+        }
+        assert sheet.facial_hair == pick(options, "man sheet", "c", uid, 1, "facial hair")
+
+
+@pytest.mark.parametrize("nation", (None, ENGLAND, JAPAN, 140))
+def test_v2_facial_hair_weights_are_isolated_from_other_fields(nation, monkeypatch):
+    modes = ("faithful", "stylized", "free")
+    original = {mode: sheets(nation, 100, palette_mode=mode) for mode in modes}
+    legacy = sheets(nation, 100)
+    legacy_weights = {name: word.weight for name, word in FACIAL_HAIR.items()}
+    monkeypatch.setattr(man_traits, "_V2_FACIAL_HAIR_WEIGHTS", legacy_weights)
+    monkeypatch.setattr(man_traits, "_LOOK_FACIAL_HAIR_WEIGHTS", {})
+    for mode in modes:
+        resampled = sheets(nation, 100, palette_mode=mode)
+        assert any(a.facial_hair != b.facial_hair for a, b in zip(original[mode], resampled))
+        for a, b, v1, faithful in zip(original[mode], resampled, legacy, original["faithful"]):
+            assert a.facial_hair == faithful.facial_hair
+            assert b.facial_hair == v1.facial_hair
+            assert replace(a, facial_hair=b.facial_hair) == b
+    assert sheets(nation, 100) == legacy
+
+
+@pytest.mark.parametrize("mode", (None, "faithful", "stylized", "free"))
+@pytest.mark.parametrize("facial_hair", FACIAL_HAIR)
+def test_stored_facial_hair_round_trips_and_age_clamps(mode, facial_hair):
+    sheet = replace(
+        sample_man_sheet("stored facial hair", 1, 1, nation=JAPAN, palette_mode=mode),
+        facial_hair=facial_hair,
+    )
+    stored = sheet.to_json()
+    restored = ManSheet.from_json(stored, sheet.base_seed)
+    assert restored == sheet and restored.to_json() == stored
+    assert drawn(restored, 17).facial_hair == "none"
+    for age in (18, 20):
+        assert drawn(restored, age).facial_hair == ("none" if facial_hair == "none" else "stubble")
+    assert drawn(restored, 21).facial_hair == facial_hair
+    assert restored.to_json() == stored
 
 
 def test_facial_hair_follows_the_age() -> None:

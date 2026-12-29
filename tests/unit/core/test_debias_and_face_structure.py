@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 
@@ -254,7 +255,7 @@ def test_photo_prompts_place_the_structure_after_the_eyes(photo: bool) -> None:
 
 
 def test_the_structure_follows_the_person_not_the_picture() -> None:
-    man = _man(8)
+    man = replace(_man(8), facial_hair="none")
     sentence = structure_sentence(man.base_seed, male=True, age=30, facial_hair="none")
     texts = {
         man_photo(man, 30, HOME, image_version=v, framing="varied").positive for v in range(1, 6)

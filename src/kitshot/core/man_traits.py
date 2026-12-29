@@ -7,6 +7,7 @@ pool. Both sheets derive picture seeds from the same career, person and version.
 Legacy sampling keeps the original regional tables and "man sheet" field hashes.
 New sheets keep the extra axes and their prompt vocabulary in the v2 appearance.
 Facial hair, glasses and the age at which hair goes grey retain their own hashes.
+New sheets use look-specific facial hair priors where provided.
 """
 
 from __future__ import annotations
@@ -170,6 +171,35 @@ FACIAL_HAIR: dict[str, Word] = {
     "moustache": _w("a moustache", "mustache", 1, "mustache", "facial hair"),
     "goatee": _w("a goatee", "goatee", 1, "goatee", "facial hair"),
     "moustache and goatee": _w("a moustache and goatee", "mustache, goatee", 1, "goatee"),
+}
+_V2_FACIAL_HAIR_WEIGHTS = {
+    "none": 52,
+    "stubble": 22,
+    "short beard": 14,
+    "full beard": 6,
+    "moustache": 2,
+    "goatee": 2,
+    "moustache and goatee": 2,
+}
+_LOOK_FACIAL_HAIR_WEIGHTS = {
+    "east asian": {
+        "none": 84,
+        "stubble": 10,
+        "short beard": 2,
+        "full beard": 1,
+        "moustache": 1,
+        "goatee": 1,
+        "moustache and goatee": 1,
+    },
+    "southeast asian": {
+        "none": 72,
+        "stubble": 16,
+        "short beard": 5,
+        "full beard": 2,
+        "moustache": 2,
+        "goatee": 2,
+        "moustache and goatee": 1,
+    },
 }
 SHAVEN_BELOW_AGE = 18
 """Under this age a man is drawn with no facial hair, whatever his sheet says."""
@@ -679,10 +709,15 @@ def sample_man_sheet(
     look_name = choose(_table(REGIONS[region] if region else WORLD), "look")
     look = LOOKS[look_name]
     base_seed = derive_seed("seed", career_key, unique_id, version)
+    facial_hair_options = (
+        _words(FACIAL_HAIR)
+        if palette_mode is None
+        else _table(_LOOK_FACIAL_HAIR_WEIGHTS.get(look_name, _V2_FACIAL_HAIR_WEIGHTS))
+    )
     shared = {
         "look": look_name,
         "base_seed": base_seed,
-        "facial_hair": choose(_words(FACIAL_HAIR), "facial hair"),
+        "facial_hair": choose(facial_hair_options, "facial hair"),
         "greying_from": int(choose(GREYING_FROM, "greying from")),
         "glasses": choose(GLASSES, "glasses") == "yes"
         and (palette_mode is None or "glasses" not in banned_traits),
