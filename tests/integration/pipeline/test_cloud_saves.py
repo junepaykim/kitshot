@@ -194,5 +194,7 @@ def test_no_save_at_all_keeps_the_old_message(
     settings = load_settings(defaults_path=config_file)
     with pytest.raises(sync_operation.NoSaveError) as caught:
         sync_operation.sync_save(conn, settings, Source())
-    assert diagnose(str(caught.value)) == "no_save"
-    assert problem_values("no_save", str(caught.value)) == {}
+    raw = str(caught.value)
+    assert raw == f"No save found in {settings.paths.games_dir}"
+    assert diagnose(raw) == "no_save"
+    assert problem_values("no_save", raw) == {"folders": str(settings.paths.games_dir)}
