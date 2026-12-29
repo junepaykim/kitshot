@@ -954,3 +954,43 @@ def test_agent_media_shot_frames_held_and_worn_props(prop: str) -> None:
             assert prop in shot.tag_words()
             assert prop in shot.sentence_words("he")
             assert prop in shot.sentence_words("she")
+
+
+@pytest.mark.parametrize(
+    ("keeper", "expected"),
+    [
+        (False, [10, 4, 2, 2, 1, 1, 0]),
+        (True, [2, 10, 1, 2, 0, 1, 0]),
+    ],
+)
+def test_zimage_approved_look_weights(keeper: bool, expected: list[int]) -> None:
+    from kitshot.core.shoot import look_weights
+
+    for season in ("unknown", "winter", "summer"):
+        weights = look_weights(keeper, "none", season, model="zimage_turbo")
+        for name, base in zip(LOOKS, expected, strict=True):
+            boost = (season == "winter" and name in {"long sleeves", "layered sleeves"}) or (
+                season == "summer" and name == "short sleeves"
+            )
+            assert (weights[name].weight if name in weights else 0) == base * (2 if boost else 1)
+    for model in (None, "realvis", "animagine"):
+        assert look_weights(keeper, "jacket", "winter", model=model) == look_weights(
+            keeper, "jacket", "winter"
+        )
+
+
+def test_zimage_shoot_match_first_and_legacy_selection() -> None:
+    for kit in (COLCHESTER, KEEPER):
+        for season in (WINTER, SUMMER):
+            draws = shoots(kit, game_date=season, model="zimage_turbo")
+            assert sum(not LOOKS[draw.wear.look].jacket for draw in draws) / len(draws) > 0.88
+            assert all(draw.wear.look != "high collar" for draw in draws)
+            assert all(
+                draw.style == favourite_style(seed, model="zimage_turbo")
+                for seed, draw in zip(SEEDS, draws, strict=True)
+            )
+            for model in ("realvis", "animagine"):
+                assert shoots(kit, game_date=season, model=model) == shoots(kit, game_date=season)
+    assert sum(favourite_style(s, model="zimage_turbo") == "jacket" for s in SEEDS) < sum(
+        favourite_style(s) == "jacket" for s in SEEDS
+    )
