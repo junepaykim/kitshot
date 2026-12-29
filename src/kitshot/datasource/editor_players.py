@@ -215,7 +215,7 @@ def recover_players(
     """Return a save-local replacement sequence, leaving the native table and cache alone."""
     info = save.info
     if (
-        reader_version != "0.25.0"
+        reader_version != "0.26.1"
         or info.game != "FM27"
         or info.build != "27.2.1+2536568"
         or getattr(info, "section_schemas", {}).get("game_db") != 4000

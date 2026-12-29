@@ -214,7 +214,6 @@ def load(monkeypatch, context: Context):
     monkeypatch.setattr(fmsave_source, "read_league_rules", lambda save: None)
     monkeypatch.setattr(fmsave_source.staff_squads, "read_team_types", lambda *args: {})
     monkeypatch.setattr(fmsave_source, "read_people", lambda *args: ((), {}, {}, (), None, None))
-    monkeypatch.setattr(fmsave, "__version__", "0.25.0")
 
     def read(rows: tuple[Player, ...]):
         saves: list[Save] = []
@@ -333,7 +332,7 @@ def test_fixed_reader_bypasses_fallback_and_matches_native_only(context, load, m
     assert recovered == load(fixed)
     native_only = editor_players.recover_players
     assert (
-        native_only(Save(context, fixed), fixed, "0.25.0", fmsave_source._editor_person_decoder)
+        native_only(Save(context, fixed), fixed, "0.26.1", fmsave_source._editor_person_decoder)
         is fixed
     )
     for version in ("0.23.0", "0.26.0"):
@@ -345,10 +344,10 @@ def test_fixed_reader_bypasses_fallback_and_matches_native_only(context, load, m
         )
     unverified = Save(context, broken)
     unverified.info.build = "27.2.2+1234567"
-    assert native_only(unverified, broken, "0.25.0", fmsave_source._editor_person_decoder) is broken
+    assert native_only(unverified, broken, "0.26.1", fmsave_source._editor_person_decoder) is broken
     unverified.info.build = BUILD
     unverified.info.section_schemas = {"game_db": 3999}
-    assert native_only(unverified, broken, "0.25.0", fmsave_source._editor_person_decoder) is broken
+    assert native_only(unverified, broken, "0.26.1", fmsave_source._editor_person_decoder) is broken
     monkeypatch.setattr(editor_players, "recover_players", lambda save, players, *_: players)
     assert load(fixed) == recovered
     ordinary = (fixed[0], fixed[3])
