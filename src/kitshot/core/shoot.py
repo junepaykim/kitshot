@@ -941,17 +941,38 @@ FAVOURITE_FACTOR = 3
 """A look of the player's favourite style is this many times as likely."""
 
 
-def favourite_style(base_seed: int) -> str:
+_ZIMAGE_LOOK_WEIGHTS: dict[str, tuple[int, int]] = {
+    "short sleeves": (10, 2),
+    "long sleeves": (4, 10),
+    "layered sleeves": (2, 1),
+    "collared shirt": (2, 2),
+    "track jacket": (1, 0),
+    "open jacket": (1, 1),
+    "high collar": (0, 0),
+}
+
+
+def favourite_style(base_seed: int, *, model: str | None = None) -> str:
     """A player's favourite style: the same in every picture of one character sheet."""
-    return pick({n: Option("", s.weight) for n, s in STYLES.items()}, "style", base_seed)
+    weights = {
+        name: Option("", 1 if model == "zimage_turbo" and name == "jacket" else style.weight)
+        for name, style in STYLES.items()
+    }
+    return pick(weights, "style", base_seed)
 
 
-def look_weights(goalkeeper: bool, style: str, season: str) -> dict[str, Option]:
+def look_weights(
+    goalkeeper: bool, style: str, season: str, *, model: str | None = None
+) -> dict[str, Option]:
     favoured = STYLES[style].looks
     seasonal = SEASON_LOOKS.get(season, frozenset())
+    if model == "zimage_turbo" and season == "winter":
+        seasonal = frozenset({"long sleeves", "layered sleeves"})
     weights: dict[str, Option] = {}
     for name, look in LOOKS.items():
         weight = look.keeper if goalkeeper else look.outfield
+        if model == "zimage_turbo":
+            weight = _ZIMAGE_LOOK_WEIGHTS[name][int(goalkeeper)]
         weight *= FAVOURITE_FACTOR if name in favoured else 1
         weight *= SEASON_FACTOR if name in seasonal else 1
         if weight:
@@ -1035,10 +1056,10 @@ def shoot_for(
     `hair_colour` is the colour as drawn and `hair_families` can include a dyed accent.
     Omitting `framing` replays the legacy pose selection; `model` is resolve_shot's.
     """
-    style = favourite_style(base_seed)
+    style = favourite_style(base_seed, model=model)
     season = season_of(game_date)
     parts = ("shoot", base_seed, image_version)
-    look = pick(look_weights(kit.goalkeeper, style, season), *parts, "look")
+    look = pick(look_weights(kit.goalkeeper, style, season, model=model), *parts, "look")
     extra = pick(extra_weights(kit.goalkeeper, look, age), *parts, "extra")
     shot = None
     if framing is None:
