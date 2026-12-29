@@ -435,3 +435,93 @@ def test_existing_prompt_and_ranking_callers_accept_v2_for_both_genders(mode):
                     backdrop=DEFAULT_BACKDROP,
                 )
                 assert prompt.positive and bool(prompt.negative) == capabilities.negative
+
+
+@pytest.mark.parametrize("mode", ["faithful", "stylized", "free"])
+@pytest.mark.parametrize("nation", [None, 135, 38, 765, 797])
+def test_female_v2_look_and_eyes_share_the_assigned_skin_step(mode, nation):
+    from kitshot.core.man_traits import LOOKS, REGIONS, WORLD, derive_female_look
+    from kitshot.core.nations import region_of
+    from kitshot.core.swatch import skin_key
+    from kitshot.core.zimage_anatomy import derive_female_look as zimage_look
+
+    assert zimage_look is derive_female_look
+    pool = REGIONS.get(region_of(nation), WORLD)
+    for skin in (None, 0, 5, 7, 11, 14, 17, 19):
+        for uid in range(50):
+            sheet = sample_sheet(
+                "look parity", uid, 1, nation=nation, fm_skin_tone=skin, palette_mode=mode
+            )
+            look = derive_female_look(
+                sheet.base_seed, nation, skin_step=sheet.skin_step, palette_mode=mode
+            )
+            assert look == zimage_look(
+                sheet.base_seed, nation, skin_step=sheet.skin_step, palette_mode=mode
+            )
+            compatible = {
+                name
+                for name in pool
+                if sheet.skin_step is not None
+                and skin_key(sheet.skin_step, male=True, mode=mode) in LOOKS[name].skin
+            }
+            assert look in (compatible or pool.keys())
+            eyes = traits.sample_eyes(sheet.base_seed, mode, eye_prior=LOOKS[look].eyes)
+            assert sheet.appearance.eye_primary == eyes.eye_primary
+            assert sheet.appearance.eye_secondary == eyes.eye_secondary
+
+
+@pytest.mark.parametrize("mode", ["faithful", "stylized", "free"])
+def test_female_eye_prior_preserves_all_other_sheet_fields_and_old_json(mode, monkeypatch):
+    inputs = [
+        {
+            "nation": nation,
+            "fm_skin_tone": skin,
+            "fm_hair_colour": uid % 19,
+            "manager": uid % 2 == 0,
+        }
+        for uid, nation in enumerate((None, 135, 38, 765, 797) * 100)
+        for skin in (None, uid % 20)
+    ]
+    original = traits.sample_eyes
+
+    def without_prior(*args, **kwargs):
+        return original(*args, **{**kwargs, "eye_prior": None})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(traits, "sample_eyes", without_prior)
+        old = [
+            sample_sheet("field isolation", uid, 2, palette_mode=mode, **kwargs)
+            for uid, kwargs in enumerate(inputs)
+        ]
+    changed = 0
+    for uid, (before, kwargs) in enumerate(zip(old, inputs, strict=True)):
+        after = sample_sheet("field isolation", uid, 2, palette_mode=mode, **kwargs)
+        restored = CharacterSheet.from_json(before.to_json(), before.base_seed)
+        assert restored == before and restored.to_json() == before.to_json()
+        changed += before.appearance.eye_primary != after.appearance.eye_primary
+        if mode == "free":
+            assert after == before
+        assert after == replace(
+            before,
+            eye_colour=after.eye_colour,
+            appearance=replace(
+                before.appearance,
+                eye_primary=after.appearance.eye_primary,
+                eye_secondary=after.appearance.eye_secondary,
+            ),
+        )
+    if mode != "free":
+        assert changed > 0
+
+
+def test_legacy_female_sheet_does_not_consult_regional_look(monkeypatch):
+    from kitshot.core import man_traits
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("legacy v1 must not derive a regional look")
+
+    before = sample_sheet("legacy regional", 42, 1, nation=135, fm_skin_tone=5)
+    monkeypatch.setattr(man_traits, "derive_female_look", unexpected)
+    after = sample_sheet("legacy regional", 42, 1, nation=135, fm_skin_tone=5, palette_mode=None)
+    assert before == after
+    assert CharacterSheet.from_json(before.to_json(), before.base_seed) == before

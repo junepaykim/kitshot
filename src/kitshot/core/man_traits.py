@@ -598,6 +598,29 @@ def _table(weights: Mapping[str, int]) -> dict[str, Option]:
     return {name: Option("", weight) for name, weight in weights.items()}
 
 
+def derive_female_look(
+    base_seed: int,
+    nation: int | None,
+    *,
+    skin_step: int | None = None,
+    palette_mode: str = "faithful",
+) -> str:
+    """Derive a deterministic `LOOKS` key for a woman from `(base_seed, nation, skin_step)`.
+
+    When a known FM/sheet skin step is supplied on a diverse nation (e.g. England, Brazil),
+    prefer regional looks whose natural skin table includes that complexion depth. Fall back
+    to the full regional mix if none match.
+    """
+    region = region_of(nation)
+    pool = REGIONS[region] if region else WORLD
+    if skin_step is not None:
+        depth = skin_key(skin_step, male=True, mode=palette_mode)
+        compatible = {name: w for name, w in pool.items() if depth in LOOKS[name].skin}
+        if compatible:
+            pool = compatible
+    return pick(_table(pool), "zimage woman regional look", base_seed, region or "world")
+
+
 def _words(table: Mapping[str, Word]) -> dict[str, Option]:
     return {name: Option(word.photo, word.weight) for name, word in table.items()}
 

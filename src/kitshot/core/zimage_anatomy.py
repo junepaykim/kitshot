@@ -9,11 +9,11 @@ from kitshot.core.body import DEFAULT_BODY, BodyThresholds, build_class, height_
 from kitshot.core.face_structure import ADULT_STRUCTURE_FROM_AGE, FaceRealism
 from kitshot.core.hair_catalog import BASE_CUTS, HairLength
 from kitshot.core.man_prompt import backdrop_sentence
-from kitshot.core.man_traits import LOOKS, REGIONS, WORLD
-from kitshot.core.nations import region_of
+
+# Preserve the public re-export for existing Z-Image callers.
+from kitshot.core.man_traits import derive_female_look as derive_female_look  # noqa: PLC0414
 from kitshot.core.records import AGENT_ROLES
 from kitshot.core.shoot import Backdrop
-from kitshot.core.swatch import skin_key
 from kitshot.core.traits import Option, derive_seed, pick
 
 
@@ -33,30 +33,6 @@ def _pick_weighted(options: Mapping[str, tuple[str, int]], *parts: object) -> tu
     table = {k: Option(v[0], v[1]) for k, v in options.items() if v[1] > 0}
     key = pick(table, *parts)
     return key, table[key].words
-
-
-def derive_female_look(
-    base_seed: int,
-    nation: int | None,
-    *,
-    skin_step: int | None = None,
-    palette_mode: str = "faithful",
-) -> str:
-    """Derive a deterministic `LOOKS` key for a woman from `(base_seed, nation, skin_step)`.
-
-    When a known FM/sheet skin step is supplied on a diverse nation (e.g. England, Brazil),
-    prefer regional looks whose natural skin table includes that complexion depth so heritage
-    never contradicts FM skin tone; fall back to the full regional mix if none match.
-    """
-    region = region_of(nation)
-    pool = REGIONS[region] if region else WORLD
-    if skin_step is not None:
-        depth = skin_key(skin_step, male=True, mode=palette_mode)
-        compatible = {name: w for name, w in pool.items() if depth in LOOKS[name].skin}
-        if compatible:
-            pool = compatible
-    table = {name: Option("", w) for name, w in pool.items()}
-    return pick(table, "zimage woman regional look", base_seed, region or "world")
 
 
 # FM physique reconciliation

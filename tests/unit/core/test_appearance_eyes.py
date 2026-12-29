@@ -359,3 +359,47 @@ def test_stylized_male_prior_preserves_natural_proportions_and_reserved_chromati
     assert set(counts) == set(expected)
     for name, share in expected.items():
         assert_rate(counts[name], 20_000, share)
+
+
+@pytest.mark.parametrize("nation,skin", [(135, 5), (116, 5), (38, 17)])
+@pytest.mark.parametrize("mode", ["faithful", "stylized", "free"])
+def test_female_regional_eye_distribution(nation, skin, mode):
+    total = 6000
+    counts = Counter(
+        traits.sample_sheet(
+            "regional eyes", uid, 1, nation=nation, fm_skin_tone=skin, palette_mode=mode
+        ).appearance.eye_primary
+        for uid in range(total)
+    )
+    expected = {"brown": 0.3, "dark brown": 0.7}
+    if mode == "stylized":
+        expected = {name: weight * 0.75 for name, weight in expected.items()}
+        expected.update(aqua=0.11, purple=0.09, red=0.03, pink=0.02)
+    elif mode == "free":
+        expected = dict.fromkeys(EYE_COLORS_V2, 1 / len(EYE_COLORS_V2))
+    assert set(counts) == set(expected)
+    for name, share in expected.items():
+        assert_rate(counts[name], total, share, standard_errors=4.5)
+
+
+@pytest.mark.parametrize(
+    "nation,skin,expected",
+    [
+        (797, 0, {"blue", "green", "grey", "amber", "brown"}),
+        (765, 17, {"brown", "dark brown"}),
+    ],
+)
+def test_female_faithful_eyes_follow_complexion_compatible_regional_look(nation, skin, expected):
+    counts = Counter(
+        traits.sample_sheet(
+            "regional eyes", uid, 1, nation=nation, fm_skin_tone=skin, palette_mode="faithful"
+        ).appearance.eye_primary
+        for uid in range(6000)
+    )
+    assert expected <= counts.keys()
+    if nation == 797:
+        # The fair-skinned Nordic pool is predominantly Northern European.
+        assert sum(counts[color] for color in expected) >= 0.99 * counts.total()
+        assert all(counts[color] >= 0.08 * counts.total() for color in expected)
+    else:
+        assert set(counts) == expected

@@ -769,6 +769,7 @@ def sample_appearance(
     round_eyes: float = 0.0,
     banned_traits: Collection[str] = (),
     look: Look | None = None,
+    eye_prior: Mapping[str, int] | None = None,
 ) -> Appearance:
     from kitshot.core.man_traits import sample_hair_structure
     from kitshot.core.settings_values import PALETTE_MODES
@@ -782,7 +783,7 @@ def sample_appearance(
         seed,
         palette_mode,
         male=look is not None,
-        eye_prior=look.eyes if look else None,
+        eye_prior=look.eyes if eye_prior is None and look else eye_prior,
         round_eyes=round_eyes,
         personality=personality,
         personality_weight=personality_weight,
@@ -965,11 +966,19 @@ def _sample_sheet_v2(
     palette_revision: int,
     companion_inputs: CompanionInputs,
 ) -> CharacterSheetV2:
+    from kitshot.core.man_traits import LOOKS, derive_female_look
+
     key = ("sheet", career_key, unique_id, version)
     colors = MANAGER_HAIR_COLOUR if manager else HAIR_COLOUR
     if palette_mode == "faithful":
         colors = {k: v for k, v in colors.items() if k not in ("pink", "blue")}
     fallback = pick(colors, *key, "hair_colour")
+    seed = derive_seed("seed", career_key, unique_id, version)
+    # Use the same female complexion step as sample_appearance, including its offset.
+    skin_step = skin_swatch(fm_skin_tone, seed, mode=palette_mode)
+    female_look = derive_female_look(
+        seed, companion_inputs.nation, skin_step=skin_step, palette_mode=palette_mode
+    )
     appearance = sample_appearance(
         career_key,
         unique_id,
@@ -983,6 +992,7 @@ def _sample_sheet_v2(
         personality_weight=companion_inputs.personality_weight,
         round_eyes=companion_inputs.round_eyes,
         banned_traits=companion_inputs.banned_traits,
+        eye_prior=LOOKS[female_look].eyes,
     )
     hair = appearance.hair_family
     eyes = appearance.eye_primary
@@ -1021,7 +1031,7 @@ def _sample_sheet_v2(
         expression=appearance.legacy_expression,
         height=height,
         build=build,
-        base_seed=derive_seed("seed", career_key, unique_id, version),
+        base_seed=seed,
         hair_shade=swatch_by_id(appearance.swatch_id).shade
         if appearance.swatch_id and appearance.hair_origin != "fallback"
         else None,

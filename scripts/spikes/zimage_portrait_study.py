@@ -145,6 +145,7 @@ from kitshot.core.traits import (
     Option,
     derive_seed,
     pick,
+    sample_eyes,
     sample_sheet,
     visible_glasses,
 )
@@ -2888,6 +2889,27 @@ def _build_sheets(case: StudyCase) -> tuple[CharacterSheet, ManSheet | None]:
         # The audited cohort used the legacy facial-hair weights before FEAT-045.
         legacy = sample_man_sheet(STUDY_CAREER, case.unique_id, 1, palette_mode=None)
         man = dataclasses.replace(man, facial_hair=legacy.facial_hair)
+    elif sheet.appearance is not None:
+        # Replay the audited female eye colours before the regional prior in FEAT-047.
+        eyes = sample_eyes(sheet.base_seed, sheet.appearance.palette_mode)
+        legacy_colour = {
+            "grey": "blue",
+            "dark brown": "brown",
+            "aqua": "blue",
+            "purple": "violet",
+            "red": "brown",
+            "pink": "amber",
+            "golden": "amber",
+        }.get(eyes.eye_primary, eyes.eye_primary)
+        sheet = dataclasses.replace(
+            sheet,
+            eye_colour=legacy_colour,
+            appearance=dataclasses.replace(
+                sheet.appearance,
+                eye_primary=eyes.eye_primary,
+                eye_secondary=eyes.eye_secondary,
+            ),
+        )
     return sheet, man
 
 

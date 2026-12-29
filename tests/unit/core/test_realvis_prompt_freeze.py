@@ -162,9 +162,12 @@ def matrix_cases():
         for n in range(100)
         if resolve_face_realism(n, mode="realistic", appearance_schema=2, photo=True).active
     )
+    sheet = sample_sheet("freeze", 7, 1, palette_mode="faithful", nation=765, fm_skin_tone=17)
     sheet = replace(
-        sample_sheet("freeze", 7, 1, palette_mode="faithful", nation=765, fm_skin_tone=17),
+        sheet,
         base_seed=seed,
+        eye_colour="brown",
+        appearance=replace(sheet.appearance, eye_primary="brown"),
     )
     man = replace(
         sample_man_sheet("freeze", 7, 1, palette_mode="faithful", nation=765, fm_skin_tone=17),
