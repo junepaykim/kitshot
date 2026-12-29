@@ -1812,7 +1812,7 @@ hours_minutes = "{hours} h {minutes} min"
 minutes_seconds = "{minutes} min {seconds} s"
 
 [js]
-hold_failed = "Could not update held portrait history. Try again."
+hold_failed = "Could not update held portrait history. Please retry."
 saving = "Saving…"
 no_answer = "Not saved: Kitshot did not answer. Is it still running?"
 unsaved_confirm = "Some changes could not be saved (see the fields marked in red). Leave them unsaved?"

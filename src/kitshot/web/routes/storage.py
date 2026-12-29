@@ -45,7 +45,7 @@ HOLD_CHOICES = ("album", "standard")
 """Keep a held owner's older versions in the album, or apply the Standard policy."""
 
 
-def create_router(deps: AppDependencies) -> APIRouter:
+def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
     router = APIRouter()
     ctx = deps.ctx
 
@@ -131,6 +131,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
         retention_events.wake(ctx.db_path)
         return _redirect(back, msg=t("msg.portrait_storage.retrying", n=n))
 
+    router.include_router(create_hold_router(deps, presentation))
     return router
 
 

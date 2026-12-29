@@ -1136,7 +1136,7 @@ document.addEventListener("submit", (e) => {
 });
 document.addEventListener("click", (e) => {
   const link = e.target.closest?.("a[data-hold-page]");
-  if (!link || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  if (!link?.dataset?.holdPage || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   const card = link.closest("#portrait-storage");
   e.preventDefault();
   if (card.dataset.holdBusy) return;
