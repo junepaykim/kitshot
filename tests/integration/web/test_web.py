@@ -966,18 +966,19 @@ def test_settings_are_saved_as_they_change(env: Env) -> None:
     assert 'name="paths.fm_user_dir"' not in page
     # FM27's folders are shown, with where each came from, but not as fields.
     assert "FM27&#39;s folders" in page or "FM27's folders" in page
-    assert (
-        f'<span class="path">{env.settings.paths.fm_user_dir}</span> '
-        '<span class="muted small origin">from ' in page
-    )
+    folders = page.split('id="folders"', 1)[1].split('id="portrait-plugin"', 1)[0]
+    assert f'name="folder" value="{env.settings.paths.fm_user_dir}"' in folders
+    assert f">{env.settings.paths.fm_user_dir}<" not in folders
+    assert folders.count('name="folder"') == 1
+    assert re.search(r'class="muted small origin" title="[^"]+">Set in config file</span>', folders)
     assert "Install</th><td>" in page
     assert "data-autosave" in page and 'value="preview"' not in page
     # The Save button is there only for a browser with JavaScript off.
     assert re.search(r"<noscript>.*value=\"apply-some\".*</noscript>", page, re.DOTALL)
-    # Five tabs, each with its own form; Undo and Recent changes stay outside them.
+    # Five tabs, with two independent forms on System; Undo and Recent changes stay outside them.
     for tab in ("cutoffs", "quality", "targets", "appearance", "system"):
         assert f'id="tab-{tab}" data-tab-panel="{tab}"' in page and f'href="#tab-{tab}"' in page
-    assert page.count("data-autosave") == 5
+    assert page.count("data-autosave") == 6
     assert re.search(r"data-undo\s+disabled", page)  # nothing to undo yet
 
     data = autosave(env.client, **{"cutoffs.everywhere.a_ca": "85"})
