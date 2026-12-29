@@ -41,7 +41,7 @@ def test_gender_and_prompt():
     [
         ("animagine", "same", "animagine", "1girl, safe, solo", True),
         ("animagine", "realvis", "realvis", "Professional studio photograph", True),
-        ("realvis", "zimage_turbo", "zimage_turbo", "Professional studio photograph", False),
+        ("realvis", "zimage_turbo", "zimage_turbo", "An editorial club studio", False),
         ("realvis", "animagine", "animagine", "1girl, safe, solo", True),
     ],
 )
@@ -93,13 +93,28 @@ def test_automatic_manager_realism_changes_only_v2_photo_appearance(gender, mode
             age=46,
             facial_hair=drawn(sheet, 46).facial_hair if gender == "man" else "none",
         )
-        assert automatic.positive.startswith("Unretouched team ID")
-        assert structure in automatic.positive
-        assert "flat direct studio lighting" in automatic.positive
+        if model == "zimage_turbo":
+            from kitshot.core.zimage_prompt import studio_anatomy
+
+            anatomy = studio_anatomy(sheet, 46, realism)
+            assert automatic.positive.startswith("An unretouched editorial")
+            assert all(cue in automatic.positive for cue in anatomy.cues)
+            assert "85mm portrait lens" in automatic.positive
+        else:
+            assert automatic.positive.startswith("Unretouched team ID")
+            assert structure in automatic.positive
+            assert "flat direct studio lighting" in automatic.positive
         assert ("no makeup" in automatic.positive) == (gender == "woman")
         assert ("glamour" in automatic.negative) == (model == "realvis")
         assert "fully clothed" in automatic.positive and "only person" in automatic.positive
-        assert automatic.positive.index("wears a blue jacket") < automatic.positive.index(args[1])
+        if model == "zimage_turbo":
+            assert automatic.positive.index("facial features include") < automatic.positive.index(
+                "wears a blue jacket"
+            )
+        else:
+            assert automatic.positive.index("wears a blue jacket") < automatic.positive.index(
+                args[1]
+            )
     for appearance in ("", "handsome face, styled hair and pink makeup"):
         custom = manager_prompt.assemble(style, gender, appearance, args[2])
         assert custom == manager_prompt.assemble(standard, gender, appearance, args[2])
@@ -306,6 +321,12 @@ def test_manager_face_prompt_keeps_legacy_order(monkeypatch, gender, model):
     shot = ResolvedShot("waist", gaze="side", role="studio")
     result = manager_prompt.assemble(style, gender, "small freckles", "silver coat", shot=shot)
     male = gender == "man"
+    if model == "zimage_turbo":
+        assert result.positive.startswith("An editorial club studio")
+        assert result.positive.index("small freckles") < result.positive.index("silver coat")
+        assert "85mm portrait lens" in result.positive and "only person" in result.positive
+        assert result.negative == ""
+        return
     if model == "animagine":
         expected = ", ".join(
             (
@@ -383,7 +404,7 @@ def test_manager_varied_prompt_uses_shot_and_independent_capabilities(
 @pytest.mark.parametrize("automatic", [False, True])
 @pytest.mark.parametrize("framing", ["face", "varied"])
 @pytest.mark.parametrize("mode", ["standard", "realistic"])
-def test_studio_zimage_recipe_routes_with_legacy_parity(
+def test_studio_zimage_recipe_routes_with_editorial_wrapper(
     monkeypatch, gender, automatic, framing, mode
 ):
     from kitshot.core import zimage_prompt
@@ -415,6 +436,9 @@ def test_studio_zimage_recipe_routes_with_legacy_parity(
     assert not calls
     for model_key in (None, "zimage_turbo"):
         actual = manager_prompt.assemble(*args, model_key=model_key, **kwargs)
-        assert (actual.positive, actual.negative) == (legacy.positive, "")
+        assert actual.positive != legacy.positive and actual.negative == ""
+        assert "85mm portrait lens" in actual.positive and "a navy coat" in actual.positive
+        if not automatic:
+            assert "green eyes" in actual.positive
         assert calls[-1]["automatic_subject"] is kwargs["automatic_subject"]
     assert len(calls) == 2

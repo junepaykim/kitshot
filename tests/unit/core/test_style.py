@@ -74,7 +74,8 @@ def test_a_woman_is_drawn_from_her_sheet_on_every_model(
     )
     assert prompt("realvis", "woman", my_club=my_club, framing=framing, man=None) == photo
     turbo = prompt("zimage_turbo", "woman", my_club=my_club, framing=framing, man=None)
-    assert turbo is not None and turbo.positive == photo.positive and turbo.negative == ""
+    assert turbo is not None and turbo.positive != photo.positive and turbo.negative == ""
+    assert "27-year-old" in turbo.positive and "85mm portrait lens" in turbo.positive
     assert "27-year-old woman" in photo.positive
     # The wording is her age band only on a photo model.
     assert prompt("realvis", "woman", wording="W02", framing=framing, my_club=my_club) == photo
@@ -96,7 +97,8 @@ def test_a_man_is_drawn_from_his_sheet_at_his_age(framing: str) -> None:
     fair_player = photo_prompt(replace(MAN, skin="fair"), 27, KIT, framing=framing)
     assert fair_player.negative == PHOTO_NEGATIVE
     turbo = prompt("zimage_turbo", "man", framing=framing)
-    assert turbo is not None and turbo.positive == photo.positive and turbo.negative == ""
+    assert turbo is not None and turbo.positive != photo.positive and turbo.negative == ""
+    assert "27-year-old" in turbo.positive and "85mm portrait lens" in turbo.positive
     assert "27-year-old" in photo.positive
     older = prompt("realvis", "man", age=28, framing=framing)
     assert older is not None and "28-year-old" in older.positive
@@ -131,7 +133,11 @@ def test_default_headshot_and_varied_portrait_show_the_selected_framing(
     assert headshot == prompt(model, gender, framing="face")
     assert headshot is not None and varied is not None
     assert "head and shoulders" in headshot.positive and "crossed arms" not in headshot.positive
-    assert "head and shoulders" not in varied.positive and "crossed arms" in varied.positive
+    assert "head and shoulders" not in varied.positive
+    if model == "zimage_turbo":
+        assert "portrait photograph" in varied.positive
+    else:
+        assert "crossed arms" in varied.positive
     assert "standing" in varied.positive
     with pytest.raises(ValueError, match="unknown portrait framing"):
         prompt(model, gender, framing="other")
@@ -186,7 +192,10 @@ def test_womens_fm_shades_use_the_selected_models_colour_words() -> None:
         assert result is not None
         assert "medium warm brown skin" in result.positive
         assert bool(result.negative) == IMAGE_MODELS[model].negative
-        if IMAGE_MODELS[model].photo:
+        if model == "zimage_turbo":
+            assert "dark-skinned" in result.positive and "russet auburn hair" in result.positive
+            assert "brown hair" not in result.positive
+        elif IMAGE_MODELS[model].photo:
             assert result.positive.startswith(
                 "Professional studio headshot photograph of a 27-year-old dark-skinned woman, "
             )
@@ -210,11 +219,25 @@ def test_studio_prompt_replaces_only_clothes_and_props(model, gender, prop):
     assert custom.rank_tags() == {} and ordinary.rank_tags()
     assert "custom" in custom.describe()
     wear = dress(home, ordinary.role, ordinary.look, prop, ordinary.tone)
-    auto = prompt(model, gender, wear=wear, framing="varied")
-    actual = prompt(model, gender, wear=replace(wear, custom=custom.custom), framing="varied")
+    shot_args = {"shot": ResolvedShot("upper", prop=prop)} if model == "zimage_turbo" else {}
+    auto = prompt(model, gender, wear=wear, framing="varied", **shot_args)
+    actual = prompt(
+        model, gender, wear=replace(wear, custom=custom.custom), framing="varied", **shot_args
+    )
     assert actual.negative == auto.negative
     expected = "white 옷, navy blue 단추 {literal}."
-    if IMAGE_MODELS[model].photo:
+    if model == "zimage_turbo":
+        from kitshot.core.zimage_kit import outfit_clothes_and_prop
+
+        clothes, action = outfit_clothes_and_prop(wear, shot_args["shot"], woman=gender == "woman")
+        positive = auto.positive.replace(
+            clothes + ", fully clothed.",
+            expected + f" {'He' if gender == 'man' else 'She'} is fully clothed.",
+        )
+        if action:
+            positive = positive.replace(" " + action, "")
+        assert "fully clothed." in actual.positive
+    elif IMAGE_MODELS[model].photo:
         clothes = outfit_sentence(wear, woman=gender == "woman")
         positive = auto.positive.replace(clothes, expected.removesuffix("."))
         if prop in HELD_PROPS:
@@ -301,7 +324,9 @@ def test_v2_capability_dialects_preserve_every_wardrobe_role(model_key, gender):
             if not spec.photo:
                 assert "realistic photo" not in words and "illustration" not in result.negative
         # Bound clause growth for every role, independently of availability of model tokenizers.
-        assert len(words.split()) <= (140 if spec.dialect == "tags" else 220)
+        assert len(words.split()) <= (
+            280 if model_key == "zimage_turbo" else 140 if spec.dialect == "tags" else 220
+        )
 
 
 def _terms(text: str) -> frozenset[str]:
@@ -666,8 +691,12 @@ def test_realism_routing_preserves_anime_legacy_and_standard_tier(gender: str) -
                 assert result is not None and standard is not None
                 assert (result == standard) is not realism.active
                 if realism.active:
-                    assert result.positive.startswith("Unretouched team ID headshot")
-                    assert "flat direct studio lighting" in result.positive
+                    if model == "zimage_turbo":
+                        assert result.positive.startswith("An unretouched editorial")
+                        assert "85mm portrait lens" in result.positive
+                    else:
+                        assert result.positive.startswith("Unretouched team ID headshot")
+                        assert "flat direct studio lighting" in result.positive
                     assert "fully clothed" in result.positive and "only person" in result.positive
                     assert ("no makeup" in result.positive) == (gender == "woman")
                     assert bool(result.negative) == (model == "realvis")
@@ -678,7 +707,9 @@ def test_realism_routing_preserves_anime_legacy_and_standard_tier(gender: str) -
 @pytest.mark.parametrize("palette", [None, "faithful"])
 @pytest.mark.parametrize("framing", ["face", "varied"])
 @pytest.mark.parametrize("mode", ["standard", "realistic"])
-def test_zimage_recipe_routes_with_legacy_parity(monkeypatch, gender, palette, framing, mode):
+def test_zimage_recipe_routes_with_identity_first_prose(
+    monkeypatch, gender, palette, framing, mode
+):
     from kitshot.core import zimage_prompt
 
     sheet = sample_sheet("recipe", 7, 1, palette_mode=palette, nation=765)
@@ -705,7 +736,8 @@ def test_zimage_recipe_routes_with_legacy_parity(monkeypatch, gender, palette, f
     for nation in (None, 123):
         turbo = prompt("zimage_turbo", gender, **inputs, height_cm=193, strength=18, nation=nation)
         assert turbo is not None
-        assert (turbo.positive, turbo.negative) == (legacy.positive, "")
+        assert turbo.positive != legacy.positive and turbo.negative == ""
+        assert "tall" in turbo.positive and "85mm portrait lens" in turbo.positive
         assert calls[-1]["height_cm"] == 193 and calls[-1]["strength"] == 18
         assert calls[-1]["nation"] == (
             765 if nation is None and palette and gender == "woman" else nation
@@ -714,4 +746,4 @@ def test_zimage_recipe_routes_with_legacy_parity(monkeypatch, gender, palette, f
     assert len(calls) == 2
     prompt("animagine", gender, **inputs)
     assert len(calls) == 2
-    assert zimage_prompt.PROMPT_RECIPE == "legacy_shared_v1"
+    assert zimage_prompt.PROMPT_RECIPE == "zimage_v2"

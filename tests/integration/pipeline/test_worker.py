@@ -914,7 +914,7 @@ def test_mixed_batch_binds_one_renderer_and_encodes_only_its_keys(env, monkeypat
         render = json.loads(row["render"])
         assert row["model"] == IMAGE_MODELS[key].repo and render["capabilities"]["model"] == key
         if key == "zimage_turbo":
-            assert render["prompt_recipe"] == "legacy_shared_v1"
+            assert render["prompt_recipe"] == "zimage_v2"
         else:
             assert "prompt_recipe" not in render
         assert (row["prompt"], row["negative_prompt"]) == (
@@ -2894,7 +2894,12 @@ def test_photo_women_are_drawn_in_sentences_at_their_age(
         assert image is not None and image["gender"] == "woman"
         render = json.loads(image["render"])
         assert render["face_realism"] == mode
-        if "face_realism" in render["effective"]:
+        if photo_model == "zimage_turbo":
+            assert f"{age}-year-old" in image["prompt"]
+            assert f"{who}, a female athlete" in image["prompt"]
+            assert "85mm portrait lens" in image["prompt"]
+            assert render["effective"]["face_structure"]["words"] in image["prompt"]
+        elif "face_realism" in render["effective"]:
             assert image["prompt"].startswith(f"Unretouched team ID: age {age}, ")
             assert f"{who}, athlete" in image["prompt"] and "no makeup" in image["prompt"]
         else:
@@ -3061,7 +3066,7 @@ def test_z_image_turbo_draws_without_a_reference_and_says_why(env: Env) -> None:
     }
     assert image["model"] == IMAGE_MODELS["zimage_turbo"].repo and image["negative_prompt"] == ""
     assert render["prompt_tokens"] == len(image["prompt"].split())
-    assert render["prompt_recipe"] == "legacy_shared_v1"
+    assert render["prompt_recipe"] == "zimage_v2"
     assert "prompt_chunks" not in render
     assert all(p.negative == "" for p in r2.prompts)
 
@@ -3074,7 +3079,8 @@ def test_zimage_redraw_accepts_legacy_render_without_recipe(env: Env) -> None:
     assert len(worker.run(MINE).done) == 2
     image = env.current(OLD_HAND)
     legacy = json.loads(image["render"])
-    assert legacy.pop("prompt_recipe") == "legacy_shared_v1"
+    assert legacy.pop("prompt_recipe") == "zimage_v2"
+    legacy["effective"].pop("face_structure", None)
     env.conn.execute("UPDATE images SET render=? WHERE id=?", (json.dumps(legacy), image["id"]))
 
     _queue_job(env, OLD_HAND, "redraw", MY_CLUB, "W08")
@@ -3084,7 +3090,7 @@ def test_zimage_redraw_accepts_legacy_render_without_recipe(env: Env) -> None:
     assert renderer.prompts and all(prompt == preview.prompt for prompt in renderer.prompts)
     current = env.current(OLD_HAND)
     assert current["version"] == image["version"] + 1
-    assert json.loads(current["render"])["prompt_recipe"] == "legacy_shared_v1"
+    assert json.loads(current["render"])["prompt_recipe"] == "zimage_v2"
 
 
 @pytest.mark.parametrize("mirrored", [True, False])

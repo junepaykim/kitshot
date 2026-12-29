@@ -19,7 +19,7 @@ from kitshot.core.manager_studio import (
     normalize_prompt,
 )
 from kitshot.core.records import HUMAN_MANAGER_JOB
-from kitshot.core.settings_values import IMAGE_MODELS, ImageModel, StyleSettings
+from kitshot.core.settings_values import IMAGE_MODELS, ImageModel, MyClubSettings, StyleSettings
 from kitshot.core.shoot import ResolvedShot
 from kitshot.core.swatch import skin_key, skin_shade, swatch_by_id
 from kitshot.core.traits import (
@@ -30,7 +30,8 @@ from kitshot.core.traits import (
     sample_sheet,
     visible_glasses,
 )
-from kitshot.core.wardrobe import outfit_for
+from kitshot.core.wardrobe import Outfit, outfit_for
+from kitshot.core.zimage_kit import outfit_clothes_and_prop
 
 
 def default_appearance(
@@ -228,10 +229,22 @@ def resolve_outfit(text: str, home: Kit) -> str:
     return normalize_prompt(fill_colours(text, primary, COLOURS[accent].words))
 
 
-def auto_outfit(home: Kit, career_key: str, uid: int, age: int | None) -> str:
+def automatic_outfit(
+    home: Kit, career_key: str, uid: int, age: int | None, *, model_key: str, female: bool
+) -> tuple[str, Outfit]:
+    """Resolve the first wardrobe look and its editable text for the effective Staff model."""
     seed = derive_seed("seed", career_key, uid, 1)
     outfit = outfit_for(home, HUMAN_MANAGER_JOB, age, seed, 1)
-    return man_prompt.outfit_sentence(outfit, headshot=True)
+    if model_key == "zimage_turbo":
+        text, _ = outfit_clothes_and_prop(outfit, woman=female)
+    else:
+        text = man_prompt.outfit_sentence(outfit, headshot=True)
+    return text, outfit
+
+
+def auto_outfit(home: Kit, career_key: str, uid: int, age: int | None) -> str:
+    text, _ = automatic_outfit(home, career_key, uid, age, model_key="realvis", female=False)
+    return text
 
 
 def effective_outfit(
@@ -267,6 +280,9 @@ def assemble(
     automatic_subject: CharacterSheet | man_traits.ManSheet | None = None,
     age: int | None = None,
     banned_traits: Collection[str] = (),
+    image_version: int = 1,
+    nation: int | None = None,
+    my_club: MyClubSettings | None = None,
 ) -> prompt.Prompt:
     """Assemble the editor fields, using realism only for an automatic appearance."""
     if gender not in GENDERS:
@@ -283,6 +299,9 @@ def assemble(
             automatic_subject=automatic_subject,
             age=age,
             banned_traits=banned_traits,
+            image_version=image_version,
+            nation=nation,
+            my_club=my_club,
         )
     return _assemble_legacy(
         style,

@@ -27,7 +27,7 @@ from kitshot.platform import procs
 SOURCE = ROOT / "src"
 CORE = SOURCE / "kitshot" / "core"
 
-GOLDEN_SHA256 = "754691a3d9fc0d70409144fc9db32286779af9e6fa60de85ca1b12aba419fcbf"
+GOLDEN_SHA256 = "89686e9538b9dfac20da8958f9e6b4096615aaf70b17d5e163c499b64593c1b9"
 """The canonical JSON of the matrix, measured at 13e0b96 before any refactoring; updated with
 the user's approval on 2026-12-01 for the photo women's sentence prompt (woman_photo.py),
 which changed the 48 photo-women cases only, on 2026-12-07 for Animagine tag hygiene
@@ -52,7 +52,9 @@ Z-Image-Turbo negatives stayed empty.
 BUG-045 (2026-12-14): the 144-case audit against c9ee543 found changes only in the
 negative field of all 48 Animagine and 48 RealVisXL cases. Positive prompts, both
 sheets and their traits, seeds, wear, poses and backdrops match byte for byte.
-All 48 Z-Image-Turbo cases match in full, including the empty negatives."""
+All 48 Z-Image-Turbo cases match in full, including the empty negatives.
+FEAT-044: all 48 Z-Image-Turbo positives changed to identity-first editorial prose;
+all other fields and all 96 RealVisXL/Animagine cases match byte for byte."""
 GOLDEN_CASES = 144
 
 ONLY_CORE = """
@@ -191,15 +193,13 @@ def test_sheets_seeds_and_prompts_match_the_golden_digest(tmp_path: Path) -> Non
 
 def test_photo_clothing_prefixes_match_the_measured_first_sdxl_chunk(tmp_path: Path) -> None:
     """Both RealVisXL V5.0 CLIP tokenizers at ac93e0dd measured the same ends for these
-    96 prompts, excluding BOS and EOS. Pin the case, text and token end together so
+    48 RealVisXL prompts, excluding BOS and EOS. Pin the case, text and token end together so
     CI can check the measured first-chunk coverage without a model cache.
     """
     # Each row follows the golden matrix's role, version, and FM-value order.
     token_ends_by_group = {
         ("realvis", "woman"): (58, 58, 50, 53, 48, 48, 41, 44, 54, 54, 51, 54, 58, 61, 50, 53, 58, 61, 44, 47, 55, 58, 58, 61),
         ("realvis", "man"): (55, 57, 49, 52, 47, 50, 40, 43, 50, 53, 50, 53, 57, 60, 49, 52, 59, 60, 43, 46, 54, 57, 57, 60),
-        ("zimage_turbo", "woman"): (58, 58, 50, 53, 48, 48, 41, 44, 54, 54, 51, 54, 58, 61, 50, 53, 58, 61, 44, 47, 55, 58, 58, 61),
-        ("zimage_turbo", "man"): (55, 57, 49, 52, 47, 50, 40, 43, 50, 53, 50, 53, 57, 60, 49, 52, 59, 60, 43, 46, 54, 57, 57, 60),
     }  # fmt: skip
     cases = json.loads(_run(GOLDEN, tmp_path))
     groups = {group: iter(ends) for group, ends in token_ends_by_group.items()}
@@ -213,11 +213,11 @@ def test_photo_clothing_prefixes_match_the_measured_first_sdxl_chunk(tmp_path: P
             token_end = next(groups[group])
             assert 1 <= token_end <= 75, (case, token_end)
             measured.append([case, through_clothing + end.rstrip(), token_end])
-    assert len(measured) == 96
+    assert len(measured) == 48
     assert all(next(ends, None) is None for ends in groups.values())
     measured_text = json.dumps(measured, ensure_ascii=True).encode("ascii")
     assert hashlib.sha256(measured_text).hexdigest() == (
-        "7698ee1275c0cdb359b0953329347d8a67d0701ac9329a7d85e162e52df7d32b"
+        "454a4000b0d64b9313fb9ef017399da39a08ec8b0bb1190b764ecfd6fb5f19f0"
     ), "Remeasure the changed photo prefixes with both RealVisXL CLIP tokenizers."
 
 

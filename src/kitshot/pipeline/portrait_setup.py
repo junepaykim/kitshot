@@ -67,7 +67,6 @@ from kitshot.core.traits import (
     EXPRESSION_V2,
     Appearance,
     CharacterSheet,
-    derive_seed,
     effective_palette_mode,
     hair_reaches_ear,
     personality_from_json,
@@ -82,6 +81,7 @@ from kitshot.core.wardrobe import (
     shot_role,
     staff_shot_for,
 )
+from kitshot.core.zimage_kit import directional_kit
 from kitshot.persistence import jobs, sheet_store
 from kitshot.persistence.image_store import ImageStore
 from kitshot.pipeline.draw_files import ImageRecord
@@ -128,6 +128,7 @@ class StudioPreview:
     prompt: Prompt
     model_key: str
     realism: FaceRealism
+    zimage_anatomy: zimage_prompt.AnatomySelection | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +147,7 @@ class _PreparedPortrait:
     model_key: str
     face_realism: str
     realism: FaceRealism
+    zimage_anatomy: zimage_prompt.AnatomySelection | None = None
 
     def render_context(self, settings: Settings, job: Job) -> dict[str, Any]:
         """Record the assigned identity separately from this picture's actual directions."""
@@ -202,7 +204,10 @@ class _PreparedPortrait:
         wear = self.setup.wear
         kit = wear.kit if isinstance(wear, KitLook) else wear if isinstance(wear, Kit) else None
         directional = (identity is not None and identity.iris_effect == "heterochromia") or (
-            kit is not None and kit.pattern == "sash"
+            kit is not None
+            and (
+                directional_kit(kit) if self.model_key == "zimage_turbo" else kit.pattern == "sash"
+            )
         )
         return mirrored_picture(
             self.sheet.base_seed, self.version, model=self.model_key, directional=directional
@@ -234,12 +239,16 @@ class _PreparedPortrait:
                 "appearance_prompt": self.appearance_prompt,
                 "outfit_prompt": self.outfit_prompt,
             }
-            if self.realism.active:
+            if self.zimage_anatomy is not None:
+                effective.update(self._zimage_structure())
+            elif self.realism.active:
                 effective.update(self._realism_context(subject, job.age))
             return appearance, effective, {}
         effective = {"skin": _rendered_skin(subject, model)}
         identity = subject.appearance
         if identity is None:
+            if self.zimage_anatomy is not None:
+                effective.update(self._zimage_structure())
             return appearance, effective, {}
 
         male = isinstance(subject, ManSheet)
@@ -274,7 +283,9 @@ class _PreparedPortrait:
         appearance["glasses"] = subject.glasses if male else subject.accessory == "glasses"
         if appearance["glasses"] != glasses:
             substitutions["glasses"] = glasses
-        if self.realism.active:
+        if self.zimage_anatomy is not None:
+            effective.update(self._zimage_structure())
+        elif self.realism.active:
             effective.update(self._realism_context(subject, job.age))
         else:
             effective["face_structure"] = _rendered_structure(subject, model, job.age, male=male)
@@ -285,6 +296,14 @@ class _PreparedPortrait:
             if drawn.facial_hair != subject.facial_hair:
                 substitutions["facial_hair"] = drawn.facial_hair
         return appearance, effective, substitutions
+
+    def _zimage_structure(self) -> dict[str, Any]:
+        anatomy = self.zimage_anatomy
+        assert anatomy is not None
+        return {
+            **({"face_realism": asdict(self.realism)} if self.realism.active else {}),
+            "face_structure": {**anatomy.axes, "words": zimage_prompt.join_oxford(anatomy.cues)},
+        }
 
     def _realism_context(
         self, subject: CharacterSheet | ManSheet, age: int | None
@@ -414,9 +433,17 @@ def _rendered_eyes(
     }, changes
 
 
-def _studio_wear(studio: StudioSettings, home: Kit, career: Career, job: Job) -> Outfit:
+def _studio_wear(
+    studio: StudioSettings, home: Kit, career: Career, job: Job, *, model_key: str, female: bool
+) -> Outfit:
     """Keep Studio's editable clothes text authoritative when selecting garment-dependent poses."""
-    text = manager_prompt.effective_outfit(studio, home, career.key, job.unique_id, job.age)
+    automatic = None
+    if not studio.outfit_prompt and studio.appearance_prompt is None:
+        text, automatic = manager_prompt.automatic_outfit(
+            home, career.key, job.unique_id, job.age, model_key=model_key, female=female
+        )
+    else:
+        text = manager_prompt.resolve_outfit(studio.outfit_prompt, home)
     wear = Outfit(
         role="manager",
         look="custom" if text else "unspecified",
@@ -426,11 +453,8 @@ def _studio_wear(studio: StudioSettings, home: Kit, career: Career, job: Job) ->
         home=home,
         custom=text,
     )
-    if studio.outfit_prompt or studio.appearance_prompt is not None:
+    if automatic is None:
         return wear
-    # The automatic suggestion is always the first wardrobe look, even on a redraw.
-    seed = derive_seed("seed", career.key, job.unique_id, 1)
-    automatic = outfit_for(home, HUMAN_MANAGER_JOB, job.age, seed, 1)
     return replace(
         wear,
         has_pockets=automatic.has_pockets,
@@ -453,7 +477,12 @@ def _studio_setup(
 ) -> Setup:
     home, source = kit
     wear = _studio_wear(
-        studio, manager_prompt.NEUTRAL_KIT if source == "fallback" else home, career, job
+        studio,
+        manager_prompt.NEUTRAL_KIT if source == "fallback" else home,
+        career,
+        job,
+        model_key=model_key,
+        female=man is None,
     )
     subject = man or sheet
     automatic_appearance = studio.appearance_prompt is None
@@ -678,9 +707,17 @@ def _prepare_studio(
         automatic_subject=automatic_subject,
         age=job.age,
         banned_traits=settings.my_club.banned_traits if job.at_my_club else (),
+        image_version=version,
+        nation=job.nation,
+        my_club=settings.my_club if job.at_my_club else None,
+    )
+    anatomy = (
+        zimage_prompt.studio_anatomy(automatic_subject, job.age, realism)
+        if model_key == "zimage_turbo" and automatic_subject is not None
+        else None
     )
     return StudioPreview(
-        version, setup, gender, defaults, appearance, outfit, prompt, model_key, realism
+        version, setup, gender, defaults, appearance, outfit, prompt, model_key, realism, anatomy
     )
 
 
@@ -789,6 +826,7 @@ def prepare_portrait(
             model_key,
             face_realism,
             result.realism,
+            result.zimage_anatomy,
         )
 
     version = job.reserved_portrait_version or images.next_version(job.unique_id)
@@ -826,6 +864,7 @@ def prepare_portrait(
             height_cm=job.height_cm,
             strength=job.strength,
             nation=job.nation,
+            body=settings.body,
         )
     subject = man if gender == "man" and man is not None else sheet
     model = IMAGE_MODELS[model_key]
@@ -835,6 +874,19 @@ def prepare_portrait(
         appearance_schema=subject.appearance_schema,
         photo=prompt is not None and model.photo and model.dialect == "sentences",
     )
+    anatomy = None
+    if model_key == "zimage_turbo" and prompt is not None:
+        _, anatomy = zimage_prompt.portrait_anatomy(
+            subject,
+            sheet,
+            age=job.age,
+            realism=realism,
+            is_player=not isinstance(setup.wear, Outfit),
+            height_cm=job.height_cm,
+            strength=job.strength,
+            banned_traits=my_club.banned_traits if my_club else (),
+            body=settings.body,
+        )
     return _PreparedPortrait(
         version,
         wording,
@@ -849,6 +901,7 @@ def prepare_portrait(
         model_key,
         face_realism,
         realism,
+        anatomy,
     )
 
 

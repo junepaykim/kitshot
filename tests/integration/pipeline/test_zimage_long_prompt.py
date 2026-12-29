@@ -57,7 +57,8 @@ class LongPromptRenderer(FakeZImageRenderer):
         return len(synthetic_template_ids(prompt.positive))
 
 
-def test_long_korean_studio_drafts_and_later_redraw(config_file):
+@pytest.mark.parametrize("drafts", [1, 2, 4, 8])
+def test_long_korean_studio_drafts_and_later_redraw(config_file, drafts):
     # All state belongs to the temporary test database, with no FM folder configured.
     config = config_file.read_text(encoding="utf-8")
     config_file.write_text(
@@ -106,12 +107,14 @@ def test_long_korean_studio_drafts_and_later_redraw(config_file):
         assert len(synthetic_template_ids(positive)) > 512
         assert positive.index("작은 녹색 자수") > 512
         assert conn.execute("SELECT COUNT(*) FROM traits").fetchone()[0] == 0
-        manager.draw_drafts(conn, career.id, UID, studio, 4, settings)
+        manager.draw_drafts(conn, career.id, UID, studio, drafts, settings)
 
         assert club_queries.studio_settings(conn, career.id, UID) == studio
         renderer = LongPromptRenderer()
         renderer.detail = Mock(wraps=renderer.detail)
-        tagger = FakeTagger(["boy", "sensitive", "boy", "boy"], default="boy")
+        tagger = FakeTagger(
+            (["boy", "sensitive"] + ["boy"] * max(0, drafts - 2))[:drafts], default="boy"
+        )
 
         def build(key):
             assert key == "zimage_turbo"
@@ -128,13 +131,13 @@ def test_long_korean_studio_drafts_and_later_redraw(config_file):
         )
         queued = next(item for item in worker.preview(JobFilter()) if item.job.unique_id == UID)
         assert queued.model_key == "zimage_turbo"
-        assert queued.job.drafts == 4
+        assert queued.job.drafts == drafts
         assert queued.prompt.positive == positive and queued.prompt.negative == ""
         assert queued.shot == preview.setup.shot
         assert queued.shot.crop == "face"
         outcome = worker.run_job(queued.job, publish=False)
         assert outcome.status == "done" and outcome.held == "studio"
-        assert renderer.prompts == [queued.prompt] * 4
+        assert renderer.prompts == [queued.prompt] * drafts
         assert renderer.trips == [[queued.prompt]]
         row = conn.execute("SELECT * FROM images WHERE id=?", (outcome.image_id,)).fetchone()
         assert row["model"] == IMAGE_MODELS["zimage_turbo"].repo
@@ -148,34 +151,32 @@ def test_long_korean_studio_drafts_and_later_redraw(config_file):
         assert all(meta["shot"][key] == value for key, value in queued.shot.context().items())
         assert meta["detail"]["used"] and meta["qc_content_enforced"]
         assert checks["passed"]
-        seeds = [picture_seed(queued.sheet.base_seed, row["version"], 0, i) for i in range(4)]
+        seeds = [picture_seed(queued.sheet.base_seed, row["version"], 0, i) for i in range(drafts)]
         assert [candidate["seed"] for candidate in checks["candidates"]] == seeds
         assert [seed for kind, seed in renderer.calls if kind == "render"] == seeds
         assert row["seed"] == checks["chosen"]["seed"]
         assert renderer.detail.call_count == 1
         assert renderer.detail.call_args.args[1:3] == (queued.prompt, row["seed"])
         assert set(renderer.references) == {None}
-        assert [candidate["passed"] for candidate in checks["candidates"]] == [
-            True,
-            False,
-            True,
-            True,
-        ]
+        assert [candidate["passed"] for candidate in checks["candidates"]] == (
+            [True, False] + [True] * max(0, drafts - 2)
+        )[:drafts]
         assert not row["is_current"] and row["published_path"] is None
 
-        with pytest.raises(manual.ManualError) as rejected:
-            manager.choose_draft(
-                conn,
-                career.id,
-                career.key,
-                UID,
-                row["id"],
-                0,
-                1,
-                settings,
-                expected_current=None,
-            )
-        assert rejected.value.code == "candidate_failed"
+        if drafts > 1:
+            with pytest.raises(manual.ManualError) as rejected:
+                manager.choose_draft(
+                    conn,
+                    career.id,
+                    career.key,
+                    UID,
+                    row["id"],
+                    0,
+                    1,
+                    settings,
+                    expected_current=None,
+                )
+            assert rejected.value.code == "candidate_failed"
         assert conn.execute("SELECT COUNT(*) FROM images WHERE is_current").fetchone()[0] == 0
         assert (
             conn.execute("SELECT COUNT(*) FROM images WHERE published_path IS NOT NULL").fetchone()[
@@ -215,7 +216,7 @@ def test_long_korean_studio_drafts_and_later_redraw(config_file):
         assert saved_meta["outfit_prompt"] == OUTFIT
         assert saved_meta["detail"]["used"] and saved_meta["qc_content_enforced"]
         assert json.loads(saved["check_result"])["passed"]
-        assert renderer.prompts[4:] == [queued.prompt] * settings.groups.a.candidates
+        assert renderer.prompts[drafts:] == [queued.prompt] * settings.groups.a.candidates
         assert renderer.detail.call_count == 2
         assert renderer.detail.call_args.args[1:3] == (queued.prompt, saved["seed"])
         assert renderer.trips == [[queued.prompt]]

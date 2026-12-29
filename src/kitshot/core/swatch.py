@@ -412,6 +412,16 @@ _ACCENT_WORDS = {
 }  # fmt: skip
 
 
+def expanded_hair_shade(shade: str, *, photo: bool = False, free: bool = False) -> str:
+    """Expand a stored primary or accent shade for cohesive Z-Image prose.
+
+    Photographic grounding follows the existing swatch projection, including
+    the free palette's literal dye colours. Stored swatches remain unchanged.
+    """
+    words = _SHADE_WORDS.get(shade, shade)
+    return _PHOTO_SHADE.get(shade, words) if photo and not free else words
+
+
 def _hair_entry(
     swatch_id: str,
     family: str,

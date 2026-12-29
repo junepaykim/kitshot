@@ -138,14 +138,24 @@ def test_players_and_keepers_are_athletes_described_clothing_first(
                 text = prompt.positive
                 opening = text.split(". ")[0]
                 assert noun in opening
-                for word in ("soccer", "goalkeeper", "club", "football"):
+                for word in ("soccer", "goalkeeper", "football") + (
+                    () if model == "zimage_turbo" else ("club",)
+                ):
                     assert word not in opening
                 for banned in ("soccer player", "soccer goalkeeper", "soccer shirt", "club track"):
                     assert banned not in text
+                if model == "zimage_turbo":
+                    from kitshot.core.zimage_kit import kit_clothes_sentence
+
+                    garment = kit_clothes_sentence(kit).split(", featuring")[0]
                 clothes = text.index(f" {pronoun} wears {garment}")
                 clothed = text.index(", fully clothed.", clothes)
-                assert clothes < clothed < text.index("The face has")
-                assert ("goalkeeper jersey" in text[clothes:]) == (kit == KEEPER)
+                if model == "zimage_turbo":
+                    assert text.index("facial features include") < clothes < clothed
+                    assert ("goalkeeper match jersey" in text[clothes:]) == (kit == KEEPER)
+                else:
+                    assert clothes < clothed < text.index("The face has")
+                    assert ("goalkeeper jersey" in text[clothes:]) == (kit == KEEPER)
                 if model == "zimage_turbo":
                     assert prompt.negative == ""
                 else:

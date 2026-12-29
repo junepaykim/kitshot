@@ -672,7 +672,33 @@ def test_agent_prompt_models_share_role_prop_and_content(
     assert prompt is not None
     text = prompt.positive
     assert "sports talent agent" in text
-    assert "black suit" in text or "black turtleneck sweater" in text
+    if model == "zimage_turbo":
+        subject = "he" if gender == "man" else "she"
+        poss = "his" if gender == "man" else "her"
+        wardrobe = (
+            f"{subject.capitalize()} wears a sleek tailored long-sleeved black wool suit jacket "
+            "over a fine-knit black merino turtleneck sweater, fully clothed."
+        )
+        assert wardrobe in text
+        if framing == "varied" and prop != "none":
+            action = {
+                "smartphone": (
+                    f"In a relaxed upright posture, {subject} holds a sleek dark smartphone "
+                    "naturally in one hand near waist-to-chest height."
+                ),
+                "portfolio": (
+                    f"Standing naturally upright, {subject} holds a slim dark leather document "
+                    f"portfolio cradled neatly against {poss} forearm at mid-chest level."
+                ),
+                "wristwatch": (
+                    f"Standing with {poss} arms folded naturally across {poss} chest, {poss} tailored "
+                    "jacket cuff pulls back slightly to show a refined metallic wristwatch on "
+                    f"{poss} wrist."
+                ),
+            }[prop]
+            assert f"{wardrobe} {action}" in text
+    else:
+        assert "black suit" in text or "black turtleneck sweater" in text
     assert "turtleneck" in text
     assert backdrop.colours[0] in text
     assert not any(
@@ -698,7 +724,7 @@ def test_agent_prompt_models_share_role_prop_and_content(
         assert text.startswith("1boy" if gender == "man" else "1girl")
     else:
         assert "fully clothed" in text and "long-sleeved" in text
-        if framing == "varied" and prop in ("smartphone", "portfolio"):
+        if model != "zimage_turbo" and framing == "varied" and prop in ("smartphone", "portfolio"):
             assert f"{'He' if gender == 'man' else 'She'} holds a " in text
         if model == "realvis":
             assert STAFF_NEGATIVE in prompt.negative and "sportswear" in prompt.negative

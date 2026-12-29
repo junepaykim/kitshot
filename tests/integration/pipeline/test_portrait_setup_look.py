@@ -15,7 +15,7 @@ from kitshot.core.face_structure import (
     structure_tags,
 )
 from kitshot.core.job_records import Career, Job
-from kitshot.core.kit_values import ClubKits, Kit, KitTable
+from kitshot.core.kit_values import ClubKits, GameShirt, Kit, KitTable
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.records import HUMAN_MANAGER_JOB
@@ -137,7 +137,7 @@ def test_mixed_role_preparation_matches_the_effective_single_model(
     assert record["mirrored"] == prepared.mirrored()
     assert record["gender"] == gender
     if expected == "zimage_turbo":
-        assert record["prompt_recipe"] == "legacy_shared_v1"
+        assert record["prompt_recipe"] == "zimage_v2"
     else:
         assert "prompt_recipe" not in record
 
@@ -173,7 +173,10 @@ def test_player_preparation_passes_optional_prompt_facts(
     assert kwargs["sheet"] is prepared.sheet is sheet
     assert kwargs["man"] is prepared.man is man
     assert prepared.prompt is not None and prepared.prompt.negative == ""
-    assert prepared.render_context(settings, job)["prompt_recipe"] == "legacy_shared_v1"
+    record = prepared.render_context(settings, job)
+    assert record["prompt_recipe"] == "zimage_v2"
+    assert record["effective"]["face_structure"]["words"] in prepared.prompt.positive
+    assert kwargs["body"] == settings.body
 
 
 @pytest.mark.parametrize("gender", ["man", "woman"])
@@ -721,9 +724,19 @@ def test_render_context_uses_admitted_face_realism_and_actual_structure(
             facial_hair=drawn(man, job.age).facial_hair if gender == "man" else "none",
         )
         assert effective["face_realism"] == {"tier": realism.tier, "archetype": realism.archetype}
-        assert effective["face_structure"] == {"words": structure}
-        assert structure in prepared.prompt.positive
-        assert "Unretouched team ID" in prepared.prompt.positive
+        if model == "zimage_turbo":
+            anatomy = prepared.zimage_anatomy
+            assert anatomy is not None
+            assert effective["face_structure"] == {
+                **anatomy.axes,
+                "words": portrait_setup.zimage_prompt.join_oxford(anatomy.cues),
+            }
+            assert all(cue in prepared.prompt.positive for cue in anatomy.cues)
+            assert "An unretouched editorial" in prepared.prompt.positive
+        else:
+            assert effective["face_structure"] == {"words": structure}
+            assert structure in prepared.prompt.positive
+            assert "Unretouched team ID" in prepared.prompt.positive
         assert ("glamour" in prepared.prompt.negative) == (model == "realvis")
         assert ("no makeup" in prepared.prompt.positive) == (gender == "woman")
     if studio is not None and studio.appearance_prompt is not None:
@@ -824,3 +837,26 @@ def test_agent_preparation_is_off_club_and_uses_media_style(
     words = prepared.prompt.positive.lower()
     assert "sports talent agent" in words
     assert "team id" not in words and "lanyard" not in words and "press pass" not in words
+
+
+@pytest.mark.parametrize(
+    "style,directional", [(5, False), (6, False), (19, False), (28, True), (43, True), (8, True)]
+)
+def test_zimage_keeper_game_shirt_direction_disables_mirroring(
+    conn, settings, tmp_path, style, directional
+):
+    settings = replace(settings, style=replace(settings.style, model="zimage_turbo"))
+    kit = Kit(
+        ("green",),
+        goalkeeper=True,
+        game_shirt=GameShirt(style, ((255, 255, 255), (0, 128, 0), (0, 0, 0))),
+    )
+    kits = KitTable({}, ClubKits(HOME, kit))
+    seed = next(seed for seed in range(100) if mirrored_picture(seed, 5, model="zimage_turbo"))
+    sheet = replace(SHEET, base_seed=seed)
+    job = replace(JOB, staff=False, staff_job=None, goalkeeper=True, reserved_portrait_version=5)
+    prepared = prepare_portrait(
+        settings, kits, CAREER, ImageStore(conn, tmp_path, CAREER), job, sheet, None, "woman"
+    )
+    assert prepared.mirrored() is not directional
+    assert prepared.render_context(settings, job)["mirrored"] is not directional
