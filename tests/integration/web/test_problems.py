@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from factories import NEWGEN, RIVAL, player
 from fastapi.testclient import TestClient
+from markupsafe import escape
 from support.web import (
     BASE,
     KOREAN_WINDOWS,
@@ -21,10 +22,12 @@ from support.web import (
     synced,
 )
 
+from kitshot.i18n import Translator
 from kitshot.persistence import db
-from kitshot.runtime.contracts import WorkerStatus
+from kitshot.runtime.contracts import PollerStatus, WorkerStatus
 from kitshot.web import queries
 from kitshot.web.app import AppContext, create_app
+from kitshot.web.messages import problem_line, watcher_line
 
 MINE = 1001
 KID = NEWGEN + 2
@@ -187,3 +190,71 @@ def test_a_missing_page_and_an_unexpected_error_are_pages(
         assert "AttributeError" not in outside_details(page.text) and "AttributeError" in page.text
         plain = raw.get("/", headers={"Accept": "*/*"})
         assert plain.status_code == 500 and plain.text == "Internal Server Error"
+
+
+@pytest.mark.parametrize(
+    ("headers", "settings", "log", "local"),
+    [
+        ({}, "Open Settings", "Open the log", "Local"),
+        (KOREAN_WINDOWS, "설정 열기", "기록 보기", "로컬"),
+    ],
+)
+def test_missing_save_paths_and_links_are_visible(env: Env, headers, settings, log, local) -> None:
+    folders = "/fm/A&B <games>/games, /fm/cloud/games"
+    raw = f"No save found in {folders}. Xbox / PC Game Pass may require saving as Local."
+    conn = db.connect(env.db_path)
+    conn.execute(
+        "INSERT INTO sync_runs (started_at, finished_at, save_file, error)"
+        " VALUES ('2026-11-17T10:00:00+00:00', '2026-11-17T10:00:01+00:00', '-', ?)",
+        (raw,),
+    )
+    conn.close()
+    with client_for(env.config, env.db_path, fake_worker(env.config, env.db_path)) as client:
+        for path in ("/", "/status"):
+            page = client.get(path, headers=headers).text
+            seen = outside_details(page)
+            assert str(escape(folders)) in seen
+            assert folders not in page
+            assert "No save found" not in seen
+            assert str(escape(raw)) in page
+            assert f'<a href="/settings#folders">{settings}</a>' in seen
+            assert f'<a href="/log">{log}</a>' in seen
+            assert local in seen
+
+
+@pytest.mark.parametrize(("lang", "local"), [("en", "Local"), ("ko", "로컬")])
+def test_no_save_and_unnamed_cloud_sentences(lang: str, local: str) -> None:
+    t = Translator(lang)
+    folders = "/fm/games, /fm/cloud/games"
+    raw = f"No save found in {folders}"
+    unnamed = f"{raw}. Xbox cloud containers detected. Save as Local."
+    assert folders in problem_line(raw, t)
+    assert local in problem_line(raw, t)
+    assert "?" not in problem_line("No such save: career.fm", t)
+    assert local in problem_line(unnamed, t)
+    assert "?" not in problem_line(unnamed, t)
+    status = PollerStatus("no save", raw, None, "no_save", {"folders": folders})
+    assert folders in watcher_line(status, t).text
+    fallback = watcher_line(PollerStatus("no save", raw, None, "no_save"), t).text
+    assert fallback == t("log.watcher.no_save")
+    cloud = watcher_line(PollerStatus("no save", unnamed, None, "cloud_save_unnamed"), t).text
+    assert local in cloud and "?" not in cloud
+
+
+@pytest.mark.parametrize(("headers", "local"), [({}, "Local"), (KOREAN_WINDOWS, "로컬")])
+def test_unnamed_cloud_save_alert(env: Env, headers, local) -> None:
+    raw = "No save found in /fm/games. Xbox cloud containers detected. Save as Local."
+    conn = db.connect(env.db_path)
+    conn.execute(
+        "INSERT INTO sync_runs (started_at, finished_at, save_file, error)"
+        " VALUES ('2026-11-17T10:00:00+00:00', '2026-11-17T10:00:01+00:00', '-', ?)",
+        (raw,),
+    )
+    conn.close()
+    with client_for(env.config, env.db_path, fake_worker(env.config, env.db_path)) as client:
+        page = client.get("/status", headers=headers).text
+        alert = re.search(r'<div class="problem" role="alert">.*?</div>', page, re.DOTALL)
+        assert alert is not None
+        seen = outside_details(alert[0])
+        assert "Xbox" in seen and local in seen and "?" not in seen
+        assert raw in alert[0] and raw not in seen
