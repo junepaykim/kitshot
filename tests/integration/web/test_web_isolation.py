@@ -160,6 +160,7 @@ def test_http_surface_and_slash_redirects(config_file: Path) -> None:
         (("POST",), "/setup/models", "setup_models", "JSONResponse"),
         (("GET",), "/gallery", "gallery", "HTMLResponse"),
         (("GET",), "/gallery/part", "gallery_part", "HTMLResponse"),
+        (("POST",), "/gallery/remove", "gallery_remove", "JSONResponse"),
         (("GET",), "/players", "players", "HTMLResponse"),
         (("POST",), "/players/action", "players_action", "JSONResponse"),
         (("GET",), "/players/{uid}", "player", "HTMLResponse"),
@@ -211,6 +212,7 @@ def test_http_surface_and_slash_redirects(config_file: Path) -> None:
             ("GET", "/settings/advanced"),
             ("POST", "/club/action"),
             ("POST", "/club/policy"),
+            ("POST", "/gallery/remove"),
             ("POST", "/players/action"),
             ("POST", "/settings/save"),
         ):

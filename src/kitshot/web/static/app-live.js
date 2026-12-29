@@ -40,6 +40,7 @@ const kitshotLive = (() => {
   let session = null;
   let applied = box?.dataset.rev;
   let reloading = false;
+  let gallerySelecting = false;
 
   // A part comes back as sections with ids. A section the server sends as it did last time
   // keeps its elements, so no picture in it is drawn again; the latest pictures keep theirs
@@ -147,7 +148,7 @@ const kitshotLive = (() => {
   }
 
   async function refresh(owner, revision) {
-    if (!box || session !== owner || reloading) return;
+    if (!box || session !== owner || reloading || gallerySelecting) return;
     if (owner.actions) {
       if (revision === undefined) owner.actions.refresh = true;
       else owner.actions.observed = revision;
@@ -450,7 +451,20 @@ const kitshotLive = (() => {
       owner.fallback = setInterval(() => poll(owner), 3000);
     }
   });
-  return { managerAction };
+  function gallerySelection(active) {
+    if (gallerySelecting === active) return;
+    gallerySelecting = active;
+    applied = undefined;
+    if (!session) return;
+    if (active) {
+      // Invalidate a GET that was already in flight before the first selection.
+      session.busy = null;
+      session.again = false;
+    } else {
+      refresh(session);
+    }
+  }
+  return { managerAction, gallerySelection };
 })();
 
 // Native lazy loading alone can fetch most of a 60-card wall. Keep URLs inert until

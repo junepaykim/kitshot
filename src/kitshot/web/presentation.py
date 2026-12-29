@@ -66,6 +66,8 @@ JS_TEXTS = (
     "bug.send",
     "settings.history",
     "gallery.made",
+    "gallery.selected",
+    "gallery.remove_confirm",
     "dur.seconds",
     "dur.minutes_seconds",
     "dur.hours_minutes",

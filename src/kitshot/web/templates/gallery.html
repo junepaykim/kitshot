@@ -12,5 +12,22 @@
   <noscript><button class="primary">{{ t("players.filter.apply") }}</button></noscript>
   {% if f.active %}<a class="button filter-clear" href="/gallery{{ '?' ~ f.cleared() if f.cleared() }}">{{ t("players.filter.clear") }}</a>{% endif %}
 </form>
+<form id="gallery-remove" method="post" action="/gallery/remove" class="bulk sticky">
+  {% include "_player_action_fields.html" %}
+  <input type="hidden" name="next" value="/gallery{{ '?' ~ f.query() if f.query() }}">
+  <div class="gallery-bulk-controls" hidden>
+    <button type="button" data-gallery-all>{{ t("gallery.select_all") }}</button>
+    <span data-gallery-count role="status"></span>
+    <button type="button" data-gallery-clear>{{ t("players.bulk.clear_selection") }}</button>
+    <button type="button" data-gallery-cancel>{{ t("dash.queue.cancel") }}</button>
+    <button type="submit" class="danger" data-gallery-remove disabled>{{ t("player.remove") }}</button>
+  </div>
+  {% if career %}
+  <noscript><label><input type="checkbox" required> {{ t("gallery.remove_ack") }}</label>
+    <button class="danger">{{ t("player.remove") }}</button></noscript>
+  {% endif %}
+</form>
+<p id="gallery-feedback" role="status" hidden></p>
+<button type="button" id="gallery-select" aria-pressed="false" aria-controls="gallery-remove wall" hidden>{{ t("gallery.select") }}</button>
 <div id="wall" data-gallery-viewport data-refresh="/gallery/part{{ '?' ~ f.query() if f.query() }}" data-topic="pictures" data-rev="{{ rev }}" data-portrait-instance="{{ portrait_instance }}">{% include "_gallery.html" %}</div>
 {% endblock %}

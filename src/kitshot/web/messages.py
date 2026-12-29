@@ -17,7 +17,13 @@ from kitshot.core.classify import Why
 from kitshot.core.cutoffs import Met, share_text
 from kitshot.core.problems import UNKNOWN, diagnose, problem_values
 from kitshot.i18n import Translator
-from kitshot.pipeline.manual import REFUSAL_CODES, REFUSALS, ActionResult, ManualError
+from kitshot.pipeline.manual import (
+    REFUSAL_CODES,
+    REFUSALS,
+    ActionResult,
+    ManualError,
+    RemovalResult,
+)
 from kitshot.pipeline.reclassification import GROUP_COUNT_KEYS, ChangeReport
 from kitshot.runtime.contracts import PollerStatus, WorkerStatus
 
@@ -33,6 +39,26 @@ def manual_summary(result: ActionResult, t: Translator) -> str:
         why = "; ".join(sorted({refusal_text(reason, t) for _, reason in result.skipped}))
         parts.append(t("manual.skipped", count=len(result.skipped), why=why))
     return t("manual.join").join(parts) or t("manual.nothing")
+
+
+def removal_summary(result: RemovalResult, t: Translator) -> tuple[str, list[dict[str, Any]]]:
+    skipped = []
+    for uid, reason in result.skipped:
+        if reason == f"no player {uid} in this career":
+            why = t("manual.error.no_player", uid=uid)
+        elif reason == REFUSALS["no_picture"]:
+            why = t("gallery.remove_no_picture")
+        else:
+            why = refusal_text(reason, t)
+        skipped.append({"uid": uid, "reason": why})
+    message = t("gallery.remove_summary", removed=len(result.removed), skipped=len(skipped))
+    if skipped:
+        message += " " + t("manual.join").join(
+            f"{item['uid']}: {item['reason']}" for item in skipped
+        )
+    if result.removed:
+        message += " " + t("msg.reload_hint")
+    return message, skipped
 
 
 def sentence(text: str) -> str:

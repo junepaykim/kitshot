@@ -380,6 +380,16 @@ failed = "The save watcher hit an error; trying again shortly."
 stopped = "The save watcher has stopped."
 
 [gallery]
+select = "Select"
+select_all = "Select all"
+select_card = "Select {name}"
+selected = "{count:,} selected"
+remove_confirm = "Remove {count:,} selected picture(s) from FM27? These people will be pinned to Never draw. Their picture history will be kept."
+remove_ack = "I confirm removal of the selected pictures from FM27, pinning the people to Never draw and keeping their picture history."
+remove_summary = "Removed {removed} picture(s), skipped {skipped}."
+remove_no_picture = "No current AI picture."
+remove_conflict = "Pictures changed or publication repairs are pending. Please try again."
+remove_failed = "Could not update the FM27 graphics pack. Check write access and try again."
 total = { one = "{count:,} picture", other = "{count:,} pictures" }
 none = "No pictures yet."
 to_dashboard = "See the progress on the Dashboard"

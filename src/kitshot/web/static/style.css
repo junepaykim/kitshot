@@ -1390,3 +1390,24 @@ dialog.whats-new::backdrop { background: rgb(0 0 0 / .55); }
   border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; margin-right: 6px;
   animation: report-spin 1s linear infinite; }
 @keyframes report-spin { to { transform: rotate(360deg); } }
+
+/* Gallery selection: native checkboxes also belong to the external no-script form. */
+#gallery-remove { margin-bottom: 8px; z-index: 3; }
+.gallery-bulk-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#gallery-select { float: left; margin: 0 10px 8px 0; }
+#gallery-feedback { margin: 0 0 8px; overflow-wrap: anywhere; }
+#wall-grid { clear: both; }
+.gallery-tick { position: absolute; top: 5px; left: 5px; z-index: 2; margin: 0;
+               width: 22px; height: 22px; accent-color: var(--accent); cursor: pointer; }
+.gallery-enhanced:not(.gallery-selecting) .gallery-tick { opacity: 0; }
+.gallery-enhanced .thumb-card:hover .gallery-tick,
+.gallery-enhanced .thumb-card:focus-within .gallery-tick,
+.gallery-enhanced .gallery-tick:checked { opacity: 1; }
+.gallery-tick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gallery-selecting .thumb-card:has(.gallery-tick) { cursor: pointer; }
+.gallery-selecting .thumb-card:has(.gallery-tick) a { cursor: pointer; }
+.gallery-selecting .thumb-acts { display: none; }
+.wall .thumb-note { top: 32px; }
+.gallery-selecting .thumb-frame:has(.gallery-tick:checked) { outline: 3px solid var(--accent); border-radius: 6px; }
+@media (hover: none) { .gallery-enhanced:not(.gallery-selecting) .gallery-tick { opacity: 1; } }
+.filters-sticky:has(+ #gallery-remove:not([hidden])) { position: static; }
