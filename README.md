@@ -344,6 +344,7 @@ and run with the independent Python from step 3, passing the restored database p
 import sqlite3, sys
 from pathlib import Path
 from contextlib import closing
+
 with closing(sqlite3.connect(Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
     print("Schema", conn.execute("PRAGMA user_version").fetchone()[0])
     assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
