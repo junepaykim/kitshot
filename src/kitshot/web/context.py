@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from kitshot.core.job_records import Career
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
+from kitshot.persistence.settings import SettingsError
 from kitshot.platform import platform_info
 from kitshot.runtime.contracts import SyncControl, WorkerControl, WorkerStatus
 from kitshot.runtime.poller_service import PollerService
@@ -22,6 +23,7 @@ from kitshot.setup.models import (
     ModelsStatus,
     status,
     status_for_style,
+    validate_worker_cache_dir,
 )
 
 if TYPE_CHECKING:
@@ -35,7 +37,9 @@ class ModelStatusProvider:
     cache_dir: Callable[[], Path | None]
 
     def __call__(self, key: str) -> ModelsStatus:
-        return status(key, model_cache_dir=self.cache_dir())
+        folder = self.cache_dir()
+        validate_worker_cache_dir(folder)
+        return status(key, model_cache_dir=folder)
 
     def for_style(self, settings: Settings) -> ConfiguredModelsStatus:
         return status_for_style(settings.style, model_cache_dir=settings.paths.model_cache_dir)
@@ -75,13 +79,30 @@ class AppContext:
     portrait_plugin: PortraitPluginService | None = field(default=None, kw_only=True)
     """Read-only detection and confirmed action service for the optional FM plugin."""
 
+    def inspect_models(
+        self, settings: Settings
+    ) -> tuple[ConfiguredModelsStatus | None, str | None]:
+        """Keep inspection errors distinct from missing files and an absent provider."""
+        if self.models is None:
+            return None, None
+        try:
+            validate_worker_cache_dir(settings.paths.model_cache_dir)
+            if isinstance(self.models, ModelStatusProvider):
+                return self.models.for_style(settings), None
+            return status_for_style(settings.style, status_provider=self.models), None
+        except (OSError, SettingsError) as exc:
+            return None, str(exc)
+
     def models_for(self, settings: Settings) -> ConfiguredModelsStatus | None:
-        """The configured portrait models' files, or None when setup is unavailable."""
-        if isinstance(self.models, ModelStatusProvider):
-            return self.models.for_style(settings)
-        if self.models is not None:
-            return status_for_style(settings.style, status_provider=self.models)
-        return None
+        """Supply known readiness for diagnostic reports."""
+        return self.inspect_models(settings)[0]
+
+    def inspect_model(self, key: str, settings: Settings) -> ModelsStatus | None:
+        """Check a separate optional model against the configured folder."""
+        if self.models is None:
+            return None
+        validate_worker_cache_dir(settings.paths.model_cache_dir)
+        return self.models(key)
 
     def worker_status_for(self, career: Career | None) -> WorkerStatus | None:
         """Reflect a sync's career switch even before the worker reads the next queue."""
@@ -98,10 +119,12 @@ class AppContext:
     def setup(self, settings: Settings) -> SetupState:
         """What first-run setup still needs, including files for every configured role."""
         folder = settings.paths.fm_user_dir
+        models, model_error = self.inspect_models(settings)
         return SetupState(
             folder_missing=folder is None,
             folder_gone=folder is not None and not folder_setup.RealDisk().is_dir(folder),
-            models=self.models_for(settings),
+            models=models,
+            model_error=model_error,
             download=self.download.status() if self.download is not None else None,
             browse=self.browse is not None,
         )
@@ -117,6 +140,7 @@ class SetupState:
     download: DownloadStatus | None
     browse: bool
     """Browse can open a folder dialog here."""
+    model_error: str | None = None
 
     @property
     def needs_folder(self) -> bool:
@@ -136,7 +160,9 @@ class SetupState:
 
     @property
     def state(self) -> str:
-        """ready, needs-folder or needs-models."""
+        """ready, needs-folder, needs-models or model-error."""
         if self.needs_folder:
             return "needs-folder"
+        if self.model_error is not None:
+            return "model-error"
         return "needs-models" if self.needs_models else "ready"

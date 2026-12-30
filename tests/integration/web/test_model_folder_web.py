@@ -33,6 +33,7 @@ from kitshot.setup.models import DownloadStatus, HubCache
 class FakeDownload:
     running: bool = False
     plans: list[models.ConfiguredModelsStatus] = field(default_factory=list)
+    model: str | None = None
 
     @contextmanager
     def idle_guard(self) -> Iterator[bool]:
@@ -46,7 +47,7 @@ class FakeDownload:
         return True
 
     def status(self) -> DownloadStatus:
-        return DownloadStatus(running=self.running)
+        return DownloadStatus(running=self.running, model=self.model)
 
 
 @dataclass
@@ -320,3 +321,220 @@ def test_the_worker_restarts_when_the_folder_changes_even_if_the_hub_does_not(
     monkeypatch.setenv("HF_HUB_CACHE", str(folder / "hub"))
     r = w.client.post("/setup/model-folder", data={"model_folder": str(folder), "next": "/"})
     assert said(r)[0] == "msg" and w.worker.reloads == 1
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+@pytest.mark.parametrize("failure", ["denied", "missing_drive"])
+def test_cache_error_keeps_pages_and_folder_recovery_available(
+    world: World, monkeypatch: pytest.MonkeyPatch, lang: str, failure: str
+) -> None:
+    from contextlib import closing
+
+    from kitshot.i18n import Translator
+    from kitshot.persistence import db
+    from kitshot.persistence.settings import set_overrides
+
+    with closing(db.connect(load_paths(world.config).db_path)) as conn:
+        set_overrides(
+            conn,
+            {"style.model": "realvis", "picture.background": "cutout", "display.language": lang},
+            world.config,
+        )
+    folder = world.config.parent / "configured"
+    folder.mkdir()
+    write_local_path(local_path(world.config), "model_cache_dir", str(folder))
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    page = world.client.get("/status")
+    assert page.status_code == 200
+    token = re.search(r'name="download_token" value="([0-9a-f]{64})"', page.text)
+    assert token is not None
+
+    read_text = Path.read_text
+    stat = Path.stat
+
+    def denied(path: Path, *args: Any, **kwargs: Any) -> str:
+        if (
+            path.is_relative_to(folder)
+            and path.name == models.REVISION
+            and path.parent.name == "refs"
+        ):
+            raise PermissionError("synthetic denied")
+        return read_text(path, *args, **kwargs)
+
+    def denied_stat(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.is_relative_to(folder) and path.name == models.CUTOUT_FILE.filename:
+            raise PermissionError("synthetic denied")
+        return stat(path, *args, **kwargs)
+
+    if failure == "denied":
+        monkeypatch.setattr(Path, "read_text", denied)
+        monkeypatch.setattr(Path, "stat", denied_stat)
+    else:
+        folder.rmdir()
+
+    t = Translator(lang)
+    message = t("worker.reason.model_cache_error")
+    for path in (
+        "/",
+        "/status",
+        "/settings/basic",
+        "/settings/advanced",
+        "/settings/advanced/panels/quality",
+        "/settings/advanced/panels/system",
+        "/settings/cutout/status",
+    ):
+        page = world.client.get(path)
+        assert page.status_code == 200, path
+        assert message in page.text, path
+        if "/panels/" in path:
+            assert page.text.lstrip().startswith('<section class="tab-panel"')
+        assert 'name="download_token"' not in page.text, path
+        assert 'name="cutout_download_token"' not in page.text, path
+        if path in ("/settings/advanced", "/settings/advanced/panels/system"):
+            assert 'action="/setup/model-folder"' in page.text
+            assert 'formaction="/setup/model-folder/reset"' in page.text
+    for path, payload in (
+        ("/setup/models", {"confirm": "download", "download_token": token[1]}),
+        ("/settings/cutout/batch", {"career_id": "1"}),
+    ):
+        response = world.client.post(path, data=payload)
+        assert said(response) == ("err", message)
+    assert not world.download.plans
+
+    corrected = world.config.parent / "corrected"
+    response = world.client.post(
+        "/setup/model-folder", data={"model_folder": str(corrected), "next": "/settings/advanced"}
+    )
+    assert said(response)[0] == "msg"
+    assert local_value(world.config) == str(corrected)
+    assert world.worker.reloads == 1
+    page = world.client.get("/status")
+    assert page.status_code == 200
+    assert message not in page.text
+    assert 'name="download_token"' in page.text
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+@pytest.mark.parametrize("failure", ["denied", "missing_drive"])
+def test_cache_error_renders_actual_routes_without_http(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch, failure: str, lang: str
+) -> None:
+    from contextlib import closing
+
+    from starlette.requests import Request
+
+    from kitshot.i18n import Translator
+    from kitshot.persistence import db
+    from kitshot.persistence.settings import set_overrides
+    from kitshot.web.context import AppContext, ModelStatusProvider
+    from kitshot.web.dependencies import AppDependencies
+    from kitshot.web.presentation import Presentation, create_templates
+    from kitshot.web.routes import dashboard
+    from kitshot.web.routes import settings as settings_routes
+
+    database = synced(config_file, [player(1001, name="Mine")])
+    folder = config_file.parent / "configured"
+    folder.mkdir()
+    write_local_path(local_path(config_file), "model_cache_dir", str(folder))
+    with closing(db.connect(database)) as conn:
+        settings = set_overrides(
+            conn,
+            {"style.model": "realvis", "picture.background": "cutout", "display.language": lang},
+            config_file,
+        )
+    download = FakeDownload()
+    ctx = AppContext(
+        database,
+        config_file,
+        RecyclingWorker(),
+        models=ModelStatusProvider(lambda: load_model_cache_dir(config_file)),
+        model_cache=lambda: hub_for(config_file),
+        download=download,
+    )
+    deps = AppDependencies(ctx)
+    templates = create_templates()
+    templates.env.globals["csrf_token"] = "synthetic-token"
+    presentation = Presentation(deps, templates)
+    routes = (
+        dashboard.create_router(deps, presentation).routes
+        + settings_routes.create_router(deps, presentation).routes
+    )
+    read_text = Path.read_text
+    stat = Path.stat
+
+    def denied(path: Path, *args: Any, **kwargs: Any) -> str:
+        if (
+            path.is_relative_to(folder)
+            and path.name == models.REVISION
+            and path.parent.name == "refs"
+        ):
+            raise PermissionError("synthetic denied")
+        return read_text(path, *args, **kwargs)
+
+    def denied_stat(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.is_relative_to(folder) and path.name == models.CUTOUT_FILE.filename:
+            raise PermissionError("synthetic denied")
+        return stat(path, *args, **kwargs)
+
+    if failure == "denied":
+        monkeypatch.setattr(Path, "read_text", denied)
+        monkeypatch.setattr(Path, "stat", denied_stat)
+    else:
+        folder.rmdir()
+    setup = ctx.setup(settings)
+    assert setup.state != "ready"
+    assert setup.model_error is not None
+    assert setup.models is None
+
+    for path, args in (
+        ("/", ()),
+        ("/status", ()),
+        ("/settings/basic", ()),
+        ("/settings/advanced", ()),
+        ("/settings/advanced/panels/{panel}", ("quality",)),
+        ("/settings/advanced/panels/{panel}", ("system",)),
+        ("/settings/cutout/status", ()),
+    ):
+        route = next(r for r in routes if r.path == path and "GET" in r.methods)
+        request = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": path.replace("{panel}", args[0] if args else ""),
+                "scheme": "http",
+                "server": ("127.0.0.1", 80),
+                "query_string": b"",
+                "headers": [],
+            }
+        )
+        with closing(db.connect(database)) as conn:
+            response = route.endpoint(request, *args, conn)
+        assert response.status_code == 200, path
+        page = response.body.decode()
+        assert Translator(lang)("worker.reason.model_cache_error") in page, path
+        if args:
+            assert page.lstrip().startswith('<section class="tab-panel"')
+        assert 'name="download_token"' not in page, path
+        assert 'name="cutout_download_token"' not in page, path
+        if path == "/settings/advanced" or args == ("system",):
+            assert 'action="/setup/model-folder"' in page
+            assert 'formaction="/setup/model-folder/reset"' in page
+
+    download.running = True
+    download.model = models.CUTOUT_MODEL
+    route = next(r for r in routes if r.path == "/settings/cutout/status")
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/settings/cutout/status",
+            "scheme": "http",
+            "server": ("127.0.0.1", 80),
+            "query_string": b"",
+            "headers": [],
+        }
+    )
+    with closing(db.connect(database)) as conn:
+        response = route.endpoint(request, conn)
+    assert Translator(lang)("settings.cutout.downloading", percent=0) in response.body.decode()
+    assert 'name="cutout_download_token"' not in response.body.decode()
