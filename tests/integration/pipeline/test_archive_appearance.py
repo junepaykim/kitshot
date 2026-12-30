@@ -99,7 +99,24 @@ def test_card_archive_preserves_period_name_colours_matte_and_pixel_size(
     )
     monkeypatch.setattr(pack_plan, "card_kits", lambda *_: kits)
     matte = _matte(conn, album)[0] if masked else None
+    conn.execute("""UPDATE images SET render='{"card_style":"legacy_bordered"}' WHERE id=1""")
     published = _publish(conn, album, "gunzo")
+    original_png = published.read_bytes()
+    # The persisted recipe of a pre-Classic installation lacks a draw style marker.
+    conn.execute("UPDATE images SET render=json_remove(render,'$.card_style') WHERE id=1")
+    with monkeypatch.context() as patch:
+        patch.setattr(pack_plan, "card_bytes", lambda *_a, **_kw: pytest.fail("legacy re-encoded"))
+        report = publish_career(
+            conn,
+            1,
+            "career",
+            album.parent / "fm",
+            {"a": 128},
+            data_dir=album,
+            background="gunzo",
+        )
+        assert report.written == 0
+    assert published.read_bytes() == original_png
     with Image.open(published) as picture:
         pixels = picture.tobytes()
         alpha = picture.getchannel("A").tobytes()
@@ -152,6 +169,8 @@ def test_applied_matte_is_exact_or_the_full_selection_survives(conn, album, fail
     matte, alpha = _matte(conn, album)
     master = album / "masters/career/7/v001.png"
     background = "gunzo" if failure in {"missing card recipe", "changed card style"} else "cutout"
+    if background == "gunzo":
+        conn.execute("""UPDATE images SET render='{"card_style":"legacy_bordered"}' WHERE id=1""")
     _publish(conn, album, background)
     row = retention_queue.image(conn, 1)
     render = json.loads(row["render"])
@@ -301,8 +320,9 @@ def test_legacy_explicit_selection_uses_the_checked_pick_after_a_windows_path_mo
 
 
 @pytest.mark.parametrize("stored_winner", [False, True])
+@pytest.mark.parametrize("classic", [False, True])
 def test_full_legacy_pick_can_return_to_its_verified_auto_and_pick_again(
-    conn, album, settings, stored_winner
+    conn, album, settings, stored_winner, classic
 ):
     from dataclasses import replace
 
@@ -312,6 +332,11 @@ def test_full_legacy_pick_can_return_to_its_verified_auto_and_pick_again(
     settings = replace(
         settings, paths=replace(settings.paths, data_dir=album, fm_user_dir=album.parent / "fm")
     )
+    if classic:
+        settings = replace(settings, picture=replace(settings.picture, background="gunzo"))
+        conn.execute(
+            """UPDATE images SET render='{"card_style":"classic","crop_box":[2,2,22,22]}' WHERE id=1"""
+        )
     original = album / "masters/career/7/v001.png"
     picked = original.with_name("v001-pick-a0c1.png")
     candidates = []
@@ -348,6 +373,10 @@ def test_full_legacy_pick_can_return_to_its_verified_auto_and_pick_again(
         assert row["seed"] == recipe["seed"] == seed
         assert row["master_path"] == recipe["master_path"] == path.relative_to(album).as_posix()
         assert recipe["selection_revision"] == row["apply_seq"] == 4 + index
+        if classic:
+            assert recipe["card"]["style"] == "classic"
+            assert recipe["card"]["crop_box"] == ([2, 2, 22, 22] if index == 0 else None)
+            selected_raster(album, row)
 
 
 @pytest.mark.parametrize("field", ["mask_path", "card"])
@@ -394,3 +423,35 @@ def test_unreconstructable_archive_stays_idle_until_eligibility_changes(conn, al
     rescheduled = retention_queue.entry(conn, 1)
     assert rescheduled["scheduled_at"] == later + RETENTION_GRACE_SECONDS
     assert rescheduled["last_error"] is None
+
+
+@pytest.mark.parametrize("tamper", [None, "crop_box", "white_studio", "style", "card_sha256"])
+def test_classic_archive_reconstructs_only_verified_card_pixels(conn, album, tamper):
+    conn.execute(
+        """UPDATE images SET render='{"card_style":"classic","prompt_mode":"white_studio","crop_box":[8,2,38,32]}' WHERE id=1"""
+    )
+    published = _publish(conn, album, "gunzo")
+    row = retention_queue.image(conn, 1)
+    render = json.loads(row["render"])
+    recipe = render["selected_appearance"]
+    assert recipe["card"]["style"] == "classic"
+    assert recipe["card"]["crop_box"] == [8, 2, 38, 32]
+    assert recipe["card"]["white_studio"] is True
+    with Image.open(published) as picture:
+        pixels = picture.tobytes()
+    if tamper is None:
+        reconstructed, background = selected_raster(album, row)
+        assert reconstructed.tobytes() == pixels
+        assert background == row["published_background"]
+        return
+    if tamper == "card_sha256":
+        recipe[tamper] = "wrong"
+    else:
+        recipe["card"][tamper] = {
+            "crop_box": [9, 2, 39, 32],
+            "white_studio": False,
+            "style": "legacy_bordered",
+        }[tamper]
+    conn.execute("UPDATE images SET render=? WHERE id=1", (json.dumps(render),))
+    assert _retire(conn, album)["storage_state"] == "full"
+    assert "UnreconstructableAppearance" in retention_queue.entry(conn, 1)["last_error"]
