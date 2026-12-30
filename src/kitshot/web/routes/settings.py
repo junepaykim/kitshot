@@ -178,7 +178,12 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         }
 
     def cutout_context(conn: sqlite3.Connection) -> dict[str, Any]:
-        status = ctx.models(masks.MODEL) if ctx.models else None
+        model_error = None
+        try:
+            status = ctx.inspect_model(masks.MODEL, settings_now(conn))
+        except (OSError, SettingsError) as exc:
+            status = None
+            model_error = str(exc)
         download = ctx.download.status() if ctx.download else None
         career_id = db.active_career_id(conn)
         batch = (
@@ -188,6 +193,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         )
         return {
             "mask_model": status,
+            "mask_model_error": model_error,
             "mask_download": download,
             "mask_model_key": masks.MODEL,
             "cutout_download_token": cutout_download_token(status) if status else None,
@@ -217,7 +223,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     if form.get("confirm") != "download" or ctx.download is None:
                         return _redirect(back, err=t("msg.models.confirm"))
                     try:
-                        status = ctx.models(masks.MODEL)
+                        status = ctx.inspect_model(masks.MODEL, settings_now(conn))
                         if status.ready:
                             return _redirect(back, err=t("settings.cutout.recheck"))
                         validate_cutout_download(
@@ -225,13 +231,18 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         )
                         if not ctx.download.start_approved(status):
                             return _redirect(back, err=t("msg.models.running"))
-                    except (OSError, ValueError):
+                    except (OSError, SettingsError):
+                        return _redirect(back, err=t("worker.reason.model_cache_error"))
+                    except ValueError:
                         return _redirect(back, err=t("settings.cutout.recheck"))
                     size = gigabytes(status.missing_bytes)
                     return _redirect(back, msg=t("msg.models.started", size=size))
                 if action != "batch":
                     raise HTTPException(404)
-                status = ctx.models(masks.MODEL)
+                try:
+                    status = ctx.inspect_model(masks.MODEL, settings_now(conn))
+                except (OSError, SettingsError):
+                    return _redirect(back, err=t("worker.reason.model_cache_error"))
                 if not status.ready:
                     return _redirect(back, err=t("settings.cutout.model_required"))
                 career = db.active_career_id(conn)
@@ -249,7 +260,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         return await run_in_threadpool(apply)
 
     def role_model_context(settings: Settings) -> dict[str, Any]:
-        status = ctx.models_for(settings)
+        status, model_error = ctx.inspect_models(settings)
+        if model_error is not None:
+            return {"role_model_error": model_error}
         if status is None:
             return {}
         return {
@@ -677,8 +690,14 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             effective.update(age_texts(age_columns(conn, settings, career_id, tables=ages), t))
         if need.roles and not panels.isdisjoint({"quality", "basic"}):
             # The empty rendered string explicitly clears an old missing-model warning.
-            parts["role-model-status"] = templates.get_template("_role_model_status.html").render(
-                **texts, **role_model_context(settings)
+            role_context = role_model_context(settings)
+            error = role_context.get("role_model_error")
+            parts["role-model-status"] = (
+                presentation.cache_problem(error, t, part="roles")
+                if error is not None
+                else templates.get_template("_role_model_status.html").render(
+                    **texts, **role_context
+                )
             )
         if need.storage and "system" in panels and ctx.model_cache is not None:
             storage = storage_view(
@@ -687,6 +706,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             parts["storage"] = templates.get_template("_storage.html").render(
                 **texts, storage=storage
             )
+            if storage is not None and storage.error is not None:
+                parts["storage"] = (
+                    str(presentation.cache_problem(storage.error, t, part="storage"))
+                    + parts["storage"]
+                )
         return parts, effective
 
     @router.post("/settings/save")
