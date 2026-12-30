@@ -223,13 +223,15 @@ def test_window_stdout_eof_waits_for_exit_or_explicit_close(
 
 @pytest.mark.parametrize("cancel", [False, True])
 def test_download_stdout_eof_waits_for_exit_and_cancellation_does_not_wait_for_reaping(
-    monkeypatch: pytest.MonkeyPatch, cancel: bool
+    monkeypatch: pytest.MonkeyPatch, cancel: bool, tmp_path: Path
 ) -> None:
+    from kitshot.setup.models import HubCache, status
+
     child = ChildAfterEOF(exit_on_kill=False)
     monkeypatch.setattr(procs, "popen_quiet", lambda *args, **kwargs: child.process)
     completed = threading.Event()
-    download = ModelDownload(child.args, on_done=completed.set)
-    assert download.start("animagine")
+    download = ModelDownload(child.args, on_done=completed.set, env={"HF_HUB_CACHE": str(tmp_path)})
+    assert download.start_approved(status("animagine", HubCache(tmp_path)))
     try:
         assert child.waiting.wait(3)
         assert child.timeouts == [None]
@@ -243,7 +245,10 @@ def test_download_stdout_eof_waits_for_exit_and_cancellation_does_not_wait_for_r
         download.join(3)
         assert not download.status().running and completed.is_set()
         assert child.killed.is_set() is cancel
-        assert (download.status().error is not None) is cancel
+        assert download.status().error is not None
+        assert not download.status().finished
+        if not cancel:
+            assert download.status().error == "the download exited without reporting completion"
     finally:
         child.finish()
         download.join(3)

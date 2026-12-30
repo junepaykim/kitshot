@@ -37,7 +37,6 @@ from kitshot.setup.models import (
     resolve_download_plan,
     validate_worker_cache_dir,
 )
-from kitshot.web.context import ModelStatusProvider
 from kitshot.web.dependencies import AppDependencies
 
 
@@ -55,7 +54,7 @@ def model_plan(deps: AppDependencies, current: Settings, model: str) -> Download
     return resolve_download_plan(
         style,
         model_cache_dir=current.paths.model_cache_dir,
-        status_provider=None if isinstance(provider, ModelStatusProvider) else provider,
+        status_provider=provider,
     )
 
 

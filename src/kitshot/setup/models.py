@@ -516,33 +516,36 @@ def status_for_style(
     active = style.active_models()
     if status_provider is not None:
         by_model = tuple(status_provider(key) for key in active)
-        root = by_model[0].cache
-        if any(s.cache != root for s in by_model):
-            raise ValueError("model status was checked in different cache folders")
-        files = unique_files(f for s in by_model for f in s.files)
-        absent = {f for s in by_model for f in s.missing}
-        # A shared file reported missing by any check affects all models that need it.
+        if tuple(s.model for s in by_model) != active:
+            raise ValueError("model status does not match the requested model")
+    else:
+        cache = cache or HubCache(hub_cache_root(model_cache_dir=model_cache_dir))
+        required = tuple((key, selected_files(key, cache)) for key in active)
+        files = unique_files(f for _, model_files in required for f in model_files)
+        absent = set(cache.missing_files(files))
+        free = free_space(cache.root)
         by_model = tuple(
-            replace(s, missing=tuple(f for f in s.files if f in absent)) for s in by_model
+            ModelsStatus(
+                key, cache.root, model_files, tuple(f for f in model_files if f in absent), free
+            )
+            for key, model_files in required
         )
-        free = min((s.free_bytes for s in by_model if s.free_bytes is not None), default=None)
-        return ConfiguredModelsStatus(
-            root, files, tuple(f for f in files if f in absent), free, by_model
-        )
+    return combine_model_statuses(by_model)
 
-    cache = cache or HubCache(hub_cache_root(model_cache_dir=model_cache_dir))
-    required = tuple((key, selected_files(key, cache)) for key in active)
-    files = unique_files(f for _, model_files in required for f in model_files)
-    absent_files = tuple(cache.missing_files(files))
-    absent = set(absent_files)
-    free = free_space(cache.root)
-    by_model = tuple(
-        ModelsStatus(
-            key, cache.root, model_files, tuple(f for f in model_files if f in absent), free
-        )
-        for key, model_files in required
+
+def combine_model_statuses(by_model: tuple[ModelsStatus, ...]) -> ConfiguredModelsStatus:
+    """Normalize single-model and role status into the same cache and file union."""
+    root = by_model[0].cache
+    if any(s.cache.absolute() != root.absolute() for s in by_model):
+        raise ValueError("model status was checked in different cache folders")
+    files = unique_files(f for s in by_model for f in s.files)
+    absent = {f for s in by_model for f in s.missing}
+    # A shared file reported missing by any check affects all models that need it.
+    by_model = tuple(replace(s, missing=tuple(f for f in s.files if f in absent)) for s in by_model)
+    free = min((s.free_bytes for s in by_model if s.free_bytes is not None), default=None)
+    return ConfiguredModelsStatus(
+        root, files, tuple(f for f in files if f in absent), free, by_model
     )
-    return ConfiguredModelsStatus(cache.root, files, absent_files, free, by_model)
 
 
 def cutout_download_token(snapshot: ModelsStatus) -> str:
