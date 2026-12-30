@@ -13,12 +13,12 @@ from kitshot.core.face_structure import resolve_face_realism
 from kitshot.core.hair_catalog import BASE_CUTS
 from kitshot.core.kit_values import GameShirt, Kit, game_home_kit, game_kits
 from kitshot.core.man_traits import LOOKS, sample_man_sheet
-from kitshot.core.settings_values import MyClubSettings, StyleSettings
+from kitshot.core.settings_values import IMAGE_MODELS, MyClubSettings, StyleSettings
 from kitshot.core.shoot import DEFAULT_BACKDROP, KitLook, ResolvedShot
 from kitshot.core.style import portrait_prompt
 from kitshot.core.swatch import _SWATCH_BY_ID, expanded_hair_shade
 from kitshot.core.traits import effective_palette_mode, sample_sheet
-from kitshot.core.wardrobe import dress
+from kitshot.core.wardrobe import Outfit, dress
 from kitshot.core.zimage_anatomy import derive_female_look, select_editorial_lighting
 from kitshot.core.zimage_kit import directional_kit, jacket_sentence, kit_shades, shirt_sentence
 
@@ -169,6 +169,61 @@ def test_legacy_models_preserve_unmapped_game_template_prompt(style, model, male
         gender = "man" if male else "woman"
         assert portrait_prompt(model, gender, wear=actual, **kwargs) == portrait_prompt(
             model, gender, wear=legacy, **kwargs
+        )
+
+
+@pytest.mark.parametrize("style", [17, 18, 26, 27, 34, 40, 42, 50, 52, 54, 55])
+@pytest.mark.parametrize("model", ["realvis", "animagine"])
+@pytest.mark.parametrize("male", [False, True])
+def test_legacy_models_preserve_unmapped_game_template_outfits(style, model, male):
+    kwargs = {
+        "sheet": sample_sheet("synthetic staff", 31, 1),
+        "man": sample_man_sheet("synthetic staff", 31, 1) if male else None,
+        "wording": "W08",
+        "age": 40,
+        "pose": "",
+        "backdrop": DEFAULT_BACKDROP,
+    }
+    gender = "man" if male else "woman"
+    for colours in ((WHITE, RED, NAVY), ((245, 245, 245), WHITE, RED)):
+        home = game_home_kit(GameShirt(style, colours))
+        legacy = game_home_kit(GameShirt(0, colours))
+        for role, look, prop in (
+            ("coach", "track jacket", "clipboard"),
+            ("press officer", "suit and tie", "microphone"),
+        ):
+            actual = dress(home, role, look, prop, press_pass=True)
+            expected = dress(legacy, role, look, prop, press_pass=True)
+            for framing in ("face", "varied"):
+                assert portrait_prompt(
+                    model, gender, wear=actual, framing=framing, **kwargs
+                ) == portrait_prompt(
+                    IMAGE_MODELS[model], gender, wear=expected, framing=framing, **kwargs
+                )
+
+
+@pytest.mark.parametrize("model", ["realvis", "animagine"])
+@pytest.mark.parametrize("male", [False, True])
+def test_legacy_outfit_projection_preserves_custom_text(model, male):
+    kwargs = {
+        "sheet": sample_sheet("synthetic staff", 31, 1),
+        "man": sample_man_sheet("synthetic staff", 31, 1) if male else None,
+        "wording": "W08",
+        "age": 40,
+        "pose": "",
+        "backdrop": DEFAULT_BACKDROP,
+    }
+    gender = "man" if male else "woman"
+    home = game_home_kit(GameShirt(40, (WHITE, RED, NAVY)))
+    custom = "long-sleeved green jacket, white collared shirt"
+    for outfit in (
+        replace(dress(home, "staff", "track jacket"), custom=custom),
+        Outfit("manager", "custom", "none", custom, False, home=home, custom=custom),
+    ):
+        prompt = portrait_prompt(model, gender, wear=outfit, **kwargs)
+        assert custom in prompt.positive
+        assert prompt == portrait_prompt(
+            model, gender, wear=replace(outfit, home=Kit(("green",))), **kwargs
         )
 
 

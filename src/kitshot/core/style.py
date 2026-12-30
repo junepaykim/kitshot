@@ -15,6 +15,7 @@ from kitshot.core.prompt import Prompt, Wear, build_prompt
 from kitshot.core.settings_values import IMAGE_MODELS, MAN, WOMAN, ImageModel
 from kitshot.core.shoot import Backdrop, KitLook, Pose, ResolvedShot
 from kitshot.core.traits import CharacterSheet
+from kitshot.core.wardrobe import LOOKS, Outfit, dress
 
 if TYPE_CHECKING:
     from kitshot.core.settings_values import MyClubSettings
@@ -66,7 +67,7 @@ def portrait_prompt(
             body=body,
             resolved_appearance=resolved_appearance,
         )
-    kit = wear.kit if isinstance(wear, KitLook) else wear
+    kit = wear.home if isinstance(wear, Outfit) else wear.kit if isinstance(wear, KitLook) else wear
     if (
         isinstance(kit, Kit)
         and not kit.goalkeeper
@@ -74,7 +75,18 @@ def portrait_prompt(
         and kit.game_shirt.style in (17, 18, 26, 27, 34, 40, 42, 50, 52, 54, 55)
     ):
         legacy = game_home_kit(GameShirt(0, kit.game_shirt.colours))
-        wear = replace(wear, kit=legacy) if isinstance(wear, KitLook) else legacy
+        if isinstance(wear, Outfit):
+            # The tag dialect reads the prebuilt words, while the sentence dialect
+            # uses the home kit. Regenerate both projections for automatic outfits.
+            if not wear.custom and wear.look in LOOKS:
+                dressed = dress(
+                    legacy, wear.role, wear.look, wear.prop, wear.tone, press_pass=wear.press_pass
+                )
+                wear = replace(wear, home=legacy, text=dressed.text, rank=dressed.rank)
+        elif isinstance(wear, KitLook):
+            wear = replace(wear, kit=legacy)
+        else:
+            wear = legacy
     if gender == MAN:
         if man is None:
             raise ValueError("a picture of a man needs his sheet")
