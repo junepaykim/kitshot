@@ -115,11 +115,11 @@ def test_two_pattern_colours_where_the_style_has_them() -> None:
 
 
 def test_an_unknown_style_is_two_colours_without_a_layout() -> None:
-    assert 34 not in SHIRT_STYLES
-    assert game_home_kit(shirt(34, "E60000", "FFFFFF")) == Kit(
+    assert 99 not in SHIRT_STYLES
+    assert game_home_kit(shirt(99, "E60000", "FFFFFF")) == Kit(
         shirt=("white", "red"), pattern="mixed"
     )
-    assert game_home_kit(shirt(34, "FFFFFF", "FFFFFF", "E60000")) == Kit(shirt=("white",))
+    assert game_home_kit(shirt(99, "FFFFFF", "FFFFFF", "E60000")) == Kit(shirt=("white",))
 
 
 def test_every_known_style_is_a_pattern_of_the_vocabulary() -> None:
