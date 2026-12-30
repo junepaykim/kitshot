@@ -7,6 +7,7 @@ remembered settings level."""
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,12 +27,16 @@ from kitshot.core.cutoffs import (
 )
 from kitshot.core.settings_values import Settings
 from kitshot.i18n import Translator
-from kitshot.persistence import league_stats
+from kitshot.persistence import db, league_stats, masks
 from kitshot.persistence.league_stats import FoundLeague
+from kitshot.persistence.settings import SettingsError, load_defaults
 from kitshot.pipeline import settings_history
 from kitshot.pipeline.reclassification import scope_tier_counts
-from kitshot.web.forms import is_age_mode
+from kitshot.setup.models import cutout_download_token, gigabytes
+from kitshot.web.dependencies import AppDependencies
+from kitshot.web.forms import TABS, change_lines, is_age_mode
 from kitshot.web.live import selection_revision
+from kitshot.web.messages import report_summary, sentence
 
 RELOAD_PREFIXES = ("display.", "cutoffs.mode")
 """Settings whose change redraws the page: its language or theme, or which fields it shows; an
@@ -392,7 +397,7 @@ class SaveFeedback:
     storage: bool
 
 
-def affected_feedback(keys: set[str], *, moved: bool, legacy: bool) -> SaveFeedback:
+def affected_feedback(keys: set[str], *, moved: bool, force_refresh: bool = False) -> SaveFeedback:
     """Dependencies of the displayed values. Unknown families take the full refresh path."""
     all_parts = "display.language" in keys or any(
         not key.startswith((*_DISPLAY_INDEPENDENT, *_SELECTION, "age."))
@@ -400,11 +405,7 @@ def affected_feedback(keys: set[str], *, moved: bool, legacy: bool) -> SaveFeedb
         for key in keys
     )
     storage = all_parts or not keys.isdisjoint(ROLE_MODEL_SETTINGS | {"picture.background"})
-    # Older scripts discard their previews on every edit except the appearance modes. They have
-    # no revision handshake to prove that a sparse response preserves those previews.
-    all_parts = all_parts or (
-        legacy and not (keys and keys <= {"style.palette_mode", "style.face_realism"})
-    )
+    all_parts = all_parts or force_refresh
     selection = any(key.startswith(_SELECTION) for key in keys)
     tiers = all_parts or selection or moved
     cutoffs = (
@@ -432,6 +433,38 @@ def affected_feedback(keys: set[str], *, moved: bool, legacy: bool) -> SaveFeedb
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SaveResponseView:
+    """Response negotiation for current and headerless settings clients."""
+
+    basic: bool
+    legacy: bool
+    panels: frozenset[str]
+
+    @classmethod
+    def from_headers(cls, headers: Mapping[str, str]) -> SaveResponseView:
+        view = headers.get("X-Settings-View")
+        basic = view == "basic"
+        panels = frozenset({"basic"} if basic else TABS)
+        hinted = frozenset(headers.get("X-Settings-Panels", "").split(","))
+        if view == "advanced" and hinted <= panels:
+            panels = hinted
+        return cls(basic, view not in ("basic", "advanced"), panels)
+
+    def feedback(self, touched: set[str], committed: set[str], *, moved: bool) -> SaveFeedback:
+        # Older scripts discard previews on every edit except the appearance modes.
+        # Keep their full refresh even when the posted values were already committed.
+        force_refresh = self.legacy and not (
+            touched and touched <= {"style.palette_mode", "style.face_realism"}
+        )
+        return affected_feedback(
+            touched if self.legacy else committed, moved=moved, force_refresh=force_refresh
+        )
+
+    def include_history(self, *, changed: bool, refresh_shell: bool) -> bool:
+        return not self.basic and (self.legacy or changed or refresh_shell)
+
+
 def live_parts(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -453,3 +486,65 @@ def live_parts(
         ages = age_columns(conn, settings, career_id)
         data.update(ages=ages, age_texts=age_texts(ages, t))
     return data
+
+
+def cutout_context(
+    deps: AppDependencies, conn: sqlite3.Connection, current: Settings
+) -> dict[str, Any]:
+    ctx = deps.ctx
+    model_error = None
+    try:
+        status = ctx.inspect_model(masks.MODEL, current)
+    except (OSError, SettingsError) as exc:
+        status = None
+        model_error = str(exc)
+    download = ctx.download.status() if ctx.download else None
+    career_id = db.active_career_id(conn)
+    batch = (
+        masks.batch_status(conn, career_id, masks.MODEL, deps.data_dir)
+        if status and status.ready and career_id is not None
+        else None
+    )
+    return {
+        "mask_model": status,
+        "mask_model_error": model_error,
+        "mask_download": download,
+        "mask_model_key": masks.MODEL,
+        "cutout_download_token": cutout_download_token(status) if status else None,
+        "mask_batch": batch,
+        "mask_career": career_id,
+        "download_size": gigabytes(status.missing_bytes) if status else None,
+    }
+
+
+def outcome_message(
+    verb: str, outcome: settings_history.Outcome, t: Translator, defaults_path: Path | None
+) -> str:
+    """ "Saved: Group A · CA above 155 → 150. A 52 → 60; queue: 8 queued." and the like.
+    `verb` is saved, undone or redone. A preset is named, not listed key by key."""
+    defaults = load_defaults(defaults_path)
+    parts: list[str] = []
+    reported: set[str] = set()
+    for e in outcome.entries:
+        if presets.parse_label(e.label) or settings_history.parse_shift_label(e.label):
+            parts.append(entry_title(e.label, t))
+            continue
+        after = {
+            key: outcome.settings.values[key]
+            for key in e.after.keys() - reported
+            if key in outcome.settings.values
+        }
+        reported.update(after)
+        parts.extend(
+            f"{line.label} {line.before} → {line.after}"
+            for line in change_lines(outcome.before_values, after, defaults, t)
+        )
+    what = "; ".join(parts)
+    if any(e.label == "defaults" for e in outcome.entries):
+        what = t("msg.settings.all_defaults", what=what)
+    note = t(f"msg.settings.{verb}", what=what)
+    if outcome.report is not None:
+        note += " " + sentence(report_summary(outcome.report, t))
+    if any(k.startswith("eligibility.") for e in outcome.entries for k in e.after):
+        note += " " + t("msg.settings.eligibility")
+    return note
