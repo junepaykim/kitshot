@@ -19,7 +19,9 @@ from hmac import compare_digest
 from pathlib import Path
 
 from kitshot.core.settings_values import CUTOUT_MODEL, MODEL_CHOICES, StyleSettings
+from kitshot.platform import platform_info
 from kitshot.setup import model_catalog
+from kitshot.setup.folder_setup import _drive_root
 from kitshot.setup.model_catalog import (
     ANIMAGINE,
     CUTOUT_FILE,
@@ -155,12 +157,37 @@ WORKER_CACHE_FOLDER = "KITSHOT_WORKER_CACHE_FOLDER"
 
 
 def validate_worker_cache_dir(model_cache_dir: Path | None) -> None:
-    """Check an explicit inference folder, which must be available throughout rendering."""
-    if model_cache_dir is not None:
-        if not stat.S_ISDIR(model_cache_dir.stat().st_mode):
-            raise CacheInspectionError(f"Model folder is not a directory: {model_cache_dir}")
-        with os.scandir(model_cache_dir):
-            pass
+    """Check an explicit folder, allowing a new folder on an accessible drive."""
+    if model_cache_dir is None:
+        return
+    drive = _drive_root(model_cache_dir, platform_info.current())
+    try:
+        for folder in (model_cache_dir, *model_cache_dir.parents):
+            if drive is not None and not folder.is_relative_to(drive):
+                break
+            try:
+                mode = folder.stat().st_mode
+            except FileNotFoundError:
+                # A dangling symlink cannot be created as a directory.
+                try:
+                    folder.lstat()
+                except FileNotFoundError:
+                    continue
+                raise CacheInspectionError(f"Model folder is unavailable: {folder}") from None
+            if not stat.S_ISDIR(mode):
+                raise CacheInspectionError(f"Model folder is not a directory: {folder}")
+            with os.scandir(folder):
+                pass
+            if not os.access(folder, os.X_OK):
+                raise CacheInspectionError(f"Model folder cannot be accessed: {folder}")
+            if folder != model_cache_dir and not os.access(folder, os.W_OK):
+                raise CacheInspectionError(f"Model folder cannot be created in: {folder}")
+            return
+        raise CacheInspectionError(f"Model folder drive is unavailable: {model_cache_dir}")
+    except CacheInspectionError:
+        raise
+    except OSError as exc:
+        raise CacheInspectionError(f"Cannot inspect model folder: {exc}") from exc
 
 
 def worker_cache_env(model_cache_dir: Path | None) -> dict[str, str]:
@@ -461,6 +488,7 @@ def status(
 ) -> ModelsStatus:
     """The files of the image model `model` (a `style.model` key) in the cache: `cache`, or
     the one for `model_cache_dir` (this PC's Hugging Face cache when None)."""
+    validate_worker_cache_dir(model_cache_dir)
     cache = cache or HubCache(hub_cache_root(model_cache_dir=model_cache_dir))
     files = selected_files(model, cache)
     return ModelsStatus(
@@ -484,6 +512,7 @@ def status_for_style(
     A per-key provider can supply statuses for an injected app. The disk path checks the
     union once, then derives per-model readiness from that same result.
     """
+    validate_worker_cache_dir(model_cache_dir)
     active = style.active_models()
     if status_provider is not None:
         by_model = tuple(status_provider(key) for key in active)
@@ -609,7 +638,6 @@ def ready_now(model: str, *, model_cache_dir: Path | None = None) -> bool:
     """Whether the selected model's files are all in the model folder: the worker asks before
     it loads the models."""
     try:
-        validate_worker_cache_dir(model_cache_dir)
         return status(model, model_cache_dir=model_cache_dir).ready
     except Exception as exc:
         raise CacheInspectionError(f"Cannot inspect model cache for {model}: {exc}") from exc

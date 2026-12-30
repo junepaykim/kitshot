@@ -406,7 +406,7 @@ def test_the_worker_and_its_companion_start_from_the_folder_now(
     assert envs[1]["HF_HOME"] == str(tmp_path / "b")
 
 
-def test_a_broken_setting_while_running_falls_back_to_this_processs_environment(
+def test_a_broken_setting_while_running_raises_without_environment_fallback(
     tmp_path: Path,
 ) -> None:
     from kitshot.runtime.worker_process import WorkerProxy
@@ -415,7 +415,8 @@ def test_a_broken_setting_while_running_falls_back_to_this_processs_environment(
         raise SettingsError("local.toml cannot be read")
 
     proxy = WorkerProxy(["x"], db_path=tmp_path / "facegen.db", environment=broken)
-    assert proxy._base_env() is os.environ
+    with pytest.raises(models.CacheInspectionError, match="local.toml cannot be read"):
+        proxy._base_env()
 
 
 def test_reload_environment_asks_a_live_worker_to_leave_between_jobs(tmp_path: Path) -> None:

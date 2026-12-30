@@ -2415,8 +2415,9 @@ def test_worker_and_companion_follow_the_same_configured_cache_on_reload(
         proxy.stop(timeout=10)
 
 
+@pytest.mark.parametrize("failure", ["denied", "changed"])
 def test_configuration_failure_before_companion_launch_keeps_jobs_queued(
-    config_file, tmp_path, monkeypatch
+    config_file, tmp_path, monkeypatch, failure
 ):
     from kitshot.setup.models import worker_cache_env
 
@@ -2432,7 +2433,9 @@ def test_configuration_failure_before_companion_launch_keeps_jobs_queued(
         nonlocal calls
         calls += 1
         if calls == 2:
-            raise PermissionError("synthetic failure before companion launch")
+            if failure == "denied":
+                raise PermissionError("synthetic failure before companion launch")
+            return worker_cache_env(tmp_path / "changed-cache")
         return worker_cache_env(None)
 
     def capture(command, **kw):
@@ -2452,8 +2455,28 @@ def test_configuration_failure_before_companion_launch_keeps_jobs_queued(
         wait_for(lambda: proxy.status().reason == "model_cache_error" and proxy.child_pid is None)
         assert launched == ["worker"]
         assert job_row(settings.paths.db_path, job_id)["status"] == "queued"
+        if failure == "changed":
+            assert "changed during worker launch" in proxy.status().values["error"]
         proxy.resume()
         wait_for(lambda: proxy.status().reason == "fm_running")
         assert launched == ["worker", "worker", "companion"]
     finally:
         proxy.stop(timeout=10)
+
+
+def test_replacement_gpu_rejects_changed_cache_with_retained_companion(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from kitshot.setup.models import CacheInspectionError, worker_cache_env
+
+    old = worker_cache_env(tmp_path / "old-cache")
+    current = worker_cache_env(tmp_path / "new-cache")
+    proxy = WorkerProxy(["unused"], db_path=tmp_path / "facegen.db", environment=lambda: current)
+    proxy._launch_env = old
+    proxy._cpu = Mock()
+    spawn = Mock()
+    monkeypatch.setattr(procs, "popen_json", spawn)
+    with pytest.raises(CacheInspectionError, match="changed during worker launch"):
+        proxy._spawn()
+    spawn.assert_not_called()
+    assert proxy._launch_env == old
