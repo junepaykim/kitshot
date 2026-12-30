@@ -322,25 +322,28 @@ def cmd_models(
     manifest = getattr(args, "approved_manifest", None)
     child_models = getattr(args, "child_models", None)
     frozen_cache = getattr(args, "frozen_cache", False)
-    if manifest is not None or child_models is not None or frozen_cache:
-        if not args.child or (child_models is not None and (args.model or manifest is None)):
-            print("Invalid download child arguments.", file=out)
+    if args.child or manifest is not None or child_models is not None or frozen_cache:
+        from kitshot.platform.pipes import JsonWriter
+
+        writer = JsonWriter()
+        if (
+            not args.child
+            or not manifest
+            or frozen_cache
+            or (child_models is not None and args.model)
+        ):
+            writer.send(out, {"type": "error", "message": "Invalid download child arguments."})
             return 2
         keys = (args.model,) if args.model else tuple(child_models or ())
         try:
             files = approved_files(keys)
-        except ValueError as exc:
-            print(f"Invalid download child arguments: {exc}", file=out)
+        except (OSError, ValueError) as exc:
+            writer.send(out, {"type": "error", "message": str(exc)})
             return 2
         return models.run_child(out, files=files, approved_manifest=manifest)
 
     folder = load_model_cache_dir(args.config)
     models.validate_worker_cache_dir(folder)
-    if args.child:
-        # An existing direct single-model child invocation uses the configured folder.
-        model = args.model or load_saved_settings(args.config).style.model
-        models.apply_cache_env(folder)
-        return models.run_child(out, files=models.files_for(model))
     supplied_cache = cache is not None
     cache = cache or models.HubCache(models.hub_cache_root(model_cache_dir=folder))
     env = models.cache_env(folder)

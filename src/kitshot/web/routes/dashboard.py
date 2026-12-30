@@ -190,7 +190,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         return {
             **now_context(conn, career, settings, worker, t),
             "career": career,
-            **guide.model_context(deps, conn, settings),
+            **guide.model_context(deps, conn, settings, setup=setup),
             "guide": first_run(conn, career, settings, setup, worker, sync, counts, t),
             "counts": counts,
             "queue": queries.queue(conn, career.id) if career else [],

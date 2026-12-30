@@ -210,11 +210,7 @@ def build_runtime(
         download = models.ModelDownload(
             on_done=proxy.wake, cache_dir=model_cache_dir, config=config
         )
-        model_status = (
-            ModelStatusProvider(model_cache_dir)
-            if gpu.models_ready is None
-            else lambda key: models.status(key, model_cache_dir=model_cache_dir())
-        )
+        model_status = ModelStatusProvider(model_cache_dir)
     if browse is DEFAULT_BROWSE:
         browse = folder_setup.browse if folder_setup.dialog_available() else None
     updates = UpdateService(settings.paths.data_dir, lambda: updates_enabled(db_path, config))
