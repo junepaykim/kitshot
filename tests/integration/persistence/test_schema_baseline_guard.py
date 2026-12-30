@@ -289,7 +289,8 @@ def _database_files(path: Path) -> dict[str, bytes]:
             "-c",
             (
                 "import json, pathlib, sys; "
-                "print(json.dumps({p.name: p.read_bytes().hex() "
+                # Windows locks byte zero beyond EOF on the empty migration lock.
+                "print(json.dumps({p.name: p.read_bytes().hex() if p.stat().st_size else '' "
                 "for p in pathlib.Path(sys.argv[1]).iterdir()}))"
             ),
             str(path.parent),
