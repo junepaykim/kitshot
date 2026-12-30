@@ -239,6 +239,7 @@ def test_the_repositorys_payload_has_what_a_start_needs(tmp_path: Path) -> None:
         "native/wheels.sha256",
         "src/kitshot/__init__.py",
         "src/kitshot/cli.py",
+        "src/kitshot/persistence/db_backup.py",
         "src/kitshot/setup/gpu_backend.py",
         "src/kitshot/data/icon/kitshot-16.png",
         "src/kitshot/i18n/ko.toml",
@@ -260,7 +261,7 @@ def test_the_repositorys_payload_has_what_a_start_needs(tmp_path: Path) -> None:
         (["-m", "kitshot.cli", "--help"], "usage: kitshot"),
         *[
             (["-m", "kitshot.cli", cmd, "--help"], f"usage: kitshot {cmd}")
-            for cmd in ("remove-pack", "launch", "update")
+            for cmd in ("remove-pack", "launch", "update", "recovery-backup")
         ],
     ]
     for args, expected in commands:
@@ -909,3 +910,59 @@ def test_the_check_record_is_plain_json(tmp_path: Path) -> None:
         "error": "offline",
         "dismissed": None,
     }
+
+
+def test_latest_only_update_preserves_external_database_recovery(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from fixtures.db import bridge, v18
+
+    from kitshot.persistence import db, db_backup
+
+    root = installed(tmp_path / "app")
+    external = tmp_path / "data"
+    external.mkdir()
+    path = external / "facegen.db"
+    with closing(sqlite3.connect(path)) as conn:
+        v18.install_v18(conn)
+        v18.populate_v18(conn)
+    bridge.convert(path, 39)
+    local = root / "config/local.toml"
+    local.write_text(f'[paths]\ndata_dir = "{external.as_posix()}"\n', encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    # The response contains only the newest version, skipping intermediate releases.
+    recovery_module = "src/kitshot/persistence/db_backup.py"
+    artifacts = {
+        "README.md": readme,
+        recovery_module: (ROOT / recovery_module).read_text(encoding="utf-8"),
+    }
+    archive = Archive(tmp_path, "2.0.0", **artifacts)
+    code, said = run(tmp_path, root, latest="v2.0.0", archive=archive)
+    assert code == update.UPDATED, said
+    assert archive.urls == [update.archive_url("v2.0.0")]
+    assert local.read_text(encoding="utf-8") == f'[paths]\ndata_dir = "{external.as_posix()}"\n'
+    assert "recovery-backup --standard" in (root / "README.md").read_text(encoding="utf-8")
+    assert (root / recovery_module).read_text(encoding="utf-8") == artifacts[recovery_module]
+    with closing(sqlite3.connect(path)) as original:
+        assert db.schema_version(original) == 39
+    saved = db_backup.recovery_backup(path)
+    disposable = tmp_path / "bridge-copy.db"
+    shutil.copyfile(saved, disposable)
+    run_quiet(
+        [sys.executable, "-I", "-S", bridge.__file__, str(disposable)], check=True, timeout=20
+    )
+    with closing(db.connect(disposable)) as converted:
+        assert db.schema_version(converted) == 43
+        assert converted.execute("SELECT name FROM players").fetchone()[0] == "Fixture Player"
+    # A later update prunes the original application's rollback directory. The
+    # separately configured database and its verified recovery copy survive.
+    rollback = root / "data/update/backup-0.9.0"
+    assert rollback.is_dir()
+    code, said = run(
+        tmp_path, root, latest="v3.0.0", archive=Archive(tmp_path, "3.0.0", **artifacts)
+    )
+    assert code == update.UPDATED, said
+    assert not rollback.exists()
+    db_backup.verify_copy(saved, 39)
+    db_backup.verify_copy(path, 39)

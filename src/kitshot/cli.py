@@ -4,6 +4,7 @@ kitshot sync [--save PATH] [--dry-run] [--show N] [--csv PATH]
 kitshot run [--group a|b|c ...] [--my-club] [--limit N] [--no-publish] [--now] [--dry-run]
 kitshot publish
 kitshot status
+kitshot recovery-backup --standard
 kitshot serve [--port N] [--paused] [--no-worker] [--no-watch]
 kitshot worker [--generate-now]   (started by serve: the GPU worker in its own process)
 kitshot sync-process              (started by serve and the app: one sync in its own process)
@@ -39,6 +40,7 @@ from kitshot.datasource.base import DataSource
 from kitshot.datasource.kits import load_kits
 from kitshot.i18n import Translator
 from kitshot.persistence import db, photo_index
+from kitshot.persistence.db_backup import BackupError, recovery_backup
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import (
     folder_not_set_message,
@@ -63,6 +65,7 @@ from kitshot.pipeline.sync_operation import (
 )
 from kitshot.pipeline.worker import Worker
 from kitshot.platform import fm_paths, native
+from kitshot.platform.locking import file_lock
 from kitshot.platform.output import utf8_output
 from kitshot.runtime.dependencies import Gpu
 from kitshot.runtime.dependencies import default_source as _default_source
@@ -907,6 +910,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--show", type=int, default=20, metavar="N", help="queue entries to list")
     s.add_argument("--csv", type=Path, metavar="PATH", help="write the per-player table here")
     sub.add_parser("status", help="careers, group counts and the queue")
+    recovery = sub.add_parser(
+        "recovery-backup", help="create a verified Standard database recovery copy"
+    )
+    recovery.add_argument(
+        "--standard",
+        required=True,
+        action="store_true",
+        help="confirm this is a Standard installation",
+    )
 
     r = sub.add_parser("run", help="generate pictures for queued jobs on the GPU")
     r.add_argument("--group", action="append", choices=("a", "b", "c"), help="only this group")
@@ -1053,7 +1065,7 @@ def main(
     except (OSError, ValueError) as exc:
         if args.command == "worker":
             return _worker_configuration_error(out, exc)
-        if args.command != "run":
+        if args.command not in ("run", "recovery-backup"):
             raise
         print(f"Cannot read configuration: {exc}. Check the settings and retry.", file=out)
         return 2
@@ -1063,11 +1075,29 @@ def main(
         except fm_paths.UnsafeOutputPath as exc:
             print(f"--csv: {exc}", file=out)
             return 2
+    if args.command == "recovery-backup":
+        try:
+            db.check_database_path(paths.db_path, paths.fm_user_dir)
+            if not paths.db_path.is_file():
+                raise BackupError("the configured database does not exist")
+            with file_lock(db.migration_lock(paths.db_path.resolve())):
+                snapshot = recovery_backup(paths.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)
+        except (BackupError, OSError, sqlite3.Error, fm_paths.UnsafeOutputPath) as exc:
+            print(f"Recovery backup failed: {exc}", file=out)
+            return 2
+        print(f"Verified recovery backup: {snapshot}", file=out)
+        return 0
     if args.command == "shortcuts":
         return cmd_shortcuts(args, paths.data_dir, out)
     if args.command == "remove-pack":
         return cmd_remove_pack(args, paths, out)
-    conn = db.connect(paths.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)
+    try:
+        conn = db.connect(paths.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)
+    except BackupError as exc:
+        if args.command == "worker":
+            return _worker_configuration_error(out, exc)
+        print(str(exc), file=out)
+        return 2
     try:
         try:
             settings = load_settings(conn, defaults_path=args.config)

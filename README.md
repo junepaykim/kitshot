@@ -215,6 +215,150 @@ Download `Kitshot-setup-<version>.exe` from the [latest Windows release](https:/
 - **Updates:** Daily update check (configurable under **Settings → Advanced → System**); **Update now** preserves portraits, database and settings. Eligible existing RealVisXL users receive a one-time optional invitation to switch their player model to Z-Image-Turbo. Dismissal is remembered across restarts and careers. Confirming the switch requires permission for the missing files shown in the download preview, and the previous model remains active until the required files are ready. The switch applies to future drawings for players and roles inheriting their model. Existing portraits and explicit Staff and Journalist model choices are preserved.
 - **Uninstall:** Remove **Kitshot** from **Windows Settings → Apps**. The uninstaller removes the app and `.venv`, then offers a single checklist (with sizes) for `data/`, FM27's `graphics/kitshot/`, Kitshot's Hugging Face model repos, and `uv`'s cache.
 
+### Standard database upgrade and recovery
+
+Before updating, Quit Kitshot from its tray, including every other installation sharing
+its data folder. Wait for workers and syncs to exit. Record the installed application
+version and retain its original installer or source and runtime. Copy your local
+configuration, portraits and other user files to another folder outside FM27. The database lives in the
+configured `data_dir` (see `config/local.toml`), as `facegen.db`. This can be an external
+folder even when the application itself is installed on another drive.
+
+An upgrade of an existing supported schema creates a standalone, verified SQLite
+backup beside that database, in `facegen.db.before-v<schema>-<unique>/facegen.db`, before
+changing its schema. If the database is a symbolic link, the backup uses the actual
+target filename and folder. It includes committed WAL transactions. Allow free space for the
+backup **and** the migration. If the backup fails, correct the problem and retry.
+An interrupted copy may leave a file ending in `.incomplete`. Use only the final
+database file inside a verified backup directory.
+Each successful numbered migration commits independently, so a retry may create a
+second backup at an intermediate version. Keep the earliest backup and the app that
+originally used it. Application rollback folders under the installation's `data/update/`
+contain replaced application files and can be pruned by later updates. Store the matching
+application and database backup together separately from that folder.
+
+#### One-time bridge for Standard schemas 18–39
+
+During the transition these schemas remain supported directly. Once the minimum Standard
+schema becomes 40, the following offline bridge still works even if an older updater
+installed the latest app directly. Schemas 40–42 can migrate directly. Use this procedure
+only for Standard databases. Personal installations have their own recovery requirements.
+
+1. Close all Kitshot installations using the source data folder. In PowerShell, from the
+   **current** installed Kitshot folder, run the following using its existing Python
+   environment. If you normally specify a custom defaults file, put `--config C:\path\to\default.toml`
+   before `recovery-backup`. This command reads the configured path, takes a verified
+   SQLite snapshot including committed WAL pages, and prints its full path without
+   migrating the database. It works independently of the normal startup schema floor.
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m kitshot.cli recovery-backup --standard
+   ```
+
+2. Obtain the local **Standard v1.3.0** source archive pinned to commit
+   [`a7f0a1db9a62c788ed4793102575ce837dddb673`](https://github.com/junepaykim/kitshot/tree/a7f0a1db9a62c788ed4793102575ce837dddb673).
+   Retain an archive of that exact commit from the official repository (the
+   [commit source ZIP](https://github.com/junepaykim/kitshot/archive/a7f0a1db9a62c788ed4793102575ce837dddb673.zip)
+   is available independently of the latest-release updater). Extract it into a new
+   folder outside your app, data folder and FM27. If using a local Git checkout, verify
+   `git rev-parse HEAD` equals the pinned commit before proceeding. Use an independent
+   local Python 3.12 or newer interpreter. No GPU packages, models or network access
+   are needed for this conversion.
+
+3. Edit the example paths below to point to the printed backup, the extracted pinned
+   source, a separate Python executable, and a new disposable work folder. The
+   migration module is checked against its pinned SHA-256 before it is imported. The
+   `-I -S` flags isolate Python from the current app and site packages. Only the pinned
+   source runs on the new copy. The program checks the source schema, integrity and
+   foreign keys before migration, then verifies schema 43 and the resulting database.
+   Stop if any command fails. Keep the verified source backup untouched.
+
+   ```powershell
+   $ErrorActionPreference = 'Stop'
+   $backup = 'D:\KitshotData\facegen.db.before-v39-example\facegen.db'
+   $pinned = 'D:\Recovery\kitshot-a7f0a1db9a62c788ed4793102575ce837dddb673'
+   $python = 'D:\Recovery\Python312\python.exe'
+   $work = 'D:\Recovery\bridge-work'
+   New-Item -ItemType Directory -Path $work | Out-Null
+   $copy = Join-Path $work 'facegen.db'
+   $item = Get-Item -LiteralPath $backup
+   if (-not $item.Directory.Name.StartsWith("$($item.Name).before-v")) {
+       throw 'Select the verified backup printed in step 1'
+   }
+   Copy-Item -LiteralPath $backup -Destination $copy
+   $convert = @'
+   import hashlib, sqlite3, sys
+   from pathlib import Path
+   from contextlib import closing
+   source = Path(sys.argv[1]).resolve() / "src"
+   migration_file = source / "kitshot/persistence/db.py"
+   digest = hashlib.sha256(migration_file.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+   assert digest == "c4881d554c6313c6ccbcc65160be2393ae6989fb470975b1a8641b1f990ebb5c"
+   sys.path.insert(0, str(source))
+   from kitshot.persistence import db
+   assert Path(db.__file__).resolve().is_relative_to(source)
+   assert db.LATEST_VERSION == 43
+   copy = Path(sys.argv[2]).resolve()
+   with closing(sqlite3.connect(copy.as_uri() + "?mode=rw", uri=True)) as conn:
+       conn.execute("PRAGMA foreign_keys=ON")
+       assert 18 <= db.schema_version(conn) <= 39
+       assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+       assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+       assert db.migrate(conn) == 43
+       assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+       assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+   print("Verified converted Standard schema 43:", copy)
+   '@
+   $script = Join-Path $work 'convert.py'
+   Set-Content -LiteralPath $script -Value $convert -Encoding UTF8
+   & $python -I -S $script $pinned $copy
+   if ($LASTEXITCODE -ne 0) { throw 'Conversion failed; retain the original backup' }
+   ```
+
+4. With every app still closed, create a separate recovery data folder and copy the
+   original user files (portraits, snapshots and settings) there. Use the verified
+   converted `facegen.db` as its database. Exclude the original database and its
+   `-wal`, `-shm`, `-journal` siblings, migration locks and old backup folders from
+   that copy. Point a separate current Standard installation's local configuration
+   at this recovery folder. Run `.\.venv\Scripts\python.exe -m kitshot.cli status`
+   in that installation to check careers
+   and queue history before starting the dashboard. This conversion only upgrades
+   SQLite; it has no publication step.
+   Retain the unmodified source data folder and its matching application.
+
+#### Restoring a matched application and database
+
+For interrupted upgrades or rollback, close all apps sharing the data folder. Keep the
+failed database and any WAL/SHM/journal files together in their existing folder for
+recovery. Use a **new** data folder with copies of the original user files and the
+verified backup `facegen.db` at the matching schema. Do not mix a backup with WAL or
+journal files from another database. Use a separate installation of the application
+version that originally used that backup, with `config/local.toml` pointing to the
+new folder. Use a read-only SQLite connection to the restored database and run
+`PRAGMA user_version` (match the version recorded in the backup directory),
+`PRAGMA integrity_check` (one `ok` row), and `PRAGMA foreign_key_check` (zero rows).
+The following Python script can be saved as `verify.py` in your recovery work folder
+and run with the independent Python from step 3, passing the restored database path.
+
+```python
+import sqlite3, sys
+from pathlib import Path
+from contextlib import closing
+
+with closing(sqlite3.connect(Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+    print("Schema", conn.execute("PRAGMA user_version").fetchone()[0])
+    assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+```
+
+```powershell
+& $python -I -S 'D:\Recovery\verify.py' 'D:\Recovery\restored-data\facegen.db'
+```
+
+Check careers and portrait histories with the matching app before normal use. No
+recovery command deletes or resets existing databases, automatically downgrades an
+app, or publishes portraits. Never edit SQLite headers to change schema versions.
+
 <details>
 <summary>Experimental: AMD Radeon on Windows (unverified on Radeon hardware)</summary>
 

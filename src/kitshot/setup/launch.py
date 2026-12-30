@@ -128,8 +128,12 @@ def prepare(
 
 def _step(step: Callable[[TextIO], int], out: TextIO) -> int | None:
     """Return the step's exit code, or None when it failed before reporting a result."""
+    from kitshot.persistence.db_backup import BackupError
+
     try:
         return step(out)
+    except BackupError:
+        raise
     except Exception as exc:  # noqa: BLE001 - the app can start without this step
         print(f"Warning: {type(exc).__name__}: {exc}", file=out, flush=True)
         return None
@@ -247,6 +251,7 @@ def refresh_shortcuts(
 def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
     """`kitshot launch` (module docstring)."""
     from kitshot.persistence import db
+    from kitshot.persistence.db_backup import BackupError
     from kitshot.persistence.settings import (
         load_model_cache_dir,
         load_saved_settings,
@@ -376,6 +381,9 @@ def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
         )
         refresh_shortcuts(data_dir, args.config, tee)
         return code
+    except BackupError as exc:
+        print(str(exc), file=tee, flush=True)
+        return 2
     finally:
         tee.flush()
         if log is not None:
