@@ -600,7 +600,16 @@ class WorkerProxy:
             self._accept_poll(
                 cpu.close(self._drain_time_left(deadline), abandon=self._stop.is_set()), report=True
             )
-        except (OSError, TimeoutError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        except (
+            OSError,
+            TimeoutError,
+            RuntimeError,
+            subprocess.TimeoutExpired,
+            sqlite3.OperationalError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ) as exc:
             message = f"CPU companion drain incomplete: {type(exc).__name__}: {exc}"
             self.log(message, "error")
             self._recover_cpu_state()
@@ -745,17 +754,32 @@ class WorkerProxy:
             self._lost_cpu()
             return
 
-        def reply(f: Future) -> None:
+        def reply(f: Future, *, retirement_deadline: float | None = None) -> None:
             fields = {"session": session, "id": message["id"]}
             try:
                 fields["result"] = f.result()
                 if method == "poll":
                     self._accept_poll(fields["result"])
-                    fields["result"] = {**fields["result"], "cpu_session": cpu_session}
+                    if retirement_deadline is not None:
+                        if not self._close_cpu(retirement_deadline):
+                            self._lost_cpu()
+                            return
+                        # A release subscription can precede the first poll of the
+                        # replacement. Its cursor must already match the cold epoch.
+                        self._retired_poll = {
+                            **fields["result"],
+                            "cpu_session": None,
+                            "released": 0,
+                            "retire_ready": False,
+                        }
+                        fields["result"] = self._retired_poll
+                    else:
+                        fields["result"] = {**fields["result"], "cpu_session": cpu_session}
             except CompanionDisconnected:
                 self._lost_cpu()
                 return
             except Exception as exc:  # noqa: BLE001 - propagate the original CPU failure
+                fields.pop("result", None)
                 fields.update(exception_fields(exc))
             self._send_to(child, "cpu-reply", **fields)
 
@@ -771,24 +795,10 @@ class WorkerProxy:
                 return
             except Exception:  # noqa: BLE001 - the normal reply path delivers the original result
                 state = {}
-            if state.get("retire_ready") and cpu.requests.idle():
+            if isinstance(state, dict) and state.get("retire_ready") and cpu.requests.idle():
                 # The poll holds no unreported events when retirement is safe.
                 # Observe it before reset_session() rolls counts into the totals.
-                self._accept_poll(state)
-                if not self._close_cpu(deadline):
-                    self._lost_cpu()
-                    return
-                # A release subscription can precede the first poll of the
-                # replacement. Its cursor must already match the cold epoch.
-                self._retired_poll = {
-                    **state,
-                    "cpu_session": None,
-                    "released": 0,
-                    "retire_ready": False,
-                }
-                self._send_to(
-                    child, "cpu-reply", session=session, id=message["id"], result=self._retired_poll
-                )
+                reply(future, retirement_deadline=deadline)
                 return
         future.add_done_callback(reply)
 
@@ -915,7 +925,15 @@ class WorkerProxy:
                     self._cpu.requests.request("fence").result(self._drain_time_left(deadline))
                     poll = self._cpu.requests.request("poll")
                     self._accept_poll(poll.result(self._drain_time_left(deadline)), report=True)
-                except (OSError, RuntimeError, TimeoutError, sqlite3.OperationalError):
+                except (
+                    OSError,
+                    RuntimeError,
+                    TimeoutError,
+                    sqlite3.OperationalError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                ):
                     self._companion_failure(deadline)
                     if reason not in (None, "fault"):
                         return  # A clean GPU exit needs only the companion's retry policy.
