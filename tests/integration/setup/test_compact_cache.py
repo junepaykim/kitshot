@@ -12,74 +12,25 @@ from pathlib import Path
 from textwrap import dedent
 
 import pytest
-from support.hub import put
+from support.hub import put, synthetic_compact_pins
 
 from kitshot.core.settings_values import StyleSettings
 from kitshot.setup import cleanup, model_catalog, model_download, models
-
-COMMIT = "a" * 40
 
 
 @pytest.fixture
 def compact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     cache = models.HubCache(tmp_path / "hub")
-    payloads = {}
-    for model, components in model_catalog.COMPACT_COMPONENTS.items():
-        repo = f"fixture/{model}"
-        pins: list[models.ModelFile] = []
-
-        def pin(
-            name: str, data: bytes, repo: str = repo, pins: list[models.ModelFile] = pins
-        ) -> models.ModelFile:
-            f = models.ModelFile(repo, name, len(data), COMMIT, hashlib.sha256(data).hexdigest())
-            pins.append(f)
-            payloads[f] = data
-            return f
-
-        for component in components:
-            codec, dtype, source_dtype, count = {
-                "transformer": ("nf4", "torch.bfloat16", "torch.float32", 238),
-                "text_encoder": ("int8", "torch.bfloat16", "torch.bfloat16", 252),
-                "unet": ("int8", "torch.float16", "torch.float16", 700),
-            }[component]
-            weight = pin(f"{component}/weights.safetensors", b"synthetic weights")
-            pin(f"{component}/config.json", b"{}")
-            pin(
-                f"{component}/manifest.json",
-                json.dumps(
-                    {
-                        "format_version": 1,
-                        "source_repo": models.files_for(model)[0].repo,
-                        "source_revision": model_catalog.COMPACT_SOURCE_REVISIONS[model],
-                        "component": component,
-                        "codec": codec,
-                        "dtype": dtype,
-                        "source_dtype": source_dtype,
-                        "layer_count": count,
-                        "layers": {
-                            f"layer.{i}": {"in_features": 64, "out_features": 1, "bias": False}
-                            for i in range(count)
-                        },
-                        "tensors": {"fixture": {"dtype": "torch.int8", "shape": [1], "bytes": 1}},
-                        "parameters": (
-                            {
-                                "group_size": 64,
-                                "packing": "low-nibble-first",
-                                "codebook": list(range(16)),
-                            }
-                            if codec == "nf4"
-                            else {"axis": 0, "maximum": 127, "minimum_scale": 1e-8}
-                        ),
-                        "file": {
-                            "name": "weights.safetensors",
-                            "bytes": weight.size,
-                            "sha256": weight.sha256,
-                        },
-                    }
-                ).encode(),
-            )
-        monkeypatch.setitem(model_catalog.COMPACT_PINS, model, tuple(pins))
-        monkeypatch.setitem(models.REPOS, repo, "Synthetic compact fixture")
+    payloads = synthetic_compact_pins(
+        monkeypatch,
+        repo_prefix="fixture",
+        repo_label="Synthetic compact fixture",
+        layers=lambda count: {
+            f"layer.{i}": {"in_features": 64, "out_features": 1, "bias": False}
+            for i in range(count)
+        },
+        tensors={"fixture": {"dtype": "torch.int8", "shape": [1], "bytes": 1}},
+    )
 
     def fetch(f: models.ModelFile) -> None:
         if f in payloads:

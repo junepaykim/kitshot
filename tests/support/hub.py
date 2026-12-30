@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from textwrap import dedent
 from typing import TYPE_CHECKING
@@ -12,6 +15,8 @@ from kitshot.platform.procs import run_quiet
 from support.paths import ROOT, TESTS
 
 if TYPE_CHECKING:
+    import pytest
+
     from kitshot.setup.model_catalog import ModelFile
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -32,6 +37,71 @@ def put(cache: Path, f: ModelFile, data: bytes | None = None) -> None:
     target = make_snapshot(cache, f.repo) / f.filename
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data if data is not None else b"x")
+
+
+def synthetic_compact_pins(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    repo_prefix: str,
+    repo_label: str,
+    layers: Callable[[int], dict[str, dict[str, object]]],
+    tensors: dict[str, dict[str, object]],
+) -> dict[ModelFile, bytes]:
+    """Install synthetic catalog pins with caller-selected layer and tensor metadata."""
+    from kitshot.setup import model_catalog, models
+
+    payloads: dict[models.ModelFile, bytes] = {}
+
+    def pin(repo: str, filename: str, data: bytes) -> models.ModelFile:
+        f = models.ModelFile(repo, filename, len(data), "a" * 40, hashlib.sha256(data).hexdigest())
+        payloads[f] = data
+        return f
+
+    for model, components in model_catalog.COMPACT_COMPONENTS.items():
+        repo = f"{repo_prefix}/{model}"
+
+        for component in components:
+            codec, dtype, source_dtype, count = {
+                "transformer": ("nf4", "torch.bfloat16", "torch.float32", 238),
+                "text_encoder": ("int8", "torch.bfloat16", "torch.bfloat16", 252),
+                "unet": ("int8", "torch.float16", "torch.float16", 700),
+            }[component]
+            weight = pin(repo, f"{component}/weights.safetensors", b"synthetic weights")
+            pin(repo, f"{component}/config.json", b"{}")
+            parameters = (
+                {"group_size": 64, "packing": "low-nibble-first", "codebook": list(range(16))}
+                if codec == "nf4"
+                else {"axis": 0, "maximum": 127, "minimum_scale": 1e-8}
+            )
+            pin(
+                repo,
+                f"{component}/manifest.json",
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "source_repo": models.files_for(model)[0].repo,
+                        "source_revision": model_catalog.COMPACT_SOURCE_REVISIONS[model],
+                        "component": component,
+                        "codec": codec,
+                        "dtype": dtype,
+                        "source_dtype": source_dtype,
+                        "layer_count": count,
+                        "layers": layers(count),
+                        "tensors": tensors,
+                        "parameters": parameters,
+                        "file": {
+                            "name": "weights.safetensors",
+                            "bytes": weight.size,
+                            "sha256": weight.sha256,
+                        },
+                    }
+                ).encode(),
+            )
+        monkeypatch.setitem(
+            model_catalog.COMPACT_PINS, model, tuple(f for f in payloads if f.repo == repo)
+        )
+        monkeypatch.setitem(models.REPOS, repo, repo_label)
+    return payloads
 
 
 def run_with_fresh_hub(

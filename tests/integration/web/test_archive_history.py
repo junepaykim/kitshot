@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from factories import player
 from PIL import Image
+from support.portrait_fixtures import insert_portrait
 from support.web import KOREAN_WINDOWS, MINE, client_for, synced
 
 from kitshot.persistence import db, publication
@@ -25,7 +26,6 @@ def history(config_file):
         root = load_settings(conn, config_file).paths.data_dir
         career, key = conn.execute("SELECT id,key FROM careers").fetchone()
         folder = Path("masters") / key / str(MINE)
-        (root / folder).mkdir(parents=True, exist_ok=True)
         gradient = Image.new("RGBA", (128, 64), (24, 80, 138))
         alpha = bytes(range(256)) * 32
         gradient.putalpha(Image.frombytes("L", gradient.size, alpha))
@@ -36,14 +36,9 @@ def history(config_file):
             promote_owner(conn, owner)
             for version in (1, 2, 3):
                 master = folder / f"v{version:03d}.png"
-                gradient.save(root / master)
-                image_id = conn.execute(
-                    "INSERT INTO images(career_id,unique_id,version,reason,group_name,model,"
-                    " prompt,negative_prompt,seed,created_at,master_path,is_current,check_result)"
-                    """ VALUES(?,?,?,'redraw','a','m','p','n',7,'2025-01-01',?,?,'{"passed":true}')"""
-                    " RETURNING id",
-                    (career, MINE, version, master.as_posix(), version == 3),
-                ).fetchone()[0]
+                row = {"career_id": career, "unique_id": MINE, "version": version}
+                row.update(master_path=master.as_posix(), is_current=version == 3)
+                image_id = insert_portrait(conn, root, row, gradient)
                 ids.append(image_id)
                 stamp_image(conn, owner, image_id)
             reconcile_retention(conn, owner, changed=ids, now=1_740_000_000)

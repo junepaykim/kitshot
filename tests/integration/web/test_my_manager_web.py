@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 import pytest
 from factories import player, snapshot, staff_member
 from PIL import Image
+from support.portrait_fixtures import insert_portrait
 from support.web import KOREAN_WINDOWS, client_for, form_token
 
 from kitshot.core.job_records import Career
@@ -48,24 +49,14 @@ class World:
 
     def image(self, version, *, current=False, held=None, passed=True):
         master = Path("masters") / self.career.key / str(UID) / f"v{version:03}.png"
-        path = self.settings.paths.data_dir / master
-        path.parent.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (12, 16), (24, version, 80)).save(path)
-        return self.conn.execute(
-            "INSERT INTO images (career_id,unique_id,version,reason,group_name,model,prompt,"
-            "negative_prompt,seed,master_path,check_result,is_current,created_at,held,applied_at)"
-            " VALUES (?,?,?,'redraw','a','model','','',42,?,?,?,'today',?,?) RETURNING id",
-            (
-                self.career.id,
-                UID,
-                version,
-                str(master),
-                '{"passed":true}' if passed else '{"passed":false}',
-                current,
-                held,
-                "2026-01-01" if current or (not held and passed) else None,
-            ),
-        ).fetchone()[0]
+        row = {"career_id": self.career.id, "unique_id": UID, "version": version}
+        row["master_path"] = str(master)
+        row.update(model="model", prompt="", negative_prompt="", seed=42, created_at="today")
+        row.update(is_current=current, held=held)
+        row["applied_at"] = "2026-01-01" if current or (not held and passed) else None
+        row["check_result"] = '{"passed":true}' if passed else '{"passed":false}'
+        portrait = Image.new("RGB", (12, 16), (24, version, 80))
+        return insert_portrait(self.conn, self.settings.paths.data_dir, row, portrait)
 
     def publish(self, image):
         manager.publish(self.conn, self.career.id, UID, image, self.settings)

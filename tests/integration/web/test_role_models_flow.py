@@ -20,7 +20,7 @@ from factories import MY_CLUB, NEWGEN, media_person, player, snapshot, staff_mem
 from fakes import FakeRenderer, FakeTagger, FakeZImageRenderer
 from fastapi.testclient import TestClient
 from support.config import write_config
-from support.hub import put
+from support.hub import put, synthetic_compact_pins
 from support.paths import ROOT, TESTS
 from support.web import autosave, client_for
 
@@ -959,62 +959,13 @@ def test_compact_upgrade_preview_terms_and_mixed_cache(
 
 def _synthetic_compact_pins(monkeypatch: pytest.MonkeyPatch) -> dict[models.ModelFile, bytes]:
     """Small on-disk artifacts with real digest and component-manifest validation."""
-    import hashlib
-
-    from kitshot.setup import model_catalog
-
-    payloads: dict[models.ModelFile, bytes] = {}
-
-    def pin(repo: str, filename: str, data: bytes) -> models.ModelFile:
-        f = models.ModelFile(repo, filename, len(data), "a" * 40, hashlib.sha256(data).hexdigest())
-        payloads[f] = data
-        return f
-
-    for model, components in model_catalog.COMPACT_COMPONENTS.items():
-        repo = f"synthetic/{model}"
-
-        for component in components:
-            codec, dtype, source_dtype, count = {
-                "transformer": ("nf4", "torch.bfloat16", "torch.float32", 238),
-                "text_encoder": ("int8", "torch.bfloat16", "torch.bfloat16", 252),
-                "unet": ("int8", "torch.float16", "torch.float16", 700),
-            }[component]
-            weight = pin(repo, f"{component}/weights.safetensors", b"synthetic weights")
-            pin(repo, f"{component}/config.json", b"{}")
-            parameters = (
-                {"group_size": 64, "packing": "low-nibble-first", "codebook": list(range(16))}
-                if codec == "nf4"
-                else {"axis": 0, "maximum": 127, "minimum_scale": 1e-8}
-            )
-            pin(
-                repo,
-                f"{component}/manifest.json",
-                json.dumps(
-                    {
-                        "format_version": 1,
-                        "source_repo": models.files_for(model)[0].repo,
-                        "source_revision": model_catalog.COMPACT_SOURCE_REVISIONS[model],
-                        "component": component,
-                        "codec": codec,
-                        "dtype": dtype,
-                        "source_dtype": source_dtype,
-                        "layer_count": count,
-                        "layers": {str(i): {} for i in range(count)},
-                        "tensors": {"fixture": {}},
-                        "parameters": parameters,
-                        "file": {
-                            "name": "weights.safetensors",
-                            "bytes": weight.size,
-                            "sha256": weight.sha256,
-                        },
-                    }
-                ).encode(),
-            )
-        monkeypatch.setitem(
-            model_catalog.COMPACT_PINS, model, tuple(f for f in payloads if f.repo == repo)
-        )
-        monkeypatch.setitem(models.REPOS, repo, "Synthetic compact model")
-    return payloads
+    return synthetic_compact_pins(
+        monkeypatch,
+        repo_prefix="synthetic",
+        repo_label="Synthetic compact model",
+        layers=lambda count: {str(i): {} for i in range(count)},
+        tensors={"fixture": {}},
+    )
 
 
 def _assert_compact_disclosures(html: str, lang: str, compact_keys: set[str]) -> None:

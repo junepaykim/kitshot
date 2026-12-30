@@ -8,6 +8,7 @@ import pytest
 from factories import MY_CLUB, player, snapshot, staff_member
 from fakes import FakeRenderer, FakeTagger
 from PIL import Image
+from support.portrait_fixtures import insert_portrait
 
 from kitshot.core.job_records import Job, JobFilter
 from kitshot.core.kit_values import ClubKits, Kit, KitTable
@@ -49,24 +50,13 @@ def world(conn, settings, tmp_path):
 
 
 def add_image(conn, career, settings, version, *, current=False, passed=True, held=None):
-    path = f"masters/{career.key}/{UID}/v{version:03}.png"
-    master = settings.paths.data_dir / path
-    master.parent.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", (12, 16), (version, 20, 70)).save(master)
-    return conn.execute(
-        "INSERT INTO images (career_id,unique_id,version,reason,group_name,model,prompt,negative_prompt,"
-        " seed,master_path,check_result,is_current,created_at,held)"
-        " VALUES (?,?,?,'redraw','a','model','p','n',42,?,?,?,'today',?) RETURNING id",
-        (
-            career.id,
-            UID,
-            version,
-            path,
-            '{"passed":true}' if passed else '{"passed":false}',
-            current,
-            held,
-        ),
-    ).fetchone()[0]
+    master = f"masters/{career.key}/{UID}/v{version:03}.png"
+    row = {"career_id": career.id, "unique_id": UID, "version": version, "master_path": master}
+    row.update(model="model", prompt="p", negative_prompt="n", seed=42, created_at="today")
+    row.update(is_current=current, held=held, applied_at=None)
+    row["check_result"] = '{"passed":true}' if passed else '{"passed":false}'
+    portrait = Image.new("RGB", (12, 16), (version, 20, 70))
+    return insert_portrait(conn, settings.paths.data_dir, row, portrait)
 
 
 def test_manager_read_model_includes_every_present_manager(conn, world):

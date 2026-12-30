@@ -51,6 +51,8 @@ class History:
 
 
 def _history(config_file: Path, *, album: bool) -> Iterator[History]:
+    from support.portrait_fixtures import insert_portrait
+
     uid = MINE if album else RIVAL_PLAYER
     db_path = synced(
         config_file,
@@ -60,7 +62,6 @@ def _history(config_file: Path, *, album: bool) -> Iterator[History]:
         root = load_settings(conn, config_file).paths.data_dir
         career, key = conn.execute("SELECT id,key FROM careers").fetchone()
         folder = Path("masters") / key / str(uid)
-        (root / folder).mkdir(parents=True, exist_ok=True)
         ids = []
         eligible = int(time.time()) - RETENTION_GRACE_SECONDS - 60
         with db.transaction(conn):
@@ -70,16 +71,11 @@ def _history(config_file: Path, *, album: bool) -> Iterator[History]:
                 promote_owner(conn, owner)
             for version in (1, 2, 3):
                 master = folder / f"v{version:03d}.png"
-                Image.new("RGB", (64, 96), (40 * version, 80, 120)).save(root / master)
-                ids.append(
-                    conn.execute(
-                        "INSERT INTO images(career_id,unique_id,version,reason,group_name,model,"
-                        " prompt,negative_prompt,seed,created_at,master_path,is_current,check_result)"
-                        """ VALUES(?,?,?,'redraw','a','m','p','n',7,'2025-01-01',?,?,'{"passed":true}')"""
-                        " RETURNING id",
-                        (career, uid, version, master.as_posix(), version == 3),
-                    ).fetchone()[0]
-                )
+                image = Image.new("RGB", (64, 96), (40 * version, 80, 120))
+                row = {"career_id": career, "unique_id": uid, "version": version}
+                row.update(master_path=master.as_posix(), is_current=version == 3)
+                image_id = insert_portrait(conn, root, row, image)
+                ids.append(image_id)
                 stamp_image(conn, owner, ids[-1])
             reconcile_retention(conn, owner, changed=ids, now=eligible)
         deadline = conn.execute(
