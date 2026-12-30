@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import struct
+import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import closing, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -843,28 +845,33 @@ def schema_version(conn: sqlite3.Connection) -> int:
     return conn.execute("PRAGMA user_version").fetchone()[0]
 
 
+def _supported_version(conn: sqlite3.Connection) -> int:
+    """Validate the effective schema before making any persistent changes."""
+    version = schema_version(conn)
+    _check_version(version)
+    if version == 0 and conn.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is not None:
+        raise RuntimeError("unversioned database already contains tables")
+    return version
+
+
+def _check_version(version: int) -> None:
+    if version > LATEST_VERSION:
+        raise RuntimeError(
+            f"database schema {version} is newer than this code knows ({LATEST_VERSION})"
+        )
+    if version != 0 and version < BASELINE_VERSION:
+        raise RuntimeError(
+            f"database schema {version} is older than the minimum supported version ({BASELINE_VERSION})"
+        )
+
+
 def migrate(conn: sqlite3.Connection) -> int:
     """Apply pending migrations, each in its own transaction. Returns the new version.
 
     It reads the version first and does not lock it: `connect` holds `migration_lock` for a
     database that other connections may be opening at the same time."""
-    version = schema_version(conn)
-    if version > LATEST_VERSION:
-        raise RuntimeError(
-            f"database schema {version} is newer than this code knows ({LATEST_VERSION})"
-        )
-    if 1 <= version < BASELINE_VERSION:
-        raise RuntimeError(
-            f"database schema {version} is older than the minimum supported version ({BASELINE_VERSION})"
-        )
+    version = _supported_version(conn)
     if version == 0:
-        if (
-            conn.execute(
-                "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
-            ).fetchone()
-            is not None
-        ):
-            raise RuntimeError("unversioned database already contains tables")
         conn.executescript(
             f"BEGIN;\n{_BASELINE_V18}\n{_MODEL_ONBOARDING_SCHEMA}"
             "INSERT INTO model_onboarding VALUES (1, 'new', 'pending');\n"
@@ -1153,45 +1160,174 @@ def check_database_path(path: Path, fm_user_dir: Path | None, *other_outputs: Pa
         require_outside_fm(fm_user_dir, *sidecars(path.resolve()))
 
 
+def _file_signature(path: Path) -> tuple[int, ...] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _wal_checksum(data: bytes, order: str, first: int, second: int) -> tuple[int, int]:
+    # SQLite's rolling checksum uses pairs of 32-bit words in the byte order
+    # specified by the WAL magic, regardless of the frame header byte order.
+    for left, right in struct.iter_unpack(order + "II", data):
+        first = (first + left + second) & 0xFFFFFFFF
+        second = (second + right + first) & 0xFFFFFFFF
+    return first, second
+
+
+def _wal_page_one(path: Path) -> bytes | None:
+    """Return page one from the last valid committed WAL transaction, if present.
+
+    WAL locks live in the SHM file. Reading only the WAL leaves reader marks
+    untouched, including when SQLite would have to reconstruct missing SHM.
+    """
+    try:
+        stream = path.open("rb")
+    except FileNotFoundError:
+        return None
+    with stream:
+        header = stream.read(32)
+        if len(header) != 32:
+            return None
+        magic, format_version, page_size = struct.unpack_from(">III", header)
+        if (
+            magic not in (0x377F0682, 0x377F0683)
+            or format_version != 3007000
+            or not 512 <= page_size <= 65536
+            or page_size & (page_size - 1)
+        ):
+            return None
+        order = "<" if magic == 0x377F0682 else ">"
+        checksum = _wal_checksum(header[:24], order, 0, 0)
+        if checksum != struct.unpack_from(">II", header, 24):
+            return None
+
+        # Ordinary writes rarely include page one. Find the last candidate
+        # commit containing it, skipping all data pages in this first pass.
+        # Later commits cannot change the version, so need no checksum work.
+        page_one_pending = False
+        candidate_end = 32
+        while len(frame := stream.read(24)) == 24 and frame[8:16] == header[16:24]:
+            page_number, database_size = struct.unpack_from(">II", frame)
+            stream.seek(page_size, 1)
+            if page_number == 1:
+                page_one_pending = True
+            if database_size and page_one_pending:
+                candidate_end = stream.tell()
+                page_one_pending = False
+
+        stream.seek(32)
+        pending = committed = None
+        while (
+            stream.tell() < candidate_end
+            and len(frame := stream.read(24)) == 24
+            and frame[8:16] == header[16:24]
+        ):
+            page_number, database_size = struct.unpack_from(">II", frame)
+            page = stream.read(page_size)
+            if not page_number or len(page) != page_size:
+                break
+            checksum = _wal_checksum(frame[:8], order, *checksum)
+            checksum = _wal_checksum(page, order, *checksum)
+            if checksum != struct.unpack_from(">II", frame, 16):
+                break
+            if page_number == 1:
+                pending = page
+            if database_size:
+                committed = pending
+        return committed
+
+
+def _preflight(path: Path, busy_timeout_ms: int) -> int:
+    """Classify a stable main/WAL snapshot without touching the live journals."""
+    resolved = path.resolve()
+    wal = Path(f"{resolved}-wal")
+    deadline = time.monotonic() + max(0, busy_timeout_ms) / 1000
+    while True:
+        before = _file_signature(resolved), _file_signature(wal)
+        try:
+            page = _wal_page_one(wal)
+            if page is not None:
+                if page[:16] != b"SQLite format 3\x00":
+                    raise sqlite3.DatabaseError("invalid database header in WAL")
+                version = int.from_bytes(page[60:64], "big", signed=True)
+                _check_version(version)
+                # Page one is the root of sqlite_schema. An interior root or
+                # a leaf with cells means this is an existing unversioned DB.
+                if version == 0 and (page[100] != 13 or page[103:105] != b"\x00\x00"):
+                    raise RuntimeError("unversioned database already contains tables")
+            elif before[0] is None:
+                version = 0
+            else:
+                # SQLite owns the main-file descriptor, so its VFS can preserve
+                # other SQLite connections' process locks. Immutable reads avoid
+                # creating or changing WAL/SHM even on the final close.
+                with closing(
+                    sqlite3.connect(resolved.as_uri() + "?mode=ro&immutable=1", uri=True)
+                ) as probe:
+                    version = _supported_version(probe)
+        except (RuntimeError, sqlite3.Error):
+            if before == (_file_signature(resolved), _file_signature(wal)):
+                raise
+        else:
+            if before == (_file_signature(resolved), _file_signature(wal)):
+                return version
+        if time.monotonic() >= deadline:
+            raise sqlite3.OperationalError("database changed during schema preflight")
+        time.sleep(0.005)
+
+
 def connect(path: Path | str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
     """Open (creating if needed) and migrate the state database.
 
     `kitshot serve` uses a longer busy timeout: its worker, its syncs and the web pages
     share the database, and a sync holds the write lock for a second or two.
     """
-    if str(path) != ":memory:":
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
     on_disk = str(path) != ":memory:"
+    lock = nullcontext()
     if on_disk:
-        conn.execute(f"PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES}")
-    if on_disk and schema_version(conn) < LATEST_VERSION:
-        # The app's processes may open a new or older database at once (the first start, or
-        # after an update): one switches it to WAL and migrates at a time, and the next reads
-        # the version again under the lock, so it finds nothing left to apply instead of
-        # applying the same migration twice (or failing to switch while the other does).
-        with file_lock(migration_lock(Path(path))):
-            conn.execute("PRAGMA journal_mode = WAL")
-            migrate(conn)
-    else:
-        if on_disk:
-            conn.execute("PRAGMA journal_mode = WAL")  # already, once it has been migrated
-        migrate(conn)  # nothing to apply, or a newer schema, which it refuses
-    if _unapplied_media_repairs(conn):
-        with transaction(conn):
-            _repair_media_ids(conn)
-    from kitshot.persistence.retention_backfill import backfill_batch
+        path = Path(path)
+        version = _preflight(path, busy_timeout_ms)
+        if version < LATEST_VERSION:
+            lock = file_lock(migration_lock(path))
 
-    # Finish tiny legacy databases (and let standalone CLI invocations make progress).
-    # The retention service drains larger migrations between cleanup batches.
-    for _ in range(5):
-        if not backfill_batch(conn, batch_size=16):
-            break
-    rename_settings(conn)
-    return conn
+    conn = None
+    try:
+        with lock:
+            if on_disk and version < LATEST_VERSION:
+                # A different opener may have migrated or created this file while
+                # we waited. Recheck before opening it for writes.
+                _preflight(path, busy_timeout_ms)
+            conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
+            _supported_version(conn)
+            if on_disk:
+                conn.execute(f"PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES}")
+                conn.execute("PRAGMA journal_mode = WAL")
+            migrate(conn)
+        if _unapplied_media_repairs(conn):
+            with transaction(conn):
+                _repair_media_ids(conn)
+        from kitshot.persistence.retention_backfill import backfill_batch
+
+        # Finish tiny legacy databases (and let standalone CLI invocations make progress).
+        # The retention service drains larger migrations between cleanup batches.
+        for _ in range(5):
+            if not backfill_batch(conn, batch_size=16):
+                break
+        rename_settings(conn)
+        return conn
+    except BaseException as original:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error as cleanup:
+                original.add_note(f"Closing the database also failed: {cleanup}")
+        raise
 
 
 def checkpoint_wal(conn: sqlite3.Connection, *, timeout_ms: int = 100) -> tuple[int, int, int]:

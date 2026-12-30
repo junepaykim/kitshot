@@ -4,6 +4,7 @@ import json
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -598,3 +599,94 @@ def test_dashboard_generations_upgrade_an_existing_v37_roster(tmp_path: Path) ->
         upgraded.execute("UPDATE players SET tracked=1")
         upgraded.execute("DELETE FROM photos")
         assert photo_index.dashboard_revision(upgraded, 1) == (1, 1)
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_concurrent_new_database_creation(tmp_path, existing):
+    path = tmp_path / "concurrent.db"
+    if existing:
+        path.touch()
+    start = threading.Barrier(2)
+
+    def open_database():
+        start.wait(timeout=10)
+        with closing(db.connect(path)) as conn:
+            return db.schema_version(conn)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(open_database) for _ in range(2)]
+        assert [future.result(timeout=20) for future in futures] == [db.LATEST_VERSION] * 2
+    with closing(db.connect(path)) as conn:
+        assert tuple(conn.execute("SELECT origin, decision FROM model_onboarding").fetchone()) == (
+            "new",
+            "pending",
+        )
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+@pytest.mark.parametrize("stage", ["setup", "migration", "repair"])
+def test_failed_connect_closes_connection_and_can_resume(tmp_path, monkeypatch, stage):
+    path = tmp_path / "interrupted.db"
+    if stage == "repair":
+        with closing(db.connect(path)) as conn:
+            conn.execute("DROP TABLE journalist_pack_repairs")
+    else:
+        with closing(sqlite3.connect(path)) as conn:
+            install_v18(conn)
+
+    actual_connect = sqlite3.connect
+    opened = []
+    failure = RuntimeError("synthetic open failure")
+
+    class SetupFailure(sqlite3.Connection):
+        def execute(self, sql, parameters=()):
+            if sql.startswith("PRAGMA busy_timeout"):
+                raise failure
+            return super().execute(sql, parameters)
+
+    def track_open(*args, **kwargs):
+        if stage == "setup" and not kwargs.get("uri"):
+            kwargs["factory"] = SetupFailure
+        conn = actual_connect(*args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    def fail_repair(conn):
+        conn.execute("CREATE TABLE incomplete_repair (value)")
+        raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", track_open)
+        if stage == "migration":
+            patch.setitem(
+                db.UPGRADES, 20, "CREATE TABLE incomplete_migration (value); SELECT missing;"
+            )
+            with pytest.raises(sqlite3.OperationalError, match="no such column: missing"):
+                db.connect(path)
+        else:
+            if stage == "repair":
+                patch.setattr(db, "_repair_media_ids", fail_repair)
+            with pytest.raises(RuntimeError) as error:
+                db.connect(path)
+            assert error.value is failure
+        assert opened
+        for conn in opened:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                conn.execute("SELECT 1")
+
+    with closing(actual_connect(path)) as conn:
+        expected = {"setup": 18, "migration": 19, "repair": db.LATEST_VERSION}
+        assert db.schema_version(conn) == expected[stage]
+        assert (
+            conn.execute("SELECT name FROM sqlite_schema WHERE name LIKE 'incomplete_%'").fetchall()
+            == []
+        )
+    with closing(db.connect(path)) as resumed:
+        assert db.schema_version(resumed) == db.LATEST_VERSION
+        assert resumed.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert (
+            resumed.execute(
+                "SELECT name FROM sqlite_schema WHERE name='journalist_pack_repairs'"
+            ).fetchone()
+            is not None
+        )
