@@ -1129,7 +1129,9 @@ def test_youth_and_media_on_the_players_pages(env: Env) -> None:
     assert '<span class="tag">journalist</span>' in media
     assert "Journalist 2002097912" not in env.client.get("/players?role=players").text
     detail = env.client.get("/players/2002097912").text
-    assert "journalist from my club's country" in unescape(detail)
+    assert " · press-conference journalist covering my club's country · " in unescape(detail)
+    assert "A press-conference journalist covering my club's country" in unescape(detail)
+    assert "Press-conference journalist" in media
     assert "a man in the save, drawn as a woman" in detail
     assert "Pin a regular at my club to" in detail
     coach = env.client.get(f"/players/{NEWGEN + 100}").text

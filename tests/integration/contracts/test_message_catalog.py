@@ -64,7 +64,7 @@ from kitshot.web.filters import (
     WHERE_FILTERS,
 )
 from kitshot.web.forms import INT_CHOICES, TABS, editable_keys, settings_sections
-from kitshot.web.messages import CHECK_FAILURES, JOB_REASONS
+from kitshot.web.messages import CHECK_FAILURES, JOB_REASONS, why_chip, why_sentence
 from kitshot.web.queries import KIT_SOURCES, SHOT_FIELDS
 from kitshot.web.routes.storage import ACTIONS as STORAGE_ACTIONS
 
@@ -147,6 +147,38 @@ def test_every_count_has_a_thousands_separator() -> None:
             for _, name, spec, _ in string.Formatter().parse(text):
                 if name in COUNT_FIELDS:
                     assert spec == ",", f"{lang} {key}: {{{name}}}"
+
+
+@pytest.mark.parametrize(
+    ("lang", "chip", "reason", "coverage"),
+    [
+        (
+            "en",
+            "Press-conference journalist",
+            "A press-conference journalist covering my club's country",
+            "press-conference journalists covering",
+        ),
+        (
+            "ko",
+            "기자회견 취재 기자",
+            "내 구단 국가를 취재하는 기자회견 참석 기자",
+            "내 구단 국가를 취재하는 기자회견 참석 기자",
+        ),
+    ],
+)
+def test_journalist_messages_describe_press_conference_coverage(
+    lang: str, chip: str, reason: str, coverage: str
+) -> None:
+    t = Translator(lang)
+    assert why_chip(Why("journalist"), t) == chip
+    assert why_sentence(Why("journalist"), t) == reason
+    assert t("player.journalist_local") == (reason.removeprefix("A ") if lang == "en" else reason)
+    for key in (
+        "settings.note.media",
+        "settings.label_in.media.journalists",
+        "settings.basic.journalists",
+    ):
+        assert coverage in t.template(key), key
 
 
 @pytest.mark.parametrize(

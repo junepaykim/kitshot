@@ -121,8 +121,9 @@ def format_report(r: SyncReport) -> str:
         )
     if c.get("journalists") or c.get("press_officers"):
         lines.append(
-            f"Media       {c['journalists']:,} journalists ({c['local_journalists']:,} from my"
-            f" club's country), {c['press_officers']:,} press officers;"
+            f"Media       {c['journalists']:,} journalists ({c['local_journalists']:,}"
+            f" covering my club's country for press conferences),"
+            f" {c['press_officers']:,} press officers;"
             f" {c['media_picked'] - c.get('agents_picked', 0):,} in a group"
         )
     if c.get("agents") or c.get("intermediaries"):
