@@ -88,8 +88,11 @@ def _shirt(
         draw.arc((45, -16, 83, 23), 0, 180, fill=WHITE, width=7)
     if clutter:
         draw.rectangle((38, 51, 49, 62), fill=(10, 220, 50))
-        for x in range(41, 88, 7):
-            draw.rectangle((x, 66, x + 3, 72), fill=(240, 210, 10))
+        if pattern in {"band", "centre-stripe"}:
+            draw.rectangle((41, 66, 87, 72), fill=(240, 210, 10))
+        else:
+            for x in range(41, 88, 7):
+                draw.rectangle((x, 66, x + 3, 72), fill=(240, 210, 10))
     if shaded:
         shade = Image.new("L", (1, 128))
         shade.putdata([round(255 - y * 1.2) for y in range(128)])
@@ -97,6 +100,12 @@ def _shirt(
         fabric = ImageChops.multiply(fabric, Image.merge("RGB", (shade, shade, shade)))
     fabric.putalpha(alpha)
     return fabric
+
+
+def _antialiased(shirt: Image.Image) -> Image.Image:
+    return shirt.resize((512, 512), Image.Resampling.NEAREST).resize(
+        (320, 320), Image.Resampling.LANCZOS
+    )
 
 
 @pytest.mark.parametrize(
@@ -117,15 +126,20 @@ def _shirt(
         "mixed",
     ],
 )
-def test_patterns(tmp_path: Path, pattern: str) -> None:
+@pytest.mark.parametrize("antialiased", [False, True])
+def test_patterns(tmp_path: Path, pattern: str, antialiased: bool) -> None:
     path = tmp_path / "shirt.png"
-    _shirt(pattern).save(path)
+    shirt = _shirt(pattern)
+    if antialiased:
+        shirt = _antialiased(shirt)
+    shirt.save(path)
     result = extract_pack_shirt(path)
     assert result is not None
     assert result.pattern == pattern
-    assert {colour_name(rgb) for rgb in (result.body_rgb, *result.pattern_rgbs)} == (
-        {"red"} if pattern == "plain" else {"red", "blue"}
-    )
+    expected_colours = {"red"} if pattern == "plain" else {"red", "blue"}
+    colours = (result.body_rgb, *result.pattern_rgbs)
+    assert {colour_name(rgb) for rgb in colours} == expected_colours
+    assert len(colours) == len(expected_colours)
     assert result.directional == (pattern in {"sash", "two-tone"})
     assert decode_pack_shirt(json.loads(json.dumps(encode_pack_shirt(result)))) == result
 
@@ -141,16 +155,47 @@ def test_collar(tmp_path: Path, collar: str) -> None:
     assert colour_name(result.collar_rgb) == "white"
 
 
-@pytest.mark.parametrize("pattern", ["plain", "stripes", "hoops"])
-def test_clutter_and_shading(tmp_path: Path, pattern: str) -> None:
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "plain",
+        "stripes",
+        "hoops",
+        "thin-hoops",
+        "band",
+        "centre-stripe",
+        "sash",
+        "two-tone",
+        "pinstripes",
+        "sleeves",
+        "chevron",
+        "checks",
+        "mixed",
+    ],
+)
+@pytest.mark.parametrize("antialiased", [False, True])
+def test_clutter_and_shading(tmp_path: Path, pattern: str, antialiased: bool) -> None:
     path = tmp_path / "shirt.png"
-    _shirt(pattern, clutter=True, shaded=True).save(path)
+    shirt = _shirt(pattern, clutter=True, shaded=True)
+    if antialiased:
+        shirt = _antialiased(shirt)
+    shirt.save(path)
     result = extract_pack_shirt(path, GameShirt(1, (WHITE, RED, BLUE)))
     assert result is not None
     assert result.pattern == pattern
-    assert colour_name(result.body_rgb) == "red"
-    assert all(colour_name(rgb) == "blue" for rgb in result.pattern_rgbs)
-    assert result.sleeve_rgb is None
+    expected_colours = {"red"} if pattern == "plain" else {"red", "blue"}
+    colours = (result.body_rgb, *result.pattern_rgbs)
+    assert {colour_name(rgb) for rgb in colours} == expected_colours
+    assert len(colours) == len(expected_colours)
+    expected_sleeve = "blue" if pattern == "sleeves" else None
+    if not antialiased and pattern in {"plain", "stripes", "hoops"}:
+        assert colour_name(result.body_rgb) == "red"
+    if (
+        pattern in {"stripes", "hoops", "checks", "two-tone"}
+        and colour_name(result.body_rgb) == "blue"
+    ):
+        expected_sleeve = "red"
+    assert (colour_name(result.sleeve_rgb) if result.sleeve_rgb else None) == expected_sleeve
     assert result.accent_rgb is None
 
 
@@ -203,6 +248,7 @@ def test_shoulder_stripes(tmp_path: Path) -> None:
     "field,value",
     [
         ("version", 0),
+        ("version", EXTRACTOR_VERSION - 1),
         ("version", True),
         ("pattern", "sponsor text"),
         ("pattern", []),

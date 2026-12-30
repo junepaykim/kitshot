@@ -15,7 +15,7 @@ from PIL import Image, ImageChops, ImageFilter
 
 from kitshot.core.kit_values import PATTERNS, RGB, GameShirt, PackShirt
 
-EXTRACTOR_VERSION = 1
+EXTRACTOR_VERSION = 2
 MAX_PNG_BYTES = 16 * 1024 * 1024
 MAX_DIMENSION = 4096
 SIZE = 128
@@ -222,13 +222,25 @@ def _palette(
             if remaining <= 0:
                 rgb = _rgb(palette[3 * i : 3 * i + 3])
                 break
-        if hint is not None:
+        lookup = [255 if i in indices else 0 for i in range(256)]
+        mask = indexed.point(lookup, mode="L")
+        mask = ImageChops.multiply(mask, alpha)
+        # Representative colours can converge after shade compensation even when
+        # their original quantization anchors were far apart.
+        for index, (previous_rgb, previous_mask) in enumerate(result):
+            if _same_fabric(rgb, previous_rgb):
+                result[index] = (previous_rgb, ImageChops.lighter(previous_mask, mask))
+                break
+        else:
+            result.append((rgb, mask))
+    if hint is not None:
+        anchored = []
+        for rgb, mask in result:
             closest = min(hint.colours, key=lambda c: _distance(rgb, c))
             if _distance(rgb, closest) < 14:
                 rgb = _rgb([round(0.65 * a + 0.35 * b) for a, b in zip(rgb, closest, strict=True)])
-        lookup = [255 if i in indices else 0 for i in range(256)]
-        mask = indexed.point(lookup, mode="L")
-        result.append((rgb, ImageChops.multiply(mask, alpha)))
+            anchored.append((rgb, mask))
+        return anchored
     return result
 
 
@@ -251,8 +263,35 @@ def _runs(values: list[float], threshold: float = 0.68) -> list[tuple[int, int]]
     return runs
 
 
-def _axis_pattern(mask: Image.Image, vertical: bool) -> str | None:
+def _mark_occlusion(masks: list[Image.Image]) -> Image.Image:
+    """Identify compact chest colour groups that cannot span a fabric panel."""
+    occlusion = Image.new("L", masks[0].size)
+    for mask in masks:
+        box = mask.getbbox()
+        if box is None:
+            continue
+        x0, y0, x1, y1 = box
+        if (
+            _fraction(mask) <= 0.12
+            and 0 < x0 < x1 < mask.width
+            and 0 < y0 < y1 <= mask.height * 0.65
+            and x1 - x0 <= mask.width * 0.85
+            and y1 - y0 <= mask.height * 0.35
+        ):
+            occlusion = ImageChops.lighter(occlusion, mask)
+    return occlusion
+
+
+def _axis_pattern(mask: Image.Image, vertical: bool, occlusion: Image.Image) -> str | None:
     profile = _profile(mask, vertical=vertical)
+    # Ignore compact foreign-colour marks when measuring fabric continuity. Require
+    # visible fabric on at least a fifth of the line so an entirely hidden region
+    # cannot be interpreted as a stripe.
+    hidden = _profile(occlusion, vertical=vertical)
+    profile = [
+        min(1.0, value / (1 - lost)) if lost <= 0.8 else value
+        for value, lost in zip(profile, hidden, strict=True)
+    ]
     runs = _runs(profile, 0.78)
     if not runs or sum(b - a for a, b in runs) < 0.70 * sum(profile):
         return None
@@ -267,7 +306,9 @@ def _axis_pattern(mask: Image.Image, vertical: bool) -> str | None:
     start, end = runs[0]
     if (start < 3 or end > size - 3) and end - start >= 0.30 * size:
         return "two-tone"
-    if start >= 3 and end <= size - 3 and max(profile) >= 0.96:
+    # A broad oval or other organic motif can peak near full coverage once;
+    # require sustained continuity across the stripe instead.
+    if start >= 3 and end <= size - 3 and sum(profile[start:end]) >= 0.90 * (end - start):
         return (
             "centre-stripe"
             if vertical and abs((start + end) / 2 - size / 2) < size * 0.15
@@ -309,15 +350,17 @@ def _diagonal(mask: Image.Image) -> str | None:
     return None
 
 
-def _pattern(mask: Image.Image) -> str | None:
+def _pattern(mask: Image.Image, occlusion: Image.Image) -> str | None:
     # Opening removes isolated logo pixels; directional continuity is checked on the raw
     # mask so fine pinstripes survive. Low-coverage marks must have long continuous runs.
     for vertical in (True, False):
-        if pattern := _axis_pattern(mask, vertical):
+        if pattern := _axis_pattern(mask, vertical, occlusion):
             return pattern
-    if pattern := _diagonal(mask):
-        return pattern
     fraction = _fraction(mask)
+    # A thin blended edge can follow the entire diagonal of a sash. Require
+    # enough fabric area for an independent diagonal panel.
+    if fraction >= 0.045 and (pattern := _diagonal(mask)):
+        return pattern
     if fraction < 0.17:
         return None
     opened = mask.filter(ImageFilter.MinFilter(5)).filter(ImageFilter.MaxFilter(5))
@@ -444,6 +487,7 @@ def extract_pack_shirt(path: Path, hint: GameShirt | None = None) -> PackShirt |
         ranked = sorted(palette, key=lambda item: -_count(item[1].crop(box)))
         if not ranked:
             return None
+        occlusion = _mark_occlusion([mask.crop(box) for _, mask in ranked])
         body = ranked[0][0]
         pattern = "plain"
         others: list[RGB] = []
@@ -451,7 +495,7 @@ def extract_pack_shirt(path: Path, hint: GameShirt | None = None) -> PackShirt |
         for rgb, mask in ranked[1:]:
             if rgb == body or rgb in others:
                 continue
-            candidate = _pattern(mask.crop(box))
+            candidate = _pattern(ImageChops.subtract(mask.crop(box), occlusion), occlusion)
             if candidate is None:
                 continue
             if not others:
