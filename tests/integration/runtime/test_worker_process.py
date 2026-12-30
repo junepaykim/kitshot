@@ -2157,3 +2157,67 @@ def test_hung_retirement_detects_a_broken_cleanup_contract(
             reset_deadline=reset_deadline,
             leak_cpu=leak_cpu,
         )
+
+
+def test_gpu_reply_router_settles_malformed_and_outstanding_requests():
+    from queue import Queue
+
+    from kitshot.runtime.companion_rpc import CompanionDisconnected, Requests
+
+    requests = Requests(lambda _: None, "gpu")
+    missing, notes, valid, busy, *pending = [requests.request("poll") for _ in range(7)]
+    controls = Queue()
+    out = io.StringIO()
+    messages = [
+        {"session": "gpu", "id": 1, "error_type": "ValueError"},
+        {"session": "gpu", "id": 2, "error_type": "ValueError", "error": "bad", "notes": [1]},
+        {"session": "foreign", "id": 3, "result": "foreign"},
+        {"session": "gpu", "id": 3, "result": None},
+        {"session": "gpu", "id": 3, "result": "duplicate"},
+        {
+            "session": "gpu",
+            "id": 4,
+            "error_type": "OperationalError",
+            "error": "busy",
+            "sqlite_errorcode": sqlite3.SQLITE_BUSY,
+            "notes": ["retry"],
+        },
+        {"session": "gpu", "id": True, "result": None},
+    ]
+
+    def incoming():
+        yield from (encode({"cmd": "cpu-reply", **message}) for message in messages)
+        pytest.fail("Router continued reading a broken channel")
+
+    worker_child._route_replies(incoming(), requests, controls, ChildLink(out))
+    for future in (missing, notes):
+        assert isinstance(future.exception(timeout=0), ValueError)
+    assert valid.result(timeout=0) is None
+    with pytest.raises(sqlite3.OperationalError, match="busy") as caught:
+        busy.result(timeout=0)
+    assert caught.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+    assert caught.value.__notes__ == ["retry"]
+    for future in pending:
+        assert isinstance(future.exception(timeout=0), CompanionDisconnected)
+    assert controls.get_nowait() is None
+    assert decode(out.getvalue()) == {"type": "input-closed"}
+
+
+def test_gpu_router_disconnects_even_if_close_notification_fails():
+    from queue import Queue
+
+    from kitshot.runtime.companion_rpc import CompanionDisconnected, Requests
+
+    requests = Requests(lambda _: None, "gpu")
+    pending = [requests.request("poll") for _ in range(3)]
+    controls = Queue()
+
+    class BrokenLink(ChildLink):
+        def send(self, message):
+            raise BrokenPipeError
+
+    with pytest.raises(BrokenPipeError):
+        worker_child._route_replies([], requests, controls, BrokenLink(io.StringIO()))
+    for future in pending:
+        assert isinstance(future.exception(timeout=0), CompanionDisconnected)
+    assert controls.get_nowait() is None

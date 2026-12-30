@@ -2520,7 +2520,7 @@ class Sentinel:
             raise AssertionError(fullname)
 sys.meta_path.insert(0, Sentinel())
 from PIL import Image
-from kitshot.runtime import companion, companion_postprocess
+from kitshot.runtime import companion, companion_postprocess, companion_server
 from kitshot.runtime.companion_server import serve_companion
 from kitshot.pipeline.masking import MaskProcessor
 def alpha(image):
@@ -2546,6 +2546,16 @@ for name in ("save_candidate", "save_master", "finalize_master"):
     setattr(draw_files, name, gated(getattr(draw_files, name)))
 companion_postprocess.time = SimpleNamespace(monotonic=lambda: float(clock.read_text()))
 companion.MaskProcessor = lambda factory: MaskProcessor(lambda _: alpha, lambda _: True)
+answer = companion_server._answer
+def inject_reply(link, request, future):
+    broken = clock.parent / "break-replies"
+    if request["method"] == "poll" and broken.exists():
+        broken.unlink()
+        link.send({"type": "cpu-reply", "session": request["session"], "id": True,
+                   "result": None})
+    else:
+        answer(link, request, future)
+companion_server._answer = inject_reply
 serve_companion(Path(os.environ['KITSHOT_COMPANION_DB']), config, sys.stdin, sys.stdout)
 """
     env = {**os.environ, "TEST_MODEL_EPOCH": "first"}
@@ -2718,24 +2728,43 @@ def test_supervised_mixed_work_cannot_retire_before_writer_and_outcome_settle(
         )
 
 
+@pytest.mark.parametrize("failure", ["eof", "malformed-reply"])
 def test_supervised_child_death_recovers_claim_and_fences_previous_gpu_epoch(
-    cutout_world, tmp_path
+    cutout_world, tmp_path, failure
 ):
+    from kitshot.runtime.companion_rpc import CompanionDisconnected
+
     worker, _, _ = cutout_world
     with _supervised_cpu(cutout_world, tmp_path) as (proxy, remote, advance, _, _):
         worker.handoff(_remote_claim(remote, worker), [], remote)
         remote.drain()
-        assert remote.poll()["done"] == 1
+        first = remote.poll()
+        assert first["done"] == 1 and len(first["published"]) == 1
         old_cpu = proxy._cpu
         interrupted = _remote_claim(remote, worker)
         advance(301)
-        assert not remote.poll()["retire_ready"]
+        state = remote.poll()
+        assert not state["retire_ready"]
         proxy._child.poll.return_value = None
-        old_cpu.process.kill()
+        pending = [
+            old_cpu.requests.request("ticket_released", since=state["released"]) for _ in range(3)
+        ]
+        # A FIFO poll proves the companion has admitted the three subscriptions.
+        remote.poll()
+        assert all(not future.done() for future in pending)
+        if failure == "eof":
+            old_cpu.process.kill()
+        else:
+            (tmp_path / "break-replies").touch()
+            pending.append(old_cpu.requests.request("poll"))
         old_cpu._reader.join(5)
+        assert not old_cpu._reader.is_alive()
+        assert all(isinstance(f.exception(timeout=0), CompanionDisconnected) for f in pending)
         assert proxy._cpu_dead.is_set()
         proxy._child.kill.assert_called_once()
-        proxy._companion_failure()
+        proxy._companion_failure(time.monotonic() + 2)
+        assert old_cpu.process.returncode is not None
+        assert not old_cpu._sender.is_alive()
         assert proxy._cpu is None and proxy._cpu_failures == 1
         proxy._session = remote.requests.session = "replacement-gpu"
         proxy._relay({"session": "gpu", "method": "poll", "args": {}, "id": 999})
@@ -2759,7 +2788,51 @@ def test_supervised_child_death_recovers_claim_and_fences_previous_gpu_epoch(
         subscribed.result(timeout=5)
         state = remote.poll()
         assert [item["job"]["id"] for item in state["outcomes"]] == [new.id]
+        assert len(state["published"]) == 1 and not state["pack_due"]
+        assert not publication.worker_due(worker.conn)
         assert (
             proxy.status().done == 2
             and worker.conn.execute("SELECT count(*) FROM images").fetchone()[0] == 2
         )
+
+
+def test_cpu_reader_settles_malformed_replies_and_reaps_broken_channel(tmp_path):
+    from kitshot.runtime.companion_process import CompanionChild
+    from kitshot.runtime.companion_rpc import CompanionDisconnected
+
+    program = """
+import json, sqlite3, sys, time
+requests = [json.loads(sys.stdin.readline()) for _ in range(6)]
+def reply(index, **fields):
+    req = requests[index]
+    print(json.dumps(dict(type="cpu-reply", session=req["session"], id=req["id"]) | fields),
+          flush=True)
+reply(0, error_type="ValueError")
+reply(1, error_type="ValueError", error="bad", notes=[1])
+reply(2, result="foreign", session="foreign")
+reply(2, result=None)
+reply(2, result="duplicate")
+reply(3, error_type="OperationalError", error="busy", sqlite_errorcode=sqlite3.SQLITE_BUSY,
+      notes=["retry"])
+reply(4, id=True, result=None)
+time.sleep(30)
+"""
+    lost = Event()
+    child = CompanionChild([sys.executable, "-c", program], tmp_path / "db", disconnected=lost.set)
+    try:
+        missing, notes, valid, busy, *pending = [child.requests.request("poll") for _ in range(6)]
+        assert lost.wait(5)
+        for future in (missing, notes):
+            assert isinstance(future.exception(timeout=0), ValueError)
+        assert valid.result(timeout=0) is None
+        with pytest.raises(sqlite3.OperationalError, match="busy") as caught:
+            busy.result(timeout=0)
+        assert caught.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+        assert caught.value.__notes__ == ["retry"]
+        for future in pending:
+            assert isinstance(future.exception(timeout=0), CompanionDisconnected)
+    finally:
+        with pytest.raises(BrokenPipeError):
+            child.close(timeout=1)
+    assert child.process.returncode is not None
+    assert not child._reader.is_alive() and not child._sender.is_alive()
