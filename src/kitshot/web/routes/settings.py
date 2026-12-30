@@ -218,11 +218,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         return _redirect(back, err=t("msg.models.confirm"))
                     try:
                         status = ctx.models(masks.MODEL)
+                        if status.ready:
+                            return _redirect(back, err=t("settings.cutout.recheck"))
                         validate_cutout_download(
                             status, str(form.get("cutout_download_token") or "")
                         )
-                        if status.ready:
-                            return _redirect(back, msg=t("msg.models.here"))
                         if not ctx.download.start_approved(status):
                             return _redirect(back, err=t("msg.models.running"))
                     except (OSError, ValueError):
