@@ -538,16 +538,42 @@ def test_local_journalists_and_my_press_officers_are_b_and_not_tracked(cuts: Cut
     assert (c.group, c.tracked, c.reasons) == (
         Group.B,
         False,
-        ("journalist from my club's country",),
+        ("press-conference journalist covering my club's country",),
     )
+    assert c.why == (Why("journalist"),)
+    assert whys_from_json('[{"code": "journalist"}]') == c.why
     c = classify(media("press officer", local_media=True, at_my_club=True), cuts)
     assert (c.group, c.tracked, c.reasons) == (Group.B, False, ("my club's press officer",))
 
 
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"photo": True}, "game_photo"),
+        ({"facepack": True}, "facepack"),
+        ({"facepack": None}, "facepack_unknown"),
+        ({"pin": "never"}, "pin_never"),
+    ],
+)
+def test_press_conference_journalist_protection(
+    cuts: Cutoffs, changes: dict[str, object], reason: str
+) -> None:
+    reporter = media("journalist", local_media=True, **changes)
+    c = classify(reporter, cuts)
+    assert (c.group, c.tracked, c.why) == (None, False, (Why(reason),))
+    pinned = classify(replace(reporter, pin="b"), cuts)
+    assert (pinned.group, pinned.tracked) == (Group.B, False)
+
+
 @pytest.mark.parametrize("scope", ["all", "my_club", "my_league"])
-def test_regular_journalist_scopes_switch_and_pins(cuts: Cutoffs, scope: str) -> None:
+@pytest.mark.parametrize("local_media", [False, True])
+def test_regular_journalist_scopes_switch_and_pins(
+    cuts: Cutoffs, scope: str, local_media: bool
+) -> None:
     cuts = replace(cuts, scope=scope)
-    reporter = media("journalist", regular_journalist=True, at_my_club=True)
+    reporter = media(
+        "journalist", regular_journalist=True, at_my_club=True, local_media=local_media
+    )
     c = classify(reporter, cuts)
     assert c.group is Group.A and c.tracked
     assert [why.code for why in c.why] == ["regular_journalist", "tracked_regular"]
