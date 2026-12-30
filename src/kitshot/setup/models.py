@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, replace
 from hmac import compare_digest
@@ -59,6 +60,7 @@ __all__ = [
     "SPACE_MARGIN",
     "TAGGER",
     "ZIMAGE_TURBO",
+    "CacheInspectionError",
     "ConfiguredModelsStatus",
     "DownloadPlan",
     "DownloadStatus",
@@ -145,6 +147,40 @@ def cache_env(
     return env
 
 
+class CacheInspectionError(OSError):
+    """The model cache or its configuration could not be inspected."""
+
+
+WORKER_CACHE_FOLDER = "KITSHOT_WORKER_CACHE_FOLDER"
+
+
+def validate_worker_cache_dir(model_cache_dir: Path | None) -> None:
+    """Check an explicit inference folder, which must be available throughout rendering."""
+    if model_cache_dir is not None:
+        if not stat.S_ISDIR(model_cache_dir.stat().st_mode):
+            raise CacheInspectionError(f"Model folder is not a directory: {model_cache_dir}")
+        with os.scandir(model_cache_dir):
+            pass
+
+
+def worker_cache_env(model_cache_dir: Path | None) -> dict[str, str]:
+    """Validate the explicit folder before launching inference children."""
+    validate_worker_cache_dir(model_cache_dir)
+    env = cache_env(model_cache_dir)
+    env[WORKER_CACHE_FOLDER] = str(model_cache_dir) if model_cache_dir is not None else ""
+    return env
+
+
+def apply_worker_cache_env(model_cache_dir: Path | None) -> None:
+    """Require the same configured folder as the supervisor at child startup."""
+    env = worker_cache_env(model_cache_dir)
+    if WORKER_CACHE_FOLDER in os.environ and (
+        os.environ[WORKER_CACHE_FOLDER] != env[WORKER_CACHE_FOLDER]
+    ):
+        raise CacheInspectionError("Model folder changed during worker launch; retry.")
+    apply_cache_env(model_cache_dir)
+
+
 def apply_cache_env(model_cache_dir: Path | None) -> None:
     """Point this process's HF_* folders at `model_cache_dir`, for a command run by hand: call
     it before huggingface_hub, diffusers, transformers or timm is imported. Nothing when no
@@ -155,11 +191,15 @@ def apply_cache_env(model_cache_dir: Path | None) -> None:
     os.environ.update(_cache_values(Path(model_cache_dir)))
 
 
-def _snapshot_has(snapshot: Path | None, filename: str) -> bool:
+def _is_file(path: Path) -> bool:
     try:
-        return snapshot is not None and (snapshot / filename).is_file()
-    except OSError:
+        return stat.S_ISREG(path.stat().st_mode)
+    except FileNotFoundError:
         return False
+
+
+def _snapshot_has(snapshot: Path | None, filename: str) -> bool:
+    return snapshot is not None and _is_file(snapshot / filename)
 
 
 @functools.lru_cache(maxsize=128)
@@ -182,7 +222,7 @@ class HubCache:
     def snapshot(self, repo: str) -> Path | None:
         try:
             commit = (self.repo_dir(repo) / "refs" / REVISION).read_text(encoding="utf-8").strip()
-        except OSError:
+        except FileNotFoundError:
             return None
         return self.repo_dir(repo) / "snapshots" / commit if commit else None
 
@@ -197,16 +237,16 @@ class HubCache:
         path = self.pinned_path(f)
         try:
             if f.sha256 is None:
-                return path.is_file()
+                return _is_file(path)
             st = path.stat()
             key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
             return (
-                path.is_file()
+                stat.S_ISREG(st.st_mode)
                 and st.st_size == f.size
                 and _file_digest(path, key) == f.sha256
                 and _valid_component_manifest(f, path)
             )
-        except OSError:
+        except FileNotFoundError:
             return False
 
     def missing_files(self, files: Iterable[ModelFile]) -> list[ModelFile]:
@@ -297,7 +337,7 @@ def _valid_component_manifest(f: ModelFile, path: Path) -> bool:
                     },
                 }.items()
             )
-        except (OSError, ValueError):
+        except (FileNotFoundError, ValueError):
             return False
     return True
 
@@ -569,6 +609,7 @@ def ready_now(model: str, *, model_cache_dir: Path | None = None) -> bool:
     """Whether the selected model's files are all in the model folder: the worker asks before
     it loads the models."""
     try:
+        validate_worker_cache_dir(model_cache_dir)
         return status(model, model_cache_dir=model_cache_dir).ready
-    except Exception:  # noqa: BLE001 - a cache it cannot read: loading reports the real error
-        return model not in model_catalog.COMPACT_PINS
+    except Exception as exc:
+        raise CacheInspectionError(f"Cannot inspect model cache for {model}: {exc}") from exc

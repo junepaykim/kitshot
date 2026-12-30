@@ -190,7 +190,7 @@ def build_runtime(
             start_paused=paused,
             echo_stderr=echo_stderr,
             on_portrait_commit=retention.wake,
-            environment=lambda: models.cache_env(model_cache_dir()),
+            environment=lambda: models.worker_cache_env(model_cache_dir()),
         )
     syncer = SyncService(
         db_path,

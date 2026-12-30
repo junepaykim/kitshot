@@ -61,6 +61,7 @@ from kitshot.runtime.worker_wire import (
     current_queue_career,
 )
 from kitshot.setup import hardware
+from kitshot.setup.models import CacheInspectionError
 
 if TYPE_CHECKING:
     from kitshot.runtime.companion_rpc import RemoteCompanion
@@ -709,7 +710,13 @@ class WorkerService:
         )
         if not ready:
             return self._step_empty_queue(conn, worker, companion, f, request, generate_now)
-        if worker.missing_models():
+        try:
+            missing = worker.missing_models()
+        except CacheInspectionError as exc:
+            return self._step_models_missing(
+                conn, worker, companion, f, generate_now, error=str(exc)
+            )
+        if missing:
             return self._step_models_missing(conn, worker, companion, f, generate_now)
         if self._waiting_for_fm(
             worker, generate_now, lambda: sum(queued_counts(conn, worker.career.id, f).values())
@@ -876,10 +883,12 @@ class WorkerService:
         companion: RemoteCompanion | None,
         f: JobFilter,
         generate_now: bool,
+        *,
+        error: str | None = None,
     ) -> float:
         # The model chosen before may still be loaded: free the GPU while we wait.
         if worker.unload():
-            self.log("A configured model is missing. The GPU is free.")
+            self.log("A configured model is unavailable. The GPU is free.")
             self._leave("freed")
         if (
             companion is not None
@@ -896,12 +905,15 @@ class WorkerService:
         if not self._publish_pending(worker):
             return 0.0
         count = sum(queued_counts(conn, worker.career.id, f).values())
-        self._set(
-            "setup",
-            MODELS_MISSING.format(n=count),
-            reason="models_missing",
-            count=count,
-        )
+        if error is not None:
+            self._set("error", error, reason="model_cache_error", error=error)
+        else:
+            self._set(
+                "setup",
+                MODELS_MISSING.format(n=count),
+                reason="models_missing",
+                count=count,
+            )
         if self._cpu_pending < pending_before_publish:
             return 0.0  # a ticket freed between mask admission and the publication poll
         if companion is not None and self._cpu_pending:
