@@ -9,12 +9,14 @@ import shutil
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
 from support.paths import ROOT
 from support.web import BASE, response_form_token
 
+from kitshot.i18n import Translator
 from kitshot.persistence import db, masks
 from kitshot.platform.procs import run_quiet
 from kitshot.setup.model_download import DownloadStatus, ModelDownload
@@ -238,3 +240,56 @@ def test_browser_cutout_polling(cohort, tmp_path: Path) -> None:
     run_quiet(
         [node, Path(__file__).with_name("cutout_status.cjs"), fixture], check=True, timeout=15
     )
+
+
+def test_cutout_approval_and_progress_are_app_local(cohort, tmp_path: Path) -> None:
+    probe, first = cohort
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    second = probe.fixture(other_root)
+    transfers = [Mock(spec=ModelDownload), Mock(spec=ModelDownload)]
+    for fx, transfer in zip((first, second), transfers, strict=True):
+        fx.ready = False
+        fx.background("cutout")
+        transfer.status.return_value = DownloadStatus()
+        transfer.start_approved.return_value = True
+
+    def client(fx, transfer):
+        return TestClient(
+            create_app(AppContext(fx.database, fx.config, models=fx.models, download=transfer)),
+            base_url=BASE,
+            follow_redirects=False,
+        )
+
+    with client(first, transfers[0]) as a, client(second, transfers[1]) as b:
+        page_a = a.get("/settings/basic")
+        page_b = b.get("/settings/advanced")
+        token_a = response_form_token(page_a)
+        token_b = response_form_token(page_b)
+        assert token_a != token_b
+        approval = re.search(r'name="cutout_download_token" value="([0-9a-f]{64})"', page_a.text)[1]
+        fields = {"confirm": "download", "cutout_download_token": approval, "csrf_token": token_a}
+        assert b.post("/settings/cutout/download", data=fields).status_code == 403
+        response = a.post("/settings/cutout/download", data=fields)
+        assert response.status_code == 303 and "msg=" in response.headers["location"]
+        transfers[0].start_approved.assert_called_once_with(first.models(masks.MODEL))
+        transfers[1].start_approved.assert_not_called()
+        transfers[0].status.return_value = DownloadStatus(
+            running=True, model=masks.MODEL, done_bytes=1, total_bytes=2
+        )
+        assert "data-cutout-progress" in a.get("/settings/cutout/status").text
+        assert "data-cutout-progress" not in b.get("/settings/cutout/status").text
+        second.ready = True
+        assert b.get("/settings/cutout/status").context["mask_model"].ready
+        assert not a.get("/settings/cutout/status").context["mask_model"].ready
+        for path, lang in (("/settings/basic", "en"), ("/settings/advanced", "ko")):
+            response = b.post(
+                "/settings/cutout/download",
+                data={**fields, "csrf_token": token_b, "next": path},
+                headers={"Accept-Language": lang},
+            )
+            assert response.status_code == 303
+            location = urlsplit(response.headers["location"])
+            assert location.path == path
+            assert parse_qs(location.query)["err"] == [Translator(lang)("settings.cutout.recheck")]
+        transfers[1].start_approved.assert_not_called()

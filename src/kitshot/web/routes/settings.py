@@ -15,21 +15,18 @@ from starlette.concurrency import run_in_threadpool
 
 from kitshot.core import presets
 from kitshot.core.age import PLAYER_TABLES, TABLES
-from kitshot.core.settings_values import FOUND, IMAGE_MODELS, MASKED_BACKGROUNDS, Settings
+from kitshot.core.settings_values import FOUND, IMAGE_MODELS, MASKED_BACKGROUNDS
 from kitshot.i18n import Translator
-from kitshot.persistence import db, masks, photo_index
+from kitshot.persistence import db, photo_index
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.retention_status import cleanup_status
 from kitshot.persistence.settings import SettingsError, folder_not_set_message, load_defaults
 from kitshot.pipeline import settings_history
 from kitshot.pipeline.settings_history import Outcome
 from kitshot.setup import hardware
-from kitshot.setup.gpu_backend import COMPATIBILITY_URL
 from kitshot.setup.models import (
     ConfiguredModelsStatus,
-    cutout_download_token,
     gigabytes,
-    validate_cutout_download,
 )
 from kitshot.web import guide
 from kitshot.web.dependencies import AppDependencies
@@ -37,7 +34,6 @@ from kitshot.web.forms import (
     TABS,
     blamed_keys,
     change_lines,
-    describe_key,
     editable_keys,
     form_of,
     input_text,
@@ -48,22 +44,23 @@ from kitshot.web.forms import (
     settings_sections,
     settings_tabs,
     tab_anchors,
-    value_text,
 )
 from kitshot.web.live import selection_revision
-from kitshot.web.messages import report_summary, sentence, settings_error_text
+from kitshot.web.messages import report_summary, settings_error_text
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to
 from kitshot.web.settings_view import (
     ROLE_MODEL_SETTINGS,
     ROLE_MODEL_TARGETS,
     SaveFeedback,
-    affected_feedback,
+    SaveResponseView,
     age_columns,
     age_texts,
     cutoff_view,
+    cutout_context,
     entry_title,
     live_parts,
+    outcome_message,
     posted_preset,
     posted_shifts,
     reloads,
@@ -128,36 +125,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "can_redo": settings_history.can_redo(conn),
         }
 
-    def outcome_message(verb: str, outcome: Outcome, t: Translator) -> str:
-        """ "Saved: Group A · CA above 155 → 150. A 52 → 60; queue: 8 queued." and the like.
-        `verb` is saved, undone or redone. A preset is named, not listed key by key."""
-        defaults = load_defaults(ctx.defaults_path)
-        parts: list[str] = []
-        reported: set[str] = set()
-        for e in outcome.entries:
-            if presets.parse_label(e.label) or settings_history.parse_shift_label(e.label):
-                parts.append(entry_title(e.label, t))
-                continue
-            after = {
-                key: outcome.settings.values[key]
-                for key in e.after.keys() - reported
-                if key in outcome.settings.values
-            }
-            reported.update(after)
-            parts.extend(
-                f"{line.label} {line.before} → {line.after}"
-                for line in change_lines(outcome.before_values, after, defaults, t)
-            )
-        what = "; ".join(parts)
-        if any(e.label == "defaults" for e in outcome.entries):
-            what = t("msg.settings.all_defaults", what=what)
-        note = t(f"msg.settings.{verb}", what=what)
-        if outcome.report is not None:
-            note += " " + sentence(report_summary(outcome.report, t))
-        if any(k.startswith("eligibility.") for e in outcome.entries for k in e.after):
-            note += " " + t("msg.settings.eligibility")
-        return note
-
     def folder_row(name: str, current: Any, t: Translator) -> dict[str, str]:
         """One of FM27's folders and where it came from, said apart so the path is not cut
         (Phase 17k): found on this PC, from config/local.toml, or not set."""
@@ -181,92 +148,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             # Open FM27's folder and our pack folder (Phase 17k): Windows only.
             "can_open": ctx.open_folder is not None and current.paths.fm_user_dir is not None,
         }
-
-    def cutout_context(conn: sqlite3.Connection, current: Settings) -> dict[str, Any]:
-        model_error = None
-        try:
-            status = ctx.inspect_model(masks.MODEL, current)
-        except (OSError, SettingsError) as exc:
-            status = None
-            model_error = str(exc)
-        download = ctx.download.status() if ctx.download else None
-        career_id = db.active_career_id(conn)
-        batch = (
-            masks.batch_status(conn, career_id, masks.MODEL, deps.data_dir)
-            if status and status.ready and career_id is not None
-            else None
-        )
-        return {
-            "mask_model": status,
-            "mask_model_error": model_error,
-            "mask_download": download,
-            "mask_model_key": masks.MODEL,
-            "cutout_download_token": cutout_download_token(status) if status else None,
-            "mask_batch": batch,
-            "mask_career": career_id,
-            "download_size": gigabytes(status.missing_bytes) if status else None,
-        }
-
-    @router.get("/settings/cutout/status", response_class=HTMLResponse)
-    def cutout_status(request: Request, conn: sqlite3.Connection = Conn) -> Response:
-        current = settings_now(conn)
-        return presentation.fragment(
-            request, "_cutout_status.html", conn, settings=current, **cutout_context(conn, current)
-        )
-
-    @router.post("/settings/cutout/{action}")
-    async def cutout_action(action: str, request: Request) -> Response:
-        form = await form_of(request)
-        back = back_to(form, BASIC)
-
-        def apply() -> Response:
-            conn = deps.connect()
-            try:
-                t = deps.translator(request, conn)
-                current = settings_now(conn)
-                if current.picture.background not in MASKED_BACKGROUNDS:
-                    return _redirect(back, err=t("settings.cutout.select_first"))
-                if ctx.models is None:
-                    return _redirect(back, err=t("msg.models.absent"))
-                if action == "download":
-                    if form.get("confirm") != "download" or ctx.download is None:
-                        return _redirect(back, err=t("msg.models.confirm"))
-                    try:
-                        status = ctx.inspect_model(masks.MODEL, current)
-                        if status.ready:
-                            return _redirect(back, err=t("settings.cutout.recheck"))
-                        validate_cutout_download(
-                            status, str(form.get("cutout_download_token") or "")
-                        )
-                        if not ctx.download.start_approved(status):
-                            return _redirect(back, err=t("msg.models.running"))
-                    except (OSError, SettingsError):
-                        return _redirect(back, err=t("worker.reason.model_cache_error"))
-                    except ValueError:
-                        return _redirect(back, err=t("settings.cutout.recheck"))
-                    size = gigabytes(status.missing_bytes)
-                    return _redirect(back, msg=t("msg.models.started", size=size))
-                if action != "batch":
-                    raise HTTPException(404)
-                try:
-                    status = ctx.inspect_model(masks.MODEL, current)
-                except (OSError, SettingsError):
-                    return _redirect(back, err=t("worker.reason.model_cache_error"))
-                if not status.ready:
-                    return _redirect(back, err=t("settings.cutout.model_required"))
-                career = db.active_career_id(conn)
-                if career is None or form.get("career_id") != str(career):
-                    return _redirect(back, err=t("settings.cutout.career_changed"))
-                try:
-                    count = masks.enqueue_batch(conn, career, masks.MODEL, deps.data_dir)
-                except ValueError:
-                    return _redirect(back, err=t("settings.cutout.career_changed"))
-                wake()
-                return _redirect(back, msg=t("settings.cutout.added", count=count))
-            finally:
-                conn.close()
-
-        return await run_in_threadpool(apply)
 
     def role_model_context(
         status: ConfiguredModelsStatus | None, model_error: str | None
@@ -309,7 +190,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         career = load_career(conn)
         t = deps.translator(request, conn)
         cutout = (
-            cutout_context(conn, current)
+            cutout_context(deps, conn, current)
             if values["picture.background"] in MASKED_BACKGROUNDS
             else {}
         )
@@ -399,7 +280,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             data.update(role_model_context(setup.models, setup.model_error))
             data.update(guide.model_context(deps, conn, current, setup=setup))
             if shown["picture.background"] in MASKED_BACKGROUNDS:
-                data.update(cutout_context(conn, current))
+                data.update(cutout_context(deps, conn, current))
         if panel in (None, "appearance"):
             data.update(
                 look_words=look_words(), player_tables=PLAYER_TABLES, other_tables=OTHER_TABLES
@@ -494,104 +375,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         remember_level(deps.data_dir, "advanced")
         return settings_page(request, conn)
 
-    graphics_card = deps.card.get  # asked once per app, shared with the dashboard's guide
-
-    @router.get("/hardware", response_class=HTMLResponse)
-    async def hardware_page(request: Request) -> Response:
-        found = await run_in_threadpool(graphics_card, request.query_params.get("again") == "1")
-
-        def render() -> Response:
-            guide.preselect_model(deps)
-            conn = deps.connect()
-            try:
-                current = settings_now(conn)
-                t = deps.translator(request, conn)
-                defaults = load_defaults(ctx.defaults_path)
-                preset = hardware.recommend(
-                    found.vram_gib if found and found.has_gpu else None,
-                    experimental=bool(found and found.experimental),
-                    models=current.style.active_models(),
-                )
-                lines = [
-                    {
-                        "label": describe_key(c.key, t),
-                        "before": value_text(c.before, t, c.key),
-                        "after": value_text(c.after, t, c.key),
-                        "default": value_text(defaults[c.key], t, c.key),
-                    }
-                    for c in hardware.changes(preset, current.values)
-                ]
-                setup = ctx.setup(current)
-                return page(
-                    request,
-                    "hardware.html",
-                    conn,
-                    settings=current,
-                    card=found,
-                    setup=setup,
-                    **guide.model_context(deps, conn, current, setup=setup),
-                    preset=preset,
-                    lines=lines,
-                    vc_runtime_url=hardware.VC_RUNTIME_URL,
-                    amd_url=COMPATIBILITY_URL,
-                )
-            finally:
-                conn.close()
-
-        return await run_in_threadpool(render)
-
-    @router.post("/settings/auto-configure")
-    async def auto_configure(request: Request) -> Response:
-        """The preset for this PC's card, as one settings change that one Undo reverts. Only
-        picture settings: never the group thresholds (user, 2026-11-13). From the dashboard's
-        first-run guide it goes back there (`next`)."""
-        form = await form_of(request)
-        done = back_to(form, "/settings")
-        found = await run_in_threadpool(graphics_card)
-        t = await run_in_threadpool(deps.translator, request)
-
-        def run() -> Response:
-            if found is not None and found.problem == hardware.VC_RUNTIME:
-                return _redirect(
-                    "/hardware", err=t("msg.hardware.vc_runtime", url=hardware.VC_RUNTIME_URL)
-                )
-            if found is not None and found.blocked:
-                why = t(f"hardware.{found.problem_key}", **found.problem_values)
-                return _redirect("/hardware", err=t("msg.hardware.card_blocked", why=why))
-            if found is None or not found.has_gpu:
-                why = found.reason if found else t("hardware.cannot_ask")
-                return _redirect("/hardware", err=t("msg.hardware.no_card", why=why))
-            preset = hardware.recommend(found.vram_gib)
-            conn = deps.connect()
-            try:
-                outcome = settings_history.save(
-                    conn,
-                    preset.changes,
-                    label="auto-configure",
-                    preset_keys=preset.changes.keys(),
-                    quality_preset=preset.name if preset.name in presets.QUALITY else None,
-                    defaults_path=ctx.defaults_path,
-                )
-            except SettingsError as exc:
-                said = settings_error_text(str(exc), t)
-                return _redirect("/hardware", err=t("msg.settings.not_done", error=said))
-            finally:
-                conn.close()
-            if not outcome.changed:
-                return _redirect(done, msg=t("msg.hardware.suits", card=found.name))
-            wake()
-            return _redirect(
-                done,
-                msg=t(
-                    "msg.hardware.configured",
-                    card=found.name,
-                    preset=t(f"hardware.preset.{preset.name}.title"),
-                    outcome=outcome_message("saved", outcome, t),
-                ),
-            )
-
-        return await run_in_threadpool(locked_run, run)
-
     @router.post("/settings", response_class=HTMLResponse)
     async def settings_post(request: Request) -> Response:
         """The whole form (Save, without the page's script), Reset, Undo and Redo."""
@@ -668,7 +451,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     key = nothing.get(str(action), "msg.settings.nothing")
                     return _redirect(back, msg=t(key))
                 wake_after_settings(outcome)
-                return _redirect(back, msg=outcome_message(verb, outcome, t))
+                return _redirect(back, msg=outcome_message(verb, outcome, t, ctx.defaults_path))
             finally:
                 conn.close()
 
@@ -679,7 +462,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         conn: sqlite3.Connection,
         outcome: Outcome,
         need: SaveFeedback,
-        panels: set[str],
+        panels: frozenset[str],
         t: Translator,
     ) -> tuple[dict[str, str], dict[str, str]]:
         settings = outcome.settings
@@ -738,6 +521,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     async def settings_save(request: Request) -> Response:
         """Autosave: the fields the page changed. Answers JSON for the page's script."""
         form = await form_of(request)
+        view = SaveResponseView.from_headers(request.headers)
+        client_selection = request.headers.get("X-Settings-Selection")
+        client_history = request.headers.get("X-Settings-History")
+        tracking = bool(client_selection) or client_history is not None
 
         def run() -> Response:
             conn = deps.connect()
@@ -757,16 +544,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 label = labels[0] if len(labels) == 1 and not values else "edit"
                 preset_keys = chosen.keys() - values.keys()
                 values = chosen | values
-                view = request.headers.get("X-Settings-View")
-                basic = view == "basic"
-                legacy = view not in ("basic", "advanced")
-                panels = {"basic"} if basic else set(TABS)
-                hinted = set(request.headers.get("X-Settings-Panels", "").split(","))
-                if view == "advanced" and hinted <= panels:
-                    panels = hinted
-                client_selection = request.headers.get("X-Settings-Selection")
-                client_history = request.headers.get("X-Settings-History")
-                tracking = bool(client_selection) or client_history is not None
 
                 def view_stamp() -> tuple[str | None, str | None]:
                     return (
@@ -840,10 +617,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 # Read the post-commit feedback from one snapshot. View hints only shape
                 # this response; the validated save and its side effects are already complete.
                 conn.execute("BEGIN")
-                need = affected_feedback(
-                    touched if legacy else committed,
-                    moved=bool(outcome.report and outcome.report.changed_total),
-                    legacy=legacy,
+                need = view.feedback(
+                    touched, committed, moved=bool(outcome.report and outcome.report.changed_total)
                 )
                 external_commit = (
                     tracking and conn.execute("PRAGMA data_version").fetchone()[0] != version
@@ -865,7 +640,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     conn,
                     outcome,
                     need,
-                    panels,
+                    view.panels,
                     t,
                 )
                 chosen_now = {
@@ -875,7 +650,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     for kind in presets.KINDS
                 }
                 history_data = {}
-                if not basic and (legacy or outcome.changed or refresh_shell):
+                if view.include_history(changed=outcome.changed, refresh_shell=refresh_shell):
                     history = history_context(conn, t)
                     history_data.update(
                         history_html=templates.get_template("_settings_history.html").render(
@@ -899,7 +674,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         ),
                         "reload": refresh_shell
                         or (any(reloads(k) for k in values) and outcome.changed),
-                        "message": outcome_message("saved", outcome, t)
+                        "message": outcome_message("saved", outcome, t, ctx.defaults_path)
                         if outcome.changed
                         else t("msg.settings.nothing"),
                         "fields": fields,
