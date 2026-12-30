@@ -129,6 +129,7 @@ def test_media_table_walks_both_ways_from_largest_linked_index(unequal_club_pair
     assert table is not None and [r.index for r in table] == [0, 1, 2, 3]
     expected_clubs = (9, 10) if unequal_club_pair else (9, 10, 11)
     assert (table[0].clubs, table[0].attends_press_conferences) == (expected_clubs, False)
+    assert [r.unresolved_coverage for r in table] == [unequal_club_pair, False, False, False]
     assert (table[0].competitions, table[0].reporter_refs) == ((14,), (280102,))
     assert [(r.nations, r.scope) for r in table] == [
         ((139, 140), 3),
@@ -157,6 +158,19 @@ def test_media_table_walks_both_ways_from_largest_linked_index(unequal_club_pair
     duplicate = replace(table[0], reporter_refs=(280102, 280102))
     assert reporter_links(found, [duplicate, *table[1:]]) is None
     assert reporter_links([*found, found[0]], table) is None
+
+
+def test_worldwide_scope_with_discarded_sole_club_pair_has_unresolved_coverage() -> None:
+    row = outlet(0, (280102,), clubs=(9,), nations=(), scope=6)
+    row = row.replace(u32(9) * 2, u32(9) + u32(15))
+    db = row + u32(1) + journalist(101, 0, 0, outlet_ref=1) + bytes(300)
+    table = media_sources(db, journalists(db, **SIZES))
+    assert table is not None
+    (decoded,) = table
+    assert decoded.nations == decoded.clubs == decoded.competitions == ()
+    assert decoded.scope == 6
+    assert decoded.attends_press_conferences
+    assert decoded.unresolved_coverage
 
 
 @pytest.mark.parametrize(

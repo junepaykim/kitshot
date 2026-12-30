@@ -482,6 +482,7 @@ class Outlet:
     attends_press_conferences: bool
     nations: tuple[int, ...] = ()
     scope: int = 0
+    unresolved_coverage: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -540,7 +541,17 @@ def _outlet_at(db: bytes, start: int, limit: int) -> _OutletRow | None:
         at += 4 * linked
         if at >= limit or db[at] > 1:
             return None
-        outlet = Outlet(index, uid, competitions, clubs, refs, bool(db[at]), nations, scope)
+        outlet = Outlet(
+            index,
+            uid,
+            competitions,
+            clubs,
+            refs,
+            bool(db[at]),
+            nations,
+            scope,
+            unresolved_coverage=len(clubs) != len(pairs) // 2,
+        )
         return _OutletRow(outlet, start, reporters_at, at + 1)
     except (IndexError, ValueError, struct.error):
         return None
