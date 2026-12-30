@@ -26,6 +26,7 @@ from support.portrait_io import portrait_io
 from support.tagger import TaggerBackend
 
 from kitshot.core.job_records import JobFilter
+from kitshot.core.kit_values import estimated_kits
 from kitshot.core.records import Personality, Snapshot
 from kitshot.datasource import kits
 from kitshot.datasource.kits import load_kits
@@ -303,7 +304,7 @@ def test_lazy_kit_worker_matches_eager_seeded_draw_across_overlapping_sources(
     tiers = ["custom", "table", "game", "catalog", "bundled", "fallback"]
     rank = tiers.index(source)
     if rank == 0:
-        custom_kits.save_custom_kit(paths.data_dir, MY_CLUB, kits.estimated_kits("pink", "yellow"))
+        custom_kits.save_custom_kit(paths.data_dir, MY_CLUB, estimated_kits("pink", "yellow"))
     config = tmp_path / "kit-table.toml"
     config.write_text(
         kits.KITS_PATH.read_text(encoding="utf-8") + (configured_club() if rank <= 1 else ""),
@@ -464,7 +465,7 @@ def test_kit_edits_reset_and_report_refresh_rebuild_preencoded_prompts(env, monk
     prior_preview = None
     for index, source in enumerate(("catalog", "custom", "catalog", "catalog", "catalog")):
         if index == 1:
-            custom_kits.save_custom_kit(data, MY_CLUB, kits.estimated_kits("purple", "yellow"))
+            custom_kits.save_custom_kit(data, MY_CLUB, estimated_kits("purple", "yellow"))
         if index == 2:
             custom_kits.remove_custom_kit(data, MY_CLUB)
         if index == 3:

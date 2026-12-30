@@ -38,9 +38,9 @@ def gpu() -> Iterator[tuple[Any, Any]]:
 
 @pytest.fixture(scope="module")
 def case() -> tuple[Any, Any, Any]:
+    from kitshot.core.kit_values import Kit
     from kitshot.core.prompt import build_prompt
     from kitshot.core.traits import sample_sheet
-    from kitshot.datasource.kits import Kit
 
     sheet = sample_sheet("gpu-test", 1, 1)
     kit = Kit(shirt=("blue", "white"), pattern="stripes", shorts="blue")
@@ -145,11 +145,11 @@ def test_render_check_and_detail(gpu: tuple[Any, Any], case: tuple[Any, Any, Any
 def test_a_man_through_the_mens_check(gpu: tuple[Any, Any]) -> None:
     """A man as the worker prompts Animagine for him: his seeded sheet in tags at his age, in
     his shoot's kit (core/style.py), judged by the men's check (Phase 15h, 15k)."""
+    from kitshot.core.kit_values import Kit
     from kitshot.core.man_traits import sample_man_sheet
     from kitshot.core.shoot import shoot_for
     from kitshot.core.style import portrait_prompt, shoot_hair
     from kitshot.core.traits import sample_sheet
-    from kitshot.datasource.kits import Kit
     from kitshot.render import quality_checks as qc
 
     renderer, tagger = gpu
