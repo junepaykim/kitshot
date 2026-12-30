@@ -261,9 +261,9 @@
   }
 
   function bodyForAction() {
-    // URL encoding supports cross-page batches beyond multipart's field-count limit.
     const body = new URLSearchParams(new FormData(form));
     body.delete("uid");
+    body.delete("uids");
     return body;
   }
 
@@ -273,16 +273,22 @@
     if (Date.now() >= undoDeadline) { hideUndo(); return; }
     const body = bodyForAction();
     body.set("undo_token", undoToken);
-    hideUndo();
     pending = true;
     kitshotLive.gallerySelection(true);
     render();
     try {
-      const data = await submitJsonForm(form, body, "/gallery/undo");
-      showFeedback(data.message, true);
-    } catch (error) {
-      showFeedback(error.message, false);
+      const {ok, status, data} = await postForm("/gallery/undo", form, body);
+      if (ok && data?.ok) {
+        hideUndo();
+        showFeedback(data.message, true);
+      } else {
+        if (data?.retryable !== true) hideUndo();
+        showFeedback(data?.error || data?.message || failText(status), false);
+      }
+    } catch {
+      showFeedback(failText(0), false);
     } finally {
+      if (Date.now() >= undoDeadline) hideUndo();
       pending = false;
       kitshotLive.gallerySelection(active);
       render();
@@ -296,9 +302,11 @@
     if (!picks.size) return;
     const url = event.submitter?.getAttribute("formaction") || form.getAttribute("action");
     if (url === "/gallery/remove" && !window.confirm(text("gallery.remove_confirm", { count: picks.size }))) return;
-    hideUndo();
+    if (url === "/gallery/remove") hideUndo();
     const body = bodyForAction();
-    picks.forEach((uid) => body.append("uid", uid));
+    // Both URL-encoded and multipart forms have a 1000-field parser limit.
+    if (picks.size > 900) body.set("uids", [...picks].join(","));
+    else picks.forEach((uid) => body.append("uid", uid));
     pending = true;
     render();
     try {

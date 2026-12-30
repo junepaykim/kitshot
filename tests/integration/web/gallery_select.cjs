@@ -82,7 +82,7 @@ function event(type, target, options = {}) {
   lightbox.showModal = () => { lightbox.open = true; };
   const saved = new Map();
   const timers = new Map();
-  let nextTimer = 0, animation;
+  let nextTimer = 0, animation, now = 1000;
   const requests = [], fragments = new Map(), prompts = [];
   const csrf = "synthetic-csrf";
   const names = new Map([["wall", wall], ["gallery-remove", form], ["gallery-select", toggle],
@@ -162,7 +162,7 @@ function event(type, target, options = {}) {
   const context = vm.createContext({
     document: doc, window: win, EventSource: Source, AbortController, FormData: Form,
     CSS: {escape: String}, CustomEvent: class { constructor(type) { this.type = type; } },
-    URLSearchParams,
+    URLSearchParams, Date: class extends Date { static now() { return now; } },
     sessionStorage: {
       getItem: (key) => saved.get(key) || null,
       setItem: (key, value) => saved.set(key, value),
@@ -173,8 +173,10 @@ function event(type, target, options = {}) {
     requestAnimationFrame(fn) { animation = fn; return 1; }, cancelAnimationFrame() { animation = null; },
     setInterval() {}, clearInterval() {}, localTimes() {},
     fetch(url, options) {
-      return new Promise((resolve) => requests.push({
-        url, options, answer: (body) => resolve({ok: true, text: async () => body, json: async () => body}),
+      return new Promise((resolve, reject) => requests.push({
+        url, options, answer: (body, status = 200) =>
+          resolve({ok: status < 400, status, text: async () => body, json: async () => body}),
+        reject,
       }));
     },
   });
@@ -266,7 +268,22 @@ function event(type, target, options = {}) {
   assert.equal(restore.url, "/gallery/undo");
   assert.equal(restore.options.body.get("undo_token"), "synthetic-undo");
   assert.equal(restore.options.headers["X-CSRF-Token"], csrf);
-  restore.answer({ok: true, message: "Restored"});
+  const originalTimer = [...timers.values()].find((timer) => timer.ms === 45000);
+  now += 10000;
+  restore.reject(new Error("network error"));
+  await flush();
+  assert.equal(undo.hidden, false);
+  assert.equal(undo.querySelector("[data-gallery-undo]").disabled, false);
+  click(undo.querySelector("[data-gallery-undo]"));
+  assert.equal(requests.at(-1).options.body.get("undo_token"), "synthetic-undo");
+  requests.at(-1).answer({ok: false, error: "Folder missing", retryable: true}, 409);
+  await flush();
+  assert.equal(feedback.textContent, "Folder missing");
+  assert.equal(undo.hidden, false);
+  assert.deepEqual([...timers.values()].filter((timer) => timer.ms === 45000), [originalTimer]);
+  click(undo.querySelector("[data-gallery-undo]"));
+  assert.equal(requests.at(-1).options.body.get("undo_token"), "synthetic-undo");
+  requests.at(-1).answer({ok: true, message: "Restored"});
   await flush();
   assert.equal(undo.hidden, true);
   answer(parts().at(-1), "restored");
@@ -301,6 +318,9 @@ function event(type, target, options = {}) {
   assert.deepEqual(checked(), ["10", "30"]);
   win.scrollY = 0;
   doc.dispatchEvent(event("keydown", doc, {key: "a", ctrlKey: true}));
+  assert.deepEqual(checked(), ["10", "30", "40"]);
+  click(button("clear"));
+  doc.dispatchEvent(event("keydown", doc, {key: "a", metaKey: true}));
   assert.deepEqual(checked(), ["10", "30", "40"]);
   wall.dispatchEvent(event("pointerdown", cards[0].link, {
     button: 0, pointerId: 9, pointerType: "mouse", clientX: 100, clientY: 100,
@@ -347,13 +367,62 @@ function event(type, target, options = {}) {
   form.dispatchEvent(event("submit", form));
   requests.at(-1).answer({ok: true, message: "Removed again", undo_token: "another-undo"});
   await flush();
+  // Redraw and New face leave a prior removal token available.
+  for (const name of ["redraw", "face"]) {
+    click(toggle);
+    click(button("all"));
+    form.dispatchEvent(event("submit", form, {submitter: button(name)}));
+    requests.at(-1).answer({ok: true, message: "Queued"});
+    await flush();
+    assert.equal(undo.hidden, false);
+  }
+  click(undo.querySelector("[data-gallery-undo]"));
+  requests.at(-1).answer({ok: false, error: "Invalid undo"}, 409);
+  await flush();
+  assert.equal(undo.hidden, true);
+  assert.equal(feedback.textContent, "Invalid undo");
+  const beforeInvalidClick = requests.length;
+  click(undo.querySelector("[data-gallery-undo]"));
+  assert.equal(requests.length, beforeInvalidClick);
+
+  click(toggle);
+  click(button("all"));
+  form.dispatchEvent(event("submit", form));
+  requests.at(-1).answer({ok: true, message: "Removed for expiry", undo_token: "expiry-undo"});
+  await flush();
   const expiry = [...timers.values()].find((timer) => timer.ms === 45000);
   assert.ok(expiry && !undo.hidden);
+  now += 44000;
+  click(undo.querySelector("[data-gallery-undo]"));
+  const late = requests.at(-1);
+  now += 1000;
+  late.reject(new Error("late network failure"));
+  await flush();
+  assert.equal(undo.hidden, true, "deadline still applies if the timer has not fired");
   expiry.fn();
   assert.equal(undo.hidden, true);
   const beforeExpiredClick = requests.length;
   click(undo.querySelector("[data-gallery-undo]"));
   assert.equal(requests.length, beforeExpiredClick);
+  click(toggle);
+  click(button("all"));
+  assert.ok(saved.has("kitshot.gallery.picks"));
+  // A cross-page selection with more than 1000 distinct IDs is one form field.
+  const large = ["40", ...Array.from({length: 1000}, (_, i) => String(2000 + i))];
+  saved.set("kitshot.gallery.picks", JSON.stringify({career: "1", uids: large}));
+  for (const element of [wall, form, toggle, doc, win, ...form.nodes.values(), ...undo.nodes.values()]) {
+    if (element.listeners) element.listeners.clear();
+  }
+  rerun();
+  form.dispatchEvent(event("submit", form, {submitter: button("redraw")}));
+  const largePost = requests.at(-1);
+  assert.equal(largePost.url, "/gallery/new-picture");
+  assert.deepEqual(largePost.options.body.getAll("uid"), []);
+  assert.deepEqual(largePost.options.body.getAll("uids"), [large.join(",")]);
+  assert.equal(largePost.options.headers["X-CSRF-Token"], csrf);
+  largePost.answer({ok: true, message: "Queued large batch"});
+  await flush();
+  assert.equal(feedback.textContent, "Queued large batch");
   click(toggle);
   click(button("all"));
   assert.ok(saved.has("kitshot.gallery.picks"));

@@ -86,18 +86,34 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             back = "/gallery"
         is_json = wants_json(request)
 
-        def error(message: str, status: int) -> Response:
+        def error(message: str, status: int, *, retryable: bool = False) -> Response:
             if is_json:
-                return JSONResponse({"ok": False, "error": message}, status_code=status)
+                body = {"ok": False, "error": message}
+                if retryable:
+                    body["retryable"] = True
+                return JSONResponse(body, status_code=status)
             return _redirect(back, err=message)
 
         values = form.getlist("uid")
+        packed = form.getlist("uids")
         uids = []
         undo_token = form.get("undo_token")
         if action == "undo":
             if not isinstance(undo_token, str) or len(undo_token) != 43:
                 return error(t("gallery.undo_invalid"), 409)
         else:
+            if packed:
+                # Keep the serialized field within the form parser's part-size limit,
+                # and bound the number of IDs before performing any database work.
+                if (
+                    values
+                    or len(packed) != 1
+                    or not isinstance(packed[0], str)
+                    or len(packed[0]) > 1024 * 1024
+                    or packed[0].count(",") >= 100_000
+                ):
+                    return error(t("msg.player.bad_id"), 400)
+                values = packed[0].split(",")
             if not values:
                 return error(t("msg.player.tick_first"), 400)
             if any(
@@ -113,13 +129,31 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             if len(values) - len(uids) >= queries.GALLERY_PER_PAGE:
                 return error(t("msg.player.bad_id"), 400)
 
+        undo_retryable = False
+
         def run() -> dict[str, Any]:
+            nonlocal undo_retryable
             conn = deps.connect()
             try:
                 career = form_career(conn, form.get("career_id"), t)
                 settings = deps.settings_now(conn)
                 fresh = partial(deps.settings_now, conn)
                 if action == "undo":
+                    first_read = True
+
+                    def undo_settings() -> Settings:
+                        nonlocal first_read, undo_retryable
+                        current = fresh()
+                        # The first read is inside the active-career transaction,
+                        # before token consumption. Later reads are for publication.
+                        if first_read:
+                            first_read = False
+                            folder = current.paths.fm_user_dir
+                            if folder is None or not folder.is_dir():
+                                undo_retryable = True
+                                raise FolderNotSetError()
+                        return current
+
                     result = manual.restore_removed_pictures(
                         conn,
                         career.id,
@@ -128,7 +162,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         settings,
                         active_only=True,
                         undo_store=deps.removal_undo,
-                        read_settings=fresh,
+                        read_settings=undo_settings,
                     )
                     done = len(result.restored)
                     skipped = len(result.skipped)
@@ -226,7 +260,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         except FolderNotSetError:
             if action == "undo":
                 deps.wake()
-                return error(t("gallery.undo_failed"), 409)
+                return error(t("gallery.undo_failed"), 409, retryable=undo_retryable)
             return error(t("problem.do.folder"), 409)
         except PublishConflictError:
             if action == "undo":

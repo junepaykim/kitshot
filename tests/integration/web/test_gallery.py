@@ -1001,6 +1001,39 @@ def test_gallery_bulk_queue_and_skips(env, monkeypatch):
     assert response.status_code == 303
     assert response.headers["location"].startswith("/gallery?where=mine&msg=")
 
+    # Cross-page JS submissions use one field even when the selection exceeds
+    # Starlette's 1000-field limit. Only the current, eligible AI picture queues.
+    large = ["1001", "1002", str(NEWGEN + 2), *map(str, range(2000, 2998))]
+    assert len(set(large)) == 1001
+    response = env.client.post(
+        "/gallery/new-face",
+        data={"career_id": 1, "uids": ",".join(large)},
+        headers=BY_SCRIPT,
+    )
+    assert response.status_code == 200
+    assert (response.json()["done"], response.json()["skipped"]) == (1, 1000)
+    assert env.jobs(1001) == [(1, "reroll")]
+    assert env.jobs(1002) == []
+    assert env.jobs(NEWGEN + 2) == []
+
+    with patch.object(env.worker, "wake") as wake:
+        for fields in (
+            {"uid": "1001", "uids": "1001,1002"},
+            {"uids": ["1001", "1002"]},
+            {"uids": "1001,"},
+            {"uids": "1001, 1002"},
+            {"uids": "1001,１００２"},
+            {"uids": "1001,4294967296"},
+            {"uids": "1," * 100_000 + "1"},
+        ):
+            response = env.client.post(
+                "/gallery/new-picture", data={"career_id": 1, **fields}, headers=BY_SCRIPT
+            )
+            assert response.status_code == 400
+            assert response.json()["ok"] is False
+        wake.assert_not_called()
+    assert env.jobs(1001) == [(1, "reroll")]
+
     # The image can be retired by another operation between the initial read
     # and the existing bulk action's write transaction. Reroll must refuse it.
     from kitshot.web.routes import gallery
@@ -1082,12 +1115,25 @@ def test_gallery_undo_is_app_local_single_use_and_skips_changed(env, monkeypatch
         assert undo(issued, target=other).status_code == 409
     assert state() == removed
     assert env.one("SELECT COUNT(*) FROM images WHERE is_current=1") == 2
+
+    # The folder can become unavailable before the token is consumed.
+    with closing(env.conn()) as conn:
+        fm_folder = load_settings(conn, env.config).paths.fm_user_dir
+    original_is_dir = Path.is_dir
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "is_dir", lambda path: path != fm_folder and original_is_dir(path))
+        refusal = undo(issued)
+        assert refusal.status_code == 409
+        assert refusal.json()["retryable"] is True
+    assert state() == removed
     with closing(env.conn()) as conn:
         conn.execute("UPDATE players SET pin=NULL WHERE unique_id=1002")
     result = undo(issued).json()
     assert result["ok"] and (result["restored"], result["skipped"]) == (1, 1)
     restored = state()
-    assert undo(issued).status_code == 409
+    replay = undo(issued)
+    assert replay.status_code == 409
+    assert not replay.json().get("retryable")
     assert state() == restored
     assert env.one("SELECT COUNT(*) FROM images WHERE is_current=1") == 3
     with monkeypatch.context() as scoped:
@@ -1110,6 +1156,7 @@ def test_gallery_undo_is_app_local_single_use_and_skips_changed(env, monkeypatch
         with patch.object(env.worker, "wake") as wake:
             response = undo(issued)
             assert response.status_code == 500
+            assert not response.json().get("retryable")
             wake.assert_called_once()
     assert env.one("SELECT is_current FROM images WHERE unique_id=?", NEWGEN + 4) == 1
     assert env.one("SELECT COUNT(*) FROM worker_pack_due") == 1
