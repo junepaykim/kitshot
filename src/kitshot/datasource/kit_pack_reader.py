@@ -8,6 +8,7 @@ import os
 import stat
 import struct
 from dataclasses import asdict, fields
+from itertools import accumulate
 from pathlib import Path
 from typing import Any, Literal
 
@@ -15,7 +16,7 @@ from PIL import Image, ImageChops, ImageFilter
 
 from kitshot.core.kit_values import PATTERNS, RGB, GameShirt, PackShirt
 
-EXTRACTOR_VERSION = 2
+EXTRACTOR_VERSION = 3
 MAX_PNG_BYTES = 16 * 1024 * 1024
 MAX_DIMENSION = 4096
 SIZE = 128
@@ -98,14 +99,19 @@ def _load(path: Path) -> Image.Image | None:
     width, height = struct.unpack_from(">II", contents, 16)
     if min(width, height) < 32 or max(width, height) > MAX_DIMENSION:
         return None
-    with Image.open(io.BytesIO(contents), formats=("PNG",)) as image:
-        if getattr(image, "n_frames", 1) != 1 or (
-            "A" not in image.getbands() and "transparency" not in image.info
-        ):
-            return None
-        image.verify()
-    with Image.open(io.BytesIO(contents), formats=("PNG",)) as image:
-        rgba = image.convert("RGBA")
+    try:
+        with Image.open(io.BytesIO(contents), formats=("PNG",)) as image:
+            if image.size != (width, height) or getattr(image, "n_frames", 1) != 1:
+                return None
+            if "A" not in image.getbands() and "transparency" not in image.info:
+                return None
+            image.verify()
+        with Image.open(io.BytesIO(contents), formats=("PNG",)) as image:
+            rgba = image.convert("RGBA")
+    except Exception:  # noqa: BLE001 - isolate the untrusted PNG decoder
+        # Pillow can raise arbitrary parser exceptions on ancillary chunks, even
+        # after CRC verification, when convert() finishes loading the pixel data.
+        return None
     alpha = rgba.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
     box = alpha.getbbox()
     if box is None:
@@ -189,11 +195,37 @@ def _same_fabric(first: RGB, second: RGB) -> bool:
     return math.dist(a, b) < 0.075
 
 
+def _fabric_rgb(image: Image.Image, mask: Image.Image) -> RGB:
+    """Sample the lighter quartile of the original pixels in each fabric group."""
+    # A quantizer bin may average sparse trim and unrelated sponsor colours.
+    # Channel percentiles preserve the prevailing shade without that averaging.
+    histogram = image.histogram(mask=mask)
+    target = _count(mask) * 0.72
+
+    def channel(start: int) -> int:
+        cumulative = accumulate(histogram[start : start + 256])
+        return next(i for i, count in enumerate(cumulative) if count >= target)
+
+    return channel(0), channel(256), channel(512)
+
+
+def _merge_shades(groups: list[tuple[RGB, Image.Image]]) -> list[tuple[RGB, Image.Image]]:
+    """Join masks whose representative colours converged after shade compensation."""
+    result: list[tuple[RGB, Image.Image]] = []
+    for rgb, mask in groups:
+        for index, (previous_rgb, previous_mask) in enumerate(result):
+            if _same_fabric(rgb, previous_rgb):
+                result[index] = (previous_rgb, ImageChops.lighter(previous_mask, mask))
+                break
+        else:
+            result.append((rgb, mask))
+    return result
+
+
 def _palette(
     image: Image.Image, alpha: Image.Image, hint: GameShirt | None
 ) -> list[tuple[RGB, Image.Image]]:
     # Quantize in Pillow, then merge neighbouring palette bins in perceptual space.
-    # Median RGB is stable under small specular highlights and isolated dark folds.
     indexed = image.convert("RGB").quantize(colors=32, dither=Image.Dither.NONE)
     palette = indexed.getpalette()
     assert palette is not None
@@ -212,7 +244,7 @@ def _palette(
             close[1].append(index)
         else:
             groups.append((rgb, [index]))
-    result = []
+    shades = []
     for rgb, indices in groups:
         # The lighter quartile compensates typical downward shading without whitening black.
         candidates = sorted(indices, key=lambda i: _lab(_rgb(palette[3 * i : 3 * i + 3]))[0])
@@ -225,14 +257,11 @@ def _palette(
         lookup = [255 if i in indices else 0 for i in range(256)]
         mask = indexed.point(lookup, mode="L")
         mask = ImageChops.multiply(mask, alpha)
-        # Representative colours can converge after shade compensation even when
-        # their original quantization anchors were far apart.
-        for index, (previous_rgb, previous_mask) in enumerate(result):
-            if _same_fabric(rgb, previous_rgb):
-                result[index] = (previous_rgb, ImageChops.lighter(previous_mask, mask))
-                break
-        else:
-            result.append((rgb, mask))
+        shades.append((rgb, mask))
+    # Resolve fine colours from the original fabric after grouping quantized
+    # bins. This can reunite shaded ends of a stripe split by antialiasing.
+    fabrics = _merge_shades(shades)
+    result = _merge_shades([(_fabric_rgb(image, mask), mask) for _, mask in fabrics])
     if hint is not None:
         anchored = []
         for rgb, mask in result:
@@ -408,28 +437,38 @@ def _collar(
     if box is None or box[3] < 3:
         return None, None
     depth = box[3]
-    neck = opening.crop((0, 0, opening.width, min(depth + 1, opening.height)))
-    edge = ImageChops.subtract(neck.filter(ImageFilter.MaxFilter(7)), neck)
-    edge = ImageChops.multiply(edge, alpha.crop(region).crop((0, 0, edge.width, edge.height)))
+    # Trim follows the inside edge on both sides and across the bottom. Ignore
+    # the top corners where the outer shoulder contour can touch this crop.
+    edge = ImageChops.subtract(opening.filter(ImageFilter.MaxFilter(3)), opening)
+    sections = [(x, 3, x + 14, 32) for x in (0, 14, 28)]
+    lengths = [_count(edge.crop(box)) for box in sections]
     best_rgb = None
-    best_count = 0
     best_mask = None
     for rgb, mask in palette:
         if rgb == body:
             continue
-        detail = mask.crop(region)
-        overlap = _count(ImageChops.multiply(detail.crop((0, 0, edge.width, edge.height)), edge))
-        if overlap > best_count and overlap >= 8:
-            best_rgb, best_count, best_mask = rgb, overlap, detail
-    if best_mask is not None:
-        # Folded collars have broad tabs extending below the opening on either side.
-        lower = best_mask.crop((0, min(depth + 3, 24), best_mask.width, 32))
-        left = _count(lower.crop((0, 0, 18, lower.height)))
-        right = _count(lower.crop((24, 0, 42, lower.height)))
-        if (
-            min(left, right) >= 18
-            and _count(lower.crop((18, 0, 24, lower.height))) < min(left, right) * 0.65
+        overlap = ImageChops.multiply(mask.crop(region), edge)
+        if not all(
+            length >= 3 and _count(overlap.crop(box)) >= 0.7 * length
+            for box, length in zip(sections, lengths, strict=True)
         ):
+            continue
+        # A solid upper panel surrounds the opening but extends past both sides.
+        if all(_fraction(mask.crop((x, 7, x + 8, 18))) > 0.8 for x in (35, 85)):
+            continue
+        best_rgb, best_mask = rgb, mask
+        break
+    if best_mask is not None:
+        # A polo has two broad tabs that end above the chest. Vertical fabric
+        # stripes can flank the opening too, but continue below the collar.
+        lower = best_mask.crop((43, min(depth + 3, 24), 85, 32))
+        below = best_mask.crop((43, 36, 85, 36 + lower.height))
+        tabs = ImageChops.subtract(lower, below)
+        left = _fraction(tabs.crop((0, 0, 18, tabs.height)))
+        middle = _fraction(tabs.crop((18, 0, 24, tabs.height)))
+        right = _fraction(tabs.crop((24, 0, 42, tabs.height)))
+        # Hoops add the same coverage to both tabs and the gap between them.
+        if min(left, right) - middle >= 0.1:
             return best_rgb, "polo"
 
     # At half depth a V opening tapers faster than a rounded opening.
@@ -443,7 +482,12 @@ def _collar(
 
 
 def _details(
-    palette: list[tuple[RGB, Image.Image]], alpha: Image.Image, left: int, right: int, body: RGB
+    palette: list[tuple[RGB, Image.Image]],
+    alpha: Image.Image,
+    left: int,
+    right: int,
+    body: RGB,
+    pattern_rgbs: list[RGB],
 ) -> tuple[RGB | None, RGB | None]:
     sleeve = accent = None
     sleeve_boxes = ((4, 24, left, 55), (right, 24, SIZE - 4, 55))
@@ -457,15 +501,18 @@ def _details(
         ]
         if min(sleeve_cover) >= 0.78 and sleeve is None:
             sleeve = rgb
-        # Repeated narrow, long stripes in both shoulder panels. The profiles may
-        # be vertical or horizontal, depending on the pack's drawing style.
-        if rgb == sleeve:
+        # Shoulder accents are local. A shaded portion of a torso pattern can
+        # occupy a separate palette group and still reach both shoulders.
+        if rgb == sleeve or rgb in pattern_rgbs:
             continue
         shoulders = (mask.crop((left - 4, 5, 42, 28)), mask.crop((86, 5, right + 4, 28)))
-        if all(
-            part.width >= 8
-            and any(len(_runs(_profile(part, vertical=v), 0.42)) >= 2 for v in (True, False))
-            for part in shoulders
+        if (
+            all(
+                part.width >= 8
+                and any(len(_runs(_profile(part, vertical=v), 0.42)) >= 2 for v in (True, False))
+                for part in shoulders
+            )
+            and _fraction(mask.crop((left, 32, right, 48))) < 0.1
         ):
             accent = rgb
     return sleeve, accent
@@ -514,7 +561,7 @@ def extract_pack_shirt(path: Path, hint: GameShirt | None = None) -> PackShirt |
                     )
             if candidate == pattern and len(others) < PATTERNS[pattern][1] - 1:
                 others.append(rgb)
-        sleeve, accent = _details(palette, alpha, left, right, body)
+        sleeve, accent = _details(palette, alpha, left, right, body, others)
         if pattern == "plain" and sleeve is not None:
             pattern, others = "sleeves", [sleeve]
         collar_rgb, collar_shape = _collar(palette, alpha, body)

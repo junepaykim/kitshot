@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import struct
+import zlib
 from pathlib import Path
 
 import pytest
 from PIL import Image, ImageChops, ImageDraw
 
-from kitshot.core.kit_values import GameShirt, PackShirt, colour_name
+from kitshot.core.kit_values import RGB, GameShirt, PackShirt, colour_name
 from kitshot.datasource.kit_pack_reader import (
     EXTRACTOR_VERSION,
     MAX_PNG_BYTES,
@@ -22,7 +24,13 @@ WHITE = (245, 245, 245)
 
 
 def _shirt(
-    pattern: str, collar: str = "round", *, clutter: bool = False, shaded: bool = False
+    pattern: str,
+    collar: str = "round",
+    *,
+    clutter: bool = False,
+    shaded: bool = False,
+    full_pattern: bool = False,
+    trim: RGB | None = WHITE,
 ) -> Image.Image:
     size = (128, 128)
     alpha = Image.new("L", size)
@@ -51,13 +59,24 @@ def _shirt(
     fabric = Image.new("RGB", size, RED)
     draw = ImageDraw.Draw(fabric)
     if pattern in ("stripes", "pinstripes"):
-        width = 3 if pattern == "pinstripes" else 9
-        for x in (35, 54, 73, 92):
-            draw.rectangle((x, 25, x + width - 1, 127), fill=BLUE)
+        if full_pattern:
+            width, starts = (
+                (3, range(0, 128, 10)) if pattern == "pinstripes" else (7, range(-3, 128, 14))
+            )
+        else:
+            width, starts = (3 if pattern == "pinstripes" else 9), (35, 54, 73, 92)
+        for x in starts:
+            draw.rectangle((x, 0 if full_pattern else 25, x + width - 1, 127), fill=BLUE)
     elif pattern in ("hoops", "thin-hoops"):
-        width = 4 if pattern == "thin-hoops" else 11
-        for y in (39, 61, 83, 105):
-            draw.rectangle((29, y, 99, y + width - 1), fill=BLUE)
+        if full_pattern:
+            width, starts = (
+                (3, range(3, 128, 8)) if pattern == "thin-hoops" else (11, range(3, 128, 22))
+            )
+        else:
+            width, starts = (4 if pattern == "thin-hoops" else 11), (39, 61, 83, 105)
+        x0, x1 = (0, 127) if full_pattern else (29, 99)
+        for y in starts:
+            draw.rectangle((x0, y, x1, y + width - 1), fill=BLUE)
     elif pattern == "centre-stripe":
         draw.rectangle((55, 24, 73, 127), fill=BLUE)
     elif pattern == "band":
@@ -67,7 +86,7 @@ def _shirt(
     elif pattern == "chevron":
         draw.line((29, 45, 64, 81, 99, 45), fill=BLUE, width=12)
     elif pattern == "two-tone":
-        draw.rectangle((64, 24, 99, 127), fill=BLUE)
+        draw.rectangle((64, 0, 127, 127) if full_pattern else (64, 24, 99, 127), fill=BLUE)
     elif pattern == "checks":
         for y in range(26, 128, 16):
             for x in range(29, 100, 16):
@@ -78,14 +97,15 @@ def _shirt(
     elif pattern == "sleeves":
         draw.polygon([(0, 0), (38, 0), (48, 24), (29, 48), (29, 64), (0, 64)], fill=BLUE)
         draw.polygon([(128, 0), (90, 0), (80, 24), (99, 48), (99, 64), (128, 64)], fill=BLUE)
-    if collar == "v":
-        draw.line((48, 0, 64, 22, 80, 0), fill=WHITE, width=7)
-    elif collar == "polo":
-        draw.arc((45, -16, 83, 22), 0, 180, fill=WHITE, width=7)
-        draw.polygon([(45, 7), (61, 18), (52, 33), (43, 16)], fill=WHITE)
-        draw.polygon([(83, 7), (67, 18), (76, 33), (85, 16)], fill=WHITE)
-    else:
-        draw.arc((45, -16, 83, 23), 0, 180, fill=WHITE, width=7)
+    if trim is not None:
+        if collar == "v":
+            draw.line((48, 0, 64, 22, 80, 0), fill=trim, width=7)
+        elif collar == "polo":
+            draw.arc((45, -16, 83, 22), 0, 180, fill=trim, width=7)
+            draw.polygon([(45, 7), (61, 18), (52, 33), (43, 16)], fill=trim)
+            draw.polygon([(83, 7), (67, 18), (76, 33), (85, 16)], fill=trim)
+        else:
+            draw.arc((45, -16, 83, 23), 0, 180, fill=trim, width=7)
     if clutter:
         draw.rectangle((38, 51, 49, 62), fill=(10, 220, 50))
         if pattern in {"band", "centre-stripe"}:
@@ -145,14 +165,78 @@ def test_patterns(tmp_path: Path, pattern: str, antialiased: bool) -> None:
 
 
 @pytest.mark.parametrize("collar", ["round", "v", "polo"])
-def test_collar(tmp_path: Path, collar: str) -> None:
+@pytest.mark.parametrize("pattern,trim", [("plain", WHITE), ("stripes", BLUE), ("hoops", BLUE)])
+def test_collar(tmp_path: Path, collar: str, pattern: str, trim: RGB) -> None:
     path = tmp_path / "shirt.png"
-    _shirt("plain", collar).save(path)
+    _shirt(pattern, collar, full_pattern=True, trim=trim).save(path)
     result = extract_pack_shirt(path)
     assert result is not None
+    assert result.pattern == pattern
     assert result.collar_shape == collar
-    assert result.collar_rgb is not None
-    assert colour_name(result.collar_rgb) == "white"
+    assert result.collar_rgb == trim
+    assert colour_name(result.collar_rgb) == ("white" if pattern == "plain" else "blue")
+
+
+def _assert_red_and_blue(result: PackShirt) -> None:
+    colours = (result.body_rgb, *result.pattern_rgbs)
+    assert sorted(colour_name(rgb) for rgb in colours) == ["blue", "red"]
+
+
+@pytest.mark.parametrize(
+    "pattern,full_pattern", [("stripes", True), ("two-tone", True), ("hoops", False)]
+)
+@pytest.mark.parametrize("collar", ["round", "v"])
+@pytest.mark.parametrize("antialiased", [False, True])
+def test_pattern_at_self_coloured_neck(
+    tmp_path: Path, pattern: str, full_pattern: bool, collar: str, antialiased: bool
+) -> None:
+    path = tmp_path / "shirt.png"
+    shirt = _shirt(pattern, collar, full_pattern=full_pattern, trim=None)
+    if antialiased:
+        shirt = _antialiased(shirt)
+    shirt.save(path)
+    result = extract_pack_shirt(path)
+    assert result is not None
+    assert result.pattern == pattern
+    assert result.collar_shape == collar
+    assert result.collar_rgb is None
+    _assert_red_and_blue(result)
+
+
+@pytest.mark.parametrize("pattern", ["stripes", "pinstripes", "hoops", "thin-hoops"])
+@pytest.mark.parametrize("antialiased", [False, True])
+def test_pattern_across_shoulders(tmp_path: Path, pattern: str, antialiased: bool) -> None:
+    path = tmp_path / "shirt.png"
+    shirt = _shirt(pattern, full_pattern=True)
+    if antialiased:
+        shirt = _antialiased(shirt)
+    shirt.save(path)
+    result = extract_pack_shirt(path)
+    assert result is not None
+    assert result.pattern == pattern
+    _assert_red_and_blue(result)
+    assert result.accent_rgb is None
+    assert result.shoulder_stripes is False
+    assert result.collar_shape == "round"
+    assert result.collar_rgb is not None and colour_name(result.collar_rgb) == "white"
+
+
+@pytest.mark.parametrize(
+    "pattern,collar",
+    [("stripes", "round"), ("pinstripes", "v"), ("thin-hoops", "polo"), ("centre-stripe", "v")],
+)
+def test_shaded_pattern_and_trim(tmp_path: Path, pattern: str, collar: str) -> None:
+    path = tmp_path / "shirt.png"
+    shirt = _shirt(pattern, collar, full_pattern=True, clutter=True, shaded=True)
+    _antialiased(shirt).save(path)
+    result = extract_pack_shirt(path)
+    assert result is not None
+    assert result.pattern == pattern
+    _assert_red_and_blue(result)
+    assert result.collar_shape == collar
+    assert result.collar_rgb is not None and colour_name(result.collar_rgb) == "white"
+    assert result.accent_rgb is None
+    assert result.shoulder_stripes is False
 
 
 @pytest.mark.parametrize(
@@ -226,22 +310,22 @@ def test_invalid_images(tmp_path: Path, kind: str) -> None:
     assert extract_pack_shirt(path) is None
 
 
-def test_shoulder_stripes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("pattern,accent", [("plain", BLUE), ("hoops", WHITE)])
+def test_shoulder_stripes(tmp_path: Path, pattern: str, accent: RGB) -> None:
     path = tmp_path / "shirt.png"
-    shirt = _shirt("plain")
+    shirt = _shirt(pattern, full_pattern=True)
     alpha = shirt.getchannel("A")
     draw = ImageDraw.Draw(shirt)
     for y in (12, 18, 24):
-        draw.rectangle((27, y, 41, y + 2), fill=BLUE)
-        draw.rectangle((86, y, 100, y + 2), fill=BLUE)
+        draw.rectangle((27, y, 41, y + 2), fill=accent)
+        draw.rectangle((86, y, 100, y + 2), fill=accent)
     shirt.putalpha(alpha)
     shirt.save(path)
     result = extract_pack_shirt(path)
     assert result is not None
-    assert result.pattern == "plain"
+    assert result.pattern == pattern
     assert result.shoulder_stripes
-    assert result.accent_rgb is not None
-    assert colour_name(result.accent_rgb) == "blue"
+    assert result.accent_rgb == accent
 
 
 @pytest.mark.parametrize(
@@ -401,6 +485,16 @@ def test_png_integrity_and_animation(tmp_path: Path) -> None:
     shirt.save(path, save_all=True, append_images=[_shirt("stripes")], duration=100, loop=0)
     assert extract_pack_shirt(path) is None
     shirt.convert("RGB").save(path, format="JPEG")
+    assert extract_pack_shirt(path) is None
+
+
+def test_empty_iccp_after_idat(tmp_path: Path) -> None:
+    path = tmp_path / "shirt.png"
+    _shirt("plain").save(path)
+    png = path.read_bytes()
+    # A valid CRC passes verify(), but Pillow parses this chunk during load_end().
+    empty_profile = struct.pack(">I4sI", 0, b"iCCP", zlib.crc32(b"iCCP"))
+    path.write_bytes(png[:-12] + empty_profile + png[-12:])
     assert extract_pack_shirt(path) is None
 
 
