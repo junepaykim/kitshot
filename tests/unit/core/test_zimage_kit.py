@@ -67,7 +67,9 @@ def test_every_fm_pattern_has_shirt_and_keeper_projection(style: int) -> None:
     words = kit_clothes_sentence(keeper)
     assert "long-sleeved" in words and "goalkeeper match jersey" in words
     assert "bright white" in words and "crimson" in words
-    assert directional_kit(keeper) == (home.game_pattern == "sash" or style in (28, 43))
+    assert directional_kit(keeper) == (
+        home.game_pattern == "sash" or style in (17, 18, 26, 27, 28, 42, 43)
+    )
     if 3 in SHIRT_STYLES[style][1]:
         assert "midnight navy" in words
 
