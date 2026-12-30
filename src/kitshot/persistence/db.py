@@ -11,11 +11,12 @@ import sqlite3
 import struct
 import time
 from collections.abc import Callable
-from contextlib import closing, nullcontext, suppress
+from contextlib import ExitStack, closing, nullcontext, suppress
 from dataclasses import dataclass
-from pathlib import Path, PurePath, PureWindowsPath
+from pathlib import Path, PurePath
 from typing import Any
 
+from kitshot.persistence.db_backup import backup_locked, sqlite_file_uri
 from kitshot.persistence.media_repairs import MEDIA_ID_REPAIRS
 from kitshot.persistence.publication import mark_pending
 from kitshot.persistence.schema_v43 import CREATE_SCHEMA, CREATE_VERSION
@@ -644,31 +645,53 @@ def _check_version(version: int) -> None:
         )
     if version != 0 and version < MIN_SUPPORTED_VERSION:
         raise RuntimeError(
-            f"database schema {version} is older than the minimum supported version ({MIN_SUPPORTED_VERSION})"
+            f"database schema {version} is older than the minimum supported version ({MIN_SUPPORTED_VERSION}). "
+            "See README.md for database recovery."
         )
 
 
-def migrate(conn: sqlite3.Connection) -> int:
-    """Apply pending migrations, each in its own transaction. Returns the new version.
+def _execute_migration(conn: sqlite3.Connection, script: str) -> None:
+    # executescript implicitly commits an existing transaction. Split using SQLite's
+    # parser so trigger bodies and quoted semicolons stay in the same statement.
+    statement = ""
+    for character in script:
+        statement += character
+        if character == ";" and sqlite3.complete_statement(statement):
+            conn.execute(statement)
+            statement = ""
+    if statement.strip():
+        conn.execute(statement)
 
-    It reads the version first and does not lock it: `connect` holds `migration_lock` for a
-    database that other connections may be opening at the same time."""
+
+def migrate(conn: sqlite3.Connection) -> int:
+    """Apply numbered transactions, taking a verified backup before the first mutation."""
     version = _supported_version(conn)
-    if version == 0:
-        try:
-            conn.executescript(
-                f"BEGIN IMMEDIATE;\n{CREATE_SCHEMA}\nPRAGMA user_version = {CREATE_VERSION};\nCOMMIT;"
-            )
-        except BaseException:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
-        version = CREATE_VERSION
-    for number in range(version + 1, LATEST_VERSION + 1):
-        upgrade = UPGRADES[number]
-        script = upgrade(conn) if callable(upgrade) else upgrade
-        conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {number};\nCOMMIT;")
-    return schema_version(conn)
+    if version == LATEST_VERSION:
+        return version
+    filename = conn.execute("PRAGMA database_list").fetchone()[2]
+    # Keep the historical numbered commit boundaries for interrupted upgrades.
+    # connect serializes competing Kitshot openers with the migration file lock.
+    # The SQLite write reservation excludes external writers during the snapshot
+    # and first migration. Users must stop older apps before upgrading.
+    first = True
+    while version < LATEST_VERSION:
+        with transaction(conn):
+            version = _supported_version(conn)
+            if version == LATEST_VERSION:
+                break
+            if first and filename and version:
+                backup_locked(conn, Path(filename), version)
+            first = False
+            if version == 0:
+                number, script = CREATE_VERSION, CREATE_SCHEMA
+            else:
+                number = version + 1
+                upgrade = UPGRADES[number]
+                script = upgrade(conn) if callable(upgrade) else upgrade
+            _execute_migration(conn, script)
+            conn.execute(f"PRAGMA user_version = {number}")
+        version = number
+    return version
 
 
 # Rename or convert settings at every connect without raising the schema version: older
@@ -943,7 +966,10 @@ def check_database_path(path: Path, fm_user_dir: Path | None, *other_outputs: Pa
         fm_user_dir, path.parent, path, migration_lock(path), *sidecars(path), *other_outputs
     )
     if path.is_symlink():  # SQLite may use the resolved DB name for its sidecars.
-        require_outside_fm(fm_user_dir, *sidecars(path.resolve()))
+        resolved = path.resolve()
+        require_outside_fm(
+            fm_user_dir, resolved.parent, migration_lock(resolved), *sidecars(resolved)
+        )
 
 
 def _file_signature(path: Path) -> tuple[int, ...] | None:
@@ -1027,18 +1053,7 @@ def _wal_page_one(path: Path) -> bytes | None:
 
 
 def _immutable_uri(path: PurePath) -> str:
-    if isinstance(path, PureWindowsPath):
-        name = str(path)
-        if name.startswith("\\\\?\\"):
-            tail = name[4:]
-            if tail[:4].upper() == "UNC\\":
-                tail = "\\\\" + tail[4:]
-            path = PureWindowsPath(tail)
-    uri = path.as_uri()
-    # SQLite requires an empty URI authority, even for Windows UNC paths.
-    if not uri.startswith("file:///"):
-        uri = "file:////" + uri.removeprefix("file://")
-    return uri + "?mode=ro&immutable=1"
+    return sqlite_file_uri(path, "mode=ro&immutable=1")
 
 
 def _preflight(path: Path, busy_timeout_ms: int) -> int:
@@ -1087,14 +1102,15 @@ def connect(path: Path | str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connect
     on_disk = str(path) != ":memory:"
     lock = nullcontext()
     if on_disk:
-        path = Path(path)
+        path = Path(path).resolve()
         version = _preflight(path, busy_timeout_ms)
         if version < LATEST_VERSION:
             lock = file_lock(migration_lock(path))
 
     conn = None
     try:
-        with lock:
+        with ExitStack() as stack:
+            stack.enter_context(lock)
             if on_disk and version < LATEST_VERSION:
                 # A different opener may have migrated or created this file while
                 # we waited. Recheck before opening it for writes.
@@ -1103,11 +1119,24 @@ def connect(path: Path | str, *, busy_timeout_ms: int = 5000) -> sqlite3.Connect
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
-            _supported_version(conn)
+            effective = _supported_version(conn)
+            if (
+                on_disk
+                and version == LATEST_VERSION
+                and (
+                    effective < LATEST_VERSION
+                    or conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal"
+                )
+            ):
+                # A rollback-journal migration can commit its last schema step before
+                # switching to WAL. Serialize the mode change with that opener too.
+                stack.enter_context(file_lock(migration_lock(path)))
+                _supported_version(conn)
             if on_disk:
                 conn.execute(f"PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES}")
-                conn.execute("PRAGMA journal_mode = WAL")
             migrate(conn)
+            if on_disk:
+                conn.execute("PRAGMA journal_mode = WAL")
         if _unapplied_media_repairs(conn):
             with transaction(conn):
                 _repair_media_ids(conn)

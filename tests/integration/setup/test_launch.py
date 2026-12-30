@@ -749,3 +749,75 @@ def test_launch_rechecks_legacy_plan_after_confirmation(
         assert (
             "Review the compact model terms" if drift == "compact" else "changed"
         ) in out.getvalue()
+
+
+def test_recovery_command_uses_configured_database_without_migrating(
+    config_file, tmp_path, monkeypatch
+):
+    import sqlite3
+    from contextlib import closing
+
+    from fixtures.db.v18 import install_v18, populate_v18
+
+    from kitshot.persistence import db
+
+    monkeypatch.setattr(db, "MIN_SUPPORTED_VERSION", 40)
+    path = tmp_path / "data" / "facegen.db"
+    path.parent.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        install_v18(conn)
+        populate_v18(conn)
+    out = io.StringIO()
+    args = ["--config", str(config_file), "recovery-backup", "--standard"]
+    assert main(args, out=out) == 0, out.getvalue()
+    saved = list(path.parent.glob("facegen.db.before-v18-*/facegen.db"))
+    assert len(saved) == 1
+    assert str(saved[0]) in out.getvalue()
+    for file in (path, saved[0]):
+        with closing(sqlite3.connect(file)) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone() == (18,)
+            assert conn.execute("SELECT name FROM players").fetchone() == ("Fixture Player",)
+
+
+@pytest.mark.parametrize("command", ["launch", "status", "worker"])
+def test_launch_blocks_startup_on_failed_migration_backup(
+    config_file, tmp_path, monkeypatch, command
+):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from fixtures.db import bridge
+    from fixtures.db.v18 import install_v18
+
+    from kitshot.persistence import db_backup
+    from kitshot.setup import operations as setup_operations
+
+    path = tmp_path / "data" / "facegen.db"
+    path.parent.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        install_v18(conn)
+    bridge.convert(path, 40)
+    monkeypatch.setattr(setup_operations, "prepare_native", lambda **kwargs: 0)
+
+    def fail(*args):
+        raise db_backup.BackupError("synthetic backup failure")
+
+    monkeypatch.setattr(db_backup, "verify_copy", fail)
+    out = io.StringIO()
+    assert main(["--config", str(config_file), command], out=out) == 2
+    if command == "worker":
+        exit_event = json.loads(out.getvalue())
+        assert exit_event["type"] == "exit"
+        assert exit_event["reason"] == "configuration"
+    assert "synthetic backup failure" in out.getvalue()
+    assert "README.md" in out.getvalue()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (40,)
+
+
+def test_recovery_command_does_not_create_a_missing_database(config_file, tmp_path):
+    out = io.StringIO()
+    assert main(["--config", str(config_file), "recovery-backup", "--standard"], out=out) == 2
+    assert "database does not exist" in out.getvalue()
+    assert not (tmp_path / "data").exists()
