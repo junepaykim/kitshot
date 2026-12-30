@@ -38,6 +38,7 @@ def portrait_prompt(
     strength: int | None = None,
     nation: int | None = None,
     body: BodyThresholds = DEFAULT_BODY,
+    resolved_appearance: zimage_prompt.ResolvedAppearance | None = None,
 ) -> Prompt | None:
     """Serialize a sheet and its composition. Sentence prompts and men's age tags need an age."""
     spec = IMAGE_MODELS[model] if isinstance(model, str) else model
@@ -61,6 +62,7 @@ def portrait_prompt(
             strength=strength,
             nation=nation,
             body=body,
+            resolved_appearance=resolved_appearance,
         )
     if gender == MAN:
         if man is None:

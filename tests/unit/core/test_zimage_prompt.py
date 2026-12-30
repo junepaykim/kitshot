@@ -3,6 +3,7 @@
 from dataclasses import replace
 from hashlib import sha256
 from itertools import product
+from unittest.mock import Mock
 
 import pytest
 
@@ -61,6 +62,22 @@ def test_identity_first_and_redraw_anatomy(palette, male):
             for term in ("football", "soccer player", "softbox", "broadcast", "catchlights")
         )
     assert len(set(prompts)) > 1
+
+
+@pytest.mark.parametrize("male", [False, True])
+def test_resolved_appearance_can_be_reused_without_reselecting(monkeypatch, male):
+    sheet = sample_sheet("narrative", 31, 1, palette_mode="faithful", nation=135)
+    man = sample_man_sheet("narrative", 31, 1, palette_mode="faithful") if male else None
+    expected = _prompt(sheet, man, face_realism="realistic")
+    resolve = Mock(wraps=zimage_prompt.portrait_anatomy)
+    monkeypatch.setattr(zimage_prompt, "portrait_anatomy", resolve)
+    appearance = zimage_prompt.resolve_portrait_appearance(
+        man or sheet, sheet, age=27, face_realism="realistic", is_player=True
+    )
+    assert _prompt(sheet, man, face_realism="realistic", resolved_appearance=appearance) == expected
+    resolve.assert_called_once()
+    with pytest.raises(TypeError):
+        appearance.anatomy.axes["brows"] = "invented"
 
 
 def test_body_thresholds_and_bans_reach_narrative():

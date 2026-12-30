@@ -694,8 +694,19 @@ def _prepare_studio(
         (man if gender == "man" else sheet) if studio.appearance_prompt is None else None
     )
     style = replace(settings.style, face_realism=job.portrait_face_realism(settings.style))
-    realism = manager_prompt.automatic_face_realism(
-        automatic_subject, IMAGE_MODELS[model_key], style.face_realism
+    resolved = (
+        zimage_prompt.resolve_studio_appearance(
+            automatic_subject, job.age, style.face_realism, nation=job.nation
+        )
+        if model_key == "zimage_turbo" and automatic_subject is not None
+        else None
+    )
+    realism = (
+        resolved.realism
+        if resolved is not None
+        else manager_prompt.automatic_face_realism(
+            automatic_subject, IMAGE_MODELS[model_key], style.face_realism
+        )
     )
     prompt = manager_prompt.assemble(
         style,
@@ -710,12 +721,9 @@ def _prepare_studio(
         image_version=version,
         nation=job.nation,
         my_club=settings.my_club if job.at_my_club else None,
+        resolved_appearance=resolved,
     )
-    anatomy = (
-        zimage_prompt.studio_anatomy(automatic_subject, job.age, realism, nation=job.nation)
-        if model_key == "zimage_turbo" and automatic_subject is not None
-        else None
-    )
+    anatomy = resolved.anatomy if resolved is not None else None
     return StudioPreview(
         version, setup, gender, defaults, appearance, outfit, prompt, model_key, realism, anatomy
     )
@@ -844,6 +852,21 @@ def prepare_portrait(
     )
     if style.framing == "face":
         setup = replace(setup, pose="")
+    subject = man if gender == "man" and man is not None else sheet
+    resolved = None
+    if model_key == "zimage_turbo" and wording is not None and job.age is not None:
+        resolved = zimage_prompt.resolve_portrait_appearance(
+            subject,
+            sheet,
+            age=job.age,
+            face_realism=face_realism,
+            is_player=not isinstance(setup.wear, Outfit),
+            height_cm=job.height_cm,
+            strength=job.strength,
+            banned_traits=my_club.banned_traits if my_club else (),
+            body=settings.body,
+            nation=job.nation,
+        )
     prompt = None
     if wording is not None:
         prompt = portrait_prompt(
@@ -865,29 +888,20 @@ def prepare_portrait(
             strength=job.strength,
             nation=job.nation,
             body=settings.body,
+            resolved_appearance=resolved,
         )
-    subject = man if gender == "man" and man is not None else sheet
     model = IMAGE_MODELS[model_key]
-    realism = resolve_face_realism(
-        subject.base_seed,
-        mode=face_realism,
-        appearance_schema=subject.appearance_schema,
-        photo=prompt is not None and model.photo and model.dialect == "sentences",
-    )
-    anatomy = None
-    if model_key == "zimage_turbo" and prompt is not None:
-        _, anatomy = zimage_prompt.portrait_anatomy(
-            subject,
-            sheet,
-            age=job.age,
-            realism=realism,
-            is_player=not isinstance(setup.wear, Outfit),
-            height_cm=job.height_cm,
-            strength=job.strength,
-            banned_traits=my_club.banned_traits if my_club else (),
-            body=settings.body,
-            nation=job.nation,
+    realism = (
+        resolved.realism
+        if resolved is not None
+        else resolve_face_realism(
+            subject.base_seed,
+            mode=face_realism,
+            appearance_schema=subject.appearance_schema,
+            photo=prompt is not None and model.photo and model.dialect == "sentences",
         )
+    )
+    anatomy = resolved.anatomy if resolved is not None else None
     return _PreparedPortrait(
         version,
         wording,
