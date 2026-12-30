@@ -16,7 +16,7 @@ import sys
 import textwrap
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -461,7 +461,12 @@ def test_cutout_requires_separate_download_and_batch_actions(tmp_path: Path) -> 
     env.client.post("/settings/cutout/batch", data=batch)
     env.client.post("/settings/cutout/download", data={"confirm": "no"})
     assert not download.models and env.one("SELECT COUNT(*) FROM image_masks") == 0
-    env.client.post("/settings/cutout/download", data={"confirm": "download"})
+    approval = re.search(r'name="cutout_download_token" value="([0-9a-f]{64})"', page)
+    assert approval is not None
+    env.client.post(
+        "/settings/cutout/download",
+        data={"confirm": "download", "cutout_download_token": approval[1]},
+    )
     assert download.models == [masks.MODEL]
     assert "Downloading" in env.client.get("/settings/cutout/status").text
     ready = True
@@ -483,6 +488,69 @@ def test_cutout_requires_separate_download_and_batch_actions(tmp_path: Path) -> 
     # The 건조폼 card uses the same masks.
     env.client.post("/settings/save", data={"picture.background": "gunzo"})
     assert 'formaction="/settings/cutout/batch"' in env.client.get("/settings/basic").text
+
+
+@pytest.mark.parametrize("drift", ["destination", "missing", "catalog", "space", "before_start"])
+def test_cutout_download_rechecks_rendered_proposal(tmp_path: Path, drift: str) -> None:
+    from kitshot.setup.model_download import DownloadPlanChanged
+
+    download = Download()
+    current = ModelsStatus(
+        masks.MODEL, tmp_path / "A", files_for(masks.MODEL), files_for(masks.MODEL), 10**12
+    )
+
+    def model_status(key: str) -> ModelsStatus:
+        if key == masks.MODEL:
+            return current
+        return ModelsStatus(key, tmp_path / "A", files_for(key), files_for(key), 10**12)
+
+    env = make_env(tmp_path, models_status=model_status, download=download)
+    env.client.post("/settings/save", data={"picture.background": "cutout"})
+    page = env.client.get("/settings/basic").text
+    assert str(current.cache) in page and current.files[0].label in page
+    match = re.search(r'name="cutout_download_token" value="([0-9a-f]{64})"', page)
+    assert match is not None
+    approval = {"confirm": "download", "cutout_download_token": match[1]}
+    before = env.settings()
+    original_start = download.start_approved
+    if drift == "destination":
+        current = replace(current, cache=tmp_path / "B")
+    elif drift == "missing":
+        current = replace(current, missing=())
+    elif drift == "catalog":
+        files = (replace(current.files[0], size=current.files[0].size + 1),)
+        current = replace(current, files=files, missing=files)
+    elif drift == "space":
+        current = replace(current, free_bytes=0)
+    else:
+        from unittest.mock import Mock
+
+        download.start_approved = Mock(side_effect=DownloadPlanChanged("cache changed"))
+    response = env.client.post("/settings/cutout/download", data=approval)
+    assert response.status_code == 303
+    assert "Review them and confirm again" in env.follow(response)
+    assert download.started == 0 and env.settings() == before
+    if drift == "missing":
+        assert (
+            'formaction="/settings/cutout/download"' not in env.client.get("/settings/basic").text
+        )
+        return
+    download.start_approved = original_start
+    current = replace(current, free_bytes=10**12)
+    match = re.search(
+        r'name="cutout_download_token" value="([0-9a-f]{64})"',
+        env.client.get("/settings/cutout/status").text,
+    )
+    assert match is not None
+    approval["cutout_download_token"] = match[1]
+    assert "Downloading the models" in env.follow(
+        env.client.post("/settings/cutout/download", data=approval)
+    )
+    assert "running already" in env.follow(
+        env.client.post("/settings/cutout/download", data=approval)
+    )
+    assert download.plans == [current]
+    assert env.settings() == before
 
 
 def test_only_the_selected_models_files_are_offered(tmp_path: Path) -> None:

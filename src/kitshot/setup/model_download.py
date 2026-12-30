@@ -172,6 +172,10 @@ def run_child(
                 return 1
     todo = missing(files, cache.has)
     total = total_size(todo)
+    cutout = files == files_for(CUTOUT_MODEL)
+    if cutout and approved_manifest is None:
+        send({"type": "error", "message": "confirm the background removal download first"})
+        return 1
     compact = any(f.filename.endswith("/manifest.json") for f in files)
     if compact and approved_manifest is None:
         send({"type": "error", "message": "confirm the compact model download first"})
@@ -180,7 +184,7 @@ def run_child(
         from kitshot.setup.models import SPACE_MARGIN, free_space
 
         accepted = {manifest_id(cache.root, todo, required=files)}
-        if not compact:
+        if not compact and not cutout:
             accepted.add(manifest_id(cache.root, todo))
         if approved_manifest not in accepted:
             send(
@@ -223,7 +227,10 @@ def run_child(
         left = _missing_after_download(cache, files)
         # A Hub reference change can make a previously cached file disappear during a fetch.
         approved = set(todo)
-        retry = [f for f in left if f in approved]
+        # The pinned cutout transfer needs fresh consent if its single fetch did not complete.
+        retry = (
+            [] if cutout and approved_manifest is not None else [f for f in left if f in approved]
+        )
         if retry:
             retry_fetch = hf_fetch if fetch is None else fetch
             for f in retry:
@@ -316,6 +323,8 @@ class ModelDownload:
 
     def start(self, model: str) -> bool:
         """Start a single-model transfer for legacy callers that obtain consent separately."""
+        if model == CUTOUT_MODEL:
+            raise DownloadPlanChanged("confirm the background removal download first")
         return self._start((model,))
 
     def start_approved(
@@ -345,7 +354,7 @@ class ModelDownload:
         *,
         full_manifest: bool = False,
     ) -> bool:
-        from kitshot.setup.models import hub_cache_root
+        from kitshot.setup.models import HubCache, hub_cache_root, status
 
         _validate_model_keys(keys)  # refuse invalid keys before starting a process
         with self.idle_guard() as idle:
@@ -363,6 +372,15 @@ class ModelDownload:
                 if hub_cache_root(env).absolute() != root:
                     raise DownloadPlanChanged("the model cache changed; check the download again")
                 env["HF_HUB_CACHE"] = str(root)
+                if keys == (CUTOUT_MODEL,):
+                    current = status(CUTOUT_MODEL, HubCache(root))
+                    if current.files != snapshot.files or current.missing != snapshot.missing:
+                        raise DownloadPlanChanged(
+                            "the cutout files changed; check the download again"
+                        )
+                    if not current.ready and not current.enough_space:
+                        raise DownloadPlanChanged("not enough free space; check the download again")
+                    full_manifest = True
                 compact = any(f.filename.endswith("/manifest.json") for f in snapshot.files)
                 manifest = manifest_id(
                     root,
