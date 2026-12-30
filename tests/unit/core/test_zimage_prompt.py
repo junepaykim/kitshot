@@ -11,14 +11,16 @@ from kitshot.core import zimage_prompt
 from kitshot.core.body import BodyThresholds
 from kitshot.core.face_structure import resolve_face_realism
 from kitshot.core.hair_catalog import BASE_CUTS
-from kitshot.core.kit_values import Kit
+from kitshot.core.kit_values import GameShirt, Kit, game_home_kit, game_kits
 from kitshot.core.man_traits import LOOKS, sample_man_sheet
 from kitshot.core.settings_values import MyClubSettings, StyleSettings
-from kitshot.core.shoot import DEFAULT_BACKDROP, ResolvedShot
+from kitshot.core.shoot import DEFAULT_BACKDROP, KitLook, ResolvedShot
+from kitshot.core.style import portrait_prompt
 from kitshot.core.swatch import _SWATCH_BY_ID, expanded_hair_shade
 from kitshot.core.traits import effective_palette_mode, sample_sheet
 from kitshot.core.wardrobe import dress
 from kitshot.core.zimage_anatomy import derive_female_look, select_editorial_lighting
+from kitshot.core.zimage_kit import directional_kit, jacket_sentence, kit_shades, shirt_sentence
 
 
 def _prompt(sheet, man=None, **kwargs):
@@ -31,6 +33,143 @@ def _prompt(sheet, man=None, **kwargs):
         "backdrop": DEFAULT_BACKDROP,
     }
     return zimage_prompt.portrait_prompt("man" if man else "woman", **(defaults | kwargs))
+
+
+WHITE = (255, 255, 255)
+RED = (200, 16, 46)
+NAVY = (15, 30, 75)
+
+
+@pytest.mark.parametrize(
+    "style,geometry,directional",
+    [
+        (17, "single wide vertical bright white stripe panel on the viewer's right", True),
+        (18, "single wide vertical bright white stripe panel on the viewer's left", True),
+        (26, "bright white raglan sleeve on the viewer's left", True),
+        (27, "bright white raglan sleeve on the viewer's right", True),
+        (34, "bright white shoulder yoke across the upper chest", False),
+        (40, "two thin chest chevrons, an upper bright white V and a lower midnight navy V", False),
+        (42, "midnight navy side stripe on the viewer's left and a bright white side stripe", True),
+        (50, "bright white shoulder yoke and matching sleeves", False),
+        (
+            52,
+            "two broad chest chevrons, an upper midnight navy V and a lower bright white V",
+            False,
+        ),
+        (54, "narrow horizontal bright white band above a solid midnight navy lower body", False),
+        (55, "paired fine vertical bright white pinstripes running down the front", False),
+    ],
+)
+def test_new_game_template_prompts(style, geometry, directional):
+    source = GameShirt(style, (WHITE, RED, NAVY))
+    kits = game_kits(source, source)
+    sheet = sample_sheet("synthetic kit", 31, 1)
+    for kit in (kits.home, kits.goalkeeper):
+        sentence = shirt_sentence(kit)
+        assert geometry in sentence
+        assert directional_kit(kit) is directional
+        assert "crimson" in sentence and "midnight navy" in sentence
+        if style == 42:
+            assert "on the viewer's right, and crimson sleeves with matching split edge" in sentence
+        if style == 50:
+            assert "midnight navy horizontal divider stripe" in sentence
+        prompt = _prompt(sheet, wear=kit)
+        assert prompt.negative == ""
+        assert "fully clothed" in prompt.positive and "athlete" in prompt.positive
+        assert len(prompt.positive.split()) < 300
+        assert not any(
+            term in prompt.positive.lower()
+            for term in (
+                "football",
+                "soccer player",
+                "sponsor",
+                "nike",
+                "adidas",
+                "sleeveless",
+                "bare chest",
+                "shirtless",
+                "cropped top",
+            )
+        )
+        if kit.goalkeeper:
+            assert (
+                "long-sleeved" in prompt.positive and "goalkeeper match jersey" in prompt.positive
+            )
+
+
+@pytest.mark.parametrize(
+    "style,placement,collar",
+    [
+        (1, "subtle trim details", "midnight navy"),
+        (10, "side panels", None),
+        (25, "thin shoulder stripes", "midnight navy"),
+        (35, "V-insert below the neck", "midnight navy"),
+        (36, "shoulder-seam piping", None),
+    ],
+)
+def test_plain_game_accent_and_collar(style, placement, collar):
+    kit = game_home_kit(GameShirt(style, (WHITE, RED, NAVY)))
+    assert kit_shades(kit) == ("plain", ["crimson"], collar)
+    words = shirt_sentence(kit)
+    assert f"bright white {placement}" in words
+    assert "subtle bright white piping" in jacket_sentence(kit)
+    assert not directional_kit(kit)
+    if collar:
+        assert f"ribbed crew neck trimmed in {collar}" in words
+    else:
+        assert "crimson ribbed crew neck" in words and "midnight navy" not in words
+    prompt = _prompt(sample_sheet("synthetic kit", 31, 1), wear=kit)
+    assert "fully clothed" in prompt.positive and "athlete" in prompt.positive
+    assert prompt.negative == ""
+    assert not any(
+        term in prompt.positive.lower()
+        for term in ("football", "soccer player", "sponsor", "nike", "adidas", "shirtless")
+    )
+    assert len(prompt.positive.split()) < 300
+
+
+@pytest.mark.parametrize("style", [1, 25])
+def test_plain_collar_falls_back_to_accent(style):
+    kit = game_home_kit(GameShirt(style, (WHITE, RED, RED)))
+    assert kit_shades(kit) == ("plain", ["crimson"], "bright white")
+    assert "ribbed crew neck trimmed in bright white" in shirt_sentence(kit)
+
+
+def test_new_template_preserves_distinct_rgb_shades_and_slot_order():
+    # Both blues occupy the same broad colour bucket, but remain distinct textile shades.
+    kit = game_home_kit(GameShirt(40, ((20, 40, 130), (20, 70, 180), WHITE)))
+    assert kit.shirt == ("blue", "white")
+    assert "royal blue athletic match jersey" in shirt_sentence(kit)
+    assert "upper midnight navy V and a lower bright white V" in shirt_sentence(kit)
+    # Slot 1 can coincide with the body without moving slot 3 into the upper chevron.
+    kit = game_home_kit(GameShirt(40, (RED, RED, NAVY)))
+    assert "upper crimson V and a lower midnight navy V" in shirt_sentence(kit)
+
+
+@pytest.mark.parametrize("style", [17, 18, 26, 27, 34, 40, 42, 50, 52, 54, 55])
+@pytest.mark.parametrize("model", ["realvis", "animagine"])
+@pytest.mark.parametrize("male", [False, True])
+def test_legacy_models_preserve_unmapped_game_template_prompt(style, model, male):
+    sheet = sample_sheet("synthetic kit", 31, 1)
+    man = sample_man_sheet("synthetic kit", 31, 1) if male else None
+    kwargs = {
+        "sheet": sheet,
+        "man": man,
+        "wording": "W08",
+        "age": 27,
+        "pose": "",
+        "backdrop": DEFAULT_BACKDROP,
+    }
+    for look in (None, "open jacket", "long sleeves"):
+        actual = game_home_kit(GameShirt(style, (WHITE, RED, NAVY)))
+        legacy = game_home_kit(GameShirt(0, (WHITE, RED, NAVY)))
+        if look is not None:
+            actual = KitLook(actual, look, "armband")
+            legacy = KitLook(legacy, look, "armband")
+        gender = "man" if male else "woman"
+        assert portrait_prompt(model, gender, wear=actual, **kwargs) == portrait_prompt(
+            model, gender, wear=legacy, **kwargs
+        )
 
 
 @pytest.mark.parametrize("palette", [None, "free"])

@@ -8,9 +8,12 @@ from kitshot.core.kit_values import (
     HELD_PROPS,
     PATTERNS,
     SHIRT_STYLES,
+    GameShirt,
     Kit,
     colour_name,
     fine_shade_name,
+    game_collar_slot,
+    game_plain_accent,
     join_and,
 )
 from kitshot.core.man_prompt import OUTFIT_SENTENCES, prop_sentence
@@ -20,6 +23,11 @@ from kitshot.core.wardrobe import AGENT_ROLES, Outfit, accent_colour
 
 def _a(phrase: str) -> str:
     return f"{'an' if phrase[:1].lower() in 'aeiou' else 'a'} {phrase}"
+
+
+def _slot_shade(source: GameShirt, slot: int) -> str:
+    rgb = source.colours[slot - 1]
+    return fine_shade_name(rgb, colour_name(rgb))
 
 
 def kit_shades(kit: Kit) -> tuple[str, list[str], str | None]:
@@ -33,25 +41,16 @@ def kit_shades(kit: Kit) -> tuple[str, list[str], str | None]:
         )
 
     pattern, slots = SHIRT_STYLES.get(source.style, ("mixed", (1,)))
-    shades = [fine_shade_name(source.colours[1], kit.shirt[0])]
-    pattern_shades = [
-        fine_shade_name(source.colours[slot - 1], colour_name(source.colours[slot - 1]))
-        for slot in slots
-    ]
-    distinct = list(dict.fromkeys([*shades, *pattern_shades]))
-    trim = fine_shade_name(None, kit.trim) if kit.trim else None
-    if pattern == "plain":
-        if len(distinct) > 1:
-            trim = distinct[1]
-    else:
+    body = _slot_shade(source, 2)
+    shades = [body]
+    distinct = list(dict.fromkeys([body, *(_slot_shade(source, slot) for slot in slots)]))
+    collar_slot = game_collar_slot(source)
+    collar = _slot_shade(source, collar_slot) if collar_slot is not None else None
+    trim = collar if collar != body else None
+    if pattern != "plain":
         shades = distinct[: PATTERNS[pattern][1]]
         if len(shades) == 1:
             pattern = "plain"
-    # The spare third slot supplies keeper trim in the approved patterned kit projection.
-    if kit.goalkeeper and 3 not in slots:
-        third = fine_shade_name(source.colours[2], colour_name(source.colours[2]))
-        if trim is None and third not in shades:
-            trim = third
     return pattern, shades, trim
 
 
@@ -59,7 +58,7 @@ def directional_kit(kit: Kit) -> bool:
     """Whether mirroring would reverse an asymmetric match-shirt design."""
     pattern = kit.game_pattern or kit.pattern
     return pattern == "sash" or (
-        pattern == "two-tone" and kit.game_shirt is not None and kit.game_shirt.style in (28, 43)
+        kit.game_shirt is not None and kit.game_shirt.style in (17, 18, 26, 27, 28, 42, 43)
     )
 
 
@@ -99,6 +98,45 @@ def _crest_clause() -> str:
     )
 
 
+def _template_geometry(source: GameShirt, sleeves: str) -> str | None:
+    """Describe verified placements using the original slots, even when shades repeat."""
+    first, body, third = (_slot_shade(source, slot) for slot in (1, 2, 3))
+    match source.style:
+        case 17 | 18:
+            side = "right" if source.style == 17 else "left"
+            return f"with a single wide vertical {first} stripe panel on the viewer's {side}"
+        case 26 | 27:
+            side = "left" if source.style == 26 else "right"
+            other = "right" if side == "left" else "left"
+            length = "long " if sleeves == "long-sleeved" else ""
+            return (
+                f"with a single contrasting {first} {length}raglan sleeve on the viewer's {side}"
+                f" and a {body} sleeve on the viewer's {other}"
+            )
+        case 34:
+            return f"with a solid {first} shoulder yoke across the upper chest"
+        case 40:
+            return f"with two thin chest chevrons, an upper {first} V and a lower {third} V"
+        case 42:
+            return (
+                f"with a {third} side stripe on the viewer's left and a {first} side stripe"
+                f" on the viewer's right, and {body} sleeves with matching split edge detailing"
+            )
+        case 50:
+            return (
+                f"with a {first} shoulder yoke and matching sleeves, separated from the"
+                f" {body} torso by a thin {third} horizontal divider stripe"
+            )
+        case 52:
+            return f"with two broad chest chevrons, an upper {third} V and a lower {first} V"
+        case 54:
+            return f"with a narrow horizontal {first} band above a solid {third} lower body"
+        case 55:
+            return f"with paired fine vertical {first} pinstripes running down the front"
+        case _:
+            return None
+
+
 def shirt_sentence(
     kit: Kit,
     *,
@@ -112,6 +150,41 @@ def shirt_sentence(
     fabric = "in breathable textured technical knit fabric"
     cuff = "sleeve cuffs"
 
+    source = kit.game_shirt
+    geometry = (
+        _template_geometry(source, sleeves) if source is not None and pattern != "plain" else None
+    )
+    if geometry:
+        base = f"{_a(f'{sleeves} {shades[0]} {garment}')} {fabric} {geometry}"
+    else:
+        base = _pattern_sentence(kit, pattern, shades, sleeves, garment, fabric)
+
+    accent = game_plain_accent(source) if source is not None else None
+    if accent:
+        placement, shade = accent
+        base += f" with {shade} {placement}"
+
+    if source is not None and game_collar_slot(source) is not None and trim:
+        neckline = f", featuring a {collar_style} trimmed in {trim} and finished {cuff}"
+    elif source is not None and source.style in (10, 36):
+        neckline = f", featuring a {shades[0]} {collar_style} and finished {cuff}"
+    elif pattern == "sleeves":
+        neckline = (
+            f", featuring a {collar_style} trimmed in {trim}"
+            if trim
+            else f", featuring a neat {collar_style}"
+        )
+    elif trim:
+        neckline = f", featuring a {collar_style} and {cuff} trimmed in {trim}"
+    else:
+        neckline = f", featuring a neat {collar_style} and finished {cuff}"
+    crest = _crest_clause() if with_crest else ""
+    return f"{base}{neckline}{crest}"
+
+
+def _pattern_sentence(
+    kit: Kit, pattern: str, shades: list[str], sleeves: str, garment: str, fabric: str
+) -> str:
     match pattern:
         case "plain":
             base = f"{_a(f'{sleeves} {shades[0]} {garment}')} {fabric}"
@@ -181,18 +254,7 @@ def shirt_sentence(
                 "athletic seam panelling"
             )
 
-    if pattern == "sleeves":
-        neckline = (
-            f", featuring a {collar_style} trimmed in {trim}"
-            if trim
-            else f", featuring a neat {collar_style}"
-        )
-    elif trim:
-        neckline = f", featuring a {collar_style} and {cuff} trimmed in {trim}"
-    else:
-        neckline = f", featuring a neat {collar_style} and finished {cuff}"
-    crest = _crest_clause() if with_crest else ""
-    return f"{base}{neckline}{crest}"
+    return base
 
 
 def jacket_sentence(
@@ -212,8 +274,10 @@ def jacket_sentence(
     else:
         body = f"{opener} {join_and(shades)} matte technical warm-up track jacket"
     collar = "fastened up to a high funnel collar" if high_collar else "with a neat stand collar"
-    if trim:
-        collar += f" and subtle {trim} piping"
+    accent = game_plain_accent(kit.game_shirt) if kit.game_shirt is not None else None
+    piping = accent[1] if accent else trim
+    if piping:
+        collar += f" and subtle {piping} piping"
     crest = _crest_clause() if with_crest and not open_front else ""
     return f"{body} {collar}{crest}"
 
@@ -366,8 +430,11 @@ def _club_colours(home: Kit) -> dict[str, str]:
                 if colour_name(rgb) == accent:
                     accent_shade = fine_shade_name(rgb, accent)
                     break
-    elif accent == home.trim and trim:
-        accent_shade = trim
+    elif accent == home.trim:
+        if home.game_shirt is not None:
+            accent_shade = _slot_shade(home.game_shirt, 1)
+        elif trim:
+            accent_shade = trim
     return {"club": shades[0], "accent": accent_shade}
 
 
