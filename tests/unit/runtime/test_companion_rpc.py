@@ -112,3 +112,16 @@ def test_reply_and_disconnect_race_settles_once():
             error = future.exception(timeout=0)
             assert error is None or isinstance(error, CompanionDisconnected)
             assert callbacks == [future]
+
+
+def test_unencodable_request_disconnects_and_logs_original_error(caplog):
+    from kitshot.platform.pipes import encode
+
+    requests = Requests(encode, "session")
+    pending = requests.request("poll")
+    invalid = requests.request("poll", payload=object())
+    for future in (pending, invalid):
+        assert isinstance(future.exception(timeout=0), CompanionDisconnected)
+    assert any(
+        record.exc_info and isinstance(record.exc_info[1], TypeError) for record in caplog.records
+    )
