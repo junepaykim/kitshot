@@ -1,5 +1,7 @@
 """Pipeline selection of a picture's clothes, pose and backdrop across roles and framings."""
 
+import hashlib
+import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -864,11 +866,87 @@ def test_zimage_keeper_game_shirt_direction_disables_mirroring(
     assert prepared.render_context(settings, job)["mirrored"] is not directional
 
 
+# Recorded from the original preparation before sharing the selection. These hashes
+# cover both prompt strings, the sheet seed and image version, and the entire
+# render context (including requested/effective values and substitutions).
+_REGIONAL_PREPARATION_FREEZE = {
+    ("man", None, 135): "4bd5e6f6285cb9f31965444e4014201f095a3675621b802eb7f76346585113c9",
+    ("man", None, 140): "2ce9d7435f387ef4f5cfac6a662dff74d21bbc5bae5f0ffdf0461fb168585de7",
+    ("woman", None, 135): "25d8676a0f4dce15523245ddacce8a370fe80cdc3ea7304c0ab64b3af85a3f69",
+    ("woman", None, 140): "7f6ba84fe232c34f8b93b22a6382c431d2c6ab73c2d749888f289f88637a6f67",
+    ("man", "coach", 135): "4ed25d07c9600766e6fde8d31aa674f915d29264cd90deb0c3c3b1aae3f4ce24",
+    ("man", "coach", 140): "efea9fbdca57299961c8de0af4c063b9629a951b3376bb6c717571429856928c",
+    ("woman", "coach", 135): "9241ca0db92c32cb3902d67d722d3258bb87e401879e0d87012fa58eafc0bf64",
+    ("woman", "coach", 140): "a4fe5c5863c8f6b0c83051355498ca744011530507b7b703a5a6f2575267e2e6",
+    (
+        "man",
+        HUMAN_MANAGER_JOB,
+        135,
+    ): "8a5469bc47546f821fe7fde812fb471ff8256782e6560397148b1a05a4d285ae",
+    (
+        "man",
+        HUMAN_MANAGER_JOB,
+        140,
+    ): "541ee67e943e814434bce6528689f9b719bdb17d9b95d7511ec33e8e790b1170",
+    (
+        "woman",
+        HUMAN_MANAGER_JOB,
+        135,
+    ): "9723a19ba42eb350b2ff46227b9629cd67624b6e5e2b3f1f77128d40ba2864e3",
+    (
+        "woman",
+        HUMAN_MANAGER_JOB,
+        140,
+    ): "dc75f19716a71920e38bed1b2a94dd0994350f74a4e3ca45ed6aa627d1984494",
+}
+_EXCEPTION_PREPARATION_FREEZE = {
+    ("man", "legacy_player"): "734969c40387085692d02fcb7528fffbf61a521227fca3e72501e92eabbbe0fb",
+    ("woman", "legacy_player"): "26384ead8f07ec9d8ce01e0c1ebdcbede912c9790156693baf9e033c9030ee11",
+    ("man", "legacy_staff"): "5223dc143666b6b334a9e479d2c25512c451a30e01751928b5397f0eac89b979",
+    ("woman", "legacy_staff"): "e4f4e24059da2a8bb701f9d4a8949a543a5faff277fd4a317afce795d2fc98b2",
+    ("man", "legacy_studio"): "ba40ddf4bb13c08017a44dc3389f429a40fafa954b508975345c73388db45c29",
+    ("woman", "legacy_studio"): "1794620a4805485e8ab5af707703a67f56d6fdedc9276f62de3b054ad632dd48",
+    ("man", "missing_player"): "d22f1e2f2bc35ff7f2239ba4d20332960ee230cd8503c771a219c1477a02a88b",
+    ("woman", "missing_player"): "3b3b3d6e141c67ffafa91a0eb7e05423b3b80f85e06906a0957260b9425cb69f",
+    ("man", "missing_studio"): "26f44197d97ec92b3a2678dec6da7e9f7a750497e31db5d89540e5ad92846b9a",
+    ("woman", "missing_studio"): "11922b6066e80e3c95027ba528355a9a71b90901da6b03820e40f36f13468e11",
+    ("man", "authored_studio"): "94b738e380eb8e61d4eb9f339bdfcbdc6ba6a542bf1a5948b0bb37dbab14db1f",
+    (
+        "woman",
+        "authored_studio",
+    ): "f9ff296fdc4028d2f87e5fa4b05813d40ebec6d6c82f2e8e78d87cd2ac833e2e",
+}
+
+
+def _preparation_digest(prepared, settings, job):
+    return hashlib.sha256(
+        json.dumps(
+            [
+                prepared.prompt.positive if prepared.prompt else None,
+                prepared.prompt.negative if prepared.prompt else None,
+                prepared.sheet.base_seed,
+                prepared.version,
+                prepared.render_context(settings, job),
+            ],
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode()
+    ).hexdigest()
+
+
+def _anatomy_spies(monkeypatch):
+    portrait = Mock(wraps=portrait_setup.zimage_prompt.portrait_anatomy)
+    studio = Mock(wraps=portrait_setup.zimage_prompt.studio_anatomy)
+    monkeypatch.setattr(portrait_setup.zimage_prompt, "portrait_anatomy", portrait)
+    monkeypatch.setattr(portrait_setup.zimage_prompt, "studio_anatomy", studio)
+    return portrait, studio
+
+
 @pytest.mark.parametrize("look,nation", [("east asian", 135), ("southeast asian", 140)])
 @pytest.mark.parametrize("gender", ["man", "woman"])
 @pytest.mark.parametrize("staff_job", [None, "coach", HUMAN_MANAGER_JOB])
 def test_zimage_regional_render_structure(
-    conn, settings, tmp_path, look, nation, gender, staff_job
+    conn, settings, tmp_path, monkeypatch, look, nation, gender, staff_job
 ):
     sheet = sample_sheet("regional", 31, 1, palette_mode="faithful", nation=765, fm_skin_tone=5)
     man = replace(sample_man_sheet("regional", 31, 1, palette_mode="faithful"), look=look)
@@ -900,8 +978,17 @@ def test_zimage_regional_render_structure(
         admitted_model="zimage_turbo",
         admitted_face_realism="realistic",
     )
+    portrait, studio = _anatomy_spies(monkeypatch)
+    narrative = Mock(wraps=portrait_setup.zimage_prompt._face_and_hair)
+    realism = Mock(wraps=portrait_setup.zimage_prompt.resolve_face_realism)
+    monkeypatch.setattr(portrait_setup.zimage_prompt, "_face_and_hair", narrative)
+    monkeypatch.setattr(portrait_setup.zimage_prompt, "resolve_face_realism", realism)
     prepared = prepare_portrait(
         settings, KITS, CAREER, ImageStore(conn, tmp_path, CAREER), job, sheet, man, gender
+    )
+    assert (
+        _preparation_digest(prepared, settings, job)
+        == _REGIONAL_PREPARATION_FREEZE[gender, staff_job, nation]
     )
     structure = prepared.render_context(settings, job)["effective"]["face_structure"]
     assert structure["brows"] in (
@@ -912,6 +999,16 @@ def test_zimage_regional_render_structure(
         **prepared.zimage_anatomy.axes,
         "words": portrait_setup.zimage_prompt.join_oxford(prepared.zimage_anatomy.cues),
     }
+    narrative.assert_called_once()
+    realism.assert_called_once()
+    assert narrative.call_args.args[2] is prepared.realism
+    assert narrative.call_args.args[3] is prepared.zimage_anatomy
+    if staff_job == HUMAN_MANAGER_JOB:
+        studio.assert_called_once()
+        portrait.assert_not_called()
+    else:
+        portrait.assert_called_once()
+        studio.assert_not_called()
     assert not any(
         term in structure["words"]
         for term in (
@@ -924,7 +1021,9 @@ def test_zimage_regional_render_structure(
     )
 
 
-def test_zimage_render_structure_uses_stored_companion_nation(conn, settings, tmp_path):
+def test_zimage_render_structure_uses_stored_companion_nation(
+    conn, settings, tmp_path, monkeypatch
+):
     nation = 135
     sheet = sample_sheet("regional", 31, 1, palette_mode="faithful", nation=nation, fm_skin_tone=5)
     seed = next(
@@ -956,9 +1055,16 @@ def test_zimage_render_structure_uses_stored_companion_nation(conn, settings, tm
         admitted_model="zimage_turbo",
         admitted_face_realism="realistic",
     )
+    portrait, studio = _anatomy_spies(monkeypatch)
     prepared = prepare_portrait(
         settings, KITS, CAREER, ImageStore(conn, tmp_path, CAREER), job, sheet, None, "woman"
     )
+    assert (
+        _preparation_digest(prepared, settings, job)
+        == "71dd6e9af2f49a2b660fadf1859ee47d64178d4cca9aadf924bd6adad4a5f059"
+    )
+    portrait.assert_called_once()
+    studio.assert_not_called()
     structure = prepared.render_context(settings, job)["effective"]["face_structure"]
     assert "East Asian" in prepared.prompt.positive
     assert structure["words"] in prepared.prompt.positive
@@ -968,3 +1074,69 @@ def test_zimage_render_structure_uses_stored_companion_nation(conn, settings, tm
         "words": portrait_setup.zimage_prompt.join_oxford(prepared.zimage_anatomy.cues),
     }
     assert "fully clothed" in prepared.prompt.positive
+
+
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "legacy_player",
+        "legacy_staff",
+        "legacy_studio",
+        "missing_player",
+        "missing_studio",
+        "authored_studio",
+    ],
+)
+def test_zimage_preparation_exceptions(conn, settings, tmp_path, monkeypatch, gender, case):
+    job = replace(
+        JOB,
+        age=None if case.startswith("missing") else 45,
+        staff=not case.endswith("player"),
+        staff_job=HUMAN_MANAGER_JOB
+        if case.endswith("studio")
+        else "coach"
+        if case.endswith("staff")
+        else None,
+        admitted_model="zimage_turbo",
+        admitted_face_realism="realistic",
+    )
+    legacy = case.startswith("legacy")
+    sheet = SHEET if legacy else sample_sheet("club", 7, 1, palette_mode="faithful", nation=135)
+    man = MAN if legacy else sample_man_sheet("club", 7, 1, palette_mode="faithful", nation=135)
+    studio = (
+        StudioSettings(gender=gender, appearance_prompt="small freckles", outfit_prompt="navy coat")
+        if case == "authored_studio"
+        else None
+    )
+    portrait, studio_anatomy = _anatomy_spies(monkeypatch)
+    prepared = prepare_portrait(
+        settings,
+        KITS,
+        CAREER,
+        ImageStore(conn, tmp_path, CAREER),
+        job,
+        sheet,
+        man,
+        gender,
+        studio=studio,
+    )
+    assert (
+        _preparation_digest(prepared, settings, job) == _EXCEPTION_PREPARATION_FREEZE[gender, case]
+    )
+    if case in {"authored_studio", "missing_player"}:
+        portrait.assert_not_called()
+        studio_anatomy.assert_not_called()
+        assert prepared.zimage_anatomy is None
+        if case == "authored_studio":
+            assert "small freckles" in prepared.prompt.positive
+            assert "facial features include" not in prepared.prompt.positive
+            assert "face_structure" not in prepared.render_context(settings, job)["effective"]
+        else:
+            assert prepared.prompt is None
+    elif case.endswith("studio"):
+        studio_anatomy.assert_called_once()
+        portrait.assert_not_called()
+    else:
+        portrait.assert_called_once()
+        studio_anatomy.assert_not_called()

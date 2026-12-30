@@ -283,6 +283,7 @@ def assemble(
     image_version: int = 1,
     nation: int | None = None,
     my_club: MyClubSettings | None = None,
+    resolved_appearance: zimage_prompt.ResolvedAppearance | None = None,
 ) -> prompt.Prompt:
     """Assemble the editor fields, using realism only for an automatic appearance."""
     if gender not in GENDERS:
@@ -302,6 +303,7 @@ def assemble(
             image_version=image_version,
             nation=nation,
             my_club=my_club,
+            resolved_appearance=resolved_appearance,
         )
     return _assemble_legacy(
         style,

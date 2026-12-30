@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from types import MappingProxyType
 
 from kitshot.core import man_prompt, man_traits, woman_photo
 from kitshot.core.body import DEFAULT_BODY, BodyThresholds
@@ -62,6 +63,21 @@ from kitshot.core.zimage_kit import (
 )
 
 PROMPT_RECIPE = "zimage_v2"
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedAppearance:
+    """One Z-Image appearance choice shared by prompt text and render provenance."""
+
+    realism: FaceRealism
+    body: BodyResolution
+    anatomy: AnatomySelection
+    look: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "anatomy", replace(self.anatomy, axes=MappingProxyType(dict(self.anatomy.axes)))
+        )
 
 
 def _cohesive_hair_sentence(
@@ -327,6 +343,7 @@ def portrait_anatomy(
     banned_traits: Collection[str] = (),
     body: BodyThresholds = DEFAULT_BODY,
     nation: int | None = None,
+    look: str | None = None,
 ) -> tuple[BodyResolution, AnatomySelection]:
     resolution = resolve_zimage_body(
         base_seed=subject.base_seed,
@@ -346,7 +363,7 @@ def portrait_anatomy(
         age=age,
         realism=realism,
         body_resolution=resolution,
-        look=_regional_look(subject, nation),
+        look=look if look is not None else _regional_look(subject, nation),
     )
 
 
@@ -356,13 +373,14 @@ def studio_anatomy(
     realism: FaceRealism,
     *,
     nation: int | None = None,
+    look: str | None = None,
 ) -> AnatomySelection:
     return resolve_identity(
         subject,
         age=age,
         realism=realism,
         body_resolution=BodyResolution("average", "average", "", "neutral"),
-        look=_regional_look(subject, nation),
+        look=look if look is not None else _regional_look(subject, nation),
     )
 
 
@@ -376,6 +394,62 @@ def _regional_look(subject: CharacterSheet | ManSheet, nation: int | None) -> st
         nation,
         skin_step=subject.skin_step,
         palette_mode=effective_palette_mode(subject),
+    )
+
+
+def resolve_portrait_appearance(
+    subject: CharacterSheet | ManSheet,
+    sheet: CharacterSheet,
+    *,
+    age: int,
+    face_realism: str,
+    is_player: bool,
+    height_cm: int | None = None,
+    strength: int | None = None,
+    banned_traits: Collection[str] = (),
+    body: BodyThresholds = DEFAULT_BODY,
+    nation: int | None = None,
+) -> ResolvedAppearance:
+    realism = resolve_face_realism(
+        subject.base_seed,
+        mode=face_realism,
+        appearance_schema=subject.appearance_schema,
+        photo=True,
+    )
+    look = _regional_look(subject, nation)
+    resolution, anatomy = portrait_anatomy(
+        subject,
+        sheet,
+        age=age,
+        realism=realism,
+        is_player=is_player,
+        height_cm=height_cm,
+        strength=strength,
+        banned_traits=banned_traits,
+        body=body,
+        nation=nation,
+        look=look,
+    )
+    return ResolvedAppearance(realism, resolution, anatomy, look)
+
+
+def resolve_studio_appearance(
+    subject: CharacterSheet | ManSheet,
+    age: int | None,
+    face_realism: str,
+    *,
+    nation: int | None = None,
+) -> ResolvedAppearance:
+    realism = resolve_face_realism(
+        subject.base_seed,
+        mode=face_realism,
+        appearance_schema=subject.appearance_schema,
+        photo=True,
+    )
+    look = _regional_look(subject, nation)
+    anatomy = studio_anatomy(subject, age, realism, nation=nation, look=look)
+    return ResolvedAppearance(
+        realism, BodyResolution("average", "average", "", "neutral"), anatomy, look
     )
 
 
@@ -473,6 +547,7 @@ def portrait_prompt(
     strength: int | None = None,
     nation: int | None = None,
     body: BodyThresholds = DEFAULT_BODY,
+    resolved_appearance: ResolvedAppearance | None = None,
 ) -> Prompt | None:
     if gender == MAN and man is None:
         raise ValueError("a picture of a man needs his sheet")
@@ -486,17 +561,11 @@ def portrait_prompt(
     pronoun, poss = ("He", "His") if male else ("She", "Her")
     banned = my_club.banned_traits if my_club else ()
     staff = isinstance(wear, Outfit)
-    realism = resolve_face_realism(
-        subject.base_seed,
-        mode=face_realism,
-        appearance_schema=subject.appearance_schema,
-        photo=True,
-    )
-    resolution, anatomy = portrait_anatomy(
+    resolved = resolved_appearance or resolve_portrait_appearance(
         subject,
         sheet,
         age=age,
-        realism=realism,
+        face_realism=face_realism,
         is_player=not staff,
         height_cm=height_cm,
         strength=strength,
@@ -504,6 +573,7 @@ def portrait_prompt(
         body=body,
         nation=nation,
     )
+    realism, resolution, anatomy = resolved.realism, resolved.body, resolved.anatomy
     shot = resolved_pose(
         pose,
         shot,
@@ -536,7 +606,7 @@ def portrait_prompt(
                 resolution.opener_phrase,
                 documentary_descriptor(realism, male=male, age=age),
                 skin_prefix,
-                man_traits.LOOKS[_regional_look(subject, nation)].words,
+                man_traits.LOOKS[resolved.look].words,
                 "male" if male else "",
                 role,
             ),
@@ -608,6 +678,7 @@ def assemble_manager(
     image_version: int = 1,
     nation: int | None = None,
     my_club: MyClubSettings | None = None,
+    resolved_appearance: ResolvedAppearance | None = None,
 ) -> Prompt:
     if gender not in (MAN, WOMAN):
         raise ValueError(f"no gender called {gender!r}")
@@ -629,16 +700,16 @@ def assemble_manager(
         hair = ""
         _, light = select_editorial_lighting(0, 1, role="manager")
     else:
-        realism = resolve_face_realism(
-            seed, mode=style.face_realism, appearance_schema=subject.appearance_schema, photo=True
+        resolved = resolved_appearance or resolve_studio_appearance(
+            subject, age, style.face_realism, nation=nation
         )
-        anatomy = studio_anatomy(subject, age, realism, nation=nation)
+        realism, anatomy = resolved.realism, resolved.anatomy
         descriptors = " ".join(
             filter(
                 None,
                 (
                     documentary_descriptor(realism, male=male, age=age),
-                    man_traits.LOOKS[_regional_look(subject, nation)].words,
+                    man_traits.LOOKS[resolved.look].words,
                     role,
                 ),
             )
