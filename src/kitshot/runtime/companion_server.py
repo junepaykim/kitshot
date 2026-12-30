@@ -173,7 +173,7 @@ def serve_companion(
     db_path: Path, defaults_path: Path | None, commands: Iterable[str], out: TextIO
 ) -> None:
     from kitshot.persistence.settings import load_paths, load_settings
-    from kitshot.pipeline.reclassification import reconcile_facepacks, reconcile_human_managers
+    from kitshot.pipeline.reclassification import reconcile_stored_selections
     from kitshot.runtime.companion import Companion
 
     link = PipeLink(out)
@@ -204,8 +204,7 @@ def serve_companion(
             with db.transaction(conn):
                 masks.recover(conn)
                 settings = load_settings(conn, defaults_path)
-                reconcile_human_managers(conn, settings)
-                reconcile_facepacks(conn, settings)
+                reconcile_stored_selections(conn, settings)
 
         def log(message: str, level: str = "info") -> None:
             link.send({"type": "cpu-log", "session": session, "message": message, "level": level})
