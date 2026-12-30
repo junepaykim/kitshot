@@ -591,6 +591,15 @@ def reconcile_facepacks(conn: sqlite3.Connection, settings: Settings) -> bool:
     return False
 
 
+def reconcile_stored_selections(conn: sqlite3.Connection, settings: Settings) -> None:
+    """Repair stored manager selections, then reconcile photo coverage and pack intent.
+
+    The caller owns the write transaction and supplies its current settings.
+    """
+    reconcile_human_managers(conn, settings)
+    reconcile_facepacks(conn, settings)
+
+
 def reclassify(
     conn: sqlite3.Connection, career_id: int, settings: Settings, *, dry_run: bool = False
 ) -> PlanResult:

@@ -2836,3 +2836,120 @@ time.sleep(30)
             child.close(timeout=1)
     assert child.process.returncode is not None
     assert not child._reader.is_alive() and not child._sender.is_alive()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_companion_initialization_reconciliation_transaction(world, monkeypatch, fail):
+    from io import StringIO
+
+    from kitshot.core.records import HUMAN_MANAGER_JOB
+    from kitshot.persistence import settings as persisted_settings
+    from kitshot.pipeline import reclassification
+    from kitshot.runtime import companion_server
+
+    worker, config, _ = world
+    conn = worker.conn
+    manager_uid = NEWGEN + 1
+    stale_uid = NEWGEN + 2
+    mask_job = next(job for job in worker.runnable(JobFilter()) if job.unique_id == NEWGEN + 3)
+    worker.run_job(mask_job, publish=False)
+    image_id, master = conn.execute(
+        "SELECT id,master_path FROM images WHERE unique_id=? AND is_current=1",
+        (mask_job.unique_id,),
+    ).fetchone()
+    with db.transaction(conn):
+        masks.enqueue_new(conn, image_id, master)
+        conn.execute("UPDATE image_masks SET status='running' WHERE image_id=?", (image_id,))
+    conn.execute(
+        "UPDATE players SET is_staff=1, staff_job=? WHERE unique_id=?",
+        (HUMAN_MANAGER_JOB, manager_uid),
+    )
+    conn.execute("DELETE FROM jobs WHERE unique_id=?", (manager_uid,))
+    conn.execute("UPDATE jobs SET status='running' WHERE unique_id=?", (stale_uid,))
+    publication.mark_pending(conn)
+    set_overrides(conn, {"staff.include_human_manager": True}, config)
+    calls = []
+    recover = masks.recover
+    manager = reclassification.reconcile_human_managers
+    packs = reclassification.reconcile_facepacks
+    baseline = []
+    load = persisted_settings.load_settings
+
+    def read_settings(connection=None, defaults_path=None):
+        settings = load(connection, defaults_path)
+        if connection is not None and connection.in_transaction:
+            calls.append(("settings", connection, settings))
+        return settings
+
+    monkeypatch.setattr(persisted_settings, "load_settings", read_settings)
+
+    def recover_masks(connection):
+        assert connection.in_transaction
+        assert (
+            connection.execute(
+                "SELECT status FROM jobs WHERE unique_id=?", (stale_uid,)
+            ).fetchone()[0]
+            == "queued"
+        )
+        baseline.extend(connection.iterdump())
+        calls.append(("masks", connection))
+        recover(connection)
+        assert tuple(
+            connection.execute(
+                "SELECT status,revision FROM image_masks WHERE image_id=?", (image_id,)
+            ).fetchone()
+        ) == ("queued", 1)
+
+    def managers(connection, settings):
+        assert connection.in_transaction and calls[-2] == ("masks", connection)
+        assert calls[-1][0] == "settings"
+        assert calls[-1][1] is connection and calls[-1][2] is settings
+        assert settings.staff.include_human_manager
+        calls.append(("manager", connection, settings))
+        manager(connection, settings)
+
+    def facepacks(connection, settings):
+        assert connection.in_transaction and calls[-1][0] == "manager"
+        assert calls[-1][1] is connection and calls[-1][2] is settings
+        calls.append("packs")
+        packs(connection, settings)
+        if fail:
+            raise RuntimeError("injected reconciliation failure")
+
+    monkeypatch.setattr(masks, "recover", recover_masks)
+    monkeypatch.setattr(reclassification, "reconcile_human_managers", managers)
+    monkeypatch.setattr(reclassification, "reconcile_facepacks", facepacks)
+    monkeypatch.setenv(companion_server.SESSION_ENV, "synthetic")
+    # Supply EOF without starting the orphan watchdog when intentionally failing startup.
+    if fail:
+        monkeypatch.setattr(
+            companion_server,
+            "_read_cpu_requests",
+            lambda commands, inbox, stopped, session: inbox.put(None),
+        )
+    output = StringIO()
+    if fail:
+        with pytest.raises(RuntimeError, match="injected reconciliation failure"):
+            companion_server.serve_companion(worker.settings.paths.db_path, config, [], output)
+        assert list(conn.iterdump()) == baseline
+    else:
+        companion_server.serve_companion(worker.settings.paths.db_path, config, [], output)
+        assert (
+            conn.execute("SELECT status FROM jobs WHERE unique_id=?", (manager_uid,)).fetchone()[0]
+            == "queued"
+        )
+        assert json.loads(output.getvalue().splitlines()[-1])["type"] == "drained"
+    assert [calls[0][0], calls[1][0], calls[2][0], calls[3]] == [
+        "masks",
+        "settings",
+        "manager",
+        "packs",
+    ]
+    assert publication.pending(conn)
+    assert tuple(
+        conn.execute(
+            "SELECT status,revision FROM image_masks WHERE image_id=?", (image_id,)
+        ).fetchone()
+    ) == (("running", 0) if fail else ("queued", 1))
+    with db.transaction(conn):
+        assert conn.in_transaction

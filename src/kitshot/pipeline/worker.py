@@ -84,10 +84,7 @@ from kitshot.pipeline.portrait_setup import (
     setup_portrait,
 )
 from kitshot.pipeline.publish import PublishReport, publish_pack
-from kitshot.pipeline.reclassification import (
-    reconcile_facepacks,
-    reconcile_human_managers,
-)
+from kitshot.pipeline.reclassification import reconcile_stored_selections
 from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.memory import release_free_memory
 from kitshot.platform.pipes import wait_result
@@ -447,8 +444,7 @@ class Worker:
         stale = jobs.requeue_stale(self.conn)
         with transaction(self.conn):
             settings = self._read_settings() if self._read_settings else self.settings
-            reconcile_human_managers(self.conn, settings)
-            reconcile_facepacks(self.conn, settings)
+            reconcile_stored_selections(self.conn, settings)
         return stale
 
     def run(
