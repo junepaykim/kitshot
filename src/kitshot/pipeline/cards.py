@@ -6,8 +6,10 @@ photograph and use the checked draw crop or geometry derived from a verified mat
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import sqlite3
 import tomllib
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -15,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from kitshot.core.card import NEUTRAL, CardSpec, CardStyle, card_colours
 from kitshot.core.kit_values import KitError, KitTable
 from kitshot.datasource.kits import current_kits
+from kitshot.persistence import image_checks
 from kitshot.persistence.image_checks import json_record
 
 logger = logging.getLogger(__name__)
@@ -105,7 +108,11 @@ def _classic_crop(
         return None
     # The draw-level crop belongs to the automatic master (possibly mirrored/detailed).
     # Manual picks have their own geometry and must use matching publication or mask data.
-    drawn_crop = None if "-pick-" in master.stem else render.get("crop_box")
+    drawn_crop = (
+        None
+        if "-pick-" in master.stem and render.get("picked_master") != master.name
+        else render.get("crop_box")
+    )
     recipe = render.get("selected_appearance")
     published_crop = None
     if _matching_recipe(recipe, master):
@@ -126,6 +133,37 @@ def _classic_crop(
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         pass  # Unavailable/corrupt geometry inputs fall back to the renderer's safe crop.
     return None
+
+
+def selected_render(row: sqlite3.Row, *, check_field: str = "check_result") -> str | None:
+    """Use the picked base candidate's crop when the automatic master is not selected."""
+    render = image_checks.json_record(row["render"])
+    if render is None:
+        return row["render"]
+    recipe = render.get("selected_appearance")
+    if isinstance(recipe, dict) and (
+        recipe.get("master_path") != row["master_path"]
+        or recipe.get("seed") != row["seed"]
+        or recipe.get("selection_revision") != row["apply_seq"]
+    ):
+        render.pop("selected_appearance")
+    if row["master_path"] and "-pick-" in Path(row["master_path"]).name:
+        render["crop_box"] = None
+        check = image_checks.json_record(row[check_field]) or {}
+        chosen = check.get("selected", check.get("chosen"))
+        if isinstance(chosen, dict) and chosen.get("seed") == row["seed"]:
+            attempt, index = chosen.get("attempt"), chosen.get("index")
+            candidate = image_checks.candidate(check, attempt, index)
+            if (
+                candidate is not None
+                and image_checks.passed(candidate)
+                and candidate.get("seed") == row["seed"]
+                and Path(row["master_path"]).name
+                == f"v{row['version']:03d}-pick-a{attempt}c{index}.png"
+            ):
+                render["crop_box"] = candidate.get("crop_box")
+                render["picked_master"] = Path(row["master_path"]).name
+    return json.dumps(render)
 
 
 def card_spec(

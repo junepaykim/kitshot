@@ -27,7 +27,7 @@ from kitshot.core.classify import portrait_protection, whys_from_json
 from kitshot.core.kit_values import KitTable
 from kitshot.core.settings_values import MASKED_BACKGROUNDS
 from kitshot.persistence import image_checks, masks
-from kitshot.pipeline.cards import card_kits, card_spec
+from kitshot.pipeline.cards import card_kits, card_spec, selected_render
 from kitshot.pipeline.pack_encoding import card_bytes, published_bytes, published_pictures
 from kitshot.pipeline.pack_files import _guard
 
@@ -308,7 +308,7 @@ def _plan(
                 r["person_club"],
                 kits,
                 published_background=r["published_background"],
-                render=r["render"],
+                render=selected_render(r, check_field="accepted_check"),
                 master=master,
                 mask=mask,
             )

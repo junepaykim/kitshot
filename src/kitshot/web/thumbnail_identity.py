@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import sqlite3
 import stat
@@ -18,8 +17,8 @@ from typing import TYPE_CHECKING, Any
 from kitshot.core.card import GUNZO, CardSpec
 from kitshot.core.kit_values import KitTable
 from kitshot.core.settings_values import MASKED_BACKGROUNDS
-from kitshot.persistence import db, image_checks, masks
-from kitshot.pipeline.cards import card_kits, card_spec
+from kitshot.persistence import db, masks
+from kitshot.pipeline.cards import card_kits, card_spec, selected_render
 
 if TYPE_CHECKING:
     from kitshot.core.settings_values import Settings
@@ -111,36 +110,6 @@ def valid_card_mask(
         return True
     except (OSError, ValueError, Image.DecompressionBombError):
         return False
-
-
-def selected_render(row: sqlite3.Row) -> str | None:
-    """Use the picked base candidate's crop when the automatic master is not selected."""
-    render = image_checks.json_record(row["render"])
-    if render is None:
-        return row["render"]
-    recipe = render.get("selected_appearance")
-    if isinstance(recipe, dict) and (
-        recipe.get("master_path") != row["master_path"]
-        or recipe.get("seed") != row["seed"]
-        or recipe.get("selection_revision") != row["apply_seq"]
-    ):
-        render.pop("selected_appearance")
-    if "-pick-" in Path(row["master_path"]).name:
-        render["crop_box"] = None
-        check = image_checks.json_record(row["check_result"]) or {}
-        chosen = check.get("selected", check.get("chosen"))
-        if isinstance(chosen, dict) and chosen.get("seed") == row["seed"]:
-            attempt, index = chosen.get("attempt"), chosen.get("index")
-            candidate = image_checks.candidate(check, attempt, index)
-            if (
-                candidate is not None
-                and image_checks.passed(candidate)
-                and candidate.get("seed") == row["seed"]
-                and Path(row["master_path"]).name
-                == f"v{row['version']:03d}-pick-a{attempt}c{index}.png"
-            ):
-                render["crop_box"] = candidate.get("crop_box")
-    return json.dumps(render)
 
 
 def picture_card(
