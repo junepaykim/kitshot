@@ -54,3 +54,64 @@ Fix the implementation or raise the conflict.
   plus `windows_only`.
 - CPU encoding/quantization parity uses tiny random models and installed tensor
   libraries without pretrained weights. Report optional-library skips as unverified parity.
+
+### Focused WSL temporary storage (DEBT-043)
+
+Use disk by default, including for web tests alone. On WSL, a private tmpfs
+directory is optional for the twelve synthetic service cases selected below.
+With Jinja reuse off, the first three paired comparisons of the 59 combined cases
+(47 web and 12 service) showed time reductions of 40.3%, 30.4% and 29.5%.
+The service-only reductions were 61.3%, 60.1% and 58.1%. Web alone failed the
+within-mode spread criterion in one of the three comparisons. All phases matched.
+Peak sampled usage was under 43 MiB. These gains are specific to the measured
+host and are not guaranteed on other hosts. Recheck locally before extending this
+advice to other selections.
+
+Always keep `test_database_contention_during_claim_retries_the_same_job` and
+`test_generate_now_expires_during_old_career_ticket_wait` on disk because they
+exercise real locking.
+
+This Bash one-run example selects exactly the twelve measured service node IDs,
+checks for 512 MiB free on tmpfs and 1 GiB available RAM,
+falls back to disk and cleans up even on test failure. If neither temporary
+directory offers disk storage and tmpfs is unavailable, the example stops. Concurrent runs have
+separate directories but share capacity. Keep full gates, CI, locking, physical
+storage, recovery, backups and crash checks on disk.
+
+```bash
+(
+    root=
+    if [ -d /dev/shm ] && [ -w /dev/shm ] && [ -x /dev/shm ] &&
+        [ "$(stat -f -c %T /dev/shm)" = tmpfs ] &&
+        [ "$(df -Pk /dev/shm | awk 'NR == 2 {print $4}')" -ge 524288 ] &&
+        [ "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -ge 1048576 ]; then
+        root=$(mktemp -d /dev/shm/kitshot-focus.XXXXXXXX) || root=
+    fi
+    if [ -z "$root" ]; then
+        for disk in /tmp /var/tmp; do
+            fs=$(stat -f -c %T "$disk") || continue
+            case "$fs" in tmpfs|ramfs) continue ;; esac
+            root=$(mktemp -d "$disk/kitshot-focus.XXXXXXXX") && break
+        done
+        [ -n "$root" ] || exit 1
+    fi
+    trap 'status=$?; rm -rf -- "$root"; exit "$status"' EXIT
+    env -u KITSHOT_TEST_GPU -u KITSHOT_TEST_SAVE -u PYTEST_ADDOPTS -u PYTEST_PLUGINS \
+        TMPDIR="$root" TMP="$root" TEMP="$root" \
+        HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 \
+        uv run --no-sync pytest -p no:cacheprovider --basetemp "$root/pytest" \
+        tests/integration/runtime/test_service.py::test_{\
+empty_worker_poll_issues_no_portrait_or_thumbnail_io,\
+draws_my_club_first_publishes_and_goes_idle,\
+inline_outcomes_stay_indented_under_each_header,\
+waits_while_fm27_runs_and_generate_now_overrides,\
+generate_now_does_not_follow_a_newer_career,\
+a_threshold_change_requeues_and_a_new_face_is_drawn_next,\
+hand_picked_players_of_any_group_are_drawn,\
+pause_frees_the_gpu_and_resume_goes_on,\
+idle_offloads_tagger_and_the_next_job_reuses_it,\
+tagger_residency_can_be_disabled_before_the_next_job,\
+switching_renderers_releases_tagger_memory_during_reload,\
+an_error_pauses_the_worker_and_keeps_the_job}
+)
+```
