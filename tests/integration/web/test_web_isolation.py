@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -16,9 +17,11 @@ import pytest
 from factories import player, snapshot
 from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
+from jinja2 import Environment
 from PIL import Image
 from support.config import write_config
 from support.desktop import FakeSyncer, FakeWorker
+from support.template_cache import TemplateCodeCache
 from support.web import BASE, form_token
 
 from kitshot.persistence import db
@@ -256,6 +259,7 @@ def test_apps_keep_tokens_data_services_and_hardware_separate(tmp_path: Path) ->
                     current,
                     save_file="career.fm",
                 )
+                set_overrides(conn, {"display.language": ("en", "ko")[index]}, defaults_path=config)
             finally:
                 conn.close()
             masters = current.paths.data_dir / "masters"
@@ -281,6 +285,8 @@ def test_apps_keep_tokens_data_services_and_hardware_separate(tmp_path: Path) ->
         for index, client in enumerate(clients):
             client.headers["X-CSRF-Token"] = tokens[index]
             page = client.get("/players").text
+            language = ("en", "ko")[index]
+            assert f'<html lang="{language}"' in page
             assert ("First Player" in page) == (index == 0)
             assert ("Second Player" in page) == (index == 1)
             assert (
@@ -392,6 +398,110 @@ def test_installed_app_reads_updated_templates_and_static_hash_on_restart(
             assert new.template.filename == str(page)
             assert second.get("/static/app.js").text == "updated"
             assert first.get("/club").text == old.text
+
+
+class TestTemplateCodeReuse:
+    @pytest.fixture
+    def web_template_code_cache(self) -> TemplateCodeCache:
+        return TemplateCodeCache(max_entries=2)
+
+    def test_reuse_invalidation_and_cold_control(
+        self, tmp_path: Path, config_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kitshot.web import app, presentation
+
+        ctx = AppContext(load_settings(defaults_path=config_file).paths.db_path, config_file)
+        original = tmp_path / "original"
+        relocated = tmp_path / "relocated"
+        source = '{{ "<b>first</b>" }} {{ 1234|num }} {{ csrf_token }}'
+        for resources in (original, relocated):
+            (resources / "templates").mkdir(parents=True)
+            (resources / "static").mkdir()
+            (resources / "templates" / "club.html").write_text(source, encoding="utf-8")
+
+        compile_template = Environment.compile
+        compiled = Mock(side_effect=compile_template)
+
+        def tracked_compile(self, *args, **kwargs):
+            return compiled(self, *args, **kwargs)
+
+        monkeypatch.setattr(Environment, "compile", tracked_compile)
+        monkeypatch.setattr(app, "HERE", original)
+        monkeypatch.setattr(presentation, "HERE", original)
+        monkeypatch.setenv("KITSHOT_TEMPLATE_RELOAD", "1")
+        monkeypatch.setenv("KITSHOT_TEST_JINJA_CACHE", "1")
+
+        def check(client: TestClient, expected: str, filename: Path, compiles: int):
+            before = compiled.call_count
+            response = client.get("/club")
+            assert response.status_code == 200
+            token = response.template.environment.globals["csrf_token"]
+            assert response.text == f"{expected} {token}"
+            assert response.template.filename == str(filename)
+            assert compiled.call_count - before == compiles
+            return response.template
+
+        original_page = original / "templates" / "club.html"
+        escaped = "&lt;b&gt;first&lt;/b&gt; 1,234"
+        with (
+            TestClient(create_app(ctx), base_url=BASE) as first,
+            TestClient(create_app(ctx), base_url=BASE) as second,
+        ):
+            first_template = check(first, escaped, original_page, 1)
+            second_template = check(second, escaped, original_page, 0)
+            assert second_template.environment is not first_template.environment
+            assert second_template.globals["csrf_token"] != first_template.globals["csrf_token"]
+            assert check(first, escaped, original_page, 0) is first_template
+
+            create_templates = app.create_templates
+
+            def unescaped_templates():
+                templates = create_templates()
+                templates.env.autoescape = False
+                return templates
+
+            with monkeypatch.context() as patch:
+                patch.setattr(app, "create_templates", unescaped_templates)
+                with TestClient(create_app(ctx), base_url=BASE) as unescaped:
+                    check(unescaped, "<b>first</b> 1,234", original_page, 1)
+
+            def changed_filter_templates():
+                templates = create_templates()
+                templates.env.filters["num"] = lambda number: f"changed-{number}"
+                return templates
+
+            with monkeypatch.context() as patch:
+                patch.setattr(app, "create_templates", changed_filter_templates)
+                for _ in range(2):
+                    with TestClient(create_app(ctx), base_url=BASE) as filtered:
+                        check(filtered, "&lt;b&gt;first&lt;/b&gt; changed-1234", original_page, 1)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(app, "HERE", relocated)
+                patch.setattr(presentation, "HERE", relocated)
+                with TestClient(create_app(ctx), base_url=BASE) as moved:
+                    check(moved, escaped, relocated / "templates" / "club.html", 1)
+
+            # The original code was least recently used when the new location was loaded.
+            with TestClient(create_app(ctx), base_url=BASE) as restarted:
+                check(restarted, escaped, original_page, 1)
+
+            old_time = original_page.stat().st_mtime
+            original_page.write_text(source.replace("first", "updated"), encoding="utf-8")
+            os.utime(original_page, (old_time + 5, old_time + 5))
+            updated = "&lt;b&gt;updated&lt;/b&gt; 1,234"
+            check(first, updated, original_page, 1)
+            check(second, updated, original_page, 0)
+
+        for control in ("0", None):
+            if control is None:
+                monkeypatch.delenv("KITSHOT_TEST_JINJA_CACHE")
+            else:
+                monkeypatch.setenv("KITSHOT_TEST_JINJA_CACHE", control)
+            with TestClient(create_app(ctx), base_url=BASE) as cold:
+                template = check(cold, updated, original_page, 1)
+                assert template.environment.bytecode_cache is None
+                check(cold, updated, original_page, 0)
 
 
 def test_simultaneous_dashboard_fills_with_equal_career_and_revision_are_app_local(
