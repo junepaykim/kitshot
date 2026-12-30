@@ -241,7 +241,8 @@ def test_incomplete_catalog_never_offers_partial_variant(compact, monkeypatch):
     monkeypatch.setitem(model_catalog.COMPACT_PINS, model, model_catalog.COMPACT_PINS[model][:-1])
     with pytest.raises(ValueError, match="Invalid compact catalog"):
         models.status(model, cache)
-    assert not models.ready_now(model, model_cache_dir=cache.root.parent)
+    with pytest.raises(models.CacheInspectionError, match="Invalid compact catalog"):
+        models.ready_now(model, model_cache_dir=cache.root.parent)
 
 
 def test_compact_transfer_requires_full_plan_and_space_then_retries(compact, monkeypatch):

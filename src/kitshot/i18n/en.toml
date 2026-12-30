@@ -956,7 +956,7 @@ title = "Storage"
 in_use = "In use"
 unfinished = "{size} unfinished"
 remove_confirm = "Delete {name} ({size})? Using it again means downloading it again."
-none = "No model files on this PC yet."
+none = "No model files listed."
 uninstall = "When you uninstall Kitshot, you can choose to delete Python, the models and the pictures too."
 folder = "Model folder"
 folder_default = "Hugging Face's default"
@@ -1724,6 +1724,7 @@ queue_empty = "Every picture is up to date. New ones are queued when FM27 saves.
 held = { one = "{count:,} picture in {groups} is not drawn automatically. Generate now draws it.", other = "{count:,} pictures in {groups} are not drawn automatically. Generate now draws them." }
 paused = "Paused."
 paused_error = "Paused after an error."
+model_cache_error = "Cannot inspect the model cache. Check the configured model folder and permissions, then retry."
 models_missing = { one = "{count:,} picture waits for the models to be downloaded.", other = "{count:,} pictures wait for the models to be downloaded." }
 fm_running = { one = "Waiting for FM27 to close, so the game keeps the graphics card. {count:,} picture waits.", other = "Waiting for FM27 to close, so the game keeps the graphics card. {count:,} pictures wait." }
 fm_unknown = { one = "Kitshot cannot tell whether FM27 is open, so it waits to be safe. {count:,} picture waits.", other = "Kitshot cannot tell whether FM27 is open, so it waits to be safe. {count:,} pictures wait." }
@@ -1766,6 +1767,7 @@ queue_empty = "Idle"
 held = "Waiting for Generate now"
 paused = "Paused"
 paused_error = "Paused after an error"
+model_cache_error = "Model cache error"
 models_missing = "Models needed"
 fm_running = "FM27 running"
 fm_unknown = "Can't check FM27"
