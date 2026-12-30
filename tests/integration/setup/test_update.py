@@ -917,6 +917,7 @@ def test_latest_only_update_preserves_external_database_recovery(tmp_path):
     from contextlib import closing
 
     from fixtures.db import bridge, v18
+    from fixtures.db.supported import populate_fixture
 
     from kitshot.persistence import db, db_backup
 
@@ -926,7 +927,7 @@ def test_latest_only_update_preserves_external_database_recovery(tmp_path):
     path = external / "facegen.db"
     with closing(sqlite3.connect(path)) as conn:
         v18.install_v18(conn)
-        v18.populate_v18(conn)
+        populate_fixture(conn)
     bridge.convert(path, 39)
     local = root / "config/local.toml"
     local.write_text(f'[paths]\ndata_dir = "{external.as_posix()}"\n', encoding="utf-8")
@@ -946,6 +947,10 @@ def test_latest_only_update_preserves_external_database_recovery(tmp_path):
     assert (root / recovery_module).read_text(encoding="utf-8") == artifacts[recovery_module]
     with closing(sqlite3.connect(path)) as original:
         assert db.schema_version(original) == 39
+    before = path.read_bytes()
+    with pytest.raises(db.UnsupportedSchemaError, match="recovery-backup --standard"):
+        db.connect(path)
+    assert path.read_bytes() == before
     saved = db_backup.recovery_backup(path)
     disposable = tmp_path / "bridge-copy.db"
     shutil.copyfile(saved, disposable)

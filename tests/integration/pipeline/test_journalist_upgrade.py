@@ -14,7 +14,7 @@ from contextlib import closing
 from pathlib import Path
 
 from factories import media_person, snapshot
-from fixtures.db.v18 import install_v18
+from fixtures.db.supported import finish_fixture, install_supported
 from PIL import Image
 
 from kitshot.core.identity import fingerprint
@@ -34,7 +34,9 @@ ABROAD = FIRST + 3
 
 def _legacy_database(path: Path, folder: Path, masters: Path) -> None:
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
-        install_v18(conn)
+        install_supported(conn)
+        conn.execute("DROP TABLE journalist_pack_repairs")
+        conn.execute("DROP TABLE press_officer_pack_repairs")
         conn.execute(
             "INSERT INTO careers (id, key, display_name, fingerprint, created_at, updated_at)"
             " VALUES (1, 'club', 'Club', ?, '', '')",
@@ -70,6 +72,8 @@ def _legacy_database(path: Path, folder: Path, masters: Path) -> None:
                 " VALUES (1, ?, 'initial', 'b', 3, 0, 'done', 0, '', '', '')",
                 (uid,),
             )
+
+        finish_fixture(conn)
 
 
 def test_upgrade_moves_each_journalist_portrait_to_its_in_game_id(

@@ -18,7 +18,7 @@ from factories import (
     staff_member,
 )
 from fakes import FakeRenderer, FakeTagger
-from fixtures.db.schema_v20 import SCHEMA_V31
+from fixtures.db.supported import capture_retention_bounds, install_supported
 from PIL import Image
 
 from kitshot.core.identity import fingerprint
@@ -553,8 +553,7 @@ def test_first_sync_after_upgrade_preserves_previous_roles_before_roster_backfil
 ):
     path = tmp_path / "upgrade.db"
     with closing(sqlite3.connect(path)) as legacy:
-        legacy.executescript(SCHEMA_V31)
-        legacy.execute("PRAGMA user_version=31")
+        install_supported(legacy)
         legacy.execute(
             "INSERT INTO careers(id,key,display_name,fingerprint,created_at,updated_at) VALUES(1,'c','one',?,'0','0')",
             (json.dumps(fingerprint((), None, "one.fm")),),
@@ -571,6 +570,7 @@ def test_first_sync_after_upgrade_preserves_previous_roles_before_roster_backfil
             "VALUES(1,?,'Former role','1981-01-01',1,?,?,10,0,1,1,1,0,0)",
             [(84, "assistant manager", 3), (85, HUMAN_MANAGER_JOB, 0), (86, "coach", 0)],
         )
+        capture_retention_bounds(legacy)
         legacy.commit()
     with closing(db.connect(path)) as upgraded:
         assert not upgraded.execute("SELECT 1 FROM portrait_retention_owners").fetchone()

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from fixtures.db import bridge, v18
+from fixtures.db.supported import finish_fixture, install_supported, populate_fixture
 
 from kitshot.persistence import db, db_backup
 from kitshot.platform.procs import run_quiet
@@ -19,13 +20,23 @@ from kitshot.platform.procs import run_quiet
 def legacy(path: Path, version: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as conn:
-        v18.install_v18(conn)
-        v18.populate_v18(conn)
+        if version >= 40:
+            install_supported(conn, version)
+        else:
+            v18.install_v18(conn)
+        populate_fixture(conn)
         conn.execute("""INSERT INTO players (
             career_id,unique_id,name,ca,is_newgen,in_scope,at_my_club,in_my_league,
             in_continental,academy) VALUES (1,2000000102,'Second fixture',110,1,1,0,1,0,0)""")
+        if version >= 40:
+            finish_fixture(conn)
+            # This recovery fixture represents a database whose lazy repairs
+            # have never run, just like the pinned numbered-only reference.
+            conn.execute("DROP TABLE press_officer_pack_repairs")
+            conn.execute("DROP TABLE journalist_pack_repairs")
         conn.commit()
-    bridge.convert(path, version)
+    if version < 40:
+        bridge.convert(path, version)
     with closing(sqlite3.connect(path)) as conn:
         conn.execute("UPDATE players SET rowid=23 WHERE unique_id=2000000101")
         conn.execute("UPDATE players SET rowid=51 WHERE unique_id=2000000102")
@@ -135,9 +146,10 @@ def test_bridge_and_direct_upgrade_have_pinned_logical_results(tmp_path, version
 
 
 @pytest.mark.parametrize("journal", ["delete", "wal"])
-def test_competing_openers_create_one_backup_and_current_needs_none(tmp_path, journal):
+@pytest.mark.parametrize("version", [40, 41, 42])
+def test_competing_openers_create_one_backup_and_current_needs_none(tmp_path, journal, version):
     path = tmp_path / "external" / "facegen.db"
-    legacy(path, 40)
+    legacy(path, version)
 
     def open_version():
         with closing(db.connect(path)) as conn:
