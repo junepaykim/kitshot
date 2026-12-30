@@ -5,33 +5,18 @@ from __future__ import annotations
 
 import ast
 import inspect
-import os
-import subprocess
-import sys
 from importlib.util import resolve_name
 from pathlib import Path
 
 import pytest
 from support.paths import ROOT
-
-from kitshot.platform import procs
-
-
-def run_python(tmp_path: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
-    source = ROOT / "src"
-    return procs.run_quiet(
-        [sys.executable, "-S", *arguments],
-        cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(source)},
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+from support.processes import run_python
 
 
 def test_package_initializers_and_startup_need_only_the_standard_library(tmp_path: Path) -> None:
     result = run_python(
         tmp_path,
+        "-S",
         "-c",
         """
 import importlib
@@ -66,7 +51,7 @@ def test_package_version_tracks_the_checkout_and_installed_distribution(tmp_path
     import tomllib
 
     expected = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"]
-    result = run_python(tmp_path, "-c", "from kitshot import __version__; print(__version__)")
+    result = run_python(tmp_path, "-S", "-c", "from kitshot import __version__; print(__version__)")
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == expected
 
@@ -76,6 +61,7 @@ def test_package_version_tracks_the_checkout_and_installed_distribution(tmp_path
     (metadata / "METADATA").write_text("Name: kitshot\nVersion: 2.0.1\n", encoding="utf-8")
     result = run_python(
         tmp_path,
+        "-S",
         "-c",
         "from pathlib import Path\n"
         "from kitshot import locations\n"
@@ -89,7 +75,7 @@ def test_package_version_tracks_the_checkout_and_installed_distribution(tmp_path
 
 @pytest.mark.parametrize("module", ["kitshot.cli", "kitshot.desktop", "kitshot.app_window"])
 def test_published_module_help_without_installed_dependencies(tmp_path: Path, module: str) -> None:
-    result = run_python(tmp_path, "-m", module, "--help")
+    result = run_python(tmp_path, "-S", "-m", module, "--help")
     assert result.returncode == 0, result.stderr
     assert "usage:" in result.stdout
     assert not list(tmp_path.iterdir())
@@ -100,6 +86,7 @@ def test_environment_check_wrapper_preserves_its_exit_and_output(tmp_path: Path)
     package.mkdir()
     result = run_python(
         tmp_path,
+        "-S",
         "-c",
         """
 import runpy

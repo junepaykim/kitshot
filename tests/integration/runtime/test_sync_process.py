@@ -23,13 +23,12 @@ from factories import ABROAD, NEWGEN, RIVAL, player, snapshot
 from support.clock import Clock
 from support.logs import Lines
 from support.paths import ROOT, TESTS
-from support.processes import has_exited
+from support.processes import has_exited, run_python, wait_for
 
 from kitshot.core.records import Snapshot
 from kitshot.persistence import db, publication
 from kitshot.persistence.settings import Settings, load_settings
 from kitshot.pipeline.sync import run_sync
-from kitshot.platform import procs
 from kitshot.platform.pipes import decode, encode
 from kitshot.runtime import sync_process
 from kitshot.runtime.contracts import (
@@ -53,15 +52,6 @@ from kitshot.runtime.sync_process import (
     sync_command,
 )
 from kitshot.runtime.sync_service import SyncService
-
-
-def wait_for(check: Callable[[], bool], timeout: float = 30.0) -> None:
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if check():
-            return
-        time.sleep(0.02)
-    raise AssertionError("timed out")
 
 
 def world() -> Snapshot:
@@ -196,14 +186,8 @@ def test_a_child_without_a_request_says_so_and_ends_with_2(tmp_path: Path) -> No
     out = io.StringIO()
     assert serve_child(iter(["not json"]), out, WorldSource) is None
     assert out.getvalue() == ""
-    done = procs.run_quiet(
-        [sys.executable, "-m", "kitshot.cli", "sync-process"],
-        input='{"cmd": "wake"}\n',
-        capture_output=True,
-        text=True,
-        cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
-        timeout=60,
+    done = run_python(
+        tmp_path, "-m", "kitshot.cli", "sync-process", input='{"cmd": "wake"}\n', timeout=60
     )
     assert done.returncode == 2 and done.stdout == ""
     assert "not a sync request" in done.stderr
@@ -410,7 +394,7 @@ def test_quit_during_a_sync_ends_it_at_once_with_the_database_as_it_was(
     syncer = child.syncer(plan)
     caplog.set_level(logging.INFO, logger="kitshot")
     assert syncer.start()
-    wait_for(lambda: child.marker(marker) is not None)
+    wait_for(lambda: child.marker(marker) is not None, 30.0)
     assert (gc.get_threshold(), gc.isenabled(), gc.callbacks) == initial
     pid = child.marker(marker)
     assert pid is not None
@@ -443,7 +427,7 @@ def test_quit_after_the_commit_lets_publication_finish_for_a_while(
     syncer.process.publish_seconds = 1.0
     caplog.set_level(logging.INFO, logger="kitshot")
     assert syncer.start()
-    wait_for(lambda: child.marker("publishing") is not None and bool(child.log))
+    wait_for(lambda: child.marker("publishing") is not None and bool(child.log), 30.0)
     assert committed.is_set()  # portrait cleanup can wake while publication is still pending
     assert child.log[0].startswith("Synced career.fm")  # sent after "committed"
     started = time.monotonic()
@@ -499,11 +483,13 @@ def test_quit_in_the_commit_notification_gap_uses_the_publication_deadline(child
     service.process.stop_seconds = 1.0
     service.process.publish_seconds = 10.0
     assert service.start()
-    wait_for(lambda: (child.state / "stored").exists())
+    wait_for(lambda: (child.state / "stored").exists(), 30.0)
     stopping = threading.Thread(target=service.stop)
     stopping.start()
     try:
-        wait_for(lambda: (child.state / "publishing").exists() or not service.status().running)
+        wait_for(
+            lambda: (child.state / "publishing").exists() or not service.status().running, 30.0
+        )
         assert (child.state / "publishing").exists()
         stopping.join(1.2)  # a parent using its original short deadline has already killed it
         assert stopping.is_alive()
@@ -542,7 +528,7 @@ def test_sync_now_from_another_thread_while_the_watcher_waits(child: Child) -> N
     write_save(child.settings)
     syncer = child.syncer("slow,world")
     assert syncer.start()
-    wait_for(lambda: child.marker("reading") is not None)
+    wait_for(lambda: child.marker("reading") is not None, 30.0)
     assert syncer.run(trigger="poller") is None  # the watcher waits for it
     stopper = threading.Thread(target=syncer.stop)
     stopper.start()
@@ -800,7 +786,7 @@ def test_real_child_trial_isolated_from_concurrent_parent(
     with ThreadPoolExecutor(max_workers=1) as pool:
         done = pool.submit(child.run, request)
         try:
-            wait_for(lambda: (tmp_path / "read").exists() or done.done())
+            wait_for(lambda: (tmp_path / "read").exists() or done.done(), 30.0)
             assert (tmp_path / "read").exists() and not done.done()
             assert (
                 child.child_pid != os.getpid()

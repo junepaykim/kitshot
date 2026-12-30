@@ -7,26 +7,17 @@ from __future__ import annotations
 import sys
 import threading
 import time
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from support.paths import TESTS
+from support.processes import wait_for
 
 from kitshot.desktop import app_window
 from kitshot.desktop.app_window import NO_WEBVIEW2, WindowProcess
 
 URL = "http://127.0.0.1:8765/"
-
-
-def wait_for(check: Callable[[], bool], timeout: float = 20.0) -> None:
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if check():
-            return
-        time.sleep(0.02)
-    raise AssertionError("timed out")
 
 
 class Seen:
