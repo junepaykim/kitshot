@@ -128,13 +128,15 @@ _STORED_KIT_RANK = (
 # A current AI picture with no custom portrait qualifies when its stored kit ranks below
 # what the person's current club offers now (fallback 0, catalog/bundled 1, table/game/custom 2),
 # or when it shows another design than the club's current kit, for a club with a My Club kit
-# and for a picture drawn in one (its kit was changed or reset since).
+# or an installed pack, and for a picture drawn in either source (changed or reset since).
 # The four ? placeholders take _kit_args(kit_ranks).
 _OLD_KIT = (
     f"({NON_AGENT_ROLE_FILTER} AND i.id IS NOT NULL AND cp.unique_id IS NULL AND (CASE {_STORED_KIT_RANK}"
     " WHEN 0 THEN p.club_id IN (SELECT value FROM json_each(?))"
     " WHEN 1 THEN p.club_id IN (SELECT value FROM json_each(?)) ELSE 0 END"
-    f" OR ((p.club_id IN (SELECT value FROM json_each(?)) OR {_KIT_SOURCE} = 'custom')"
+    f" OR ((p.club_id || CASE WHEN p.is_goalkeeper=1 AND p.is_staff=0 AND p.media_role IS NULL"
+    " THEN ':gk' ELSE ':home' END IN (SELECT value FROM json_each(?))"
+    f" OR {_KIT_SOURCE} IN ('custom', 'pack'))"
     f" AND p.club_id || ':' || COALESCE({_KIT_SIGNATURE}, '')"
     " NOT IN (SELECT value FROM json_each(?)))))"
 )
@@ -149,8 +151,9 @@ class KitCheck:
     custom: frozenset[int] = frozenset()
     """Clubs with a My Club kit now: their pictures in any other design are old."""
     signatures: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
-    """Club to its current kits' signatures (Kit.signature), for the clubs in `custom` and
-    clubs with pictures drawn in a My Club kit."""
+    """Club to the current kit signatures for watched custom and pack designs."""
+    packs: frozenset[int] = frozenset()
+    """Clubs with pack home kits; only outfield/staff portraits compare signatures."""
 
 
 type KitRanks = KitCheck | Mapping[int, int] | None
@@ -158,9 +161,16 @@ type KitRanks = KitCheck | Mapping[int, int] | None
 
 
 def kit_check_clubs(
-    conn: sqlite3.Connection, career_id: int, *, my_club: bool = False
+    conn: sqlite3.Connection,
+    career_id: int,
+    *,
+    my_club: bool = False,
+    home_clubs: set[int] | None = None,
 ) -> tuple[set[int], set[int], set[int]]:
-    """Current portrait clubs, clubs with rank candidates, and clubs drawn in custom kits."""
+    """Current portrait clubs, rank candidates, and clubs drawn in custom kits.
+
+    Optionally collect clubs with a portrait that uses the home kit in the same query.
+    """
     if my_club:
         # Start with the small My Club index, including loans and alumni. Look up
         # each member's current image without walking unrelated careers or portraits.
@@ -175,27 +185,32 @@ def kit_check_clubs(
         )
         where = f"i.career_id = ? AND {NON_AGENT_ROLE_FILTER}"
     rows = conn.execute(
-        f"SELECT DISTINCT p.club_id, ({_STORED_KIT_RANK}) IS NOT NULL, {_KIT_SOURCE} = 'custom'"
+        f"SELECT DISTINCT p.club_id, ({_STORED_KIT_RANK}) IS NOT NULL, {_KIT_SOURCE} = 'custom',"
+        " (p.is_goalkeeper=0 OR p.is_staff=1 OR p.media_role IS NOT NULL)"
         f"{source} WHERE {where} AND i.is_current = 1 AND i.storage_state!='purged'"
         " AND p.club_id IS NOT NULL",
         (career_id,),
     ).fetchall()
+    if home_clubs is not None:
+        home_clubs.update(club for club, _, _, home in rows if home)
     return (
-        {club for club, _, _ in rows},
-        {club for club, rank, _ in rows if rank},
-        {club for club, _, custom in rows if custom},
+        {club for club, _, _, _ in rows},
+        {club for club, rank, _, _ in rows if rank},
+        {club for club, _, custom, _ in rows if custom},
     )
 
 
 def _kit_args(kit_ranks: KitRanks) -> tuple[str, str, str, str]:
-    """Clubs that improve a fallback, clubs that improve an estimate, clubs with a My Club
-    kit, and each watched club's current kits as `club:signature`, respectively."""
+    """Rank improvements, watched club/role pairs and current club/signature pairs."""
     check = kit_ranks if isinstance(kit_ranks, KitCheck) else KitCheck(kit_ranks or {})
     ranks = check.ranks
     return (
         json.dumps([club for club, rank in ranks.items() if rank >= 1]),
         json.dumps([club for club, rank in ranks.items() if rank == 2]),
-        json.dumps(sorted(check.custom)),
+        json.dumps(
+            [f"{club}:{role}" for club in sorted(check.custom) for role in ("home", "gk")]
+            + [f"{club}:home" for club in sorted(check.packs - check.custom)]
+        ),
         json.dumps(
             [f"{club}:{sig}" for club, sigs in sorted(check.signatures.items()) for sig in sigs]
         ),

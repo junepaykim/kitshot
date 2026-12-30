@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
 from kitshot.core.card import NEUTRAL, CardSpec, card_colours
@@ -32,7 +33,7 @@ def card_spec(name: str | None, club_id: int | None, kits: KitTable | None) -> C
     """A person's card: `name` as the save gives it and their club's home colours."""
     colours = NEUTRAL
     if kits is not None and club_id is not None:
-        kit, source = kits.kit_for(club_id, False)
+        kit, source = (replace(kits, packs={}) if kits.packs else kits).kit_for(club_id, False)
         if source != "fallback":
             colours = card_colours(kit)
     return CardSpec(name or "", *colours)

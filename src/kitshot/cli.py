@@ -79,6 +79,7 @@ from kitshot.setup.model_download import approved_files
 _TIER_NAMES = {0: "manual", 1: "A, my club", 2: "A", 3: "B", 4: "B agents", 5: "C"}
 KIT_SOURCE_NOTES = {
     "custom": " (My Club kit)",
+    "pack": " (2D kit pack)",
     "table": "",
     "game": "",
     "catalog": " (colours from FM27's kit image)",
@@ -546,6 +547,7 @@ def cmd_run(
             args.kits,
             data_dir=settings.paths.data_dir,
             install_dir=settings.paths.fm_install_dir,
+            graphics_dir=settings.paths.graphics_dir,
         )
     except KitError as exc:
         print(f"kits: {exc}", file=out)
