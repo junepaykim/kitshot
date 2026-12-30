@@ -479,6 +479,8 @@ def test_response_view_negotiates_legacy_feedback_without_changing_dependencies(
 
 
 def test_extracted_routes_keep_paths_methods_and_response_types(config_file: Path) -> None:
+    from fastapi.routing import APIRoute, iter_route_contexts
+
     from kitshot.web.app import AppContext, create_app
     from kitshot.web.presentation import Presentation, create_templates
     from kitshot.web.routes import cutout, hardware
@@ -487,44 +489,48 @@ def test_extracted_routes_keep_paths_methods_and_response_types(config_file: Pat
     ctx = AppContext(database, config_file)
     deps = AppDependencies(ctx)
     presentation = Presentation(deps, create_templates())
-    expected = {
-        routes: {
-            ("/settings", "GET", "HTMLResponse"),
-            ("/settings/basic", "GET", "HTMLResponse"),
-            ("/settings/advanced", "GET", "HTMLResponse"),
-            ("/settings/advanced/panels/{panel}", "GET", "HTMLResponse"),
-            ("/settings", "POST", "HTMLResponse"),
-            ("/settings/save", "POST", "DefaultPlaceholder"),
-        },
-        cutout: {
-            ("/settings/cutout/status", "GET", "HTMLResponse"),
-            ("/settings/cutout/{action}", "POST", "DefaultPlaceholder"),
-        },
-        hardware: {
-            ("/hardware", "GET", "HTMLResponse"),
-            ("/settings/auto-configure", "POST", "DefaultPlaceholder"),
-        },
-    }
+    expected = [
+        ("/settings/cutout/status", "GET", "HTMLResponse", "cutout_status", cutout),
+        ("/settings/cutout/{action}", "POST", "JSONResponse", "cutout_action", cutout),
+        ("/settings/advanced/panels/{panel}", "GET", "HTMLResponse", "settings_panel", routes),
+        ("/settings", "GET", "HTMLResponse", "settings_get", routes),
+        ("/settings/basic", "GET", "HTMLResponse", "settings_basic", routes),
+        ("/settings/advanced", "GET", "HTMLResponse", "settings_advanced", routes),
+        ("/hardware", "GET", "HTMLResponse", "hardware_page", hardware),
+        ("/settings/auto-configure", "POST", "JSONResponse", "auto_configure", hardware),
+        ("/settings", "POST", "HTMLResponse", "settings_post", routes),
+        ("/settings/save", "POST", "JSONResponse", "settings_save", routes),
+    ]
+    contract = [
+        (path, (method,), response, name, owner.__name__)
+        for path, method, response, name, owner in expected
+    ]
+
+    def surface(route):
+        response = getattr(route.response_class, "value", route.response_class)
+        return (
+            route.path,
+            tuple(sorted(route.methods)),
+            response.__name__,
+            route.name,
+            route.endpoint.__module__,
+        )
+
+    router = routes.create_router(deps, presentation)
+    assert all(isinstance(route, APIRoute) for route in router.routes)
+    assert [surface(route) for route in router.routes] == contract
+
     app = create_app(ctx)
-    for module, contract in expected.items():
-        router = module.create_router(deps, presentation)
-        assert {
-            (
-                route.path,
-                method,
-                type(route.response_class).__name__
-                if not isinstance(route.response_class, type)
-                else route.response_class.__name__,
-            )
-            for route in router.routes
-            for method in route.methods
-        } == contract
-        for route in router.routes:
-            # Ensure the composition exposes each extracted handler.
-            params = {key: key for key in route.param_convertors}
-            assert app.url_path_for(route.name, **params) == route.url_path_for(
-                route.name, **params
-            )
+    app_routes = list(iter_route_contexts(app.routes))
+    paths = {path for path, *_ in expected}
+    assert [
+        surface(route)
+        for route in app_routes
+        if isinstance(route.original_route, APIRoute) and route.path in paths
+    ] == contract
+    for route in router.routes:
+        params = {key: key for key in route.param_convertors}
+        assert app.url_path_for(route.name, **params) == route.url_path_for(route.name, **params)
 
 
 def test_hardware_uses_the_same_history_and_app_local_model_lock(
