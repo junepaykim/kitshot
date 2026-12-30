@@ -1397,6 +1397,13 @@ dialog.whats-new::backdrop { background: rgb(0 0 0 / .55); }
 #gallery-remove { margin-bottom: 8px; z-index: 3; }
 .gallery-bulk-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #gallery-select { float: left; margin: 0 10px 8px 0; }
+#gallery-undo { position: fixed; bottom: 12px; right: 12px; max-width: min(520px, calc(100vw - 24px)); z-index: 4; display: flex; flex-wrap: wrap;
+                align-items: center; gap: 8px; margin-bottom: 8px; }
+#gallery-undo[hidden] { display: none; }
+.pick-box { position: fixed; z-index: 20; pointer-events: none; border: 1px solid var(--accent);
+            background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.gallery-dragging, .gallery-dragging * { user-select: none; }
+.gallery-enhanced #wall-grid { user-select: none; }
 #gallery-feedback { margin: 0 0 8px; overflow-wrap: anywhere; }
 #wall-grid { clear: both; }
 .gallery-tick { position: absolute; top: 5px; left: 5px; z-index: 2; margin: 0;

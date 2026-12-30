@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from factories import ABROAD, NEWGEN, RIVAL, player, snapshot
@@ -1170,3 +1171,240 @@ def test_gunzo_worker_provenance_reaches_pack_and_preview(
     with Image.open(BytesIO(response.content)) as preview:
         assert preview.size == pack_pixels.size and preview.mode == pack_pixels.mode
         assert preview.tobytes() == pack_pixels.tobytes()
+
+
+def test_gallery_bulk_queue_and_skips(env, monkeypatch):
+    from kitshot.persistence import portrait_locks
+
+    env.draw(4)
+    with closing(env.conn()) as conn:
+        image_id = conn.execute(
+            "SELECT id FROM images WHERE unique_id=1002 AND is_current=1"
+        ).fetchone()[0]
+        portrait_locks.set_lock(conn, 1, 1002, image_id)
+        conn.execute(
+            "INSERT INTO custom_portraits(career_id,unique_id,digest,png) VALUES(1,?,?,X'00')",
+            (NEWGEN + 2, "synthetic"),
+        )
+    for action, kind in (("new-picture", "redraw"), ("new-face", "reroll")):
+
+        def committed_before_wake(expected_kind=kind):
+            assert env.jobs(1001) == [(1, expected_kind)]
+
+        with patch.object(env.worker, "wake", side_effect=committed_before_wake) as wake:
+            response = env.client.post(
+                f"/gallery/{action}",
+                data={
+                    "career_id": 1,
+                    "uid": ["1001", "1002", str(NEWGEN + 2), *map(str, range(2000, 2061))],
+                },
+                headers=BY_SCRIPT,
+            )
+            wake.assert_called_once()
+        assert response.status_code == 200
+        result = response.json()
+        assert result["ok"] and (result["done"], result["skipped"]) == (1, 63)
+        assert "portrait is kept" in result["message"]
+        assert "remove the custom portrait first" in result["message"]
+        assert env.jobs(1001) == [(1, kind)]
+        assert env.jobs(1002) == []
+        assert env.jobs(NEWGEN + 2) == []
+    assert (
+        env.client.post(
+            "/gallery/new-face", data={"career_id": 2, "uid": "1001"}, headers=BY_SCRIPT
+        ).status_code
+        == 409
+    )
+    assert (
+        env.client.post(
+            "/gallery/new-picture",
+            data={"career_id": 1, "uid": "1001"},
+            headers={**BY_SCRIPT, "Origin": "http://localhost:9999"},
+        ).status_code
+        == 403
+    )
+
+    response = env.client.post(
+        "/gallery/new-picture",
+        data={"career_id": 1, "uid": "1001", "next": "/gallery?where=mine"},
+    )
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/gallery?where=mine&msg=")
+
+    # Cross-page JS submissions use one field even when the selection exceeds
+    # Starlette's 1000-field limit. Only the current, eligible AI picture queues.
+    large = ["1001", "1002", str(NEWGEN + 2), *map(str, range(2000, 2998))]
+    assert len(set(large)) == 1001
+    response = env.client.post(
+        "/gallery/new-face",
+        data={"career_id": 1, "uids": ",".join(large)},
+        headers=BY_SCRIPT,
+    )
+    assert response.status_code == 200
+    assert (response.json()["done"], response.json()["skipped"]) == (1, 1000)
+    assert env.jobs(1001) == [(1, "reroll")]
+    assert env.jobs(1002) == []
+    assert env.jobs(NEWGEN + 2) == []
+
+    with patch.object(env.worker, "wake") as wake:
+        for fields in (
+            {"uid": "1001", "uids": "1001,1002"},
+            {"uids": ["1001", "1002"]},
+            {"uids": "1001,"},
+            {"uids": "1001, 1002"},
+            {"uids": "1001,１００２"},
+            {"uids": "1001,4294967296"},
+            {"uids": "1," * 100_000 + "1"},
+        ):
+            response = env.client.post(
+                "/gallery/new-picture", data={"career_id": 1, **fields}, headers=BY_SCRIPT
+            )
+            assert response.status_code == 400
+            assert response.json()["ok"] is False
+        wake.assert_not_called()
+    assert env.jobs(1001) == [(1, "reroll")]
+
+    # The image can be retired by another operation between the initial read
+    # and the existing bulk action's write transaction. Reroll must refuse it.
+    from kitshot.web.routes import gallery
+
+    original_bulk = gallery.run_bulk
+
+    def retired_before_queue(conn, career_id, uids, *args):
+        conn.execute(
+            "UPDATE images SET is_current=0 WHERE career_id=? AND unique_id=?",
+            (career_id, NEWGEN + 4),
+        )
+        return original_bulk(conn, career_id, uids, *args)
+
+    monkeypatch.setattr(gallery, "run_bulk", retired_before_queue)
+    response = env.client.post(
+        "/gallery/new-face",
+        data={"career_id": 1, "uid": str(NEWGEN + 4)},
+        headers=BY_SCRIPT,
+    )
+    assert response.status_code == 409
+    assert env.jobs(NEWGEN + 4) == []
+
+
+def test_gallery_undo_is_app_local_single_use_and_skips_changed(env, monkeypatch):
+    env.draw(4)
+    client = env.client
+
+    def remove(*uids):
+        result = client.post(
+            "/gallery/remove", data={"career_id": 1, "uid": uids}, headers=BY_SCRIPT
+        )
+        assert result.status_code == 200
+        return result.json()["undo_token"]
+
+    def undo(undo_token, career=1, target=client):
+        return target.post(
+            "/gallery/undo", data={"career_id": career, "undo_token": undo_token}, headers=BY_SCRIPT
+        )
+
+    from kitshot.pipeline import publish
+
+    with closing(env.conn()) as conn:
+        career_key = conn.execute("SELECT key FROM careers WHERE id=1").fetchone()[0]
+        pack = publish.pack_dir(load_settings(conn, env.config).paths.fm_user_dir, career_key)
+
+    def state():
+        with closing(env.conn()) as conn:
+            return (
+                [
+                    tuple(row)
+                    for row in conn.execute("SELECT unique_id,pin FROM players ORDER BY unique_id")
+                ],
+                [
+                    tuple(row)
+                    for row in conn.execute("SELECT id,is_current FROM images ORDER BY id")
+                ],
+                (pack / "config.xml").read_bytes(),
+                sorted(path.name for path in pack.iterdir()),
+            )
+
+    issued = remove("1001", "1002")
+    removed = state()
+    assert undo("x" * 43).status_code == 409
+    assert undo(issued, career=2).status_code == 409
+    for headers in (
+        {"Host": "example.invalid"},
+        {"Origin": "http://localhost:9999"},
+        {"X-CSRF-Token": "invalid"},
+    ):
+        assert (
+            client.post(
+                "/gallery/undo",
+                data={"career_id": 1, "undo_token": issued},
+                headers={**BY_SCRIPT, **headers},
+            ).status_code
+            == 403
+        )
+    with client_for(env.config, env.db_path) as other:
+        assert undo(issued, target=other).status_code == 409
+    assert state() == removed
+    assert env.one("SELECT COUNT(*) FROM images WHERE is_current=1") == 2
+
+    # The folder can become unavailable before the token is consumed.
+    with closing(env.conn()) as conn:
+        fm_folder = load_settings(conn, env.config).paths.fm_user_dir
+    original_is_dir = Path.is_dir
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "is_dir", lambda path: path != fm_folder and original_is_dir(path))
+        refusal = undo(issued)
+        assert refusal.status_code == 409
+        assert refusal.json()["retryable"] is True
+    assert state() == removed
+    with closing(env.conn()) as conn:
+        conn.execute("UPDATE players SET pin=NULL WHERE unique_id=1002")
+    result = undo(issued).json()
+    assert result["ok"] and (result["restored"], result["skipped"]) == (1, 1)
+    restored = state()
+    replay = undo(issued)
+    assert replay.status_code == 409
+    assert not replay.json().get("retryable")
+    assert state() == restored
+    assert env.one("SELECT COUNT(*) FROM images WHERE is_current=1") == 3
+    with monkeypatch.context() as scoped:
+        scoped.setattr(manual, "_UNDO_TTL", 0)
+        expired = remove("1001")
+    removed = state()
+    assert undo(expired).status_code == 409
+    assert state() == removed
+    assert env.one("SELECT COUNT(*) FROM images WHERE is_current=1") == 2
+
+    # Publication can fail after the restore transaction has committed.
+
+    issued = remove(str(NEWGEN + 4))
+    with monkeypatch.context() as scoped:
+
+        def fail_publish(*args, **kwargs):
+            raise OSError("synthetic publication failure")
+
+        scoped.setattr(manual, "publish_pack_locked", fail_publish)
+        with patch.object(env.worker, "wake") as wake:
+            response = undo(issued)
+            assert response.status_code == 500
+            assert not response.json().get("retryable")
+            wake.assert_called_once()
+    assert env.one("SELECT is_current FROM images WHERE unique_id=?", NEWGEN + 4) == 1
+    assert env.one("SELECT COUNT(*) FROM worker_pack_due") == 1
+    assert undo(issued).status_code == 409
+
+    # A fresh issued token cannot be replayed against a newly active career.
+    issued = remove(str(NEWGEN + 2))
+    with closing(env.conn()) as conn:
+        run_sync(
+            conn,
+            snapshot(WORLD, career="other"),
+            load_settings(conn, env.config),
+            save_file="other.fm",
+            save_mtime=100,
+        )
+        other_career = db.active_career_id(conn)
+    assert other_career != 1
+    before = state()
+    assert undo(issued, career=other_career).status_code == 409
+    assert undo(issued).status_code == 409
+    assert state() == before

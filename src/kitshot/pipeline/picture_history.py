@@ -155,6 +155,54 @@ def lock_portrait(
 
 
 @dataclass(frozen=True, slots=True)
+class RemovedPicture:
+    uid: int
+    image_id: int
+    pin: str | None
+    locked_image_id: int | None
+    flagged_at: str | None
+
+
+def restore_removed_selection(
+    conn: sqlite3.Connection,
+    career_id: int,
+    snapshot: RemovedPicture,
+    settings: Settings,
+) -> None:
+    """Reinstate a removed selection without changing its historical drawing facts."""
+    uid = snapshot.uid
+    p = _player(conn, career_id, uid)
+    _require_ai_portrait(p)
+    if (
+        p["pin"] != "never"
+        or p["image_id"] is not None
+        or p["locked_image_id"] is not None
+        or p["job_status"] is not None
+    ):
+        raise ManualError("The removed portrait's selection changed", "picture_changed")
+    with portrait_mutation(conn, career_id, uid) as mutation:
+        img = conn.execute(
+            "SELECT * FROM images WHERE id=? AND career_id=? AND unique_id=?"
+            " AND (retention_owner IS NULL OR retention_owner=?)",
+            (snapshot.image_id, career_id, uid, mutation.owner),
+        ).fetchone()
+        if img is None or mutation.owner is None:
+            raise ManualError("The removed portrait no longer exists", "no_image")
+        if img["storage_state"] != "full":
+            raise _archived(img["version"])
+        _require_checked_master(img, settings.paths.data_dir)
+        manual_common._set_pin(conn, career_id, uid, snapshot.pin)
+        conn.execute(
+            "UPDATE images SET is_current=1, published_path=NULL, flagged_at=? WHERE id=?",
+            (snapshot.flagged_at, snapshot.image_id),
+        )
+        mutation.applied(snapshot.image_id)
+        if snapshot.locked_image_id is not None:
+            portrait_locks.set_lock(conn, career_id, uid, snapshot.locked_image_id)
+        classify_and_plan(conn, career_id, settings, only=(uid,))
+
+
+@dataclass(frozen=True, slots=True)
 class Restored:
     version: int
     pinned_never: bool

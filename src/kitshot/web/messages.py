@@ -23,6 +23,7 @@ from kitshot.pipeline.manual import (
     ActionResult,
     ManualError,
     RemovalResult,
+    RemovalUndoResult,
 )
 from kitshot.pipeline.reclassification import GROUP_COUNT_KEYS, ChangeReport
 from kitshot.runtime.contracts import PollerStatus, WorkerStatus
@@ -59,6 +60,13 @@ def removal_summary(result: RemovalResult, t: Translator) -> tuple[str, list[dic
     if result.removed:
         message += " " + t("msg.reload_hint")
     return message, skipped
+
+
+def removal_undo_summary(result: RemovalUndoResult, t: Translator) -> str:
+    message = t("gallery.undo_summary", restored=len(result.restored), skipped=len(result.skipped))
+    if result.restored:
+        message += " " + t("msg.reload_hint")
+    return message
 
 
 def sentence(text: str) -> str:

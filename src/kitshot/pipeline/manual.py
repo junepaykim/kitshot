@@ -39,13 +39,17 @@ Players outside the chosen football (`eligibility.football`) are refused: the ru
 
 from __future__ import annotations
 
+import secrets
 import sqlite3
+import threading
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import Settings
 from kitshot.persistence import jobs, publication, retention
+from kitshot.persistence.image_store import mark_pictures_changed
 from kitshot.persistence.retention import current_job_sql
 from kitshot.pipeline import manual_common
 from kitshot.pipeline.manual_common import (
@@ -56,7 +60,6 @@ from kitshot.pipeline.manual_common import (
     ActionResult,
     CareerChanged,
     ManualError,
-    RemovalResult,
     SettingsReader,
     _generate_reason,
     _player,
@@ -66,6 +69,9 @@ from kitshot.pipeline.manual_common import (
     _require_idle,
     _set_pin,
     request_rank,
+)
+from kitshot.pipeline.manual_common import (
+    RemovalResult as BaseRemovalResult,
 )
 from kitshot.pipeline.manual_groups import (
     MY_CLUB_PART_FALLBACK,
@@ -78,12 +84,14 @@ from kitshot.pipeline.manual_groups import (
 )
 from kitshot.pipeline.picture_history import (
     Picked,
+    RemovedPicture,
     Restored,
     flag,
     keep_picture,
     lock_portrait,
     pick_candidate,
     restore_picture,
+    restore_removed_selection,
 )
 from kitshot.pipeline.publish import (
     _MAX_ATTEMPTS,
@@ -103,6 +111,7 @@ from kitshot.pipeline.publish import (
     _version,
     pack_dir,
     publish_lock,
+    publish_pack_locked,
 )
 from kitshot.pipeline.reclassification import classify_and_plan
 
@@ -117,6 +126,9 @@ __all__ = [
     "ManualError",
     "Picked",
     "RemovalResult",
+    "RemovalUndoResult",
+    "RemovalUndoStore",
+    "RemovedPicture",
     "Restored",
     "SettingsReader",
     "apply",
@@ -136,6 +148,7 @@ __all__ = [
     "remove_pictures",
     "request_rank",
     "restore_picture",
+    "restore_removed_pictures",
     "retry",
     "retry_many",
     "set_pin",
@@ -360,6 +373,58 @@ def remove_picture(
         )
 
 
+@dataclass
+class RemovalResult(BaseRemovalResult):
+    snapshots: list[RemovedPicture] = field(default_factory=list)
+    undo_token: str | None = None
+
+
+@dataclass
+class RemovalUndoResult:
+    restored: list[int] = field(default_factory=list)
+    skipped: list[tuple[int, str]] = field(default_factory=list)
+
+
+_UNDO_TTL = 45
+_UNDO_LIMIT = 128
+
+
+class RemovalUndoStore:
+    """Bounded, single-use removal tokens owned by one application instance."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tokens: dict[tuple[int, str, str], tuple[float, tuple[RemovedPicture, ...]]] = {}
+
+    def _expire(self, now: float) -> None:
+        for key, (expires, _) in list(self._tokens.items()):
+            if expires <= now:
+                del self._tokens[key]
+
+    def remember(self, career_id: int, career_key: str, snapshots: list[RemovedPicture]) -> str:
+        with self._lock:
+            now = time.monotonic()
+            self._expire(now)
+            while len(self._tokens) >= _UNDO_LIMIT:
+                del self._tokens[next(iter(self._tokens))]
+            undo_token = secrets.token_urlsafe(32)
+            self._tokens[career_id, career_key, undo_token] = (
+                now + _UNDO_TTL,
+                tuple(snapshots),
+            )
+            return undo_token
+
+    def consume(
+        self, career_id: int, career_key: str, undo_token: str
+    ) -> tuple[RemovedPicture, ...]:
+        with self._lock:
+            self._expire(time.monotonic())
+            entry = self._tokens.pop((career_id, career_key, undo_token), None)
+        if entry is None:
+            raise ManualError("Removal undo has expired or is invalid", "invalid_undo")
+        return entry[1]
+
+
 def _removal_selection(
     conn: sqlite3.Connection, career_id: int, selected: list[int]
 ) -> tuple[list[sqlite3.Row | None], RemovalResult]:
@@ -393,6 +458,7 @@ def remove_pictures(
     uids: Iterable[int],
     settings: Settings,
     *,
+    undo_store: RemovalUndoStore | None = None,
     active_only: bool = False,
     read_settings: SettingsReader | None = None,
 ) -> RemovalResult:
@@ -445,6 +511,16 @@ def remove_pictures(
                     if not result.removed:
                         return result
                     for uid in result.removed:
+                        player = _player(conn, career_id, uid)
+                        image_id = player["image_id"]
+                        flagged_at = conn.execute(
+                            "SELECT flagged_at FROM images WHERE id=?", (image_id,)
+                        ).fetchone()[0]
+                        result.snapshots.append(
+                            RemovedPicture(
+                                uid, image_id, player["pin"], player["locked_image_id"], flagged_at
+                            )
+                        )
                         conn.execute(
                             "UPDATE jobs SET status = 'cancelled', error = 'picture removed', updated_at = ?"
                             " WHERE career_id = ? AND unique_id = ? AND status = 'queued'",
@@ -456,8 +532,53 @@ def remove_pictures(
                     retention.reconcile_review_changes(conn, career_id, result.removed)
                     if generation == 1:
                         publication.clear_worker_due(conn, career_id, generation)
+                if undo_store is not None:
+                    result.undo_token = undo_store.remember(career_id, career_key, result.snapshots)
                 return result
     raise PublishConflictError("Database changed repeatedly during picture removal")
+
+
+def restore_removed_pictures(
+    conn: sqlite3.Connection,
+    career_id: int,
+    career_key: str,
+    undo_token: str,
+    settings: Settings,
+    *,
+    undo_store: RemovalUndoStore,
+    active_only: bool = True,
+    read_settings: SettingsReader | None = None,
+) -> RemovalUndoResult:
+    """Consume a server-issued removal token and restore eligible selections in one pack pass."""
+    result = RemovalUndoResult()
+    with publish_lock(settings.paths.data_dir):
+        with manual_common._action_transaction(
+            conn, career_id, active_only, settings, read_settings
+        ) as current:
+            metadata = _pack_metadata(conn, career_id)
+            if metadata.career is None or metadata.career["key"] != career_key:
+                raise CareerChanged()
+            fm_user_dir = current.paths.fm_user_dir
+            if fm_user_dir is None or not fm_user_dir.is_dir():
+                raise FolderNotSetError()
+            snapshots = undo_store.consume(career_id, career_key, undo_token)
+            for snapshot in snapshots:
+                conn.execute("SAVEPOINT restore_removed")
+                try:
+                    restore_removed_selection(conn, career_id, snapshot, current)
+                    retention.reconcile_review_changes(conn, career_id, [snapshot.uid])
+                except (ManualError, ValueError) as exc:
+                    conn.execute("ROLLBACK TO restore_removed")
+                    result.skipped.append((snapshot.uid, str(exc)))
+                else:
+                    result.restored.append(snapshot.uid)
+                conn.execute("RELEASE restore_removed")
+            if result.restored:
+                mark_pictures_changed(conn, career_id)
+                publication.mark_worker_due(conn, career_id)
+        if result.restored:
+            publish_pack_locked(conn, current, career_id, career_key, read_settings=read_settings)
+    return result
 
 
 def retry(

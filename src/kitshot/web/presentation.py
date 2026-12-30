@@ -69,6 +69,7 @@ JS_TEXTS = (
     "settings.history",
     "gallery.made",
     "gallery.selected",
+    "gallery.selected_elsewhere",
     "gallery.remove_confirm",
     "dur.seconds",
     "dur.minutes_seconds",
