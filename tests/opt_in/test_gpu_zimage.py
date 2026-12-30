@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.gpu_cases import difference as _difference
+from support.gpu_cases import man_case, men_check, model_pair
 
 pytestmark = [
     pytest.mark.gpu,
@@ -37,43 +39,8 @@ pytestmark = [
 SEED = 7_654_321
 
 
-NATION = 38  # Nigeria: a West African look, as run `realistic`'s fixed prompt
-
-
 def _case(age: int, unique_id: int = 1) -> tuple[Any, Any, Any]:
-    """A made-up man at `age`: his sheet, what he wears and the prompt Z-Image-Turbo is given."""
-    from kitshot.core.kit_values import Kit
-    from kitshot.core.man_traits import sample_man_sheet
-    from kitshot.core.shoot import shoot_for
-    from kitshot.core.style import portrait_prompt, shoot_hair
-    from kitshot.core.traits import sample_sheet
-
-    sheet = sample_sheet("gpu-test-zimage", unique_id, 1)
-    man = sample_man_sheet("gpu-test-zimage", unique_id, 1, nation=NATION)
-    kit = Kit(shirt=("orange",), trim="black", shorts="black")
-    shoot = shoot_for(
-        kit,
-        shoot_hair(sheet, man, age),
-        sheet.base_seed,
-        1,
-        age=age,
-        framing="face",
-        model="zimage_turbo",
-    )
-    prompt = portrait_prompt(
-        "zimage_turbo",
-        "man",
-        sheet=sheet,
-        man=man,
-        wording="W07",
-        age=age,
-        wear=shoot.wear,
-        pose=shoot.pose,
-        shot=shoot.shot,
-        backdrop=shoot.backdrop,
-    )
-    assert prompt is not None
-    return man, shoot.wear, prompt
+    return man_case("zimage_turbo", age, unique_id)
 
 
 def _prompt(age: int) -> Any:
@@ -81,40 +48,14 @@ def _prompt(age: int) -> Any:
 
 
 def _men_check(tagger: Any, image: Any, age: int, unique_id: int = 1) -> Any:
-    """The men's check (render/quality_checks.py) on one picture; prints what it saw."""
-    from kitshot.render import quality_checks as qc
-
-    man, wear, _ = _case(age, unique_id)
-    tags = tagger([image])[0]
-    result = qc.check(tags, qc.man_expectation(man, age, wear), qc.head_top(image))
-    print("  check:", result.to_json(tags) | {"tags": None}, _one_man(tags))
-    return result
+    return men_check(tagger, image, age, _case(age, unique_id))
 
 
 @pytest.fixture(scope="module")
 def gpu() -> Iterator[tuple[Any, Any]]:
-    from kitshot.render.tagger import Eva02Tagger
     from kitshot.render.zimage import ZImageRenderer
 
-    renderer = ZImageRenderer()
-    tagger = Eva02Tagger()
-    yield renderer, tagger
-    print("memory:", renderer.memory())
-    renderer.close()
-    tagger.close()
-
-
-def _difference(a: Any, b: Any) -> float:
-    from PIL import ImageChops, ImageStat
-
-    return max(ImageStat.Stat(ImageChops.difference(a.convert("RGB"), b.convert("RGB"))).mean)
-
-
-def _one_man(tags: Any) -> dict[str, Any]:
-    return {
-        "rating": tags.rating,
-        **{t: round(tags.p(t), 3) for t in ("1boy", "solo", "1girl", "realistic")},
-    }
+    yield from model_pair(ZImageRenderer)
 
 
 @pytest.mark.skipif(

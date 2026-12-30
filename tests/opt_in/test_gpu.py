@@ -14,6 +14,8 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from support.gpu_cases import difference as _difference
+from support.gpu_cases import model_pair
 
 pytestmark = [
     pytest.mark.gpu,
@@ -26,14 +28,8 @@ pytestmark = [
 @pytest.fixture(scope="module")
 def gpu() -> Iterator[tuple[Any, Any]]:
     from kitshot.render.renderer import AnimagineRenderer
-    from kitshot.render.tagger import Eva02Tagger
 
-    renderer = AnimagineRenderer()
-    tagger = Eva02Tagger()
-    yield renderer, tagger
-    print("memory:", renderer.memory())
-    renderer.close()
-    tagger.close()
+    yield from model_pair(AnimagineRenderer)
 
 
 @pytest.fixture(scope="module")
@@ -45,12 +41,6 @@ def case() -> tuple[Any, Any, Any]:
     sheet = sample_sheet("gpu-test", 1, 1)
     kit = Kit(shirt=("blue", "white"), pattern="stripes", shorts="blue")
     return sheet, kit, build_prompt(sheet, "W07", kit, "crossed")
-
-
-def _difference(a: Any, b: Any) -> float:
-    from PIL import ImageChops, ImageStat
-
-    return max(ImageStat.Stat(ImageChops.difference(a.convert("RGB"), b.convert("RGB"))).mean)
 
 
 @pytest.mark.skipif(
