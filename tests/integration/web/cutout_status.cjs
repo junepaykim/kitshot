@@ -5,7 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const tick = () => new Promise(setImmediate);
 const script = fs.readFileSync(path.join(__dirname, "../../../src/kitshot/web/static/app-settings.js"), "utf8");
-const { idle, progress, panel: qualityHTML } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const { idle, progress, download, panel: qualityHTML } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const progressElement = /<[a-z][^>]*\sdata-cutout-progress(?=[\s=>])[^>]*>/i;
 
 function node(dataset = {}) {
@@ -54,6 +54,28 @@ function page(level) {
   nav.querySelectorAll = (s) => s === "[data-tab]" ? links : [];
   document.documentElement = node();
   document.body = node({ viewCareer: "1" });
+  const submissions = [];
+  document.body.append = () => {};
+  document.createElement = (tag) => {
+    if (tag === "input") return {};
+    assert.equal(tag, "form");
+    const fields = [];
+    return {
+      append: field => fields.push(field),
+      querySelector: () => fields.find(field => field.name === "next"),
+      requestSubmit() { submissions.push({ action: this.action, fields }); },
+    };
+  };
+  class FormData {
+    constructor(target, submitter) {
+      assert.equal(target, actionForm);
+      const token = panels[1].box.innerHTML.match(/name="cutout_download_token" value="([0-9a-f]{64})"/)[1];
+      this.fields = [["csrf_token", "csrf"], ["next", "/settings/basic"],
+        ["cutout_download_token", token], [submitter.name, submitter.value]];
+    }
+    [Symbol.iterator]() { return this.fields[Symbol.iterator](); }
+  }
+  const actionForm = { id: "cutout-action", method: "post", matches: s => s === "form[data-settings-action]" };
   document.getElementById = () => null;
   form.querySelector = () => ({ value: "token" });
   feedback.querySelector = () => node();
@@ -101,13 +123,19 @@ function page(level) {
       rejectHTTP() { resolve({ ok: false }); },
     }));
   }
-  vm.runInNewContext(script, { window, document, location, history, AbortController, fetch, localTimes() {},
+  vm.runInNewContext(script, { window, document, location, history, AbortController, FormData, fetch, localTimes() {},
     setTimeout(fn, delay) { timers.set(++sequence, { at:now+delay,fn }); return sequence; },
     clearTimeout(id) { timers.delete(id); },
     kitshotView: { visible: () => visible, observe(fn) { observers.push(fn); fn(visible); } },
   });
   return {
-    requests, timers, advance, observers, panelRequests, swaps: () => swaps,
+    requests, timers, advance, observers, panelRequests, submissions, swaps: () => swaps,
+    downloadClick() {
+      document.emit("submit", { target: actionForm, submitter: {
+        formAction: "/settings/cutout/download",
+        name: "confirm", value: "download",
+      } });
+    },
     box: () => panels[1].box,
     tab(index) { nav.emit("click", {target:links[index]}); },
     revision() { document.emit("selection:revision", {detail:"r1"}); },
@@ -201,7 +229,26 @@ async function rapidReselection(level, reset, staleFirst) {
   w.advance(3000); assert.equal(w.requests.length, 3);
 }
 
+async function approvalSurvivesRefresh() {
+  const w = page("basic");
+  w.advance(30000);
+  w.requests[0].reply(download); await tick();
+  const token = download.match(/name="cutout_download_token" value="([0-9a-f]{64})"/)[1];
+  w.downloadClick();
+  // The live fragment may be replaced while the submit handler awaits the autosave.
+  w.box().innerHTML = progress;
+  await tick();
+  w.advance(0);
+  assert.equal(w.submissions.length, 1);
+  const submitted = w.submissions[0];
+  assert.equal(submitted.action, "/settings/cutout/download");
+  assert.equal(submitted.fields.find(f => f.name === "cutout_download_token").value, token);
+  assert.equal(submitted.fields.find(f => f.name === "confirm").value, "download");
+  assert.equal(submitted.fields.find(f => f.name === "csrf_token").value, "csrf");
+}
+
 (async () => {
+  await approvalSurvivesRefresh();
   for (const level of ["basic", "advanced"]) {
     await schedule(level);
     for (const reset of [false, true]) {

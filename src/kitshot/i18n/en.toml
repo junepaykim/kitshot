@@ -1315,6 +1315,10 @@ missing = "Missing model files for {models} ({size} total)."
 dashboard = "Download on the Dashboard"
 
 [settings.cutout]
+file_missing = "To download: {file} ({revision})"
+file_cached = "Already cached: {file} ({revision})"
+destination = "Download folder: {folder}"
+recheck = "The background removal download details changed. Review them and confirm again."
 download = "Download"
 size = "Cutout model required ({size})"
 batch = "Convert existing portraits ({count:,})"

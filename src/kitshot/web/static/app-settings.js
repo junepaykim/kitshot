@@ -423,17 +423,38 @@ const settingsEdits = (function autosave() {
     if (leaving || !target.matches("form[data-settings-action]")) return;
     e.preventDefault();
     const submitter = e.submitter;
+    // Polling or an autosave can replace the cutout fragment while this click is waiting.
+    // Preserve the proposal that was displayed at the instant of confirmation.
+    let submission = target;
+    if (target.id === "cutout-action" && submitter?.name === "confirm") {
+      submission = document.createElement("form");
+      submission.method = target.method;
+      submission.action = submitter.formAction;
+      for (const [name, value] of new FormData(target, submitter)) {
+        const field = document.createElement("input");
+        field.type = "hidden";
+        field.name = name;
+        field.value = value;
+        submission.append(field);
+      }
+    }
     await save();
     if (unsaved() && !window.confirm(text("js.unsaved_confirm"))) return;
     // Come back to the same tab.
-    const next = target.querySelector('input[name="next"]');
+    const next = submission.querySelector('input[name="next"]');
     if (next && (location.hash || location.search) && next.value.startsWith(location.pathname)) {
       next.value = location.pathname + (location.search || "") + (location.hash || "");
     }
     leaving = true;
     // In a task of its own: after a real click the browser is still sending this submit event
     // when a save with nothing to wait for settles, and a form ignores requestSubmit until then.
-    setTimeout(() => target.requestSubmit(submitter), 0);
+    setTimeout(() => {
+      if (submission === target) target.requestSubmit(submitter);
+      else {
+        document.body.append(submission);
+        submission.requestSubmit();
+      }
+    }, 0);
   });
   window.addEventListener("beforeunload", (e) => {
     if (!leaving && (saving || unsaved())) { e.preventDefault(); e.returnValue = ""; }
