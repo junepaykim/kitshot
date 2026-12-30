@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from contextlib import closing, nullcontext, suppress
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 
 from kitshot.persistence.media_repairs import MEDIA_ID_REPAIRS
@@ -1240,6 +1240,21 @@ def _wal_page_one(path: Path) -> bytes | None:
         return committed
 
 
+def _immutable_uri(path: PurePath) -> str:
+    if isinstance(path, PureWindowsPath):
+        name = str(path)
+        if name.startswith("\\\\?\\"):
+            tail = name[4:]
+            if tail[:4].upper() == "UNC\\":
+                tail = "\\\\" + tail[4:]
+            path = PureWindowsPath(tail)
+    uri = path.as_uri()
+    # SQLite requires an empty URI authority, even for Windows UNC paths.
+    if not uri.startswith("file:///"):
+        uri = "file:////" + uri.removeprefix("file://")
+    return uri + "?mode=ro&immutable=1"
+
+
 def _preflight(path: Path, busy_timeout_ms: int) -> int:
     """Classify a stable main/WAL snapshot without touching the live journals."""
     resolved = path.resolve()
@@ -1264,9 +1279,7 @@ def _preflight(path: Path, busy_timeout_ms: int) -> int:
                 # SQLite owns the main-file descriptor, so its VFS can preserve
                 # other SQLite connections' process locks. Immutable reads avoid
                 # creating or changing WAL/SHM even on the final close.
-                with closing(
-                    sqlite3.connect(resolved.as_uri() + "?mode=ro&immutable=1", uri=True)
-                ) as probe:
+                with closing(sqlite3.connect(_immutable_uri(resolved), uri=True)) as probe:
                     version = _supported_version(probe)
         except (RuntimeError, sqlite3.Error):
             if before == (_file_signature(resolved), _file_signature(wal)):

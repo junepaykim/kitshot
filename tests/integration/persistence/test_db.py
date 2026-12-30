@@ -6,7 +6,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 from fixtures.db.schema_v20 import SCHEMA_V20, SCHEMA_V22, SCHEMA_V36, SCHEMA_V37, normalized_sql
@@ -41,6 +41,22 @@ def test_connect_creates_every_table(conn: sqlite3.Connection) -> None:
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert TABLES <= names
     assert db.schema_version(conn) == db.LATEST_VERSION
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (r"Z:\data #?%\state.db", "file:///Z:/data%20%23%3F%25/state.db"),
+        (r"\\server\share\data #?%\state.db", "file:////server/share/data%20%23%3F%25/state.db"),
+        (r"\\?\C:\data #?%\state.db", "file:///C:/data%20%23%3F%25/state.db"),
+        (
+            r"\\?\UNC\server\share\data #?%\state.db",
+            "file:////server/share/data%20%23%3F%25/state.db",
+        ),
+    ],
+)
+def test_immutable_uri_windows_paths(path: str, expected: str) -> None:
+    assert db._immutable_uri(PureWindowsPath(path)) == expected + "?mode=ro&immutable=1"
 
 
 def test_migrate_is_idempotent(conn: sqlite3.Connection) -> None:
