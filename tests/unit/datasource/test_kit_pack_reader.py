@@ -31,6 +31,7 @@ def _shirt(
     shaded: bool = False,
     full_pattern: bool = False,
     trim: RGB | None = WHITE,
+    closed_neck: bool = False,
 ) -> Image.Image:
     size = (128, 128)
     alpha = Image.new("L", size)
@@ -52,9 +53,9 @@ def _shirt(
         ],
         fill=255,
     )
-    if collar == "v":
+    if not closed_neck and collar == "v":
         draw.polygon([(48, 0), (80, 0), (64, 22)], fill=0)
-    else:
+    elif not closed_neck:
         draw.ellipse((48, -13, 80, 18), fill=0)
     fabric = Image.new("RGB", size, RED)
     draw = ImageDraw.Draw(fabric)
@@ -284,7 +285,47 @@ def test_clutter_and_shading(tmp_path: Path, pattern: str, antialiased: bool) ->
 
 
 @pytest.mark.parametrize(
-    "kind", ["square", "circle", "opaque", "corrupt", "tiny", "oversized", "texture"]
+    "pattern,shallow,shaded",
+    [("plain", False, False), ("plain", True, False), ("stripes", False, True)],
+)
+def test_closed_neck_shirts(tmp_path: Path, pattern: str, shallow: bool, shaded: bool) -> None:
+    path = tmp_path / "shirt.png"
+    shirt = _shirt(pattern, closed_neck=True, shaded=shaded, clutter=shaded)
+    if shallow:
+        alpha = shirt.getchannel("A")
+        ImageDraw.Draw(alpha).rectangle((59, 0, 68, 0), fill=0)
+        shirt.putalpha(alpha)
+    if shaded:
+        shirt = shirt.resize((768, 768), Image.Resampling.NEAREST).resize(
+            (480, 480), Image.Resampling.LANCZOS
+        )
+    shirt.save(path)
+    result = extract_pack_shirt(path)
+    assert result is not None
+    assert result.pattern == pattern
+    if pattern == "plain":
+        assert result.body_rgb == RED
+        assert result.pattern_rgbs == ()
+    else:
+        _assert_red_and_blue(result)
+    assert result.collar_shape is None
+    assert result.collar_rgb is None
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "square",
+        "circle",
+        "opaque",
+        "corrupt",
+        "tiny",
+        "oversized",
+        "texture",
+        "shield",
+        "badge",
+        "tapered-badge",
+    ],
 )
 def test_invalid_images(tmp_path: Path, kind: str) -> None:
     path = tmp_path / "shirt.png"
@@ -301,6 +342,31 @@ def test_invalid_images(tmp_path: Path, kind: str) -> None:
         draw = ImageDraw.Draw(image)
         if kind == "circle":
             draw.ellipse((4, 4, 123, 123), fill=RED)
+        elif kind == "shield":
+            draw.polygon([(0, 0), (127, 0), (127, 45), (64, 127), (0, 45)], fill=RED)
+        elif kind == "badge":
+            draw.polygon(
+                [(0, 0), (127, 0), (127, 55), (99, 78), (99, 127), (29, 127), (29, 78), (0, 55)],
+                fill=RED,
+            )
+        elif kind == "tapered-badge":
+            draw.polygon(
+                [
+                    (45, 0),
+                    (83, 0),
+                    (110, 12),
+                    (127, 47),
+                    (99, 73),
+                    (99, 84),
+                    (88, 127),
+                    (39, 127),
+                    (29, 84),
+                    (29, 73),
+                    (0, 47),
+                    (17, 12),
+                ],
+                fill=RED,
+            )
         elif kind == "texture":
             draw.rectangle((4, 4, 56, 123), fill=RED)
             draw.rectangle((70, 4, 123, 123), fill=BLUE)

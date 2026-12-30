@@ -16,7 +16,7 @@ from PIL import Image, ImageChops, ImageFilter
 
 from kitshot.core.kit_values import PATTERNS, RGB, GameShirt, PackShirt
 
-EXTRACTOR_VERSION = 3
+EXTRACTOR_VERSION = 4
 MAX_PNG_BYTES = 16 * 1024 * 1024
 MAX_DIMENSION = 4096
 SIZE = 128
@@ -155,9 +155,22 @@ def _silhouette(alpha: Image.Image) -> tuple[int, int] | None:
         return None
     if _fraction(alpha.crop((left + 4, 34, right - 4, 81))) < 0.94:
         return None
-    # A shirt has a neck depression and two shoulders, not a circular badge.
+    # A back collar can fill the neck opening in a front-facing kit icon.
+    # Without a clear opening, require stronger evidence of the shirt contour:
+    # tapered shoulders, sleeves extending past the torso and straight sides.
     if _fraction(alpha.crop((SIZE // 2 - 5, 0, SIZE // 2 + 5, 8))) > 0.65:
-        return None
+        top = alpha.crop((0, 0, SIZE, 8)).getbbox()
+        sleeves = alpha.crop((0, 19, SIZE, 62)).getbbox()
+        if top is None or sleeves is None:
+            return None
+        if min(top[0] - sleeves[0], sleeves[2] - top[2]) < 12:
+            return None
+        if min(left - sleeves[0], sleeves[2] - right) < 8:
+            return None
+        for y in (74, 90, 106, 122):
+            row = alpha.crop((0, y, SIZE, y + 1)).getbbox()
+            if row is None or max(abs(row[0] - left), abs(row[2] - right)) > 6:
+                return None
     return left, right
 
 
