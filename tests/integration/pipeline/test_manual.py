@@ -1497,14 +1497,33 @@ def test_a_pick_from_a_page_showing_an_older_picture_is_refused(env: Env) -> Non
     assert r.version == 2 and _image(env, MINE, 2)["seed"] == other["seed"]
 
 
+@pytest.mark.parametrize("style", [None, "legacy_bordered", "classic"])
 def test_picking_again_finishes_a_publish_that_failed(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+    env: Env, monkeypatch: pytest.MonkeyPatch, style: str | None
 ) -> None:
     """The pick is stored before the pack is written. When writing fails, the same pick again
     publishes it instead of saying it is already in use."""
     from kitshot.pipeline import publish
 
     v2 = _picked_draw(env)
+    if style is not None:
+        render = json.loads(v2["render"])
+        render["card_style"] = style
+        env.conn.execute("UPDATE images SET render=? WHERE id=?", (json.dumps(render), v2["id"]))
+        env.settings = replace(
+            env.settings, picture=replace(env.settings.picture, background="gunzo")
+        )
+        publish_active(env.conn, env.settings)
+        v2 = _image(env, MINE, 2)
+        assert v2["published_background"].startswith("gunzo:")
+        if style == "legacy_bordered":
+            # Recreate a pre-upgrade publication with its original recipe and key.
+            render = json.loads(v2["render"])
+            assert "style" not in render["selected_appearance"]["card"]
+            del render["card_style"]
+            env.conn.execute(
+                "UPDATE images SET render=? WHERE id=?", (json.dumps(render), v2["id"])
+            )
     check = _check(v2)
     other = next(
         c for c in check["candidates"] if c["passed"] and c["index"] != check["chosen"]["index"]
@@ -1525,6 +1544,10 @@ def test_picking_again_finishes_a_publish_that_failed(
     assert row["apply_seq"] == v2["apply_seq"] + 1
     assert row["seed"] == other["seed"] and row["published_path"] is None
     assert published.read_bytes() == before  # FM27 still shows the old one
+    if style is not None:
+        render = json.loads(row["render"])
+        assert render["card_style"] == style
+        assert "card" not in render["selected_appearance"]
 
     monkeypatch.setattr(publish, "_write_atomic", real)
     r = manual.pick_candidate(
@@ -1532,6 +1555,10 @@ def test_picking_again_finishes_a_publish_that_failed(
     )
     assert _image(env, MINE, 2)["apply_seq"] == row["apply_seq"]
     assert r.publish.written == 1 and published.read_bytes() != before
+    if style is not None:
+        render = json.loads(_image(env, MINE, 2)["render"])
+        assert render["card_style"] == style
+        assert render["selected_appearance"]["card"].get("style", "legacy_bordered") == style
     with pytest.raises(ManualError) as e:  # now it is in FM27
         manual.pick_candidate(
             env.conn, env.cid, env.key, MINE, other["attempt"], other["index"], env.settings

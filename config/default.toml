@@ -421,7 +421,9 @@ sdxl_late_cfg_skip = true
 # setting (persistence/db.py, migration 15).
 aspect = "1:1"
 # Publish the original studio picture, its transparent cutout when available, or "gunzo": a
-# 건조폼 card with a club-colour frame and the name around the cutout (FEAT-006).
+# Classic Gunzo card with rounded corners, gold lettering and no border (FEAT-055).
+# Z-Image match-photo draws require BiRefNet; otherwise they use standard studio portraits.
+# Previously published bordered Gunzo cards retain their style.
 background = "studio"
 
 [style]

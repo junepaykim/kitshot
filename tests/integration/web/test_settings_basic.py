@@ -24,6 +24,11 @@ from kitshot.setup.hardware import Hardware
 from kitshot.web.app import AppContext, create_app
 
 GIB = 2**30
+GUNZO_HELP_KO = (
+    "클래식 건조폼은 테두리 없이 둥근 모서리와 금색 이름을 넣은 카드입니다. "
+    "Z-Image는 선수와 골키퍼의 경기 사진, 스태프·기자·에이전트의 흰색 스튜디오 사진을 생성합니다. "
+    "경기 사진에는 BiRefNet이 필요합니다. 기존 테두리형 카드는 그대로 유지됩니다."
+)
 
 
 @pytest.fixture
@@ -317,7 +322,7 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
         "스튜디오 배경 (기본)",
         "컷아웃 (투명)",
         "건조폼",
-        "배경을 지운 그림을 구단색 테두리와 이름이 들어간 카드로 만듭니다.",
+        GUNZO_HELP_KO,
         "초상화 구도",
         "얼굴 중심 (명함샷)",
         "다양한 구도",
@@ -578,6 +583,16 @@ def test_basic_style_help_follows_the_choice_and_the_tip_moves_to_the_title(
     assert '<p class="portrait-help muted small">Style, framing' not in card
     assert "data-role-model-vram hidden>Z-Image-Turbo is slower than RealVisXL" in card
     assert 'class="portrait-help cutout-help muted small">Remove the background' in card
+    assert (
+        "Classic Gunzo uses frameless rounded cards with gold names. "
+        "Z-Image draws match photos of players and goalkeepers and white studio portraits "
+        "of staff, journalists and agents. Match photos require BiRefNet. "
+        "Existing bordered cards keep their style."
+    ) in card
+    assert "Match photos require BiRefNet" in card
+    assert "Existing bordered cards keep their style" in card
+    korean = client.get("/settings/basic", headers=KOREAN_WINDOWS).text
+    assert GUNZO_HELP_KO in korean
     advanced = unescape(client.get("/settings/advanced").text)
     assert "data-role-model-vram hidden>Z-Image-Turbo is slower than RealVisXL" in advanced
     assert '<p class="portrait-help muted small">Style, framing and gender changes' in advanced

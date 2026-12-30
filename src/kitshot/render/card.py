@@ -8,6 +8,9 @@ from the next system font that has it: platform/fonts.py), and a frame in the sh
 with a line in the second colour inside it and rounded, transparent corners. Lengths are pixels on a card 768 wide and
 scale with its width, so both shapes and every group's size look alike.
 
+Classic Gunzo retains the photograph, with rounded corners, a lower scrim and Bebas Neue
+lettering. A recorded head-normalized crop is applied before scaling to the published size.
+
 Pillow only, imported where it is used. The parts that depend only on the size and colours
 (gradients, frame masks, backdrops, fonts) are kept between cards.
 """
@@ -17,13 +20,13 @@ from __future__ import annotations
 import io
 import itertools
 import unicodedata
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kitshot.core.card import CARD_TEXT_KEY, CardSpec
+from kitshot.core.card import CARD_TEXT_KEY, CardSpec, CardStyle
 from kitshot.platform.fonts import BAHNSCHRIFT, card_fonts, has_glyph
-from kitshot.render.picture import aspect_box
+from kitshot.render.picture import Box, aspect_box
 
 if TYPE_CHECKING:
     from PIL.Image import Image
@@ -154,11 +157,11 @@ def _frame(img: Image, spec: CardSpec) -> Image:
 
 
 @lru_cache(maxsize=128)
-def _font(index: int, px: int) -> FreeTypeFont | ImageFont:
+def _font(index: int, px: int, classic: bool = False) -> FreeTypeFont | ImageFont:
     """The `index`th of card_fonts at `px`, Pillow's own font when there is none."""
     from PIL import ImageFont
 
-    fonts = card_fonts()
+    fonts = card_fonts(True) if classic else card_fonts()
     if not fonts:
         return ImageFont.load_default(size=px)
     path = fonts[index]
@@ -172,40 +175,47 @@ def _font(index: int, px: int) -> FreeTypeFont | ImageFont:
 
 
 @lru_cache(maxsize=1024)
-def _pick(ch: str) -> int:
+def _pick(ch: str, classic: bool = False) -> int:
     """The index in card_fonts of the first font that draws `ch`; the name's own font for a
     space and for a character no font has."""
     if ch.isspace():
         return 0
-    return next((i for i, path in enumerate(card_fonts()) if has_glyph(path, ch)), 0)
+    fonts = card_fonts(True) if classic else card_fonts()
+    return next((i for i, path in enumerate(fonts) if has_glyph(path, ch)), 0)
 
 
 @lru_cache(maxsize=16)
-def _cap(index: int) -> float:
+def _cap(index: int, classic: bool = False) -> float:
     """Height of a capital H in the `index`th font at 100 px; 0 when it has no H."""
-    fonts = card_fonts()
+    fonts = card_fonts(True) if classic else card_fonts()
     if fonts and not has_glyph(fonts[index], "H"):
         return 0.0
-    box = _font(index, 100).getbbox("H", anchor="ls")
+    font = _font(index, 100, True) if classic else _font(index, 100)
+    box = font.getbbox("H", anchor="ls")
     return float(box[3] - box[1])
 
 
-def _scale(index: int) -> float:
+def _scale(index: int, classic: bool = False) -> float:
     """Size of the `index`th font relative to the name's own, so their capitals match."""
-    cap = _cap(index)
-    return _cap(0) / cap if index and cap > 0 and _cap(0) > 0 else 1.0
+    cap_height = partial(_cap, classic=True) if classic else _cap
+    cap = cap_height(index)
+    return cap_height(0) / cap if index and cap > 0 and cap_height(0) > 0 else 1.0
 
 
-def _name(img: Image, name: str, baseline: float, k: float) -> Image:
+def _name(img: Image, name: str, baseline: float, k: float, *, classic: bool = False) -> Image:
     """`name` in capitals centred on `baseline`, made smaller until it fits NAME_MAX_W. Each
     character comes from the first card font that has it, sized so capitals match."""
     from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
     text = unicodedata.normalize("NFC", name.upper())
-    picks = [_pick(ch) for ch in text]
-    size = 100 * NAME_CAP * k / max(_cap(0), 1)
+    pick = partial(_pick, classic=True) if classic else _pick
+    cap_height = partial(_cap, classic=True) if classic else _cap
+    font = partial(_font, classic=True) if classic else _font
+    scale = partial(_scale, classic=True) if classic else _scale
+    picks = [pick(ch) for ch in text]
+    size = 100 * NAME_CAP * k / max(cap_height(0), 1)
     while True:
-        fonts = [_font(i, max(round(size * _scale(i)), 6)) for i in picks]
+        fonts = [font(i, max(round(size * scale(i)), 6)) for i in picks]
         track = NAME_TRACK * size
         width = sum(f.getlength(ch) for f, ch in zip(fonts, text, strict=True))
         width += track * (len(text) - 1)
@@ -238,9 +248,70 @@ def _name(img: Image, name: str, baseline: float, k: float) -> Image:
     return Image.composite(gold, out, letters(0))
 
 
+def head_normalized_crop(size: tuple[int, int], head_box: Box) -> Box:
+    """Square centred on the measured head, targeting 41% width and 6% headroom."""
+    width, height = size
+    left, top, right, bottom = head_box
+    if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+        raise ValueError("head box outside the master")
+    side = min(width, height, max(1, round((right - left) / 0.41), bottom - top))
+    x = max(0, min(width - side, round((left + right - side) / 2)))
+    y = max(0, min(height - side, round(top - 0.06 * side)))
+    return x, y, x + side, y + side
+
+
+def _classic_box(source: tuple[int, int], size: tuple[int, int], crop: Box | None) -> Box:
+    """Fit the recorded square crop to the published aspect without stretching the face."""
+    width, height = source
+    if crop is None:
+        crop = aspect_box(width, height, (1, 1))
+    left, top, right, bottom = crop
+    if right <= left or bottom <= top:
+        raise ValueError("invalid classic crop box")
+    aw, ah = size
+    w = min(right - left, width, max(1, height * aw // ah))
+    h = min(height, max(1, round(w * ah / aw)))
+    x = max(0, min(width - w, round((left + right - w) / 2)))
+    y = max(0, min(height - h, top))
+    return x, y, x + w, y + h
+
+
+@lru_cache(maxsize=16)
+def _classic_scrim(size: tuple[int, int], white_studio: bool) -> Image:
+    from PIL import Image
+
+    height = size[1]
+    strength = 0.45 if white_studio else 0.78
+    column = Image.new("L", (1, height))
+    values = []
+    for y in range(height):
+        t = max(0.0, (y / max(height - 1, 1) - 0.5) / 0.5)
+        values.append(round(255 * strength * t * t * (3 - 2 * t)))
+    column.putdata(values)
+    return column.resize(size, Image.Resampling.NEAREST)
+
+
+def _classic_card(picture: Image, spec: CardSpec) -> Image:
+    from PIL import Image
+
+    k = picture.width / _BASE_WIDTH
+    out = Image.composite(
+        Image.new("RGB", picture.size),
+        picture.convert("RGB"),
+        _classic_scrim(picture.size, spec.white_studio),
+    )
+    if spec.name.strip():
+        out = _name(out, spec.name, picture.height - 42 * k, k, classic=True)
+    out = out.convert("RGBA")
+    out.putalpha(_rounded(picture.size, min(picture.size) * 0.145))
+    return out
+
+
 def draw_card(picture: Image, mask: Image | None, spec: CardSpec) -> Image:
     """The RGBA card of an RGB `picture` already at the card's size, with its mask (L, same
     size) when there is one."""
+    if spec.style == CardStyle.CLASSIC:
+        return _classic_card(picture, spec)
     k = picture.size[0] / _BASE_WIDTH
     if mask is not None:
         out = _figure_on(_backdrop(picture.size, spec.body, spec.accent), picture, mask, k)
@@ -273,11 +344,15 @@ def compose_card(rgb: Image, size: tuple[int, int], spec: CardSpec, matte: Image
 
     if matte is not None and matte.size != rgb.size:
         raise ValueError("mask dimensions differ from the master")
-    box = aspect_box(rgb.width, rgb.height, size)
+    box = (
+        _classic_box(rgb.size, size, spec.crop_box)
+        if spec.style == CardStyle.CLASSIC
+        else aspect_box(rgb.width, rgb.height, size)
+    )
     picture = rgb.crop(box)
     if picture.size != size:
         picture = picture.resize(size, Image.Resampling.LANCZOS)
-    if matte is not None:
+    if matte is not None and spec.style == CardStyle.LEGACY_BORDERED:
         matte = matte.crop(box)
         if matte.size != size:
             matte = matte.resize(size, Image.Resampling.LANCZOS)

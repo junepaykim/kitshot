@@ -1,3 +1,6 @@
+{% if settings.picture.background == "gunzo" and (not mask_model or not mask_model.ready) %}
+  <span class="muted small">{{ t("settings.cutout.match_model_required") }}</span>
+{% endif %}
 {% if not mask_model %}
   <span class="muted small">{{ t("settings.cutout.unavailable") }}</span>
 {% elif mask_model.ready %}

@@ -79,8 +79,13 @@ def portrait_prompt(
     nation: int | None = None,
     body: BodyThresholds = DEFAULT_BODY,
     resolved_appearance: zimage_prompt.ResolvedAppearance | None = None,
+    prompt_mode: str = "studio",
 ) -> Prompt | None:
-    """Serialize a sheet and its composition. Sentence prompts and men's age tags need an age."""
+    """Serialize identity and composition, with optional Z-Image-only Gunzo prompts.
+
+    The caller enables ``prompt_mode="gunzo"`` after verifying match-photo QC availability.
+    Sentence prompts and men's age tags need an age.
+    """
     spec = IMAGE_MODELS[model] if isinstance(model, str) else model
     if model == "zimage_turbo" or spec is IMAGE_MODELS["zimage_turbo"]:
         if nation is None and gender == WOMAN and sheet.companion_inputs is not None:
@@ -103,6 +108,7 @@ def portrait_prompt(
             nation=nation,
             body=body,
             resolved_appearance=resolved_appearance,
+            prompt_mode=prompt_mode,
         )
     wear = _legacy_wear(wear, spec)
     if gender == MAN:

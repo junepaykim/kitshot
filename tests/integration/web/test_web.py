@@ -640,6 +640,11 @@ def test_gallery_shows_the_card_with_the_name_and_club(
         ).fetchone()
         kits = KitTable(clubs={club: red}, fallback=grey)
         monkeypatch.setattr(assets, "card_kits", lambda data_dir, install_dir: kits)
+        # Existing legacy Gunzo cards retain their club-coloured frame.
+        conn.execute(
+            "UPDATE images SET render=json_set(render,'$.card_style','legacy_bordered') WHERE id=?",
+            (image_id,),
+        )
         urls = [f"/pictures/{image_id}", f"/pictures/{image_id}?size=96"]
         studio = [env.client.get(u) for u in urls]
         set_overrides(conn, {"picture.background": "gunzo"}, env.config)

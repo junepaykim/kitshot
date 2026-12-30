@@ -293,3 +293,24 @@ def test_cutout_approval_and_progress_are_app_local(cohort, tmp_path: Path) -> N
             assert location.path == path
             assert parse_qs(location.query)["err"] == [Translator(lang)("settings.cutout.recheck")]
         transfers[1].start_approved.assert_not_called()
+
+
+def test_missing_birefnet_guidance_is_specific_to_gunzo(cohort):
+    _, fx = cohort
+    fx.ready = False
+    fx.background("gunzo")
+    with fx.client() as client:
+        for route in (
+            "/settings/basic",
+            "/settings/advanced/panels/quality",
+            "/settings/cutout/status",
+        ):
+            response = client.get(route)
+            assert response.status_code == 200
+            assert "BiRefNet is required for Z-Image match-photo draws" in response.text
+            assert "standard studio draw" in response.text
+        fx.ready = True
+        assert "standard studio draw" not in client.get("/settings/cutout/status").text
+        fx.ready = False
+        fx.background("cutout")
+        assert "standard studio draw" not in client.get("/settings/cutout/status").text

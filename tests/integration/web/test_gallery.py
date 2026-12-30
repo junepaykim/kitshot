@@ -774,6 +774,11 @@ def test_mask_card_inputs_and_ambiguous_versions(env, monkeypatch):
         home = lambda color: ClubKits(Kit((color,)), Kit(("green",), goalkeeper=True))
         table = KitTable(clubs={club: home("red")}, fallback=home("grey"))
         monkeypatch.setattr(thumbnail_identity, "card_kits", lambda *_: table)
+        # Club colours affect an existing legacy bordered card only.
+        c.execute(
+            "UPDATE images SET render=json_set(render,'$.card_style','legacy_bordered') WHERE id=?",
+            (image_id,),
+        )
         set_overrides(c, {"picture.background": "gunzo"}, env.config)
         card, body = replaced(cut)
         c.execute("UPDATE players SET name='Renamed Player' WHERE unique_id=?", (uid,))
@@ -886,6 +891,11 @@ def test_live_picture_and_dashboard_follow_public_rendition_edits(env):
                 assert fallback.headers["cache-control"] == "private, no-cache"
             return after
 
+        # Preserve the legacy case in this club-colour and matte invalidation regression.
+        c.execute(
+            "UPDATE images SET render=json_set(render,'$.card_style','legacy_bordered') WHERE id=?",
+            (image_id,),
+        )
         normal = state()
         assert (
             env.client.post("/settings/save", data={"picture.background": "gunzo"}).status_code
@@ -940,3 +950,223 @@ def test_live_picture_and_dashboard_follow_public_rendition_edits(env):
             publish_cutout=False,
         )
         changed(renamed)
+
+
+def test_classic_and_legacy_preview_follow_selected_crop(env, monkeypatch):
+    import json
+
+    from PIL import Image, ImageDraw
+
+    from kitshot.core.card import NEUTRAL, CardSpec, CardStyle
+    from kitshot.persistence import masks
+    from kitshot.persistence.settings import set_overrides
+    from kitshot.render.framing import analyze
+    from kitshot.web import thumbnail_identity
+    from kitshot.web.routes import assets
+
+    env.draw(1)
+    monkeypatch.setattr(thumbnail_identity, "card_kits", lambda *_: None)
+    monkeypatch.setattr(assets, "card_kits", lambda *_: None)
+    with closing(env.conn()) as c:
+        row = c.execute(
+            "SELECT i.*,p.name FROM images i JOIN players p USING(career_id,unique_id)"
+            " WHERE i.is_current=1"
+        ).fetchone()
+        image_id = row["id"]
+        source = load_settings(c, env.config).paths.data_dir / row["master_path"]
+        picture = Image.new("RGB", (120, 160), "navy")
+        draw = ImageDraw.Draw(picture)
+        draw.rectangle((60, 0, 119, 159), fill="white")
+        draw.rectangle((0, 60, 119, 90), fill="orange")
+        picture.save(source)
+        legacy = CardSpec(row["name"], *NEUTRAL)
+        old_key = legacy.published_background(False)
+        c.execute(
+            "UPDATE images SET published_background=?,render='{}' WHERE id=?", (old_key, image_id)
+        )
+        set_overrides(c, {"picture.background": "gunzo"}, env.config)
+
+        def preview(spec, path=source):
+            gallery = env.client.get("/gallery/part").text
+            url = thumbnail(gallery, image_id)
+            response = env.client.get(url)
+            assert response.status_code == 200
+            assert response.content == assets.render_thumb(path, 192, card=(spec, row["aspect"]))
+            plain = env.client.get(f"/pictures/{image_id}?size=192")
+            assert plain.content == response.content
+            full = env.client.get(f"/pictures/{image_id}")
+            assert full.content == assets.render_thumb(path, None, card=(spec, row["aspect"]))
+            return url, plain.headers["etag"], response.content
+
+        old = preview(legacy)
+        crop = (0, 10, 90, 100)
+        provenance = {"card_style": "classic", "prompt_mode": "match", "crop_box": crop}
+        c.execute(
+            "UPDATE images SET published_background='studio',render=? WHERE id=?",
+            (json.dumps(provenance), image_id),
+        )
+        classic = CardSpec(row["name"], *NEUTRAL, style=CardStyle.CLASSIC, crop_box=crop)
+        current = preview(classic)
+        assert all(a != b for a, b in zip(old, current, strict=True))
+        # Changing only the recorded framing of the same file invalidates both cache keys.
+        changed_crop = (30, 30, 120, 120)
+        provenance["crop_box"] = changed_crop
+        c.execute("UPDATE images SET render=? WHERE id=?", (json.dumps(provenance), image_id))
+        changed = preview(
+            CardSpec(row["name"], *NEUTRAL, style=CardStyle.CLASSIC, crop_box=changed_crop)
+        )
+        assert all(a != b for a, b in zip(current, changed, strict=True))
+        # A late matte supplies framing when no draw crop was stored.
+        provenance["crop_box"] = None
+        c.execute("UPDATE images SET render=? WHERE id=?", (json.dumps(provenance), image_id))
+        fallback = CardSpec(row["name"], *NEUTRAL, style=CardStyle.CLASSIC)
+        no_mask = preview(fallback)
+        folder = load_settings(c, env.config).paths.data_dir
+        mask_path = folder / "masks/classic.png"
+        mask_path.parent.mkdir(parents=True, exist_ok=True)
+        matte = Image.new("L", picture.size, 0)
+        draw = ImageDraw.Draw(matte)
+        draw.rectangle((40, 28, 79, 77), fill=255)
+        draw.rectangle((15, 78, 104, 159), fill=255)
+        matte.save(mask_path)
+        stamp = source.stat()
+        c.execute(
+            "INSERT INTO image_masks(image_id,master_path,model,status,source_sha256,mask_path,source_size,source_mtime_ns)"
+            " VALUES(?,?,?,'done',?,?,?,?)",
+            (
+                image_id,
+                row["master_path"],
+                masks.MODEL,
+                masks.digest(source),
+                "masks/classic.png",
+                stamp.st_size,
+                stamp.st_mtime_ns,
+            ),
+        )
+        framing = analyze(matte, picture.size)
+        assert not framing.failures() and framing.crop_box is not None
+        masked = CardSpec(row["name"], *NEUTRAL, style=CardStyle.CLASSIC, crop_box=framing.crop_box)
+        late = preview(masked)
+        assert all(a != b for a, b in zip(no_mask, late, strict=True))
+        # Repeated URL generation and conditional delivery reuse the resolved framing.
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                thumbnail_identity, "card_spec", lambda *a, **k: pytest.fail("recomputed framing")
+            )
+            assert preview(masked) == late
+        mask_path.write_bytes(b"invalid matte")
+        assert preview(fallback) == no_mask
+        provenance["crop_box"] = changed_crop
+        c.execute("UPDATE images SET render=? WHERE id=?", (json.dumps(provenance), image_id))
+        # A picked candidate has its own crop even though render retains the automatic crop.
+        alternate = (30, 35, 120, 125)
+        path = source.with_name(f"v{row['version']:03d}-pick-a0c1.png")
+        picture.save(path)
+        rel = path.relative_to(load_settings(c, env.config).paths.data_dir).as_posix()
+        chosen = {"attempt": 0, "index": 1, "seed": 42}
+        check = {
+            "passed": True,
+            "chosen": chosen,
+            "candidates": [{**chosen, "passed": True, "crop_box": alternate}],
+        }
+        c.execute(
+            "UPDATE images SET master_path=?,seed=42,check_result=? WHERE id=?",
+            (rel, json.dumps(check), image_id),
+        )
+        picked = CardSpec(row["name"], *NEUTRAL, style=CardStyle.CLASSIC, crop_box=alternate)
+        selected = preview(picked, path)
+        assert all(a != b for a, b in zip(current, selected, strict=True))
+        assert env.client.get(current[0]).content == selected[2]
+
+
+@pytest.mark.parametrize(
+    "model,prompt_mode",
+    [("zimage_turbo", "match"), ("realvis", "studio"), ("animagine", "studio")],
+)
+def test_gunzo_worker_provenance_reaches_pack_and_preview(
+    config_file, monkeypatch, model, prompt_mode
+):
+    import json
+    from io import BytesIO
+
+    from fakes import FakeRenderer, FakeTagger, FakeZImageRenderer
+    from PIL import Image, ImageDraw
+
+    from kitshot.core.card import CARD_TEXT_KEY, NEUTRAL, CardSpec, CardStyle
+    from kitshot.core.job_records import JobFilter
+    from kitshot.datasource.kits import load_kits
+    from kitshot.persistence.jobs import load_career
+    from kitshot.persistence.settings import set_overrides
+    from kitshot.pipeline import worker
+    from kitshot.pipeline.masking import MaskProcessor
+    from kitshot.web.routes import assets
+
+    path = synced(config_file, [WORLD[0]])
+    match = prompt_mode == "match"
+    renderer = FakeZImageRenderer() if match else FakeRenderer(model)
+    # The same passing match silhouette as the worker framing gate, with no model assets.
+    matte = Image.new("L", (512, 512))
+    draw = ImageDraw.Draw(matte)
+    draw.rectangle((160, 120, 331, 290), fill=255)
+    draw.rectangle((40, 300, 470, 511), fill=255)
+    monkeypatch.setattr(worker, "create_coarse_masker", lambda: lambda _: matte.copy())
+    mask_processor = MaskProcessor(
+        available=lambda _: match, factory=lambda _: lambda im: matte.resize(im.size)
+    )
+    with closing(db.connect(path)) as conn:
+        settings = set_overrides(
+            conn, {"picture.background": "gunzo", "style.model": model}, config_file
+        )
+        settings.paths.fm_user_dir.mkdir(exist_ok=True)
+        career = load_career(conn)
+        assert career is not None
+        w = worker.Worker(
+            conn,
+            settings,
+            load_kits(),
+            career,
+            renderer_factory=lambda key: renderer,
+            tagger_factory=FakeTagger,
+            fm_check=lambda: False,
+            mask_processor=mask_processor,
+        )
+        summary = w.run(JobFilter(), limit=1, publish=False, unload=True)
+        assert len(summary.done) == 1 and not summary.failed
+        row = conn.execute("SELECT * FROM images WHERE is_current=1").fetchone()
+        assert row["unique_id"] == WORLD[0].unique_id and row["group_name"] == "a"
+        assert row["model"] == renderer.model and renderer.renders > 0
+        assert json.loads(row["check_result"])["passed"]
+        record = json.loads(row["render"])
+        assert record["card_style"] == "classic"
+        assert record["prompt_mode"] == prompt_mode
+        assert ("candid match-action" in row["prompt"]) is match
+        source = settings.paths.data_dir / row["master_path"]
+        crop = record["crop_box"]
+        if match:
+            assert crop is not None
+            x0, y0, x1, y1 = crop
+            with Image.open(source) as master:
+                assert 0 <= x0 < x1 <= master.width and 0 <= y0 < y1 <= master.height
+            assert x1 - x0 == y1 - y0
+        else:
+            assert crop is None
+        spec = CardSpec(
+            WORLD[0].name, *NEUTRAL, style=CardStyle.CLASSIC, crop_box=tuple(crop) if crop else None
+        )
+        w.publish()
+        published = conn.execute("SELECT * FROM images WHERE id=?", (row["id"],)).fetchone()
+        key = spec.published_background(False)
+        assert published["published_background"] == key
+        pack_path = Path(published["published_path"])
+        assert pack_path.is_relative_to(settings.paths.fm_user_dir / "graphics" / "kitshot")
+        with Image.open(pack_path) as pack:
+            assert pack.info[CARD_TEXT_KEY] == key
+            pack_pixels = pack.copy()
+
+    with client_for(config_file, path, token_path=None) as client:
+        response = client.get(f"/pictures/{row['id']}")
+    assert response.status_code == 200
+    assert response.content == assets.render_thumb(source, None, card=(spec, row["aspect"]))
+    with Image.open(BytesIO(response.content)) as preview:
+        assert preview.size == pack_pixels.size and preview.mode == pack_pixels.mode
+        assert preview.tobytes() == pack_pixels.tobytes()

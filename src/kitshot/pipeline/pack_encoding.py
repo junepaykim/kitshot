@@ -6,6 +6,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kitshot.core.card import CardStyle
 from kitshot.core.settings_values import ASPECTS
 from kitshot.platform import native
 from kitshot.render.picture import ASPECT, Box, aspect_box, crop_to_aspect, published_size
@@ -58,6 +59,8 @@ def card_bytes(
     its published background (render/card.py; Pillow, one picture at a time)."""
     from kitshot.render.card import card_image, card_png
 
+    if spec.style == CardStyle.CLASSIC:
+        mask = None  # Crop provenance is already resolved; preserve the photograph.
     card = card_image(master, published_size(long_edge, ASPECTS[aspect]), spec, mask=mask)
     return card_png(card, spec.published_background(mask is not None))
 

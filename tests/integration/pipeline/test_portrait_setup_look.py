@@ -1188,3 +1188,53 @@ def test_zimage_preparation_exceptions(conn, settings, tmp_path, monkeypatch, ge
     else:
         portrait.assert_called_once()
         studio_anatomy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "model,ready,role,mode",
+    [
+        ("zimage_turbo", True, "player", "match"),
+        ("zimage_turbo", True, "keeper", "match"),
+        ("zimage_turbo", True, "coach", "white_studio"),
+        ("zimage_turbo", True, "journalist", "white_studio"),
+        ("zimage_turbo", True, "agent", "white_studio"),
+        ("zimage_turbo", False, "player", "studio"),
+        ("zimage_turbo", False, "coach", "studio"),
+        ("realvis", True, "player", "studio"),
+        ("animagine", True, "player", "studio"),
+    ],
+)
+def test_classic_prompt_gate(conn, settings, tmp_path, model, ready, role, mode):
+    settings = replace(
+        settings,
+        style=replace(settings.style, model=model),
+        picture=replace(settings.picture, background="gunzo"),
+    )
+    job = replace(
+        JOB,
+        staff=role == "coach",
+        staff_job="coach" if role == "coach" else None,
+        goalkeeper=role == "keeper",
+        media_role=role if role in ("journalist", "agent") else None,
+    )
+    portrait = prepare_portrait(
+        settings,
+        KITS,
+        CAREER,
+        ImageStore(conn, tmp_path, CAREER),
+        job,
+        SHEET,
+        MAN,
+        "man",
+        birefnet_ready=ready,
+    )
+    assert portrait.prompt_mode == mode
+    assert portrait.prompt is not None
+    assert ("candid match-action" in portrait.prompt.positive) is (mode == "match")
+    assert ("pure-white studio backdrop" in portrait.prompt.positive) is (mode == "white_studio")
+    context = portrait.render_context(settings, job)
+    assert (context["card_style"], context["prompt_mode"], context["crop_box"]) == (
+        "classic",
+        mode,
+        None,
+    )

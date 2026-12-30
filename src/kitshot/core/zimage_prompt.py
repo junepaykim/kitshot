@@ -6,7 +6,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
-from kitshot.core import man_prompt, man_traits, woman_photo
+from kitshot.core import man_prompt, man_traits, woman_photo, zimage_match
 from kitshot.core.body import DEFAULT_BODY, BodyThresholds
 from kitshot.core.face_structure import FaceRealism, resolve_face_realism
 from kitshot.core.hair_catalog import (
@@ -548,7 +548,10 @@ def portrait_prompt(
     nation: int | None = None,
     body: BodyThresholds = DEFAULT_BODY,
     resolved_appearance: ResolvedAppearance | None = None,
+    prompt_mode: str = "studio",
 ) -> Prompt | None:
+    if prompt_mode not in ("studio", "gunzo"):
+        raise ValueError(f"unknown Z-Image prompt mode {prompt_mode!r}")
     if gender == MAN and man is None:
         raise ValueError("a picture of a man needs his sheet")
     if gender not in (MAN, WOMAN):
@@ -612,30 +615,49 @@ def portrait_prompt(
             ),
         )
     )
-    expression = (
-        EXPRESSION_V2[subject.appearance.expression].photo
-        if subject.appearance
-        else man_traits.EXPRESSION[subject.expression].photo
-    )
-    if staff:
-        clothes, prop = outfit_clothes_and_prop(wear, shot, woman=not male)
-        posture_shot = wardrobe_posture_shot(wear, shot)
+    if prompt_mode == "gunzo" and not staff:
+        wear = zimage_match.match_kit_look(wear)
+        moment = zimage_match.select_match_moment(subject.base_seed, image_version)
+        scene = zimage_match.select_stadium_lighting(subject.base_seed, image_version)
+        prefix = "An unretouched" if realism.active else "A"
+        intro = (
+            f"{prefix} candid match-action photograph of {man_prompt.age_phrase(age)} "
+            f"{descriptors}, {moment}, {zimage_match.MATCH_FRAMING}."
+        )
+        clothes = kit_clothes_sentence(wear, ResolvedShot("upper"))
+        prop, posture = "", ""
+        backdrop_sentence = f"Captured with {zimage_match.MATCH_OPTICS}, {scene}."
     else:
-        clothes, prop = kit_clothes_sentence(wear, shot), ""
-        posture_shot = shot
-    frame, posture = _framing_and_posture_clauses(
-        posture_shot, pronoun=pronoun, poss=poss, expression_phrase=expression
-    )
-    intro = f"{_editorial_medium_opener(wear, headshot=shot.crop == 'face', realistic=realism.active)} of {man_prompt.age_phrase(age)} {descriptors}, {frame}."
+        expression = (
+            EXPRESSION_V2[subject.appearance.expression].photo
+            if subject.appearance
+            else man_traits.EXPRESSION[subject.expression].photo
+        )
+        if staff:
+            clothes, prop = outfit_clothes_and_prop(wear, shot, woman=not male)
+            posture_shot = wardrobe_posture_shot(wear, shot)
+        else:
+            clothes, prop = kit_clothes_sentence(wear, shot), ""
+            posture_shot = shot
+        frame, posture = _framing_and_posture_clauses(
+            posture_shot, pronoun=pronoun, poss=poss, expression_phrase=expression
+        )
+        intro = f"{_editorial_medium_opener(wear, headshot=shot.crop == 'face', realistic=realism.active)} of {man_prompt.age_phrase(age)} {descriptors}, {frame}."
+        role_key = (
+            wear.role
+            if staff
+            else "keeper"
+            if (wear.kit if isinstance(wear, KitLook) else wear).goalkeeper
+            else "player"
+        )
+        _, light = select_editorial_lighting(subject.base_seed, image_version, role=role_key)
+        background = (
+            zimage_match.WHITE_STUDIO_BACKDROP
+            if prompt_mode == "gunzo"
+            else seamless_backdrop_sentence(backdrop)
+        )
+        backdrop_sentence = f"{background}, {light}."
     face, hair = _face_and_hair(subject, age, realism, anatomy, staff=staff, my_club=my_club)
-    role_key = (
-        wear.role
-        if staff
-        else "keeper"
-        if (wear.kit if isinstance(wear, KitLook) else wear).goalkeeper
-        else "player"
-    )
-    _, light = select_editorial_lighting(subject.base_seed, image_version, role=role_key)
     return Prompt(
         " ".join(
             filter(
@@ -647,7 +669,7 @@ def portrait_prompt(
                     _wardrobe_sentence(pronoun, clothes),
                     prop,
                     posture,
-                    f"{seamless_backdrop_sentence(backdrop)}, {light}.",
+                    backdrop_sentence,
                     f"{pronoun} is the only person in the picture.",
                 ),
             )

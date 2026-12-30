@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from kitshot.core.settings_values import MyClubSettings
     from kitshot.core.shoot import ResolvedShot
     from kitshot.core.traits import Appearance
+    from kitshot.render.framing import Framing
 
 TAG_THRESHOLD = 0.35
 REQUIRED_TAGS = ("solo", "1girl")
@@ -47,6 +48,8 @@ CONTENT_TAGS = (
     "nude", "nipples", "underwear", "lingerie", "swimsuit", "bikini", "cleavage", "midriff",
     "navel", "see-through", "crop top", "revealing clothes",
 )  # fmt: skip
+RAISED_ARM_TAGS = ("arms up", "arm up", "raised hand", "waving", "hand up")
+SEATED_TAGS = ("sitting", "bench", "seated", "chair")
 FORBIDDEN_TAGS = ("multiple views", "multiple girls", "2girls", "no humans")
 PHOTO_WOMAN_FORBIDDEN_TAGS = ("multiple boys", "2boys")
 """Added to FORBIDDEN_TAGS for a woman on a photo model, where `1boy` may stand in for
@@ -289,7 +292,13 @@ def score(
     return rating_score + trait_mean + framing - headroom_penalty, traits
 
 
-def check(tags: TagResult, expect: Expectation, head_top: float | None) -> CheckResult:
+def check(
+    tags: TagResult,
+    expect: Expectation,
+    head_top: float | None,
+    *,
+    match_framing: Framing | None = None,
+) -> CheckResult:
     failures: list[str] = []
     p_general = float(tags.ratings.get("general", 0.0))
     if expect.enforce_content:
@@ -312,7 +321,14 @@ def check(tags: TagResult, expect: Expectation, head_top: float | None) -> Check
     extra = [t for t in forbidden if tags.present(t)]
     if missing or extra:
         failures.append(f"not one {who}: " + ", ".join([f"no {t}" for t in missing] + extra))
-    if head_top is None:
+    if match_framing is not None:
+        head_top = match_framing.head_top
+        failures.extend(match_framing.failures())
+        for label, probes in (("raised arm", RAISED_ARM_TAGS), ("seated", SEATED_TAGS)):
+            flagged = [tag for tag in probes if tags.present(tag)]
+            if flagged:
+                failures.append(f"{label}: " + ", ".join(flagged))
+    elif head_top is None:
         failures.append("no figure found against the background")
     elif head_top < HEAD_TOP_MIN and tags.p("close-up") >= CLOSEUP_CROP_THRESHOLD:
         failures.append(

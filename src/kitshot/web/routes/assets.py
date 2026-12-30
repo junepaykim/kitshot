@@ -12,11 +12,11 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
-from kitshot.core.card import GUNZO, CardSpec
+from kitshot.core.card import GUNZO, CardSpec, CardStyle
 from kitshot.core.settings_values import ASPECTS, MASKED_BACKGROUNDS
 from kitshot.persistence import masks
 from kitshot.pipeline import retention_paths
-from kitshot.pipeline.cards import card_kits, card_spec
+from kitshot.pipeline.cards import card_kits
 from kitshot.render.picture import published_size
 from kitshot.web import thumbnail_identity
 from kitshot.web.dependencies import AppDependencies
@@ -90,7 +90,9 @@ def render_thumb(
 
         spec, aspect = card
         shape = published_size(size or CARD_LONG_EDGE, ASPECTS.get(aspect, ASPECTS["3:4"]))
-        img = card_image(source, shape, spec, mask=mask)
+        img = card_image(
+            source, shape, spec, mask=mask if spec.style == CardStyle.LEGACY_BORDERED else None
+        )
     else:
         with Image.open(source) as im:
             img = im.convert("RGBA" if "A" in im.getbands() else "RGB")
@@ -257,8 +259,10 @@ def create_router(deps: AppDependencies) -> APIRouter:
             raise stale
         row = conn.execute(
             "SELECT i.id,i.master_path,i.career_id,i.unique_id,i.aspect,i.storage_state,"
-            " i.archive_path,i.retention_owner,i.version,c.key"
+            " i.archive_path,i.retention_owner,i.version,c.key,i.published_background,i.render,"
+            " i.seed,i.apply_seq,i.check_result,p.name,p.club_id"
             " FROM images i JOIN careers c ON c.id=i.career_id"
+            " LEFT JOIN players p ON p.career_id=i.career_id AND p.unique_id=i.unique_id"
             " WHERE i.id=? AND i.storage_state IN ('full','archived')",
             (image_id,),
         ).fetchone()
@@ -272,8 +276,6 @@ def create_router(deps: AppDependencies) -> APIRouter:
         background = deps.picture_background(conn)
         mask = None
         card = None
-        if background == GUNZO:
-            card = (picture_card(conn, row["career_id"], row["unique_id"]), row["aspect"])
         if background in MASKED_BACKGROUNDS:
             selected = conn.execute(
                 "SELECT source_sha256, mask_path, source_size, source_mtime_ns FROM image_masks"
@@ -282,19 +284,34 @@ def create_router(deps: AppDependencies) -> APIRouter:
             ).fetchone()
             if selected is not None:
                 mask = masks.verified_mask(data_dir, row["master_path"], *selected)
-        return send_picture(data_dir / row["master_path"], size, asked, mask=mask, card=card)
-
-    def picture_card(conn: sqlite3.Connection, career_id: int, unique_id: int) -> CardSpec:
-        """The person's card as publication draws it: their name and current club."""
-        person = conn.execute(
-            "SELECT name, club_id FROM players WHERE career_id=? AND unique_id=?",
-            (career_id, unique_id),
-        ).fetchone()
-        settings = deps.settings_now(conn)
-        kits = card_kits(settings.paths.data_dir, settings.paths.fm_install_dir)
-        if person is None:
-            return card_spec(None, None, kits)
-        return card_spec(person["name"], person["club_id"], kits)
+        master = data_dir / row["master_path"]
+        if background == GUNZO:
+            if not _within(master, masters_dir) or master.suffix not in _PICTURE_SUFFIXES:
+                raise HTTPException(404)
+            try:
+                source_stamp = thumbnail_identity._stamp(master)
+            except OSError:
+                raise HTTPException(404) from None
+            mask_stamp = None
+            if mask is not None:
+                try:
+                    mask_stamp = thumbnail_identity._stamp(mask)
+                    if not thumbnail_identity.valid_card_mask(
+                        master.resolve(), source_stamp, mask, mask_stamp
+                    ):
+                        mask = None
+                        mask_stamp = None
+                except OSError:
+                    mask = None
+            settings = deps.settings_now(conn)
+            kits = card_kits(settings.paths.data_dir, settings.paths.fm_install_dir)
+            card = (
+                thumbnail_identity.picture_card(
+                    row, kits, master.resolve(), mask, source_stamp, mask_stamp
+                ),
+                row["aspect"],
+            )
+        return send_picture(master, size, asked, mask=mask, card=card)
 
     @router.get("/files")
     def files(path: str, size: int | None = None) -> Response:

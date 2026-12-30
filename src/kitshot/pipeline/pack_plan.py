@@ -4,10 +4,9 @@ Never-draw pins, failed QC evidence, custom overrides and existing native or ext
 pictures suppress Kitshot's pack copy while retaining its master. Every publication pass
 re-evaluates each current picture against person, pin, QC and photo records.
 
-With the 건조폼 background (FEAT-006) each picture is published as a card whose recorded
-background, "gunzo:<key>", names what it shows besides the master: the person's name, their
-club's colours and whether the cutout mask was used. A new name, club or mask makes it due
-again without a new drawing.
+With the 건조폼 background each picture uses its recorded card style. The "gunzo:<key>"
+identifies the style-specific composition inputs, so a changed name, legacy frame colour,
+or crop can be published again from the same master.
 """
 
 from __future__ import annotations
@@ -23,12 +22,12 @@ from functools import lru_cache
 from itertools import groupby
 from pathlib import Path
 
-from kitshot.core.card import CARD_TEXT_KEY, GUNZO, CardSpec, background_kind
+from kitshot.core.card import CARD_TEXT_KEY, GUNZO, CardSpec, CardStyle, background_kind
 from kitshot.core.classify import portrait_protection, whys_from_json
 from kitshot.core.kit_values import KitTable
 from kitshot.core.settings_values import MASKED_BACKGROUNDS
 from kitshot.persistence import image_checks, masks
-from kitshot.pipeline.cards import card_kits, card_spec
+from kitshot.pipeline.cards import card_kits, card_spec, selected_render
 from kitshot.pipeline.pack_encoding import card_bytes, published_bytes, published_pictures
 from kitshot.pipeline.pack_files import _guard
 
@@ -300,7 +299,25 @@ def _plan(
                 r["source_size"],
                 r["source_mtime_ns"],
             )
-        card = card_spec(r["person_name"], r["person_club"], kits) if cards else None
+        master = Path(r["master_path"]) if r["master_path"] else None
+        if master is not None and not master.is_absolute():
+            master = data_dir / master
+        card = (
+            card_spec(
+                r["person_name"],
+                r["person_club"],
+                kits,
+                published_background=r["published_background"],
+                render=selected_render(r, check_field="accepted_check"),
+                master=master,
+                mask=mask,
+            )
+            if cards
+            else None
+        )
+        if card is not None and card.style == CardStyle.CLASSIC:
+            # The matte supplies crop geometry only. Classic cards retain the photograph.
+            mask = None
         if card is not None:
             actual = card.published_background(mask is not None)
         else:
@@ -322,9 +339,6 @@ def _plan(
             in_place.append(r["id"])
             mapped.append(r["unique_id"])
             continue
-        master = Path(r["master_path"]) if r["master_path"] else None
-        if master is not None and not master.is_absolute():
-            master = data_dir / master
         if master is None or not master.is_file():
             missing.append(r["unique_id"])
             continue

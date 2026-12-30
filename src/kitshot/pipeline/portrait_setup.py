@@ -8,7 +8,7 @@ from collections.abc import Collection
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
-from kitshot.core import man_traits, manager_prompt, woman_photo, zimage_prompt
+from kitshot.core import man_traits, manager_prompt, woman_photo, zimage_match, zimage_prompt
 from kitshot.core.age import age_wording
 from kitshot.core.face_structure import (
     FaceRealism,
@@ -149,6 +149,20 @@ class _PreparedPortrait:
     realism: FaceRealism
     zimage_anatomy: zimage_prompt.AnatomySelection | None = None
 
+    prompt_mode: str = "studio"
+
+    def pose_text(self) -> str:
+        if self.prompt_mode == "match":
+            subject = self.man if self.gender == "man" and self.man is not None else self.sheet
+            return zimage_match.select_match_moment(subject.base_seed, self.version)
+        return self.setup.pose_text()
+
+    def backdrop_text(self) -> str:
+        if self.prompt_mode == "match":
+            subject = self.man if self.gender == "man" and self.man is not None else self.sheet
+            return zimage_match.select_stadium_lighting(subject.base_seed, self.version)
+        return self.setup.backdrop.describe()
+
     def render_context(self, settings: Settings, job: Job) -> dict[str, Any]:
         """Record the assigned identity separately from this picture's actual directions."""
         style = settings.style
@@ -164,6 +178,11 @@ class _PreparedPortrait:
             **(
                 {"prompt_recipe": zimage_prompt.PROMPT_RECIPE}
                 if self.model_key == "zimage_turbo"
+                else {}
+            ),
+            **(
+                {"card_style": "classic", "prompt_mode": self.prompt_mode, "crop_box": None}
+                if settings.picture.background == "gunzo"
                 else {}
             ),
             "mirrored": self.mirrored(),
@@ -795,6 +814,7 @@ def prepare_portrait(
     gender: str,
     *,
     studio: StudioSettings | None = None,
+    birefnet_ready: bool | None = None,
 ) -> _PreparedPortrait:
     """Choose the next picture's setup and prompt without assigning a sheet or rendering.
 
@@ -856,6 +876,28 @@ def prepare_portrait(
     )
     if style.framing == "face":
         setup = replace(setup, pose="")
+    prompt_mode = "studio"
+    if settings.picture.background == "gunzo" and model_key == "zimage_turbo":
+        if birefnet_ready is None:
+            from kitshot.core.settings_values import CUTOUT_MODEL
+            from kitshot.pipeline.masking import model_ready
+
+            birefnet_ready = model_ready(CUTOUT_MODEL)
+        if birefnet_ready:
+            prompt_mode = "white_studio" if isinstance(setup.wear, Outfit) else "match"
+            if prompt_mode == "match":
+                wear = zimage_match.match_kit_look(setup.wear)
+                shot = ResolvedShot("upper", role=setup.shot.role, mode=setup.shot.mode)
+                assert setup.shoot is not None and isinstance(wear, KitLook)
+                setup = replace(
+                    setup,
+                    wear=wear,
+                    pose="",
+                    shot=shot,
+                    shoot=replace(setup.shoot, wear=wear, shot=shot),
+                )
+            else:
+                setup = replace(setup, backdrop=Backdrop("plain", ("white",)))
     subject = man if gender == "man" and man is not None else sheet
     resolved = None
     if model_key == "zimage_turbo" and wording is not None and job.age is not None:
@@ -893,6 +935,7 @@ def prepare_portrait(
             nation=job.nation,
             body=settings.body,
             resolved_appearance=resolved,
+            **({"prompt_mode": "gunzo"} if prompt_mode != "studio" else {}),
         )
     model = IMAGE_MODELS[model_key]
     realism = (
@@ -921,6 +964,7 @@ def prepare_portrait(
         face_realism,
         realism,
         anatomy,
+        prompt_mode,
     )
 
 

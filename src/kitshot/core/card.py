@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from enum import StrEnum
 
 from kitshot.core.kit_values import RGB, Kit
 
@@ -23,7 +24,15 @@ CARD_TEXT_KEY = "kitshot:card"
 publication tells a card from a plain cutout by it, as both are RGBA (pipeline/pack_plan.py)."""
 
 CARD_VERSION = 2
-"""Raise when the drawing changes, so every published card is drawn again."""
+"""Version of the legacy bordered drawing and its published key."""
+
+CLASSIC_CARD_VERSION = 1
+
+
+class CardStyle(StrEnum):
+    LEGACY_BORDERED = "legacy_bordered"
+    CLASSIC = "classic"
+
 
 CARD_RGB: dict[str, RGB] = {
     "red": (200, 16, 46),
@@ -52,7 +61,7 @@ _DISTINCT = 90
 
 @dataclass(frozen=True, slots=True)
 class CardSpec:
-    """What a card shows besides the picture: the name and the club's two colours."""
+    """Card typography, legacy club colours, and Classic composition provenance."""
 
     name: str
     body: RGB
@@ -60,10 +69,22 @@ class CardSpec:
     accent: RGB
     """The line inside the frame and the second stripe."""
 
+    style: CardStyle = CardStyle.LEGACY_BORDERED
+    crop_box: tuple[int, int, int, int] | None = None
+    """Classic square crop in master pixel coordinates (left, top, right, bottom)."""
+    white_studio: bool = False
+    """Classic white-backdrop portraits use a lighter scrim."""
+
     def published_background(self, masked: bool) -> str:
         """The `images.published_background` of this card: "gunzo:" and a key that changes
-        with the name, the colours, the mask's presence and the drawing's version."""
-        text = f"{CARD_VERSION}|{self.name}|{self.body}|{self.accent}|{int(masked)}"
+        with the name and style-specific inputs that affect the drawing."""
+        if self.style == CardStyle.CLASSIC:
+            text = (
+                f"{CardStyle.CLASSIC}|{CLASSIC_CARD_VERSION}|{self.name}|"
+                f"{self.crop_box}|{int(self.white_studio)}"
+            )
+        else:
+            text = f"{CARD_VERSION}|{self.name}|{self.body}|{self.accent}|{int(masked)}"
         return f"{GUNZO}:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
 
 

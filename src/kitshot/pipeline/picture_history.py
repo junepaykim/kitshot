@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from kitshot.core.age import age_wording, audience
+from kitshot.core.card import CardStyle
 from kitshot.core.settings_values import MASKED_BACKGROUNDS, Settings
 from kitshot.persistence import image_checks, jobs, masks, portrait_locks
 from kitshot.persistence.image_store import (
@@ -21,6 +22,7 @@ from kitshot.persistence.image_store import (
 from kitshot.persistence.portrait_mutation import PortraitMutation, portrait_mutation
 from kitshot.persistence.sheet_store import select_sheet
 from kitshot.pipeline import manual_common
+from kitshot.pipeline.cards import card_style
 from kitshot.pipeline.manual_common import (
     REFUSALS,
     ManualError,
@@ -484,10 +486,20 @@ def _choose(
             "candidate_missing",
             version=version,
         )
+    # The new selection resets publication history. Keep the legacy card style
+    # before the old background key and appearance recipe are discarded.
+    render = image_checks.json_record(img["render"])
+    render_json = img["render"]
+    if (
+        render is not None
+        and card_style(img["published_background"], render) == CardStyle.LEGACY_BORDERED
+    ):
+        render["card_style"] = CardStyle.LEGACY_BORDERED
+        render_json = json.dumps(render)
     conn.execute(
         "UPDATE images SET master_path = ?, seed = ?, published_path = NULL, published_background='studio',"
-        " check_result = ?, flagged_at = NULL WHERE id = ?",
-        (master, seed, json.dumps(check), img["id"]),
+        " check_result = ?, render = ?, flagged_at = NULL WHERE id = ?",
+        (master, seed, json.dumps(check), render_json, img["id"]),
     )
     if img["is_current"]:
         # An interrupted redraw using the former master must start a fresh output version.
