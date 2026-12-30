@@ -517,3 +517,53 @@ def test_automatic_female_studio_uses_companion_nation_and_skin(look, nation):
             )
         )
         assert anatomy == zimage_prompt.studio_anatomy(sheet, 28, realism, nation=nation)
+
+
+def test_pack_shirt_prompt_projects_details_and_directionality():
+    from kitshot.core.kit_values import PackShirt
+    from kitshot.core.zimage_kit import directional_kit
+
+    kit = Kit(
+        ("red", "blue"),
+        "sash",
+        pack_shirt=PackShirt(
+            (180, 20, 35),
+            "sash",
+            ((20, 55, 155),),
+            collar_rgb=(250, 250, 250),
+            collar_shape="v",
+            sleeve_rgb=(20, 55, 155),
+            accent_rgb=(250, 250, 250),
+            directional=True,
+            shoulder_stripes=True,
+        ),
+    )
+    sheet = sample_sheet("narrative", 31, 1, palette_mode="faithful", nation=135)
+    prompt = _prompt(sheet, wear=kit)
+    assert prompt.negative == ""
+    assert directional_kit(kit)
+    for detail in (
+        "fully clothed",
+        "royal blue diagonal sash",
+        "V-neck",
+        "contrasting royal blue sleeves",
+        "crimson athletic match jersey",
+        "bright white shoulder stripes",
+    ):
+        assert detail in prompt.positive
+
+
+def test_unknown_pack_two_tone_uses_neutral_wording():
+    from kitshot.core.kit_values import GameShirt, PackShirt
+    from kitshot.core.zimage_kit import directional_kit, shirt_sentence
+
+    kit = Kit(
+        ("red", "blue"),
+        "two-tone",
+        game_shirt=GameShirt(19, ((180, 20, 35), (20, 55, 155), (250, 250, 250))),
+        pack_shirt=PackShirt((180, 20, 35), "two-tone", ((20, 55, 155),)),
+    )
+    assert not directional_kit(kit)
+    assert "solid crimson and royal blue two-tone panels" in shirt_sentence(kit)
+    assert "split" not in shirt_sentence(kit)
+    assert directional_kit(replace(kit, pack_shirt=replace(kit.pack_shirt, directional=True)))

@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from kitshot.core.job_records import Job, JobFilter
 from kitshot.core.kit_values import KitError, KitTable
 from kitshot.core.settings_values import Paths, Settings
-from kitshot.datasource.kits import KitInputs, kit_inputs, load_kits
+from kitshot.datasource.kits import KitInputs, kit_inputs, load_kits, with_pack_kits
 from kitshot.persistence import db, jobs, masks, publication
 from kitshot.persistence.jobs import JobGone, load_career, queued_counts
 from kitshot.persistence.settings import load_settings
@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     from kitshot.setup.hardware import Hardware
 
 IDLE_POLL_SECONDS = 15.0
+PACK_SCAN_INTERVAL = 30.0
 """How often an idle worker looks at the queue when nothing wakes it."""
 MODELS_MISSING = (
     "the models are not downloaded yet: download them once from the dashboard (Set up), or"
@@ -134,6 +135,7 @@ class WorkerService:
         self._kits = kits
         self._fixed_kits = kits is not None and kit_inputs is None
         self._kit_inputs = kit_inputs if kits is not None else None
+        self._pack_checked = float("-inf")
         self._renderer_factory = renderer_factory
         self._tagger_factory = tagger_factory
         self._fm_check = fm_check
@@ -610,8 +612,12 @@ class WorkerService:
 
     def _kits_for(self, paths: Paths) -> KitTable:
         if not self._fixed_kits:
-            inputs = kit_inputs(paths.data_dir, paths.fm_install_dir)
-            if inputs != self._kit_inputs:
+            inputs = kit_inputs(paths.data_dir, paths.fm_install_dir, paths.graphics_dir)
+            previous = self._kit_inputs
+            if previous is not None and previous.graphics_dir is None:
+                # Legacy preloaded tables did not carry the graphics location.
+                previous = replace(previous, graphics_dir=inputs.graphics_dir)
+            if inputs != previous:
                 try:
                     self._kits = load_kits(
                         data_dir=paths.data_dir, install_dir=paths.fm_install_dir
@@ -620,7 +626,14 @@ class WorkerService:
                     if self._kits is None:
                         raise KitError(f"Could not load kits: {exc}") from exc
                     self.log(f"Could not reload kits. Keeping the previous kits: {exc}", "warning")
-                self._kit_inputs = inputs
+                self._pack_checked = float("-inf")
+            self._kit_inputs = inputs
+            now = self._clock()
+            # Incremental pack scans are throttled across consecutive image jobs.
+            if paths.graphics_dir is not None and now - self._pack_checked >= PACK_SCAN_INTERVAL:
+                assert self._kits is not None
+                self._kits = with_pack_kits(self._kits, paths.graphics_dir, paths.data_dir)
+                self._pack_checked = self._clock()
         assert self._kits is not None
         return self._kits
 

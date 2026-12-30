@@ -11,6 +11,7 @@ import logging
 import re
 import sqlite3
 import tomllib
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
@@ -181,7 +182,7 @@ def card_spec(
     style = card_style(published_background, provenance)
     colours = NEUTRAL
     if style == CardStyle.LEGACY_BORDERED and kits is not None and club_id is not None:
-        kit, source = kits.kit_for(club_id, False)
+        kit, source = (replace(kits, packs={}) if kits.packs else kits).kit_for(club_id, False)
         if source != "fallback":
             colours = card_colours(kit)
     white_studio = provenance.get("prompt_mode") == "white_studio"

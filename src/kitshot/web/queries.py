@@ -696,6 +696,7 @@ def review_items(
 
 _KIT_SOURCE_MAP: dict[str, str] = {
     "custom": "custom",
+    "pack": "pack",
     "table": "table",
     "game": "game_db",
     "catalog": "probe",
@@ -710,23 +711,46 @@ def old_kit_ranks(
     conn: sqlite3.Connection, career_id: int, settings: Settings, *, my_club: bool = False
 ) -> player_queries.KitCheck:
     """What the Old kit filter compares stored pictures with: the clubs' kit ranks, and the
-    current kits of clubs with a My Club kit or with pictures drawn in one."""
+    current custom and pack signatures for the affected portrait clubs."""
     data_dir, install_dir = settings.paths.data_dir, settings.paths.fm_install_dir
+    home_clubs: set[int] = set()
     clubs, candidates, drawn_custom = player_queries.kit_check_clubs(
-        conn, career_id, my_club=my_club
+        conn, career_id, my_club=my_club, home_clubs=home_clubs
     )
     custom_kits_now = custom_kits.load_custom_kits(data_dir)
     custom = frozenset(clubs.intersection(custom_kits_now))
-    signatures = {
-        club: (
-            custom_kits_now[club] if club in custom else club_kits_with_source(club, settings)[0]
-        ).signatures()
-        for club in sorted(custom | drawn_custom)
-    }
+    packs = kits.selected_pack_kits(
+        home_clubs - custom,
+        graphics_dir=settings.paths.graphics_dir,
+        data_dir=data_dir,
+        install_dir=install_dir,
+    )
+    signatures = {}
+    for club in sorted(custom | drawn_custom | packs.keys()):
+        if club in custom:
+            signatures[club] = custom_kits_now[club].signatures()
+        elif club in packs and club not in drawn_custom:
+            signatures[club] = (packs[club].signature(),)
+        else:
+            try:
+                base, _ = kits.load_club_kit(
+                    club,
+                    data_dir=data_dir,
+                    install_dir=install_dir,
+                    prepare_worker_cache=False,
+                )
+            except (KitError, tomllib.TOMLDecodeError, OSError):
+                base = ClubKits(Kit(("white",)), Kit(("green",), goalkeeper=True))
+            signatures[club] = (
+                (packs[club].signature(), base.goalkeeper.signature())
+                if club in packs
+                else base.signatures()
+            )
     return player_queries.KitCheck(
         kits.club_kit_ranks(candidates, data_dir=data_dir, install_dir=install_dir),
         custom,
         signatures,
+        frozenset(packs),
     )
 
 
@@ -738,6 +762,7 @@ def club_kits_with_source(club_id: int | None, settings: Settings) -> tuple[Club
             data_dir=settings.paths.data_dir,
             install_dir=settings.paths.fm_install_dir,
             prepare_worker_cache=False,
+            graphics_dir=settings.paths.graphics_dir,
         )
     except (KitError, tomllib.TOMLDecodeError, OSError):
         return ClubKits(Kit(("white",)), Kit(("green",))), "fallback"

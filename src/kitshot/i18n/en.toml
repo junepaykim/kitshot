@@ -2209,6 +2209,7 @@ name = "Name"
 age = "Age"
 
 [club.kit_source]
+pack = "2D Kit Pack"
 custom = "My Club kit"
 table = "Custom kit table"
 game_db = "FM27 database"

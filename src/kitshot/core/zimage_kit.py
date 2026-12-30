@@ -31,7 +31,21 @@ def _slot_shade(source: GameShirt, slot: int) -> str:
 
 
 def kit_shades(kit: Kit) -> tuple[str, list[str], str | None]:
-    """Project shirt geometry and textile shades from FM slots, or canonical custom colours."""
+    """Project shirt geometry and textile shades from packs, FM slots or canonical colours."""
+    if (pack := kit.pack_shirt) is not None:
+        shades = list(
+            dict.fromkeys(
+                fine_shade_name(rgb, colour_name(rgb))
+                for rgb in (pack.body_rgb, *pack.pattern_rgbs)
+            )
+        )
+        pattern = pack.pattern if len(shades) >= PATTERNS[pack.pattern][0] else "plain"
+        trim = (
+            fine_shade_name(pack.collar_rgb, colour_name(pack.collar_rgb))
+            if pack.collar_rgb
+            else None
+        )
+        return pattern, shades, trim
     source = kit.game_shirt
     if source is None:
         return (
@@ -56,6 +70,11 @@ def kit_shades(kit: Kit) -> tuple[str, list[str], str | None]:
 
 def directional_kit(kit: Kit) -> bool:
     """Whether mirroring would reverse an asymmetric match-shirt design."""
+    if kit.pack_shirt is not None:
+        region = kit.pack_shirt.two_tone_region
+        if region is not None:
+            return region not in ("top", "bottom")
+        return kit.pack_shirt.directional or kit.pack_shirt.pattern == "sash"
     pattern = kit.game_pattern or kit.pattern
     return pattern == "sash" or (
         kit.game_shirt is not None and kit.game_shirt.style in (17, 18, 26, 27, 28, 42, 43)
@@ -64,6 +83,38 @@ def directional_kit(kit: Kit) -> bool:
 
 def _two_tone(kit: Kit, shades: list[str]) -> str:
     c0, c1 = shades
+    if (pack := kit.pack_shirt) is not None:
+        match pack.two_tone_region:
+            case "left" | "right" as region:
+                opposite = "right" if region == "left" else "left"
+                return (
+                    f"split vertically into a solid {c0} {region} half and a solid {c1} "
+                    f"{opposite} half as viewed from the front"
+                )
+            case "top" | "bottom" as region:
+                opposite = "bottom" if region == "top" else "top"
+                return f"split horizontally into a solid {c0} {region} half and a solid {c1} {opposite} half"
+            case "upper-left" | "upper-right" | "lower-left" | "lower-right" as region:
+                opposite = {
+                    "upper-left": "lower-right",
+                    "upper-right": "lower-left",
+                    "lower-left": "upper-right",
+                    "lower-right": "upper-left",
+                }[region]
+                return (
+                    f"split diagonally into a solid {c0} {region} half and a solid {c1} "
+                    f"{opposite} half as viewed from the front"
+                )
+            case "quarters-upper-left" | "quarters-upper-right" as region:
+                first, second = (
+                    ("left", "right") if region == "quarters-upper-left" else ("right", "left")
+                )
+                return (
+                    f"divided into four alternating quarters, with {c0} upper {first} and lower {second} "
+                    f"and {c1} upper {second} and lower {first} as viewed from the front"
+                )
+            case _:
+                return f"with solid {c0} and {c1} two-tone panels across the front"
     style = kit.game_shirt.style if kit.game_shirt else 5
     match style:
         case 6:
@@ -149,6 +200,7 @@ def shirt_sentence(
     garment = "goalkeeper match jersey" if kit.goalkeeper else "athletic match jersey"
     fabric = "in breathable textured technical knit fabric"
     cuff = "sleeve cuffs"
+    pack = kit.pack_shirt
 
     source = kit.game_shirt
     geometry = (
@@ -164,11 +216,24 @@ def shirt_sentence(
         placement, shade = accent
         base += f" with {shade} {placement}"
 
+    if pack is not None:
+        collar_style = {
+            "round": "ribbed crew neck",
+            "v": "V-neck",
+            "polo": "turned-down polo collar",
+        }.get(pack.collar_shape, collar_style)
+        if pack.sleeve_rgb is not None and pattern != "sleeves":
+            sleeve = fine_shade_name(pack.sleeve_rgb, colour_name(pack.sleeve_rgb))
+            base += f" with contrasting {sleeve} sleeves"
+        if pack.shoulder_stripes and pack.accent_rgb is not None:
+            stripe = fine_shade_name(pack.accent_rgb, colour_name(pack.accent_rgb))
+            base += f" and narrow {stripe} shoulder stripes"
+
     if source is not None and game_collar_slot(source) is not None and trim:
         neckline = f", featuring a {collar_style} trimmed in {trim} and finished {cuff}"
     elif source is not None and source.style in (10, 36):
         neckline = f", featuring a {shades[0]} {collar_style} and finished {cuff}"
-    elif pattern == "sleeves":
+    elif pack is not None or pattern == "sleeves":
         neckline = (
             f", featuring a {collar_style} trimmed in {trim}"
             if trim
@@ -185,18 +250,20 @@ def shirt_sentence(
 def _pattern_sentence(
     kit: Kit, pattern: str, shades: list[str], sleeves: str, garment: str, fabric: str
 ) -> str:
+    pack = kit.pack_shirt
+    patterned_sleeves = "" if pack is not None and pack.sleeve_rgb else " and sleeves"
     match pattern:
         case "plain":
             base = f"{_a(f'{sleeves} {shades[0]} {garment}')} {fabric}"
         case "stripes":
             base = (
                 f"{_a(f'{sleeves} {garment}')} {fabric} with bold alternating "
-                f"{join_and(shades)} vertical stripes running down the front and sleeves"
+                f"{join_and(shades)} vertical stripes running down the front{patterned_sleeves}"
             )
         case "hoops":
             base = (
                 f"{_a(f'{sleeves} {garment}')} {fabric} with bold alternating "
-                f"{shades[0]} and {shades[1]} horizontal hoops across the torso and sleeves"
+                f"{shades[0]} and {shades[1]} horizontal hoops across the torso{patterned_sleeves}"
             )
         case "sleeves":
             base = (
@@ -422,6 +489,12 @@ def _club_colours(home: Kit) -> dict[str, str]:
     # Match the existing accent selection to its original RGB slot.
     accent_shade = fine_shade_name(None, accent)
     if accent in home.shirt:
+        if home.pack_shirt is not None:
+            pack = home.pack_shirt
+            for rgb in (pack.body_rgb, *pack.pattern_rgbs):
+                if colour_name(rgb) == accent:
+                    accent_shade = fine_shade_name(rgb, accent)
+                    break
         source = home.game_shirt
         if source is not None:
             _, slots = SHIRT_STYLES.get(source.style, ("mixed", (1,)))

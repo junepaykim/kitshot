@@ -2208,6 +2208,7 @@ name = "이름순"
 age = "나이순"
 
 [club.kit_source]
+pack = "2D 유니폼 팩"
 custom = "내 구단 유니폼"
 table = "유니폼 설정표"
 game_db = "FM27 DB"

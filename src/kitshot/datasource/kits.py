@@ -1,6 +1,7 @@
 """Load fixed kit colours from configuration, FM27's database and local/bundled catalogs.
 
-The user's My Club kits (data/custom-kits.json, custom_kits.py) win; then config/kits.toml;
+The user's My Club kits (data/custom-kits.json, custom_kits.py) win; then installed home
+kit packs for outfield players, then config/kits.toml;
 then FM27's own kits, read from the game's database on this PC
 (game_kits.py); then the newer catalog estimate, the older catalog for missing clubs, and the
 neutral fallback. Unknown report dates put the bundle first. Probe reports come from
@@ -17,9 +18,10 @@ Shirt-colour tags rank candidates only; they cannot fail QC.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -27,13 +29,17 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from kitshot.core import kit_values as _kit_values
 from kitshot.core.kit_values import (
     ClubKits,
+    GameShirt,
     Kit,
     KitError,
     KitSource,
     KitTable,
+    PackShirt,
     _colour,
+    colour_name,
     estimated_kits,
     game_kits,
     parse_kits,
@@ -48,6 +54,8 @@ from kitshot.datasource.game_kits import (
     selected_game_shirts,
 )
 from kitshot.locations import CONFIG_DIR
+
+logger = logging.getLogger(__name__)
 
 KITS_PATH = CONFIG_DIR / "kits.toml"
 CATALOG_REPORT = Path("kit-colour-probe") / "report.json"
@@ -237,8 +245,10 @@ def load_kits(
     data_dir: Path | None = None,
     install_dir: Path | None = None,
     bundled: bool = True,
+    graphics_dir: Path | None = None,
 ) -> KitTable:
-    """The user's My Club kits in `data_dir`, config/kits.toml (or `path`), FM27's own kits
+    """The user's My Club kits in `data_dir`, home kit packs in `graphics_dir`,
+    config/kits.toml (or `path`), FM27's own kits
     when `install_dir` holds a database this version reads (cached in `data_dir`), the kit
     catalog if the colour probe has written one in `data_dir`, and the bundled catalog (unless
     `bundled` is false).
@@ -253,6 +263,7 @@ def load_kits(
     game = load_game_kits(install_dir, data_dir) if install_dir is not None else None
     if game is not None:
         table = replace(table, game=game.kits())
+    table = with_pack_kits(table, graphics_dir, data_dir)
     bundle = load_bundle() if bundled else None
     catalog = catalog_path(data_dir) if data_dir is not None else None
     if catalog is None or not catalog.is_file():
@@ -264,6 +275,94 @@ def load_kits(
         made=made,
         bundle=bundle,
     )
+
+
+def _pack_kit(shirt: PackShirt) -> Kit:
+    colours = tuple(
+        dict.fromkeys(colour_name(rgb) for rgb in (shirt.body_rgb, *shirt.pattern_rgbs))
+    )
+    pattern = shirt.pattern if len(colours) >= _kit_values.PATTERNS[shirt.pattern][0] else "plain"
+    return Kit(
+        shirt=colours if pattern != "plain" else colours[:1],
+        pattern=pattern,
+        trim=colour_name(shirt.collar_rgb) if shirt.collar_rgb is not None else None,
+        pack_shirt=shirt,
+    )
+
+
+def load_pack_kits(
+    graphics_dir: Path | None,
+    data_dir: Path | None,
+    *,
+    hints: Mapping[int, GameShirt] | None = None,
+    only: frozenset[int] | None = None,
+) -> dict[int, Kit]:
+    """Read only the requested pack shirts and project them into the legacy vocabulary."""
+    if graphics_dir is None or only == frozenset():
+        return {}
+    from kitshot.datasource import kit_pack_reader, kit_packs
+
+    try:
+        if not graphics_dir.is_dir():
+            return {}
+        shirts = kit_packs.load_pack_shirts(
+            graphics_dir,
+            data_dir,
+            extract=kit_pack_reader.extract_pack_shirt,
+            encode=kit_pack_reader.encode_pack_shirt,
+            decode=kit_pack_reader.decode_pack_shirt,
+            extractor_version=kit_pack_reader.EXTRACTOR_VERSION,
+            hints=hints,
+            only=only,
+        )
+    except OSError:
+        logger.warning("Could not read external kit packs")
+        return {}
+    return {club: _pack_kit(shirt) for club, shirt in shirts.items()}
+
+
+def with_pack_kits(table: KitTable, graphics_dir: Path | None, data_dir: Path | None) -> KitTable:
+    """Overlay cached pack metadata without rebuilding the legacy kit sources."""
+    if graphics_dir is None:
+        return table
+    hints = {
+        club: kits.home.game_shirt
+        for club, kits in table.game.items()
+        if kits.home.game_shirt is not None
+    }
+    packs = load_pack_kits(graphics_dir, data_dir, hints=hints)
+    packs = {club: kit for club, kit in packs.items() if club not in table.custom}
+    return table if packs == table.packs else replace(table, packs=packs)
+
+
+def selected_pack_kits(
+    clubs: set[int],
+    *,
+    graphics_dir: Path | None,
+    data_dir: Path,
+    install_dir: Path | None,
+) -> dict[int, Kit]:
+    """Resolve candidate home shirts, batching FM database hints on the first pack match."""
+    if graphics_dir is None or not clubs:
+        return {}
+    only = frozenset(clubs.difference(load_custom_kits(data_dir)))
+
+    @lru_cache(maxsize=1)
+    def resolve() -> dict[int, GameShirt]:
+        shirts = selected_game_shirts(only, find_database(install_dir), data_dir)
+        return {club: pair[0] for club, pair in shirts.items()}
+
+    class Hints(Mapping[int, GameShirt]):
+        def __getitem__(self, key: int) -> GameShirt:
+            return resolve()[key]
+
+        def __iter__(self) -> Iterator[int]:
+            return iter(resolve())
+
+        def __len__(self) -> int:
+            return len(resolve())
+
+    return load_pack_kits(graphics_dir, data_dir, only=only, hints=Hints())
 
 
 def _read_table(path: Path) -> KitTable:
@@ -300,9 +399,12 @@ class KitInputs:
     catalog_stamp: tuple[int, int] | None
     custom_stamp: tuple[int, int, int] | None = None
     """data/custom-kits.json: a My Club kit saved or reset reloads the worker's kits."""
+    graphics_dir: Path | None = None
 
 
-def kit_inputs(data_dir: Path, install_dir: Path | None) -> KitInputs:
+def kit_inputs(
+    data_dir: Path, install_dir: Path | None, graphics_dir: Path | None = None
+) -> KitInputs:
     return KitInputs(
         data_dir,
         install_dir,
@@ -311,6 +413,7 @@ def kit_inputs(data_dir: Path, install_dir: Path | None) -> KitInputs:
         _file_stamp(KITS_PATH),
         _file_stamp(catalog_path(data_dir)),
         custom_stamp(data_dir),
+        graphics_dir,
     )
 
 
@@ -334,19 +437,30 @@ def _kits_for_inputs(inputs: KitInputs, _game_cache_stamp: tuple[int, int] | Non
     return load_kits(data_dir=inputs.data_dir, install_dir=inputs.install_dir)
 
 
-def current_kits(data_dir: Path, install_dir: Path | None) -> KitTable:
-    """`load_kits` for many lookups in a row (each 건조폼 card in a publication or the
-    gallery): read again only when a kit source's file changes. Raises as `load_kits`."""
+def current_kits(
+    data_dir: Path, install_dir: Path | None, graphics_dir: Path | None = None
+) -> KitTable:
+    """Reuse unchanged base kit sources and resolve optional packs from their incremental cache."""
     inputs = kit_inputs(data_dir, install_dir)
     stamp = _file_stamp(data_dir / CACHE_NAME) if inputs.database is not None else None
-    return _kits_for_inputs(inputs, stamp)
+    return with_pack_kits(_kits_for_inputs(inputs, stamp), graphics_dir, data_dir)
 
 
-def club_kit_ranks(clubs: set[int], *, data_dir: Path, install_dir: Path | None) -> dict[int, int]:
+def club_kit_ranks(
+    clubs: set[int], *, data_dir: Path, install_dir: Path | None, graphics_dir: Path | None = None
+) -> dict[int, int]:
     """Available non-fallback ranks for just the clubs in the query."""
     if not clubs:
         return {}
     ranks = dict.fromkeys(clubs.intersection(load_custom_kits(data_dir)), 2)
+    ranks.update(
+        dict.fromkeys(
+            selected_pack_kits(
+                clubs, graphics_dir=graphics_dir, data_dir=data_dir, install_dir=install_dir
+            ),
+            2,
+        )
+    )
     try:
         table = _club_table(KITS_PATH, _file_stamp(KITS_PATH))
         ranks.update(dict.fromkeys(clubs.intersection(table.clubs), 2))
@@ -401,6 +515,7 @@ def load_club_kit(
     data_dir: Path,
     install_dir: Path | None,
     prepare_worker_cache: bool = True,
+    graphics_dir: Path | None = None,
 ) -> tuple[ClubKits, KitSource]:
     """Repeat roster requests reuse the colours until a local kit source changes."""
     custom = custom_club_kit(data_dir, club_id)
@@ -409,6 +524,31 @@ def load_club_kit(
     table = _club_table(KITS_PATH, _file_stamp(KITS_PATH))
     if club_id is None:
         return table.fallback, "fallback"
+    packs = selected_pack_kits(
+        {club_id},
+        graphics_dir=graphics_dir,
+        data_dir=data_dir,
+        install_dir=install_dir,
+    )
+    base, source = _legacy_club_kit(
+        club_id,
+        table,
+        data_dir,
+        install_dir,
+        prepare_worker_cache,
+    )
+    if club_id in packs:
+        return replace(base, home=packs[club_id]), "pack"
+    return base, source
+
+
+def _legacy_club_kit(
+    club_id: int,
+    table: KitTable,
+    data_dir: Path,
+    install_dir: Path | None,
+    prepare_worker_cache: bool,
+) -> tuple[ClubKits, KitSource]:
     if club_id in table.clubs:
         return table.clubs[club_id], "table"
     if prepare_worker_cache:
