@@ -177,10 +177,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "can_open": ctx.open_folder is not None and current.paths.fm_user_dir is not None,
         }
 
-    def cutout_context(conn: sqlite3.Connection) -> dict[str, Any]:
+    def cutout_context(conn: sqlite3.Connection, current: Settings) -> dict[str, Any]:
         model_error = None
         try:
-            status = ctx.inspect_model(masks.MODEL, settings_now(conn))
+            status = ctx.inspect_model(masks.MODEL, current)
         except (OSError, SettingsError) as exc:
             status = None
             model_error = str(exc)
@@ -204,7 +204,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
     @router.get("/settings/cutout/status", response_class=HTMLResponse)
     def cutout_status(request: Request, conn: sqlite3.Connection = Conn) -> Response:
-        return presentation.fragment(request, "_cutout_status.html", conn, **cutout_context(conn))
+        current = settings_now(conn)
+        return presentation.fragment(
+            request, "_cutout_status.html", conn, settings=current, **cutout_context(conn, current)
+        )
 
     @router.post("/settings/cutout/{action}")
     async def cutout_action(action: str, request: Request) -> Response:
@@ -215,7 +218,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             conn = deps.connect()
             try:
                 t = deps.translator(request, conn)
-                if settings_now(conn).picture.background not in MASKED_BACKGROUNDS:
+                current = settings_now(conn)
+                if current.picture.background not in MASKED_BACKGROUNDS:
                     return _redirect(back, err=t("settings.cutout.select_first"))
                 if ctx.models is None:
                     return _redirect(back, err=t("msg.models.absent"))
@@ -223,7 +227,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     if form.get("confirm") != "download" or ctx.download is None:
                         return _redirect(back, err=t("msg.models.confirm"))
                     try:
-                        status = ctx.inspect_model(masks.MODEL, settings_now(conn))
+                        status = ctx.inspect_model(masks.MODEL, current)
                         if status.ready:
                             return _redirect(back, err=t("settings.cutout.recheck"))
                         validate_cutout_download(
@@ -240,7 +244,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 if action != "batch":
                     raise HTTPException(404)
                 try:
-                    status = ctx.inspect_model(masks.MODEL, settings_now(conn))
+                    status = ctx.inspect_model(masks.MODEL, current)
                 except (OSError, SettingsError):
                     return _redirect(back, err=t("worker.reason.model_cache_error"))
                 if not status.ready:
@@ -330,7 +334,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     "style.staff_gender",
                 )
             },
-            **(cutout_context(conn) if values["picture.background"] in MASKED_BACKGROUNDS else {}),
+            **(
+                cutout_context(conn, current)
+                if values["picture.background"] in MASKED_BACKGROUNDS
+                else {}
+            ),
             **role_model_context(current),
             **guide.model_context(deps, conn, current),
             values=values,
@@ -380,7 +388,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             data.update(role_model_context(current))
             data.update(guide.model_context(deps, conn, current))
             if shown["picture.background"] in MASKED_BACKGROUNDS:
-                data.update(cutout_context(conn))
+                data.update(cutout_context(conn, current))
         if panel in (None, "appearance"):
             data.update(
                 look_words=look_words(), player_tables=PLAYER_TABLES, other_tables=OTHER_TABLES
