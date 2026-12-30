@@ -57,11 +57,7 @@ from uuid import uuid4
 from kitshot.core.job_records import Job
 from kitshot.persistence import db, jobs, publication
 from kitshot.platform import procs
-from kitshot.platform.pipes import (  # noqa: F401 - fd_lines also used by tests
-    JsonWriter,
-    decode,
-    fd_lines,
-)
+from kitshot.platform.pipes import JsonWriter, decode
 from kitshot.platform.procs import describe_exit
 from kitshot.render.rocm_diagnostics import RocmSnapshot
 from kitshot.runtime.companion_process import (

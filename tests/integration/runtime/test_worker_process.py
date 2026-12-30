@@ -32,7 +32,7 @@ from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.draw_files import JobOutcome
 from kitshot.pipeline.sync import run_sync
 from kitshot.platform import procs
-from kitshot.platform.pipes import decode, encode
+from kitshot.platform.pipes import decode, encode, fd_lines
 from kitshot.render.rocm_diagnostics import RocmSnapshot
 from kitshot.runtime import report, worker_child, worker_process
 from kitshot.runtime.contracts import Exit, LogLine, WorkerStatus
@@ -243,7 +243,7 @@ def test_commands_are_read_from_the_descriptor_line_by_line() -> None:
     os.write(write, b'{"cmd": "wake"}\n{"cmd": "st')
     os.write(write, b'op"}\npartial')
     os.close(write)
-    assert list(worker_process.fd_lines(read)) == ['{"cmd": "wake"}', '{"cmd": "stop"}', "partial"]
+    assert list(fd_lines(read)) == ['{"cmd": "wake"}', '{"cmd": "stop"}', "partial"]
     os.close(read)
 
 
