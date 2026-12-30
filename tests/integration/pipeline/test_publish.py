@@ -1751,6 +1751,7 @@ def test_cards_follow_the_name_club_and_mask_and_switch_back_without_redrawing(
     _career(conn)
     _masters(data, [7])
     _image(conn, 7, "c", "masters/7.png")
+    conn.execute("""UPDATE images SET render='{"card_style":"legacy_bordered"}'""")
     conn.execute(
         "INSERT INTO players (career_id, unique_id, name, ca, club_id, is_newgen, in_scope,"
         " at_my_club, in_my_league, in_continental, academy)"
@@ -1804,6 +1805,7 @@ def test_a_new_card_drawing_replaces_published_cards_from_their_masters(
     _career(conn)
     _masters(data, [7])
     _image(conn, 7, "c", "masters/7.png")
+    conn.execute("""UPDATE images SET render='{"card_style":"legacy_bordered"}'""")
     _attach_mask(conn, data, 7)
     conn.execute(
         "INSERT INTO players (career_id, unique_id, name, ca, club_id, is_newgen, in_scope,"
@@ -1889,3 +1891,101 @@ def test_all_club_photo_override_keeps_other_clubs_pictures_published(
     conn.execute("UPDATE players SET pin = 'never' WHERE unique_id = 7")
     assert withheld_reason(conn, 1, 7, False, data, ignore_everywhere=True) == "pin_never"
     assert publish_pack(conn, everywhere, 1, "k").withdrawn == 1
+
+
+@pytest.mark.parametrize("starting_background", ["studio", "cutout", "legacy", "new"])
+def test_gunzo_upgrade_and_switch_resolve_per_image_style(
+    conn, tmp_path, monkeypatch, starting_background
+):
+    from kitshot.core.card import NEUTRAL, CardSpec, CardStyle
+    from kitshot.pipeline import pack_plan
+    from kitshot.pipeline.pack_encoding import card_bytes
+
+    _card_kits(monkeypatch)
+    fm, data = tmp_path / "fm", tmp_path / "data"
+    _career(conn)
+    _masters(data, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    master = data / "masters/7.png"
+    dest = fm / "graphics/kitshot/k/7.png"
+
+    def publish(background):
+        return publish_career(conn, 1, "k", fm, SIZES, data_dir=data, background=background)
+
+    if starting_background == "legacy":
+        # Simulate pre-upgrade publication with its old key and no explicit metadata.
+        legacy = CardSpec("", *NEUTRAL)
+        dest.parent.mkdir(parents=True)
+        original = card_bytes(master, 512, "3:4", legacy)
+        dest.write_bytes(original)
+        key = legacy.published_background(False)
+        conn.execute("UPDATE images SET published_path=?,published_background=?", (str(dest), key))
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                pack_plan, "card_bytes", lambda *_a, **_kw: pytest.fail("legacy re-encoded")
+            )
+            assert publish("gunzo").written == 0
+        assert dest.read_bytes() == original
+        assert publish("studio").written == 1
+        assert publish("gunzo").written == 1
+        assert dest.read_bytes() == original
+        expected_style = CardStyle.LEGACY_BORDERED
+    else:
+        if starting_background == "cutout":
+            _attach_mask(conn, data, 7)
+        if starting_background != "new":
+            assert publish(starting_background).written == 1
+        else:
+            conn.execute(
+                """UPDATE images SET render='{"card_style":"classic","crop_box":[4,3,44,43]}'"""
+            )
+        assert publish("gunzo").written == 1
+        expected_style = CardStyle.CLASSIC
+    row = conn.execute("SELECT * FROM images").fetchone()
+    render = json.loads(row["render"])
+    assert render["card_style"] == expected_style
+    card = render["selected_appearance"]["card"]
+    assert card.get("style", "legacy_bordered") == expected_style
+    if starting_background == "new":
+        assert card["crop_box"] == [4, 3, 44, 43]
+    assert publish("gunzo").written == 0
+    assert conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 1
+
+
+def test_classic_late_mask_changes_crop_once_and_keeps_photo(conn, tmp_path, monkeypatch):
+    from PIL import ImageDraw
+
+    from kitshot.pipeline.archive_appearance import selected_raster
+
+    _card_kits(monkeypatch)
+    fm, data = tmp_path / "fm", tmp_path / "data"
+    _career(conn)
+    _masters(data, [7])
+    _image(conn, 7, "c", "masters/7.png")
+    master = data / "masters/7.png"
+    Image.new("RGB", (100, 140), (120, 40, 30)).save(master)
+
+    def publish():
+        return publish_career(conn, 1, "k", fm, SIZES, data_dir=data, background="gunzo")
+
+    assert publish().written == 1
+    row = conn.execute("SELECT * FROM images").fetchone()
+    first_key = row["published_background"]
+    assert json.loads(row["render"])["selected_appearance"]["card"]["crop_box"] is None
+
+    _, mask = _attach_mask(conn, data, 7)
+    matte = Image.new("L", (100, 140))
+    draw = ImageDraw.Draw(matte)
+    draw.ellipse((35, 10, 65, 50), fill=255)
+    draw.rectangle((18, 45, 82, 139), fill=255)
+    matte.save(mask)
+    assert publish().written == 1
+    row = conn.execute("SELECT * FROM images").fetchone()
+    recipe = json.loads(row["render"])["selected_appearance"]
+    assert recipe["card"]["crop_box"] is not None
+    assert row["published_background"] != first_key
+    assert "mask_path" not in recipe  # the photograph and resolved crop suffice for the archive
+    with Image.open(row["published_path"]) as card:
+        assert card.getpixel((card.width // 5, card.height // 5)) == (120, 40, 30, 255)
+        assert selected_raster(data, row)[0].tobytes() == card.tobytes()
+    assert publish().written == 0

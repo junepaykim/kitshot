@@ -11,9 +11,10 @@ from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from kitshot.core.card import GUNZO, CardSpec
+from kitshot.core.card import GUNZO, CardSpec, CardStyle
 from kitshot.core.settings_values import ASPECTS, EDGE_RANGE
 from kitshot.persistence import image_checks, masks
+from kitshot.pipeline.cards import card_style, valid_crop
 from kitshot.platform.retention_locks import private_path, private_root
 from kitshot.render.picture import published_size
 
@@ -50,8 +51,17 @@ def publication_render(
         recipe.update(
             mask_path=row["mask_path"], source_sha256=row["source_sha256"], mask_sha256=mask_sha
         )
+    # Preserve the per-image style when a studio/cutout publish replaces the last card recipe.
+    if card is not None:
+        render["card_style"] = card.style
+    elif card_style(row["published_background"], render) == CardStyle.LEGACY_BORDERED:
+        render["card_style"] = CardStyle.LEGACY_BORDERED
     if card is not None:
         recipe["card"] = {**asdict(card), "club_id": row["person_club"]}
+        if card.style == CardStyle.LEGACY_BORDERED:
+            # Keep the original version-2 recipe schema for legacy reconstruction.
+            for key in ("style", "crop_box", "white_studio"):
+                recipe["card"].pop(key)
         # Font availability and rendering can differ across installations and upgrades.
         # Compare the composed pixels before committing an archive of this card.
         with Image.open(io.BytesIO(png)) as picture:
@@ -120,7 +130,17 @@ def _card(recipe: dict, rgb: Image, matte: Image | None) -> Image:
         for c in colours
     ):
         raise UnreconstructableAppearance("Card colours are missing or invalid")
-    spec = CardSpec(card["name"], tuple(colours[0]), tuple(colours[1]))
+    try:
+        style = CardStyle(card.get("style", CardStyle.LEGACY_BORDERED))
+    except ValueError as exc:
+        raise UnreconstructableAppearance("Card recipe has an unknown style") from exc
+    crop = valid_crop(card.get("crop_box"), rgb.size)
+    white = card.get("white_studio", False)
+    if (card.get("crop_box") is not None and crop is None) or type(white) is not bool:
+        raise UnreconstructableAppearance("Card crop or backdrop is invalid")
+    if style == CardStyle.LEGACY_BORDERED and (crop is not None or white):
+        raise UnreconstructableAppearance("Card recipe conflicts with legacy style")
+    spec = CardSpec(card["name"], tuple(colours[0]), tuple(colours[1]), style, crop, white)
     if spec.published_background(matte is not None) != recipe["background"]:
         raise UnreconstructableAppearance("Card recipe differs from the published style")
     composed = compose_card(rgb, tuple(size), spec, matte)
