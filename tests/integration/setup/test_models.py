@@ -1528,6 +1528,36 @@ def test_cli_rechecks_approval_when_files_or_space_change_during_consent(
     child.assert_not_called()
 
 
+def test_cli_distinguishes_drive_loss_during_consent_from_changed_files(
+    config_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.setup.folder_setup import write_local_path
+
+    drive = tmp_path / "drive"
+    folder = drive / "models"
+    write_local_path(config_file.with_name("local.toml"), "model_cache_dir", str(folder))
+    put(folder / "hub", files_for("realvis")[0])
+    monkeypatch.setattr(
+        models, "_drive_root", lambda path, kind: drive if path.is_relative_to(drive) else None
+    )
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    monkeypatch.setattr(models, "wait_and_print", lambda *args: pytest.fail("unexpected transfer"))
+
+    def confirm(_: str) -> str:
+        drive.rename(tmp_path / "detached")
+        return "y"
+
+    out = io.StringIO()
+    with pytest.raises(models.CacheInspectionError, match="drive is unavailable"):
+        cmd_models(
+            args(model="realvis", config=config_file, download=True),
+            out,
+            ask=confirm,
+            interactive=lambda: True,
+        )
+    assert "check the download again" not in out.getvalue().lower()
+
+
 def test_approved_cli_child_uses_only_private_keys_and_the_frozen_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1870,7 +1900,7 @@ def test_pinned_model_accepts_only_matching_content_in_its_revision(tmp_path: Pa
     assert cache.has(spec) and not cache.missing_files([spec])
 
 
-@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
+@pytest.mark.parametrize("model", MODEL_CHOICES)
 def test_readiness_inspection_failure(model, tmp_path, monkeypatch):
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
     assert not models.ready_now(model)
@@ -1890,13 +1920,14 @@ def test_readiness_inspection_failure(model, tmp_path, monkeypatch):
         models.ready_now(model)
 
 
-def test_worker_cache_environment_checks_explicit_folder(tmp_path, monkeypatch):
+@pytest.mark.parametrize("model", MODEL_CHOICES)
+def test_worker_cache_environment_checks_explicit_folder(tmp_path, monkeypatch, model):
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "default"))
     assert models.worker_cache_env(None)["HF_HUB_CACHE"] == str(tmp_path / "default")
     folder = tmp_path / "configured"
     assert models.worker_cache_env(folder)["HF_HUB_CACHE"] == str(folder / "hub")
     assert not folder.exists()
-    assert not models.ready_now("realvis", model_cache_dir=folder)
+    assert not models.ready_now(model, model_cache_dir=folder)
     drive = tmp_path / "unavailable-drive"
     unavailable = drive / "configured"
     monkeypatch.setattr(
@@ -1905,7 +1936,7 @@ def test_worker_cache_environment_checks_explicit_folder(tmp_path, monkeypatch):
     with pytest.raises(models.CacheInspectionError, match="drive is unavailable"):
         models.worker_cache_env(unavailable)
     with pytest.raises(models.CacheInspectionError, match="drive is unavailable"):
-        models.ready_now("realvis", model_cache_dir=unavailable)
+        models.ready_now(model, model_cache_dir=unavailable)
     folder.mkdir()
     env = models.worker_cache_env(folder)
     assert env["HF_HUB_CACHE"] == str(folder / "hub")

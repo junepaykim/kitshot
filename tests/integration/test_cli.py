@@ -13,6 +13,7 @@ from support.config import old_style
 
 from kitshot.cli import Gpu, main
 from kitshot.core.records import Snapshot
+from kitshot.core.settings_values import MODEL_CHOICES
 from kitshot.datasource.base import UnsupportedSaveError
 from kitshot.persistence import db, publication
 from kitshot.persistence.settings import DEFAULTS_PATH
@@ -776,7 +777,7 @@ def test_models_and_hardware_need_no_database(env: dict[str, Path], monkeypatch)
     assert "would change groups.a.candidates: 3 -> 2" in out.getvalue()
 
 
-@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
+@pytest.mark.parametrize("model", MODEL_CHOICES)
 def test_cli_model_inspection_failure(env, monkeypatch, model):
     from kitshot.setup import models
 
@@ -790,7 +791,7 @@ def test_cli_model_inspection_failure(env, monkeypatch, model):
     assert "download" not in out.getvalue().lower()
 
 
-@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
+@pytest.mark.parametrize("model", MODEL_CHOICES)
 def test_cli_run_stops_before_loading_an_unreadable_cache(env, monkeypatch, model):
     from kitshot.persistence.settings import set_override
     from kitshot.setup import hardware, models
@@ -814,7 +815,7 @@ def test_cli_run_stops_before_loading_an_unreadable_cache(env, monkeypatch, mode
         assert conn.execute("SELECT COUNT(*) FROM jobs WHERE status != 'queued'").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
+@pytest.mark.parametrize("model", MODEL_CHOICES)
 def test_cli_configured_new_folder_and_unavailable_drive(env, monkeypatch, model):
     from kitshot.setup import models
     from kitshot.setup.folder_setup import write_local_path
