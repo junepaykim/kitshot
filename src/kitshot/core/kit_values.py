@@ -7,9 +7,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-type KitSource = Literal["custom", "table", "game", "catalog", "bundled", "fallback"]
+type KitSource = Literal["custom", "pack", "table", "game", "catalog", "bundled", "fallback"]
 """Where a kit came from: the user's My Club kit (`custom`, data/custom-kits.json),
-config/kits.toml, FM27's own database (`game`), the kit catalog (a probe report on this PC),
+an installed 2D home kit pack, config/kits.toml, FM27's own database (`game`),
+the kit catalog (a probe report on this PC),
 the bundled catalog, or the fallback kit."""
 
 type RGB = tuple[int, int, int]
@@ -157,6 +158,25 @@ class KitError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class PackShirt:
+    """Extracted 2D home-shirt metadata, using RGB and the fixed kit vocabulary.
+
+    Pattern colours exclude the body colour. Optional details are unknown when absent.
+    Shoulder stripes use the accent colour when known.
+    """
+
+    body_rgb: RGB
+    pattern: str = "plain"
+    pattern_rgbs: tuple[RGB, ...] = ()
+    collar_rgb: RGB | None = None
+    collar_shape: Literal["round", "v", "polo"] | None = None
+    sleeve_rgb: RGB | None = None
+    accent_rgb: RGB | None = None
+    directional: bool = False
+    shoulder_stripes: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Kit:
     shirt: tuple[str, ...]
     pattern: str = "plain"
@@ -167,6 +187,8 @@ class Kit:
     goalkeeper: bool = False
     game_shirt: GameShirt | None = field(default=None, compare=False, repr=False)
     """Original FM27 template and RGB slots, available for enriched prompts."""
+    pack_shirt: PackShirt | None = field(default=None, repr=False)
+    """Extracted home-shirt details, available for enriched prompts."""
 
     @property
     def game_pattern(self) -> str | None:
@@ -269,7 +291,10 @@ class Kit:
         picture so a changed My Club kit can tell which pictures show an older design."""
         role = "gk" if self.goalkeeper else "home"
         extra = f"gloves={self.gloves or ''}" if self.goalkeeper else f"shorts={self.shorts or ''}"
-        return f"{role}|{'+'.join(self.shirt)}|{self.pattern}|trim={self.trim or ''}|{extra}"
+        signature = f"{role}|{'+'.join(self.shirt)}|{self.pattern}|trim={self.trim or ''}|{extra}"
+        if self.pack_shirt is not None:
+            signature += f"|pack={self.pack_shirt!r}"
+        return signature
 
     def data(self) -> dict[str, Any]:
         """The kit as parse_kit reads it back (data/custom-kits.json)."""
@@ -318,10 +343,12 @@ class KitTable:
     """The probe report is newer than the bundle, so its estimates come before the bundle's."""
     custom: Mapping[int, ClubKits] = field(default_factory=dict)
     """Clubs whose kits the user set on My Club (data/custom-kits.json): before all else."""
+    packs: Mapping[int, Kit] = field(default_factory=dict)
+    """Installed 2D pack home kits, by unique club ID."""
 
     def kit_for(self, club_id: int | None, goalkeeper: bool) -> tuple[Kit, KitSource]:
-        """The kit to draw and where it came from: the user's custom kit, the table, FM27's
-        database, the catalog, the bundle or the fallback.
+        """The kit to draw and where it came from: the user's custom kit, a home kit pack,
+        the table, FM27's database, the catalog, the bundle or the fallback.
 
         Staff, goalkeeping coaches included, take the home kit: its colours dress them.
         """
@@ -334,8 +361,12 @@ class KitTable:
         if not self.report_first:
             estimates.reverse()
         if club_id is not None:
+            if club_id in self.custom:
+                custom = self.custom[club_id]
+                return (custom.goalkeeper if goalkeeper else custom.home), "custom"
+            if not goalkeeper and club_id in self.packs:
+                return self.packs[club_id], "pack"
             sources: list[tuple[Mapping[int, ClubKits], KitSource]] = [
-                (self.custom, "custom"),
                 (self.clubs, "table"),
                 (self.game, "game"),
             ]
