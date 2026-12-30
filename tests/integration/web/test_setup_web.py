@@ -531,9 +531,15 @@ def test_cutout_download_rechecks_rendered_proposal(tmp_path: Path, drift: str) 
     assert "Review them and confirm again" in env.follow(response)
     assert download.started == 0 and env.settings() == before
     if drift == "missing":
-        assert (
-            'formaction="/settings/cutout/download"' not in env.client.get("/settings/basic").text
+        ready_page = env.client.get("/settings/basic").text
+        assert 'formaction="/settings/cutout/download"' not in ready_page
+        assert 'name="cutout_download_token"' not in ready_page
+        response = env.client.post(
+            "/settings/cutout/download",
+            data={**approval, "cutout_download_token": models.cutout_download_token(current)},
         )
+        assert "Review them and confirm again" in env.follow(response)
+        assert download.started == 0 and env.settings() == before
         return
     download.start_approved = original_start
     current = replace(current, free_bytes=10**12)

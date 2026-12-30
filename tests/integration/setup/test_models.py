@@ -23,7 +23,7 @@ import pytest
 from support.hub import COMMIT, put, run_with_fresh_hub
 from support.paths import ROOT
 
-from kitshot.cli import cmd_models
+from kitshot.cli import cmd_models, main
 from kitshot.core.settings_values import IMAGE_MODELS, MODEL_CHOICES, StyleSettings
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings, set_override
@@ -1579,6 +1579,112 @@ def test_optional_cutout_only_downloads_after_specific_consent(tmp_path: Path) -
     )
     assert "89 MB" in ask.call_args.args[0]
     assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_confirmed_cutout_cli_transfers_to_approved_cache(
+    tmp_path: Path, config_file: Path, monkeypatch: pytest.MonkeyPatch, complete: bool
+) -> None:
+    cache = HubCache(tmp_path / "approved cache")
+    data = b"synthetic cutout weights"
+    file = replace(
+        model_catalog.CUTOUT_FILE, size=len(data), sha256=hashlib.sha256(data).hexdigest()
+    )
+    monkeypatch.setattr(model_catalog, "CUTOUT_FILE", file)
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache.root))
+    snapshot = status(models.CUTOUT_MODEL, cache)
+    manifest = model_download.manifest_id(cache.root, snapshot.missing, required=snapshot.files)
+    progress_seen = tmp_path / "progress-seen"
+    trace = tmp_path / "protocol.jsonl"
+    command = script(
+        tmp_path,
+        f"""
+        import json, os, sys, time
+        from dataclasses import replace
+        from pathlib import Path
+        from kitshot.cli import main
+        from kitshot.setup import model_catalog, model_download, models
+
+        assert os.environ['HF_HUB_CACHE'] == {str(cache.root)!r}
+        assert sys.argv[1:] == ['--config', {str(config_file)!r}, 'models', '--child',
+            '--approved-manifest', {manifest!r}, '--model', 'birefnet_lite_matting']
+        file = replace(model_catalog.CUTOUT_FILE, size={file.size}, sha256={file.sha256!r})
+        model_catalog.CUTOUT_FILE = file
+        models.free_space = lambda _: 10**12
+        cache = models.HubCache(models.hub_cache_root())
+        calls = []
+
+        def fetch(item, report):
+            calls.append(item)
+            assert calls == [file]
+            report(file.size // 2)
+            deadline = time.monotonic() + 15
+            while not Path({str(progress_seen)!r}).exists():
+                assert time.monotonic() < deadline, 'CLI did not display progress'
+                time.sleep(0.01)
+            path = cache.pinned_path(item)
+            path.parent.mkdir(parents=True)
+            path.write_bytes({data!r})
+
+        class Protocol:
+            def write(self, line):
+                with open({str(trace)!r}, 'a', encoding='utf-8') as stream:
+                    stream.write(line)
+                if {complete!r} or json.loads(line)['type'] != 'done':
+                    sys.stdout.write(line)
+
+            def flush(self):
+                sys.stdout.flush()
+
+        model_download.hf_fetch = fetch
+        code = main(sys.argv[1:], out=Protocol())
+        assert calls == [file]
+        sys.exit(code)
+        """,
+    )
+    popen = model_download.procs.popen_json
+
+    def intercept(command_line, **kwargs):
+        assert command_line[:3] == [sys.executable, "-m", "kitshot.cli"]
+        return popen([*command, *command_line[3:]], **kwargs)
+
+    monkeypatch.setattr(model_download.procs, "popen_json", intercept)
+    halfway = int(100 * (file.size // 2) / file.size)
+
+    class ProgressOutput(io.StringIO):
+        def write(self, line: str) -> int:
+            if f"file 1 of 1: {file.label}" in line and f"{halfway}%" in line:
+                progress_seen.touch()
+            return super().write(line)
+
+    out = ProgressOutput()
+    code = main(
+        [
+            "--config",
+            str(config_file),
+            "models",
+            "--model",
+            "birefnet_lite_matting",
+            "--download",
+            "--yes",
+        ],
+        out=out,
+    )
+    assert str(cache.root) in out.getvalue() and progress_seen.exists()
+    assert cache.has(file)
+    assert [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()] == [
+        {"type": "plan", "files": 1, "bytes": file.size},
+        {"type": "file", "index": 1, "name": file.label, "size": file.size},
+        {"type": "progress", "done": file.size // 2},
+        {"type": "progress", "done": file.size},
+        {"type": "done", "bytes": file.size},
+    ]
+    if complete:
+        assert code == 0 and "All model files are here." in out.getvalue()
+    else:
+        assert code == 3 and "exited without reporting completion" in out.getvalue()
+        assert "All model files are here." not in out.getvalue()
 
 
 @pytest.mark.parametrize("drift", ["destination", "missing", "catalog", "space", "none"])
