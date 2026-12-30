@@ -40,10 +40,10 @@ class FakeDownload:
     def idle_guard(self) -> Iterator[bool]:
         yield not self.running
 
-    def start_approved(self, plan: models.ConfiguredModelsStatus) -> bool:
+    def start_approved(self, plan: models.DownloadPlan) -> bool:
         if self.running:
             return False
-        self.plans.append(plan)
+        self.plans.append(plan.snapshot)
         self.running = True
         return True
 
@@ -585,3 +585,39 @@ def test_creatable_model_folder_offers_portrait_and_cutout_plans_without_http(
     assert cutout is not None and not cutout.ready
     assert cutout.cache == setup.models.cache
     assert not folder.exists()
+
+
+def test_production_and_injected_model_providers_agree_without_http(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from kitshot.core.settings_values import StyleSettings
+    from kitshot.persistence.settings import load_settings
+    from kitshot.web import guide
+    from kitshot.web.context import AppContext, ModelStatusProvider
+    from kitshot.web.dependencies import AppDependencies
+
+    folder = config_file.parent / "fresh models"
+    current = load_settings(defaults_path=config_file)
+    current = replace(
+        current,
+        style=StyleSettings("realvis", staff_model="animagine", journalist_model="animagine"),
+        paths=replace(current.paths, model_cache_dir=folder),
+    )
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    cache = HubCache(folder / "hub")
+    production = ModelStatusProvider(lambda: folder)
+
+    def injected(key: str) -> models.ModelsStatus:
+        return models.status(key, cache)
+
+    expected = models.status_for_style(current.style, cache)
+
+    for provider in (production, injected):
+        ctx = AppContext(current.paths.db_path, config_file, models=provider)
+        assert ctx.inspect_models(current) == (expected, None)
+        plan = guide.model_plan(AppDependencies(ctx), current, current.style.model)
+        assert plan == models.resolve_download_plan(current.style, cache)
+        assert plan.snapshot.active_models == ("realvis", "animagine")
+        assert not folder.exists()

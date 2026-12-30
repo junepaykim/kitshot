@@ -149,7 +149,7 @@ def run_child(
     interval: float = PROGRESS_SECONDS,
     approved_manifest: str | None = None,
 ) -> int:
-    """Download the catalog's missing files serially after verifying any approved plan."""
+    """Download the catalog's missing files serially after verifying the full approved plan."""
     if cache is None:
         from kitshot.setup.models import HubCache, hub_cache_root
 
@@ -160,49 +160,26 @@ def run_child(
         writer.send(out, message)
 
     files = unique_files(files)
-    if approved_manifest is None:
-        from kitshot.setup import model_catalog
-        from kitshot.setup.models import selected_files
+    from kitshot.setup.models import SPACE_MARGIN, free_space, validate_worker_cache_dir
 
-        # The older direct child entry point passes the static upstream list.
-        # Refuse an unconfirmed transfer if that is no longer the selected variant.
-        for model in model_catalog.COMPACT_PINS:
-            if files == model_catalog.files_for(model) and files != selected_files(model, cache):
-                send({"type": "error", "message": "confirm the compact model download first"})
-                return 1
-    todo = missing(files, cache.has)
-    total = total_size(todo)
-    cutout = files == files_for(CUTOUT_MODEL)
-    if cutout and approved_manifest is None:
-        send({"type": "error", "message": "confirm the background removal download first"})
+    if not approved_manifest:
+        send({"type": "error", "message": "confirm the model download first"})
         return 1
-    compact = any(f.filename.endswith("/manifest.json") for f in files)
-    if compact and approved_manifest is None:
-        send({"type": "error", "message": "confirm the compact model download first"})
-        return 1
-    if approved_manifest is not None:
-        from kitshot.setup.models import SPACE_MARGIN, free_space
-
-        accepted = {manifest_id(cache.root, todo, required=files)}
-        if not compact and not cutout:
-            accepted.add(manifest_id(cache.root, todo))
-        if approved_manifest not in accepted:
-            send(
-                {
-                    "type": "error",
-                    "message": "the model files or cache changed; check the download again",
-                }
-            )
-            return 1
+    try:
+        validate_worker_cache_dir(cache.root)
+        todo = missing(files, cache.has)
+        total = total_size(todo)
+        if approved_manifest != manifest_id(cache.root, todo, required=files):
+            raise DownloadPlanChanged("the model files or cache changed; check the download again")
         free = free_space(cache.root)
         if todo and free is not None and free < total + SPACE_MARGIN:
-            send(
-                {
-                    "type": "error",
-                    "message": f"not enough free space for {gigabytes(total)} in {cache.root}",
-                }
+            raise DownloadPlanChanged(
+                f"not enough free space for {gigabytes(total)} in {cache.root}"
             )
-            return 1
+    except (OSError, ValueError) as exc:
+        send({"type": "error", "message": str(exc)})
+        return 1
+    cutout = files == files_for(CUTOUT_MODEL)
     send({"type": "plan", "files": len(todo), "bytes": total})
     finished = 0
     last_report = 0.0
@@ -228,9 +205,7 @@ def run_child(
         # A Hub reference change can make a previously cached file disappear during a fetch.
         approved = set(todo)
         # The pinned cutout transfer needs fresh consent if its single fetch did not complete.
-        retry = (
-            [] if cutout and approved_manifest is not None else [f for f in left if f in approved]
-        )
+        retry = [] if cutout else [f for f in left if f in approved]
         if retry:
             retry_fetch = hf_fetch if fetch is None else fetch
             for f in retry:
@@ -321,75 +296,53 @@ class ModelDownload:
                 idle = not self._status.running
             yield idle
 
-    def start(self, model: str) -> bool:
-        """Start a single-model transfer for legacy callers that obtain consent separately."""
-        if model == CUTOUT_MODEL:
-            raise DownloadPlanChanged("confirm the background removal download first")
-        return self._start((model,))
-
     def start_approved(
         self, snapshot: ModelsStatus | ConfiguredModelsStatus | DownloadPlan
     ) -> bool:
-        """Start the approved snapshot, or return False while a transfer is running.
+        """Start a confirmed snapshot, binding the full catalog and destination."""
+        from kitshot.setup.models import (
+            CacheInspectionError,
+            ConfiguredModelsStatus,
+            DownloadPlan,
+            HubCache,
+            ModelsStatus,
+            combine_model_statuses,
+            hub_cache_root,
+            status,
+        )
 
-        For a proposed style, pass the plan returned by validate_download_plan after consent.
-        A changed cache raises DownloadPlanChanged. The child rechecks files and disk space.
-        """
-        from kitshot.setup.models import ConfiguredModelsStatus, DownloadPlan
-
-        full_manifest = isinstance(snapshot, DownloadPlan)
         if isinstance(snapshot, DownloadPlan):
             snapshot = snapshot.snapshot
-        keys = (
-            snapshot.active_models
-            if isinstance(snapshot, ConfiguredModelsStatus)
-            else (snapshot.model,)
-        )
-        return self._start(keys, snapshot, full_manifest=full_manifest)
-
-    def _start(
-        self,
-        keys: tuple[str, ...],
-        snapshot: ModelsStatus | ConfiguredModelsStatus | None = None,
-        *,
-        full_manifest: bool = False,
-    ) -> bool:
-        from kitshot.setup.models import HubCache, hub_cache_root, status
-
+        if not isinstance(snapshot, (ModelsStatus, ConfiguredModelsStatus)):
+            raise DownloadPlanChanged("confirm the model download first")
+        if isinstance(snapshot, ModelsStatus):
+            snapshot = combine_model_statuses((snapshot,))
+        keys = snapshot.active_models
         _validate_model_keys(keys)  # refuse invalid keys before starting a process
         with self.idle_guard() as idle:
             if not idle:
                 return False
             try:
                 env = self._child_env()
+            except CacheInspectionError:
+                raise
             except (OSError, ValueError) as exc:
                 raise DownloadPlanChanged(
                     "the model cache could not be checked; check the download again"
                 ) from exc
             command = list(self._command)
-            if snapshot is not None:
-                root = snapshot.cache.absolute()
-                if hub_cache_root(env).absolute() != root:
-                    raise DownloadPlanChanged("the model cache changed; check the download again")
-                env["HF_HUB_CACHE"] = str(root)
-                if keys == (CUTOUT_MODEL,):
-                    current = status(CUTOUT_MODEL, HubCache(root))
-                    if current.files != snapshot.files or current.missing != snapshot.missing:
-                        raise DownloadPlanChanged(
-                            "the cutout files changed; check the download again"
-                        )
-                    if not current.ready and not current.enough_space:
-                        raise DownloadPlanChanged("not enough free space; check the download again")
-                    full_manifest = True
-                compact = any(f.filename.endswith("/manifest.json") for f in snapshot.files)
-                manifest = manifest_id(
-                    root,
-                    snapshot.missing,
-                    required=snapshot.files if full_manifest or compact else None,
-                )
-                command.extend(("--approved-manifest", manifest))
-            else:
-                command.append("--frozen-cache")
+            root = snapshot.cache.absolute()
+            if hub_cache_root(env).absolute() != root:
+                raise DownloadPlanChanged("the model cache changed; check the download again")
+            env["HF_HUB_CACHE"] = str(root)
+            if keys == (CUTOUT_MODEL,):
+                current = status(CUTOUT_MODEL, HubCache(root))
+                if current.files != snapshot.files or current.missing != snapshot.missing:
+                    raise DownloadPlanChanged("the cutout files changed; check the download again")
+                if not current.ready and not current.enough_space:
+                    raise DownloadPlanChanged("not enough free space; check the download again")
+            manifest = manifest_id(root, snapshot.missing, required=snapshot.files)
+            command.extend(("--approved-manifest", manifest))
             model = keys[0] if len(keys) == 1 else None
             command.extend(("--model", model) if model is not None else ("--child-models", *keys))
             with self._lock:
@@ -402,7 +355,7 @@ class ModelDownload:
                 self._stopping = False
                 self._thread = threading.Thread(
                     target=self._run,
-                    args=(command, env, snapshot is not None),
+                    args=(command, env),
                     name="kitshot-models",
                     daemon=True,
                 )
@@ -446,12 +399,13 @@ class ModelDownload:
                 logger.warning("models: unknown message %r", message)
 
     def _child_env(self) -> dict[str, str]:
-        from kitshot.setup.models import cache_env
+        from kitshot.setup.models import cache_env, validate_worker_cache_dir
 
         folder = self._cache_dir() if self._cache_dir is not None else None
+        validate_worker_cache_dir(folder)
         return child_env(cache_env(folder, self._env))
 
-    def _run(self, command: list[str], env: dict[str, str], require_done: bool) -> None:
+    def _run(self, command: list[str], env: dict[str, str]) -> None:
         try:
             child = procs.popen_json(
                 command,
@@ -502,7 +456,9 @@ class ModelDownload:
                 if not s.error:
                     last = tail[-1] if tail else f"exit code {code}"
                     s.error = f"the download stopped ({last})"
-            elif require_done and not s.finished and not s.error:
+            elif s.error:
+                s.finished = False
+            elif not s.finished:
                 s.error = "the download exited without reporting completion"
             s.running = False
             s.log = tail[-5:]
@@ -511,14 +467,14 @@ class ModelDownload:
 
 def wait_and_print(
     download: ModelDownload,
-    plan: str | ModelsStatus | ConfiguredModelsStatus | DownloadPlan,
+    plan: ModelsStatus | ConfiguredModelsStatus | DownloadPlan,
     out: TextIO,
     *,
     every: float = 2.0,
 ) -> DownloadStatus:
     """Start the download and print aggregate progress until it ends."""
     try:
-        started = download.start(plan) if isinstance(plan, str) else download.start_approved(plan)
+        started = download.start_approved(plan)
     except DownloadPlanChanged as exc:
         return DownloadStatus(error=str(exc))
     if not started:

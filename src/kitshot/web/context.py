@@ -87,9 +87,11 @@ class AppContext:
             return None, None
         try:
             validate_worker_cache_dir(settings.paths.model_cache_dir)
-            if isinstance(self.models, ModelStatusProvider):
-                return self.models.for_style(settings), None
-            return status_for_style(settings.style, status_provider=self.models), None
+            return status_for_style(
+                settings.style,
+                model_cache_dir=settings.paths.model_cache_dir,
+                status_provider=self.models,
+            ), None
         except (OSError, ValueError) as exc:
             return None, str(exc)
 

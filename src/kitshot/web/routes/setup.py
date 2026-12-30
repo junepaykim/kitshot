@@ -42,7 +42,6 @@ from kitshot.setup.models import (
     validate_worker_cache_dir,
 )
 from kitshot.web import guide
-from kitshot.web.context import ModelStatusProvider
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import form_of
 from kitshot.web.messages import problem_line
@@ -285,7 +284,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
             replace(current.style, model=model),
             token,
             model_cache_dir=current.paths.model_cache_dir,
-            status_provider=None if isinstance(provider, ModelStatusProvider) else provider,
+            status_provider=provider,
         )
 
     def decision_stamp(conn: sqlite3.Connection, current: Settings) -> tuple:
@@ -552,10 +551,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
                 )
             try:
                 plan = validated(current, current.style.model, token)
-                # The historical snapshot interface remains available to injected providers.
-                if not download.start_approved(
-                    plan if isinstance(download, ModelDownload) else now
-                ):
+                if not download.start_approved(plan):
                     return _redirect("/", err=t("msg.models.running"))
             except (OSError, SettingsError):
                 return _redirect("/", err=t("worker.reason.model_cache_error"))
