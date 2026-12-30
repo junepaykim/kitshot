@@ -1081,14 +1081,17 @@ def test_mixed_staff_redraw_reference_follows_target_model(env):
     assert [renderer.key for renderer in renderers] == ["realvis", "animagine", "zimage_turbo"]
 
 
-def test_studio_drafts_draw_and_save_the_staff_model(env):
+@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
+def test_studio_drafts_draw_and_save_the_staff_model(env, model):
+    from fakes import FakeZImageRenderer
+
     from kitshot.core.manager_studio import StudioSettings
     from kitshot.pipeline import manager_portrait
     from kitshot.pipeline.portrait_setup import studio_preview
 
     manager = NEWGEN + 50
     s = _style(env.settings, "animagine", "woman")
-    s = replace(s, style=replace(s.style, staff_model="realvis"))
+    s = replace(s, style=replace(s.style, staff_model=model))
     run_sync(
         env.conn,
         snapshot(world(), staff=[staff_member(manager, human=True)]),
@@ -1097,7 +1100,8 @@ def test_studio_drafts_draw_and_save_the_staff_model(env):
     )
     career = load_career(env.conn)
     assert career is not None
-    builds = Mock(side_effect=FakeRenderer)
+    renderer = FakeZImageRenderer() if model == "zimage_turbo" else FakeRenderer(model)
+    builds = Mock(return_value=renderer)
     kits = load_kits()
     worker = Worker(
         env.conn,
@@ -1115,22 +1119,35 @@ def test_studio_drafts_draw_and_save_the_staff_model(env):
     )
     manager_portrait.draw_drafts(env.conn, career.id, manager, studio, 2, s)
     queued = worker.preview(JobFilter(), limit=1)[0]
-    assert queued.model_key == proposed.model_key == "realvis"
+    assert queued.model_key == proposed.model_key == model
     assert queued.prompt == proposed.prompt and queued.shot == proposed.setup.shot
     assert queued.reference_scale is None
     builds.assert_not_called()
 
     result = worker.run_job(queued.job)
     assert result.held == "studio" and result.status == "done"
-    builds.assert_called_once_with("realvis")
+    builds.assert_called_once_with(model)
     row = env.conn.execute("SELECT * FROM images WHERE id=?", (result.image_id,)).fetchone()
     context = json.loads(row["render"])
-    assert row["model"] == IMAGE_MODELS["realvis"].repo
-    assert context["capabilities"]["model"] == "realvis" and context["reference"] is None
+    assert row["model"] == IMAGE_MODELS[model].repo
+    assert context["capabilities"]["model"] == model and context["reference"] is None
     assert (
         row["prompt"] == proposed.prompt.positive
         and row["negative_prompt"] == proposed.prompt.negative
     )
+    assert renderer.prompts and all(prompt == proposed.prompt for prompt in renderer.prompts)
+    assert row["seed"] == picture_seed(queued.sheet.base_seed, proposed.version, 0, 0)
+    if model == "zimage_turbo":
+        from kitshot.core.zimage_prompt import join_oxford
+
+        anatomy = proposed.zimage_anatomy
+        assert anatomy is not None
+        assert context["effective"]["face_structure"] == {
+            **anatomy.axes,
+            "words": join_oxford(anatomy.cues),
+        }
+        assert context["effective"]["face_structure"]["words"] in row["prompt"]
+        assert context["prompt_recipe"] == "zimage_v2"
     assert json.loads(row["check_result"])["passed"]
     assert row["held"] == "studio" and not row["is_current"]
 
@@ -3052,7 +3069,8 @@ def test_z_image_turbo_draws_without_a_reference_and_says_why(env: Env) -> None:
     assert not uses_reference("kit", person, turbo, current)
     _queue_job(env, OLD_HAND, "kit", RIVAL, "W08")
     w2, r2, _ = env.worker(renderer=FakeZImageRenderer(), settings=turbo)
-    assert w2.preview(MINE)[0].reference_scale is None
+    preview = w2.preview(MINE)[0]
+    assert preview.reference_scale is None
     assert env.worker()[0].preview(MINE)[0].reference_scale == 0.1
     summary = w2.run(MINE)
     assert len(summary.done) == 1 and set(r2.references) == {None}
@@ -3069,6 +3087,10 @@ def test_z_image_turbo_draws_without_a_reference_and_says_why(env: Env) -> None:
     assert render["prompt_recipe"] == "zimage_v2"
     assert "prompt_chunks" not in render
     assert all(p.negative == "" for p in r2.prompts)
+    assert r2.prompts and all(p == preview.prompt for p in r2.prompts)
+    assert image["prompt"] == preview.prompt.positive
+    assert image["seed"] == picture_seed(preview.sheet.base_seed, image["version"], 0, 0)
+    assert render["effective"]["face_structure"]["words"] in image["prompt"]
 
 
 def test_zimage_redraw_accepts_legacy_render_without_recipe(env: Env) -> None:
