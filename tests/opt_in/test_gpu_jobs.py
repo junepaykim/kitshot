@@ -30,11 +30,20 @@ import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from support.gpu_cases import (
+    MINE,
+    MODELS,
+    UID,
+    job_settings,
+    loaded_model,
+    run_one,
+    tagger_resource,
+    worker,
+)
 
 pytestmark = [
     pytest.mark.gpu,
@@ -43,9 +52,7 @@ pytestmark = [
     ),
 ]
 
-MODELS = ("animagine", "realvis", "zimage_turbo")
 GENDERS = ("woman", "man")
-UID = 1001  # a player of my club: group A
 MASTER_SIZE = {True: (1296, 1728), False: (864, 1152)}
 """The 3:4 master: group A's detail pass at 1344x1728, or the 896x1152 candidate if the
 detail pass failed the check."""
@@ -53,71 +60,12 @@ detail pass failed the check."""
 
 @pytest.fixture(scope="module")
 def tagger() -> Iterator[Any]:
-    from kitshot.render.tagger import Eva02Tagger
-
-    tagger = Eva02Tagger()
-    yield tagger
-    tagger.close()
+    yield from tagger_resource()
 
 
 @pytest.fixture(scope="module", params=MODELS)
 def loaded(request: pytest.FixtureRequest) -> Iterator[tuple[str, Any]]:
-    """One model at a time, as the worker builds it from `style.model`; closed before the
-    next is loaded, so each job's peak is its own model's."""
-    from kitshot.platform.memory import release_free_memory
-    from kitshot.runtime.dependencies import default_renderer
-
-    renderer = default_renderer(request.param)
-    yield request.param, renderer
-    print(f"\n{request.param} memory:", renderer.memory())
-    renderer.close()
-    release_free_memory()
-
-
-def _env(conn: sqlite3.Connection, settings: Any, tmp_path: Path, model: str, gender: str) -> Any:
-    from factories import player, snapshot
-
-    from kitshot.core.settings_values import PictureSettings, StyleSettings
-    from kitshot.persistence.settings import Paths
-    from kitshot.pipeline.sync import run_sync
-
-    s = replace(
-        settings,
-        paths=Paths(
-            fm_user_dir=tmp_path / "fm",
-            data_dir=tmp_path / "data",
-            fm_install_dir=tmp_path / "fm-install",
-        ),
-        style=StyleSettings(model=model, player_gender="male" if gender == "man" else "female"),
-        # The 3:4 sizes this file checks; square pictures (the default since 2026-11-22) are
-        # test_gpu_square.py's.
-        picture=PictureSettings(aspect="3:4"),
-    )
-    run_sync(conn, snapshot([player(UID, name="Test Player", age=27)]), s, save_file="career.fm")
-    return s
-
-
-def _worker(conn: sqlite3.Connection, s: Any, model: str, renderer: Any, tagger: Any) -> Any:
-    from kitshot.datasource.kits import load_kits
-    from kitshot.persistence.jobs import load_career
-    from kitshot.pipeline.worker import Worker
-
-    def built(key: str) -> Any:
-        assert key == model  # the worker asks for the model the settings name
-        return renderer
-
-    career = load_career(conn)
-    assert career is not None
-    return Worker(
-        conn,
-        s,
-        load_kits(),
-        career,
-        renderer_factory=built,
-        tagger_factory=lambda: tagger,
-        fm_check=lambda: False,
-        log=print,
-    )
+    yield from loaded_model(request.param)
 
 
 def _waiting(renderer: Any) -> list[Any]:
@@ -139,18 +87,10 @@ def _denoiser(renderer: Any) -> Any:
 
 def _run_one(w: Any, gender: str) -> tuple[Any, sqlite3.Row]:
     """Runs the queued job of UID; returns its preview and the picture it made current."""
-    from kitshot.core.job_records import JobFilter
-
-    mine = JobFilter(groups=frozenset({"a"}), my_club_only=True)
-    (preview,) = [p for p in w.preview(mine) if p.job.unique_id == UID]
-    summary = w.run(mine)
-    assert not summary.failed, [o.message for o in summary.failed]
-    assert [o.job.unique_id for o in summary.done] == [UID]
+    (preview,) = [p for p in w.preview(MINE) if p.job.unique_id == UID]
+    summary, image = run_one(w)
     assert summary.publish is not None
-    image = w.conn.execute(
-        "SELECT * FROM images WHERE unique_id = ? AND is_current = 1", (UID,)
-    ).fetchone()
-    assert image is not None and image["gender"] == gender
+    assert image["gender"] == gender
     return preview, image
 
 
@@ -231,8 +171,8 @@ def test_a_group_a_job_and_its_redraw(
     from kitshot.pipeline import manual
 
     model, renderer = loaded
-    s = _env(conn, settings, tmp_path, model, gender)
-    w = _worker(conn, s, model, renderer, tagger)
+    s = job_settings(conn, settings, tmp_path, model, gender, "3:4")
+    w = worker(conn, s, model, renderer, tagger)
     torch.cuda.reset_peak_memory_stats()
 
     # The first picture: never a reference.
