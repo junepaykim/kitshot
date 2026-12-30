@@ -1175,3 +1175,34 @@ def test_zimage_redraw_after_fm_role_change(config_file, monkeypatch, master_fai
                 f"the current picture was drawn by {redraw.model}"
             )
             assert len(handoffs) == 2 and not handoffs[-1].job.staff
+
+
+@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
+def test_cache_inspection_failure_does_not_claim(config_file, monkeypatch, model):
+    from kitshot.i18n import Translator
+    from kitshot.web.messages import worker_sentence
+
+    with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
+        settings = set_overrides(conn, {"style.model": model}, config_file)
+        run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+        renderer = Mock(side_effect=AssertionError("renderer must not load"))
+
+        def denied(*args):
+            raise PermissionError("synthetic denied")
+
+        svc = worker_service.WorkerService(
+            settings.paths.db_path,
+            defaults_path=config_file,
+            conn=conn,
+            renderer_factory=renderer,
+            tagger_factory=FakeTagger,
+            fm_check=lambda: False,
+            models_ready=denied,
+        )
+        svc.step()
+        status = svc.status()
+        assert status.reason == "model_cache_error"
+        assert "model cache" in worker_sentence(status, Translator("en"))
+        assert "모델 캐시" in worker_sentence(status, Translator("ko"))
+        assert conn.execute("SELECT status FROM jobs").fetchone()[0] == "queued"
+        renderer.assert_not_called()

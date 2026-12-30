@@ -553,13 +553,14 @@ def cmd_run(
         if check is not None:
             missing_models: tuple[str, ...] = ()
             missing_bytes = 0
-            if gpu.models_ready is not None:
-                missing_models = tuple(
-                    key for key in settings.style.active_models() if not check(key)
-                )
-                missing_bytes = models.total_size(models.files_for_models(missing_models))
-            else:
-                try:
+            try:
+                if gpu.models_ready is not None:
+                    missing_models = tuple(
+                        key for key in settings.style.active_models() if not check(key)
+                    )
+                    missing_bytes = models.total_size(models.files_for_models(missing_models))
+                else:
+                    models.validate_worker_cache_dir(settings.paths.model_cache_dir)
                     readiness = models.status_for_style(
                         settings.style, model_cache_dir=settings.paths.model_cache_dir
                     )
@@ -567,8 +568,12 @@ def cmd_run(
                         readiness.missing_models,
                         readiness.missing_bytes,
                     )
-                except Exception as exc:  # noqa: BLE001 - loading can report the underlying error
-                    print(f"Model readiness unchecked ({type(exc).__name__}: {exc})", file=out)
+            except Exception as exc:  # noqa: BLE001 - inspection errors must stop before rendering
+                print(
+                    f"Cannot inspect model cache: {exc}. Check the model folder and retry.",
+                    file=out,
+                )
+                return 2
             if missing_models:
                 names = ", ".join(missing_models)
                 state = "model is" if len(missing_models) == 1 else "models are"
@@ -747,6 +752,15 @@ def cmd_serve(
     return 0
 
 
+def _worker_configuration_error(out: TextIO, exc: Exception) -> int:
+    from kitshot.platform.pipes import JsonWriter
+
+    JsonWriter().send(
+        out, {"type": "exit", "reason": "configuration", "message": str(exc), "job": None}
+    )
+    return 2
+
+
 def cmd_worker(args: argparse.Namespace, settings: Settings, gpu: Gpu, out: TextIO) -> int:
     """The GPU worker as a child of `kitshot serve`: commands on stdin, messages on stdout
     (worker_process). Not meant to be run by hand."""
@@ -756,13 +770,16 @@ def cmd_worker(args: argparse.Namespace, settings: Settings, gpu: Gpu, out: Text
     from kitshot.platform.pipes import protocol_streams
     from kitshot.runtime.worker_child import serve_child
 
-    models.apply_cache_env(settings.paths.model_cache_dir)  # before any ML import
     commands: Iterable[str] = sys.stdin
     process = out is sys.stdout
     if process:
         signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C is the parent's: it sends stop
         faulthandler.enable()  # a crash in native code leaves its stack on stderr, so in the log
         commands, out = protocol_streams(sys.stdin, sys.stdout)
+    try:
+        models.apply_worker_cache_env(settings.paths.model_cache_dir)
+    except (OSError, ValueError) as exc:
+        return _worker_configuration_error(out, exc)
     ended = serve_child(
         settings,
         defaults_path=args.config,
@@ -988,7 +1005,19 @@ def main(
     if args.command == "native":  # needs no settings or database
         return cmd_native(args, out)
     if args.command == "models":  # reads the saved settings; never creates the database
-        return cmd_models(args, out)
+        try:
+            return cmd_models(args, out)
+        except Exception as exc:  # noqa: BLE001 - model inspection can fail before a download
+            if args.child:
+                from kitshot.platform.pipes import JsonWriter
+
+                JsonWriter().send(out, {"type": "error", "message": str(exc)})
+            else:
+                print(
+                    f"Cannot inspect model cache: {exc}. Check the model folder and retry.",
+                    file=out,
+                )
+            return 2
     if args.command == "hardware" and args.json:
         return cmd_hardware(args, out)
     if args.command == "companion":
@@ -1012,7 +1041,15 @@ def main(
         from kitshot.setup.update import cmd_update
 
         return cmd_update(args, out)
-    paths = load_settings(defaults_path=args.config).paths
+    try:
+        paths = load_settings(defaults_path=args.config).paths
+    except (OSError, ValueError) as exc:
+        if args.command == "worker":
+            return _worker_configuration_error(out, exc)
+        if args.command not in ("run", "status"):
+            raise
+        print(f"Cannot read configuration: {exc}. Check the settings and retry.", file=out)
+        return 2
     if args.command == "sync" and args.csv is not None:
         try:
             fm_paths.require_outside_fm(paths.fm_user_dir, args.csv)
@@ -1025,7 +1062,15 @@ def main(
         return cmd_remove_pack(args, paths, out)
     conn = db.connect(paths.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)
     try:
-        settings = load_settings(conn, defaults_path=args.config)
+        try:
+            settings = load_settings(conn, defaults_path=args.config)
+        except (OSError, ValueError) as exc:
+            if args.command == "worker":
+                return _worker_configuration_error(out, exc)
+            if args.command not in ("run", "status"):
+                raise
+            print(f"Cannot read configuration: {exc}. Check the settings and retry.", file=out)
+            return 2
         if args.command == "sync":
             return cmd_sync(args, settings, conn, (source_factory or _default_source)(), out)
         if args.command == "run":

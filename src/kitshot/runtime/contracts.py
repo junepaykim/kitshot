@@ -12,7 +12,15 @@ from kitshot.core.records import CLUB_CHANGE_NUMBERS
 from kitshot.render.rocm_diagnostics import RocmSnapshot
 
 ExitReason = Literal[
-    "stopped", "paused", "error", "freed", "fault", "crashed", "skipped", "reloaded"
+    "stopped",
+    "paused",
+    "error",
+    "freed",
+    "fault",
+    "crashed",
+    "skipped",
+    "reloaded",
+    "configuration",
 ]
 """A requested stop, pause, job error, model unload, GPU fault, loop crash, Skip of the job
 being drawn (Phase 17m), or a restart for a changed environment between jobs (FEAT-015)."""
@@ -131,14 +139,14 @@ class WorkerStatus:
 
 
 WORKER_REASONS = (
-    "starting", "no_career", "queue_empty", "held", "paused", "paused_error", "models_missing", "card_blocked",
+    "starting", "no_career", "queue_empty", "held", "paused", "paused_error", "models_missing", "model_cache_error", "card_blocked",
     "fm_running", "fm_unknown", "other_worker", "drawing", "cutout", "next_job", "job_error", "retrying",
     "crashed", "gpu_fault", "gpu_fault_child", "restarting", "gave_up", "draining", "stopped",
     "zimage_insufficient_free_memory", "zimage_recheck_memory",
 )  # fmt: skip
 """Every WorkerStatus.reason: a page words each one (message catalog "worker.reason.<code>")."""
 ERROR_REASONS = frozenset(
-    {"paused_error", "job_error", "retrying", "crashed", "gpu_fault", "gpu_fault_child",
+    {"model_cache_error", "paused_error", "job_error", "retrying", "crashed", "gpu_fault", "gpu_fault_child",
      "restarting", "gave_up"}
 )  # fmt: skip
 """The reasons that come from an error: its text is in `values["error"]` (Phase 12e)."""

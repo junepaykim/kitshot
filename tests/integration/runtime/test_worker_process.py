@@ -2335,3 +2335,125 @@ def test_gpu_router_disconnects_even_if_close_notification_fails():
     for future in pending:
         assert isinstance(future.exception(timeout=0), CompanionDisconnected)
     assert controls.get_nowait() is None
+
+
+def test_model_folder_configuration_failure_is_recoverable(fake):
+    from kitshot.i18n import Translator
+    from kitshot.setup.models import worker_cache_env
+    from kitshot.web.messages import worker_sentence
+
+    broken = True
+
+    def environment():
+        if broken:
+            raise PermissionError("synthetic model folder denied")
+        return worker_cache_env(None)
+
+    proxy = fake.proxy("idle", environment=environment)
+    job_id = a_job_id(fake.db_path)
+    proxy.start()
+    wait_for(lambda: proxy.status().reason == "model_cache_error")
+    assert proxy.child_pid is None and proxy.starts == 0
+    assert job_row(fake.db_path, job_id)["status"] == "queued"
+    status = proxy.status()
+    assert "model cache" in worker_sentence(status, Translator("en"))
+    assert "모델 캐시" in worker_sentence(status, Translator("ko"))
+    broken = False
+    proxy.resume()
+    wait_for(lambda: proxy.status().state == "idle")
+    broken = True
+    proxy.reload_environment()
+    # The lightweight idle double exits on Pause; emulate its between-job reload exit.
+    proxy._send("pause")
+    wait_for(lambda: proxy.status().reason == "model_cache_error")
+    assert proxy.child_pid is None
+    assert job_row(fake.db_path, job_id)["status"] == "queued"
+    broken = False
+    proxy.resume()
+    wait_for(lambda: proxy.status().state == "idle")
+
+
+def test_worker_and_companion_follow_the_same_configured_cache_on_reload(
+    config_file, tmp_path, monkeypatch
+):
+    from kitshot.persistence.settings import load_model_cache_dir, local_path
+    from kitshot.setup.folder_setup import write_local_path
+    from kitshot.setup.models import worker_cache_env
+
+    first, second = tmp_path / "first cache", tmp_path / "second cache"
+    first.mkdir()
+    second.mkdir()
+    write_local_path(local_path(config_file), "model_cache_dir", str(first))
+    settings = load_settings(defaults_path=config_file)
+    with closing(db.connect(settings.paths.db_path)) as conn:
+        run_sync(conn, snapshot(world()), settings, save_file="career.fm")
+    program = (sys.executable, str(TESTS / "gpu_child.py"), str(tmp_path / "draw"), "--fm-running")
+    launched = []
+    popen = procs.popen_json
+
+    def capture(command, **kw):
+        launched.append((command[-1], kw["env"]["HF_HUB_CACHE"]))
+        return popen(command, **kw)
+
+    monkeypatch.setattr(procs, "popen_json", capture)
+    proxy = WorkerProxy(
+        worker_command(program, config_file),
+        db_path=settings.paths.db_path,
+        environment=lambda: worker_cache_env(load_model_cache_dir(config_file)),
+        echo_stderr=False,
+    )
+    proxy.start()
+    try:
+        wait_for(lambda: proxy.status().reason == "fm_running")
+        assert launched == [("worker", str(first / "hub")), ("companion", str(first / "hub"))]
+        write_local_path(local_path(config_file), "model_cache_dir", str(second))
+        proxy.reload_environment()
+        wait_for(lambda: proxy.starts == 2 and proxy.status().reason == "fm_running")
+        assert launched[2:] == [("worker", str(second / "hub")), ("companion", str(second / "hub"))]
+        assert a_job_id(settings.paths.db_path) is not None
+    finally:
+        proxy.stop(timeout=10)
+
+
+def test_configuration_failure_before_companion_launch_keeps_jobs_queued(
+    config_file, tmp_path, monkeypatch
+):
+    from kitshot.setup.models import worker_cache_env
+
+    settings = load_settings(defaults_path=config_file)
+    with closing(db.connect(settings.paths.db_path)) as conn:
+        run_sync(conn, snapshot(world()), settings, save_file="career.fm")
+    program = (sys.executable, str(TESTS / "gpu_child.py"), str(tmp_path / "draw"), "--fm-running")
+    calls = 0
+    launched = []
+    popen = procs.popen_json
+
+    def environment():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise PermissionError("synthetic failure before companion launch")
+        return worker_cache_env(None)
+
+    def capture(command, **kw):
+        launched.append(command[-1])
+        return popen(command, **kw)
+
+    monkeypatch.setattr(procs, "popen_json", capture)
+    proxy = WorkerProxy(
+        worker_command(program, config_file),
+        db_path=settings.paths.db_path,
+        environment=environment,
+        echo_stderr=False,
+    )
+    job_id = a_job_id(settings.paths.db_path)
+    proxy.start()
+    try:
+        wait_for(lambda: proxy.status().reason == "model_cache_error" and proxy.child_pid is None)
+        assert launched == ["worker"]
+        assert job_row(settings.paths.db_path, job_id)["status"] == "queued"
+        proxy.resume()
+        wait_for(lambda: proxy.status().reason == "fm_running")
+        assert launched == ["worker", "worker", "companion"]
+    finally:
+        proxy.stop(timeout=10)

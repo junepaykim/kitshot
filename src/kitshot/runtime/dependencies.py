@@ -69,7 +69,8 @@ class Gpu:
     None: this Python with `-m kitshot.cli`. The tests give a script that passes fakes."""
     models_ready: Callable[[str], bool] | None = None
     """Whether the files for a model key are on this PC; None: asked of the
-    Hugging Face cache when the real renderer is used (models.ready_now), and not at all with
+    Hugging Face cache when the real renderer is used (models.ready_now). Inspection errors
+    raise instead of reporting missing files. The check is skipped with
     the tests' fakes."""
     detect_card: Callable[[], Hardware] | None = None
 
