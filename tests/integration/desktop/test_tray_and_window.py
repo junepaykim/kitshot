@@ -5,28 +5,18 @@ from __future__ import annotations
 
 import sys
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
 
 from support.desktop import FakeStartup, FakeSyncer, FakeWorker, status
 from support.paths import TESTS
+from support.processes import wait_for
 
 from kitshot.desktop import app_window
 from kitshot.desktop.app_controller import NOTICE_CHARS, NOTICE_TITLE_CHARS, AppController, Notice
 from kitshot.desktop.app_window import AppWindow
 from kitshot.desktop.tray import TrayIcon
-
-
-def wait_for(check, timeout: float = 5.0) -> None:  # type: ignore[no-untyped-def]
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if check():
-            return
-        time.sleep(0.01)
-    raise AssertionError("timed out")
-
 
 # -- a stand-in for pystray ------------------------------------------------------------------
 
@@ -117,10 +107,14 @@ def test_menu_clicks_call_the_controller_without_holding_the_icon() -> None:
     by_text["Pause"].action()
     by_text["Sync Latest Save Now"].action()
     by_text["Start with Windows"].action()
-    wait_for(lambda: worker.calls == ["pause"] and syncer.starts == 1 and switch.sets == [True])
-    wait_for(lambda: controller.opened == ["open"])  # type: ignore[attr-defined]
+    wait_for(
+        lambda: worker.calls == ["pause"] and syncer.starts == 1 and switch.sets == [True],
+        5.0,
+        interval=0.01,
+    )
+    wait_for(lambda: controller.opened == ["open"], 5.0, interval=0.01)  # type: ignore[attr-defined]
     # After a click the menu follows at once: Resume now, Start with Windows ticked.
-    wait_for(lambda: "Resume" in [i.text for i in items(tray)])
+    wait_for(lambda: "Resume" in [i.text for i in items(tray)], 5.0, interval=0.01)
     ticked = next(i for i in items(tray) if i.text == "Start with Windows")
     assert ticked.checked is True
 
@@ -175,7 +169,7 @@ def test_tray_action_threads_restore_one_healthy_window_and_quit(
         actions["Open Dashboard"]()
         assert second_returned.wait(3)
         release.set()
-        wait_for(lambda: "show" in notes.read_text().splitlines())
+        wait_for(lambda: "show" in notes.read_text().splitlines(), 5.0, interval=0.01)
         assert proxy.starts == 1 and child.poll() is None
         assert notes.read_text().splitlines().count("show") == 1
         actions["Quit"]()
@@ -198,7 +192,7 @@ def test_quit_from_the_menu_runs_the_controllers_quit() -> None:
     )
     tray.run()
     next(i for i in items(tray) if i.text == "Quit").action()
-    wait_for(lambda: controller.wait_quit(0) and done == ["worker", "closed"])
+    wait_for(lambda: controller.wait_quit(0) and done == ["worker", "closed"], 5.0, interval=0.01)
 
 
 def test_show_changes_only_what_changed() -> None:
@@ -342,7 +336,7 @@ def test_closing_the_window_hides_it_and_quit_closes_it_for_good() -> None:
     fake = webview.window
     assert fake is not None and fake.kw["hidden"] is True  # started in the tray
     assert fake.events.closing.fire() is False  # the close button: kept
-    wait_for(lambda: "hide" in fake.calls)
+    wait_for(lambda: "hide" in fake.calls, 5.0, interval=0.01)
     assert hidden == ["x"]
     win.show()
     assert fake.calls[-2:] == ["show", "restore"]

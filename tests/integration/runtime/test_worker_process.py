@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from factories import ABROAD, NEWGEN, RIVAL, player, snapshot
 from support.paths import TESTS
+from support.processes import wait_for
 
 from kitshot.core.records import Personality
 from kitshot.core.settings_values import Settings
@@ -47,15 +48,6 @@ from kitshot.runtime.worker_process import (
 from kitshot.runtime.worker_wire import status_from_json, status_to_json
 
 FAST = RestartPolicy(backoff=(0.05,))
-
-
-def wait_for(check: Callable[[], bool], timeout: float = 20.0) -> None:
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if check():
-            return
-        time.sleep(0.02)
-    raise AssertionError("timed out")
 
 
 def worker_lock_released(data_dir: Path) -> bool:
@@ -494,16 +486,16 @@ def tray_notices_until(
     c = AppController(worker=p, syncer=None, open_dashboard=lambda: None)
     titles: list[str] = []
     reasons: set[str] = set()
-    end = time.monotonic() + 20
-    while time.monotonic() < end:
+
+    def observe() -> bool:
         s = p.status()
         if s.state == "gpu-fault":
             reasons.add(s.reason)
-        titles += [n.title for n in c.notices() if n.kind == "fault"]
-        if done(s):
-            return titles, reasons
-        time.sleep(0.01)
-    raise AssertionError("timed out")
+        titles.extend(n.title for n in c.notices() if n.kind == "fault")
+        return done(s)
+
+    wait_for(observe, interval=0.01)
+    return titles, reasons
 
 
 def test_a_faulted_child_is_announced_only_as_restarting(fake: Fake) -> None:

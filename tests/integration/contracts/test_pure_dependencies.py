@@ -3,17 +3,12 @@
 
 from __future__ import annotations
 
-import os
-import sys
 from pathlib import Path
 
-from support.paths import ROOT
-
-from kitshot.platform import procs
+from support.processes import run_python
 
 
 def test_policy_imports_do_not_load_adapters(tmp_path: Path) -> None:
-    source = ROOT / "src"
     script = """
 import importlib.abc
 import sys
@@ -47,14 +42,7 @@ assert kit.words() == 'blue shirt, short sleeves'
 assert MyClubSettings(frozenset(), 0).round_eyes == 0.0
 assert TagResult({'general': 1.0}, {}).rating == 'general'
 """
-    result = procs.run_quiet(
-        [sys.executable, "-S", "-c", script],
-        cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(source)},
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+    result = run_python(tmp_path, "-S", "-c", script)
     assert result.returncode == 0, result.stderr
 
 

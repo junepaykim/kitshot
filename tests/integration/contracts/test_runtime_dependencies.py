@@ -3,18 +3,13 @@
 
 from __future__ import annotations
 
-import os
-import sys
 from pathlib import Path
 
 import pytest
-from support.paths import ROOT
-
-from kitshot.platform import procs
+from support.processes import run_python
 
 
 def test_runtime_boundaries_import_without_entrypoints_or_gpu(tmp_path: Path) -> None:
-    source = ROOT / "src"
     script = """
 import importlib.abc
 import sys
@@ -41,14 +36,7 @@ assert gpu.renderer is default_renderer
 assert gpu.tagger is default_tagger
 assert Gpu(renderer=lambda: None).models_check() is None
 """
-    result = procs.run_quiet(
-        [sys.executable, "-S", "-c", script],
-        cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(source)},
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+    result = run_python(tmp_path, "-S", "-c", script)
     assert result.returncode == 0, result.stderr
 
 
@@ -99,12 +87,5 @@ from kitshot.runtime.worker_process import WorkerProxy, worker_command
 supervisor = WorkerProxy(worker_command(), db_path=Path('queue.sqlite3'), start_paused=True)
 assert supervisor.starts == 0
 """
-    result = procs.run_quiet(
-        [sys.executable, "-c", script],
-        cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+    result = run_python(tmp_path, "-c", script)
     assert result.returncode == 0, result.stderr
