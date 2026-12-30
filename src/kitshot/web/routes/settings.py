@@ -25,7 +25,12 @@ from kitshot.pipeline import settings_history
 from kitshot.pipeline.settings_history import Outcome
 from kitshot.setup import hardware
 from kitshot.setup.gpu_backend import COMPATIBILITY_URL
-from kitshot.setup.models import cutout_download_token, gigabytes, validate_cutout_download
+from kitshot.setup.models import (
+    ConfiguredModelsStatus,
+    cutout_download_token,
+    gigabytes,
+    validate_cutout_download,
+)
 from kitshot.web import guide
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import (
@@ -263,8 +268,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
         return await run_in_threadpool(apply)
 
-    def role_model_context(settings: Settings) -> dict[str, Any]:
-        status, model_error = ctx.inspect_models(settings)
+    def role_model_context(
+        status: ConfiguredModelsStatus | None, model_error: str | None
+    ) -> dict[str, Any]:
         if model_error is not None:
             return {"role_model_error": model_error}
         if status is None:
@@ -302,6 +308,12 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         )
         career = load_career(conn)
         t = deps.translator(request, conn)
+        cutout = (
+            cutout_context(conn, current)
+            if values["picture.background"] in MASKED_BACKGROUNDS
+            else {}
+        )
+        setup = ctx.setup(current)
         return page(
             request,
             "settings_basic.html",
@@ -334,13 +346,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     "style.staff_gender",
                 )
             },
-            **(
-                cutout_context(conn, current)
-                if values["picture.background"] in MASKED_BACKGROUNDS
-                else {}
-            ),
-            **role_model_context(current),
-            **guide.model_context(deps, conn, current),
+            **cutout,
+            setup=setup,
+            **role_model_context(setup.models, setup.model_error),
+            **guide.model_context(deps, conn, current, setup=setup),
             values=values,
             errors=errors or {},
             err=t("msg.settings.check_field") if errors else request.query_params.get("err"),
@@ -385,8 +394,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         if panel in (None, "quality", "system"):
             data["card"] = _settings_card(deps.card.known(), t)
         if panel in (None, "quality"):
-            data.update(role_model_context(current))
-            data.update(guide.model_context(deps, conn, current))
+            setup = ctx.setup(current)
+            data["setup"] = setup
+            data.update(role_model_context(setup.models, setup.model_error))
+            data.update(guide.model_context(deps, conn, current, setup=setup))
             if shown["picture.background"] in MASKED_BACKGROUNDS:
                 data.update(cutout_context(conn, current))
         if panel in (None, "appearance"):
@@ -510,13 +521,15 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     }
                     for c in hardware.changes(preset, current.values)
                 ]
+                setup = ctx.setup(current)
                 return page(
                     request,
                     "hardware.html",
                     conn,
                     settings=current,
                     card=found,
-                    **guide.model_context(deps, conn, current),
+                    setup=setup,
+                    **guide.model_context(deps, conn, current, setup=setup),
                     preset=preset,
                     lines=lines,
                     vc_runtime_url=hardware.VC_RUNTIME_URL,
@@ -698,7 +711,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             effective.update(age_texts(age_columns(conn, settings, career_id, tables=ages), t))
         if need.roles and not panels.isdisjoint({"quality", "basic"}):
             # The empty rendered string explicitly clears an old missing-model warning.
-            role_context = role_model_context(settings)
+            role_context = role_model_context(*ctx.inspect_models(settings))
             error = role_context.get("role_model_error")
             parts["role-model-status"] = (
                 presentation.cache_problem(error, t, part="roles")

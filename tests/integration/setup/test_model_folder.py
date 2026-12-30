@@ -25,7 +25,7 @@ from kitshot.persistence.settings import (
     local_path,
 )
 from kitshot.platform import platform_info
-from kitshot.setup import cleanup, folder_setup, launch, models
+from kitshot.setup import cleanup, folder_setup, launch, model_download, models
 from kitshot.setup.folder_setup import RealDisk, check_model_folder, write_local_path
 from kitshot.setup.model_download import ModelDownload
 
@@ -288,16 +288,22 @@ def test_kitshot_models_child_downloads_into_the_chosen_folder(
 
     folder = config_file.parent / "models"
     write_local_path(local_path(config_file), "model_cache_dir", str(folder))
+    snapshot = models.status(models.CUTOUT_MODEL, model_cache_dir=folder)
+    manifest = model_download.manifest_id(snapshot.cache, snapshot.missing, required=snapshot.files)
     seen: dict[str, Any] = {}
 
-    def run_child(out: io.StringIO, *, files: object) -> int:
+    def run_child(out: io.StringIO, *, files: object, approved_manifest: str) -> int:
         seen["hub"] = models.hub_cache_root()
         seen["xet"] = os.environ.get("HF_XET_CACHE")
+        assert files == snapshot.files and approved_manifest == manifest
         return 0
 
     monkeypatch.setattr(models, "run_child", run_child)
     args = ["--config", str(config_file), "models", "--child", "--model", models.CUTOUT_MODEL]
-    assert main(args, out=io.StringIO()) == 0
+    assert main(args, out=io.StringIO()) == 2
+    assert not seen
+    models.apply_cache_env(folder)  # the approved child inherits the controller's cache environment
+    assert main([*args, "--approved-manifest", manifest], out=io.StringIO()) == 0
     assert seen == {"hub": folder / "hub", "xet": str(folder / "xet")}
 
 
@@ -307,7 +313,6 @@ def test_approved_child_completes_in_the_shown_custom_folder_after_config_change
     from support.hub import put
 
     from kitshot.cli import main
-    from kitshot.setup import model_download
 
     approved = config_file.parent / "approved cache"
     later = config_file.parent / "later cache"
@@ -327,7 +332,7 @@ def test_approved_child_completes_in_the_shown_custom_folder_after_config_change
         put(cache.root, f)
 
     monkeypatch.setattr(model_download, "hf_fetch", fetch)
-    token = model_download.manifest_id(cache.root, files[:1])
+    token = model_download.manifest_id(cache.root, files[:1], required=files)
     args = [
         "--config",
         str(config_file),

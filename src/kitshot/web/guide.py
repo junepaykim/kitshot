@@ -34,9 +34,8 @@ from kitshot.setup.models import (
     ConfiguredModelsStatus,
     DownloadPlan,
     DownloadStatus,
-    resolve_download_plan,
-    validate_worker_cache_dir,
 )
+from kitshot.web.context import SetupState
 from kitshot.web.dependencies import AppDependencies
 
 
@@ -46,16 +45,7 @@ def model_lock(deps: AppDependencies) -> RLock:
 
 
 def model_plan(deps: AppDependencies, current: Settings, model: str) -> DownloadPlan:
-    style = replace(current.style, model=model)
-    provider = deps.ctx.models
-    if provider is None:
-        raise ValueError("model setup unavailable")
-    validate_worker_cache_dir(current.paths.model_cache_dir)
-    return resolve_download_plan(
-        style,
-        model_cache_dir=current.paths.model_cache_dir,
-        status_provider=provider,
-    )
+    return deps.ctx.model_plan(replace(current, style=replace(current.style, model=model)))
 
 
 def artifact_choices(snapshot: ConfiguredModelsStatus | None) -> list[dict[str, Any]]:
@@ -123,7 +113,11 @@ def preselect_model(deps: AppDependencies) -> None:
 
 
 def model_context(
-    deps: AppDependencies, conn: sqlite3.Connection, current: Settings
+    deps: AppDependencies,
+    conn: sqlite3.Connection,
+    current: Settings,
+    *,
+    setup: SetupState | None = None,
 ) -> dict[str, Any]:
     state = read_model_onboarding(conn)
     card = deps.card.known()
@@ -136,9 +130,18 @@ def model_context(
         and recommendation
         and recommendation.eligible
     )
-    if offer and deps.ctx.inspect_models(current)[1] is not None:
-        offer = False
-    download = deps.ctx.download.status() if deps.ctx.download is not None else None
+    if offer:
+        if setup is None:
+            setup = deps.ctx.setup(current)
+        if setup.model_error is not None:
+            offer = False
+    download = (
+        setup.download
+        if setup is not None
+        else deps.ctx.download.status()
+        if deps.ctx.download is not None
+        else None
+    )
     return {
         "model_cancel_token": getattr(deps, "model_cancel_token", None)
         if download and download.running and download.model != CUTOUT_MODEL

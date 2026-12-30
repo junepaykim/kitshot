@@ -612,12 +612,44 @@ def test_production_and_injected_model_providers_agree_without_http(
     def injected(key: str) -> models.ModelsStatus:
         return models.status(key, cache)
 
-    expected = models.status_for_style(current.style, cache)
+    checked = []
+    missing_files = HubCache.missing_files
 
-    for provider in (production, injected):
+    def record(cache, files):
+        files = tuple(files)
+        checked.append(files)
+        return missing_files(cache, files)
+
+    monkeypatch.setattr(HubCache, "missing_files", record)
+    expected = models.resolve_download_plan(current.style, cache)
+    scans = tuple(checked)
+    assert scans[-1] == expected.snapshot.files
+    assert scans.count(expected.snapshot.files) == 1
+
+    class AggregateInjection:
+        def __call__(self, key):
+            return injected(key)
+
+        def for_style(self, settings):
+            return models.status_for_style(settings.style, cache)
+
+    for provider in (production, AggregateInjection(), injected):
         ctx = AppContext(current.paths.db_path, config_file, models=provider)
-        assert ctx.inspect_models(current) == (expected, None)
+        checked.clear()
+        assert ctx.inspect_models(current) == (expected.snapshot, None)
+        if provider is not injected:
+            assert tuple(checked) == scans
+        checked.clear()
         plan = guide.model_plan(AppDependencies(ctx), current, current.style.model)
-        assert plan == models.resolve_download_plan(current.style, cache)
+        assert plan == expected
+        if provider is not injected:
+            assert tuple(checked) == scans
+        checked.clear()
+        assert ctx.model_plan(current, plan.token) == plan
+        if provider is not injected:
+            assert tuple(checked) == scans
+        with pytest.raises(models.DownloadPlanChanged):
+            ctx.model_plan(current, "0" * 64)
         assert plan.snapshot.active_models == ("realvis", "animagine")
+        assert models.CUTOUT_FILE not in plan.snapshot.files
         assert not folder.exists()

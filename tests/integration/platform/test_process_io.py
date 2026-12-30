@@ -181,13 +181,20 @@ def test_pipe_errors_remain_caller_policy(
         assert parent._send(command)  # parents report the error and allow a later send
 
     with pytest.raises(error, match="closed pipe"):
-        models.run_child(FailsOnce(), cache=models.HubCache(tmp_path), files=())
+        models.run_child(
+            FailsOnce(),
+            cache=models.HubCache(tmp_path),
+            files=(),
+            approved_manifest=model_download.manifest_id(tmp_path, (), required=()),
+        )
 
 
-def test_model_progress_and_file_messages_share_a_writer(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_model_progress_and_file_messages_share_a_writer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     files = tuple(models.ModelFile("made/up", f"{i}.json", 10) for i in range(4))
     have: set[models.ModelFile] = set()
-    cache = SimpleNamespace(has=lambda f: f in have)
+    cache = SimpleNamespace(root=tmp_path, has=lambda f: f in have)
     reported = threading.Event()
 
     class ProgressOutput(FragmentedOutput):
@@ -205,8 +212,12 @@ def test_model_progress_and_file_messages_share_a_writer(monkeypatch: pytest.Mon
         have.add(f)
 
     monkeypatch.setattr(model_download, "hf_fetch", fetch)
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
     out = ProgressOutput()
-    assert models.run_child(out, cache=cache, files=files, interval=0) == 0
+    manifest = model_download.manifest_id(cache.root, files, required=files)
+    assert (
+        models.run_child(out, cache=cache, files=files, interval=0, approved_manifest=manifest) == 0
+    )
     messages = [json.loads(line) for line in "".join(out.parts).splitlines()]
     assert messages[0]["type"] == "plan"
     assert messages[-1]["type"] == "done"

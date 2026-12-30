@@ -38,8 +38,6 @@ from kitshot.setup.models import (
     ModelDownload,
     gigabytes,
     hub_cache_root,
-    validate_download_plan,
-    validate_worker_cache_dir,
 )
 from kitshot.web import guide
 from kitshot.web.dependencies import AppDependencies
@@ -278,14 +276,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
         return _redirect("/")
 
     def validated(current: Settings, model: str, token: str) -> DownloadPlan:
-        provider = ctx.models
-        validate_worker_cache_dir(current.paths.model_cache_dir)
-        return validate_download_plan(
-            replace(current.style, model=model),
-            token,
-            model_cache_dir=current.paths.model_cache_dir,
-            status_provider=provider,
-        )
+        return ctx.model_plan(replace(current, style=replace(current.style, model=model)), token)
 
     def decision_stamp(conn: sqlite3.Connection, current: Settings) -> tuple:
         state = read_model_onboarding(conn)
@@ -555,7 +546,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
                     return _redirect("/", err=t("msg.models.running"))
             except (OSError, SettingsError):
                 return _redirect("/", err=t("worker.reason.model_cache_error"))
-            except DownloadPlanChanged:
+            except ValueError:
                 return _redirect("/", err=t("msg.models.stale"))
             proposal_generation += 1
             active_token = hashlib.sha256(

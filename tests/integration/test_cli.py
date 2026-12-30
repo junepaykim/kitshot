@@ -732,13 +732,11 @@ def test_serve_with_the_real_worker_offers_the_model_download(
     from kitshot.cli import Gpu
     from kitshot.setup import models
 
+    cache = env["data"] / "test hub"
+    cache.mkdir(parents=True)
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
     run(env, "sync")
-
-    def nothing_here(model: str, *_: object, **__: object) -> models.ModelsStatus:
-        files = models.files_for(model)
-        return models.ModelsStatus(model, env["data"], files, files, 10**12)
-
-    monkeypatch.setattr(models, "status", nothing_here)
     seen: dict[str, str] = {}
 
     def fake_server(app, host: str, port: int) -> None:  # type: ignore[no-untyped-def]

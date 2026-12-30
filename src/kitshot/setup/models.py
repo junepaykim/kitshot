@@ -595,14 +595,19 @@ def resolve_download_plan(
     cache: HubCache | None = None,
     *,
     model_cache_dir: Path | None = None,
-    status_provider: Callable[[str], ModelsStatus] | None = None,
+    plan_provider: Callable[[StyleSettings], ConfiguredModelsStatus] | None = None,
 ) -> DownloadPlan:
     """Inspect the proposed role choices without saving settings or starting a download."""
     if any(key not in MODEL_CHOICES for key in style.role_models()):
         raise ValueError("the proposed style needs valid portrait model choices")
-    snapshot = status_for_style(
-        style, cache, model_cache_dir=model_cache_dir, status_provider=status_provider
+    snapshot = (
+        status_for_style(style, cache, model_cache_dir=model_cache_dir)
+        if plan_provider is None
+        else plan_provider(style)
     )
+    if snapshot.active_models != style.active_models():
+        raise ValueError("model status does not match the requested model")
+    snapshot = combine_model_statuses(snapshot.by_model)
     return DownloadPlan(snapshot, download_token(style, snapshot))
 
 
@@ -612,11 +617,11 @@ def validate_download_plan(
     cache: HubCache | None = None,
     *,
     model_cache_dir: Path | None = None,
-    status_provider: Callable[[str], ModelsStatus] | None = None,
+    plan_provider: Callable[[StyleSettings], ConfiguredModelsStatus] | None = None,
 ) -> DownloadPlan:
     """Rebuild the proposal using current inputs before accepting its consent token."""
     plan = resolve_download_plan(
-        style, cache, model_cache_dir=model_cache_dir, status_provider=status_provider
+        style, cache, model_cache_dir=model_cache_dir, plan_provider=plan_provider
     )
     if not token.isascii() or not compare_digest(token, plan.token):
         raise DownloadPlanChanged(
