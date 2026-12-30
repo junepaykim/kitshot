@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "worker": {
+    "primary": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "reasoning_effort": "medium",
+      "reasoning_efforts": [
+        "medium",
+        "high"
+      ],
+      "sandbox": "workspace-write",
+      "ephemeral": true
+    },
+    "escalation": {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "reasoning_effort": "high",
+      "reasoning_efforts": [
+        "medium",
+        "high"
+      ],
+      "sandbox": "workspace-write",
+      "ephemeral": true
+    },
+    "escalation_policy": {
+      "escalate_after_consecutive_review_blockers": 2,
+      "max_escalation_failures": 2,
+      "stop_and_report_on_exhaustion": true
+    }
+  },
+  "reviewer": {
+    "provider": "claude",
+    "model": "claude-opus-5-6",
+    "reviewer_id": "claude-opus-5-6",
+    "effort": "high",
+    "efforts": [
+      "high"
+    ],
+    "read_only": true,
+    "tools": [
+      "Read",
+      "Grep",
+      "Glob"
+    ],
+    "allow_fallback": false
+  }
+}

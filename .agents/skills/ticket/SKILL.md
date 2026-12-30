@@ -7,7 +7,11 @@ description: Create, plan, implement, review or update a Kitshot ticket (FEAT/BU
 
 For an independent final review, use only the three inputs specified below.
 For authoring and orchestration, first read the [rules and template](../../../docs/tickets/README.md).
-Run `uv run --no-sync python scripts/tickets.py ...` from the repository root.
+Run `python3 scripts/tickets.py ...` in WSL from the repository root.
+In a linked checkout, read local documents in the primary checkout
+(`MAIN=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`).
+All ticket commands share that board. Use the workflow paths in this skill
+when local documentation is available.
 For a filing request, stop after writing and checking the ticket. Leave existing
 tickets in their original format. Never migrate them to introduce Waves.
 
@@ -29,7 +33,9 @@ tickets in their original format. Never migrate them to introduce Waves.
    so the user can answer `1A, 2B` or `추천대로`. Use the client's question tool when it has
    one. Record minor defaults as assumptions under Decisions & Trade-offs.
 4. **Get the ID** with `scripts/tickets.py next feat|bug|debt`.
-5. **Write** `docs/tickets/backlog/<ID>-<short-kebab-title>.md` from the README template.
+5. **Write** the draft under ignored `var/` (create it if needed) as `var/<ID>-<short-kebab-title>.md` from the README template.
+   Run `python3 scripts/tickets.py register var/<ID>-<short-kebab-title>.md`
+   to validate and publish the new ticket under `docs/tickets/backlog/`.
    - English only, whatever language the conversation used. Quote fixed Korean UI strings
      inline (`스타일 보정`).
    - Summarize the goal in 1–3 sentences. List scope and exclusions as short bullets.
@@ -40,7 +46,7 @@ tickets in their original format. Never migrate them to introduce Waves.
      requirements in the ticket itself. Split Automated (Offline) from Manual /
      Windows / GPU / In-game and omit Manual when empty.
    - Plan numbered Waves in dependency order inside the ticket. Each Wave names
-     its goal, independent Tasks, Deterministic Gate and Reviewer decision.
+     its goal, independent Tasks, Deterministic Gate and review requirements.
      Give each Task one Worker, a deliverable, owned files (including tests),
      a contract and criterion IDs. One Wave or a single Task is fine. Keep detailed
      implementation steps in `docs/plans/` if needed.
@@ -51,29 +57,18 @@ tickets in their original format. Never migrate them to introduce Waves.
 
 ## Running a ticket as Orchestrator
 
-Save the original ticket text and the pre-work Git baseline before changing status
-or code. Preserve unrelated edits. Only the Orchestrator updates the ticket and
-integrates Worker changes. Run one Wave at a time. For an older ticket without a
-Wave plan, derive one in the working session and leave its structure intact.
+Use [implement](../implement/SKILL.md) for explicit execution and
+[cross-review](../cross-review/SKILL.md) for every review. Preserve the original
+ticket and the pre-work baseline. Keep older tickets in their current format.
+Derive a missing Wave plan in ignored `var/`. Only the Orchestrator changes
+the ticket or its checks, review records and manual evidence.
 
-1. Assign each Task to a Worker. Workers can run in parallel in the same checkout
-   when they edit disjoint files. Put dependencies in earlier Waves. Prefer
-   sequential Waves for shared files. If independent Tasks must edit the same
-   file concurrently, use a separate Git worktree per overlapping Task, each
-   starting from the same integrated Wave baseline, including uncommitted work
-   from earlier Waves. Merge each result back as soon as it is ready. Apply scoped
-   patches including new files when commits are not authorized. Resolve conflicts
-   against both Tasks' contracts and preserve earlier work.
-2. After all results are integrated, run the Wave's Deterministic Gate below.
-3. Only on PASS, call a Reviewer who did not implement the Wave. Have them review
-   the integrated Wave diff, tests, criteria and contracts using the rubric below.
-   The Reviewer decides whether the Wave is complete. Record the decision and
-   evidence. Advance only on the Reviewer's PASS.
-4. After the last Wave passes, run the final Deterministic Gate over the complete
-   result, including regression tests from earlier Waves and all automated criteria.
-   Request independent final review only after it passes. The Orchestrator checks
-   the evidence for every criterion and makes the final decision. Require a final
-   PASS and preserve outstanding manual checks.
+Run Waves in order. Give every parallel Task a disjoint scope and a separate
+managed worktree from the same integrated baseline. Use a dedicated Integrator
+to reconcile the results before running the gate. Require the independent
+Reviewer's PASS for each Wave, then combined checks and a fresh final PASS.
+Keep gate results and decisions in `docs/tickets/evidence/<ID>.json`.
+Do not edit the ticket's requirements or inline result placeholders mid-run.
 
 ### Deterministic Gate before every review
 
@@ -106,18 +101,16 @@ They can remain pending for `verify` and cannot substitute for a gate.
   contract or unreliable verification. Cite the location, evidence, impact and
   required correction. Otherwise return `PASS`. Style-only suggestions are
   non-blocking and never start a correction round.
-- **At most three correction rounds per Wave and three for final integration.**
-  The initial attempt is round zero. On a failed gate or `BLOCKER`, send the findings
-  to the responsible Workers, integrate fixes, rerun the gate and request review
-  only on PASS. Count each fix round once across gate and review. Do not reset on
-  a new session. If round three still fails, stop in `in-progress` and report the
-  remaining blockers and evidence. Never advance or close on exhaustion.
+- **Corrections.** Use the active roster and `dispatch.py next-action` as
+  described in [implement](../implement/SKILL.md). Record failures and fixes,
+  repeat checks and use a new reviewer session for each attempt. Leave blocked
+  tickets in progress. Never substitute another reviewer silently.
 
 ### Independent final review
 
 Start a fresh Reviewer session without inherited history or any prior role in
 this ticket, including on retries. Supply only the original ticket text, the
-cumulative `git diff` for the ticket from the pre-work baseline (include staged
+cumulative scoped diff for the ticket from the pre-work baseline (include staged
 and unstaged changes, new files, deletions and tests), and test results with
 Wave and final gate outputs. Exclude Worker summaries, earlier verdicts, guesses
 and the Orchestrator's conclusions. Ask neutrally using the same rubric.

@@ -28,3 +28,6 @@ config/local.toml
 # Design docs stay on this PC; only the README's sample pictures are published
 /docs/*
 !/docs/images/
+
+# Local agent prompts, results and managed Git worktrees
+/var/

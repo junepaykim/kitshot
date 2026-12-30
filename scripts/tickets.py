@@ -1,5 +1,9 @@
 """Ticket helper for docs/tickets/ (rules: docs/tickets/README.md).
 
+    register FILE / show ID             validate a new ticket or display an existing one
+    start ID PLAN / hash ID              capture or fingerprint scoped work
+    record-checks / record-review        bind passing checks and reviews to the current diff
+    record-manual                        record manual acceptance or an explicit waiver
     next feat|bug|debt                   print the next free ID (scans the archive too)
     list [--all]                         board by lifecycle folder, open checks and warnings
     where ID                             print a ticket's path
@@ -15,12 +19,34 @@ Run with `uv run --no-sync python scripts/tickets.py ...`.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
 from pathlib import Path
 
-DOCS = Path(__file__).resolve().parent.parent / "docs"
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.review_inputs import WorkflowError, board_root, canonical, require_orchestrator
+
+SCRIPT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def default_checkout() -> Path:
+    """Allow primary scripts in sibling worktrees without using another project's board."""
+    cwd = Path.cwd()
+    if (
+        cwd != SCRIPT_ROOT
+        and (cwd / ".git").exists()
+        and board_root(cwd) == board_root(SCRIPT_ROOT)
+    ):
+        return cwd
+    return SCRIPT_ROOT
+
+
+ROOT = default_checkout()
+DOCS = board_root(ROOT) / "docs"
 TICKETS = DOCS / "tickets"
 ARCHIVE = DOCS / "archive" / "tickets"
 BOARD = ("backlog", "in-progress", "verify", "done")
@@ -154,10 +180,12 @@ def cmd_list(show_all: bool) -> None:
         print("\n".join(f"  {line}" for line in warnings))
 
 
-def main() -> None:
+def main() -> int:
+    global ROOT, DOCS, TICKETS, ARCHIVE
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", type=Path, default=ROOT)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("next").add_argument("kind", choices=sorted(PREFIXES))
     sub.add_parser("list").add_argument("--all", action="store_true")
@@ -168,7 +196,38 @@ def main() -> None:
     move.add_argument("--commit")
     sub.add_parser("release").add_argument("version")
     sub.add_parser("fix-links")
+    registration = sub.add_parser("register")
+    registration.add_argument("file", type=Path)
+    plan = sub.add_parser("start")
+    plan.add_argument("id")
+    plan.add_argument("plan", type=Path)
+    fingerprint = sub.add_parser("hash")
+    fingerprint.add_argument("id")
+    fingerprint.add_argument("--wave")
+    checks = sub.add_parser("record-checks")
+    checks.add_argument("id")
+    checks.add_argument("checks", type=Path)
+    checks.add_argument("--wave")
+    review_cmd = sub.add_parser("record-review")
+    review_cmd.add_argument("id")
+    review_cmd.add_argument("request", type=Path)
+    review_cmd.add_argument("response", type=Path)
+    review_cmd.add_argument("--wave")
+    manual = sub.add_parser("record-manual")
+    manual.add_argument("id")
+    manual.add_argument("ac")
+    manual.add_argument("evidence")
+    manual.add_argument("--waived-by")
+    sub.add_parser("show").add_argument("id")
     args = parser.parse_args()
+    ROOT = args.root.resolve()
+    DOCS = board_root(ROOT) / "docs"
+    TICKETS = DOCS / "tickets"
+    ARCHIVE = DOCS / "archive" / "tickets"
+    if hasattr(args, "id"):
+        args.id = args.id.upper()
+    if args.command not in {"list", "next", "where", "show", "hash"}:
+        require_orchestrator(ROOT)
 
     if args.command == "next":
         prefix = PREFIXES[args.kind]
@@ -180,10 +239,22 @@ def main() -> None:
         cmd_list(args.all)
     elif args.command == "where":
         print(find(args.id).relative_to(DOCS.parent).as_posix())
+    elif args.command == "show":
+        print(read(find(args.id)))
     elif args.command == "move":
         fields = {"status": args.status} | ({"commit": args.commit} if args.commit else {})
         dest_dir = ARCHIVE if args.status == "wontfix" else TICKETS / args.status
-        dest = relocate(find(args.id), dest_dir, fields)
+        path = find(args.id)
+        state = TICKETS / "evidence" / f"{args.id}.json"
+        if args.status == "wontfix" or (args.status == "backlog" and not state.exists()):
+            dest = relocate(path, dest_dir, fields)
+        elif path.parent == TICKETS / "verify" and args.status == "done" and not state.exists():
+            # Tickets already in manual verification before evidence tracking.
+            dest = relocate(path, dest_dir, fields)
+        else:
+            from scripts import ticket_evidence
+
+            dest = ticket_evidence.move(ROOT, args.id, args.status, commit=args.commit)
         print(f"{args.id.upper()} -> {dest.relative_to(DOCS.parent).as_posix()}")
         if args.status == "done" and (left := sum(parse(dest)[2].values())):
             print(f"note: {left} open check(s) remain; record the waiver in the ticket")
@@ -198,6 +269,52 @@ def main() -> None:
     elif args.command == "fix-links":
         print(f"links repaired in {fix_links()} file(s)")
 
+    else:
+        from scripts.ticket_evidence import (
+            change_hash,
+            record_checks,
+            record_manual,
+            record_review,
+            register,
+            start,
+        )
+
+        if args.command == "register":
+            print(register(ROOT, args.file.name, args.file.read_text(encoding="utf-8")))
+        elif args.command == "start":
+            print(start(ROOT, args.id, **json.loads(args.plan.read_bytes())))
+        elif args.command == "hash":
+            print(change_hash(ROOT, args.id, wave=args.wave))
+        elif args.command == "record-checks":
+            record_checks(
+                ROOT, args.id, wave=args.wave, checks=json.loads(args.checks.read_bytes())
+            )
+        elif args.command == "record-review":
+            from scripts import review
+
+            original = json.loads(args.request.read_bytes())
+            request = review.ticket_request(
+                ROOT,
+                args.id,
+                kind="wave" if args.wave else "final",
+                reviewer=original["reviewer"],
+                session=original["session"],
+                wave=args.wave,
+            )
+            if canonical(original) != request.payload:
+                raise WorkflowError("Review request is stale")
+            record = review.evaluate(request, args.response.read_bytes())
+            record_review(ROOT, args.id, record)
+            print(json.dumps({"status": record.status, "reason": record.reason}))
+            return 0 if record.status == "PASS" else 1
+        elif args.command == "record-manual":
+            record_manual(ROOT, args.id, args.ac, evidence=args.evidence, waived_by=args.waived_by)
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    try:
+        raise SystemExit(main())
+    except (ValueError, OSError, TypeError, KeyError) as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1)

@@ -43,12 +43,23 @@ Read the relevant local guide for focused checks and constraints before editing
 
 ## Tickets
 
-Follow the [`ticket` skill](.agents/skills/ticket/SKILL.md) and
-[ticket rules](docs/tickets/README.md) when filing, planning, implementing, reviewing
-or moving tickets. A new ticket covers one high-level outcome. Run Waves in order,
-with parallel Worker Tasks inside each Wave. Pass the integrated Deterministic Gate
-before calling any Reviewer. Require Reviewer approval before advancing a Wave and
-an independent final review before the Orchestrator closes the work.
+Use the [ticket skill](.agents/skills/ticket/SKILL.md) and the local
+[ticket rules](docs/tickets/README.md) for registration and status changes.
+Registration stops at backlog. For explicit implementation by ticket ID, use
+[implement](.agents/skills/implement/SKILL.md) and [cross-review](.agents/skills/cross-review/SKILL.md).
+Read the [roster](scripts/workflow_roster.json) through `scripts/dispatch.py roster`
+and `doctor` each time. Keep defaults and escalation limits there.
+
+Run Waves in order. Give every parallel Task or concurrent ticket a separate
+`wt/*` checkout via `scripts/worktree.py` under ignored `var/worktrees/`.
+A dedicated Integrator reconciles the results on `ticket/*` or `phase/*`,
+runs integrated checks, then requests independent review. Require a fresh final PASS.
+Only the Orchestrator updates the primary checkout's local tickets and evidence.
+In linked checkouts, find local docs under `$(git rev-parse --path-format=absolute --git-common-dir)/../docs`.
+Keep all prompts and responses in ignored `var/`. The roster grants no transfer,
+commit, main merge, release, push or Personal update permission. Inspect the
+handoff and confirm authorization for the chosen provider before external dispatch.
+Run `uv run --no-sync pytest tests/integration/workflow -q` after workflow changes.
 
 ## Repository-local provider approval
 
