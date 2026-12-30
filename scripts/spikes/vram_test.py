@@ -25,9 +25,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+from kitshot.core.kit_values import Kit
 from kitshot.core.prompt import build_prompt
 from kitshot.core.traits import pick_pose, picture_seed, sample_sheet
-from kitshot.datasource.kits import Kit
 from kitshot.render.gpu import prepare_environment
 from kitshot.render.picture import face_box
 from kitshot.render.tagger import Eva02Tagger

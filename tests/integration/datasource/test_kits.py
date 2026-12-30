@@ -12,27 +12,29 @@ import pytest
 from support import game_db
 from support.paths import ROOT
 
-from kitshot.core.kit_values import GameShirt
+from kitshot.core.kit_values import (
+    COLOURS,
+    KEEPER_COLOURS,
+    PATTERNS,
+    GameShirt,
+    Kit,
+    KitError,
+    families,
+    keeper_colour,
+    parse_kits,
+)
 from kitshot.core.prompt import CONTENT_NEGATIVE
 from kitshot.datasource import game_kits as game_reader
 from kitshot.datasource import kits as kit_sources
 from kitshot.datasource.kits import (
     BUNDLE_NAME,
     CATALOG_REPORT,
-    COLOURS,
-    KEEPER_COLOURS,
-    PATTERNS,
     Bundle,
-    Kit,
-    KitError,
     catalog_kit,
-    families,
-    keeper_colour,
     load_bundle,
     load_kits,
     parse_bundle,
     parse_catalog,
-    parse_kits,
     report_made,
     with_estimates,
 )

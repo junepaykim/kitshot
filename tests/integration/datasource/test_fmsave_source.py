@@ -716,8 +716,12 @@ def test_reader_warnings_on_an_unknown_build_still_reach_the_report(
     save = FakeSave(known_build=False, nations_fail=fmsave.ReaderCheckError("nations: bad"))
     players = save.players
 
+    class UnknownBuildWarning(UserWarning):
+        pass
+
     def warn_then_read() -> list[NS]:
         warnings.warn(fmsave.UnknownBuildWarning("build is unverified"))
+        warnings.warn(UnknownBuildWarning("foreign build warning"))
         warnings.warn(fmsave.ReaderCheckWarning("players: advisory check failed"))
         warnings.warn("something else", UserWarning)
         return players()
@@ -727,18 +731,23 @@ def test_reader_warnings_on_an_unknown_build_still_reach_the_report(
     snap = FmsaveDataSource().load(Path("Career.fm"))
     assert any(w.startswith("nations unavailable") for w in snap.meta.warnings)
     assert "players: advisory check failed" in snap.meta.warnings
+    assert "foreign build warning" in snap.meta.warnings
     assert "something else" in snap.meta.warnings
     assert not any("unverified" in w or "not one fmsave" in w for w in snap.meta.warnings)
 
 
-def test_unknown_build_warnings_are_matched_by_class_or_name() -> None:
+def test_unknown_build_warnings_are_matched_by_class() -> None:
     import fmsave
 
-    class UnknownBuildWarning(UserWarning):  # a version that does not export the class
+    class UnknownBuildWarning(UserWarning):
+        pass
+
+    class DerivedBuildWarning(fmsave.UnknownBuildWarning):
         pass
 
     assert is_unknown_build_warning(fmsave.UnknownBuildWarning, fmsave)
-    assert is_unknown_build_warning(UnknownBuildWarning, NS())
+    assert is_unknown_build_warning(DerivedBuildWarning, fmsave)
+    assert not is_unknown_build_warning(UnknownBuildWarning, fmsave)
     assert not is_unknown_build_warning(fmsave.ReaderCheckWarning, fmsave)
     assert not is_unknown_build_warning(UserWarning, fmsave)
 

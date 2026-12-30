@@ -762,9 +762,9 @@ def render_baseline(run_dir: Path) -> None:
     """The production Animagine renderer on its own prompts: render and detail-pass peaks."""
     import torch
 
+    from kitshot.core.kit_values import Kit
     from kitshot.core.prompt import build_prompt
     from kitshot.core.traits import pick_pose, picture_seed, sample_sheet
-    from kitshot.datasource.kits import Kit
     from kitshot.render.renderer import AnimagineRenderer
 
     path = run_dir / "models.json"
