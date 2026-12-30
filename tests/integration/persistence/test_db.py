@@ -618,20 +618,36 @@ def test_dashboard_generations_upgrade_an_existing_v37_roster(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("existing", [False, True])
-def test_concurrent_new_database_creation(tmp_path, existing):
+def test_concurrent_new_database_creation(tmp_path, monkeypatch, existing):
     path = tmp_path / "concurrent.db"
     if existing:
         path.touch()
     start = threading.Barrier(2)
+    actual_preflight = db._preflight
+    observed = threading.local()
+    under_lock_versions = []
+
+    def synchronized_preflight(path, timeout):
+        version = actual_preflight(path, timeout)
+        if getattr(observed, "initial", False):
+            under_lock_versions.append(version)
+        else:
+            assert version == 0
+            observed.initial = True
+            # Both callers classify an empty database before either can acquire the lock.
+            start.wait(timeout=10)
+        return version
 
     def open_database():
-        start.wait(timeout=10)
         with closing(db.connect(path)) as conn:
             return db.schema_version(conn)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(open_database) for _ in range(2)]
-        assert [future.result(timeout=20) for future in futures] == [db.LATEST_VERSION] * 2
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_preflight", synchronized_preflight)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(open_database) for _ in range(2)]
+            assert [future.result(timeout=20) for future in futures] == [db.LATEST_VERSION] * 2
+    assert sorted(under_lock_versions) == [0, db.LATEST_VERSION]
     with closing(db.connect(path)) as conn:
         assert tuple(conn.execute("SELECT origin, decision FROM model_onboarding").fetchone()) == (
             "new",
@@ -706,3 +722,66 @@ def test_failed_connect_closes_connection_and_can_resume(tmp_path, monkeypatch, 
             ).fetchone()
             is not None
         )
+
+
+@pytest.mark.parametrize("stage", ["create", "version", "commit"])
+def test_direct_creation_failure_is_atomic_and_retries_as_new(tmp_path, monkeypatch, stage):
+    path = tmp_path / "new.db"
+    actual_connect = sqlite3.connect
+    blocked = []
+
+    def authorize(action, arg1, arg2, database, source):
+        denied = (
+            (stage == "create" and action == sqlite3.SQLITE_CREATE_TABLE)
+            or (
+                stage == "version"
+                and action == sqlite3.SQLITE_PRAGMA
+                and arg1 == "user_version"
+                and arg2 is not None
+            )
+            or (stage == "commit" and action == sqlite3.SQLITE_TRANSACTION and arg1 == "COMMIT")
+        )
+        if denied:
+            blocked.append(action)
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def connect_with_failure(*args, **kwargs):
+        conn = actual_connect(*args, **kwargs)
+        if not kwargs.get("uri"):
+            conn.set_authorizer(authorize)
+        return conn
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", connect_with_failure)
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            db.connect(path)
+    assert len(blocked) == 1
+    with closing(actual_connect(path)) as conn:
+        assert db.schema_version(conn) == 0
+        assert conn.execute("SELECT * FROM sqlite_schema").fetchall() == []
+    with closing(db.connect(path)) as conn:
+        assert db.schema_version(conn) == 43
+        assert list(map(tuple, conn.execute("SELECT * FROM model_onboarding"))) == [
+            (1, "new", "pending")
+        ]
+
+
+def test_future_upgrade_runs_once_from_creation_version(tmp_path, monkeypatch):
+    path = tmp_path / "future.db"
+    calls = []
+
+    def upgrade(conn):
+        calls.append(db.schema_version(conn))
+        return "CREATE TABLE synthetic_upgrade (id INTEGER PRIMARY KEY); INSERT INTO synthetic_upgrade VALUES (1);"
+
+    monkeypatch.setattr(db, "UPGRADES", {44: upgrade})
+    monkeypatch.setattr(db, "LATEST_VERSION", 44)
+    for _ in range(2):
+        with closing(db.connect(path)) as conn:
+            assert db.schema_version(conn) == 44
+            assert list(map(tuple, conn.execute("SELECT * FROM synthetic_upgrade"))) == [(1,)]
+            assert list(map(tuple, conn.execute("SELECT * FROM model_onboarding"))) == [
+                (1, "new", "pending")
+            ]
+    assert calls == [43]
