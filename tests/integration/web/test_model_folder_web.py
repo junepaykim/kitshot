@@ -340,8 +340,9 @@ def test_cache_error_keeps_pages_and_folder_recovery_available(
             {"style.model": "realvis", "picture.background": "cutout", "display.language": lang},
             world.config,
         )
-    folder = world.config.parent / "configured"
-    folder.mkdir()
+    drive = world.config.parent / "drive"
+    folder = drive / "configured"
+    folder.mkdir(parents=True)
     write_local_path(local_path(world.config), "model_cache_dir", str(folder))
     monkeypatch.setattr(models, "free_space", lambda _: 10**12)
     page = world.client.get("/status")
@@ -370,7 +371,10 @@ def test_cache_error_keeps_pages_and_folder_recovery_available(
         monkeypatch.setattr(Path, "read_text", denied)
         monkeypatch.setattr(Path, "stat", denied_stat)
     else:
-        folder.rmdir()
+        drive.rename(drive.with_name("detached-drive"))
+        monkeypatch.setattr(
+            models, "_drive_root", lambda path, kind: drive if path.is_relative_to(drive) else None
+        )
 
     t = Translator(lang)
     message = t("worker.reason.model_cache_error")
@@ -433,8 +437,9 @@ def test_cache_error_renders_actual_routes_without_http(
     from kitshot.web.routes import settings as settings_routes
 
     database = synced(config_file, [player(1001, name="Mine")])
-    folder = config_file.parent / "configured"
-    folder.mkdir()
+    drive = config_file.parent / "drive"
+    folder = drive / "configured"
+    folder.mkdir(parents=True)
     write_local_path(local_path(config_file), "model_cache_dir", str(folder))
     with closing(db.connect(database)) as conn:
         settings = set_overrides(
@@ -480,7 +485,10 @@ def test_cache_error_renders_actual_routes_without_http(
         monkeypatch.setattr(Path, "read_text", denied)
         monkeypatch.setattr(Path, "stat", denied_stat)
     else:
-        folder.rmdir()
+        drive.rename(drive.with_name("detached-drive"))
+        monkeypatch.setattr(
+            models, "_drive_root", lambda path, kind: drive if path.is_relative_to(drive) else None
+        )
     setup = ctx.setup(settings)
     assert setup.state != "ready"
     assert setup.model_error is not None
@@ -538,3 +546,40 @@ def test_cache_error_renders_actual_routes_without_http(
         response = route.endpoint(request, conn)
     assert Translator(lang)("settings.cutout.downloading", percent=0) in response.body.decode()
     assert 'name="cutout_download_token"' not in response.body.decode()
+
+
+def test_creatable_model_folder_offers_portrait_and_cutout_plans_without_http(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import closing
+
+    from kitshot.persistence import db
+    from kitshot.persistence.settings import load_settings
+    from kitshot.web import guide
+    from kitshot.web.context import AppContext, ModelStatusProvider
+    from kitshot.web.dependencies import AppDependencies
+
+    database = synced(config_file, [player(1001, name="Mine")])
+    folder = config_file.parent / "new-models"
+    write_local_path(local_path(config_file), "model_cache_dir", str(folder))
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    ctx = AppContext(
+        database,
+        config_file,
+        models=ModelStatusProvider(lambda: load_model_cache_dir(config_file)),
+        download=FakeDownload(),
+    )
+    deps = AppDependencies(ctx)
+    with closing(db.connect(database)) as conn:
+        settings = load_settings(conn, config_file)
+    setup = ctx.setup(settings)
+    assert setup.model_error is None
+    assert setup.models is not None and setup.needs_models
+    assert setup.models.cache == folder / "hub"
+    plan = guide.model_plan(deps, settings, settings.style.model)
+    assert plan.snapshot == setup.models
+    assert plan.token
+    cutout = ctx.inspect_model(models.CUTOUT_MODEL, settings)
+    assert cutout is not None and not cutout.ready
+    assert cutout.cache == setup.models.cache
+    assert not folder.exists()

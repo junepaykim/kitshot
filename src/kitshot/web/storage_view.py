@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from kitshot.core.settings_values import Paths, StyleSettings
 from kitshot.i18n import Translator
-from kitshot.persistence.settings import MODEL_CACHE_KEY, SettingsError
+from kitshot.persistence.settings import MODEL_CACHE_KEY
 from kitshot.setup import cleanup
 from kitshot.setup.models import gigabytes, hub_cache_root, validate_worker_cache_dir
 from kitshot.web.context import AppContext
@@ -70,7 +70,7 @@ def storage_view(
             )
             for m in cleanup.stored_models(cache, style, background)
         ]
-    except (OSError, SettingsError) as exc:
+    except (OSError, ValueError) as exc:
         rows = []
         error = str(exc)
     running = ctx.download is not None and ctx.download.status().running

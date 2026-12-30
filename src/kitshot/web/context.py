@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING
 
 from kitshot.core.job_records import Career
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
-from kitshot.persistence.settings import SettingsError
 from kitshot.platform import platform_info
 from kitshot.runtime.contracts import SyncControl, WorkerControl, WorkerStatus
 from kitshot.runtime.poller_service import PollerService
 from kitshot.runtime.update_service import UpdateService
 from kitshot.setup import folder_setup, hardware
 from kitshot.setup.models import (
+    CacheInspectionError,
     ConfiguredModelsStatus,
     DownloadStatus,
     HubCache,
@@ -90,7 +90,7 @@ class AppContext:
             if isinstance(self.models, ModelStatusProvider):
                 return self.models.for_style(settings), None
             return status_for_style(settings.style, status_provider=self.models), None
-        except (OSError, SettingsError) as exc:
+        except (OSError, ValueError) as exc:
             return None, str(exc)
 
     def models_for(self, settings: Settings) -> ConfiguredModelsStatus | None:
@@ -102,7 +102,10 @@ class AppContext:
         if self.models is None:
             return None
         validate_worker_cache_dir(settings.paths.model_cache_dir)
-        return self.models(key)
+        try:
+            return self.models(key)
+        except ValueError as exc:
+            raise CacheInspectionError(str(exc)) from exc
 
     def worker_status_for(self, career: Career | None) -> WorkerStatus | None:
         """Reflect a sync's career switch even before the worker reads the next queue."""

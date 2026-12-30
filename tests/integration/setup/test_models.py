@@ -1894,14 +1894,53 @@ def test_worker_cache_environment_checks_explicit_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "default"))
     assert models.worker_cache_env(None)["HF_HUB_CACHE"] == str(tmp_path / "default")
     folder = tmp_path / "configured"
-    with pytest.raises(OSError):
-        models.worker_cache_env(folder)
+    assert models.worker_cache_env(folder)["HF_HUB_CACHE"] == str(folder / "hub")
+    assert not folder.exists()
+    assert not models.ready_now("realvis", model_cache_dir=folder)
+    drive = tmp_path / "unavailable-drive"
+    unavailable = drive / "configured"
+    monkeypatch.setattr(
+        models, "_drive_root", lambda path, kind: drive if path.is_relative_to(drive) else None
+    )
+    with pytest.raises(models.CacheInspectionError, match="drive is unavailable"):
+        models.worker_cache_env(unavailable)
+    with pytest.raises(models.CacheInspectionError, match="drive is unavailable"):
+        models.ready_now("realvis", model_cache_dir=unavailable)
     folder.mkdir()
     env = models.worker_cache_env(folder)
     assert env["HF_HUB_CACHE"] == str(folder / "hub")
     monkeypatch.setenv(models.WORKER_CACHE_FOLDER, str(folder))
     with pytest.raises(models.CacheInspectionError, match="changed"):
         models.apply_worker_cache_env(None)
+
+
+def test_worker_cache_folder_denies_inaccessible_and_uncreatable_paths(tmp_path, monkeypatch):
+    import os
+
+    folder = tmp_path / "configured"
+    folder.mkdir()
+    scandir = os.scandir
+
+    def denied(path):
+        if path == folder:
+            raise PermissionError("synthetic folder denied")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", denied)
+    with pytest.raises(models.CacheInspectionError, match="synthetic folder denied"):
+        models.worker_cache_env(folder)
+    monkeypatch.setattr(os, "scandir", scandir)
+    access = os.access
+
+    def read_only(path, mode):
+        if path == folder and mode == os.W_OK:
+            return False
+        return access(path, mode)
+
+    monkeypatch.setattr(os, "access", read_only)
+    with pytest.raises(models.CacheInspectionError, match="cannot be created"):
+        models.worker_cache_env(folder / "new-cache")
+    assert models.worker_cache_env(folder)["HF_HOME"] == str(folder)
 
 
 def test_cutout_cache_inspection_is_independent(tmp_path, monkeypatch):

@@ -812,3 +812,31 @@ def test_cli_run_stops_before_loading_an_unreadable_cache(env, monkeypatch, mode
     assert "download" not in out.getvalue().lower()
     with closing(db.connect(env["data"] / "facegen.db")) as conn:
         assert conn.execute("SELECT COUNT(*) FROM jobs WHERE status != 'queued'").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
+def test_cli_configured_new_folder_and_unavailable_drive(env, monkeypatch, model):
+    from kitshot.setup import models
+    from kitshot.setup.folder_setup import write_local_path
+
+    drive = env["config"].parent / "synthetic-drive"
+    folder = drive / "new-models"
+    drive.mkdir()
+    write_local_path(env["config"].with_name("local.toml"), "model_cache_dir", str(folder))
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    monkeypatch.setattr(
+        models, "_drive_root", lambda path, kind: drive if path.is_relative_to(drive) else None
+    )
+    args = ["--config", str(env["config"]), "models", "--model", model]
+    out = io.StringIO()
+    assert main(args, out=out) == 1
+    assert "To download" in out.getvalue()
+    assert str(folder / "hub") in out.getvalue()
+    assert not folder.exists()
+
+    drive.rename(drive.with_name("detached-drive"))
+    out = io.StringIO()
+    assert main(args, out=out) == 2
+    assert "drive is unavailable" in out.getvalue()
+    assert "To download" not in out.getvalue()
+    assert not folder.exists()

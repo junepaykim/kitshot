@@ -719,20 +719,8 @@ class WorkerProxy:
             try:
                 # Re-read configuration before the second child starts. Both children
                 # must use the environment prepared for this GPU session.
-                if self._environment is not None:
-                    current_env = self._base_env()
-                    if any(
-                        current_env.get(key) != self._launch_env.get(key)
-                        for key in (
-                            *CACHE_ENV_KEYS,
-                            LEGACY_HUB_KEY,
-                            WORKER_CACHE_FOLDER,
-                            "XDG_CACHE_HOME",
-                        )
-                    ):
-                        raise CacheInspectionError(
-                            "Model folder changed during worker launch; retry."
-                        )
+                current_env = self._base_env()
+                self._check_session_cache(current_env)
                 self._cpu = CompanionChild(
                     self._cpu_command,
                     self.db_path,
@@ -740,7 +728,7 @@ class WorkerProxy:
                     state_changed=self._observe,
                     log=self.log,
                     echo_stderr=self._echo_stderr,
-                    env=self._launch_env,
+                    env=current_env,
                 )
             except CacheInspectionError as exc:
                 self._configuration_error(str(exc))
@@ -836,8 +824,19 @@ class WorkerProxy:
             self._mark("error", error, "model_cache_error", error=error)
         self.log(error, "error")
 
+    def _check_session_cache(self, current_env: Mapping[str, str]) -> None:
+        if self._environment is not None and any(
+            current_env.get(key) != self._launch_env.get(key)
+            for key in (*CACHE_ENV_KEYS, LEGACY_HUB_KEY, WORKER_CACHE_FOLDER, "XDG_CACHE_HOME")
+        ):
+            raise CacheInspectionError("Model folder changed during worker launch; retry.")
+
     def _spawn(self) -> subprocess.Popen[str]:
-        self._launch_env = dict(self._base_env())
+        current_env = dict(self._base_env())
+        if self._cpu is not None:
+            # GPU replacements can retain the CPU companion and its loaded cutout model.
+            self._check_session_cache(current_env)
+        self._launch_env = current_env
         return procs.popen_json(
             self._command,
             detached=True,  # Ctrl+C belongs to the parent, which sends "stop".

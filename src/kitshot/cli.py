@@ -335,6 +335,7 @@ def cmd_models(
         return models.run_child(out, files=files, approved_manifest=manifest)
 
     folder = load_model_cache_dir(args.config)
+    models.validate_worker_cache_dir(folder)
     if args.child:
         # An existing direct single-model child invocation uses the configured folder.
         model = args.model or load_saved_settings(args.config).style.model
@@ -404,6 +405,7 @@ def cmd_models(
                 error="the model files or cache changed; check the download again"
             )
         current_folder = load_model_cache_dir(args.config)
+        models.validate_worker_cache_dir(current_folder)
         roles_changed = False
         if not isinstance(chosen, str):
             current_style = load_saved_settings(args.config).style
