@@ -206,6 +206,8 @@ class OutletRecord:
     attends_press_conferences: bool
     nations: tuple[int, ...] = ()
     scope: int | None = None
+    unresolved_coverage: bool = False
+    """Whether explicit coverage links were lost during ID resolution."""
 
 
 @dataclass(frozen=True, slots=True)

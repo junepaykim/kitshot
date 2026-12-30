@@ -20,7 +20,11 @@ def press_conference_journalists(
     domestic_club_ids: Collection[int],
     relevant_competition_ids: Collection[int],
 ) -> set[int]:
-    """Return game-facing journalist IDs from press outlets with relevant coverage."""
+    """Return game-facing journalist IDs from press outlets with relevant coverage.
+
+    A matching nation, club or competition is independently sufficient, even when
+    other links are foreign. Worldwide coverage requires genuinely unrestricted outlets.
+    """
     reporters: set[int] = set()
     for outlet in outlets:
         if not outlet.attends_press_conferences:
@@ -34,6 +38,7 @@ def press_conference_journalists(
                 and not outlet.nations
                 and not outlet.clubs
                 and not outlet.competitions
+                and not outlet.unresolved_coverage
             )
         ):
             reporters.update(outlet.reporters)
