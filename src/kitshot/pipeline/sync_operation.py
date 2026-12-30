@@ -29,7 +29,7 @@ from kitshot.pipeline.sync import (
     run_sync,
     sync_of_save,
 )
-from kitshot.platform.fm_paths import UnsafeOutputPath, require_outside_fm, xbox_save_names
+from kitshot.platform.fm_paths import UnsafeOutputPath, inspect_xbox_cloud, require_outside_fm
 from kitshot.platform.locking import file_lock
 from kitshot.runtime.contracts import (
     FAILED,
@@ -63,18 +63,23 @@ class FolderNotSetError(NoSaveError):
 
 
 def no_save_message(paths: Paths) -> str:
-    """Why there is no save to read: none in the user folder's `games/` or the Steam and Epic
-    cloud folders. When the Xbox app keeps FM27 cloud saves that Kitshot cannot read, it names
-    them and says to save locally (FEAT-023): core.problems knows this as `cloud_save`."""
-    # The local folder always; a cloud folder only once FM27 made it (most PCs have
-    # Steam's or Epic's, not both).
-    folders = paths.save_dirs[:1] + tuple(d for d in paths.save_dirs[1:] if d.is_dir())
-    text = "No save found in " + ", ".join(str(d) for d in folders)
-    names = xbox_save_names(paths.fm_cloud_dir) if paths.fm_cloud_dir is not None else []
-    if names:
+    """Describe the searched folders and any read-only Xbox cloud evidence."""
+    text = "No save found in " + ", ".join(str(d) for d in paths.searched_save_dirs)
+    xbox = inspect_xbox_cloud(paths.fm_cloud_dir, fm_install_dir=paths.fm_install_dir)
+    if xbox.save_names:
         text += (
-            f". The Xbox app's cloud save ({', '.join(names)}) was found, which Kitshot"
+            f". The Xbox app's cloud save ({', '.join(xbox.save_names)}) was found, which Kitshot"
             " cannot read: save the game in FM27 as Local, and Kitshot reads it by itself."
+        )
+    elif xbox.has_containers:
+        text += (
+            ". Xbox cloud containers detected. Save the game in FM27 as Local, "
+            "and Kitshot reads it by itself."
+        )
+    elif xbox.package_found:
+        text += (
+            ". Xbox / PC Game Pass users should save the game in FM27 as Local "
+            "if using cloud saves."
         )
     return text
 
@@ -393,6 +398,7 @@ def execute_sync(
         log(error + (f" {UNSUPPORTED_ADVICE}" if unsupported else ""), "error")
     except NoSaveError as exc:
         error = str(exc)
+        log(error, "warning")
     except Exception as exc:  # noqa: BLE001 - a background sync reports, never raises
         outcome = FAILED
         error = f"sync failed: {type(exc).__name__}: {exc}"

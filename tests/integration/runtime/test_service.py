@@ -37,17 +37,26 @@ from kitshot.pipeline import manual
 from kitshot.pipeline.publish import RELOAD_HINT
 from kitshot.pipeline.reclassification import classify_and_plan
 from kitshot.pipeline.sync import run_sync
+from kitshot.platform import fm_paths
 from kitshot.render.rocm_diagnostics import RocmSnapshot, applied, observe
 from kitshot.runtime.companion_process import companion_client
 from kitshot.runtime.companion_rpc import exception_fields
 from kitshot.runtime.contracts import WORKER_REASONS, Exit, LogLine, WorkerStatus
 from kitshot.runtime.locks import WorkerBusy, gpu_lock, worker_lock
 from kitshot.runtime.policy import FM_POLL_SECONDS
+from kitshot.runtime.poller import SaveWatcher
 from kitshot.runtime.poller_service import PollerService
 from kitshot.runtime.sync_service import SyncService
 from kitshot.runtime.worker_child import ChildLink
 from kitshot.runtime.worker_service import IDLE_UNLOAD_SECONDS, WorkerService
 from kitshot.setup import hardware
+
+
+@pytest.fixture(autouse=True)
+def synthetic_xbox_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fm_paths, "_info_cache", {})
+    monkeypatch.setattr(fm_paths, "system_info", lambda kind, disk: fm_paths.WindowsInfo())
+
 
 MINE = 1001  # my club: A
 MINE_2 = 1002  # my club: A, arrived later, so drawn first
@@ -2065,7 +2074,8 @@ def test_the_watcher_syncs_the_newest_cloud_save_and_names_an_xbox_one(
     """FEAT-023: Steam's cloud save is read like a local one; the Xbox app's is only named."""
     cloud = tmp_path / "fm-cloud"  # where the test defaults put FM27's cloud folder
     monkeypatch.setattr(
-        "kitshot.runtime.poller_service.xbox_save_names", lambda folder: ["Career.fm"]
+        "kitshot.pipeline.sync_operation.inspect_xbox_cloud",
+        lambda *args, **kwargs: fm_paths.XboxCloudStatus(True, True, ("Career.fm",)),
     )
     assert watch.poller.step() == 60.0
     status = watch.poller.status()
@@ -2083,9 +2093,59 @@ def test_the_watcher_syncs_the_newest_cloud_save_and_names_an_xbox_one(
     assert [Path(r["save_file"]).name for r in watch.runs()][-1:] == ["steam.fm"]
 
 
+def test_unnamed_xbox_containers_and_sync_warning(
+    watch: Watch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import logging
+
+    from kitshot.runtime.logging import log_to_file
+
+    paths = watch.env.settings.paths
+    (paths.fm_cloud_dir / "epic_cloud" / "games").mkdir(parents=True)
+    monkeypatch.setattr(
+        "kitshot.pipeline.sync_operation.inspect_xbox_cloud",
+        lambda *args, **kwargs: fm_paths.XboxCloudStatus(True, True, ()),
+    )
+    assert watch.poller.step() == 60.0
+    status = watch.poller.status()
+    assert status.reason == "cloud_save_unnamed"
+    assert status.values == {}
+    folders = ", ".join(map(str, paths.searched_save_dirs))
+    assert status.detail.startswith(f"No save found in {folders}. Xbox cloud containers detected.")
+    worker = watch.env.service()
+    syncer = SyncService(
+        paths.db_path, lambda: watch.source, defaults_path=watch.env.config, log=worker.log
+    )
+    logger = logging.getLogger("kitshot")
+    old_handlers = set(logger.handlers)
+    old_level, old_propagate = logger.level, logger.propagate
+    path = log_to_file(paths.data_dir)
+    before = len(watch.runs())
+    try:
+        assert syncer.run() == "failed"
+        assert syncer.status().error == status.detail
+        assert len(watch.runs()) == before
+        assert any(
+            line.level == "warning" and line.text == status.detail for line in worker.status().log
+        )
+        assert f"WARNING {status.detail}" in path.read_text(encoding="utf-8")
+    finally:
+        for handler in set(logger.handlers) - old_handlers:
+            logger.removeHandler(handler)
+            handler.close()
+        logger.setLevel(old_level)
+        logger.propagate = old_propagate
+
+
 def test_the_watcher_syncs_a_new_save_once_and_only_once(watch: Watch) -> None:
+    legacy = SaveWatcher().look(None, False, 0, 60)
+    assert legacy.reason == "no_save" and legacy.values == {}
+    (watch.env.settings.paths.fm_cloud_dir / "cloud" / "games").mkdir(parents=True)
     assert watch.poller.step() == 60.0  # no save yet
     assert (watch.poller.status().state, watch.poller.status().reason) == ("no save", "no_save")
+    folders = ", ".join(map(str, watch.env.settings.paths.searched_save_dirs))
+    assert watch.poller.status().values == {"folders": folders}
+    assert watch.poller.status().detail == f"No save found in {folders}"
     before = len(watch.runs())
     watch.save()
     watch.poll_until_synced()

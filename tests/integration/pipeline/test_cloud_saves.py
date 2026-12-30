@@ -18,8 +18,17 @@ from kitshot.datasource.snapshots import find_latest_save, list_saves
 from kitshot.i18n import Translator
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import sync_operation
+from kitshot.platform import fm_paths
 from kitshot.platform.fm_paths import xbox_save_names
+from kitshot.runtime.contracts import SyncRequest
 from kitshot.web.messages import problem, problem_line
+
+
+@pytest.fixture(autouse=True)
+def synthetic_xbox_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fm_paths, "_info_cache", {})
+    monkeypatch.setattr(fm_paths, "system_info", lambda kind, disk: fm_paths.WindowsInfo())
+
 
 XBOX_PACKAGE = "SportsInteractive.FootballManager27_8wekyb3d8bbwe"
 
@@ -194,5 +203,77 @@ def test_no_save_at_all_keeps_the_old_message(
     settings = load_settings(defaults_path=config_file)
     with pytest.raises(sync_operation.NoSaveError) as caught:
         sync_operation.sync_save(conn, settings, Source())
-    assert diagnose(str(caught.value)) == "no_save"
-    assert problem_values("no_save", str(caught.value)) == {}
+    raw = str(caught.value)
+    assert raw == f"No save found in {settings.paths.games_dir}"
+    assert diagnose(raw) == "no_save"
+    assert problem_values("no_save", raw) == {"folders": str(settings.paths.games_dir)}
+
+
+@pytest.mark.parametrize(
+    ("evidence", "kind", "notice"),
+    [
+        ("none", "no_save", ""),
+        ("package", "no_save", ". Xbox / PC Game Pass"),
+        ("unnamed", "cloud_save_unnamed", ". Xbox cloud containers detected."),
+        ("named", "cloud_save", ". The Xbox app's cloud save (Synthetic.fm)"),
+    ],
+)
+def test_missing_save_sync_warns_without_recording_or_writing_to_fm(
+    config_file: Path, cloud: Path, evidence: str, kind: str, notice: str
+) -> None:
+    from contextlib import closing
+
+    from kitshot.persistence import db
+
+    settings = load_settings(defaults_path=config_file)
+    paths = settings.paths
+    assert paths.games_dir is not None
+    paths.games_dir.mkdir(parents=True)
+    (cloud / "epic_cloud" / "games").mkdir(parents=True)
+    if evidence == "package":
+        (cloud.parents[1] / "Packages" / XBOX_PACKAGE).mkdir(parents=True)
+    elif evidence == "unnamed":
+        xbox_containers(cloud.parents[1])
+    elif evidence == "named":
+        xbox_containers(cloud.parents[1], "Synthetic.fm")
+
+    def tree() -> dict:
+        return {
+            str(path): (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
+            for root in (paths.fm_user_dir, cloud.parents[1])
+            for path in (root, *root.rglob("*"))
+        }
+
+    before = tree()
+    source = Source()
+    with closing(db.connect(paths.db_path)) as conn:
+        with pytest.raises(sync_operation.NoSaveError) as caught:
+            sync_operation.sync_save(conn, settings, source)
+        raw = str(caught.value)
+    folders = ", ".join(map(str, paths.searched_save_dirs))
+    assert raw.startswith(f"No save found in {folders}{notice}")
+    assert diagnose(raw) == kind
+    if kind == "no_save":
+        assert problem_values(kind, raw) == {"folders": folders}
+    if evidence != "none":
+        assert "Local" in raw
+    entries = []
+    result = sync_operation.execute_sync(
+        SyncRequest(str(paths.db_path), str(config_file)),
+        lambda: source,
+        log=lambda line, level: entries.append((line, level)),
+    )
+    assert result.error == raw and result.outcome == "failed"
+    assert entries == [(raw, "warning")]
+    with closing(db.connect(paths.db_path)) as conn:
+        assert conn.execute("SELECT count(*) FROM sync_runs").fetchone()[0] == 0
+    assert source.read == []
+    assert tree() == before
+
+
+def test_folder_names_do_not_imply_xbox_cloud_saves(cloud: Path, config_file: Path) -> None:
+    paths = load_settings(defaults_path=config_file).paths
+    paths = replace(paths, fm_user_dir=cloud / "Xbox cloud containers detected")
+    raw = sync_operation.no_save_message(paths)
+    assert diagnose(raw) == "no_save"
+    assert problem_values("no_save", raw) == {"folders": str(paths.games_dir)}

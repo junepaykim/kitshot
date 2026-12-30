@@ -204,6 +204,13 @@ class Paths:
         return (self.games_dir, *self.cloud_games_dirs)
 
     @property
+    def searched_save_dirs(self) -> tuple[Path, ...]:
+        """The local games folder and cloud games folders that currently exist."""
+        if self.games_dir is None:
+            return ()
+        return (self.games_dir, *(d for d in self.cloud_games_dirs if d.is_dir()))
+
+    @property
     def graphics_dir(self) -> Path | None:
         return self.fm_user_dir / "graphics" if self.fm_user_dir is not None else None
 
