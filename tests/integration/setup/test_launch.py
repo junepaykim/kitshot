@@ -13,6 +13,7 @@ import pytest
 from support.config import write_config
 
 from kitshot.cli import main
+from kitshot.core.settings_values import MODEL_CHOICES
 from kitshot.desktop import instance
 from kitshot.setup import launch
 
@@ -583,6 +584,102 @@ def test_the_apps_message_box_says_a_settings_error_plainly() -> None:
 
     error = SettingsError("config/local.toml, paths.fm_user_dir: write it as 'C:\\x'")
     assert desktop.explain(error) == "config/local.toml, paths.fm_user_dir: write it as 'C:\\x'"
+
+
+@pytest.mark.parametrize("model", [*MODEL_CHOICES, None], ids=[*MODEL_CHOICES, "first-run"])
+@pytest.mark.parametrize("failure", ["missing_drive", "denied"])
+def test_launch_reports_cache_error_without_offering_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str | None, failure: str
+) -> None:
+    from kitshot.persistence import db
+    from kitshot.persistence.settings import load_settings, set_override
+    from kitshot.setup import models, operations
+    from kitshot.setup.folder_setup import write_local_path
+
+    config = write_config(tmp_path, style=True)
+    drive = tmp_path / "drive"
+    folder = drive / "models"
+    write_local_path(config.with_name("local.toml"), "model_cache_dir", str(folder))
+    path = load_settings(defaults_path=config).paths.db_path
+    if model is not None:
+        with closing(db.connect(path)) as conn:
+            set_override(conn, "style.model", model, config)
+    if failure == "missing_drive":
+        monkeypatch.setattr(
+            models, "_drive_root", lambda path, kind: drive if path.is_relative_to(drive) else None
+        )
+        diagnosis = "drive is unavailable"
+    else:
+        folder.mkdir(parents=True)
+        diagnosis = "synthetic denied"
+
+        def denied(cache: models.HubCache, repo: str) -> None:
+            assert cache.root == folder / "hub"
+            raise PermissionError(diagnosis)
+
+        monkeypatch.setattr(models.HubCache, "snapshot", denied)
+
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "other-cache"))
+    monkeypatch.setattr(operations, "prepare_native", lambda **kw: 0)
+    monkeypatch.setattr(launch, "refresh_shortcuts", lambda *args: None)
+    monkeypatch.setattr(launch.sys, "stdin", Console())
+    monkeypatch.setattr(launch, "asker", lambda _: lambda question: pytest.fail(question))
+    monkeypatch.setattr(models, "wait_and_print", lambda *args: pytest.fail("unexpected transfer"))
+    out = io.StringIO()
+    assert main(["--config", str(config), "launch"], out=out) == 0
+    text = out.getvalue()
+    assert diagnosis in text
+    assert "Check the model folder and retry" in text
+    assert "download" not in text.lower()
+    assert "file(s) missing" not in text.lower()
+    assert path.exists() == (model is not None)
+
+
+@pytest.mark.parametrize("failure", ["missing_drive", "partial_cache", "configuration"])
+def test_launch_rechecks_folder_before_transfer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from support.hub import put
+
+    from kitshot.persistence import db
+    from kitshot.persistence.settings import load_settings, set_override
+    from kitshot.setup import models, operations
+    from kitshot.setup.folder_setup import write_local_path
+
+    config = write_config(tmp_path, style=True)
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    local = config.with_name("local.toml")
+    write_local_path(local, "model_cache_dir", str(drive / "models"))
+    if failure == "partial_cache":
+        put(drive / "models" / "hub", models.files_for("realvis")[0])
+    with closing(db.connect(load_settings(defaults_path=config).paths.db_path)) as conn:
+        set_override(conn, "style.model", "realvis", config)
+    monkeypatch.setattr(
+        models, "_drive_root", lambda path, kind: drive if path.is_relative_to(drive) else None
+    )
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    monkeypatch.setattr(operations, "prepare_native", lambda **kw: 0)
+    monkeypatch.setattr(launch, "refresh_shortcuts", lambda *args: None)
+    monkeypatch.setattr(launch.sys, "stdin", Console())
+
+    def confirm(question: str) -> str:
+        assert str(drive / "models" / "hub") in question
+        if failure == "configuration":
+            local.write_text("[paths", encoding="utf-8")
+        else:
+            drive.rename(tmp_path / "detached")
+        return "y"
+
+    monkeypatch.setattr(launch, "asker", lambda _: confirm)
+    monkeypatch.setattr(models, "wait_and_print", lambda *args: pytest.fail("unexpected transfer"))
+    out = io.StringIO()
+    assert main(["--config", str(config), "launch"], out=out) == 0
+    text = out.getvalue()
+    assert ("local.toml" if failure == "configuration" else "drive is unavailable") in text
+    assert "Check the model folder and retry" in text
+    assert "not downloaded yet" not in text
+    assert "dashboard offers the download" not in text
 
 
 @pytest.mark.parametrize("drift", ["roles", "destination", "compact", "none"])

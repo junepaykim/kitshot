@@ -19,6 +19,8 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from support.gpu_cases import difference as _difference
+from support.gpu_cases import man_case, men_check, model_pair
 
 pytestmark = [
     pytest.mark.gpu,
@@ -28,34 +30,10 @@ pytestmark = [
 ]
 
 SEED = 1_234_567
-NATION = 776  # Italy: a Southern European look, as run `realistic`'s fixed prompt
 
 
 def _case(age: int) -> tuple[Any, Any, Any]:
-    """A made-up man at `age`: his sheet, what he wears and the prompt RealVisXL is given."""
-    from kitshot.core.kit_values import Kit
-    from kitshot.core.man_traits import sample_man_sheet
-    from kitshot.core.shoot import shoot_for
-    from kitshot.core.style import portrait_prompt, shoot_hair
-    from kitshot.core.traits import sample_sheet
-
-    sheet = sample_sheet("gpu-test-realvis", 1, 1)
-    man = sample_man_sheet("gpu-test-realvis", 1, 1, nation=NATION)
-    kit = Kit(shirt=("claret", "sky"), pattern="sleeves", shorts="white")
-    shoot = shoot_for(kit, shoot_hair(sheet, man, age), sheet.base_seed, 1, age=age)
-    prompt = portrait_prompt(
-        "realvis",
-        "man",
-        sheet=sheet,
-        man=man,
-        wording="W07",
-        age=age,
-        wear=shoot.wear,
-        pose=shoot.pose,
-        backdrop=shoot.backdrop,
-    )
-    assert prompt is not None
-    return man, shoot.wear, prompt
+    return man_case("realvis", age)
 
 
 def _prompt(age: int) -> Any:
@@ -63,40 +41,14 @@ def _prompt(age: int) -> Any:
 
 
 def _men_check(tagger: Any, image: Any, age: int) -> Any:
-    """The men's check (render/quality_checks.py) on one picture; prints what it saw."""
-    from kitshot.render import quality_checks as qc
-
-    man, wear, _ = _case(age)
-    tags = tagger([image])[0]
-    result = qc.check(tags, qc.man_expectation(man, age, wear), qc.head_top(image))
-    print("  check:", result.to_json(tags) | {"tags": None}, _one_man(tags))
-    return result
+    return men_check(tagger, image, age, _case(age))
 
 
 @pytest.fixture(scope="module")
 def gpu() -> Iterator[tuple[Any, Any]]:
     from kitshot.render.renderer import REALVIS, SdxlRenderer
-    from kitshot.render.tagger import Eva02Tagger
 
-    renderer = SdxlRenderer(REALVIS)
-    tagger = Eva02Tagger()
-    yield renderer, tagger
-    print("memory:", renderer.memory())
-    renderer.close()
-    tagger.close()
-
-
-def _difference(a: Any, b: Any) -> float:
-    from PIL import ImageChops, ImageStat
-
-    return max(ImageStat.Stat(ImageChops.difference(a.convert("RGB"), b.convert("RGB"))).mean)
-
-
-def _one_man(tags: Any) -> dict[str, Any]:
-    return {
-        "rating": tags.rating,
-        **{t: round(tags.p(t), 3) for t in ("1boy", "solo", "1girl", "realistic")},
-    }
+    yield from model_pair(lambda: SdxlRenderer(REALVIS))
 
 
 def test_the_vae_tiles_as_animagines(gpu: tuple[Any, Any]) -> None:

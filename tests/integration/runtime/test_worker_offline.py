@@ -11,6 +11,7 @@ from factories import player, snapshot
 from fakes import FakeRenderer, FakeTagger
 from support.hub import put, run_with_fresh_hub
 
+from kitshot.core.settings_values import MODEL_CHOICES
 from kitshot.datasource import kits as kit_sources
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings, set_overrides
@@ -1175,3 +1176,51 @@ def test_zimage_redraw_after_fm_role_change(config_file, monkeypatch, master_fai
                 f"the current picture was drawn by {redraw.model}"
             )
             assert len(handoffs) == 2 and not handoffs[-1].job.staff
+
+
+@pytest.mark.parametrize("model", MODEL_CHOICES)
+@pytest.mark.parametrize("failure", ["denied", "missing_drive"])
+def test_cache_inspection_failure_does_not_claim(config_file, monkeypatch, model, failure):
+    from kitshot.i18n import Translator
+    from kitshot.setup.folder_setup import write_local_path
+    from kitshot.web.messages import worker_sentence
+
+    drive = config_file.parent / "detached-drive"
+    if failure == "missing_drive":
+        write_local_path(
+            config_file.with_name("local.toml"), "model_cache_dir", str(drive / "hub-home")
+        )
+        monkeypatch.setattr(
+            models, "_drive_root", lambda path, kind: drive if path.is_relative_to(drive) else None
+        )
+
+    with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
+        settings = set_overrides(conn, {"style.model": model}, config_file)
+        run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
+        renderer = Mock(side_effect=AssertionError("renderer must not load"))
+
+        def denied(key):
+            assert key == model
+            raise PermissionError("synthetic denied")
+
+        svc = worker_service.WorkerService(
+            settings.paths.db_path,
+            defaults_path=config_file,
+            conn=conn,
+            renderer_factory=renderer,
+            tagger_factory=FakeTagger,
+            fm_check=lambda: False,
+            models_ready=denied
+            if failure == "denied"
+            else Gpu().models_check(settings.paths.model_cache_dir),
+        )
+        svc.step()
+        status = svc.status()
+        assert status.reason == "model_cache_error"
+        assert (
+            "synthetic denied" if failure == "denied" else "drive is unavailable"
+        ) in status.detail
+        assert "model cache" in worker_sentence(status, Translator("en"))
+        assert "모델 캐시" in worker_sentence(status, Translator("ko"))
+        assert conn.execute("SELECT status FROM jobs").fetchone()[0] == "queued"
+        renderer.assert_not_called()
