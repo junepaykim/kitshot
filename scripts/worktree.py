@@ -379,13 +379,13 @@ def merge_worktree(
     root: Path,
     name: str,
     *,
-    mode: str = "no-ff",
+    mode: str | None = None,
     allow_main: bool = False,
     allow_ticket_state: bool = False,
     abort_on_conflict: bool = False,
 ) -> dict[str, Any]:
     """Merge a committed managed worktree branch into the current integration checkout."""
-    if mode not in {"no-ff", "ff-only", "squash"}:
+    if mode is not None and mode not in {"ff", "no-ff", "ff-only", "squash"}:
         raise WorkflowError(f"Unsupported merge mode: {mode}")
     checkout, _ = _repo_layout(root)
     branch_probe = _git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
@@ -399,6 +399,9 @@ def merge_worktree(
             f"Refusing to merge directly into protected branch '{current_branch}' "
             "without --allow-main."
         )
+    effective_mode = (
+        mode if mode is not None else ("no-ff" if current_branch in PROTECTED_BRANCHES else "ff")
+    )
     merge_head = _git(checkout, "rev-parse", "--verify", "--quiet", "MERGE_HEAD", check=False)
     if merge_head.returncode == 0:
         raise WorkflowError("A merge is already in progress in the integration checkout")
@@ -427,9 +430,11 @@ def merge_worktree(
         raise WorkflowError("Commit or set aside integration checkout changes before merging")
 
     merge_args = ["merge"]
-    if mode == "no-ff":
+    if effective_mode == "ff":
+        merge_args.extend(["--ff", "--no-edit", worker_branch])
+    elif effective_mode == "no-ff":
         merge_args.extend(["--no-ff", "--no-edit", worker_branch])
-    elif mode == "ff-only":
+    elif effective_mode == "ff-only":
         merge_args.extend(["--ff-only", worker_branch])
     else:
         merge_args.extend(["--squash", worker_branch])
@@ -441,12 +446,13 @@ def merge_worktree(
         )
         if conflicts:
             if abort_on_conflict:
-                if mode == "squash":
+                if effective_mode == "squash":
                     _git(checkout, "reset", "--merge", check=False)
                 else:
                     _git(checkout, "merge", "--abort", check=False)
             return {
                 "status": "conflict",
+                "mode": effective_mode,
                 "aborted": abort_on_conflict,
                 "name": status["name"],
                 "branch": worker_branch,
@@ -458,7 +464,8 @@ def merge_worktree(
 
     head = _git(checkout, "rev-parse", "--verify", "HEAD").stdout.strip()
     return {
-        "status": "squashed" if mode == "squash" else "merged",
+        "status": "squashed" if effective_mode == "squash" else "merged",
+        "mode": effective_mode,
         "name": status["name"],
         "branch": worker_branch,
         "into": current_branch,
@@ -558,7 +565,12 @@ def main(argv: list[str] | None = None) -> int:
 
     merge = commands.add_parser("merge")
     merge.add_argument("name")
-    merge.add_argument("--mode", choices=("no-ff", "ff-only", "squash"), default="no-ff")
+    merge.add_argument(
+        "--mode",
+        choices=("ff", "no-ff", "ff-only", "squash"),
+        default=None,
+        help="Default: ff on integration branches, no-ff with --allow-main",
+    )
     merge.add_argument("--allow-main", action="store_true")
     merge.add_argument("--allow-ticket-state", action="store_true")
     merge.add_argument("--abort-on-conflict", action="store_true")

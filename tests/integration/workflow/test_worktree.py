@@ -392,3 +392,83 @@ def test_worker_isolation_rejects_personal_and_symlink_targets(repo):
     with pytest.raises(WorkflowError, match="already exists"):
         worktree.create_worktree(repo, "worker")
     assert not (repo / "outside").exists()
+
+
+def test_default_merge_mode_prefers_ff_on_integration_and_no_ff_on_main(repo):
+    def parent_count(rev: str = "HEAD") -> int:
+        return len(_git(repo, "rev-list", "--parents", "-n", "1", rev).split()) - 1
+
+    # Even if repo config disables fast-forward by default, explicit `ff` mode overrides it.
+    _git(repo, "config", "merge.ff", "false")
+    _git(repo, "checkout", "--quiet", "-b", "ticket/feat-ff")
+
+    worker_a = Path(worktree.create_worktree(repo, "ff-a", sync=False)["path"])
+    worker_b = Path(worktree.create_worktree(repo, "ff-b", sync=False)["path"])
+
+    # Serial merge (and follow-up commit on the same worker) fast-forwards without merge commits.
+    write(worker_a, "src/alpha.py", "ALPHA = 10\n")
+    first_sha = _commit(worker_a, "Worker A first commit")
+    merged_a1 = worktree.merge_worktree(repo, "ff-a")
+    assert merged_a1["status"] == "merged"
+    assert merged_a1["mode"] == "ff"
+    assert merged_a1["head"] == first_sha
+    assert parent_count() == 1
+
+    write(worker_a, "src/alpha.py", "ALPHA = 11\n")
+    second_sha = _commit(worker_a, "Worker A follow-up fix")
+    merged_a2 = worktree.merge_worktree(repo, "ff-a")
+    assert merged_a2["mode"] == "ff"
+    assert merged_a2["head"] == second_sha
+    assert parent_count() == 1
+
+    # A diverged parallel worker still merges cleanly with a two-parent merge commit.
+    write(worker_b, "src/beta.py", "BETA = 20\n")
+    _commit(worker_b, "Worker B parallel edit")
+    merged_b = worktree.merge_worktree(repo, "ff-b")
+    assert merged_b["status"] == "merged"
+    assert merged_b["mode"] == "ff"
+    assert parent_count() == 2
+
+    # Both merged worker branches pass safe ancestor deletion without --force.
+    assert worktree.remove_worktree(repo, "ff-a", delete_branch=True)["branch_deleted"] is True
+    assert worktree.remove_worktree(repo, "ff-b", delete_branch=True)["branch_deleted"] is True
+
+    # Explicit no-ff on an integration branch still creates a merge commit when linear.
+    worker_c = Path(worktree.create_worktree(repo, "ff-c", sync=False)["path"])
+    write(worker_c, "src/alpha.py", "ALPHA = 12\n")
+    _commit(worker_c, "Worker C linear edit")
+    merged_c = worktree.merge_worktree(repo, "ff-c", mode="no-ff")
+    assert merged_c["mode"] == "no-ff"
+    assert parent_count() == 2
+    worktree.remove_worktree(repo, "ff-c", delete_branch=True)
+
+    # Landing a ticket integration worktree onto main with --allow-main defaults to no-ff.
+    _git(repo, "checkout", "--quiet", "main")
+    ticket_int = Path(
+        worktree.create_worktree(repo, "int-land", branch="ticket/feat-land", sync=False)["path"]
+    )
+    write(ticket_int, "src/alpha.py", "ALPHA = 99\n")
+    reviewed_sha = _commit(ticket_int, "Reviewed ticket commit")
+
+    landed = worktree.merge_worktree(repo, "int-land", allow_main=True)
+    assert landed["status"] == "merged"
+    assert landed["mode"] == "no-ff"
+    assert landed["head"] != reviewed_sha
+    assert parent_count() == 2
+    assert reviewed_sha in _git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
+    assert worktree.remove_worktree(repo, "int-land", delete_branch=True)["branch_deleted"] is True
+
+    # Explicit mode="ff" with allow_main=True overrides the protected-branch default.
+    ticket_ff = Path(
+        worktree.create_worktree(repo, "int-ff", branch="ticket/feat-main-ff", sync=False)["path"]
+    )
+    write(ticket_ff, "src/beta.py", "BETA = 99\n")
+    ff_sha = _commit(ticket_ff, "Explicit FF landing")
+    landed_ff = worktree.merge_worktree(repo, "int-ff", mode="ff", allow_main=True)
+    assert landed_ff["mode"] == "ff"
+    assert landed_ff["head"] == ff_sha
+    assert parent_count() == 1
+    worktree.remove_worktree(repo, "int-ff", delete_branch=True)
+
+    with pytest.raises(WorkflowError, match="Unsupported merge mode"):
+        worktree.merge_worktree(repo, "nonexistent", mode="rebase")

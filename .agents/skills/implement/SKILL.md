@@ -36,8 +36,12 @@ to a provider. Private review authorization in another repository does not apply
 Use the requested integration base. For a new isolated integration branch run
 `python3 "$TOOLS/worktree.py" create "$INT" --branch "ticket/$ID" --base HEAD`
 with a unique lowercase name, then `cd "$MAIN/var/worktrees/$INT"`.
-A shared `phase/*` integration branch also works. Reuse the existing checkout
-when resuming. Each concurrent ticket needs a distinct integration checkout.
+Branch independent tickets directly from `main`; avoid cross-merging unfinished
+tickets into a shared `phase/*` branch as a base for other tickets (branch
+dependent work from `main` or an already-finalized dependency, and use `phase/*`
+only when tickets are explicitly integrated and landed together). Reuse the
+existing checkout when resuming. Each concurrent ticket needs a distinct
+integration checkout.
 Read local docs under `$MAIN/docs`. Keep Personal, the primary working tree and
 unrelated changes intact. Git worktrees start from commits. Identify any required
 uncommitted inputs before proceeding and carry only their approved scoped patches.
@@ -122,9 +126,14 @@ groups. Do not sync just to run a check.
 Use a dedicated Integrator. Inspect `worktree.py status "$WT"`, the full change,
 untracked files and ownership before integration. With authorized local commits,
 workers commit only scoped files on `wt/*`. The Integrator merges each clean
-branch using `worktree.py merge "$WT"`, resolves conflicts against both contracts,
-checks the integrated tree and removes only merged workers using
+branch using `worktree.py merge "$WT"` (which defaults to fast-forward when
+possible on integration branches and `--no-ff` when landing into `main` with
+`--allow-main`), resolves conflicts against both contracts, checks the
+integrated tree and removes only merged workers using
 `worktree.py remove "$WT" --delete-branch` from the integration checkout.
+When landing an authorized `ticket/*` branch into `main`, keep `--no-ff` so the
+reviewed ticket commit remains a merge parent for `tickets.py move` evidence
+verification and per-ticket rollback.
 If Git metadata is read-only, the authorized Integrator can inspect and commit
 the exact worker paths in that checkout. Without commit authorization, integrate
 scoped patches including new files, modes and deletions after `git apply --check`.
