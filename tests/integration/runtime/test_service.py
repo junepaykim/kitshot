@@ -3298,3 +3298,100 @@ def test_idle_completion_rechecks_request_against_current_career(
         assert svc.exit == Exit("freed") and not svc.status().models_loaded
         assert not svc.status().generate_now and link.finished == [1, 2]
         assert len(env.drawn()) == 1
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_runtime_start_reconciliation_transaction(env, monkeypatch, fail):
+    from kitshot.core.records import HUMAN_MANAGER_JOB
+    from kitshot.persistence import publication
+    from kitshot.persistence import settings as persisted_settings
+    from kitshot.pipeline import reclassification, sync_operation
+    from kitshot.runtime.composition import Runtime
+
+    env.conn.execute(
+        "UPDATE players SET is_staff=1, staff_job=? WHERE unique_id=?",
+        (HUMAN_MANAGER_JOB, MINE),
+    )
+    env.conn.execute("DELETE FROM jobs WHERE unique_id=?", (MINE,))
+    publication.mark_pending(env.conn)
+    set_overrides(env.conn, {"staff.include_human_manager": False}, env.config)
+    calls = []
+    refresh = sync_operation.refresh_photos
+    manager = reclassification.reconcile_human_managers
+    packs = reclassification.reconcile_facepacks
+    baseline = []
+    settings_reads = []
+    load = persisted_settings.load_settings
+
+    def read_current_settings(conn=None, defaults_path=None):
+        settings = load(conn, defaults_path)
+        if conn is not None and conn.in_transaction:
+            settings_reads.append((conn, settings))
+        return settings
+
+    monkeypatch.setattr(persisted_settings, "load_settings", read_current_settings)
+
+    def refresh_photos(conn, settings, *, read_settings):
+        assert not conn.in_transaction and not settings.staff.include_human_manager
+        calls.append("refresh")
+        refresh(conn, settings, read_settings=read_settings)
+        set_overrides(conn, {"staff.include_human_manager": True}, env.config)
+        baseline.extend(conn.iterdump())
+
+    def managers(conn, settings):
+        assert conn.in_transaction and settings.staff.include_human_manager
+        assert settings_reads[-1][0] is conn and settings_reads[-1][1] is settings
+        calls.append(("manager", conn, settings))
+        manager(conn, settings)
+
+    def facepacks(conn, settings):
+        assert conn.in_transaction and calls[-1][0] == "manager"
+        assert calls[-1][1] is conn and calls[-1][2] is settings
+        calls.append("packs")
+        packs(conn, settings)
+        if fail:
+            raise RuntimeError("injected reconciliation failure")
+
+    monkeypatch.setattr(sync_operation, "refresh_photos", refresh_photos)
+    monkeypatch.setattr(reclassification, "reconcile_human_managers", managers)
+    monkeypatch.setattr(reclassification, "reconcile_facepacks", facepacks)
+    worker, syncer, retention = Mock(), Mock(), Mock()
+    runtime = Runtime(
+        app=Mock(),
+        context=Mock(
+            db_path=env.settings.paths.db_path, defaults_path=env.config, portrait_plugin=None
+        ),
+        worker=worker,
+        syncer=syncer,
+        poller=None,
+        download=None,
+        host="127.0.0.1",
+        port=0,
+        retention=retention,
+    )
+
+    def recovered():
+        assert (
+            env.conn.execute("SELECT status FROM jobs WHERE unique_id=?", (MINE,)).fetchone()[0]
+            == "queued"
+        )
+        calls.append("recover")
+
+    syncer.recover_if_pending.side_effect = recovered
+    worker.start.side_effect = lambda: calls.append("worker")
+    if fail:
+        with pytest.raises(RuntimeError, match="injected reconciliation failure"):
+            runtime.start()
+        assert list(env.conn.iterdump()) == baseline
+        syncer.recover_if_pending.assert_not_called()
+        worker.start.assert_not_called()
+    else:
+        runtime.start()
+        syncer.recover_if_pending.assert_called_once()
+        worker.start.assert_called_once()
+        assert MINE in [uid for uid, _, _ in env.queued()]
+    assert calls[0] == "refresh" and calls[1][0] == "manager"
+    assert calls[2:] == (["packs"] if fail else ["packs", "recover", "worker"])
+    assert publication.pending(env.conn)
+    with transaction(env.conn):
+        assert env.conn.in_transaction

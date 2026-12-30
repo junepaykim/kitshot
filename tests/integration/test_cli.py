@@ -848,3 +848,84 @@ def test_cli_configured_new_folder_and_unavailable_drive(env, monkeypatch, model
     assert "drive is unavailable" in out.getvalue()
     assert "To download" not in out.getvalue()
     assert not folder.exists()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_run_dry_run_reconciliation_rolls_back_and_matches_draw(env, monkeypatch, fail):
+    from fakes import FakeRenderer, FakeTagger
+
+    from kitshot import cli
+    from kitshot.core.records import HUMAN_MANAGER_JOB
+    from kitshot.persistence.settings import load_paths, set_overrides
+    from kitshot.pipeline import reclassification
+
+    assert run(env, "sync")[0] == 0
+    path = load_paths(env["config"]).db_path
+    with closing(db.connect(path)) as conn:
+        conn.execute(
+            "UPDATE players SET is_staff=1, staff_job=? WHERE unique_id=1001",
+            (HUMAN_MANAGER_JOB,),
+        )
+        conn.execute("DELETE FROM jobs WHERE unique_id=1001")
+        set_overrides(conn, {"staff.include_human_manager": True}, env["config"])
+        publication.mark_pending(conn)
+        baseline = list(conn.iterdump())
+
+    manager = reclassification.reconcile_human_managers
+    packs = reclassification.reconcile_facepacks
+    calls = []
+    settings_reads = []
+    load = cli.load_settings
+
+    def read_settings(conn=None, defaults_path=None):
+        settings = load(conn, defaults_path)
+        if conn is not None and conn.in_transaction:
+            settings_reads.append((conn, settings))
+        return settings
+
+    monkeypatch.setattr(cli, "load_settings", read_settings)
+
+    def managers(conn, settings):
+        assert conn.in_transaction and settings.staff.include_human_manager
+        if not calls:
+            assert settings_reads[-1][0] is conn and settings_reads[-1][1] is settings
+        calls.append(("manager", conn, settings))
+        manager(conn, settings)
+
+    def facepacks(conn, settings):
+        assert conn.in_transaction and calls[-1][0] == "manager"
+        assert calls[-1][1] is conn and calls[-1][2] is settings
+        calls.append("packs")
+        assert (
+            conn.execute("SELECT status FROM jobs WHERE unique_id=1001").fetchone()[0] == "queued"
+        )
+        packs(conn, settings)
+        if fail:
+            raise RuntimeError("injected reconciliation failure")
+
+    monkeypatch.setattr(reclassification, "reconcile_human_managers", managers)
+    monkeypatch.setattr(reclassification, "reconcile_facepacks", facepacks)
+    renderer = FakeRenderer()
+    gpu = Gpu(renderer=lambda _: renderer, tagger=FakeTagger, fm_check=lambda: False)
+    if fail:
+        with pytest.raises(RuntimeError, match="injected reconciliation failure"):
+            run_gpu(env, "run", "--my-club", "--dry-run", gpu=gpu)
+    else:
+        code, text = run_gpu(env, "run", "--my-club", "--dry-run", gpu=gpu)
+        assert code == 0 and "DRY RUN: 1 jobs would run" in text
+    assert calls[0][0] == "manager" and calls[1:] == ["packs"]
+    assert renderer.calls == []
+    with closing(db.connect(path, busy_timeout_ms=100)) as conn:
+        assert list(conn.iterdump()) == baseline
+        with db.transaction(conn):
+            assert publication.pending(conn)
+    if not fail:
+        code, drawn = run_gpu(env, "run", "--my-club", "--no-publish", gpu=gpu)
+        assert code == 0, drawn
+        assert renderer.prompts
+        assert renderer.prompts[0].positive == next(
+            line.strip()[2:] for line in text.splitlines() if line.strip().startswith("+ ")
+        )
+        assert renderer.prompts[0].negative == next(
+            line.strip()[2:] for line in text.splitlines() if line.strip().startswith("- ")
+        )

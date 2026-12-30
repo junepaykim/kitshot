@@ -3808,3 +3808,123 @@ def test_zimage_tagger_offload_and_reduced_retry_share_bounded_attempts(env, tmp
     retry.assert_called_once()
     assert env.jobs()[second.unique_id] == "queued"
     assert env.conn.execute("SELECT count(*) FROM images").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_ordered_reconciliation_after_stale_recovery(env, monkeypatch, fail):
+    from kitshot.core.records import HUMAN_MANAGER_JOB
+    from kitshot.datasource.photos import PhotoScan
+    from kitshot.persistence import jobs, photo_index, publication
+    from kitshot.pipeline import reclassification
+
+    conn = env.conn
+    run_sync(conn, snapshot(world(), career="two"), env.settings, save_file="other.fm")
+    careers = [row[0] for row in conn.execute("SELECT id FROM careers ORDER BY id")]
+    assert len(careers) == 2
+    conn.execute(
+        "UPDATE players SET is_staff=1, staff_job=? WHERE unique_id=?",
+        (HUMAN_MANAGER_JOB, OLD_HAND),
+    )
+    conn.execute("DELETE FROM jobs WHERE unique_id=?", (OLD_HAND,))
+    conn.execute("UPDATE players SET pin='never' WHERE unique_id=?", (KEEPER,))
+    conn.execute("UPDATE jobs SET status='running' WHERE unique_id=?", (STAR,))
+    conn.execute("UPDATE players SET pin='b' WHERE unique_id=?", (LEAGUE_B,))
+    with db.transaction(conn):
+        photo_index.store(
+            conn, PhotoScan({"facepack_incomplete": True}, None, "synthetic scan failure")
+        )
+        publication.mark_pending(conn)
+        for cid in careers:
+            publication.mark_worker_due(conn, cid)
+
+    current = replace(
+        env.settings,
+        staff=replace(env.settings.staff, include_human_manager=True),
+        facepacks=replace(env.settings.facepacks, ignore_at_my_club=True),
+    )
+    calls = []
+    baseline = []
+
+    def read_settings():
+        assert conn.in_transaction
+        assert all(
+            row[0] == "queued"
+            for row in conn.execute("SELECT status FROM jobs WHERE unique_id=?", (STAR,))
+        )
+        calls.append("settings")
+        baseline.extend(conn.iterdump())
+        return current
+
+    manager = reclassification.reconcile_human_managers
+    packs = reclassification.reconcile_facepacks
+
+    def reconcile_managers(connection, settings):
+        assert connection is conn and connection.in_transaction and settings is current
+        calls.append("manager")
+        manager(connection, settings)
+
+    def reconcile_packs(connection, settings):
+        assert connection is conn and connection.in_transaction and settings is current
+        calls.append("packs")
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE unique_id=? AND status='queued'", (OLD_HAND,)
+            ).fetchone()[0]
+            == 2
+        )
+        packs(connection, settings)
+        if fail:
+            raise RuntimeError("injected reconciliation failure")
+
+    monkeypatch.setattr(reclassification, "reconcile_human_managers", reconcile_managers)
+    monkeypatch.setattr(reclassification, "reconcile_facepacks", reconcile_packs)
+    worker, _, _ = env.worker(
+        settings=replace(
+            env.settings, staff=replace(env.settings.staff, include_human_manager=False)
+        ),
+        read_settings=read_settings,
+    )
+    with worker_lock(env.data):
+        if fail:
+            with pytest.raises(RuntimeError, match="injected reconciliation failure"):
+                worker.requeue_stale()
+        else:
+            assert worker.requeue_stale() == 2
+    assert calls == ["settings", "manager", "packs"]
+    assert not conn.in_transaction
+    assert publication.pending(conn)
+    if fail:
+        assert list(conn.iterdump()) == baseline
+    for cid in careers:
+        assert publication.worker_generation(conn, cid) == 1
+        rows = {
+            row["unique_id"]: (row["group_name"], row["tracked"], row["pin"])
+            for row in conn.execute("SELECT * FROM players WHERE career_id=?", (cid,))
+        }
+        if fail:
+            assert rows[KEEPER] == ("a", 1, "never")
+            assert rows[STAR] == ("a", 1, None)
+        else:
+            assert rows[OLD_HAND] == ("a", 1, None)
+            assert rows[KEEPER] == (None, 0, "never")
+            assert rows[STAR] == (None, 0, None)
+            assert json.loads(
+                conn.execute(
+                    "SELECT why FROM players WHERE career_id=? AND unique_id=?", (cid, STAR)
+                ).fetchone()[0]
+            ) == [{"code": "facepack_unknown"}]
+        queued = jobs.queued_jobs(conn, cid, JobFilter())
+        if fail:
+            assert {job.unique_id for job in queued} == {KEEPER, STAR, LEAGUE_B}
+        else:
+            assert [(job.unique_id, job.kind, job.group) for job in queued] == [
+                (OLD_HAND, "initial", "a"),
+                (LEAGUE_B, "initial", "b"),
+            ]
+            assert dict(
+                conn.execute("SELECT unique_id,status FROM jobs WHERE career_id=?", (cid,))
+            ) == {OLD_HAND: "queued", KEEPER: "cancelled", STAR: "cancelled", LEAGUE_B: "queued"}
+            assert rows[LEAGUE_B] == ("b", 0, "b")
+    # The caller's transaction has ended even after an injected failure.
+    with db.transaction(conn):
+        assert conn.in_transaction
