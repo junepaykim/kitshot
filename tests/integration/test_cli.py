@@ -774,3 +774,69 @@ def test_models_and_hardware_need_no_database(env: dict[str, Path], monkeypatch)
     out = io.StringIO()
     assert main(["--config", str(env["config"]), "hardware"], out=out) == 0
     assert "would change groups.a.candidates: 3 -> 2" in out.getvalue()
+
+
+@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
+def test_cli_model_inspection_failure(env, monkeypatch, model):
+    from kitshot.setup import models
+
+    def denied(*args):
+        raise PermissionError("synthetic model cache denied")
+
+    monkeypatch.setattr(models.HubCache, "snapshot", denied)
+    out = io.StringIO()
+    assert main(["--config", str(env["config"]), "models", "--model", model], out=out) == 2
+    assert "synthetic model cache denied" in out.getvalue()
+    assert "download" not in out.getvalue().lower()
+
+
+@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
+def test_cli_run_stops_before_loading_an_unreadable_cache(env, monkeypatch, model):
+    from kitshot.persistence.settings import set_override
+    from kitshot.setup import hardware, models
+
+    run(env, "sync")
+    with closing(db.connect(env["data"] / "facegen.db")) as conn:
+        set_override(conn, "style.model", model, env["config"])
+    monkeypatch.setenv("HF_HUB_CACHE", str(env["data"] / "synthetic cache"))
+    monkeypatch.setattr("kitshot.render.gpu.prepare_environment", lambda: None)
+    monkeypatch.setattr(hardware, "detect", lambda: hardware.Hardware("Fake GPU", 12 * 2**30))
+
+    def denied(*args):
+        raise PermissionError("synthetic cache denied")
+
+    monkeypatch.setattr(models.HubCache, "snapshot", denied)
+    out = io.StringIO()
+    assert main(["--config", str(env["config"]), "run"], out=out) == 2
+    assert "synthetic cache denied" in out.getvalue()
+    assert "download" not in out.getvalue().lower()
+    with closing(db.connect(env["data"] / "facegen.db")) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM jobs WHERE status != 'queued'").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
+def test_cli_configured_new_folder_and_unavailable_drive(env, monkeypatch, model):
+    from kitshot.setup import models
+    from kitshot.setup.folder_setup import write_local_path
+
+    drive = env["config"].parent / "synthetic-drive"
+    folder = drive / "new-models"
+    drive.mkdir()
+    write_local_path(env["config"].with_name("local.toml"), "model_cache_dir", str(folder))
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    monkeypatch.setattr(
+        models, "_drive_root", lambda path, kind: drive if path.is_relative_to(drive) else None
+    )
+    args = ["--config", str(env["config"]), "models", "--model", model]
+    out = io.StringIO()
+    assert main(args, out=out) == 1
+    assert "To download" in out.getvalue()
+    assert str(folder / "hub") in out.getvalue()
+    assert not folder.exists()
+
+    drive.rename(drive.with_name("detached-drive"))
+    out = io.StringIO()
+    assert main(args, out=out) == 2
+    assert "drive is unavailable" in out.getvalue()
+    assert "To download" not in out.getvalue()
+    assert not folder.exists()

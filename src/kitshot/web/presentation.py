@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import Response
 from fastapi.templating import Jinja2Templates
-from markupsafe import Markup
+from markupsafe import Markup, escape
 
 from kitshot.core.classify import Group, agent_default_group
 from kitshot.core.planner import reference_scale
@@ -23,11 +23,12 @@ from kitshot.i18n import GROUPS, Translator
 from kitshot.locations import PROJECT_ROOT
 from kitshot.persistence.image_store import reference_problem
 from kitshot.persistence.jobs import load_career
-from kitshot.setup.models import REPOS, gigabytes
+from kitshot.setup.models import CUTOUT_MODEL, REPOS, gigabytes
 from kitshot.setup.update import is_checkout
 from kitshot.web import live, whats_new
 from kitshot.web.dependencies import AppDependencies, translator_for
 from kitshot.web.messages import (
+    Problem,
     band_name,
     clock,
     drawing_key,
@@ -215,14 +216,94 @@ class Presentation:
     def texts(self, request: Request, settings: Settings) -> dict[str, Any]:
         return text_context(translator_for(request, settings), settings)
 
+    def cache_problem(self, error: str, t: Translator, *, part: str, progress: str = "") -> str:
+        """Render an inspection failure with the regular folded details and recovery link."""
+        problem = Problem(
+            id=f"model-cache-{part}",
+            title=t("worker.reason.model_cache_error"),
+            cause=progress,
+            todo="",
+            detail=error,
+            more=t("problem.details"),
+            links=(("/settings/advanced#storage", t("settings.storage.folder")),),
+        )
+        return self.templates.get_template("_problem.html").module.problem(problem)
+
+    @staticmethod
+    def cache_error(context: dict[str, Any]) -> str | None:
+        setup = context.get("setup")
+        storage = context.get("storage")
+        return next(
+            (
+                error
+                for error in (
+                    getattr(setup, "model_error", None),
+                    context.get("mask_model_error"),
+                    context.get("role_model_error"),
+                    getattr(storage, "error", None),
+                )
+                if error is not None
+            ),
+            None,
+        )
+
+    @staticmethod
+    def cache_progress(context: dict[str, Any], t: Translator) -> str:
+        """Report an existing transfer independently of a new inspection failure."""
+        mask = context.get("mask_download")
+        if (
+            context.get("mask_model_error") is not None
+            and mask
+            and mask.running
+            and mask.model == CUTOUT_MODEL
+        ):
+            return t("settings.cutout.downloading", percent=mask.percent)
+        setup = context.get("setup")
+        download = setup.download if setup is not None else None
+        if (
+            setup is not None
+            and setup.model_error is not None
+            and download
+            and download.running
+            and download.model != CUTOUT_MODEL
+        ):
+            return t(
+                "setup.models.progress",
+                percent=download.percent,
+                done=gigabytes(download.done_bytes),
+                total=gigabytes(download.total_bytes),
+            )
+        return ""
+
     def fragment(
         self, request: Request, name: str, conn: sqlite3.Connection, **context: Any
     ) -> Response:
         """A part of a page (the dashboard's status), in the request's language."""
         settings = context.get("settings") or self.dependencies.settings_now(conn)
-        return self.templates.TemplateResponse(
-            request, name, {**self.texts(request, settings), **context}
-        )
+        texts = self.texts(request, settings)
+        error = self.cache_error(context)
+        if error is not None:
+            guide = context.get("guide")
+            if guide is not None and guide.complete:
+                context["guide"] = None
+            response = self.templates.TemplateResponse(request, name, {**texts, **context})
+            notice = str(
+                self.cache_problem(
+                    error,
+                    texts["tr"],
+                    part=Path(name).stem,
+                    progress=self.cache_progress(context, texts["tr"]),
+                )
+            )
+            html = response.body.decode()
+            if name == "_settings_panels.html":
+                # A lazy Settings tab is required to have exactly one section root.
+                opening, separator, content = html.partition(">")
+                html = opening + separator + notice + content
+            else:
+                html = notice + html
+            return Response(html, media_type="text/html")
+        return self.templates.TemplateResponse(request, name, {**texts, **context})
 
     def update_parts(
         self, request: Request, conn: sqlite3.Connection, *, here: str
@@ -274,6 +355,23 @@ class Presentation:
             if "update" in context
             else self.dependencies.update_offer(enabled=settings.updates.check)
         )
+        error = self.cache_error({**context, "setup": setup})
+        # The legacy setup banner only handles missing files and missing FM folders.
+        # For an inspection error the regular error flash carries the diagnosis.
+        if setup is not None and setup.model_error is not None:
+            if request.url.path != "/" and not setup.needs_folder:
+                context["setup"] = None
+            if context.get("guide") is not None and context["guide"].complete:
+                context["guide"] = None
+        if error is not None:
+            existing = context.get("err") or request.query_params.get("err")
+            message = self.cache_problem(
+                error,
+                texts["tr"],
+                part="page",
+                progress=self.cache_progress({**context, "setup": setup}, texts["tr"]),
+            )
+            context["err"] = escape(existing) + Markup(" ") + message if existing else message
         return self.templates.TemplateResponse(
             request,
             name,

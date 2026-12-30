@@ -13,7 +13,7 @@ from kitshot.core.settings_values import Paths, StyleSettings
 from kitshot.i18n import Translator
 from kitshot.persistence.settings import MODEL_CACHE_KEY
 from kitshot.setup import cleanup
-from kitshot.setup.models import gigabytes
+from kitshot.setup.models import gigabytes, hub_cache_root, validate_worker_cache_dir
 from kitshot.web.context import AppContext
 
 
@@ -43,6 +43,7 @@ class StorageView:
     """The folder can be shown in Explorer (Windows)."""
     can_browse: bool = False
     """Browse can open a folder dialog here."""
+    error: str | None = None
 
 
 def storage_view(
@@ -51,26 +52,35 @@ def storage_view(
     """The local repositories and their use by the configured roles and background."""
     if ctx.model_cache is None:
         return None
-    cache = ctx.model_cache()
     chosen = paths.model_cache_dir
     origin = paths.origins.get(MODEL_CACHE_KEY, "") if chosen else ""
-    rows = [
-        StoredRow(
-            m.repo,
-            gigabytes(m.size),
-            gigabytes(m.partial) if m.partial else None,
-            m.in_use,
-            tuple(t(f"model_role.{role}") for role in m.roles),
-        )
-        for m in cleanup.stored_models(cache, style, background)
-    ]
+    error = None
+    root = hub_cache_root(model_cache_dir=chosen)
+    try:
+        validate_worker_cache_dir(chosen)
+        cache = ctx.model_cache()
+        root = cache.root
+        rows = [
+            StoredRow(
+                m.repo,
+                gigabytes(m.size),
+                gigabytes(m.partial) if m.partial else None,
+                m.in_use,
+                tuple(t(f"model_role.{role}") for role in m.roles),
+            )
+            for m in cleanup.stored_models(cache, style, background)
+        ]
+    except (OSError, ValueError) as exc:
+        rows = []
+        error = str(exc)
     running = ctx.download is not None and ctx.download.status().running
     return StorageView(
-        str(cache.root),
+        str(root),
         rows,
         running,
         str(chosen) if chosen else "",
         origin,
         ctx.open_folder is not None,
         ctx.browse is not None,
+        error,
     )

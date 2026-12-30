@@ -735,7 +735,8 @@ def test_ready_now_asks_about_the_model_it_is_given(
         put(tmp_path, f)
     assert models.ready_now("realvis")
     assert not models.ready_now("animagine") and not models.ready_now("zimage_turbo")
-    assert models.ready_now("flux")  # no such model: loading it reports the real error
+    with pytest.raises(models.CacheInspectionError, match="no image model called"):
+        models.ready_now("flux")
 
 
 def test_status_reads_each_repository_reference_once_per_call(
@@ -1867,3 +1868,105 @@ def test_pinned_model_accepts_only_matching_content_in_its_revision(tmp_path: Pa
     out = io.StringIO()
     assert run_child(out, files=(spec,), cache=cache, fetch=lambda _: path.write_bytes(data)) == 0
     assert cache.has(spec) and not cache.missing_files([spec])
+
+
+@pytest.mark.parametrize("model", ["realvis", "zimage_turbo"])
+def test_readiness_inspection_failure(model, tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    assert not models.ready_now(model)
+    for file in files_for(model):
+        put(tmp_path, file)
+    assert models.ready_now(model)
+
+    read_text = Path.read_text
+
+    def denied(path, *args, **kwargs):
+        if path.name == models.REVISION and path.parent.name == "refs":
+            raise PermissionError("synthetic denied")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", denied)
+    with pytest.raises(models.CacheInspectionError, match="synthetic denied"):
+        models.ready_now(model)
+
+
+def test_worker_cache_environment_checks_explicit_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "default"))
+    assert models.worker_cache_env(None)["HF_HUB_CACHE"] == str(tmp_path / "default")
+    folder = tmp_path / "configured"
+    assert models.worker_cache_env(folder)["HF_HUB_CACHE"] == str(folder / "hub")
+    assert not folder.exists()
+    assert not models.ready_now("realvis", model_cache_dir=folder)
+    drive = tmp_path / "unavailable-drive"
+    unavailable = drive / "configured"
+    monkeypatch.setattr(
+        models, "_drive_root", lambda path, kind: drive if path.is_relative_to(drive) else None
+    )
+    with pytest.raises(models.CacheInspectionError, match="drive is unavailable"):
+        models.worker_cache_env(unavailable)
+    with pytest.raises(models.CacheInspectionError, match="drive is unavailable"):
+        models.ready_now("realvis", model_cache_dir=unavailable)
+    folder.mkdir()
+    env = models.worker_cache_env(folder)
+    assert env["HF_HUB_CACHE"] == str(folder / "hub")
+    monkeypatch.setenv(models.WORKER_CACHE_FOLDER, str(folder))
+    with pytest.raises(models.CacheInspectionError, match="changed"):
+        models.apply_worker_cache_env(None)
+
+
+def test_worker_cache_folder_denies_inaccessible_and_uncreatable_paths(tmp_path, monkeypatch):
+    import os
+
+    folder = tmp_path / "configured"
+    folder.mkdir()
+    scandir = os.scandir
+
+    def denied(path):
+        if path == folder:
+            raise PermissionError("synthetic folder denied")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", denied)
+    with pytest.raises(models.CacheInspectionError, match="synthetic folder denied"):
+        models.worker_cache_env(folder)
+    monkeypatch.setattr(os, "scandir", scandir)
+    access = os.access
+
+    def read_only(path, mode):
+        if path == folder and mode == os.W_OK:
+            return False
+        return access(path, mode)
+
+    monkeypatch.setattr(os, "access", read_only)
+    with pytest.raises(models.CacheInspectionError, match="cannot be created"):
+        models.worker_cache_env(folder / "new-cache")
+    assert models.worker_cache_env(folder)["HF_HOME"] == str(folder)
+
+
+def test_cutout_cache_inspection_is_independent(tmp_path, monkeypatch):
+    from kitshot.pipeline.masking import model_ready
+
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    for file in files_for("realvis"):
+        put(tmp_path, file)
+    assert models.ready_now("realvis")
+    assert not model_ready(models.CUTOUT_MODEL)
+    data = b"synthetic cutout weights"
+    file = replace(
+        model_catalog.CUTOUT_FILE, size=len(data), sha256=hashlib.sha256(data).hexdigest()
+    )
+    monkeypatch.setattr(model_catalog, "CUTOUT_FILE", file)
+    target = models.HubCache(tmp_path).pinned_path(file)
+    target.parent.mkdir(parents=True)
+    target.write_bytes(data)
+    assert model_ready(models.CUTOUT_MODEL)
+    original_stat = Path.stat
+
+    def denied(path, *args, **kwargs):
+        if path == target:
+            raise PermissionError("synthetic cutout cache denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", denied)
+    assert not model_ready(models.CUTOUT_MODEL)
+    assert models.ready_now("realvis")

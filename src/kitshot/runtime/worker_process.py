@@ -87,6 +87,12 @@ from kitshot.runtime.worker_wire import (
     outcome_log_from_wire,
     status_from_json,
 )
+from kitshot.setup.models import (
+    CACHE_ENV_KEYS,
+    LEGACY_HUB_KEY,
+    WORKER_CACHE_FOLDER,
+    CacheInspectionError,
+)
 
 STOP_TIMEOUT = 5.0
 """Quit waits this long for the worker process to end, then ends it. A process drawing a job
@@ -215,6 +221,7 @@ class WorkerProxy:
         self._environment = environment
         """The environment each child starts from, asked at each start (the model folder's
         HF_* folders, FEAT-015); None: this process's own."""
+        self._launch_env: Mapping[str, str] = dict(os.environ)
         self._recycle_cpu = threading.Event()
         """reload_environment asked for a new CPU companion: the supervisor closes the old one
         before the next GPU process starts."""
@@ -719,6 +726,10 @@ class WorkerProxy:
                 return
             self._retired_poll = None
             try:
+                # Re-read configuration before the second child starts. Both children
+                # must use the environment prepared for this GPU session.
+                current_env = self._base_env()
+                self._check_session_cache(current_env)
                 self._cpu = CompanionChild(
                     self._cpu_command,
                     self.db_path,
@@ -726,8 +737,12 @@ class WorkerProxy:
                     state_changed=self._observe,
                     log=self.log,
                     echo_stderr=self._echo_stderr,
-                    env=self._base_env(),
+                    env=current_env,
                 )
+            except CacheInspectionError as exc:
+                self._configuration_error(str(exc))
+                child.kill()
+                return
             except OSError as exc:
                 error = f"Could not start CPU companion: {exc}"
                 self.log(error, "error")
@@ -807,15 +822,34 @@ class WorkerProxy:
             return os.environ
         try:
             return self._environment()
-        except Exception as exc:  # noqa: BLE001 - the settings file broke while running
-            logger.warning("model folder unreadable, using the default environment: %s", exc)
-            return os.environ
+        except Exception as exc:
+            raise CacheInspectionError(f"Cannot read configured model folder: {exc}") from exc
+
+    def _configuration_error(self, error: str) -> None:
+        with self._lock:
+            self._paused = True
+            self._restart_at = None
+            self._last_error = error
+            self._mark("error", error, "model_cache_error", error=error)
+        self.log(error, "error")
+
+    def _check_session_cache(self, current_env: Mapping[str, str]) -> None:
+        if self._environment is not None and any(
+            current_env.get(key) != self._launch_env.get(key)
+            for key in (*CACHE_ENV_KEYS, LEGACY_HUB_KEY, WORKER_CACHE_FOLDER, "XDG_CACHE_HOME")
+        ):
+            raise CacheInspectionError("Model folder changed during worker launch; retry.")
 
     def _spawn(self) -> subprocess.Popen[str]:
+        current_env = dict(self._base_env())
+        if self._cpu is not None:
+            # GPU replacements can retain the CPU companion and its loaded cutout model.
+            self._check_session_cache(current_env)
+        self._launch_env = current_env
         return procs.popen_json(
             self._command,
             detached=True,  # Ctrl+C belongs to the parent, which sends "stop".
-            env={**self._base_env(), **CHILD_ENV, SESSION_ENV: self._session},
+            env={**self._launch_env, **CHILD_ENV, SESSION_ENV: self._session},
         )
 
     def reload_environment(self) -> bool:
@@ -860,6 +894,9 @@ class WorkerProxy:
                     self.starts += 1
                 if request is not None:
                     self._send_to(child, "generate-now", **dataclasses.asdict(request))
+        except CacheInspectionError as exc:
+            self._configuration_error(str(exc))
+            return
         except OSError as exc:
             logger.exception("could not start the worker process")
             text = f"could not start the worker process: {exc}"
@@ -938,6 +975,11 @@ class WorkerProxy:
                     if reason not in (None, "fault"):
                         return  # A clean GPU exit needs only the companion's retry policy.
                     # The GPU faulted or crashed before the supervisor tried to fence it.
+        with self._lock:
+            if self._reason == "model_cache_error":
+                if not self._paused:
+                    self._respawn_soon()  # Resume overtook the configuration-error exit.
+                return
         self._after(ended, code, last.current if last else None)
 
     def _companion_failure(self, deadline: float | None = None) -> None:
@@ -1034,6 +1076,8 @@ class WorkerProxy:
                 self._failed_child(
                     message or "GPU fault", job, "the graphics driver reported an error", "gpu"
                 )
+            case "configuration":
+                self._configuration_error(message or "Cannot read model folder")
             case "error" | "crashed":
                 text = message or reason
                 with self._lock:

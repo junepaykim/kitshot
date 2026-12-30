@@ -377,7 +377,14 @@ class Worker:
         check = self._models_ready
         if check is None:
             return ()
-        return tuple(key for key in self.settings.style.active_models() if not check(key))
+        from kitshot.setup.models import CacheInspectionError
+
+        try:
+            return tuple(key for key in self.settings.style.active_models() if not check(key))
+        except CacheInspectionError:
+            raise
+        except Exception as exc:
+            raise CacheInspectionError(str(exc)) from exc
 
     def reference_scale(self, job: Job) -> float | None:
         """The reference strength for a job, judged where the player is now (spec section 5)."""
@@ -521,7 +528,15 @@ class Worker:
                             wait_result(cpu.ticket_released())
                             continue
                         break
-                    if missing := self.missing_models():
+                    try:
+                        missing = self.missing_models()
+                    except OSError as exc:
+                        self.unload()
+                        summary.stopped = (
+                            f"Cannot inspect model cache: {exc}. Check the model folder and retry."
+                        )
+                        break
+                    if missing:
                         self.unload()
                         summary.stopped = (
                             f"Models {', '.join(missing)} are not downloaded yet. "

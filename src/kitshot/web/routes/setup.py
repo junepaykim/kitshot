@@ -39,6 +39,7 @@ from kitshot.setup.models import (
     gigabytes,
     hub_cache_root,
     validate_download_plan,
+    validate_worker_cache_dir,
 )
 from kitshot.web import guide
 from kitshot.web.context import ModelStatusProvider
@@ -164,10 +165,13 @@ def create_router(deps: AppDependencies) -> APIRouter:
         except OSError:
             pass
         cache = HubCache(old)
-        folders = cleanup.model_folders(cache)
-        if not folders:
+        try:
+            folders = cleanup.model_folders(cache)
+            if not folders:
+                return ""
+            size = sum(cleanup.folder_size(f) for f in folders)
+        except OSError:
             return ""
-        size = sum(cleanup.folder_size(f) for f in folders)
         return " " + t("msg.model_folder.old_files", folder=old, size=gigabytes(size))
 
     def use_model_folder(text: str | None, back: str, t: Translator) -> Response:
@@ -276,6 +280,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
 
     def validated(current: Settings, model: str, token: str) -> DownloadPlan:
         provider = ctx.models
+        validate_worker_cache_dir(current.paths.model_cache_dir)
         return validate_download_plan(
             replace(current.style, model=model),
             token,
@@ -503,7 +508,9 @@ def create_router(deps: AppDependencies) -> APIRouter:
                 return _redirect(
                     back, msg=t("msg.models.started", size=gigabytes(plan.snapshot.missing_bytes))
                 )
-            except (OSError, ValueError):
+            except (OSError, SettingsError):
+                return _redirect(back, err=t("worker.reason.model_cache_error"))
+            except ValueError:
                 return _redirect(back, err=t("msg.models.stale"))
 
     def approve_models(
@@ -525,7 +532,9 @@ def create_router(deps: AppDependencies) -> APIRouter:
                     return _redirect("/", err=t("msg.models.stale"))
                 plan = guide.model_plan(deps, current, current.style.model)
                 now = plan.snapshot
-            except (OSError, ValueError):
+            except (OSError, SettingsError):
+                return _redirect("/", err=t("worker.reason.model_cache_error"))
+            except ValueError:
                 return _redirect("/", err=t("msg.models.stale"))
             if not compare_digest(token, plan.token):
                 return _redirect("/", err=t("msg.models.stale"))
@@ -548,6 +557,8 @@ def create_router(deps: AppDependencies) -> APIRouter:
                     plan if isinstance(download, ModelDownload) else now
                 ):
                     return _redirect("/", err=t("msg.models.running"))
+            except (OSError, SettingsError):
+                return _redirect("/", err=t("worker.reason.model_cache_error"))
             except DownloadPlanChanged:
                 return _redirect("/", err=t("msg.models.stale"))
             proposal_generation += 1

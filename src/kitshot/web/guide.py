@@ -35,6 +35,7 @@ from kitshot.setup.models import (
     DownloadPlan,
     DownloadStatus,
     resolve_download_plan,
+    validate_worker_cache_dir,
 )
 from kitshot.web.context import ModelStatusProvider
 from kitshot.web.dependencies import AppDependencies
@@ -50,6 +51,7 @@ def model_plan(deps: AppDependencies, current: Settings, model: str) -> Download
     provider = deps.ctx.models
     if provider is None:
         raise ValueError("model setup unavailable")
+    validate_worker_cache_dir(current.paths.model_cache_dir)
     return resolve_download_plan(
         style,
         model_cache_dir=current.paths.model_cache_dir,
@@ -135,6 +137,8 @@ def model_context(
         and recommendation
         and recommendation.eligible
     )
+    if offer and deps.ctx.inspect_models(current)[1] is not None:
+        offer = False
     download = deps.ctx.download.status() if deps.ctx.download is not None else None
     return {
         "model_cancel_token": getattr(deps, "model_cancel_token", None)
