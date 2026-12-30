@@ -1,8 +1,10 @@
 """W0 freezes the schema shared by fresh databases and upgrades from v18."""
 
+import json
 import sqlite3
+import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Barrier
 
@@ -28,6 +30,7 @@ from fixtures.db.v18 import install_v18, populate_v18
 
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.persistence import club_queries, db
+from kitshot.platform.procs import run_quiet
 
 EXPECTED_USER_VERSION = 43
 
@@ -183,14 +186,47 @@ def test_upgrade_adds_empty_facts_and_preserves_rows(
         assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-@pytest.mark.parametrize("version", [1, 17, EXPECTED_USER_VERSION + 1, EXPECTED_USER_VERSION + 2])
-def test_connect_rejects_unsupported_version(tmp_path: Path, version: int) -> None:
-    path = tmp_path / "unsupported.db"
-    with closing(sqlite3.connect(path)) as existing:
+def _database_files(path: Path) -> dict[str, bytes]:
+    # Snapshot from another process. Closing a raw main-file descriptor in
+    # this process can release SQLite's POSIX locks held by the writer.
+    result = run_quiet(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, pathlib, sys; "
+                "print(json.dumps({p.name: p.read_bytes().hex() "
+                "for p in pathlib.Path(sys.argv[1]).iterdir()}))"
+            ),
+            str(path.parent),
+        ],
+        timeout=10,
+        check=True,
+        capture_output=True,
+    )
+    return {name: bytes.fromhex(value) for name, value in json.loads(result.stdout).items()}
+
+
+@pytest.mark.parametrize("journal", ["delete", "wal"])
+@pytest.mark.parametrize(
+    "version", [0, 1, 17, EXPECTED_USER_VERSION + 1, EXPECTED_USER_VERSION + 2]
+)
+def test_connect_rejects_unsupported_version(tmp_path: Path, version: int, journal: str) -> None:
+    path = tmp_path / "unsupported # space.db"
+    with closing(sqlite3.connect(path, isolation_level=None)) as existing:
+        assert existing.execute(f"PRAGMA journal_mode={journal}").fetchone()[0] == journal
+        existing.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+        existing.execute("INSERT INTO unrelated VALUES (123)")
         existing.execute(f"PRAGMA user_version = {version}")
 
-    with pytest.raises(RuntimeError), closing(db.connect(path)):
+    before = _database_files(path)
+    with pytest.raises(RuntimeError, match="unversioned|older|newer"), closing(db.connect(path)):
         pass
+    assert _database_files(path) == before
+    with closing(sqlite3.connect(path)) as existing:
+        assert existing.execute("PRAGMA journal_mode").fetchone()[0] == journal
+        assert db.schema_version(existing) == version
+        assert existing.execute("SELECT * FROM unrelated").fetchall() == [(123,)]
 
 
 def test_connect_rejects_unversioned_database_with_existing_table(tmp_path: Path) -> None:
@@ -200,6 +236,166 @@ def test_connect_rejects_unversioned_database_with_existing_table(tmp_path: Path
 
     with pytest.raises(RuntimeError), closing(db.connect(path)):
         pass
+
+
+def test_connect_reads_version_committed_in_wal(tmp_path: Path) -> None:
+    path = tmp_path / "wal-version.db"
+    with closing(db.connect(path)) as initial:
+        assert db.schema_version(initial) == EXPECTED_USER_VERSION
+
+    with closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute(f"PRAGMA user_version={EXPECTED_USER_VERSION + 1}")
+        before = _database_files(path)
+        assert int.from_bytes(before[path.name][60:64], "big") == EXPECTED_USER_VERSION
+        with pytest.raises(RuntimeError, match="newer"), closing(db.connect(path)):
+            pass
+        assert _database_files(path) == before
+        writer.execute(f"PRAGMA user_version={EXPECTED_USER_VERSION}")
+        with closing(db.connect(path)) as supported:
+            assert db.schema_version(supported) == EXPECTED_USER_VERSION
+
+
+@pytest.mark.parametrize("version", [0, 17, EXPECTED_USER_VERSION + 1])
+@pytest.mark.parametrize("missing_shm", [False, True])
+def test_refusal_preserves_unprimed_wal_and_sidecars(tmp_path, version, missing_shm):
+    path = tmp_path / "live.db"
+    with closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+        writer.execute("INSERT INTO unrelated VALUES (123)")
+        writer.execute(f"PRAGMA user_version={version}")
+        before = _database_files(path)
+        assert path.name + "-wal" in before
+        assert path.name + "-shm" in before
+        if missing_shm:
+            # Model an interrupted writer with an intact WAL and missing index.
+            # Use an isolated copy so the live writer's SHM is never removed.
+            crash = tmp_path / "crash"
+            crash.mkdir()
+            for name, contents in before.items():
+                if not name.endswith("-shm"):
+                    (crash / name).write_bytes(contents)
+            path = crash / path.name
+            before = _database_files(path)
+        with (
+            pytest.raises(RuntimeError, match="unversioned|older|newer"),
+            closing(db.connect(path)),
+        ):
+            pass
+        assert _database_files(path) == before
+        with closing(sqlite3.connect(path)) as reader:
+            assert db.schema_version(reader) == version
+            assert reader.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            assert reader.execute("SELECT * FROM unrelated").fetchall() == [(123,)]
+
+
+@pytest.mark.parametrize("journal", ["delete", "wal"])
+def test_connect_rechecks_schema_after_waiting_for_migration_lock(tmp_path, monkeypatch, journal):
+    path = tmp_path / "lock-race.db"
+    with closing(sqlite3.connect(path)) as existing:
+        install_v18(existing)
+        assert existing.execute(f"PRAGMA journal_mode={journal}").fetchone()[0] == journal
+
+    actual_lock = db.file_lock
+    after = {}
+
+    @contextmanager
+    def racing_lock(lock_path):
+        with actual_lock(lock_path), closing(sqlite3.connect(path, isolation_level=None)) as writer:
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute(f"PRAGMA user_version={EXPECTED_USER_VERSION + 1}")
+            after.update(_database_files(path))
+            try:
+                yield
+            finally:
+                assert _database_files(path) == after
+
+    monkeypatch.setattr(db, "file_lock", racing_lock)
+    with pytest.raises(RuntimeError, match="newer"), closing(db.connect(path)):
+        pass
+    assert after
+
+
+def test_refusal_preserves_an_existing_sqlite_write_lock(tmp_path):
+    path = tmp_path / "locked.db"
+    with closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        writer.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+        writer.execute("PRAGMA user_version=17")
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.raises(RuntimeError, match="older"):
+            db.connect(path)
+        result = run_quiet(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import sqlite3, sys; "
+                    "conn = sqlite3.connect(sys.argv[1], timeout=0); "
+                    "conn.execute('BEGIN IMMEDIATE')"
+                ),
+                str(path),
+            ],
+            timeout=10,
+            capture_output=True,
+        )
+        assert result.returncode != 0
+        assert b"database is locked" in result.stderr
+        writer.execute("ROLLBACK")
+
+
+def test_supported_wal_version_supersedes_older_main(tmp_path):
+    path = tmp_path / "wal-upgrade.db"
+    with closing(db.connect(path)) as initial:
+        initial.execute("PRAGMA user_version=17")
+    with closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute(f"PRAGMA user_version={EXPECTED_USER_VERSION}")
+        before = _database_files(path)
+        assert int.from_bytes(before[path.name][60:64], "big") == 17
+        with closing(db.connect(path)) as upgraded:
+            assert db.schema_version(upgraded) == EXPECTED_USER_VERSION
+
+
+@pytest.mark.parametrize("damage", ["truncated", "checksum"])
+def test_refusal_ignores_invalid_wal_tail(tmp_path, damage):
+    source = tmp_path / "source"
+    source.mkdir()
+    path = source / "database.db"
+    with closing(db.connect(path)):
+        pass
+    with closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("PRAGMA user_version=17")
+        writer.execute(f"PRAGMA user_version={EXPECTED_USER_VERSION + 1}")
+        snapshot = _database_files(path)
+
+    crash = tmp_path / "crash"
+    crash.mkdir()
+    path = crash / path.name
+    path.write_bytes(snapshot[path.name])
+    wal = snapshot[path.name + "-wal"]
+    if damage == "truncated":
+        wal = wal[:-1]
+    else:
+        wal = wal[:-1] + bytes([wal[-1] ^ 1])
+    (crash / (path.name + "-wal")).write_bytes(wal)
+    before = _database_files(path)
+    with pytest.raises(RuntimeError, match="older"):
+        db.connect(path)
+    assert _database_files(path) == before
+    with closing(sqlite3.connect(path)) as reader:
+        assert db.schema_version(reader) == 17
+
+
+def test_connect_does_not_replace_invalid_file(tmp_path: Path) -> None:
+    path = tmp_path / "invalid.db"
+    path.write_bytes(b"synthetic invalid SQLite data")
+    before = _database_files(path)
+    with pytest.raises(sqlite3.DatabaseError), closing(db.connect(path)):
+        pass
+    assert _database_files(path) == before
 
 
 def test_v20_upgrade_preserves_existing_rows(tmp_path: Path) -> None:
