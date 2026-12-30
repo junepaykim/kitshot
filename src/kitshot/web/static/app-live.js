@@ -367,6 +367,7 @@ const kitshotLive = (() => {
     }
     if (name === "status") {
       if (String(data.career ?? "") !== document.body.dataset.viewCareer) {
+        try { sessionStorage.removeItem("kitshot.gallery.picks"); } catch { /* Storage unavailable. */ }
         reload();
         return;
       }

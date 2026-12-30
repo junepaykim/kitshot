@@ -109,8 +109,7 @@
   img.addEventListener("load", loaded);
   img.addEventListener("error", loaded);
 
-  document.addEventListener("click", (e) => {
-    const link = e.target.closest("a[data-lightbox]");
+  function openLink(e, link = e.target.closest("a[data-lightbox]")) {
     if (!link || e.defaultPrevented || e.button !== 0) return;
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;  // a new tab or window, as asked
     e.preventDefault();
@@ -124,6 +123,12 @@
     opener = link;
     show(Math.max(0, items.findIndex((a) => a.href === link.href)));
     if (!box.open) box.showModal();
+  }
+  document.addEventListener("click", openLink);
+  document.addEventListener("dblclick", (e) => {
+    const card = e.target.closest(".gallery-selecting .thumb-card:has(.gallery-tick)");
+    if (card && !e.target.closest(".gallery-tick, .thumb-acts"))
+      openLink(e, card.querySelector("a[data-lightbox]"));
   });
 
   box.addEventListener("close", () => {

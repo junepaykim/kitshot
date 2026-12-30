@@ -10,14 +10,21 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from kitshot.core.settings_values import Settings
 from kitshot.persistence.jobs import load_career
 from kitshot.pipeline import manual
 from kitshot.pipeline.publish import FolderNotSetError, PublishConflictError, PublishError
 from kitshot.web import filters, live, queries, thumbnail_identity
+from kitshot.web.actions import run_bulk
 from kitshot.web.dependencies import AppDependencies, form_career
 from kitshot.web.filters import GalleryFilter
 from kitshot.web.forms import form_of
-from kitshot.web.messages import manual_error_text, removal_summary
+from kitshot.web.messages import (
+    manual_error_text,
+    manual_summary,
+    removal_summary,
+    removal_undo_summary,
+)
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, _safe_next, wants_json
 
@@ -69,8 +76,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         """The wall without the page around it, for live updates."""
         return presentation.fragment(request, "_gallery.html", conn, **wall(request, conn))
 
-    @router.post("/gallery/remove")
-    async def gallery_remove(request: Request) -> Response:
+    async def gallery_action(request: Request, action: str) -> Response:
         form = await form_of(request)
         t = await run_in_threadpool(deps.translator, request)
         target = str(form.get("next") or "")
@@ -86,60 +92,174 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             return _redirect(back, err=message)
 
         values = form.getlist("uid")
-        if not values:
-            return error(t("msg.player.tick_first"), 400)
-        if len(values) > queries.GALLERY_PER_PAGE or any(
-            not isinstance(raw, str)
-            or not raw.isascii()
-            or not raw.isdecimal()
-            or len(raw) > 10
-            or not 1 <= int(raw) <= 0xFFFFFFFF
-            for raw in values
-        ):
-            return error(t("msg.player.bad_id"), 400)
-        uids = [int(raw) for raw in values]
+        uids = []
+        undo_token = form.get("undo_token")
+        if action == "undo":
+            if not isinstance(undo_token, str) or len(undo_token) != 43:
+                return error(t("gallery.undo_invalid"), 409)
+        else:
+            if not values:
+                return error(t("msg.player.tick_first"), 400)
+            if any(
+                not isinstance(raw, str)
+                or not raw.isascii()
+                or not raw.isdecimal()
+                or len(raw) > 10
+                or not 1 <= int(raw) <= 0xFFFFFFFF
+                for raw in values
+            ):
+                return error(t("msg.player.bad_id"), 400)
+            uids = list(dict.fromkeys(int(raw) for raw in values))
+            if len(values) - len(uids) >= queries.GALLERY_PER_PAGE:
+                return error(t("msg.player.bad_id"), 400)
 
-        def run() -> manual.RemovalResult:
+        def run() -> dict[str, Any]:
             conn = deps.connect()
             try:
                 career = form_career(conn, form.get("career_id"), t)
                 settings = deps.settings_now(conn)
-                return manual.remove_pictures(
-                    conn,
-                    career.id,
-                    career.key,
-                    uids,
-                    settings,
-                    active_only=True,
-                    read_settings=partial(deps.settings_now, conn),
+                fresh = partial(deps.settings_now, conn)
+                if action == "undo":
+                    result = manual.restore_removed_pictures(
+                        conn,
+                        career.id,
+                        career.key,
+                        undo_token,
+                        settings,
+                        active_only=True,
+                        undo_store=deps.removal_undo,
+                        read_settings=fresh,
+                    )
+                    done = len(result.restored)
+                    skipped = len(result.skipped)
+                    return {
+                        "done": done,
+                        "restored": done,
+                        "skipped": skipped,
+                        "message": removal_undo_summary(result, t),
+                    }
+                if action == "remove":
+                    removal = manual.remove_pictures(
+                        conn,
+                        career.id,
+                        career.key,
+                        uids,
+                        settings,
+                        active_only=True,
+                        undo_store=deps.removal_undo,
+                        read_settings=fresh,
+                    )
+                    message, skipped_items = removal_summary(removal, t)
+                    return {
+                        "message": message,
+                        "done": len(removal.removed),
+                        "removed": len(removal.removed),
+                        "skipped": len(skipped_items),
+                        "skipped_items": skipped_items,
+                        "undo_token": removal.undo_token,
+                    }
+
+                def selection(uid: int) -> sqlite3.Row | None:
+                    return conn.execute(
+                        "SELECT i.id AS image_id, custom.unique_id AS custom_id FROM players p"
+                        " LEFT JOIN images i ON i.career_id=p.career_id"
+                        " AND i.unique_id=p.unique_id AND i.is_current=1"
+                        " LEFT JOIN custom_portraits custom ON custom.career_id=p.career_id"
+                        " AND custom.unique_id=p.unique_id"
+                        " WHERE p.career_id=? AND p.unique_id=?",
+                        (career.id, uid),
+                    ).fetchone()
+
+                # Gallery actions apply to current AI pictures, including stale cross-page picks.
+                eligible = []
+                stale = []
+                for uid in uids:
+                    row = selection(uid)
+                    if row is not None and row["custom_id"] is not None:
+                        stale.append((uid, manual.REFUSALS["custom_portrait"]))
+                    elif row is None or row["image_id"] is None:
+                        stale.append((uid, manual.REFUSALS["no_picture"]))
+                    else:
+                        eligible.append(uid)
+
+                def checked_settings(own: sqlite3.Connection) -> Settings:
+                    # run_bulk reads settings inside its active-career write transaction.
+                    # Reroll normally supports people without a picture; a Gallery pick must
+                    # still have a current portrait before queuing it. The pipeline refuses
+                    # custom portraits that appeared after the first read.
+                    for uid in eligible:
+                        row = selection(uid)
+                        if row is None or (row["custom_id"] is None and row["image_id"] is None):
+                            raise manual.ManualError(
+                                "The selected portrait changed", "picture_changed"
+                            )
+                    return deps.settings_now(own)
+
+                result, message = run_bulk(
+                    conn, career.id, eligible, settings, action, checked_settings, t
                 )
+                if stale:
+                    result.skipped.extend(stale)
+                    message = t(
+                        "msg.bulk.new_picture" if action == "new-picture" else "msg.bulk.new_face",
+                        summary=manual_summary(result, t),
+                    )
+                return {
+                    "message": message,
+                    "done": len(result.queued),
+                    "skipped": len(result.skipped),
+                }
             finally:
                 conn.close()
 
         try:
             result = await run_in_threadpool(run)
         except manual.ManualError as exc:
-            return error(manual_error_text(exc, t), 409)
+            message = (
+                t("gallery.undo_invalid")
+                if exc.code == "invalid_undo"
+                else manual_error_text(exc, t)
+            )
+            return error(message, 409)
         except HTTPException as exc:
             return error(str(exc.detail), exc.status_code)
         except FolderNotSetError:
+            if action == "undo":
+                deps.wake()
+                return error(t("gallery.undo_failed"), 409)
             return error(t("problem.do.folder"), 409)
         except PublishConflictError:
+            if action == "undo":
+                deps.wake()
+                return error(t("gallery.undo_failed"), 409)
             return error(t("gallery.remove_conflict"), 409)
         except (PublishError, OSError, sqlite3.Error):
-            return error(t("gallery.remove_failed"), 500)
-        deps.wake()
-        message, skipped = removal_summary(result, t)
-        if is_json:
-            return JSONResponse(
-                {
-                    "ok": True,
-                    "message": message,
-                    "removed": len(result.removed),
-                    "skipped": len(skipped),
-                    "skipped_items": skipped,
-                }
+            if action == "undo":
+                deps.wake()
+                return error(t("gallery.undo_failed"), 500)
+            message = (
+                t("gallery.remove_failed") if action == "remove" else t("gallery.queue_failed")
             )
-        return _redirect(back, msg=message)
+            return error(message, 500)
+        deps.wake()
+        if is_json:
+            return JSONResponse({"ok": True, **result})
+        return _redirect(back, msg=result["message"])
+
+    @router.post("/gallery/remove")
+    async def gallery_remove(request: Request) -> Response:
+        return await gallery_action(request, "remove")
+
+    @router.post("/gallery/new-picture")
+    async def gallery_new_picture(request: Request) -> Response:
+        return await gallery_action(request, "new-picture")
+
+    @router.post("/gallery/new-face")
+    async def gallery_new_face(request: Request) -> Response:
+        return await gallery_action(request, "new-face")
+
+    @router.post("/gallery/undo")
+    async def gallery_undo(request: Request) -> Response:
+        return await gallery_action(request, "undo")
 
     return router

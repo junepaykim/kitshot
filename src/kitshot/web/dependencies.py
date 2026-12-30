@@ -20,7 +20,7 @@ from kitshot.i18n import Translator, negotiate
 from kitshot.persistence import db
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import load_settings, load_settings_values, picture_background
-from kitshot.pipeline.manual import CareerChanged
+from kitshot.pipeline.manual import CareerChanged, RemovalUndoStore
 from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.runtime.update_service import offer_state
 from kitshot.setup.hardware import Hardware
@@ -107,6 +107,7 @@ class AppDependencies:
     def __init__(self, ctx: AppContext) -> None:
         self.ctx = ctx
         self.dashboard_roster = DashboardRosterCache()
+        self.removal_undo = RemovalUndoStore()
         self.thumbnail_namespace = uuid4().hex
         self.portrait_plugin_root: str | None = None
         self.data_dir = load_settings(defaults_path=ctx.defaults_path).paths.data_dir

@@ -20,14 +20,23 @@
     <span data-gallery-count role="status"></span>
     <button type="button" data-gallery-clear>{{ t("players.bulk.clear_selection") }}</button>
     <button type="button" data-gallery-cancel>{{ t("dash.queue.cancel") }}</button>
+    <button type="submit" formaction="/gallery/new-picture" data-gallery-redraw disabled>{{ t("players.redraw") }}</button>
+    <button type="submit" formaction="/gallery/new-face" data-gallery-face disabled>{{ t("player.new_face") }}</button>
     <button type="submit" class="danger" data-gallery-remove disabled>{{ t("player.remove") }}</button>
   </div>
   {% if career %}
   <noscript><label><input type="checkbox" required> {{ t("gallery.remove_ack") }}</label>
-    <button class="danger">{{ t("player.remove") }}</button></noscript>
+    <button class="danger">{{ t("player.remove") }}</button>
+    <button formaction="/gallery/new-picture" formnovalidate>{{ t("players.redraw") }}</button>
+    <button formaction="/gallery/new-face" formnovalidate>{{ t("player.new_face") }}</button></noscript>
   {% endif %}
 </form>
 <p id="gallery-feedback" role="status" hidden></p>
+<div id="gallery-undo" class="flash ok" hidden>
+  <span role="status">{{ t("gallery.undo_available") }}</span>
+  <button type="button" data-gallery-undo>{{ t("gallery.undo") }}</button>
+  <button type="button" data-gallery-dismiss>{{ t("common.close") }}</button>
+</div>
 <button type="button" id="gallery-select" aria-pressed="false" aria-controls="gallery-remove wall" hidden>{{ t("gallery.select") }}</button>
 <div id="wall" data-gallery-viewport data-refresh="/gallery/part{{ '?' ~ f.query() if f.query() }}" data-topic="pictures" data-rev="{{ rev }}" data-portrait-instance="{{ portrait_instance }}">{% include "_gallery.html" %}</div>
 {% endblock %}

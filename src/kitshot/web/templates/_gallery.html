@@ -11,7 +11,7 @@
     {% for r in rows %}
     {% if r.digest %}
     {% set photo = "/custom-portraits/" ~ r.unique_id ~ "/image?career_id=" ~ career.id %}
-    <div class="thumb-card" data-id="custom-{{ r.unique_id }}-{{ r.digest }}">
+    <div class="thumb-card" data-id="custom-{{ r.unique_id }}-{{ r.digest }}" data-gallery-custom-uid="{{ r.unique_id }}">
       <div class="thumb-frame"><a class="thumb-pic" href="{{ photo }}" aria-label="{{ r.name or r.unique_id }}" data-lightbox="wall" data-caption="{{ r.name or r.unique_id }} · {{ t('custom.badge') }}"{% if r.name %} data-player="/players/{{ r.unique_id }}"{% endif %}>{{ thumbnail(photo ~ "&size=192", r.name or r.unique_id) }}</a></div>
       {% if r.name %}<a class="thumb-name" href="/players/{{ r.unique_id }}">{{ r.name }}</a>{% else %}<span class="thumb-name">{{ r.unique_id }}</span>{% endif %}
       {% if r.club %}<span class="thumb-club muted small">{{ r.club }}</span>{% endif %}
