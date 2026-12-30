@@ -61,7 +61,7 @@ from kitshot.core.shoot import (
     shot_crop,
     studio_shot,
 )
-from kitshot.core.style import portrait_prompt, shoot_hair
+from kitshot.core.style import kit_for_model, portrait_prompt, shoot_hair
 from kitshot.core.swatch import skin_presentation, skin_shade
 from kitshot.core.traits import (
     EXPRESSION_V2,
@@ -443,7 +443,7 @@ def _studio_wear(
             home, career.key, job.unique_id, job.age, model_key=model_key, female=female
         )
     else:
-        text = manager_prompt.resolve_outfit(studio.outfit_prompt, home)
+        text = manager_prompt.resolve_outfit(studio.outfit_prompt, home, model_key=model_key)
     wear = Outfit(
         role="manager",
         look="custom" if text else "unspecified",
@@ -478,7 +478,7 @@ def _studio_setup(
     home, source = kit
     wear = _studio_wear(
         studio,
-        manager_prompt.NEUTRAL_KIT if source == "fallback" else home,
+        manager_prompt.NEUTRAL_KIT if source == "fallback" else kit_for_model(home, model_key),
         career,
         job,
         model_key=model_key,
@@ -552,6 +552,8 @@ def setup_portrait(
         outfit_home, source = (
             (None, "fallback") if agent else kits.kit_for(job.target_club_id, False)
         )
+        if outfit_home is not None:
+            outfit_home = kit_for_model(outfit_home, model_key)
         manager = job.staff and is_first_team_manager(job.staff_job)
         outfit_args = (
             outfit_home,
@@ -596,9 +598,11 @@ def setup_portrait(
         backdrop = pick_backdrop(sheet.base_seed, version, avoid, media=media, agent=agent)
         return Setup(outfit, pose, backdrop, source, shot, requested_prop=requested_prop)
     kit, source = kits.kit_for(job.target_club_id, job.goalkeeper)
-    home: Kit = kit
+    kit = kit_for_model(kit, model_key)
+    home = kit
     if job.goalkeeper:
         home, _ = kits.kit_for(job.target_club_id, False)
+        home = kit_for_model(home, model_key)
     hair_colour = shoot_hair(sheet, man, job.age)
     shoot = shoot_for(
         kit,

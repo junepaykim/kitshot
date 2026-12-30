@@ -621,7 +621,7 @@ class GameShirt:
 
 
 SHIRT_STYLES: dict[int, tuple[str, tuple[int, ...]]] = {
-    # style: (pattern, the colour slots after the body). For "plain" the slot is the collar.
+    # style: (pattern, the colour slots after the body). For "plain" retain the legacy trim slot.
     # Checked against the clubs that wear each one (research.md, "FM27's kits").
     1: ("plain", (1,)),
     10: ("plain", (1,)),  # side panels: the colour on the edges only
@@ -655,6 +655,20 @@ SHIRT_STYLES: dict[int, tuple[str, tuple[int, ...]]] = {
     45: ("cross", (1,)),
     # Wide central panel
     16: ("centre-stripe", (1,)),
+    # Offset single panels
+    17: ("centre-stripe", (1,)),
+    18: ("centre-stripe", (1,)),
+    # Single contrasting raglan sleeve
+    26: ("sleeves", (1,)),
+    27: ("sleeves", (1,)),
+    # Shoulder yokes, chest chevrons and lower bands use the legacy band vocabulary.
+    34: ("band", (1,)),
+    40: ("band", (1, 3)),
+    50: ("band", (1, 3)),
+    52: ("band", (1, 3)),
+    54: ("band", (1, 3)),
+    42: ("stripes", (1, 3)),  # flanking side stripes and split sleeves
+    55: ("pinstripes", (1,)),  # paired vertical pinstripes
     # Horizontal or diagonal halves
     19: ("two-tone", (1,)),
     28: ("two-tone", (1,)),
@@ -678,6 +692,40 @@ SHIRT_STYLES: dict[int, tuple[str, tuple[int, ...]]] = {
 }
 """FM27's shirt styles whose look is known. Any other style is drawn as its body colour and
 slot 1 without a layout ("mixed"), as the kit catalog's estimates are."""
+
+
+PLAIN_ACCENT_PLACEMENTS: dict[int, str] = {
+    1: "subtle trim details",
+    10: "side panels",
+    25: "thin shoulder stripes",
+    35: "V-insert below the neck",
+    36: "shoulder-seam piping",
+}
+"""Slot 1 accent geometry for enriched prompts on the legacy plain templates."""
+
+
+def game_plain_accent(shirt: GameShirt) -> tuple[str, str] | None:
+    """The visible slot 1 accent's placement and fine shade on a plain template."""
+    placement = PLAIN_ACCENT_PLACEMENTS.get(shirt.style)
+    if placement is None:
+        return None
+    accent, body, _ = shirt.colours
+    shade = fine_shade_name(accent, colour_name(accent))
+    if shade == fine_shade_name(body, colour_name(body)):
+        return None
+    return placement, shade
+
+
+def game_collar_slot(shirt: GameShirt) -> int | None:
+    """The enriched collar colour slot, or None when all slots belong to the pattern."""
+    _, slots = SHIRT_STYLES.get(shirt.style, ("mixed", (1,)))
+    if 3 in slots:
+        return None
+    if shirt.style in (10, 36):
+        return 2
+    if shirt.style in (1, 25) and shirt.colours[2] == shirt.colours[1]:
+        return 1
+    return 3
 
 
 def game_home_kit(shirt: GameShirt) -> Kit:
@@ -707,8 +755,8 @@ def game_kits(home: GameShirt, keeper: GameShirt | None) -> ClubKits:
     kit = game_home_kit(home)
     if keeper is not None:
         gk = colour_name(keeper.colours[1])
-    elif home.style in (22, 23, 31, 32, 33, 39):
-        # Before 1.3 these templates used only the body and slot 1. A new
+    elif home.style in (22, 23, 31, 32, 33, 39, 40, 42, 50, 52, 54):
+        # Before their expanded mappings these templates used only the body and slot 1. A new
         # third colour must not invalidate the inferred goalkeeper portrait.
         gk = keeper_colour(game_home_kit(GameShirt(0, home.colours)))
     else:

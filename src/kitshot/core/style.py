@@ -2,20 +2,60 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING
 
 from kitshot.core import woman_photo, zimage_prompt
 from kitshot.core.body import DEFAULT_BODY, BodyThresholds
+from kitshot.core.kit_values import GameShirt, Kit, game_home_kit
 from kitshot.core.man_prompt import anime_prompt, photo_prompt
 from kitshot.core.man_traits import HAIR_STYLE, ManSheet, drawn
 from kitshot.core.prompt import Prompt, Wear, build_prompt
 from kitshot.core.settings_values import IMAGE_MODELS, MAN, WOMAN, ImageModel
-from kitshot.core.shoot import Backdrop, Pose, ResolvedShot
+from kitshot.core.shoot import Backdrop, KitLook, Pose, ResolvedShot
 from kitshot.core.traits import CharacterSheet
+from kitshot.core.wardrobe import LOOKS, Outfit, dress
 
 if TYPE_CHECKING:
     from kitshot.core.settings_values import MyClubSettings
+
+
+def kit_for_model(kit: Kit, model: str | ImageModel) -> Kit:
+    """Keep the original two-slot home colours for legacy selection, ranking and prompts.
+
+    Only Z-Image uses the expanded templates. The kit table retains the full design
+    for signatures, including when a legacy model draws the portrait.
+    """
+    shirt = kit.game_shirt
+    if (
+        model != "zimage_turbo"
+        and model is not IMAGE_MODELS["zimage_turbo"]
+        and not kit.goalkeeper
+        and shirt is not None
+        and shirt.style in (17, 18, 26, 27, 34, 40, 42, 50, 52, 54, 55)
+    ):
+        return game_home_kit(GameShirt(0, shirt.colours))
+    return kit
+
+
+def _legacy_wear(wear: Wear, model: ImageModel) -> Wear:
+    """Also support callers that supply an already dressed look directly."""
+    if isinstance(wear, Outfit):
+        if wear.home is None or wear.custom or wear.look not in LOOKS:
+            return wear
+        home = kit_for_model(wear.home, model)
+        if home is wear.home:
+            return wear
+        # Tags read the prebuilt words, while sentences use the home kit.
+        dressed = dress(
+            home, wear.role, wear.look, wear.prop, wear.tone, press_pass=wear.press_pass
+        )
+        return replace(wear, home=home, text=dressed.text, rank=dressed.rank)
+    if isinstance(wear, KitLook):
+        kit = kit_for_model(wear.kit, model)
+        return wear if kit is wear.kit else replace(wear, kit=kit)
+    return kit_for_model(wear, model)
 
 
 def portrait_prompt(
@@ -64,6 +104,7 @@ def portrait_prompt(
             body=body,
             resolved_appearance=resolved_appearance,
         )
+    wear = _legacy_wear(wear, spec)
     if gender == MAN:
         if man is None:
             raise ValueError("a picture of a man needs his sheet")

@@ -4,6 +4,7 @@ import pytest
 
 from kitshot.core import man_prompt, manager_prompt, prompt, woman_photo
 from kitshot.core.face_structure import realism_structure_sentence, resolve_face_realism
+from kitshot.core.kit_values import GameShirt, game_home_kit
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.manager_studio import (
     BUILTIN_PRESETS,
@@ -186,6 +187,26 @@ def test_manager_outfit_uses_club_trim_or_secondary_and_a_neutral_fallback():
     assert (
         resolve_outfit(template, NEUTRAL_KIT) == "navy blue jacket, navy blue shirt, navy blue tie"
     )
+
+
+@pytest.mark.parametrize("model", ["realvis", "animagine", "zimage_turbo"])
+def test_studio_automatic_and_preset_colours_follow_the_staff_model(model):
+    # Slot 1 reads as the white body. Only the enriched shirt exposes slot 3 to the tie.
+    colours = ((245, 245, 245), (255, 255, 255), (200, 16, 46))
+    home = game_home_kit(GameShirt(40, colours))
+    suit = next(p.prompt for p in BUILTIN_PRESETS if p.id == "suit")
+    enriched = model == "zimage_turbo"
+    assert manager_prompt.resolve_outfit(suit, home, model_key=model).endswith(
+        "a red tie" if enriched else "a white tie"
+    )
+    custom = "a green jacket with silver buttons"
+    assert manager_prompt.resolve_outfit(custom, home, model_key=model) == custom
+    text, outfit = manager_prompt.automatic_outfit(
+        home, "club", 7, 45, model_key=model, female=False
+    )
+    assert outfit.look == "suit and tie"
+    assert ("crimson silk necktie" if enriched else "navy blue tie") in text
+    assert outfit.rank_tags()["club colour"] == {"red necktie" if enriched else "blue necktie"}
 
 
 @pytest.mark.parametrize("gender", ["man", "woman"])

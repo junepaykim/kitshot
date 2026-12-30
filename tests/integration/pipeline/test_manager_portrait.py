@@ -11,7 +11,7 @@ from PIL import Image
 from support.portrait_fixtures import insert_portrait
 
 from kitshot.core.job_records import Job, JobFilter
-from kitshot.core.kit_values import ClubKits, Kit, KitTable
+from kitshot.core.kit_values import ClubKits, GameShirt, Kit, KitTable, game_kits
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.settings_values import IMAGE_MODELS
 from kitshot.core.traits import sample_sheet
@@ -728,6 +728,42 @@ def test_studio_preview_and_queued_prompt_use_the_effective_staff_model(
     assert conn.total_changes == changes
     factory.assert_not_called()
     tagger_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("model", ["realvis", "animagine", "zimage_turbo"])
+def test_studio_draw_records_resolved_preset_and_full_game_signature(conn, world, model):
+    career, settings = world
+    players = "realvis" if model == "zimage_turbo" else "zimage_turbo"
+    settings = replace(settings, style=replace(settings.style, model=players, staff_model=model))
+    colours = ((245, 245, 245), (255, 255, 255), (200, 16, 46))
+    club = game_kits(GameShirt(42, colours), None)
+    kits = KitTable({}, club, game={MY_CLUB: club})
+    studio = StudioSettings("woman", "a silver coat with {accent} trim")
+    preview = studio_preview(conn, career, UID, studio, settings, kit=kits.kit_for(MY_CLUB, False))
+    accent = "red" if model == "zimage_turbo" else "white"
+    assert preview.outfit_prompt == f"a silver coat with {accent} trim"
+    assert preview.outfit_prompt in preview.prompt.positive
+    assert preview.setup.wear.rank_tags() == {}
+    manager.draw_drafts(conn, career.id, UID, studio, 2, settings)
+    worker = Worker(
+        conn,
+        settings,
+        kits,
+        career,
+        renderer_factory=FakeRenderer,
+        tagger_factory=FakeTagger,
+        fm_check=lambda: False,
+    )
+    queued = worker.preview(JobFilter(), 1)[0]
+    assert queued.prompt == preview.prompt
+    result = worker.run_job(queued.job)
+    assert result.held
+    record = json.loads(
+        conn.execute("SELECT render FROM images WHERE id=?", (result.image_id,)).fetchone()[0]
+    )
+    assert record["kit_source"] == "game"
+    assert record["kit_signature"] == "home|white+red|stripes|trim=|shorts="
+    assert record["outfit_prompt"] == record["effective"]["outfit_prompt"] == preview.outfit_prompt
 
 
 @pytest.mark.parametrize(
