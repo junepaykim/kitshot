@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 
 from kitshot.core.age import WORDINGS
-from kitshot.core.kit_values import BAG_PROPS, CROPS
+from kitshot.core.kit_values import BAG_PROPS, CROPS, Kit
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.prompt import (
     CONTENT_NEGATIVE,
@@ -46,7 +46,7 @@ from kitshot.core.wardrobe import (
     staff_shot_for,
     track_jacket_words,
 )
-from kitshot.datasource.kits import Kit, load_kits
+from kitshot.datasource.kits import load_kits
 from kitshot.render.quality_checks import expectation
 
 COLCHESTER = Kit(shirt=("blue", "white"), pattern="stripes", shorts="blue")

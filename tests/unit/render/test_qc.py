@@ -9,10 +9,10 @@ from fakes import BACKDROPS, backdrop
 from fakes import figure as figure_on
 from PIL import Image, ImageDraw
 
+from kitshot.core.kit_values import Kit
 from kitshot.core.man_traits import GREY_AFTER_YEARS, ManSheet, ManSheetV2, sample_man_sheet
 from kitshot.core.shoot import ResolvedShot
 from kitshot.core.traits import CharacterSheet, CharacterSheetV2, sample_sheet
-from kitshot.datasource.kits import Kit
 from kitshot.persistence.settings import MyClubSettings
 from kitshot.render import quality_checks as qc
 from kitshot.render.quality_checks import (

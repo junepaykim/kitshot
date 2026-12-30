@@ -673,12 +673,8 @@ def unknown_build_note(build: str, reader: str) -> str:
 
 
 def is_unknown_build_warning(category: type[Warning], fmsave: Any) -> bool:
-    """Whether a caught warning is fmsave's notice that the build is unverified. Matched by
-    class, or by name for a version that does not export the class."""
-    known = getattr(fmsave, "UnknownBuildWarning", None)
-    if isinstance(known, type) and issubclass(category, known):
-        return True
-    return any(c.__name__ == "UnknownBuildWarning" for c in category.__mro__)
+    """Whether a caught warning is the pinned reader's unverified-build notice."""
+    return issubclass(category, fmsave.UnknownBuildWarning)
 
 
 @dataclass(frozen=True)

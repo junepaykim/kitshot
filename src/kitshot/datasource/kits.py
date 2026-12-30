@@ -27,22 +27,15 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from kitshot.core.kit_values import (  # noqa: F401 - compatibility exports
-    COLOURS,
-    KEEPER_COLOURS,
-    PATTERNS,
+from kitshot.core.kit_values import (
     ClubKits,
-    Colour,
     Kit,
     KitError,
     KitSource,
     KitTable,
     _colour,
     estimated_kits,
-    families,
     game_kits,
-    keeper_colour,
-    parse_kit,
     parse_kits,
 )
 from kitshot.datasource.custom_kits import custom_club_kit, custom_stamp, load_custom_kits

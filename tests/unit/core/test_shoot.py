@@ -15,6 +15,7 @@ import pytest
 
 from kitshot.core import man_prompt, woman_photo
 from kitshot.core.age import WORDINGS
+from kitshot.core.kit_values import COLOURS, Kit
 from kitshot.core.man_traits import HAIR_COLOUR as MAN_HAIR_COLOUR
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.prompt import CONTENT_NEGATIVE, CONTENT_POSITIVE, QUALITY, build_prompt
@@ -50,7 +51,6 @@ from kitshot.core.shoot import (
 from kitshot.core.swatch import _FREE_BANK, STYLIZED_SWATCHES, swatch_by_id
 from kitshot.core.traits import HAIR_COLOUR, CharacterSheet, CharacterSheetV2, sample_sheet
 from kitshot.core.wardrobe import dress, staff_shot_for
-from kitshot.datasource.kits import COLOURS, Kit
 
 COLCHESTER = Kit(shirt=("blue", "white"), pattern="stripes", shorts="blue")
 KEEPER = Kit(shirt=("yellow",), goalkeeper=True)

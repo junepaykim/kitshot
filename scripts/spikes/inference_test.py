@@ -51,9 +51,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kitshot.core.kit_values import Kit
 from kitshot.core.prompt import Prompt, build_prompt
 from kitshot.core.traits import pick_pose, picture_seed, sample_sheet
-from kitshot.datasource.kits import Kit, load_kits
+from kitshot.datasource.kits import load_kits
 from kitshot.persistence.settings import load_settings
 from kitshot.render import quality_checks as qc
 from kitshot.render.gpu import prepare_environment

@@ -1,7 +1,7 @@
 """Make the bundled kit catalog, src/kitshot/data/kit_catalog.json, from a kit colour probe
 report (scripts/spikes/kit_colour_probe.py --all-home).
 
-Keeps only what `kits.estimated_kits` reads, as the worker would read the report: each club's
+Keeps only what `kit_values.estimated_kits` reads, as the worker would read the report: each club's
 one or two home-shirt colour names, plus the FM27 catalog hash, the probe version and when
 the probe ran. No measured colours, texture names, GUIDs, bundle names or images: only our
 own estimates leave this PC (decisions.md, 2026-11-13).
@@ -20,10 +20,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from kitshot.core.kit_values import KitError
 from kitshot.datasource.kits import (
     BUNDLE_FORMAT,
     CATALOG_REPORT,
-    KitError,
     catalog_kit,
     parse_bundle,
     report_made,

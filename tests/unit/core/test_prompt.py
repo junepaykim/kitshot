@@ -8,6 +8,7 @@ import pytest
 
 from kitshot.core.age import WORDINGS
 from kitshot.core.face_structure import resolve_face_realism
+from kitshot.core.kit_values import Kit
 from kitshot.core.man_prompt import PHOTO_CONTENT_NEGATIVE, photo_prompt
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.prompt import (
@@ -24,7 +25,6 @@ from kitshot.core.shoot import KitLook, ResolvedShot
 from kitshot.core.swatch import skin_presentation, swatch_by_id
 from kitshot.core.traits import POSE, CharacterSheet, eyes_drawn_round, sample_sheet
 from kitshot.core.wardrobe import dress
-from kitshot.datasource.kits import Kit
 from kitshot.persistence.settings import MyClubSettings
 
 SHEET = CharacterSheet(
