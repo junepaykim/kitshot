@@ -1,0 +1,377 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageChops, ImageDraw
+
+from kitshot.core.kit_values import GameShirt, PackShirt, colour_name
+from kitshot.datasource.kit_pack_reader import (
+    EXTRACTOR_VERSION,
+    MAX_PNG_BYTES,
+    decode_pack_shirt,
+    encode_pack_shirt,
+    extract_pack_shirt,
+)
+from kitshot.datasource.kit_packs import load_pack_shirts
+
+RED = (205, 25, 30)
+BLUE = (25, 60, 200)
+WHITE = (245, 245, 245)
+
+
+def _shirt(
+    pattern: str, collar: str = "round", *, clutter: bool = False, shaded: bool = False
+) -> Image.Image:
+    size = (128, 128)
+    alpha = Image.new("L", size)
+    draw = ImageDraw.Draw(alpha)
+    draw.polygon(
+        [
+            (45, 0),
+            (83, 0),
+            (110, 12),
+            (127, 47),
+            (105, 60),
+            (99, 47),
+            (99, 127),
+            (29, 127),
+            (29, 47),
+            (22, 60),
+            (0, 47),
+            (17, 12),
+        ],
+        fill=255,
+    )
+    if collar == "v":
+        draw.polygon([(48, 0), (80, 0), (64, 22)], fill=0)
+    else:
+        draw.ellipse((48, -13, 80, 18), fill=0)
+    fabric = Image.new("RGB", size, RED)
+    draw = ImageDraw.Draw(fabric)
+    if pattern in ("stripes", "pinstripes"):
+        width = 3 if pattern == "pinstripes" else 9
+        for x in (35, 54, 73, 92):
+            draw.rectangle((x, 25, x + width - 1, 127), fill=BLUE)
+    elif pattern in ("hoops", "thin-hoops"):
+        width = 4 if pattern == "thin-hoops" else 11
+        for y in (39, 61, 83, 105):
+            draw.rectangle((29, y, 99, y + width - 1), fill=BLUE)
+    elif pattern == "centre-stripe":
+        draw.rectangle((55, 24, 73, 127), fill=BLUE)
+    elif pattern == "band":
+        draw.rectangle((29, 59, 99, 78), fill=BLUE)
+    elif pattern == "sash":
+        draw.line((21, 20, 106, 125), fill=BLUE, width=15)
+    elif pattern == "chevron":
+        draw.line((29, 45, 64, 81, 99, 45), fill=BLUE, width=12)
+    elif pattern == "two-tone":
+        draw.rectangle((64, 24, 99, 127), fill=BLUE)
+    elif pattern == "checks":
+        for y in range(26, 128, 16):
+            for x in range(29, 100, 16):
+                if ((x - 29) // 16 + (y - 26) // 16) % 2 == 0:
+                    draw.rectangle((x, y, min(x + 15, 99), y + 15), fill=BLUE)
+    elif pattern == "mixed":
+        draw.ellipse((34, 44, 91, 95), fill=BLUE)
+    elif pattern == "sleeves":
+        draw.polygon([(0, 0), (38, 0), (48, 24), (29, 48), (29, 64), (0, 64)], fill=BLUE)
+        draw.polygon([(128, 0), (90, 0), (80, 24), (99, 48), (99, 64), (128, 64)], fill=BLUE)
+    if collar == "v":
+        draw.line((48, 0, 64, 22, 80, 0), fill=WHITE, width=7)
+    elif collar == "polo":
+        draw.arc((45, -16, 83, 22), 0, 180, fill=WHITE, width=7)
+        draw.polygon([(45, 7), (61, 18), (52, 33), (43, 16)], fill=WHITE)
+        draw.polygon([(83, 7), (67, 18), (76, 33), (85, 16)], fill=WHITE)
+    else:
+        draw.arc((45, -16, 83, 23), 0, 180, fill=WHITE, width=7)
+    if clutter:
+        draw.rectangle((38, 51, 49, 62), fill=(10, 220, 50))
+        for x in range(41, 88, 7):
+            draw.rectangle((x, 66, x + 3, 72), fill=(240, 210, 10))
+    if shaded:
+        shade = Image.new("L", (1, 128))
+        shade.putdata([round(255 - y * 1.2) for y in range(128)])
+        shade = shade.resize(size)
+        fabric = ImageChops.multiply(fabric, Image.merge("RGB", (shade, shade, shade)))
+    fabric.putalpha(alpha)
+    return fabric
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "plain",
+        "stripes",
+        "hoops",
+        "pinstripes",
+        "thin-hoops",
+        "centre-stripe",
+        "band",
+        "sash",
+        "chevron",
+        "two-tone",
+        "checks",
+        "sleeves",
+        "mixed",
+    ],
+)
+def test_patterns(tmp_path: Path, pattern: str) -> None:
+    path = tmp_path / "shirt.png"
+    _shirt(pattern).save(path)
+    result = extract_pack_shirt(path)
+    assert result is not None
+    assert result.pattern == pattern
+    assert {colour_name(rgb) for rgb in (result.body_rgb, *result.pattern_rgbs)} == (
+        {"red"} if pattern == "plain" else {"red", "blue"}
+    )
+    assert result.directional == (pattern in {"sash", "two-tone"})
+    assert decode_pack_shirt(json.loads(json.dumps(encode_pack_shirt(result)))) == result
+
+
+@pytest.mark.parametrize("collar", ["round", "v", "polo"])
+def test_collar(tmp_path: Path, collar: str) -> None:
+    path = tmp_path / "shirt.png"
+    _shirt("plain", collar).save(path)
+    result = extract_pack_shirt(path)
+    assert result is not None
+    assert result.collar_shape == collar
+    assert result.collar_rgb is not None
+    assert colour_name(result.collar_rgb) == "white"
+
+
+@pytest.mark.parametrize("pattern", ["plain", "stripes", "hoops"])
+def test_clutter_and_shading(tmp_path: Path, pattern: str) -> None:
+    path = tmp_path / "shirt.png"
+    _shirt(pattern, clutter=True, shaded=True).save(path)
+    result = extract_pack_shirt(path, GameShirt(1, (WHITE, RED, BLUE)))
+    assert result is not None
+    assert result.pattern == pattern
+    assert colour_name(result.body_rgb) == "red"
+    assert all(colour_name(rgb) == "blue" for rgb in result.pattern_rgbs)
+    assert result.sleeve_rgb is None
+    assert result.accent_rgb is None
+
+
+@pytest.mark.parametrize(
+    "kind", ["square", "circle", "opaque", "corrupt", "tiny", "oversized", "texture"]
+)
+def test_invalid_images(tmp_path: Path, kind: str) -> None:
+    path = tmp_path / "shirt.png"
+    if kind == "corrupt":
+        path.write_bytes(b"not a PNG")
+    elif kind == "opaque":
+        Image.new("RGB", (128, 128), RED).save(path)
+    elif kind == "tiny":
+        Image.new("RGBA", (12, 12), RED).save(path)
+    elif kind == "oversized":
+        Image.new("RGBA", (4097, 32), RED).save(path)
+    else:
+        image = Image.new("RGBA", (128, 128))
+        draw = ImageDraw.Draw(image)
+        if kind == "circle":
+            draw.ellipse((4, 4, 123, 123), fill=RED)
+        elif kind == "texture":
+            draw.rectangle((4, 4, 56, 123), fill=RED)
+            draw.rectangle((70, 4, 123, 123), fill=BLUE)
+        else:
+            draw.rectangle((8, 8, 120, 120), fill=RED)
+        image.save(path)
+    assert extract_pack_shirt(path) is None
+
+
+def test_shoulder_stripes(tmp_path: Path) -> None:
+    path = tmp_path / "shirt.png"
+    shirt = _shirt("plain")
+    alpha = shirt.getchannel("A")
+    draw = ImageDraw.Draw(shirt)
+    for y in (12, 18, 24):
+        draw.rectangle((27, y, 41, y + 2), fill=BLUE)
+        draw.rectangle((86, y, 100, y + 2), fill=BLUE)
+    shirt.putalpha(alpha)
+    shirt.save(path)
+    result = extract_pack_shirt(path)
+    assert result is not None
+    assert result.pattern == "plain"
+    assert result.shoulder_stripes
+    assert result.accent_rgb is not None
+    assert colour_name(result.accent_rgb) == "blue"
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("version", 0),
+        ("version", True),
+        ("pattern", "sponsor text"),
+        ("pattern", []),
+        ("body_rgb", [256, 0, 0]),
+        ("body_rgb", [1, False, 3]),
+        ("pattern_rgbs", [[1, 2, 3]]),
+        ("collar_shape", "brand"),
+        ("collar_rgb", [1, 2]),
+        ("directional", "yes"),
+        ("shoulder_stripes", True),
+        ("extra", "free text"),
+    ],
+)
+def test_codec_rejects_invalid_payload(tmp_path: Path, field: str, value: object) -> None:
+    path = tmp_path / "shirt.png"
+    _shirt("plain").save(path)
+    result = extract_pack_shirt(path)
+    assert result is not None
+    payload = encode_pack_shirt(result)
+    payload[field] = value
+    with pytest.raises((ValueError, TypeError)):
+        decode_pack_shirt(payload)
+
+
+def test_cache_round_trip_and_invalid_payload(tmp_path: Path) -> None:
+    graphics = tmp_path / "fm" / "graphics"
+    graphics.mkdir(parents=True)
+    path = graphics / "shirt.png"
+    _shirt("stripes").save(path)
+    (graphics / "config.xml").write_text(
+        '<root><record from="shirt" to="graphics/pictures/team/123/kits/home"/></root>',
+        encoding="utf-8",
+    )
+    data = tmp_path / "data"
+    calls = []
+
+    def extract(path: Path, hint: GameShirt | None) -> PackShirt | None:
+        calls.append(hint)
+        return extract_pack_shirt(path, hint)
+
+    def load(
+        version: int = EXTRACTOR_VERSION, hint: GameShirt | None = None
+    ) -> dict[int, PackShirt]:
+        return load_pack_shirts(
+            graphics,
+            data,
+            extract=extract,
+            encode=encode_pack_shirt,
+            decode=decode_pack_shirt,
+            extractor_version=version,
+            hints={123: hint} if hint else None,
+        )
+
+    first = load()
+    assert first[123].pattern == "stripes"
+    assert load() == first
+    assert len(calls) == 1
+    entry = data / "kit-packs" / "123.json"
+    payload = json.loads(entry.read_text())
+    payload["shirt"]["pattern"] = "untrusted text"
+    entry.write_text(json.dumps(payload))
+    assert load() == first
+    assert len(calls) == 2
+    hint = GameShirt(3, (BLUE, RED, WHITE))
+    assert load(hint=hint)[123].pattern == "stripes"
+    assert calls[-1] == hint
+    assert len(calls) == 3
+    assert load(EXTRACTOR_VERSION + 1, hint)[123].pattern == "stripes"
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("kind", ["bytes", "dimensions"])
+def test_bounds_rejected_before_pillow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    path = tmp_path / "huge.png"
+    if kind == "bytes":
+        with path.open("wb") as stream:
+            stream.truncate(MAX_PNG_BYTES + 1)
+    else:
+        Image.new("RGBA", (4097, 32), RED).save(path)
+
+    def unexpected_open(*args: object, **kwargs: object) -> None:
+        pytest.fail("unsafe PNG reached Pillow")
+
+    monkeypatch.setattr(Image, "open", unexpected_open)
+    assert extract_pack_shirt(path) is None
+
+
+def test_hint_only_anchors_nearby_colours(tmp_path: Path) -> None:
+    path = tmp_path / "shirt.png"
+    _shirt("plain", shaded=True).save(path)
+    base = extract_pack_shirt(path)
+    distant = extract_pack_shirt(path, GameShirt(1, (BLUE, BLUE, BLUE)))
+    anchored = extract_pack_shirt(path, GameShirt(1, (RED, RED, RED)))
+    assert base is not None and distant is not None and anchored is not None
+    assert distant.body_rgb == base.body_rgb
+    assert base.body_rgb[0] < anchored.body_rgb[0] <= RED[0]
+    assert anchored.pattern == "plain"
+
+
+@pytest.mark.parametrize(
+    "layout,directional", [("horizontal", False), ("diagonal", True), ("quarters", True)]
+)
+def test_two_tone_variants(tmp_path: Path, layout: str, directional: bool) -> None:
+    path = tmp_path / "shirt.png"
+    shirt = _shirt("plain")
+    alpha = shirt.getchannel("A")
+    draw = ImageDraw.Draw(shirt)
+    if layout == "horizontal":
+        draw.rectangle((29, 77, 99, 127), fill=BLUE)
+    elif layout == "diagonal":
+        draw.polygon([(29, 32), (99, 32), (29, 119)], fill=BLUE)
+    else:
+        draw.rectangle((29, 32, 63, 75), fill=BLUE)
+        draw.rectangle((64, 76, 99, 119), fill=BLUE)
+    shirt.putalpha(alpha)
+    shirt.save(path)
+    result = extract_pack_shirt(path)
+    assert result is not None
+    assert result.pattern == "two-tone"
+    assert result.directional is directional
+
+
+@pytest.mark.parametrize("colour", [(245, 245, 245), (22, 22, 22)])
+def test_neutral_shading(tmp_path: Path, colour: tuple[int, int, int]) -> None:
+    path = tmp_path / "shirt.png"
+    shirt = _shirt("plain")
+    alpha = shirt.getchannel("A")
+    fabric = Image.new("RGB", shirt.size, colour)
+    shade = Image.new("L", (1, 128))
+    shade.putdata([round(255 - y * 0.8) for y in range(128)])
+    shade = shade.resize(shirt.size)
+    fabric = ImageChops.multiply(fabric, Image.merge("RGB", (shade, shade, shade)))
+    fabric.putalpha(alpha)
+    fabric.save(path)
+    result = extract_pack_shirt(path, GameShirt(1, (colour, colour, colour)))
+    assert result is not None
+    assert result.pattern == "plain"
+    assert colour_name(result.body_rgb) == colour_name(colour)
+
+
+def test_png_integrity_and_animation(tmp_path: Path) -> None:
+    path = tmp_path / "shirt.png"
+    shirt = _shirt("plain")
+    shirt.save(path)
+    contents = path.read_bytes()
+    path.write_bytes(contents[:-30])
+    assert extract_pack_shirt(path) is None
+    shirt.save(path, save_all=True, append_images=[_shirt("stripes")], duration=100, loop=0)
+    assert extract_pack_shirt(path) is None
+    shirt.convert("RGB").save(path, format="JPEG")
+    assert extract_pack_shirt(path) is None
+
+
+def test_three_colour_stripes_and_palette_png(tmp_path: Path) -> None:
+    path = tmp_path / "shirt.png"
+    shirt = _shirt("plain")
+    alpha = shirt.getchannel("A")
+    draw = ImageDraw.Draw(shirt)
+    for x, colour in ((36, BLUE), (48, WHITE), (60, BLUE), (72, WHITE)):
+        draw.rectangle((x, 34, x + 6, 127), fill=colour)
+    shirt.putalpha(alpha)
+    shirt.quantize(colors=16).save(path)
+    result = extract_pack_shirt(path)
+    assert result is not None
+    assert result.pattern == "stripes"
+    assert {colour_name(rgb) for rgb in (result.body_rgb, *result.pattern_rgbs)} == {
+        "red",
+        "blue",
+        "white",
+    }
