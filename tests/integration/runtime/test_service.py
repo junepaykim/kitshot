@@ -24,6 +24,7 @@ from support.logs import Lines
 from support.paths import ROOT
 from support.portrait_io import portrait_io
 from support.tagger import TaggerBackend
+from support.worker import build_service
 
 from kitshot.core.job_records import JobFilter
 from kitshot.core.kit_values import estimated_kits
@@ -184,14 +185,13 @@ def test_worker_draws_with_changed_kit_sources_unless_fixed(
         inputs = kits.kit_inputs(paths.data_dir, paths.fm_install_dir)
     if startup != "lazy":
         table = load_kits(data_dir=paths.data_dir, install_dir=paths.fm_install_dir)
-    svc = WorkerService(
+    svc = build_service(
         env.settings.paths.db_path,
+        env.config,
         renderer_factory=env.gpu.renderer,
         tagger_factory=env.gpu.tagger,
-        defaults_path=env.config,
         kits=table,
         kit_inputs=inputs,
-        fm_check=lambda: False,
         conn=env.conn,
     )
     svc.step()
@@ -349,13 +349,12 @@ def test_lazy_kit_worker_matches_eager_seeded_draw_across_overlapping_sources(
     assert preview.kit_source == source
     loader = Mock(wraps=worker_service.load_kits)
     monkeypatch.setattr(worker_service, "load_kits", loader)
-    svc = WorkerService(
+    svc = build_service(
         paths.db_path,
+        env.config,
         renderer_factory=env.gpu.renderer,
         tagger_factory=env.gpu.tagger,
-        defaults_path=env.config,
         conn=env.conn,
-        fm_check=lambda: False,
     )
     assert not loader.called
     svc.step()
@@ -376,14 +375,13 @@ def test_failed_kit_reload_keeps_previous_table_until_repaired(
     original = kits.KITS_PATH.read_bytes()
     table.write_bytes(original)
     monkeypatch.setattr(kits, "KITS_PATH", table)
-    svc = WorkerService(
+    svc = build_service(
         env.settings.paths.db_path,
+        env.config,
         renderer_factory=env.gpu.renderer,
         tagger_factory=env.gpu.tagger,
-        defaults_path=env.config,
         start_paused=True,
         conn=env.conn,
-        fm_check=lambda: False,
     )
     from kitshot.runtime import worker_service
 
@@ -438,13 +436,12 @@ def test_kit_edits_reset_and_report_refresh_rebuild_preencoded_prompts(env, monk
     eager = lambda: load_kits(data_dir=data, install_dir=config)
     loader = Mock(wraps=worker_service.load_kits)
     monkeypatch.setattr(worker_service, "load_kits", loader)
-    svc = WorkerService(
+    svc = build_service(
         settings.paths.db_path,
+        env.config,
         renderer_factory=env.gpu.renderer,
         tagger_factory=env.gpu.tagger,
-        defaults_path=env.config,
         conn=env.conn,
-        fm_check=lambda: False,
     )
     report = kits.catalog_path(data)
     report.parent.mkdir(parents=True, exist_ok=True)
@@ -510,13 +507,12 @@ def test_initial_kit_failure_retains_all_claims_until_repaired(
     original = kits.KITS_PATH.read_bytes()
     table.write_text("[clubs]")
     monkeypatch.setattr(kits, "KITS_PATH", table)
-    svc = WorkerService(
+    svc = build_service(
         env.settings.paths.db_path,
+        env.config,
         renderer_factory=env.gpu.renderer,
         tagger_factory=env.gpu.tagger,
-        defaults_path=env.config,
         conn=env.conn,
-        fm_check=lambda: False,
     )
 
     before = kit_job_states(env)
@@ -1324,7 +1320,7 @@ def test_a_gpu_fault_outside_a_job_is_not_retried(env: Env) -> None:
 
     def step() -> float:
         calls.append(1)
-        svc._stop.set()
+        svc.stop()
         raise _illegal_access()
 
     svc.step = step  # type: ignore[method-assign]
@@ -1385,11 +1381,10 @@ def test_an_empty_queue_frees_the_gpu_after_a_while(env: Env) -> None:
 def test_no_career_yet(config_file: Path) -> None:
     settings = load_settings(defaults_path=config_file)
     check = Mock()
-    svc = WorkerService(
+    svc = build_service(
         settings.paths.db_path,
+        config_file,
         renderer_factory=FakeRenderer,
-        tagger_factory=FakeTagger,
-        defaults_path=config_file,
         kits=load_kits(),
         fm_check=lambda: True,
         card_check=check,
@@ -1417,13 +1412,12 @@ def _wait_for(check, timeout: float = 10.0) -> None:  # type: ignore[no-untyped-
 
 
 def test_the_thread_draws_the_queue_and_stops(env: Env) -> None:
-    svc = WorkerService(
+    svc = build_service(
         env.settings.paths.db_path,
+        env.config,
         renderer_factory=env.gpu.renderer,
         tagger_factory=env.gpu.tagger,
-        defaults_path=env.config,
         kits=load_kits(),
-        fm_check=lambda: False,
     )
     svc.start()
     try:
@@ -1491,11 +1485,11 @@ def test_locally_owned_companion_exit_ends_worker_and_releases_lock(
         return child
 
     monkeypatch.setattr(companion_process, "CompanionChild", start_child)
-    svc = WorkerService(
+    svc = build_service(
         env.settings.paths.db_path,
+        env.config,
         renderer_factory=env.gpu.renderer,
         tagger_factory=env.gpu.tagger,
-        defaults_path=env.config,
         kits=load_kits(),
         fm_check=lambda: True,
         link=RecordingLink() if with_link else None,
@@ -1519,13 +1513,12 @@ def test_thread_draws_a_private_file_database_inline(env: Env, tmp_path: Path) -
     private_db = tmp_path / "private" / env.settings.paths.db_path.name
     with closing(db.connect(private_db)) as private:
         env.conn.backup(private)
-        svc = WorkerService(
+        svc = build_service(
             private_db,
+            env.config,
             renderer_factory=env.gpu.renderer,
             tagger_factory=env.gpu.tagger,
-            defaults_path=env.config,
             kits=load_kits(),
-            fm_check=lambda: False,
         )
         svc.start()
         try:
@@ -1557,13 +1550,12 @@ def test_thread_stopping_during_claim_collects_the_companions_shutdown_reply(env
         return reply
 
     monkeypatch.setattr(Requests, "request", hold_second_claim)
-    svc = WorkerService(
+    svc = build_service(
         env.settings.paths.db_path,
+        env.config,
         renderer_factory=env.gpu.renderer,
         tagger_factory=env.gpu.tagger,
-        defaults_path=env.config,
         kits=load_kits(),
-        fm_check=lambda: False,
     )
     svc.start()
     try:
@@ -1580,13 +1572,12 @@ def test_thread_stopping_during_claim_collects_the_companions_shutdown_reply(env
 def test_shutdown_logs_the_last_outcome_after_clearing_the_companion(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    svc = WorkerService(
+    svc = build_service(
         env.settings.paths.db_path,
-        defaults_path=env.config,
+        env.config,
         renderer_factory=env.gpu.renderer,
         tagger_factory=env.gpu.tagger,
         kits=load_kits(),
-        fm_check=lambda: False,
     )
     step = svc.step
 
@@ -1667,13 +1658,12 @@ def test_sync_now(env: Env) -> None:
 
 
 def test_an_error_outside_a_job_does_not_end_the_thread(env: Env) -> None:
-    svc = WorkerService(
+    svc = build_service(
         env.settings.paths.db_path,
+        env.config,
         renderer_factory=env.gpu.renderer,
         tagger_factory=env.gpu.tagger,
-        defaults_path=env.config,
         kits=load_kits(),
-        fm_check=lambda: False,
     )
     real_step = svc.step
     calls = []
@@ -3040,9 +3030,9 @@ def test_full_companion_waits_for_a_ticket_or_control_before_rechecking_fm(
         checks.append(True)
         return env.fm[0] is True
 
-    svc = WorkerService(
+    svc = build_service(
         env.settings.paths.db_path,
-        defaults_path=env.config,
+        env.config,
         renderer_factory=env.gpu.renderer,
         tagger_factory=env.gpu.tagger,
         kits=load_kits(),

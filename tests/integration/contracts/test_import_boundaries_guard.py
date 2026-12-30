@@ -4,14 +4,11 @@
 from __future__ import annotations
 
 import ast
-import os
-import sys
 from importlib.util import resolve_name
 from pathlib import Path
 
 from support.paths import ROOT
-
-from kitshot.platform import procs
+from support.processes import run_python
 
 # One entry per imported name, including type-only and function-local imports.
 PIPELINE_RUNTIME_IMPORTS = {
@@ -88,14 +85,7 @@ def lazy():
 
 def test_parent_process_isolation(tmp_path: Path) -> None:
     script = "import sys\nimport kitshot.runtime.worker_process\nprint(*sys.modules)"
-    result = procs.run_quiet(
-        [sys.executable, "-S", "-c", script],
-        cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+    result = run_python(tmp_path, "-S", "-c", script)
     assert result.returncode == 0, result.stderr
     loaded = set(result.stdout.split())
     assert "kitshot.runtime.worker_process" in loaded

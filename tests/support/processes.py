@@ -1,4 +1,4 @@
-"""Whether a process has ended, on Linux and on native Windows.
+"""Process liveness, bounded polling and isolated interpreter launches.
 
 `os.kill(pid, 0)` asks this only on POSIX; on Windows it is not a probe and fails with
 WinError 87 for a process that is gone. There, the process is opened and its exit code read.
@@ -7,6 +7,14 @@ WinError 87 for a process that is gone. There, the process is opened and its exi
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from kitshot.platform import procs
+from support.paths import ROOT
 
 STILL_ACTIVE = 259
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -37,3 +45,29 @@ def has_exited(pid: int) -> bool:
         return code.value != STILL_ACTIVE
     finally:
         kernel32.CloseHandle(handle)
+
+
+def wait_for(check: Callable[[], bool], timeout: float = 20.0, *, interval: float = 0.02) -> None:
+    """Poll a condition using the caller's deadline and cadence."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if check():
+            return
+        time.sleep(interval)
+    raise AssertionError("timed out")
+
+
+def run_python(
+    tmp_path: Path, *arguments: str, timeout: float = 10, input: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run a fresh interpreter in a temporary directory with only src on PYTHONPATH."""
+    options = {} if input is None else {"input": input}
+    return procs.run_quiet(
+        [sys.executable, *arguments],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        **options,
+    )

@@ -10,6 +10,7 @@ import pytest
 from factories import player, snapshot
 from fakes import FakeRenderer, FakeTagger
 from support.hub import put, run_with_fresh_hub
+from support.worker import build_service, zimage_card
 
 from kitshot.core.settings_values import MODEL_CHOICES
 from kitshot.datasource import kits as kit_sources
@@ -238,31 +239,21 @@ def test_zimage_worker_samples_before_claim_and_rechecks_wait(config_file, tier,
     from fakes import FakeZImageRenderer
 
     from kitshot.runtime.worker_wire import status_from_json, status_to_json
-    from kitshot.setup.hardware import Hardware
 
     with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
         settings = set_overrides(conn, {"style.model": "zimage_turbo"}, config_file)
         run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
-        card = Hardware(
-            "Synthetic GPU",
-            tier * 2**30,
-            capability="8.9",
-            device=2,
-            native_bf16=True,
-            free_bytes=free,
-        )
+        card = zimage_card(tier, device=2, free_bytes=free)
         renderer = FakeZImageRenderer()
         renderer.set_execution_mode = Mock()
         factory = Mock(return_value=renderer)
         sample = Mock(return_value=card)
-        service = worker_service.WorkerService(
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=factory,
-            tagger_factory=FakeTagger,
             card_check=sample,
-            fm_check=lambda: False,
         )
         delay = service.step()
         observation = service.status().zimage
@@ -305,9 +296,7 @@ def test_zimage_warm_recheck_uses_selected_device_and_reclaims_resident_budget(
             settings,
             save_file="career.fm",
         )
-        card = hardware.Hardware(
-            "Synthetic GPU", 12 * 2**30, capability="8.9", device=3, native_bf16=True
-        )
+        card = zimage_card(12, device=3, free_bytes=None)
         detect = Mock(return_value=card)
         monkeypatch.setattr(hardware, "detect", detect)
         cuda = SimpleNamespace(
@@ -323,12 +312,11 @@ def test_zimage_warm_recheck_uses_selected_device_and_reclaims_resident_budget(
         renderer.set_execution_mode = Mock()
         factory = Mock(return_value=renderer)
         fm = Mock(return_value=True)
-        service = worker_service.WorkerService(
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=factory,
-            tagger_factory=FakeTagger,
             card_check=detect,
             fm_check=fm,
         )
@@ -364,30 +352,19 @@ def test_zimage_resident_wait_unloads_once_and_resamples(config_file, after_unlo
 
     from fakes import FakeZImageRenderer
 
-    from kitshot.setup.hardware import Hardware
-
     with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
         settings = set_overrides(conn, {"style.model": "zimage_turbo"}, config_file)
         run_sync(conn, snapshot([player(1001), player(1002)]), settings, save_file="career.fm")
-        card = Hardware(
-            "Synthetic GPU",
-            12 * 2**30,
-            capability="8.9",
-            device=2,
-            native_bf16=True,
-            free_bytes=8 * 2**30,
-        )
+        card = zimage_card(12, device=2, free_bytes=8 * 2**30)
         renderer = FakeZImageRenderer()
         factory = Mock(return_value=renderer)
         sample = Mock(return_value=card)
-        service = worker_service.WorkerService(
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=factory,
-            tagger_factory=FakeTagger,
             card_check=sample,
-            fm_check=lambda: False,
         )
         assert service.step() == 0
         assert service.status().models_loaded
@@ -425,31 +402,21 @@ def test_zimage_service_reports_single_reduced_retry(config_file, monkeypatch, r
     from fakes import FakeZImageRenderer
 
     from kitshot.runtime.worker_wire import status_from_json, status_to_json
-    from kitshot.setup.hardware import Hardware
 
     with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
         settings = set_overrides(conn, {"style.model": "zimage_turbo"}, config_file)
         run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
-        card = Hardware(
-            "Synthetic GPU",
-            12 * 2**30,
-            capability="8.9",
-            device=2,
-            native_bf16=True,
-            free_bytes=8 * 2**30,
-        )
+        card = zimage_card(12, device=2, free_bytes=8 * 2**30)
         renderer = FakeZImageRenderer()
         renderer.set_execution_mode = Mock()
         attempts = []
         prepare = renderer.prepare
-        service = worker_service.WorkerService(
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=lambda _: renderer,
-            tagger_factory=FakeTagger,
             card_check=lambda: card,
-            fm_check=lambda: False,
         )
 
         def encode(prompts):
@@ -491,29 +458,18 @@ def test_zimage_service_reports_single_reduced_retry(config_file, monkeypatch, r
 @pytest.mark.parametrize("free", [None, 4 * 2**30])
 def test_cancelled_zimage_wait_finishes_generate_now(config_file, free):
     from kitshot.i18n import Translator
-    from kitshot.setup.hardware import Hardware
     from kitshot.web.messages import side_line, worker_sentence
 
     with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
         settings = set_overrides(conn, {"style.model": "zimage_turbo"}, config_file)
         run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
         factory = Mock(side_effect=AssertionError("wait admitted a draw"))
-        sample = Mock(
-            return_value=Hardware(
-                "Synthetic GPU",
-                12 * 2**30,
-                capability="8.9",
-                device=2,
-                native_bf16=True,
-                free_bytes=free,
-            )
-        )
-        service = worker_service.WorkerService(
+        sample = Mock(return_value=zimage_card(12, device=2, free_bytes=free))
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=factory,
-            tagger_factory=FakeTagger,
             card_check=sample,
             fm_check=lambda: True,
         )
@@ -552,33 +508,24 @@ def test_zimage_retry_wire_and_committed_identity(config_file, monkeypatch, stag
     from kitshot.core.traits import picture_seed
     from kitshot.persistence.sheet_store import load_sheet
     from kitshot.runtime.worker_wire import status_from_json
-    from kitshot.setup.hardware import Hardware
 
     with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
         settings = set_overrides(conn, {"style.model": "zimage_turbo"}, config_file)
         run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
         conn.execute("UPDATE jobs SET group_name='a'")
-        card = Hardware(
-            "Synthetic GPU",
-            12 * 2**30,
-            capability="8.9",
-            device=2,
-            native_bf16=True,
-            free_bytes=8 * 2**30,
-        )
+        card = zimage_card(12, device=2, free_bytes=8 * 2**30)
         renderer = FakeZImageRenderer()
         renderer.set_execution_mode = Mock()
         tagger = FakeTagger()
         factory = Mock(return_value=renderer)
         output = io.StringIO()
-        service = worker_service.WorkerService(
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=factory,
             tagger_factory=lambda: tagger,
             card_check=lambda: card,
-            fm_check=lambda: False,
             link=worker_child.ChildLink(output),
         )
         worker = service._worker_for(conn)
@@ -674,8 +621,6 @@ def test_zimage_encoding_backoff_then_reduced_retry(config_file, tmp_path, monke
     from fakes import FakeZImageRenderer
     from support.tagger import TaggerBackend
 
-    from kitshot.setup.hardware import Hardware
-
     with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
         settings = set_overrides(
             conn,
@@ -689,21 +634,13 @@ def test_zimage_encoding_backoff_then_reduced_retry(config_file, tmp_path, monke
         backend = TaggerBackend(monkeypatch, tmp_path)
         renderer = FakeZImageRenderer()
         renderer.set_execution_mode = Mock()
-        service = worker_service.WorkerService(
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=lambda _: renderer,
             tagger_factory=backend.load,
-            card_check=lambda: Hardware(
-                "Synthetic GPU",
-                12 * 2**30,
-                capability="8.9",
-                device=2,
-                native_bf16=True,
-                free_bytes=8 * 2**30,
-            ),
-            fm_check=lambda: False,
+            card_check=lambda: zimage_card(12, device=2, free_bytes=8 * 2**30),
         )
         assert service.step() == 0
         assert backend.device == "cuda"
@@ -756,14 +693,7 @@ def test_zimage_fatal_fault_leaves_child_for_process_recovery(config_file, monke
         settings = set_overrides(conn, {"style.model": "zimage_turbo"}, config_file)
         run_sync(conn, snapshot([player(1001), player(1002)]), settings, save_file="career.fm")
         fault = RuntimeError("CUDA error: illegal memory access")
-        card = hardware.Hardware(
-            "Synthetic GPU",
-            12 * 2**30,
-            capability="8.9",
-            device=2,
-            native_bf16=True,
-            free_bytes=8 * 2**30,
-        )
+        card = zimage_card(12, device=2, free_bytes=8 * 2**30)
         detect = Mock(return_value=card)
         monkeypatch.setattr(hardware, "detect", detect)
         cuda = SimpleNamespace(
@@ -777,14 +707,12 @@ def test_zimage_fatal_fault_leaves_child_for_process_recovery(config_file, monke
         )
         renderer = FakeZImageRenderer()
         factory = Mock(return_value=renderer)
-        service = worker_service.WorkerService(
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=factory,
-            tagger_factory=FakeTagger,
             card_check=detect,
-            fm_check=lambda: False,
             link=worker_child.ChildLink(io.StringIO()),
         )
         if stage == "unload":
@@ -824,30 +752,20 @@ def test_zimage_wait_preserves_observation_after_pending_publish(config_file, mo
     from kitshot.persistence import publication
     from kitshot.pipeline.pack_files import PublishError
     from kitshot.runtime.worker_wire import status_from_json
-    from kitshot.setup.hardware import Hardware
 
     with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
         settings = set_overrides(conn, {"style.model": "zimage_turbo"}, config_file)
         run_sync(conn, snapshot([player(1001), player(1002)]), settings, save_file="career.fm")
-        card = Hardware(
-            "Synthetic GPU",
-            12 * 2**30,
-            capability="8.9",
-            device=2,
-            native_bf16=True,
-            free_bytes=8 * 2**30,
-        )
+        card = zimage_card(12, device=2, free_bytes=8 * 2**30)
         sample = Mock(return_value=card)
         renderer = FakeZImageRenderer()
         output = io.StringIO()
-        service = worker_service.WorkerService(
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=Mock(return_value=renderer),
-            tagger_factory=FakeTagger,
             card_check=sample,
-            fm_check=lambda: False,
             link=worker_child.ChildLink(output),
         )
         worker = service._worker_for(conn)
@@ -903,8 +821,6 @@ def test_zimage_poisoned_renderer_replaced_for_bounded_retry(
     from fakes import FakeZImageRenderer
     from support.tagger import TaggerBackend
 
-    from kitshot.setup.hardware import Hardware
-
     with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
         settings = set_overrides(
             conn, {"style.model": "zimage_turbo", "render.tagger_keep_on_gpu": True}, config_file
@@ -913,21 +829,13 @@ def test_zimage_poisoned_renderer_replaced_for_bounded_retry(
         run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
         renderers = [FakeZImageRenderer(), FakeZImageRenderer()]
         factory = Mock(side_effect=renderers)
-        service = worker_service.WorkerService(
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=factory,
             tagger_factory=backend.load,
-            card_check=lambda: Hardware(
-                "Synthetic GPU",
-                12 * 2**30,
-                capability="8.9",
-                device=2,
-                native_bf16=True,
-                free_bytes=8 * 2**30,
-            ),
-            fm_check=lambda: False,
+            card_check=lambda: zimage_card(12, device=2, free_bytes=8 * 2**30),
         )
         worker = service._worker_for(conn)
         assert worker.tagger.gpu_resident
@@ -978,8 +886,6 @@ def test_zimage_auto_and_explicit_start_respect_admission(config_file, start):
     explicit = start != "auto"
     from fakes import FakeZImageRenderer
 
-    from kitshot.setup.hardware import Hardware
-
     with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
         settings = set_overrides(
             conn,
@@ -992,24 +898,14 @@ def test_zimage_auto_and_explicit_start_respect_admission(config_file, start):
         run_sync(conn, snapshot([player(1001)]), settings, save_file="career.fm")
         renderer = FakeZImageRenderer()
         renderer.set_execution_mode = Mock()
-        sample = Mock(
-            return_value=Hardware(
-                "Synthetic GPU",
-                12 * 2**30,
-                capability="8.9",
-                device=2,
-                native_bf16=True,
-                free_bytes=6 * 2**30,
-            )
-        )
+        sample = Mock(return_value=zimage_card(12, device=2, free_bytes=6 * 2**30))
         fm = Mock(return_value=True)
         factory = Mock(return_value=renderer)
-        service = worker_service.WorkerService(
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=factory,
-            tagger_factory=FakeTagger,
             card_check=sample,
             fm_check=fm,
             generate_now=start == "explicit_child",
@@ -1044,7 +940,6 @@ def test_zimage_redraw_after_fm_role_change(config_file, monkeypatch, master_fai
 
     from kitshot.pipeline import manual
     from kitshot.pipeline.draw_files import InlineDrawFiles
-    from kitshot.setup.hardware import Hardware
 
     with closing(db.connect(load_settings(defaults_path=config_file).paths.db_path)) as conn:
         settings = set_overrides(
@@ -1062,22 +957,13 @@ def test_zimage_redraw_after_fm_role_change(config_file, monkeypatch, master_fai
         redraw.set_execution_mode = Mock()
         back = FakeRenderer("realvis")
         factory = Mock(side_effect=[previous, redraw, back])
-        card = Hardware(
-            "Synthetic GPU",
-            12 * 2**30,
-            capability="8.9",
-            device=2,
-            native_bf16=True,
-            free_bytes=8 * 2**30,
-        )
-        service = worker_service.WorkerService(
+        card = zimage_card(12, device=2, free_bytes=8 * 2**30)
+        service = build_service(
             settings.paths.db_path,
+            config_file,
             conn=conn,
-            defaults_path=config_file,
             renderer_factory=factory,
-            tagger_factory=FakeTagger,
             card_check=lambda: card,
-            fm_check=lambda: False,
         )
         assert service.step() == 0
         assert service.status().zimage is None
@@ -1203,13 +1089,11 @@ def test_cache_inspection_failure_does_not_claim(config_file, monkeypatch, model
             assert key == model
             raise PermissionError("synthetic denied")
 
-        svc = worker_service.WorkerService(
+        svc = build_service(
             settings.paths.db_path,
-            defaults_path=config_file,
+            config_file,
             conn=conn,
             renderer_factory=renderer,
-            tagger_factory=FakeTagger,
-            fm_check=lambda: False,
             models_ready=denied
             if failure == "denied"
             else Gpu().models_check(settings.paths.model_cache_dir),

@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 from fakes import FakeRenderer, FakeTagger
 from support.paths import TESTS
-from support.processes import has_exited
+from support.processes import has_exited, wait_for
 
 from kitshot.cli import Gpu, main
 from kitshot.desktop import app_exe, app_icon, instance, shortcuts
@@ -44,15 +44,6 @@ def quick_and_clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
     for handler in list(log.handlers):
         handler.close()
-
-
-def wait_for(check: Callable[[], bool], timeout: float = 20.0) -> None:
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if check():
-            return
-        time.sleep(0.02)
-    raise AssertionError("timed out")
 
 
 def free_port() -> int:
