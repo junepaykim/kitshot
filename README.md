@@ -237,7 +237,7 @@ originally used it. Application rollback folders under the installation's `data/
 contain replaced application files and can be pruned by later updates. Store the matching
 application and database backup together separately from that folder.
 
-#### One-time bridge for Standard schemas 18–39
+#### One-time bridge for Standard schemas 18-39
 
 The minimum supported Standard schema is 40, covering v0.6.2 and all current 1.x
 releases. Schemas 40–42 migrate directly to 43. Schema 43 opens directly, and fresh

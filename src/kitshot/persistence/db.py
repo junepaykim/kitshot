@@ -156,7 +156,7 @@ def _check_version(version: int) -> None:
         )
     if version != 0 and version < MIN_SUPPORTED_VERSION:
         direction = (
-            "See README.md, One-time bridge for Standard schemas 18–39, "
+            "See README.md, One-time bridge for Standard schemas 18-39, "
             "starting with recovery-backup --standard."
             if 18 <= version < MIN_SUPPORTED_VERSION
             else "Retain the database and use its matching application."

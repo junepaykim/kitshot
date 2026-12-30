@@ -968,3 +968,5 @@ def test_database_cli_commands_refuse_before_runtime_setup(env, monkeypatch, com
     )
     assert original == {file.name: file.read_bytes() for file in path.parent.iterdir()}
     assert ("recovery-backup --standard" in out.getvalue()) == (version == 39)
+    # Redirected Windows output can use the Korean system code page.
+    assert out.getvalue().encode("cp949")
