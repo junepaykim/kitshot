@@ -16,7 +16,7 @@ from kitshot.core import man_traits
 from kitshot.core.domain import display_job_kind
 from kitshot.core.estimate import Drawn
 from kitshot.core.job_records import Career
-from kitshot.core.kit_values import COLOURS, PATTERNS, ClubKits, Kit, KitSource
+from kitshot.core.kit_values import COLOURS, PATTERNS, ClubKits, Kit, KitError, KitSource
 from kitshot.core.man_traits import ManSheet
 from kitshot.core.prompt import (
     effective_eye_shape,
@@ -739,7 +739,7 @@ def club_kits_with_source(club_id: int | None, settings: Settings) -> tuple[Club
             install_dir=settings.paths.fm_install_dir,
             prepare_worker_cache=False,
         )
-    except (kits.KitError, tomllib.TOMLDecodeError, OSError):
+    except (KitError, tomllib.TOMLDecodeError, OSError):
         return ClubKits(Kit(("white",)), Kit(("green",))), "fallback"
 
 

@@ -57,12 +57,12 @@ def one_cap(
     prepare_environment()
     import torch
 
+    from kitshot.core.kit_values import Kit
     from kitshot.core.man_traits import sample_man_sheet
     from kitshot.core.settings_values import detail_size
     from kitshot.core.shoot import DEFAULT_BACKDROP
     from kitshot.core.style import portrait_prompt
     from kitshot.core.traits import sample_sheet
-    from kitshot.datasource.kits import Kit
     from kitshot.render import quality_checks as qc
     from kitshot.render.picture import crop_to_aspect, face_box
     from kitshot.render.renderer import Reference

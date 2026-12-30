@@ -28,6 +28,7 @@ from PIL import Image
 from support import game_db
 
 from kitshot.core.classify import Why
+from kitshot.core.kit_values import estimated_kits
 from kitshot.datasource import custom_kits, kits
 from kitshot.persistence import club_queries as cq
 from kitshot.persistence import db, photo_index, player_queries
@@ -317,7 +318,7 @@ def test_scoped_old_kit_output_agrees_with_complete_sources_on_every_tab(conn, s
             }
         )
     )
-    custom = kits.estimated_kits("red", "white")
+    custom = estimated_kits("red", "white")
     custom_kits.save_custom_kit(paths.data_dir, 9999992, custom)
     conn.execute(
         "UPDATE images SET render=? WHERE unique_id=? AND is_current=1",

@@ -69,6 +69,19 @@ def test_compatibility_exports_keep_the_same_values_and_types() -> None:
     assert settings.DETAIL_SIZES is settings_values.DETAIL_SIZES
     assert kits.Kit is kit_values.Kit
     assert kits.KitTable is kit_values.KitTable
-    assert kits.COLOURS is kit_values.COLOURS
+    assert not hasattr(kits, "COLOURS")
+    assert not hasattr(kits, "KEEPER_COLOURS")
+    assert not hasattr(kits, "PATTERNS")
+    assert not hasattr(kits, "Colour")
+    assert not hasattr(kits, "families")
+    assert not hasattr(kits, "keeper_colour")
+    assert not hasattr(kits, "parse_kit")
+    assert isinstance(kit_values.COLOURS["blue"], kit_values.Colour)
+    assert "green" in kit_values.KEEPER_COLOURS
+    assert kit_values.PATTERNS["plain"] == (1, 1)
+    assert kit_values.families(("blue",)) == frozenset({"blue"})
+    home = kit_values.parse_kit("home", {"shirt": ["blue"], "shorts": "white"}, goalkeeper=False)
+    assert home == kit_values.Kit(("blue",), shorts="white")
+    assert kit_values.keeper_colour(home) == "green"
     assert tagger.TagResult is quality_checks.TagResult
     assert tagger.Eva02Tagger.name == tagger.TAGGER_REPO

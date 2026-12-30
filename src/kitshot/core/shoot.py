@@ -711,7 +711,7 @@ class BackdropColour:
     words: str
     weight: int
     families: frozenset[str]
-    """Colour families (kits.COLOURS) this backdrop would blend with."""
+    """Colour families (core.kit_values.COLOURS) this backdrop would blend with."""
 
 
 def _bg(name: str, weight: int = 1, family: str | None = None) -> BackdropColour:
