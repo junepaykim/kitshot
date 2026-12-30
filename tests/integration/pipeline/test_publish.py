@@ -239,6 +239,32 @@ def test_publish_career_is_idempotent(conn: sqlite3.Connection, tmp_path: Path) 
     assert third.written == 1 and (folder / "10.png").is_file()
 
 
+def test_batch_republish_under_existing_lock(conn, pack_settings, tmp_path, monkeypatch):
+    from kitshot.pipeline import publish
+
+    _career(conn)
+    for uid in (10, 20):
+        master = tmp_path / f"{uid}.png"
+        Image.new("RGB", (64, 64)).save(master)
+        _image(conn, uid, "a", str(master), current=0)
+    writes = []
+    original_write = publish.write_config
+
+    def write(folder, ids, fm_user_dir, **kwargs):
+        writes.append(tuple(ids))
+        assert not conn.in_transaction
+        return original_write(folder, ids, fm_user_dir, **kwargs)
+
+    monkeypatch.setattr(publish, "write_config", write)
+    with publish.publish_lock(pack_settings.paths.data_dir):
+        with conn:
+            conn.execute("UPDATE images SET is_current=1")
+        report = publish.publish_pack_locked(conn, pack_settings, 1, "k")
+    assert report.written == report.mapped == 2
+    assert writes == [(10, 20)]
+    assert (report.folder / "config.xml").read_text() == config_xml([10, 20])
+
+
 def test_nothing_to_publish_writes_nothing(conn: sqlite3.Connection, tmp_path: Path) -> None:
     _career(conn)
     report = publish_career(conn, 1, "k", tmp_path / "fm", SIZES, data_dir=tmp_path)

@@ -364,6 +364,8 @@ def test_bulk_remove_mixed_selection_is_one_transaction(env):
         )
     env.conn.set_trace_callback(None)
     assert result.removed == removed
+    assert [item.uid for item in result.snapshots] == removed
+    assert result.undo_token is None
     assert result.skipped == [
         (STAR, manual.REFUSALS["custom_portrait"]),
         (B_NEWGEN, manual.REFUSALS["drawing"]),
@@ -392,6 +394,227 @@ def test_bulk_remove_mixed_selection_is_one_transaction(env):
         == "cancelled"
     )
     assert (pack / "config.xml").read_text() == publish.config_xml([B_NEWGEN])
+
+
+def test_bulk_removal_undo_restores_selection_and_pack_once(env):
+    undo_store = manual.RemovalUndoStore()
+    env.draw(JobFilter(groups=frozenset({"a", "b"})))
+    manual.generate(env.conn, env.cid, [STAR], env.settings)
+    env.draw(ONLY_MANUAL)
+    manual.lock_portrait(env.conn, env.cid, MINE, _image(env, MINE, 1)["id"], env.settings)
+    manual.flag(env.conn, env.cid, A_NEWGEN, env.settings)
+    uids = [MINE, A_NEWGEN, STAR]
+    expected = [
+        manual.RemovedPicture(
+            uid,
+            _image(env, uid, 1)["id"],
+            env.player(uid)["pin"],
+            _image(env, uid, 1)["id"] if uid == MINE else None,
+            _image(env, uid, 1)["flagged_at"],
+        )
+        for uid in uids
+    ]
+    folder = publish.pack_dir(env.settings.paths.fm_user_dir, env.key)
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+    removed = manual.remove_pictures(
+        env.conn, env.cid, env.key, uids, env.settings, undo_store=undo_store
+    )
+    assert removed.snapshots == expected
+    assert removed.undo_token
+    with (
+        patch.object(manual, "publish_lock", wraps=manual.publish_lock) as lock,
+        patch.object(publish, "write_config", wraps=publish.write_config) as write,
+        patch.object(
+            manual.retention,
+            "reconcile_review_changes",
+            wraps=manual.retention.reconcile_review_changes,
+        ) as reconcile,
+    ):
+        restored = manual.restore_removed_pictures(
+            env.conn, env.cid, env.key, removed.undo_token, env.settings, undo_store=undo_store
+        )
+    assert restored.restored == uids and restored.skipped == []
+    assert lock.call_count == write.call_count == 1
+    assert reconcile.call_count == len(uids)
+    for item in expected:
+        img = _image(env, item.uid, 1)
+        assert img["is_current"] == 1 and img["published_path"]
+        assert img["flagged_at"] == item.flagged_at
+        assert env.player(item.uid)["pin"] == item.pin
+        assert not env.active(item.uid)
+    assert env.conn.execute("SELECT unique_id, image_id FROM portrait_locks").fetchone()[:] == (
+        MINE,
+        expected[0].image_id,
+    )
+    assert A_NEWGEN in _in_review(env)
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+    assert publication.worker_generation(env.conn, env.cid) is None
+    database = list(env.conn.iterdump())
+    with pytest.raises(ManualError, match="expired or is invalid"):
+        manual.restore_removed_pictures(
+            env.conn, env.cid, env.key, removed.undo_token, env.settings, undo_store=undo_store
+        )
+    assert list(env.conn.iterdump()) == database
+
+
+@pytest.mark.parametrize("missing", ["file", "archived", "image", "retention", "qc"])
+def test_bulk_removal_undo_skips_modified_and_missing_targets(env, missing, monkeypatch):
+    undo_store = manual.RemovalUndoStore()
+    env.draw(JobFilter(groups=frozenset({"a", "b"})))
+    uids = [MINE, A_NEWGEN, B_NEWGEN]
+    removed = manual.remove_pictures(
+        env.conn, env.cid, env.key, uids, env.settings, undo_store=undo_store
+    )
+    assert removed.undo_token
+    env.conn.execute("UPDATE players SET pin='b' WHERE unique_id=?", (MINE,))
+    item = _image(env, A_NEWGEN, 1)
+    if missing == "file":
+        (env.settings.paths.data_dir / item["master_path"]).unlink()
+    elif missing == "archived":
+        env.conn.execute("UPDATE images SET storage_state='archived' WHERE id=?", (item["id"],))
+    elif missing == "image":
+        env.conn.execute("DELETE FROM images WHERE id=?", (item["id"],))
+    elif missing == "qc":
+        env.conn.execute("UPDATE images SET check_result='{}' WHERE id=?", (item["id"],))
+    else:
+        reconcile = manual.retention.reconcile_review_changes
+
+        def fail_one(conn, career_id, uids):
+            if uids == [A_NEWGEN]:
+                raise ValueError("Synthetic retention refusal")
+            reconcile(conn, career_id, uids)
+
+        monkeypatch.setattr(manual.retention, "reconcile_review_changes", fail_one)
+    result = manual.restore_removed_pictures(
+        env.conn, env.cid, env.key, removed.undo_token, env.settings, undo_store=undo_store
+    )
+    assert result.restored == [B_NEWGEN]
+    assert [uid for uid, _ in result.skipped] == [MINE, A_NEWGEN]
+    assert env.player(MINE)["pin"] == "b"
+    assert env.player(A_NEWGEN)["pin"] == "never"
+    assert _image(env, MINE, 1)["is_current"] == 0
+    folder = publish.pack_dir(env.settings.paths.fm_user_dir, env.key)
+    assert (folder / "config.xml").read_text() == publish.config_xml([B_NEWGEN])
+    assert not (folder / f"{MINE}.png").exists()
+    assert not (folder / f"{A_NEWGEN}.png").exists()
+    assert (folder / f"{B_NEWGEN}.png").is_file()
+
+
+def test_removal_undo_tokens_are_bounded_and_single_use(monkeypatch):
+    undo_store = manual.RemovalUndoStore()
+    monkeypatch.setattr(manual, "_UNDO_LIMIT", 2)
+    snapshots = [manual.RemovedPicture(10, 20, None, None, None)]
+    oldest = undo_store.remember(1, "one", snapshots)
+    matching = undo_store.remember(1, "one", snapshots)
+    other = undo_store.remember(2, "two", snapshots)
+    for career, key, undo_token in (
+        (1, "one", oldest),
+        (2, "two", matching),
+        (1, "two", matching),
+        (1, "one", "forged"),
+    ):
+        with pytest.raises(ManualError, match="expired or is invalid"):
+            undo_store.consume(career, key, undo_token)
+    assert undo_store.consume(1, "one", matching) == tuple(snapshots)
+    with pytest.raises(ManualError, match="expired or is invalid"):
+        undo_store.consume(1, "one", matching)
+    assert undo_store.consume(2, "two", other) == tuple(snapshots)
+
+
+def test_removal_undo_isolated_between_app_stores(env):
+    undo_store = manual.RemovalUndoStore()
+    other_store = manual.RemovalUndoStore()
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    removed = manual.remove_pictures(
+        env.conn, env.cid, env.key, [MINE], env.settings, undo_store=undo_store
+    )
+    assert removed.undo_token
+    folder = publish.pack_dir(env.settings.paths.fm_user_dir, env.key)
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+    # Even an identical database with the same career key, IDs and selection cannot
+    # consume another application's token.
+    with closing(sqlite3.connect(":memory:")) as other_conn:
+        env.conn.backup(other_conn)
+        other_conn.row_factory = sqlite3.Row
+        database = list(other_conn.iterdump())
+        with pytest.raises(ManualError, match="expired or is invalid"):
+            manual.restore_removed_pictures(
+                other_conn,
+                env.cid,
+                env.key,
+                removed.undo_token,
+                env.settings,
+                undo_store=other_store,
+            )
+        assert list(other_conn.iterdump()) == database
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+    result = manual.restore_removed_pictures(
+        env.conn, env.cid, env.key, removed.undo_token, env.settings, undo_store=undo_store
+    )
+    assert result.restored == [MINE]
+
+
+@pytest.mark.parametrize("missing_root", [True, False])
+def test_removal_undo_requires_fm_folder_before_commit(env, missing_root):
+    undo_store = manual.RemovalUndoStore()
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    removed = manual.remove_pictures(
+        env.conn, env.cid, env.key, [MINE], env.settings, undo_store=undo_store
+    )
+    assert removed.undo_token
+    root = None if missing_root else env.tmp / "missing-fm"
+    settings = replace(env.settings, paths=replace(env.settings.paths, fm_user_dir=root))
+    database = list(env.conn.iterdump())
+    with pytest.raises(publish.FolderNotSetError):
+        manual.restore_removed_pictures(
+            env.conn, env.cid, env.key, removed.undo_token, settings, undo_store=undo_store
+        )
+    assert list(env.conn.iterdump()) == database
+    result = manual.restore_removed_pictures(
+        env.conn, env.cid, env.key, removed.undo_token, env.settings, undo_store=undo_store
+    )
+    assert result.restored == [MINE]
+
+
+def test_bulk_removal_undo_rejects_stale_career_and_expired_token(env, monkeypatch):
+    undo_store = manual.RemovalUndoStore()
+    env.draw(JobFilter(groups=frozenset({"a"})))
+    cid, key = env.cid, env.key
+    removed = manual.remove_pictures(
+        env.conn, cid, key, [MINE], env.settings, undo_store=undo_store
+    )
+    assert removed.undo_token
+    run_sync(
+        env.conn,
+        snapshot(world(), career="two", file_name="two.fm"),
+        env.settings,
+        save_file="two.fm",
+        save_mtime=1_800_000_000.0,
+    )
+    before = list(env.conn.iterdump())
+    with patch.object(publish, "write_config", wraps=publish.write_config) as write:
+        with pytest.raises(manual.CareerChanged):
+            manual.restore_removed_pictures(
+                env.conn, cid, key, removed.undo_token, env.settings, undo_store=undo_store
+            )
+        with pytest.raises(ManualError, match="expired or is invalid"):
+            manual.restore_removed_pictures(
+                env.conn, env.cid, env.key, removed.undo_token, env.settings, undo_store=undo_store
+            )
+        future = manual.time.monotonic() + manual._UNDO_TTL
+        monkeypatch.setattr(manual.time, "monotonic", lambda: future)
+        with pytest.raises(ManualError, match="expired or is invalid"):
+            manual.restore_removed_pictures(
+                env.conn,
+                cid,
+                key,
+                removed.undo_token,
+                env.settings,
+                undo_store=undo_store,
+                active_only=False,
+            )
+    assert write.call_count == 0
+    assert list(env.conn.iterdump()) == before
 
 
 @pytest.mark.parametrize(

@@ -87,6 +87,7 @@ __all__ = [
     "publish_career",
     "publish_lock",
     "publish_pack",
+    "publish_pack_locked",
     "published_bytes",
     "published_pictures",
     "remove_packs",
@@ -846,13 +847,27 @@ def publish_pack(
     with publish_lock(settings.paths.data_dir):
         if before_publish is not None:
             before_publish()
-        report = _publish_locked(
-            conn,
-            (career_id, career_key),
-            lambda: _PackSettings.from_settings(read_settings() if read_settings else settings),
+        return publish_pack_locked(
+            conn, settings, career_id, career_key, read_settings=read_settings
         )
-        assert report is not None
-        return report
+
+
+def publish_pack_locked(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    career_id: int,
+    career_key: str,
+    *,
+    read_settings: Callable[[], Settings] | None = None,
+) -> PublishReport:
+    """Publish a batch under the caller's existing publish lock, after its DB commit."""
+    report = _publish_locked(
+        conn,
+        (career_id, career_key),
+        lambda: _PackSettings.from_settings(read_settings() if read_settings else settings),
+    )
+    assert report is not None
+    return report
 
 
 def publish_active(
