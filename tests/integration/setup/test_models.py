@@ -1581,6 +1581,167 @@ def test_optional_cutout_only_downloads_after_specific_consent(tmp_path: Path) -
     assert not any(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("drift", ["destination", "missing", "catalog", "space", "none"])
+def test_cutout_parent_and_child_revalidate_full_proposal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drift: str
+) -> None:
+    cache = HubCache(tmp_path / "A" / "hub")
+    model = model_catalog.CUTOUT_MODEL
+    file = SMALL[0]
+    monkeypatch.setattr(model_catalog, "CUTOUT_FILE", file)
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    snapshot = status(model, cache)
+    token = model_download.manifest_id(cache.root, snapshot.missing, required=snapshot.files)
+    chosen = cache.root.parent
+    if drift == "destination":
+        chosen = tmp_path / "B"
+    elif drift == "missing":
+        put(cache.root, file)
+    elif drift == "catalog":
+        monkeypatch.setattr(model_catalog, "CUTOUT_FILE", replace(file, size=file.size + 1))
+    elif drift == "space":
+        monkeypatch.setattr(models, "free_space", lambda _: 0)
+
+    launch = Mock()
+    controller = ModelDownload(cache_dir=lambda: chosen)
+    monkeypatch.setattr(controller, "_run", launch)
+    if drift != "none":
+        with pytest.raises(model_download.DownloadPlanChanged):
+            controller.start_approved(snapshot)
+        launch.assert_not_called()
+        assert not controller.status().running
+    else:
+        assert controller.start_approved(snapshot)
+        controller.join(5)
+        launch.assert_called_once()
+        command, env, require_done = launch.call_args.args
+        assert command[-4:] == ["--approved-manifest", token, "--model", model]
+        assert env["HF_HUB_CACHE"] == str(cache.root)
+        assert require_done
+        assert not controller.start_approved(snapshot)
+
+    child_cache = HubCache(chosen / "hub")
+    out = io.StringIO()
+    fetch = Mock(side_effect=fake_fetch(child_cache.root))
+    monkeypatch.setenv("HF_HUB_CACHE", str(child_cache.root))
+
+    def intercepted_child(out, *, files, approved_manifest):
+        return run_child(
+            out, cache=child_cache, files=files, fetch=fetch, approved_manifest=approved_manifest
+        )
+
+    monkeypatch.setattr(models, "run_child", intercepted_child)
+    result = cmd_models(args(child=True, model=model, approved_manifest=token), out)
+    if drift != "none":
+        assert result == 1
+        fetch.assert_not_called()
+        assert [m["type"] for m in messages(out)] == ["error"]
+    else:
+        assert result == 0
+        fetch.assert_called_once_with(file)
+        assert messages(out)[-1] == {"type": "done", "bytes": file.size}
+
+
+def test_cutout_child_requires_complete_manifest_and_explicit_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = HubCache(tmp_path)
+    file = SMALL[0]
+    monkeypatch.setattr(model_catalog, "CUTOUT_FILE", file)
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    monkeypatch.setattr(model_download.time, "sleep", Mock())
+    snapshot = status(model_catalog.CUTOUT_MODEL, cache)
+    incomplete = model_download.manifest_id(cache.root, snapshot.missing)
+    fetch = Mock()
+    controller = ModelDownload(cache_dir=lambda: tmp_path)
+    with pytest.raises(model_download.DownloadPlanChanged, match="confirm"):
+        controller.start(model_catalog.CUTOUT_MODEL)
+    assert not controller.status().running
+    unapproved = io.StringIO()
+    assert run_child(unapproved, files=snapshot.files, cache=cache, fetch=fetch) == 1
+    fetch.assert_not_called()
+    assert messages(unapproved)[-1]["type"] == "error"
+    out = io.StringIO()
+    assert (
+        run_child(out, files=snapshot.files, cache=cache, fetch=fetch, approved_manifest=incomplete)
+        == 1
+    )
+    fetch.assert_not_called()
+    assert [message["type"] for message in messages(out)] == ["error"]
+
+    manifest = model_download.manifest_id(cache.root, snapshot.missing, required=snapshot.files)
+    out = io.StringIO()
+    assert (
+        run_child(out, files=snapshot.files, cache=cache, fetch=fetch, approved_manifest=manifest)
+        == 1
+    )
+    fetch.assert_called_once_with(file)
+    assert messages(out)[-1]["type"] == "error"
+    retry = status(model_catalog.CUTOUT_MODEL, cache)
+    assert retry == snapshot
+    fetch = Mock(side_effect=fake_fetch(cache.root))
+    out = io.StringIO()
+    assert (
+        run_child(out, files=retry.files, cache=cache, fetch=fetch, approved_manifest=manifest) == 0
+    )
+    fetch.assert_called_once_with(file)
+    assert messages(out)[-1] == {"type": "done", "bytes": file.size}
+
+
+def test_cutout_simultaneous_starts_require_done_and_allow_explicit_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = HubCache(tmp_path / "hub")
+    monkeypatch.setattr(model_catalog, "CUTOUT_FILE", SMALL[0])
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    model = model_catalog.CUTOUT_MODEL
+    snapshot = status(model, cache)
+    release = tmp_path / "release"
+    command = script(
+        tmp_path,
+        f"""
+        import json
+        import time
+        from pathlib import Path
+        release = Path({str(release)!r})
+        while not release.exists():
+            time.sleep(0.01)
+        if release.read_text() == "complete":
+            print(json.dumps({{"type": "done", "bytes": {SMALL[0].size}}}), flush=True)
+        """,
+    )
+    controller = ModelDownload(command, cache_dir=lambda: tmp_path)
+    barrier = threading.Barrier(3)
+    started = []
+
+    def start():
+        barrier.wait(timeout=5)
+        started.append(controller.start_approved(snapshot))
+
+    threads = [threading.Thread(target=start) for _ in range(2)]
+    try:
+        for thread in threads:
+            thread.start()
+        barrier.wait(timeout=5)
+        for thread in threads:
+            thread.join(5)
+        assert sorted(started) == [False, True]
+        release.write_text("interrupted", encoding="utf-8")
+        controller.join(5)
+        result = controller.status()
+        assert not result.running and not result.finished
+        assert result.error == "the download exited without reporting completion"
+        release.write_text("complete", encoding="utf-8")
+        assert controller.start_approved(status(model, cache))
+        controller.join(5)
+        result = controller.status()
+        assert result.finished and not result.running and result.error is None
+        assert result.model == model and result.percent == 100
+    finally:
+        controller.stop()
+        controller.join(5)
+
+
 def test_pinned_model_accepts_only_matching_content_in_its_revision(tmp_path: Path) -> None:
     data = b"local test weights"
     spec = ModelFile(
