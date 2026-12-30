@@ -128,11 +128,12 @@ def prepare(
 
 def _step(step: Callable[[TextIO], int], out: TextIO) -> int | None:
     """Return the step's exit code, or None when it failed before reporting a result."""
+    from kitshot.persistence.db import UnsupportedSchemaError
     from kitshot.persistence.db_backup import BackupError
 
     try:
         return step(out)
-    except BackupError:
+    except (BackupError, UnsupportedSchemaError):
         raise
     except Exception as exc:  # noqa: BLE001 - the app can start without this step
         print(f"Warning: {type(exc).__name__}: {exc}", file=out, flush=True)
@@ -288,6 +289,8 @@ def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
         if data_dir is None:
             return 2
 
+        db.validate_schema(load_settings(defaults_path=args.config).paths.db_path)
+
         def models_step(o: TextIO) -> int:
             settings = load_settings(defaults_path=args.config)
             pending_new = True
@@ -381,7 +384,7 @@ def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
         )
         refresh_shortcuts(data_dir, args.config, tee)
         return code
-    except BackupError as exc:
+    except (BackupError, db.UnsupportedSchemaError) as exc:
         print(str(exc), file=tee, flush=True)
         return 2
     finally:

@@ -1,7 +1,6 @@
-"""W0 freezes the schema shared by fresh databases and upgrades from v18."""
+"""Frozen supported schemas and separate recovery bridge regression cases."""
 
 import json
-import re
 import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -10,8 +9,8 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
+from fixtures.db import bridge
 from fixtures.db.schema_v20 import (
-    GOLDEN_SCHEMA,
     SCHEMA_V20,
     SCHEMA_V23,
     SCHEMA_V25,
@@ -23,17 +22,22 @@ from fixtures.db.schema_v20 import (
     SCHEMA_V31,
     SCHEMA_V38,
     SCHEMA_V39,
-    SCHEMA_V40,
-    SCHEMA_V41,
     normalized_sql,
 )
-from fixtures.db.v18 import install_v18, populate_v18
+from fixtures.db.supported import GOLDEN_SCHEMA, finish_fixture, install_supported, populate_fixture
+from fixtures.db.v18 import install_v18
 
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.persistence import club_queries, db, image_store, publication, review_seen
 from kitshot.platform.procs import run_quiet
 
 EXPECTED_USER_VERSION = 43
+
+
+def test_migration_path_contains_only_supported_upgrades():
+    assert db.MIN_SUPPORTED_VERSION == 40
+    assert db.CREATE_VERSION == db.LATEST_VERSION == EXPECTED_USER_VERSION
+    assert set(db.UPGRADES) == {41, 42, 43}
 
 
 def _schema(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, object]]:
@@ -71,17 +75,7 @@ def test_fresh_database_matches_golden_schema(conn: sqlite3.Connection) -> None:
 
 
 def _install_fresh_reference(conn: sqlite3.Connection) -> None:
-    # The v20 snapshot predates two historical index-order corrections. Freeze
-    # their effective creation order independently of the production baseline.
-    script = GOLDEN_SCHEMA
-    for first, second in (
-        ("images_flagged", "images_one_current"),
-        ("jobs_by_player", "jobs_one_active"),
-    ):
-        pattern = rf"(CREATE (?:UNIQUE )?INDEX {first}\b[^;]*;)(\s*)(CREATE (?:UNIQUE )?INDEX {second}\b[^;]*;)"
-        script, changes = re.subn(pattern, r"\3\2\1", script)
-        assert changes == 1
-    conn.executescript(script)
+    conn.executescript(GOLDEN_SCHEMA)
     conn.executescript("""
         PRAGMA user_version=43;
         INSERT INTO model_onboarding VALUES (1, 'new', 'pending');
@@ -133,7 +127,7 @@ def test_direct_creation_matches_frozen_reference_before_and_after_lazy_tables(
         _install_fresh_reference(expected)
         _assert_fresh_state(actual, expected)
         for conn in (actual, expected):
-            populate_v18(conn)
+            populate_fixture(conn)
             with db.transaction(conn):
                 publication.mark_pending(conn)
                 assert publication.first_portrait_policy_check(conn, 1)
@@ -175,7 +169,7 @@ def test_v18_upgrade_matches_fresh_schema_and_preserves_rows(
         legacy.row_factory = sqlite3.Row
         legacy.execute("PRAGMA foreign_keys = ON")
         install_v18(legacy)
-        populate_v18(legacy)
+        populate_fixture(legacy)
         assert legacy.execute("PRAGMA user_version").fetchone()[0] == 18
         before = {}
         for table in (
@@ -190,6 +184,7 @@ def test_v18_upgrade_matches_fresh_schema_and_preserves_rows(
             (row,) = legacy.execute(f"SELECT * FROM {table}")
             before[table] = dict(row)
 
+    bridge.convert(path)
     with closing(db.connect(path)) as upgraded:
         assert upgraded.execute("PRAGMA user_version").fetchone()[0] == EXPECTED_USER_VERSION
         assert _schema(upgraded) == _schema(conn)
@@ -219,7 +214,7 @@ def test_upgrade_adds_empty_facts_and_preserves_rows(
     with closing(sqlite3.connect(path)) as old:
         old.executescript(schema)
         old.executescript(f"PRAGMA user_version = {version}; PRAGMA foreign_keys = ON;")
-        populate_v18(old)
+        populate_fixture(old)
         if version >= 25:
             old.execute("UPDATE players SET regular_journalist = 1")
         if version >= 27:
@@ -243,6 +238,7 @@ def test_upgrade_adds_empty_facts_and_preserves_rows(
             for table in ("players", "careers", "jobs", "images", "image_masks")
         }
 
+    bridge.convert(path)
     with closing(db.connect(path)) as upgraded:
         assert db.schema_version(upgraded) == EXPECTED_USER_VERSION
         assert _schema(upgraded) == _schema(conn)
@@ -307,7 +303,7 @@ def _database_files(path: Path) -> dict[str, bytes]:
 
 @pytest.mark.parametrize("journal", ["delete", "wal"])
 @pytest.mark.parametrize(
-    "version", [0, 1, 17, EXPECTED_USER_VERSION + 1, EXPECTED_USER_VERSION + 2]
+    "version", [0, *range(1, 40), EXPECTED_USER_VERSION + 1, EXPECTED_USER_VERSION + 2]
 )
 def test_connect_rejects_unsupported_version(tmp_path: Path, version: int, journal: str) -> None:
     path = tmp_path / "unsupported # space.db"
@@ -318,10 +314,18 @@ def test_connect_rejects_unsupported_version(tmp_path: Path, version: int, journ
         existing.execute(f"PRAGMA user_version = {version}")
 
     before = _database_files(path)
-    with pytest.raises(RuntimeError, match="unversioned|older|newer"), closing(db.connect(path)):
+    with (
+        pytest.raises(db.UnsupportedSchemaError, match="unversioned|older|newer") as error,
+        closing(db.connect(path)),
+    ):
         pass
+    assert ("recovery-backup --standard" in str(error.value)) == (18 <= version < 40)
     assert _database_files(path) == before
-    with closing(sqlite3.connect(path)) as existing:
+    with closing(sqlite3.connect(path, isolation_level=None)) as existing:
+        with pytest.raises(db.UnsupportedSchemaError):
+            db.migrate(existing)
+        assert not existing.in_transaction
+        assert existing.total_changes == 0
         assert existing.execute("PRAGMA journal_mode").fetchone()[0] == journal
         assert db.schema_version(existing) == version
         assert existing.execute("SELECT * FROM unrelated").fetchall() == [(123,)]
@@ -334,6 +338,24 @@ def test_connect_rejects_unversioned_database_with_existing_table(tmp_path: Path
 
     with pytest.raises(RuntimeError), closing(db.connect(path)):
         pass
+
+
+@pytest.mark.parametrize("journal", ["delete", "wal"])
+def test_refusal_preserves_initialized_version_zero_without_tables(tmp_path, journal):
+    path = tmp_path / "initialized.db"
+    with closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        writer.execute("VACUUM")
+        writer.execute(f"PRAGMA journal_mode={journal}")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("PRAGMA user_version=0")
+        assert writer.execute("SELECT * FROM sqlite_schema").fetchall() == []
+        before = _database_files(path)
+        with pytest.raises(db.UnsupportedSchemaError, match="unversioned database is not empty"):
+            db.connect(path)
+        assert _database_files(path) == before
+        with pytest.raises(db.UnsupportedSchemaError, match="unversioned database is not empty"):
+            db.migrate(writer)
+        assert _database_files(path) == before
 
 
 def test_connect_reads_version_committed_in_wal(tmp_path: Path) -> None:
@@ -354,7 +376,7 @@ def test_connect_reads_version_committed_in_wal(tmp_path: Path) -> None:
             assert db.schema_version(supported) == EXPECTED_USER_VERSION
 
 
-@pytest.mark.parametrize("version", [0, 17, EXPECTED_USER_VERSION + 1])
+@pytest.mark.parametrize("version", [0, 17, 39, EXPECTED_USER_VERSION + 1])
 @pytest.mark.parametrize("missing_shm", [False, True])
 def test_refusal_preserves_unprimed_wal_and_sidecars(tmp_path, version, missing_shm):
     path = tmp_path / "live.db"
@@ -393,7 +415,9 @@ def test_refusal_preserves_unprimed_wal_and_sidecars(tmp_path, version, missing_
 def test_connect_rechecks_schema_after_waiting_for_migration_lock(tmp_path, monkeypatch, journal):
     path = tmp_path / "lock-race.db"
     with closing(sqlite3.connect(path)) as existing:
-        install_v18(existing)
+        install_supported(existing)
+        finish_fixture(existing)
+        existing.commit()
         assert existing.execute(f"PRAGMA journal_mode={journal}").fetchone()[0] == journal
 
     actual_lock = db.file_lock
@@ -516,6 +540,7 @@ def test_v20_upgrade_preserves_existing_rows(tmp_path: Path) -> None:
         tables = ("custom_portraits", "settings_history_values", "worker_pack_due")
         before = {table: legacy.execute(f"SELECT * FROM {table}").fetchone() for table in tables}
 
+    bridge.convert(path)
     with closing(db.connect(path)) as upgraded:
         assert upgraded.execute("PRAGMA user_version").fetchone()[0] == EXPECTED_USER_VERSION
         for table, expected in before.items():
@@ -524,10 +549,12 @@ def test_v20_upgrade_preserves_existing_rows(tmp_path: Path) -> None:
         assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_concurrent_v18_connections_upgrade_to_current_version(tmp_path: Path) -> None:
+def test_concurrent_v40_connections_upgrade_to_current_version(tmp_path: Path) -> None:
     path = tmp_path / "concurrent-v18.db"
     with closing(sqlite3.connect(path)) as legacy:
-        install_v18(legacy)
+        install_supported(legacy)
+        finish_fixture(legacy)
+        legacy.commit()
 
     start = Barrier(2)
 
@@ -545,7 +572,7 @@ def test_concurrent_v18_connections_upgrade_to_current_version(tmp_path: Path) -
 def test_media_id_repair_moves_lock_or_clears_retired_selection(tmp_path, occupied):
     path = tmp_path / "repair.db"
     with closing(db.connect(path)) as conn:
-        populate_v18(conn)
+        populate_fixture(conn)
         person = conn.execute("SELECT career_id, unique_id FROM players").fetchone()
         cid, uid = person
         image = conn.execute(
@@ -580,7 +607,7 @@ def test_v29_backfills_only_previously_applied_pictures(tmp_path):
     path = tmp_path / "schema29.db"
     with closing(sqlite3.connect(path)) as old:
         old.executescript(SCHEMA_V29)
-        populate_v18(old)
+        populate_fixture(old)
         old.execute("PRAGMA user_version=29")
         for version, restored, held, evidence in [
             (2, "restored", "locked", '{"passed":true}'),
@@ -598,6 +625,7 @@ def test_v29_backfills_only_previously_applied_pictures(tmp_path):
                 (version, restored, held, evidence),
             )
         old.commit()
+    bridge.convert(path)
     with closing(db.connect(path)) as conn:
         assert [r[0] for r in conn.execute("SELECT applied_at FROM images ORDER BY version")] == [
             "2026-01-01",
@@ -616,10 +644,11 @@ def test_v30_studio_keeps_old_outfit_and_distinguishes_cleared_appearance(tmp_pa
     path = tmp_path / "studio.db"
     with closing(sqlite3.connect(path)) as legacy:
         legacy.executescript(SCHEMA_V30)
-        populate_v18(legacy)
+        populate_fixture(legacy)
         legacy.execute("PRAGMA user_version=30")
         legacy.execute("INSERT INTO manager_studio VALUES (1,42,'woman','a wool coat','today')")
         legacy.commit()
+    bridge.convert(path)
     with closing(db.connect(path)) as conn:
         assert club_queries.studio_settings(conn, 1, 42) == StudioSettings(
             gender="woman", outfit_prompt="a wool coat", appearance_prompt=None
@@ -637,9 +666,9 @@ def test_v31_upgrade_captures_retention_bounds_and_keeps_foreign_keys(tmp_path):
         old.row_factory = sqlite3.Row
         old.executescript(SCHEMA_V31)
         old.executescript("PRAGMA user_version=31; PRAGMA foreign_keys=ON;")
-        populate_v18(old)
+        populate_fixture(old)
         old.commit()
-        db.migrate(old)
+        bridge.convert_connection(old)
         assert tuple(
             old.execute(
                 "SELECT pass, cursor_key, json_extract(upper_bounds,'$.images')"
@@ -668,12 +697,13 @@ def test_v38_upgrade_keeps_existing_three_draft_jobs_and_extends_the_constraint(
         old.row_factory = sqlite3.Row
         old.executescript(SCHEMA_V38)
         old.executescript("PRAGMA user_version=38; PRAGMA foreign_keys=ON;")
-        populate_v18(old)
+        populate_fixture(old)
         old.execute("INSERT INTO portrait_retention_backfill VALUES (1, 'done', NULL, '{}')")
         old.execute("UPDATE jobs SET drafts=3")
         old.commit()
         before = dict(old.execute("SELECT * FROM jobs").fetchone())
 
+    bridge.convert(path)
     with closing(db.connect(path)) as upgraded:
         assert db.schema_version(upgraded) == EXPECTED_USER_VERSION
         assert dict(upgraded.execute("SELECT * FROM jobs").fetchone()) == before
@@ -691,7 +721,7 @@ def test_v39_upgrade_preserves_people_portraits_pins_and_dashboard_triggers(tmp_
     with closing(sqlite3.connect(path)) as old:
         old.executescript(SCHEMA_V39)
         old.executescript("PRAGMA user_version=39; PRAGMA foreign_keys=ON;")
-        populate_v18(old)
+        populate_fixture(old)
         old.executescript("""
             UPDATE players SET rowid = 12, pin = 'b' WHERE unique_id = 2000000101;
             INSERT INTO players (
@@ -730,6 +760,7 @@ def test_v39_upgrade_preserves_people_portraits_pins_and_dashboard_triggers(tmp_
             "SELECT revision FROM dashboard_revisions WHERE scope='1'"
         ).fetchone()[0]
 
+    bridge.convert(path)
     with closing(db.connect(path)) as upgraded:
         assert db.schema_version(upgraded) == EXPECTED_USER_VERSION
         for table, saved in before.items():
@@ -759,9 +790,9 @@ def test_v40_migration_preserves_rows_roles_portraits_and_queue_tiers(tmp_path):
     path = tmp_path / "agents.db"
     with closing(sqlite3.connect(path)) as old:
         old.row_factory = sqlite3.Row
-        old.executescript(SCHEMA_V40)
+        install_supported(old, 40)
         old.executescript("PRAGMA user_version=40; PRAGMA foreign_keys=ON;")
-        populate_v18(old)
+        populate_fixture(old)
         old.executescript("""
             UPDATE players SET rowid=12, pin='b' WHERE unique_id=2000000101;
             INSERT INTO players (
@@ -864,9 +895,9 @@ def test_v41_migration_preserves_agent_rows_portraits_pins_and_jobs(tmp_path):
     path = tmp_path / "agents-v41.db"
     with closing(sqlite3.connect(path)) as old:
         old.row_factory = sqlite3.Row
-        old.executescript(SCHEMA_V41)
+        install_supported(old, 41)
         old.executescript("PRAGMA user_version=41; PRAGMA foreign_keys=ON;")
-        populate_v18(old)
+        populate_fixture(old)
         old.executescript("""
             INSERT INTO portrait_retention_backfill VALUES (1, 'done', NULL, '{}');
             INSERT INTO players (
@@ -925,3 +956,49 @@ def test_v41_migration_preserves_agent_rows_portraits_pins_and_jobs(tmp_path):
         assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.migrate(upgraded) == db.LATEST_VERSION
+
+
+@pytest.mark.parametrize("version", [40, 41, 42])
+def test_supported_upgrade_matches_frozen_reference_and_reopens(tmp_path, version):
+    path = tmp_path / f"supported-{version}.db"
+    with (
+        closing(sqlite3.connect(path, isolation_level=None)) as old,
+        closing(sqlite3.connect(":memory:", isolation_level=None)) as expected,
+    ):
+        old.execute("PRAGMA foreign_keys=ON")
+        expected.execute("PRAGMA foreign_keys=ON")
+        install_supported(old, version)
+        _install_fresh_reference(expected)
+        old.execute(
+            "INSERT INTO portrait_retention_backfill VALUES "
+            '(1,\'done\',NULL,\'{"players":0,"images":0,"career_images":{},"imports":0,"custom":0}\')'
+        )
+        expected.execute("UPDATE model_onboarding SET origin='upgrade'")
+        for conn in (old, expected):
+            populate_fixture(conn)
+            conn.execute("UPDATE players SET rowid=12,pin='b'")
+            conn.execute("""
+                INSERT INTO players (rowid,career_id,unique_id,name,ca,is_newgen,in_scope,
+                    at_my_club,in_my_league,in_continental,academy,media_role,pin)
+                VALUES (51,1,702,'Liaison',0,0,1,0,0,0,0,'player liaison officer','a')
+            """)
+            conn.execute("UPDATE jobs SET group_name='c',drafts=3")
+            conn.execute("UPDATE jobs SET tier=?", (4 if conn is old and version == 40 else 5,))
+            conn.execute("UPDATE images SET applied_at=created_at")
+            conn.execute("INSERT INTO portrait_locks VALUES (1,2000000101,1,'fixture')")
+            conn.execute(
+                "INSERT INTO custom_portraits(career_id,unique_id,digest,png) "
+                "VALUES (1,702,'fixture',X'010203')"
+            )
+            conn.execute("INSERT INTO settings_history_values VALUES (1,'{}','{}')")
+            if version >= 41:
+                conn.execute("UPDATE players SET agent_status=2 WHERE unique_id=702")
+
+        with closing(db.connect(path)) as upgraded:
+            _assert_fresh_state(upgraded, expected)
+            assert [
+                tuple(row)
+                for row in upgraded.execute("SELECT rowid,unique_id FROM players ORDER BY rowid")
+            ] == [(12, 2000000101), (51, 702)]
+        with closing(db.connect(path)) as reopened:
+            _assert_fresh_state(reopened, expected)

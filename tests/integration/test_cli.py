@@ -929,3 +929,42 @@ def test_run_dry_run_reconciliation_rolls_back_and_matches_draw(env, monkeypatch
         assert renderer.prompts[0].negative == next(
             line.strip()[2:] for line in text.splitlines() if line.strip().startswith("- ")
         )
+
+
+@pytest.mark.parametrize(
+    "command", ["sync", "run", "publish", "serve", "models", "hardware", "app", "tray"]
+)
+@pytest.mark.parametrize("version", [17, 39, 44])
+def test_database_cli_commands_refuse_before_runtime_setup(env, monkeypatch, command, version):
+    import sqlite3
+
+    from kitshot.desktop import shell
+    from kitshot.setup import models
+
+    path = env["data"] / "facegen.db"
+    path.parent.mkdir()
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE fictional (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO fictional VALUES (1)")
+        conn.execute(f"PRAGMA user_version={version}")
+        conn.commit()
+    original = {file.name: file.read_bytes() for file in path.parent.iterdir()}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("runtime setup ran before schema refusal")
+
+    monkeypatch.setattr(shell, "run", unexpected)
+    monkeypatch.setattr(shell, "has_console", lambda: True)
+    monkeypatch.setattr(models, "status_for_style", unexpected)
+    out = io.StringIO()
+    assert (
+        main(
+            ["--config", str(env["config"]), command],
+            source_factory=unexpected,
+            run_server=unexpected,
+            out=out,
+        )
+        == 2
+    )
+    assert original == {file.name: file.read_bytes() for file in path.parent.iterdir()}
+    assert ("recovery-backup --standard" in out.getvalue()) == (version == 39)

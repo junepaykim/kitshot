@@ -37,11 +37,12 @@ uv run --no-sync pytest tests/unit/render -q
 - `persistence.db.connect` migrates immediately and autocommits. Group writes with
   `db.transaction` (`BEGIN IMMEDIATE`). Validate against temporary databases.
 - Create empty databases atomically at `CREATE_VERSION` using the frozen DDL in
-  `persistence.schema_v43`. Keep `MIN_SUPPORTED_VERSION` at 18 during the transition,
-  reject schemas 1–17, and preserve interrupted initial installations through the numbered
-  upgrades. Add upgrades through `LATEST_VERSION`, independent of the creation version.
-  Include settings history in renames
-  via `persistence.db.CONVERTED_SETTINGS`.
+  `persistence.schema_v43`. Keep `MIN_SUPPORTED_VERSION` at 40, reject schemas 1–39 before
+  writes, and direct schemas 18–39 to the pinned recovery bridge in README.md. Preserve
+  interrupted supported upgrades through the numbered migrations. Add upgrades through
+  `LATEST_VERSION`, independent of the creation version. Include settings history in renames
+  via `persistence.db.CONVERTED_SETTINGS`. Test supported upgrades with the independent
+  snapshots in `tests/fixtures/db`. Use the pinned test-only bridge for older conversion cases.
 - Keep queue transitions in `persistence.jobs`. Recheck revision and eligibility inside
   the claim transaction to prevent stale renders. Persist the assigned sheet before GPU
   work and reuse it after interruption.
