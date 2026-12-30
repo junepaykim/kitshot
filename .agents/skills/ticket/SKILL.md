@@ -91,6 +91,15 @@ They can remain pending for `verify` and cannot substitute for a gate.
 - **Test Diff audit.** Check that tests detect the regression or missing behavior.
   Examine removed or weakened assertions, skips, mocks, fixtures and snapshots for
   hidden coverage loss. Flag missing coverage even when the test diff is empty.
+  Apply the [test guide](../../../tests/AGENTS.md#test-growth-and-setup-checks).
+  Request separate added, removed and net test and product line counts, including
+  helpers, and explanations for suspicious repetition. Positive net test growth
+  above twice positive net product growth prompts an advisory review question.
+  Consider nonpositive product growth, test-only work, tooling and optional parity
+  separately. For consolidation, compare mapped node IDs, outcomes, skips,
+  assertions and relevant fault-injection results against the baseline.
+  Require equivalent defect detection. Shared lines, coverage figures, private
+  calls, duration or the ratio alone cannot justify case deletion.
 - **Spec and contracts.** Check acceptance criteria, public interfaces, data formats,
   side effects and compatibility against the stated requirements.
 - **Verdict.** Return `BLOCKER` for a material defect, unmet requirement, broken

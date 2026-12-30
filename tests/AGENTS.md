@@ -16,6 +16,36 @@ Preserve cases, parameters, content checks, deterministic outputs and parity tol
 Never weaken or bypass contract, DI or parity assertions without explicit user approval.
 Fix the implementation or raise the conflict.
 
+## Test growth and setup checks
+
+- Which defect does the case detect? Keep expected results independent of the
+  implementation and builders. Identify an assertion that fails under that defect.
+- Can a row in an existing parameter table cover the same behavior with new input?
+  Reuse builders such as `insert_portrait` for repeated setup while keeping flags
+  explicit. Give distinct behaviors and order-sensitive scenarios their own cases.
+- Count extra DB opens, app creations, requests, processes and waits. Explain why
+  repetition is needed and share setup only where isolation permits.
+
+Compare the same selection before and after with the root offline settings and
+opt-ins unset. Run `uv run --no-sync pytest --collect-only -q` and repeat with
+`-ra` instead of collection only. Use
+[`scripts/pytest_timings.py`](../scripts/pytest_timings.py) with
+`run --output PATH --` followed by pytest arguments for per-node phase results.
+Use `git diff --numstat BASE` and include untracked helpers separately.
+Apply the [review rubric](../.agents/skills/ticket/SKILL.md#reviewer-rubric-and-corrections).
+
+### Examples
+
+- Add another unsupported draft count to the manager rejection table. Every row
+  expects the same localized error and no queued job.
+- Keep stale manager actions separate. Submit an old image ID after a new picture
+  becomes current and check for `picture_changed` and the current card. An invalid
+  count cannot exercise this sequence.
+- In DEBT-045, `career_form` replaced setup at 18 sites and saved five lines
+  including the helper. Both versions made 859 requests and 137 preparation reads.
+  The same four tests caught wrong-career and stale-revision faults. With no
+  product change, compare defect detection directly and omit the growth ratio.
+
 ## Placement and imports
 
 - Mirror the source domain except for CLI cases in `integration/test_cli.py`. Use
