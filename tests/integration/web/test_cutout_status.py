@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from contextlib import closing
 from pathlib import Path
@@ -145,7 +146,7 @@ def test_actions_are_explicit_career_scoped_and_require_a_token(cohort) -> None:
     probe, fx = cohort
     transfer = Mock(spec=ModelDownload)
     transfer.status.return_value = DownloadStatus()
-    transfer.start.return_value = True
+    transfer.start_approved.return_value = True
     fx.ready = False
     fx.background("cutout")
     with (
@@ -175,8 +176,14 @@ def test_actions_are_explicit_career_scoped_and_require_a_token(cohort) -> None:
         assert "err=" in action("download")
         assert "err=" in action("batch", career_id="1")
         transfer.start.assert_not_called()
-        assert "msg=" in action("download", confirm="download")
-        transfer.start.assert_called_once_with(masks.MODEL)
+        approval = re.search(r'name="cutout_download_token" value="([0-9a-f]{64})"', page.text)
+        assert approval is not None
+        assert "err=" in action("download", confirm="download")
+        assert "err=" in action("download", confirm="no", cutout_download_token=approval[1])
+        assert "err=" in action("download", confirm="download", cutout_download_token="0" * 64)
+        transfer.start_approved.assert_not_called()
+        assert "msg=" in action("download", confirm="download", cutout_download_token=approval[1])
+        transfer.start_approved.assert_called_once_with(fx.models(masks.MODEL))
         fx.ready = True
         fx.background("studio")
         assert "err=" in action("batch", career_id="1")
@@ -200,7 +207,8 @@ def test_actions_are_explicit_career_scoped_and_require_a_token(cohort) -> None:
         assert after == [
             tuple(row) for row in conn.execute("SELECT * FROM image_masks ORDER BY image_id")
         ]
-        transfer.start.assert_called_once()
+        transfer.start.assert_not_called()
+        transfer.start_approved.assert_called_once()
 
 
 def test_browser_cutout_polling(cohort, tmp_path: Path) -> None:
@@ -214,10 +222,19 @@ def test_browser_cutout_polling(cohort, tmp_path: Path) -> None:
         conn.execute("DELETE FROM image_masks WHERE status IN ('queued', 'running')")
         idle = client.get("/settings/cutout/status").text
         panel = client.get("/settings/advanced/panels/quality").text
+    fx.ready = False
+    transfer = Mock(spec=ModelDownload)
+    transfer.status.return_value = DownloadStatus()
+    with TestClient(
+        create_app(AppContext(fx.database, fx.config, models=fx.models, download=transfer)),
+        base_url=BASE,
+    ) as client:
+        download = client.get("/settings/cutout/status").text
     assert "data-cutout-progress" in progress and "data-cutout-progress" not in idle
     fixture = tmp_path / "cutout-fragments.json"
     fixture.write_text(
-        json.dumps({"progress": progress, "idle": idle, "panel": panel}), encoding="utf-8"
+        json.dumps({"progress": progress, "idle": idle, "panel": panel, "download": download}),
+        encoding="utf-8",
     )
     run_quiet(
         [node, Path(__file__).with_name("cutout_status.cjs"), fixture], check=True, timeout=15

@@ -25,7 +25,7 @@ from kitshot.pipeline import settings_history
 from kitshot.pipeline.settings_history import Outcome
 from kitshot.setup import hardware
 from kitshot.setup.gpu_backend import COMPATIBILITY_URL
-from kitshot.setup.models import gigabytes
+from kitshot.setup.models import cutout_download_token, gigabytes, validate_cutout_download
 from kitshot.web import guide
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import (
@@ -190,6 +190,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "mask_model": status,
             "mask_download": download,
             "mask_model_key": masks.MODEL,
+            "cutout_download_token": cutout_download_token(status) if status else None,
             "mask_batch": batch,
             "mask_career": career_id,
             "download_size": gigabytes(status.missing_bytes) if status else None,
@@ -212,22 +213,25 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     return _redirect(back, err=t("settings.cutout.select_first"))
                 if ctx.models is None:
                     return _redirect(back, err=t("msg.models.absent"))
-                status = ctx.models(masks.MODEL)
                 if action == "download":
                     if form.get("confirm") != "download" or ctx.download is None:
                         return _redirect(back, err=t("msg.models.confirm"))
-                    if status.ready:
-                        return _redirect(back, msg=t("msg.models.here"))
-                    size = gigabytes(status.missing_bytes)
-                    if not status.enough_space:
-                        return _redirect(
-                            back, err=t("msg.models.space", size=size, folder=status.cache)
+                    try:
+                        status = ctx.models(masks.MODEL)
+                        if status.ready:
+                            return _redirect(back, err=t("settings.cutout.recheck"))
+                        validate_cutout_download(
+                            status, str(form.get("cutout_download_token") or "")
                         )
-                    if not ctx.download.start(masks.MODEL):
-                        return _redirect(back, err=t("msg.models.running"))
+                        if not ctx.download.start_approved(status):
+                            return _redirect(back, err=t("msg.models.running"))
+                    except (OSError, ValueError):
+                        return _redirect(back, err=t("settings.cutout.recheck"))
+                    size = gigabytes(status.missing_bytes)
                     return _redirect(back, msg=t("msg.models.started", size=size))
                 if action != "batch":
                     raise HTTPException(404)
+                status = ctx.models(masks.MODEL)
                 if not status.ready:
                     return _redirect(back, err=t("settings.cutout.model_required"))
                 career = db.active_career_id(conn)

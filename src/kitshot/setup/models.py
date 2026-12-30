@@ -41,6 +41,7 @@ from kitshot.setup.model_download import (
     DownloadPlanChanged,
     DownloadStatus,
     ModelDownload,
+    manifest_id,
     run_child,
     wait_and_print,
 )
@@ -68,6 +69,7 @@ __all__ = [
     "apply_cache_env",
     "cache_env",
     "compact_components",
+    "cutout_download_token",
     "download_token",
     "files_for",
     "files_for_models",
@@ -82,6 +84,7 @@ __all__ = [
     "status",
     "status_for_style",
     "total_size",
+    "validate_cutout_download",
     "validate_download_plan",
     "wait_and_print",
 ]
@@ -471,6 +474,22 @@ def status_for_style(
         for key, model_files in required
     )
     return ConfiguredModelsStatus(cache.root, files, absent_files, free, by_model)
+
+
+def cutout_download_token(snapshot: ModelsStatus) -> str:
+    """Identify the displayed optional cutout transfer, including its full catalog."""
+    if snapshot.model != CUTOUT_MODEL:
+        raise ValueError("the cutout download needs the cutout model")
+    manifest = manifest_id(snapshot.cache, snapshot.missing, required=snapshot.files)
+    return hashlib.sha256(f"{snapshot.model}:{manifest}".encode()).hexdigest()
+
+
+def validate_cutout_download(snapshot: ModelsStatus, token: str) -> None:
+    """Accept only the current cutout proposal with sufficient space."""
+    if not token.isascii() or not compare_digest(token, cutout_download_token(snapshot)):
+        raise DownloadPlanChanged("the cutout files or cache changed; check the download again")
+    if not snapshot.ready and not snapshot.enough_space:
+        raise DownloadPlanChanged("not enough free space; check the download again")
 
 
 def download_token(style: StyleSettings, snapshot: ConfiguredModelsStatus) -> str:
