@@ -82,10 +82,7 @@ class Runtime:
 
         from kitshot.persistence import db
         from kitshot.persistence.settings import load_settings
-        from kitshot.pipeline.reclassification import (
-            reconcile_facepacks,
-            reconcile_human_managers,
-        )
+        from kitshot.pipeline.reclassification import reconcile_stored_selections
         from kitshot.pipeline.sync_operation import refresh_photos
 
         with closing(db.connect(self.context.db_path)) as conn:
@@ -98,8 +95,7 @@ class Runtime:
             )
             with db.transaction(conn):
                 settings = load_settings(conn, self.context.defaults_path)
-                reconcile_human_managers(conn, settings)
-                reconcile_facepacks(conn, settings)
+                reconcile_stored_selections(conn, settings)
         if self.poller is not None:
             self.poller.start()
         else:
