@@ -34,6 +34,7 @@ from kitshot.core.planner import reference_scale
 from kitshot.core.prompt import Prompt
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import (
+    ASPECTS,
     IMAGE_MODELS,
     MAN,
     MASKED_BACKGROUNDS,
@@ -89,8 +90,9 @@ from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.memory import release_free_memory
 from kitshot.platform.pipes import wait_result
 from kitshot.render import quality_checks as qc
+from kitshot.render.framing import CoarseMasker, Framing, analyze, create_coarse_masker
 from kitshot.render.gpu import is_cuda_oom, is_fatal
-from kitshot.render.picture import face_box, mirror
+from kitshot.render.picture import aspect_box, crop_to_aspect, face_box, mirror
 from kitshot.render.renderer import Reference, Renderer, Tagger
 from kitshot.runtime.contracts import LogFn, print_line
 from kitshot.runtime.locks import fm_running, gpu_lock, worker_lock
@@ -187,6 +189,7 @@ class Worker:
         reduced_retry: Callable[[Job], bool] | None = None,
     ) -> None:
         self.conn = conn
+        self._coarse_masker: CoarseMasker | None = None
         self._custom_mask_processor = mask_processor is not None
         self.cutouts = mask_processor if mask_processor is not None else MaskProcessor()
         self.settings = settings
@@ -320,6 +323,7 @@ class Worker:
         propagation of fatal cleanup faults.
         """
         self.cutouts.unload()
+        self._coarse_masker = None
         models = (self._renderer, self._tagger)
         self._renderer = self._tagger = self._renderer_model = None
         if not faulted:  # Closing a model can issue CUDA calls on a dead context.
@@ -428,7 +432,7 @@ class Worker:
             portrait.wording,
             setup.wear.describe(),
             setup.kit_source,
-            f"{setup.pose_text()}, {setup.backdrop.describe()} backdrop",
+            f"{portrait.pose_text()}, {portrait.backdrop_text()} backdrop",
             portrait.prompt,
             portrait.model_key,
             scale,
@@ -814,6 +818,25 @@ class Worker:
             if man is None:
                 raise RuntimeError(f"job {job.id}'s assigned men's sheet is missing")
         portrait = self._prepare_portrait(job, sheet, man, gender)
+        if (
+            self.settings.picture.background == "gunzo"
+            and portrait.model_key == "zimage_turbo"
+            and not (job.staff and job.staff_job == HUMAN_MANAGER_JOB)
+        ):
+            if portrait.prompt_mode == "studio":
+                self.log(
+                    "BiRefNet unavailable; using standard studio prompts for Classic Gunzo.",
+                    "warning",
+                )
+            elif self._coarse_masker is None:
+                try:
+                    self._coarse_masker = create_coarse_masker()
+                except (FileNotFoundError, ImportError):
+                    self.log(
+                        "BiRefNet unavailable; using standard studio prompts for Classic Gunzo.",
+                        "warning",
+                    )
+                    portrait = self._prepare_portrait(job, sheet, man, gender, birefnet_ready=False)
         version, wording, prompt = portrait.version, portrait.wording, portrait.prompt
         if wording is None or prompt is None:
             self._finish_failed(
@@ -885,6 +908,16 @@ class Worker:
                 first_seed = active_image["seed"]
         # The shape of pictures drawn from now on (Phase 16g); the picture keeps it.
         aspect = self.settings.picture.aspect
+        analyze_framing = None
+        if portrait.prompt_mode != "studio":
+            masker = self._coarse_masker
+            assert masker is not None
+
+            def analyze_framing(image: Image) -> Framing:
+                # Candidate files have the requested aspect and are saved unmirrored.
+                master = crop_to_aspect(image, ASPECTS[aspect])
+                return analyze(masker(master), master.size)
+
         candidates, selected, tagger_name = draw_candidate_rounds(
             job=job,
             sheet=sheet,
@@ -907,23 +940,27 @@ class Worker:
             get_tagger=lambda: self.tagger,
             offload_tagger=self.offload_tagger,
             log=self.log,
+            analyze_framing=analyze_framing,
+            match_photo=portrait.prompt_mode == "match",
         )
 
         shoot = setup.shoot.context() if setup.shoot else None
         if shoot is not None and not setup.pose:
             shoot.update(arms=None, angle=None)
+        if shoot is not None and portrait.prompt_mode == "match":
+            shoot["backdrop"] = portrait.backdrop_text()
         context = {
             **portrait.render_context(self.settings, job),
             "wording": wording,
             "framing": self.settings.style.framing,
-            "pose": setup.pose_text(),
+            "pose": portrait.pose_text(),
             "kit": wear.describe(),
             "kit_known": setup.kit_source != "fallback",
             "kit_source": setup.kit_source,
             "kit_signature": self.kits.signature_for(
                 job.target_club_id, job.goalkeeper and not job.staff and not job.media_role
             ),
-            "backdrop": setup.backdrop.describe(),
+            "backdrop": portrait.backdrop_text(),
             "shoot": shoot,
             "goalkeeper": job.goalkeeper,
             "staff": job.staff,
@@ -969,8 +1006,31 @@ class Worker:
         if detail_size is not None:
             self._require_running(job)
             final, detail_info = self._detail(
-                renderer, selected, prompt, expect, reference, detail_size, job
+                renderer,
+                selected,
+                prompt,
+                expect,
+                reference,
+                detail_size,
+                job,
+                analyze_framing,
+                portrait.prompt_mode == "match",
             )
+        if winner.framing is not None:
+            crop = (
+                detail_info["crop_box"]
+                if detail_info is not None and detail_info["used"]
+                else winner.framing.crop_box
+            )
+            if crop is not None and context["mirrored"]:
+                # A manual candidate pick uses the unmirrored candidate crop. The automatic
+                # master flips the original before its aspect crop, including odd side margins.
+                x0, y0, x1, y1 = crop
+                left, _, right, _ = aspect_box(*final.size, ASPECTS[aspect])
+                width, side = right - left, x1 - x0
+                x = max(0, min(width - side, final.width - 2 * left - x1))
+                crop = (x, y0, x + side, y1)
+            context["crop_box"] = crop
         if context["mirrored"]:
             # Once, on the chosen picture: the master, its cutout mask and the pack agree.
             final = mirror(final)
@@ -996,7 +1056,8 @@ class Worker:
                 else f", no reference ({reference_info['why']})"
             )
         message = (
-            f"v{version} {wording}, {setup.describe()}: {passed}/{len(candidates)} passed, "
+            f"v{version} {wording}, {wear.describe()}, {portrait.pose_text()}, "
+            f"{portrait.backdrop_text()} backdrop: {passed}/{len(candidates)} passed, "
             f"chose seed {winner.seed} (score {winner.result.score:.2f}){detail_note}"
             f"{reference_note}"
         )
@@ -1025,11 +1086,24 @@ class Worker:
         )
 
     def _prepare_portrait(
-        self, job: Job, sheet: CharacterSheet, man: ManSheet | None, gender: str
+        self,
+        job: Job,
+        sheet: CharacterSheet,
+        man: ManSheet | None,
+        gender: str,
+        *,
+        birefnet_ready: bool | None = None,
     ) -> _PreparedPortrait:
         studio = None
         if job.staff and job.staff_job == HUMAN_MANAGER_JOB:
             studio = club_queries.studio_settings(self.conn, self.career.id, job.unique_id)
+        if (
+            birefnet_ready is None
+            and self.settings.picture.background == "gunzo"
+            and job.portrait_model(self.settings.style) == "zimage_turbo"
+            and not (job.staff and job.staff_job == HUMAN_MANAGER_JOB)
+        ):
+            birefnet_ready = self.cutouts.ready()
         return prepare_portrait(
             self.settings,
             self.kits,
@@ -1040,6 +1114,7 @@ class Worker:
             man,
             gender,
             studio=studio,
+            birefnet_ready=birefnet_ready,
         )
 
     def _setup(
@@ -1114,6 +1189,8 @@ class Worker:
         reference: Reference | None,
         size: tuple[int, int],
         job: Job,
+        analyze_framing: Callable[[Image], Framing] | None = None,
+        match_photo: bool = True,
     ) -> tuple[Image, dict[str, Any]]:
         return run_detail_pass(
             winner=winner,
@@ -1129,6 +1206,8 @@ class Worker:
             require_running=self._require_running,
             get_tagger=lambda: self.tagger,
             clock=self.clock,
+            analyze_framing=analyze_framing,
+            match_photo=match_photo,
         )
 
     def _finish_failed(

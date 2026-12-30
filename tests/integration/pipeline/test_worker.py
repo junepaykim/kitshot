@@ -3928,3 +3928,126 @@ def test_ordered_reconciliation_after_stale_recovery(env, monkeypatch, fail):
     # The caller's transaction has ended even after an injected failure.
     with db.transaction(conn):
         assert conn.in_transaction
+
+
+@pytest.mark.parametrize(
+    "ready,detail_passes,missing_on_load",
+    [
+        (False, True, False),
+        (True, True, False),
+        (True, False, False),
+        (True, True, True),
+    ],
+)
+def test_classic_gunzo_worker_framing_gate(env, monkeypatch, ready, detail_passes, missing_on_load):
+    from fakes import FakeZImageRenderer
+    from PIL import ImageDraw
+
+    from kitshot.pipeline import portrait_setup, worker
+    from kitshot.pipeline.masking import MaskProcessor
+
+    settings = _style(env.settings, "zimage_turbo", "woman")
+    settings = replace(settings, picture=replace(settings.picture, background="gunzo"))
+    renderer = FakeZImageRenderer()
+    w, _, _ = env.worker(renderer=renderer, settings=settings)
+    # Stub readiness and the master mask processor so no installed assets are accessed.
+    w.cutouts = MaskProcessor(
+        available=lambda _: ready, factory=lambda _: lambda im: Image.new("L", im.size, 255)
+    )
+    monkeypatch.setattr(portrait_setup, "mirrored_picture", lambda *args, **kwargs: True)
+    warnings = []
+    w.log = lambda message, *args: warnings.append(message)
+    calls = []
+
+    def matte(image):
+        calls.append(image.size)
+        mask = Image.new("L", (512, 512))
+        draw = ImageDraw.Draw(mask)
+        width = 300 if len(calls) == 1 or (len(calls) == 4 and not detail_passes) else 172
+        draw.rectangle((160, 120, 160 + width - 1, 290), fill=255)
+        draw.rectangle((40, 300, 470, 511), fill=255)
+        return mask
+
+    factory = Mock(return_value=matte, side_effect=FileNotFoundError if missing_on_load else None)
+    monkeypatch.setattr(worker, "create_coarse_masker", factory)
+    summary = w.run(MINE, limit=1, publish=False)
+    assert len(summary.done) == 1
+    row = env.current(summary.done[0].job.unique_id)
+    record = json.loads(row["render"])
+    assert record["card_style"] == "classic"
+    match = ready and not missing_on_load
+    assert record["prompt_mode"] == ("match" if match else "studio")
+    assert ("candid match-action" in row["prompt"]) is match
+    assert record["detail"]["used"] is detail_passes
+    if match:
+        factory.assert_called_once()
+        assert len(calls) == 4
+        check = json.loads(row["check_result"])
+        assert check["result"]["head_top"] == 0.234
+        assert all(candidate["head_top"] == 0.234 for candidate in check["candidates"])
+        assert [candidate["passed"] for candidate in check["candidates"]] == [False, True, True]
+        assert check["chosen"]["index"] != 0
+        assert ("head width outside match range" in str(record["detail"]["check"]["failures"])) is (
+            not detail_passes
+        )
+        assert record["crop_box"] is not None
+        with Image.open(env.data / row["master_path"]) as master:
+            x0, y0, x1, y1 = record["crop_box"]
+            assert 0 <= x0 < x1 <= master.width
+            assert 0 <= y0 < y1 <= master.height
+            assert x1 - x0 == y1 - y0
+            original_crop = (
+                record["detail"]["crop_box"]
+                if detail_passes
+                else check["candidates"][check["chosen"]["index"]]["crop_box"]
+            )
+            # The fake detail render is 84x108, cropped to 81x108, so flipping
+            # before the aspect crop shifts the reflected coordinates by one pixel.
+            odd_margin = int(detail_passes)
+            assert [x0, y0, x1, y1] == [
+                master.width - original_crop[2] + odd_margin,
+                original_crop[1],
+                master.width - original_crop[0] + odd_margin,
+                original_crop[3],
+            ]
+    else:
+        assert factory.call_count == int(missing_on_load)
+        assert any("BiRefNet unavailable" in message for message in warnings)
+        assert record["crop_box"] is None
+
+
+def test_classic_white_studio_uses_coarse_headroom_and_crop(env, monkeypatch):
+    from fakes import FakeZImageRenderer
+    from PIL import ImageDraw
+
+    from kitshot.pipeline import worker
+    from kitshot.pipeline.masking import MaskProcessor
+
+    coach = NEWGEN + 100
+    settings = _style(env.settings, "zimage_turbo", "woman")
+    settings = replace(settings, picture=replace(settings.picture, background="gunzo"))
+    run_sync(
+        env.conn,
+        snapshot(world(), staff=[staff_member(coach, female=True)]),
+        settings,
+        save_file="career.fm",
+    )
+    w, _, _ = env.worker(renderer=FakeZImageRenderer(), settings=settings)
+    w.cutouts = MaskProcessor(
+        available=lambda _: True, factory=lambda _: lambda im: Image.new("L", im.size, 255)
+    )
+    mask = Image.new("L", (512, 512))
+    draw = ImageDraw.Draw(mask)
+    draw.rectangle((106, 48, 405, 300), fill=255)
+    draw.rectangle((40, 310, 470, 511), fill=255)
+    matte = Mock(return_value=mask)
+    monkeypatch.setattr(worker, "create_coarse_masker", lambda: matte)
+    job = next(job for job in w.runnable(MINE) if job.unique_id == coach)
+    assert w.run_job(job, publish=False).status == "done"
+    row = env.current(coach)
+    render = json.loads(row["render"])
+    assert render["prompt_mode"] == "white_studio" and render["card_style"] == "classic"
+    assert "pure-white studio backdrop" in row["prompt"]
+    assert render["detail"]["used"] and render["crop_box"] is not None
+    assert json.loads(row["check_result"])["result"]["head_top"] == 0.094
+    assert matte.call_count == 4

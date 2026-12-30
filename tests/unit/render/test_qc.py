@@ -528,3 +528,16 @@ def test_best_uses_mean_optional_evidence_after_an_exact_passing_score_tie() -> 
     assert best([missing, matched, matched]) == 1
     assert best([replace(missing, score=matched.score + 1e-12), matched]) == 0
     assert best([missing, replace(matched, passed=False)]) == 0
+
+
+@pytest.mark.parametrize("tag", qc.RAISED_ARM_TAGS + qc.SEATED_TAGS)
+def test_match_pose_tags_only_reject_at_threshold(tag):
+    from kitshot.render.framing import Framing
+
+    framing = Framing(0.25, 0.35)
+    assert check(tags(**{tag: 0.349}), EXPECT, 0.0, match_framing=framing).passed
+    result = check(tags(**{tag: 0.35}), EXPECT, 0.0, match_framing=framing)
+    assert not result.passed and tag in result.failures[0]
+    assert result.head_top == 0.25
+    assert check(tags(**{tag: 0.35}), EXPECT, 0.05).passed
+    assert not check(tags(nude=0.99), EXPECT, 0.0, match_framing=framing).passed
