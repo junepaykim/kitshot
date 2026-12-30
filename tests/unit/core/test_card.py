@@ -6,9 +6,11 @@ import pytest
 
 from kitshot.core.card import (
     CARD_RGB,
+    CARD_VERSION,
     GUNZO,
     NEUTRAL,
     CardSpec,
+    CardStyle,
     background_kind,
     card_colours,
 )
@@ -81,3 +83,24 @@ def test_a_new_drawing_version_names_every_card_anew(monkeypatch: pytest.MonkeyP
 )
 def test_background_kind(recorded: str, kind: str) -> None:
     assert background_kind(recorded) == kind
+
+
+def test_classic_card_key_has_independent_provenance() -> None:
+    from dataclasses import replace
+
+    legacy = CardSpec("Alex Example", CARD_RGB["red"], CARD_RGB["white"])
+    assert CARD_VERSION == 2
+    assert legacy.published_background(False) == "gunzo:59624397fd269e30"
+    assert legacy.published_background(True) == "gunzo:fae8492480a92ab3"
+    classic = replace(legacy, style=CardStyle.CLASSIC)
+    key = classic.published_background(False)
+    assert key != legacy.published_background(False)
+    assert background_kind(key) == GUNZO
+    assert key == classic.published_background(True)
+    assert key == replace(classic, body=NEUTRAL[0], accent=NEUTRAL[1]).published_background(False)
+    changed = (
+        replace(classic, name="Another Name"),
+        replace(classic, white_studio=True),
+        replace(classic, crop_box=(10, 20, 210, 220)),
+    )
+    assert len({key, *(spec.published_background(False) for spec in changed)}) == 4

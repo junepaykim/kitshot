@@ -5,7 +5,7 @@ Bahnschrift, a condensed face that ships with Windows 10 and later, from Windows
 Gothic for Hangul, Yu Gothic and Microsoft YaHei for Japanese and Chinese, Segoe UI for most
 other scripts. Elsewhere DejaVu Sans Condensed Bold, then Noto Sans CJK, NanumGothic and
 DejaVu Sans where the system has them. With none of them the caller uses Pillow's own font.
-Nothing is downloaded or bundled.
+Classic Gunzo first uses the bundled Bebas Neue (SIL OFL 1.1), followed by system fonts.
 
 Pillow draws a character missing from a font as a box and never looks in another font, so
 `has_glyph` reads each font's character map (its `cmap` table) and the caller draws every
@@ -18,9 +18,11 @@ import os
 import struct
 import sys
 from functools import lru_cache
+from importlib import resources
 from pathlib import Path
 from typing import BinaryIO
 
+BEBAS_NEUE = "BebasNeue-Regular.ttf"
 BAHNSCHRIFT = "bahnschrift.ttf"
 _WINDOWS = (
     BAHNSCHRIFT,
@@ -51,12 +53,16 @@ def _windows_fonts() -> Path:
     return Path("/mnt/c/Windows/Fonts")
 
 
-@lru_cache(maxsize=1)
-def card_fonts() -> tuple[Path, ...]:
+@lru_cache(maxsize=2)
+def card_fonts(classic: bool = False) -> tuple[Path, ...]:
     """The card's font files present on this PC, looked up once per process: the name's own
     font first, then the fonts for characters it lacks. Empty when none is present."""
     folder = _windows_fonts()
-    return tuple(p for p in (*(folder / name for name in _WINDOWS), *_SYSTEM) if p.is_file())
+    paths = (*(folder / name for name in _WINDOWS), *_SYSTEM)
+    if classic:
+        bundled = resources.files("kitshot").joinpath("data", "fonts", BEBAS_NEUE)
+        paths = (Path(str(bundled)), *paths)
+    return tuple(p for p in paths if p.is_file())
 
 
 def has_glyph(path: Path, ch: str) -> bool:
