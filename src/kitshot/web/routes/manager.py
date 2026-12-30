@@ -172,6 +172,7 @@ def _act(
 
 
 def _kit_with_source(club_id: int | None, settings: Settings) -> tuple[Kit, KitSource]:
+    """Use the same current home kit, including installed packs, as the portrait worker."""
     shirts, source = queries.club_kits_with_source(club_id, settings)
     return shirts.home, source
 

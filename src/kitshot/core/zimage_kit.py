@@ -23,7 +23,21 @@ def _a(phrase: str) -> str:
 
 
 def kit_shades(kit: Kit) -> tuple[str, list[str], str | None]:
-    """Project shirt geometry and textile shades from FM slots, or canonical custom colours."""
+    """Project shirt geometry and textile shades from packs, FM slots or canonical colours."""
+    if (pack := kit.pack_shirt) is not None:
+        shades = list(
+            dict.fromkeys(
+                fine_shade_name(rgb, colour_name(rgb))
+                for rgb in (pack.body_rgb, *pack.pattern_rgbs)
+            )
+        )
+        pattern = pack.pattern if len(shades) >= PATTERNS[pack.pattern][0] else "plain"
+        trim = (
+            fine_shade_name(pack.collar_rgb, colour_name(pack.collar_rgb))
+            if pack.collar_rgb
+            else None
+        )
+        return pattern, shades, trim
     source = kit.game_shirt
     if source is None:
         return (
@@ -57,6 +71,8 @@ def kit_shades(kit: Kit) -> tuple[str, list[str], str | None]:
 
 def directional_kit(kit: Kit) -> bool:
     """Whether mirroring would reverse an asymmetric match-shirt design."""
+    if kit.pack_shirt is not None:
+        return kit.pack_shirt.directional or kit.pack_shirt.pattern == "sash"
     pattern = kit.game_pattern or kit.pattern
     return pattern == "sash" or (
         pattern == "two-tone" and kit.game_shirt is not None and kit.game_shirt.style in (28, 43)
@@ -111,6 +127,8 @@ def shirt_sentence(
     garment = "goalkeeper match jersey" if kit.goalkeeper else "athletic match jersey"
     fabric = "in breathable textured technical knit fabric"
     cuff = "sleeve cuffs"
+    pack = kit.pack_shirt
+    patterned_sleeves = "" if pack is not None and pack.sleeve_rgb else " and sleeves"
 
     match pattern:
         case "plain":
@@ -118,12 +136,12 @@ def shirt_sentence(
         case "stripes":
             base = (
                 f"{_a(f'{sleeves} {garment}')} {fabric} with bold alternating "
-                f"{join_and(shades)} vertical stripes running down the front and sleeves"
+                f"{join_and(shades)} vertical stripes running down the front{patterned_sleeves}"
             )
         case "hoops":
             base = (
                 f"{_a(f'{sleeves} {garment}')} {fabric} with bold alternating "
-                f"{shades[0]} and {shades[1]} horizontal hoops across the torso and sleeves"
+                f"{shades[0]} and {shades[1]} horizontal hoops across the torso{patterned_sleeves}"
             )
         case "sleeves":
             base = (
@@ -181,7 +199,20 @@ def shirt_sentence(
                 "athletic seam panelling"
             )
 
-    if pattern == "sleeves":
+    if pack is not None:
+        collar_style = {
+            "round": "ribbed crew neck",
+            "v": "V-neck",
+            "polo": "turned-down polo collar",
+        }.get(pack.collar_shape, collar_style)
+        if pack.sleeve_rgb is not None and pattern != "sleeves":
+            sleeve = fine_shade_name(pack.sleeve_rgb, colour_name(pack.sleeve_rgb))
+            base += f" with contrasting {sleeve} sleeves"
+        if pack.shoulder_stripes and pack.accent_rgb is not None:
+            accent = fine_shade_name(pack.accent_rgb, colour_name(pack.accent_rgb))
+            base += f" and narrow {accent} shoulder stripes"
+
+    if pack is not None or pattern == "sleeves":
         neckline = (
             f", featuring a {collar_style} trimmed in {trim}"
             if trim
@@ -358,6 +389,12 @@ def _club_colours(home: Kit) -> dict[str, str]:
     # Match the existing accent selection to its original RGB slot.
     accent_shade = fine_shade_name(None, accent)
     if accent in home.shirt:
+        if home.pack_shirt is not None:
+            pack = home.pack_shirt
+            for rgb in (pack.body_rgb, *pack.pattern_rgbs):
+                if colour_name(rgb) == accent:
+                    accent_shade = fine_shade_name(rgb, accent)
+                    break
         source = home.game_shirt
         if source is not None:
             _, slots = SHIRT_STYLES.get(source.style, ("mixed", (1,)))

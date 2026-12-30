@@ -206,7 +206,9 @@ class _PreparedPortrait:
         directional = (identity is not None and identity.iris_effect == "heterochromia") or (
             kit is not None
             and (
-                directional_kit(kit) if self.model_key == "zimage_turbo" else kit.pattern == "sash"
+                directional_kit(kit)
+                if self.model_key == "zimage_turbo" or kit.pack_shirt
+                else kit.pattern == "sash"
             )
         )
         return mirrored_picture(
@@ -598,7 +600,9 @@ def setup_portrait(
     kit, source = kits.kit_for(job.target_club_id, job.goalkeeper)
     home: Kit = kit
     if job.goalkeeper:
-        home, _ = kits.kit_for(job.target_club_id, False)
+        home, _ = (replace(kits, packs={}) if kits.packs else kits).kit_for(
+            job.target_club_id, False
+        )
     hair_colour = shoot_hair(sheet, man, job.age)
     shoot = shoot_for(
         kit,
