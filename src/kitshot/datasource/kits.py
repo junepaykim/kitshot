@@ -29,8 +29,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from kitshot.core import kit_values as _kit_values
 from kitshot.core.kit_values import (
-    PATTERNS,
     ClubKits,
     GameShirt,
     Kit,
@@ -281,7 +281,7 @@ def _pack_kit(shirt: PackShirt) -> Kit:
     colours = tuple(
         dict.fromkeys(colour_name(rgb) for rgb in (shirt.body_rgb, *shirt.pattern_rgbs))
     )
-    pattern = shirt.pattern if len(colours) >= PATTERNS[shirt.pattern][0] else "plain"
+    pattern = shirt.pattern if len(colours) >= _kit_values.PATTERNS[shirt.pattern][0] else "plain"
     return Kit(
         shirt=colours if pattern != "plain" else colours[:1],
         pattern=pattern,
