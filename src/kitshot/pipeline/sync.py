@@ -670,7 +670,15 @@ def run_sync(
             )
         result = _plan_ingested(conn, settings, prepared, candidates, worker_changes)
         counts = _counts(conn, career.id, snapshot)
-        stored_counts = {**counts, "club_changes": stats.club_changes, **exposure}
+        stored_counts = {
+            **counts,
+            "club_changes": stats.club_changes,
+            **exposure,
+            # A partial read records the attempt and settles the unchanged-save upgrade.
+            "journalist_coverage_revision": int(
+                snapshot.media_read and snapshot.outlets_read and snapshot.competitions_read
+            ),
+        }
         if snapshot.meta.build == _FM_27_2_1_BUILD:
             # A successful read settles the upgrade even when optional facts are unavailable.
             stored_counts["save_reader_revision"] = _FM_27_2_1_READER_REVISION
@@ -752,8 +760,8 @@ def record_failed_sync(
 def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) -> sqlite3.Row | None:
     """The latest sync, successful or not, that dealt with this version of a save, if any.
 
-    Older successes missing colour, youth coach, ID recovery, support contact, agent or agent exposure counts
-    get one new read.
+    Older successes missing colour, youth coach, ID recovery, support contact, agent,
+    agent exposure or journalist coverage counts get one new read.
     Successful 27.2.1 imports also need a read with the compatible reader.
     A failure recorded without a save time (the save was still being written) does not count.
     """
@@ -767,6 +775,7 @@ def sync_of_save(conn: sqlite3.Connection, save_file: str, save_mtime: float) ->
         " AND json_type(counts, '$.support_contacts') = 'integer'"
         " AND json_type(counts, '$.agents') = 'integer'"
         " AND json_type(counts, '$.agent_exposure_revision') = 'integer'"
+        " AND json_type(counts, '$.journalist_coverage_revision') = 'integer'"
         " AND (build IS NOT ? OR json_extract(counts, '$.save_reader_revision') = ?))",
         (
             save_file,

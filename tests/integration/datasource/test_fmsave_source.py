@@ -824,8 +824,8 @@ def test_journalists_press_officers_and_genders(monkeypatch: pytest.MonkeyPatch)
     snap = FmsaveDataSource().load(Path("Career.fm"))
     assert snap.media_read
     assert snap.outlets_read and snap.outlets == (
-        OutletRecord(7500, (825, -9), (1010,), (2002097913,), True),
-        OutletRecord(7501, (), (), (2002097940,), False),
+        OutletRecord(7500, (825, -9), (1010,), (2002097913,), True, (42, 45), 0, True),
+        OutletRecord(7501, (), (), (2002097940,), False, (42, 45), 0),
     )
     assert [(m.unique_id, m.role, m.nation_id, m.club_id, m.female) for m in snap.media] == [
         (2002097913, "journalist", 139, None, False),
@@ -911,13 +911,50 @@ def test_support_contact_read_preserves_other_people(
         assert contacts == []
 
 
-def test_outlets_wait_for_readable_competitions(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_outlets_read_independently_of_competitions(monkeypatch: pytest.MonkeyPatch) -> None:
     save = FakeSave(people=True)
     monkeypatch.setattr(save, "competitions", _fail("competitions: checks failed"))
     _patch_open(monkeypatch, save)
     snap = FmsaveDataSource().load(Path("Career.fm"))
-    # League coverage is unknown, so the stored regular journalists stay.
-    assert snap.media_read and not snap.competitions_read and not snap.outlets_read
+    assert snap.media_read and not snap.competitions_read and snap.outlets_read
+    assert snap.outlets[0].competitions == ()
+    assert snap.outlets[0].clubs == (1010,)
+    assert snap.outlets[0].nations == (42, 45)
+    assert snap.outlets[0].unresolved_coverage
+
+
+@pytest.mark.parametrize(
+    "coverage", ["worldwide", "unmapped_club", "unmapped_comp", "unequal_pair"]
+)
+def test_worldwide_outlets_retain_unresolved_coverage(
+    monkeypatch: pytest.MonkeyPatch, coverage: str
+) -> None:
+    from support.people import db, outlet, u32
+
+    from kitshot.core.journalists import press_conference_journalists
+
+    clubs = (999,) if coverage in ("unmapped_club", "unequal_pair") else ()
+    competitions = (999,) if coverage == "unmapped_comp" else ()
+    row = outlet(1, (280940,), clubs=clubs, competitions=competitions, nations=(), scope=6)
+    if coverage == "unequal_pair":
+        row = row.replace(u32(999) * 2, u32(999) + u32(998))
+    raw = db().replace(outlet(1, (280940,), mapc=0), row)
+    save = FakeSave(people=True)
+
+    @contextmanager
+    def section(name: str) -> Iterator[bytes]:
+        yield {"game_db": raw, "manager_manager": b""}[name]
+
+    monkeypatch.setattr(save._context, "section", section)
+    _patch_open(monkeypatch, save)
+    snap = FmsaveDataSource().load(Path("Career.fm"))
+    assert snap.outlets_read
+    converted = snap.outlets[1]
+    assert converted == OutletRecord(
+        7501, (), (), (2002097940,), True, (), 6, coverage != "worldwide"
+    )
+    selected = press_conference_journalists((converted,), 1, {1010}, {825})
+    assert selected == ({2002097940} if coverage == "worldwide" else set())
 
 
 def test_an_unknown_outlet_reporter_preserves_media_and_reports_the_failure(

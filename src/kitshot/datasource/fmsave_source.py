@@ -483,6 +483,13 @@ def convert_outlets(
                 clubs=tuple(i for i in outlet.clubs if i in editor_clubs),
                 reporters=tuple(reporters[r] for r in outlet.reporter_refs),
                 attends_press_conferences=outlet.attends_press_conferences,
+                nations=outlet.nations,
+                scope=outlet.scope,
+                unresolved_coverage=(
+                    outlet.unresolved_coverage
+                    or any(i not in comp_keys for i in outlet.competitions)
+                    or any(i not in editor_clubs for i in outlet.clubs)
+                ),
             )
         )
     return tuple(records)
@@ -1090,7 +1097,7 @@ class FmsaveDataSource:
             support_contacts_read=support_contacts_read,
             outlets=outlets or (),
             match_conferences=conferences,
-            # Without competitions the outlets' league coverage is unknown: keep the stored picks.
-            outlets_read=media_read and outlets is not None and leagues.competitions_read,
+            # Broad coverage can use the outlet fields even when competition reading failed.
+            outlets_read=media_read and outlets is not None,
             competitions_read=leagues.competitions_read,
         )
