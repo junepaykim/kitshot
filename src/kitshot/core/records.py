@@ -197,13 +197,15 @@ class MediaRecord:
 
 @dataclass(frozen=True, slots=True)
 class OutletRecord:
-    """Media outlet coverage in Kitshot competition keys, club IDs and journalist game IDs."""
+    """Media outlet coverage in Kitshot competition keys, club and nation IDs, and journalist game IDs."""
 
     unique_id: int
     competitions: tuple[int, ...]
     clubs: tuple[int, ...]
     reporters: tuple[int, ...]
     attends_press_conferences: bool
+    nations: tuple[int, ...] = ()
+    scope: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
