@@ -580,3 +580,26 @@ def test_first_sync_after_upgrade_preserves_previous_roles_before_roster_backfil
         assert _owner(upgraded, 85)["was_human_manager"] == 1
         assert _owner(upgraded, 85)["is_archive_tier"] == 0
         assert _owner(upgraded, 86) is None
+
+
+def test_historical_roster_identity_survives_absence_and_reuse(conn, settings):
+    # Most of the prior roster is historical when the UID returns. The owner and
+    # original DOB must survive even though the incoming save omits the person twice.
+    distant = [player(uid, club_id=ABROAD) for uid in range(10000, 12300)]
+    original = player(12300)
+    _sync(conn, settings, [*distant, original])
+    old = _owner(conn, original.unique_id)["id"]
+    _sync(conn, settings)
+    _sync(conn, settings)
+    assert conn.execute("SELECT COUNT(*) FROM players WHERE present=0").fetchone()[0] == 2301
+    _sync(conn, settings, [replace(original, birth_date=None)])
+    assert _owner(conn, original.unique_id)["id"] == old
+    assert json.loads(_owner(conn, original.unique_id)["identity_evidence"])["dob"] == "2006-01-01"
+    _sync(conn, settings, [replace(original, name="New occupant", birth_date=date(2010, 1, 2))])
+    assert _owner(conn, original.unique_id)["id"] != old
+    assert (
+        conn.execute(
+            "SELECT current_identity FROM portrait_retention_owners WHERE id=?", (old,)
+        ).fetchone()[0]
+        == 0
+    )
