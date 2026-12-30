@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 from support.desktop import status
 from support.web import Opener, client_for, settings_client, synced
 
+from kitshot.core.settings_values import MODEL_CHOICES
 from kitshot.persistence.settings import load_model_cache_dir, load_paths, local_path
 from kitshot.runtime.contracts import WorkerStatus
 from kitshot.setup import model_catalog, models
@@ -420,8 +421,9 @@ def test_cache_error_keeps_pages_and_folder_recovery_available(
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
 @pytest.mark.parametrize("failure", ["denied", "missing_drive"])
+@pytest.mark.parametrize("model", MODEL_CHOICES)
 def test_cache_error_renders_actual_routes_without_http(
-    config_file: Path, monkeypatch: pytest.MonkeyPatch, failure: str, lang: str
+    config_file: Path, monkeypatch: pytest.MonkeyPatch, failure: str, lang: str, model: str
 ) -> None:
     from contextlib import closing
 
@@ -444,7 +446,7 @@ def test_cache_error_renders_actual_routes_without_http(
     with closing(db.connect(database)) as conn:
         settings = set_overrides(
             conn,
-            {"style.model": "realvis", "picture.background": "cutout", "display.language": lang},
+            {"style.model": model, "picture.background": "cutout", "display.language": lang},
             config_file,
         )
     download = FakeDownload()

@@ -113,7 +113,10 @@ def prepare(
             file=out,
             flush=True,
         )
-    if _step(models_step, out) != 0:
+    result = _step(models_step, out)
+    if result is None:
+        print("Cannot inspect model cache. Check the model folder and retry.", file=out, flush=True)
+    elif result != 0:
         print(
             "The models are not downloaded yet. The dashboard offers the download; until then"
             " no pictures are drawn.",
@@ -123,13 +126,13 @@ def prepare(
     return 0
 
 
-def _step(step: Callable[[TextIO], int], out: TextIO) -> int:
-    """A step's exit code; an unexpected error is shown and counts as a failed step."""
+def _step(step: Callable[[TextIO], int], out: TextIO) -> int | None:
+    """Return the step's exit code, or None when it failed before reporting a result."""
     try:
         return step(out)
     except Exception as exc:  # noqa: BLE001 - the app can start without this step
         print(f"Warning: {type(exc).__name__}: {exc}", file=out, flush=True)
-        return 1
+        return None
 
 
 def asker(out: TextIO, read: Callable[[], str] = input) -> Callable[[str], str]:
@@ -289,6 +292,8 @@ def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
                     state = read_model_onboarding(conn)
                     pending_new = state.origin == "new" and state.pending
             style = settings.style
+            folder = load_model_cache_dir(args.config)
+            shown = models.resolve_download_plan(style, model_cache_dir=folder)
             if (
                 pending_new
                 and style.model == "realvis"
@@ -297,33 +302,34 @@ def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
             ):
                 print("The dashboard will recommend a model and offer the download.", file=o)
                 return 0
-            folder = load_model_cache_dir(args.config)  # FEAT-015: maybe on another drive
-            cache = models.HubCache(models.hub_cache_root(model_cache_dir=folder))
             pins = {
                 f for key in style.active_models() for f in model_catalog.COMPACT_PINS.get(key, ())
             }
             terms_message = (
                 "Review the compact model terms and confirm the download on the dashboard."
             )
-            shown = models.resolve_download_plan(style, cache)
             if pins.intersection(shown.snapshot.files):
                 if shown.snapshot.ready:
                     print("All model files are here; nothing to download.", file=o)
                     return 0
                 print(terms_message, file=o)
                 return 3
+            cache = models.HubCache(shown.snapshot.cache)
             env = models.cache_env(folder)
             env["HF_HUB_CACHE"] = str(cache.root)
+
+            def confirm(question: str) -> str:
+                answer = asker(o)(question)
+                # The next scan compares missing files before transfer gets control.
+                models.validate_worker_cache_dir(folder)
+                return answer
 
             def transfer(
                 snapshot: models.ModelsStatus | models.ConfiguredModelsStatus,
             ) -> models.DownloadStatus:
                 current_style = load_saved_settings(args.config).style
                 current_folder = load_model_cache_dir(args.config)
-                current_cache = models.HubCache(
-                    models.hub_cache_root(model_cache_dir=current_folder)
-                )
-                plan = models.resolve_download_plan(current_style, current_cache)
+                plan = models.resolve_download_plan(current_style, model_cache_dir=current_folder)
                 current_pins = {
                     f
                     for key in current_style.active_models()
@@ -354,7 +360,7 @@ def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
                 download=True,
                 confirmed=False,
                 report=partial(print, file=o),
-                ask=asker(o),
+                ask=confirm,
                 interactive=interactive,
                 run_download=transfer,
                 cache=cache,
