@@ -80,7 +80,13 @@ def test_unrelated_edits_do_constant_feedback_work(
 
         monkeypatch.setattr(AppDependencies, "connect", trace)
         monkeypatch.setattr(Environment, "get_template", observe)
-        for name in ("age_columns", "cutoff_view", "tier_summary", "storage_view"):
+        for name in (
+            "age_columns",
+            "cutoff_view",
+            "tier_summary",
+            "storage_view",
+            "cutout_context",
+        ):
             monkeypatch.setattr(routes, name, unrelated)
         for key, v, view in (
             ("display.theme", "dark", BASIC),
@@ -247,7 +253,7 @@ def test_stale_and_missing_hints_are_response_only(client: TestClient) -> None:
 
 
 def test_unknown_feedback_dependency_refreshes_all_views() -> None:
-    f = settings_view.affected_feedback({"new_feature.choice"}, moved=False, legacy=False)
+    f = settings_view.affected_feedback({"new_feature.choice"}, moved=False)
     assert f.tiers and f.cutoffs and f.everywhere and f.roles and f.storage
     assert f.age_tables == settings_view.TABLES
 
@@ -445,3 +451,131 @@ def test_missing_panel_cannot_claim_preview_reuse(client: TestClient) -> None:
     )
     assert d["ok"] and not d["parts"] and d["selection_rev"] != stamp
     assert "selection_before" not in d
+
+
+@pytest.mark.parametrize("view", [None, "unknown", "basic", "advanced"])
+def test_response_view_negotiates_legacy_feedback_without_changing_dependencies(view) -> None:
+    headers = {"X-Settings-Panels": "quality"}
+    if view is not None:
+        headers["X-Settings-View"] = view
+    response = settings_view.SaveResponseView.from_headers(headers)
+    legacy = view in (None, "unknown")
+    assert response.legacy == legacy
+    assert response.basic == (view == "basic")
+    assert response.panels == (
+        {"basic"} if view == "basic" else {"quality"} if view == "advanced" else set(routes.TABS)
+    )
+    # Headerless clients refresh previews even for a no-op, except the appearance modes.
+    feedback = response.feedback({"schedule.poll_seconds"}, set(), moved=False)
+    assert feedback.tiers == feedback.cutoffs == feedback.everywhere == feedback.roles == legacy
+    assert feedback.age_tables == (settings_view.TABLES if legacy else ())
+    assert not feedback.storage
+    assert response.include_history(changed=False, refresh_shell=False) == legacy
+    appearance = response.feedback({"style.palette_mode"}, set(), moved=False)
+    assert not any((appearance.tiers, appearance.cutoffs, appearance.roles, appearance.storage))
+    unknown = response.feedback({"new_family.field"}, {"new_family.field"}, moved=False)
+    assert unknown.tiers and unknown.cutoffs and unknown.everywhere and unknown.roles
+    assert unknown.storage and unknown.age_tables == settings_view.TABLES
+
+
+def test_extracted_routes_keep_paths_methods_and_response_types(config_file: Path) -> None:
+    from kitshot.web.app import AppContext, create_app
+    from kitshot.web.presentation import Presentation, create_templates
+    from kitshot.web.routes import cutout, hardware
+
+    database = career(config_file)
+    ctx = AppContext(database, config_file)
+    deps = AppDependencies(ctx)
+    presentation = Presentation(deps, create_templates())
+    expected = {
+        routes: {
+            ("/settings", "GET", "HTMLResponse"),
+            ("/settings/basic", "GET", "HTMLResponse"),
+            ("/settings/advanced", "GET", "HTMLResponse"),
+            ("/settings/advanced/panels/{panel}", "GET", "HTMLResponse"),
+            ("/settings", "POST", "HTMLResponse"),
+            ("/settings/save", "POST", "DefaultPlaceholder"),
+        },
+        cutout: {
+            ("/settings/cutout/status", "GET", "HTMLResponse"),
+            ("/settings/cutout/{action}", "POST", "DefaultPlaceholder"),
+        },
+        hardware: {
+            ("/hardware", "GET", "HTMLResponse"),
+            ("/settings/auto-configure", "POST", "DefaultPlaceholder"),
+        },
+    }
+    app = create_app(ctx)
+    for module, contract in expected.items():
+        router = module.create_router(deps, presentation)
+        assert {
+            (
+                route.path,
+                method,
+                type(route.response_class).__name__
+                if not isinstance(route.response_class, type)
+                else route.response_class.__name__,
+            )
+            for route in router.routes
+            for method in route.methods
+        } == contract
+        for route in router.routes:
+            # Ensure the composition exposes each extracted handler.
+            params = {key: key for key in route.param_convertors}
+            assert app.url_path_for(route.name, **params) == route.url_path_for(
+                route.name, **params
+            )
+
+
+def test_hardware_uses_the_same_history_and_app_local_model_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.setup.hardware import Hardware
+    from kitshot.web import guide
+
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    cf1, cf2 = write_config(first), write_config(second)
+    db1, db2 = career(cf1), career(cf2)
+    calls = []
+    original = guide.model_lock
+
+    def observe(deps):
+        lock = original(deps)
+        calls.append(lock)
+        return lock
+
+    monkeypatch.setattr(guide, "model_lock", observe)
+    with (
+        client_for(cf1, db1, hardware=lambda: Hardware("Card A", 8 * 1024**3)) as a,
+        client_for(cf2, db2, hardware=lambda: Hardware("Card B", 16 * 1024**3)) as b,
+    ):
+        assert "Card A" in a.get("/hardware").text
+        assert "Card B" in b.get("/hardware").text
+        calls.clear()
+        assert autosave(a, headers=BASIC, **{"groups.a.detail_size": "x1.5"})["ok"]
+        before = state(db1)
+        untouched = state(db2)
+        # All three actions share the CSRF boundary, including a token from another app.
+        for path in ("/settings/auto-configure", "/settings/cutout/download", "/settings/save"):
+            assert (
+                b.post(path, headers={"X-CSRF-Token": a.headers["X-CSRF-Token"]}).status_code == 403
+            )
+        assert state(db2) == untouched
+        response = a.post("/settings/auto-configure", data={"next": "/settings/basic"})
+        assert response.status_code == 303 and response.headers["location"].startswith(
+            "/settings/basic?msg="
+        )
+        configured = state(db1)
+        assert configured != before
+        assert state(db2) == untouched
+        assert a.post("/settings", data={"action": "undo"}).status_code == 303
+        assert state(db1)[0] == before[0]
+        assert a.post("/settings", data={"action": "redo"}).status_code == 303
+        assert state(db1)[0] == configured[0]
+        assert autosave(b, headers=ADV, **{"display.theme": "dark"})["ok"]
+        assert len(calls) == 5
+        assert all(lock is calls[0] for lock in calls[:4])
+        assert calls[4] is not calls[0]
