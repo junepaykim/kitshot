@@ -1,5 +1,6 @@
 """Public sync parity against the original full-previous-roster implementation."""
 
+import json
 from collections import Counter
 from contextlib import closing
 from dataclasses import replace
@@ -54,7 +55,57 @@ def _digest(value):
 def _signature(conn, report):
     # Whole persisted facts, including historical rows, retention identities, job IDs
     # and reasons, publication intent, revisions and fingerprint. Ignore no columns.
-    return _digest(database_state(conn)), _digest(report)
+    state = database_state(conn)
+    # These synthetic reads have no outlet data. Check the new marker in every
+    # historical run, then remove only its exact serialized addition for the oracle.
+    counts_index = [
+        c[0] for c in conn.execute("SELECT * FROM sync_runs LIMIT 0").description
+    ].index("counts")
+    marker = ', "journalist_coverage_revision": 0'
+    for i, row in enumerate(state["sync_runs"]):
+        counts = row[counts_index]
+        revisions = [
+            value
+            for key, value in json.loads(counts, object_pairs_hook=list)
+            if key == "journalist_coverage_revision"
+        ]
+        assert len(revisions) == 1
+        assert type(revisions[0]) is int and revisions[0] == 0
+        assert counts.endswith(marker + "}") and counts.count(marker) == 1
+        state["sync_runs"][i] = (
+            *row[:counts_index],
+            counts.replace(marker, "", 1),
+            *row[counts_index + 1 :],
+        )
+
+    # Only the full English journalist reason changed. The frozen hashes still
+    # check its presence, multiplicity, ordering and all other reasons.
+    old_reason = "journalist from my club's country"
+    new_reason = "press-conference journalist covering my club's country"
+    reasons_index = [c[0] for c in conn.execute("SELECT * FROM players LIMIT 0").description].index(
+        "reasons"
+    )
+    for i, row in enumerate(state["players"]):
+        reasons = row[reasons_index]
+        assert old_reason not in json.loads(reasons)
+        state["players"][i] = (
+            *row[:reasons_index],
+            reasons.replace(json.dumps(new_reason), json.dumps(old_reason)),
+            *row[reasons_index + 1 :],
+        )
+    queue = []
+    for entry in report.queue:
+        assert old_reason not in entry.player_reasons
+        queue.append(
+            replace(
+                entry,
+                player_reasons=tuple(
+                    old_reason if reason == new_reason else reason
+                    for reason in entry.player_reasons
+                ),
+            )
+        )
+    return _digest(state), _digest(replace(report, queue=queue))
 
 
 # Recorded with the original full-roster preparation, fixed job clock and synthetic
