@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
 import sqlite3
 import threading
 from collections import deque
@@ -20,6 +21,9 @@ if TYPE_CHECKING:
     from PIL.Image import Image
 
     from kitshot.pipeline.draw_files import CandidateFiles, MasterRecord, SheetInputs
+
+
+logger = logging.getLogger(__name__)
 
 
 class CompanionDisconnected(BrokenPipeError):
@@ -104,6 +108,7 @@ class Requests:
                 }
             )
         except (TypeError, ValueError, OSError):
+            logger.warning("Could not send CPU companion request", exc_info=True)
             self.disconnect()
         return future
 

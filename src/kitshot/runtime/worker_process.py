@@ -756,6 +756,7 @@ class WorkerProxy:
                 self._lost_cpu()
                 return
             except Exception as exc:  # noqa: BLE001 - propagate the original CPU failure
+                fields.pop("result", None)
                 fields.update(exception_fields(exc))
             self._send_to(child, "cpu-reply", **fields)
 
@@ -771,7 +772,7 @@ class WorkerProxy:
                 return
             except Exception:  # noqa: BLE001 - the normal reply path delivers the original result
                 state = {}
-            if state.get("retire_ready") and cpu.requests.idle():
+            if isinstance(state, dict) and state.get("retire_ready") and cpu.requests.idle():
                 # The poll holds no unreported events when retirement is safe.
                 # Observe it before reset_session() rolls counts into the totals.
                 self._accept_poll(state)
@@ -915,7 +916,15 @@ class WorkerProxy:
                     self._cpu.requests.request("fence").result(self._drain_time_left(deadline))
                     poll = self._cpu.requests.request("poll")
                     self._accept_poll(poll.result(self._drain_time_left(deadline)), report=True)
-                except (OSError, RuntimeError, TimeoutError, sqlite3.OperationalError):
+                except (
+                    OSError,
+                    RuntimeError,
+                    TimeoutError,
+                    sqlite3.OperationalError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                ):
                     self._companion_failure(deadline)
                     if reason not in (None, "fault"):
                         return  # A clean GPU exit needs only the companion's retry policy.
