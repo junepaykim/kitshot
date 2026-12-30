@@ -40,10 +40,10 @@ class FakeDownload:
     def idle_guard(self) -> Iterator[bool]:
         yield not self.running
 
-    def start_approved(self, plan: models.ConfiguredModelsStatus) -> bool:
+    def start_approved(self, plan: models.DownloadPlan) -> bool:
         if self.running:
             return False
-        self.plans.append(plan)
+        self.plans.append(plan.snapshot)
         self.running = True
         return True
 
@@ -585,3 +585,71 @@ def test_creatable_model_folder_offers_portrait_and_cutout_plans_without_http(
     assert cutout is not None and not cutout.ready
     assert cutout.cache == setup.models.cache
     assert not folder.exists()
+
+
+def test_production_and_injected_model_providers_agree_without_http(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from kitshot.core.settings_values import StyleSettings
+    from kitshot.persistence.settings import load_settings
+    from kitshot.web import guide
+    from kitshot.web.context import AppContext, ModelStatusProvider
+    from kitshot.web.dependencies import AppDependencies
+
+    folder = config_file.parent / "fresh models"
+    current = load_settings(defaults_path=config_file)
+    current = replace(
+        current,
+        style=StyleSettings("realvis", staff_model="animagine", journalist_model="animagine"),
+        paths=replace(current.paths, model_cache_dir=folder),
+    )
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    cache = HubCache(folder / "hub")
+    production = ModelStatusProvider(lambda: folder)
+
+    def injected(key: str) -> models.ModelsStatus:
+        return models.status(key, cache)
+
+    checked = []
+    missing_files = HubCache.missing_files
+
+    def record(cache, files):
+        files = tuple(files)
+        checked.append(files)
+        return missing_files(cache, files)
+
+    monkeypatch.setattr(HubCache, "missing_files", record)
+    expected = models.resolve_download_plan(current.style, cache)
+    scans = tuple(checked)
+    assert scans[-1] == expected.snapshot.files
+    assert scans.count(expected.snapshot.files) == 1
+
+    class AggregateInjection:
+        def __call__(self, key):
+            return injected(key)
+
+        def for_style(self, settings):
+            return models.status_for_style(settings.style, cache)
+
+    for provider in (production, AggregateInjection(), injected):
+        ctx = AppContext(current.paths.db_path, config_file, models=provider)
+        checked.clear()
+        assert ctx.inspect_models(current) == (expected.snapshot, None)
+        if provider is not injected:
+            assert tuple(checked) == scans
+        checked.clear()
+        plan = guide.model_plan(AppDependencies(ctx), current, current.style.model)
+        assert plan == expected
+        if provider is not injected:
+            assert tuple(checked) == scans
+        checked.clear()
+        assert ctx.model_plan(current, plan.token) == plan
+        if provider is not injected:
+            assert tuple(checked) == scans
+        with pytest.raises(models.DownloadPlanChanged):
+            ctx.model_plan(current, "0" * 64)
+        assert plan.snapshot.active_models == ("realvis", "animagine")
+        assert models.CUTOUT_FILE not in plan.snapshot.files
+        assert not folder.exists()

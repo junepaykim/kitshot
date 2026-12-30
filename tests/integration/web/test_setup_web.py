@@ -71,10 +71,8 @@ class Download:
     """The single model of each single-model or cutout download."""
     plans: list[ModelsStatus | ConfiguredModelsStatus] = field(default_factory=list)
 
-    def start(self, model: str) -> bool:
-        return self._start((model,), 1000, 3)
-
-    def start_approved(self, snapshot: ModelsStatus | ConfiguredModelsStatus) -> bool:
+    def start_approved(self, plan: models.DownloadPlan | ModelsStatus) -> bool:
+        snapshot = plan.snapshot if isinstance(plan, models.DownloadPlan) else plan
         keys = (
             snapshot.active_models
             if isinstance(snapshot, ConfiguredModelsStatus)

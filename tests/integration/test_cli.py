@@ -723,8 +723,9 @@ def test_run_stops_only_for_a_blocked_card(env: dict[str, Path], problem: str | 
         assert code == 0 and renderer.calls
 
 
+@pytest.mark.parametrize("upstream", [True, False])
 def test_serve_with_the_real_worker_offers_the_model_download(
-    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, upstream: bool
 ) -> None:
     from fakes import FakeRenderer, FakeTagger
     from fastapi.testclient import TestClient
@@ -732,13 +733,14 @@ def test_serve_with_the_real_worker_offers_the_model_download(
     from kitshot.cli import Gpu
     from kitshot.setup import models
 
+    cache = env["data"] / "test hub"
+    cache.mkdir(parents=True)
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
+    if upstream:
+        # Preserve the original all-upstream offer alongside real fresh-cache selection.
+        monkeypatch.setattr(models, "selected_files", lambda key, cache: models.files_for(key))
     run(env, "sync")
-
-    def nothing_here(model: str, *_: object, **__: object) -> models.ModelsStatus:
-        files = models.files_for(model)
-        return models.ModelsStatus(model, env["data"], files, files, 10**12)
-
-    monkeypatch.setattr(models, "status", nothing_here)
     seen: dict[str, str] = {}
 
     def fake_server(app, host: str, port: int) -> None:  # type: ignore[no-untyped-def]
@@ -757,7 +759,12 @@ def test_serve_with_the_real_worker_offers_the_model_download(
         run_server=fake_server,
     )
     assert code == 0
-    assert "<strong>Picture models</strong>" in seen["page"] and "Download 11.6 GB" in seen["page"]
+    assert "<strong>Picture models</strong>" in seen["page"]
+    if upstream:
+        assert "Download 11.6 GB" in seen["page"]
+    else:
+        assert "Download 9.4 GB" in seen["page"]
+        assert "pre-quantized files" in seen["page"]
 
 
 def test_models_and_hardware_need_no_database(env: dict[str, Path], monkeypatch) -> None:  # type: ignore[no-untyped-def]

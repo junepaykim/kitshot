@@ -161,7 +161,7 @@ def test_actions_are_explicit_career_scoped_and_require_a_token(cohort) -> None:
         token = response_form_token(page)
         assert "/settings/cutout/download" in page.text
         assert "/settings/cutout/download" in client.get("/settings/cutout/status").text
-        transfer.start.assert_not_called()
+        transfer.start_approved.assert_not_called()
         assert (
             client.post("/settings/cutout/download", data={"confirm": "download"}).status_code
             == 403
@@ -175,7 +175,7 @@ def test_actions_are_explicit_career_scoped_and_require_a_token(cohort) -> None:
 
         assert "err=" in action("download")
         assert "err=" in action("batch", career_id="1")
-        transfer.start.assert_not_called()
+        transfer.start_approved.assert_not_called()
         approval = re.search(r'name="cutout_download_token" value="([0-9a-f]{64})"', page.text)
         assert approval is not None
         assert "err=" in action("download", confirm="download")
@@ -207,7 +207,6 @@ def test_actions_are_explicit_career_scoped_and_require_a_token(cohort) -> None:
         assert after == [
             tuple(row) for row in conn.execute("SELECT * FROM image_masks ORDER BY image_id")
         ]
-        transfer.start.assert_not_called()
         transfer.start_approved.assert_called_once()
 
 

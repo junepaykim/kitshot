@@ -815,10 +815,39 @@ def messages(out: io.StringIO) -> list[dict]:
     return [json.loads(line) for line in out.getvalue().splitlines()]
 
 
+def approved_child(out, *, cache, files, **kwargs):
+    manifest = model_download.manifest_id(
+        cache.root, tuple(cache.missing_files(files)), required=files
+    )
+    return run_child(out, cache=cache, files=files, approved_manifest=manifest, **kwargs)
+
+
+@pytest.mark.parametrize("approval", ["absent", "missing-only"])
+def test_portrait_child_rejects_legacy_approval_without_fetching(tmp_path, approval):
+    cache = HubCache(tmp_path)
+    put(cache.root, SMALL[0])
+    token = None if approval == "absent" else model_download.manifest_id(cache.root, SMALL[1:])
+    fetch = Mock()
+    out = io.StringIO()
+    assert run_child(out, cache=cache, files=SMALL, fetch=fetch, approved_manifest=token) == 1
+    fetch.assert_not_called()
+    assert [message["type"] for message in messages(out)] == ["error"]
+
+
+def test_unbound_wait_and_print_rejects_string_dispatch(tmp_path, monkeypatch):
+    spawn = Mock(side_effect=AssertionError("must not start a child"))
+    monkeypatch.setattr(model_download.procs, "popen_json", spawn)
+    controller = ModelDownload(["unused"], cache_dir=lambda: tmp_path)
+    result = models.wait_and_print(controller, "realvis", io.StringIO())
+    assert result.error and "confirm" in result.error
+    assert not controller.status().running
+    spawn.assert_not_called()
+
+
 def test_the_child_fetches_only_what_is_missing_and_says_how_far_it_is(tmp_path: Path) -> None:
     put(tmp_path, SMALL[0])  # finished before: skipped
     out = io.StringIO()
-    code = run_child(out, cache=HubCache(tmp_path), files=SMALL, fetch=fake_fetch(tmp_path))
+    code = approved_child(out, cache=HubCache(tmp_path), files=SMALL, fetch=fake_fetch(tmp_path))
     assert code == 0
     sent = messages(out)
     assert sent[0] == {"type": "plan", "files": 2, "bytes": 1500}
@@ -846,7 +875,7 @@ def test_the_child_waits_for_the_snapshot_reference_before_retrying(
     sleep = Mock(side_effect=lambda _: ref.write_text(COMMIT, encoding="utf-8"))
     monkeypatch.setattr(model_download.time, "sleep", sleep)
     out = io.StringIO()
-    assert run_child(out, cache=cache, files=[f], fetch=fetch) == 0
+    assert approved_child(out, cache=cache, files=[f], fetch=fetch) == 0
     fetch.assert_called_once_with(f)
     assert sleep.call_args.args[0] > 0
     assert messages(out)[-1] == {"type": "done", "bytes": f.size}
@@ -873,7 +902,7 @@ def test_the_child_retries_only_the_missing_file_and_waits_for_it(
 
     monkeypatch.setattr(model_download.time, "sleep", wait)
     out = io.StringIO()
-    assert run_child(out, cache=HubCache(tmp_path), files=SMALL, fetch=fetch) == 0
+    assert approved_child(out, cache=HubCache(tmp_path), files=SMALL, fetch=fetch) == 0
     assert fetched == [delayed, complete, delayed]
     assert 2 in waits and 3 in waits
     sent = messages(out)
@@ -901,7 +930,7 @@ def test_the_child_reports_every_remaining_miss_after_one_retry(
 
     monkeypatch.setattr(model_download.time, "sleep", Mock())
     out = io.StringIO()
-    assert run_child(out, cache=cache, files=SMALL, fetch=fetch) == 1
+    assert approved_child(out, cache=cache, files=SMALL, fetch=fetch) == 1
     assert calls == [absent, absent]
     sent = messages(out)
     assert all(m["type"] != "done" for m in sent)
@@ -914,13 +943,15 @@ def test_the_child_reports_every_remaining_miss_after_one_retry(
 def test_the_child_reports_an_error_and_a_second_run_resumes(tmp_path: Path) -> None:
     out = io.StringIO()
     fetch = fake_fetch(tmp_path, fail_on="model.safetensors")
-    assert run_child(out, cache=HubCache(tmp_path), files=SMALL, fetch=fetch) == 1
+    assert approved_child(out, cache=HubCache(tmp_path), files=SMALL, fetch=fetch) == 1
     assert messages(out)[-1] == {
         "type": "error",
         "message": "ConnectionError: network is unreachable",
     }
     out = io.StringIO()
-    assert run_child(out, cache=HubCache(tmp_path), files=SMALL, fetch=fake_fetch(tmp_path)) == 0
+    assert (
+        approved_child(out, cache=HubCache(tmp_path), files=SMALL, fetch=fake_fetch(tmp_path)) == 0
+    )
     assert messages(out)[0] == {"type": "plan", "files": 1, "bytes": 500}
 
 
@@ -930,7 +961,7 @@ def test_approved_child_refuses_drift_before_any_fetch(
 ) -> None:
     cache = HubCache(tmp_path / "approved")
     put(cache.root, SMALL[0])
-    shown = model_download.manifest_id(cache.root, SMALL[1:])
+    shown = model_download.manifest_id(cache.root, SMALL[1:], required=SMALL)
     monkeypatch.setattr(models, "free_space", lambda _: 10**12)
     if drift == "gained file":
         put(cache.root, SMALL[1])
@@ -981,7 +1012,9 @@ def test_approved_child_retries_the_frozen_union_and_keeps_completed_files(
             cache=cache,
             files=plan.files,
             fetch=interrupt,
-            approved_manifest=model_download.manifest_id(plan.cache, plan.missing),
+            approved_manifest=model_download.manifest_id(
+                plan.cache, plan.missing, required=plan.files
+            ),
         )
         == 1
     )
@@ -1006,7 +1039,9 @@ def test_approved_child_retries_the_frozen_union_and_keeps_completed_files(
             cache=cache,
             files=retry.files,
             fetch=cache_changes_during_run,
-            approved_manifest=model_download.manifest_id(retry.cache, retry.missing),
+            approved_manifest=model_download.manifest_id(
+                retry.cache, retry.missing, required=retry.files
+            ),
         )
         == 1
     )
@@ -1029,7 +1064,9 @@ def test_approved_child_retries_the_frozen_union_and_keeps_completed_files(
             cache=cache,
             files=retry.files,
             fetch=fetch,
-            approved_manifest=model_download.manifest_id(retry.cache, retry.missing),
+            approved_manifest=model_download.manifest_id(
+                retry.cache, retry.missing, required=retry.files
+            ),
         )
         == 0
     )
@@ -1060,7 +1097,7 @@ def test_download_reports_only_current_file_bytes(
 
     monkeypatch.setitem(sys.modules, "huggingface_hub", Mock(hf_hub_download=download))
     out = io.StringIO()
-    assert run_child(out, cache=HubCache(tmp_path), files=[f], interval=0) == 0
+    assert approved_child(out, cache=HubCache(tmp_path), files=[f], interval=0) == 0
     assert [m["done"] for m in messages(out) if m["type"] == "progress"] == [400, 900, 1000]
 
 
@@ -1104,8 +1141,15 @@ def test_invalid_download_keys_are_rejected_before_cache_checks_or_spawn(
     download = ModelDownload(["unused"], cache_dir=cache_probe)
     with pytest.raises(ValueError, match=error):
         model_download.approved_files(keys)
+    snapshot = models.ConfiguredModelsStatus(
+        Path("unused"),
+        (),
+        (),
+        None,
+        tuple(models.ModelsStatus(key, Path("unused"), (), (), None) for key in keys),
+    )
     with pytest.raises(ValueError, match=error):
-        download._start(keys)
+        download.start_approved(snapshot)
     download.join(5)
     assert not download.status().running
     assert download.status().model_keys == ()
@@ -1132,10 +1176,14 @@ def test_the_parent_follows_the_child_to_the_end(tmp_path: Path) -> None:
         """,
     )
     woken = []
-    download = ModelDownload(command, on_done=lambda: woken.append(1), env={"HF_HUB_OFFLINE": "1"})
+    download = ModelDownload(
+        command,
+        on_done=lambda: woken.append(1),
+        env={"HF_HUB_OFFLINE": "1", "HF_HUB_CACHE": str(tmp_path)},
+    )
     with pytest.raises(ValueError):
-        download.start("flux")  # no such model: nothing starts
-    assert download.start("realvis")
+        download.start_approved(models.ModelsStatus("flux", tmp_path, (), (), None))
+    assert download.start_approved(status("realvis", HubCache(tmp_path)))
     download.join(30)
     s = download.status()
     assert not s.running and s.finished and s.error is None and s.model == "realvis"
@@ -1153,53 +1201,53 @@ def test_a_child_that_fails_says_why(tmp_path: Path) -> None:
         sys.exit(3)
         """,
     )
-    download = ModelDownload(command)
-    download.start("animagine")
+    download = ModelDownload(command, env={"HF_HUB_CACHE": str(tmp_path)})
+    download.start_approved(status("animagine", HubCache(tmp_path)))
     download.join(30)
     s = download.status()
     assert not s.running and not s.finished
     assert s.error == "the download stopped (Traceback: something broke)"
-    assert download.start("animagine")  # it can be started again
+    assert download.start_approved(
+        status("animagine", HubCache(tmp_path))
+    )  # it can be started again
     download.join(30)
 
 
 def test_one_download_at_a_time(tmp_path: Path) -> None:
     command = script(tmp_path, "import time\ntime.sleep(30)\n")
-    download = ModelDownload(command)
-    assert download.start("animagine")
-    assert not download.start("realvis")
+    download = ModelDownload(command, env={"HF_HUB_CACHE": str(tmp_path)})
+    assert download.start_approved(status("animagine", HubCache(tmp_path)))
+    assert not download.start_approved(status("realvis", HubCache(tmp_path)))
     download.stop()
     download.join(30)
     assert not download.status().running
 
 
 def test_a_child_that_cannot_be_started(tmp_path: Path) -> None:
-    download = ModelDownload([str(tmp_path / "no-such-program")])
-    download.start("animagine")
+    download = ModelDownload(
+        [str(tmp_path / "no-such-program")], env={"HF_HUB_CACHE": str(tmp_path)}
+    )
+    download.start_approved(status("animagine", HubCache(tmp_path)))
     download.join(30)
     assert "could not be started" in (download.status().error or "")
 
 
-@pytest.mark.parametrize("approved", [False, True])
-def test_only_an_approved_transfer_requires_an_explicit_done_message(
-    tmp_path: Path, approved: bool
+@pytest.mark.parametrize("model", ["animagine", "realvis", models.CUTOUT_MODEL])
+def test_every_approved_transfer_requires_an_explicit_done_message(
+    tmp_path: Path, model: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
     cache = HubCache(tmp_path / "hub")
     woke = threading.Event()
     download = ModelDownload(
         script(tmp_path, "pass\n"), cache_dir=lambda: tmp_path, on_done=woke.set
     )
-    if approved:
-        assert download.start_approved(status("animagine", cache))
-    else:
-        assert download.start("animagine")
+    assert download.start_approved(status(model, cache))
     download.join(5)
     assert woke.is_set()
     result = download.status()
     assert not result.running and not result.finished
-    assert result.error == (
-        "the download exited without reporting completion" if approved else None
-    )
+    assert result.error == "the download exited without reporting completion"
 
 
 def test_approved_batch_and_idle_cache_operation_exclude_each_other(tmp_path: Path) -> None:
@@ -1407,13 +1455,29 @@ def test_models_follows_the_model_saved_in_settings(tmp_path: Path, config_file:
 def test_the_child_downloads_the_model_it_is_told(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: list[tuple[ModelFile, ...]] = []
-    monkeypatch.setattr(models, "run_child", lambda out, *, files: seen.append(files) or 0)
-    assert cmd_models(args(child=True, model="realvis"), io.StringIO()) == 0
-    assert seen == [files_for("realvis")]
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    snapshot = status("realvis", HubCache(tmp_path))
+    token = model_download.manifest_id(tmp_path, snapshot.missing, required=snapshot.files)
+    seen = Mock(return_value=0)
+    monkeypatch.setattr(models, "run_child", seen)
+    out = io.StringIO()
+    assert cmd_models(args(child=True, model="realvis"), out) == 2
+    assert cmd_models(args(child=True, model="realvis", frozen_cache=True), out) == 2
+    assert (
+        cmd_models(
+            args(child=True, model="realvis", frozen_cache=True, approved_manifest=token), out
+        )
+        == 2
+    )
+    seen.assert_not_called()
+    assert cmd_models(args(child=True, model="realvis", approved_manifest=token), out) == 0
+    seen.assert_called_once_with(out, files=snapshot.files, approved_manifest=token)
 
 
-def test_a_confirmed_download_is_for_the_model_shown(tmp_path: Path) -> None:
+def test_a_confirmed_download_is_for_the_model_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(models, "free_space", lambda _: 10**12)
     cache = HubCache(tmp_path / "hub")
     shown = status("realvis", cache)
     token = model_download.manifest_id(cache.root, shown.missing, required=shown.files)
@@ -1566,7 +1630,7 @@ def test_approved_cli_child_uses_only_private_keys_and_the_frozen_environment(
     files = model_catalog.unique_files(
         (*model_catalog.compact_files("animagine"), *files_for("realvis"))
     )
-    token = model_download.manifest_id(cache.root, files)
+    token = model_download.manifest_id(cache.root, files, required=files)
     load = Mock(side_effect=AssertionError("approved children do not reload settings"))
     monkeypatch.setattr("kitshot.cli.load_saved_settings", load)
     monkeypatch.setattr("kitshot.cli.load_model_cache_dir", load)
@@ -1751,10 +1815,9 @@ def test_cutout_parent_and_child_revalidate_full_proposal(
         assert controller.start_approved(snapshot)
         controller.join(5)
         launch.assert_called_once()
-        command, env, require_done = launch.call_args.args
+        command, env = launch.call_args.args
         assert command[-4:] == ["--approved-manifest", token, "--model", model]
         assert env["HF_HUB_CACHE"] == str(cache.root)
-        assert require_done
         assert not controller.start_approved(snapshot)
 
     child_cache = HubCache(chosen / "hub")
@@ -1792,7 +1855,7 @@ def test_cutout_child_requires_complete_manifest_and_explicit_retry(
     fetch = Mock()
     controller = ModelDownload(cache_dir=lambda: tmp_path)
     with pytest.raises(model_download.DownloadPlanChanged, match="confirm"):
-        controller.start(model_catalog.CUTOUT_MODEL)
+        controller.start_approved(model_catalog.CUTOUT_MODEL)
     assert not controller.status().running
     unapproved = io.StringIO()
     assert run_child(unapproved, files=snapshot.files, cache=cache, fetch=fetch) == 1
@@ -1896,7 +1959,9 @@ def test_pinned_model_accepts_only_matching_content_in_its_revision(tmp_path: Pa
     path.write_bytes(b"x" * len(data))
     assert cache.missing_files([spec]) == [spec]
     out = io.StringIO()
-    assert run_child(out, files=(spec,), cache=cache, fetch=lambda _: path.write_bytes(data)) == 0
+    assert (
+        approved_child(out, files=(spec,), cache=cache, fetch=lambda _: path.write_bytes(data)) == 0
+    )
     assert cache.has(spec) and not cache.missing_files([spec])
 
 
