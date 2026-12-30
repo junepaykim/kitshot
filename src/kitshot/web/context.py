@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from inspect import getattr_static
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kitshot.core.job_records import Career
-from kitshot.core.settings_values import IMAGE_MODELS, Settings
+from kitshot.core.settings_values import IMAGE_MODELS, Settings, StyleSettings
 from kitshot.platform import platform_info
 from kitshot.runtime.contracts import SyncControl, WorkerControl, WorkerStatus
 from kitshot.runtime.poller_service import PollerService
@@ -17,12 +18,15 @@ from kitshot.setup import folder_setup, hardware
 from kitshot.setup.models import (
     CacheInspectionError,
     ConfiguredModelsStatus,
+    DownloadPlan,
     DownloadStatus,
     HubCache,
     ModelDownload,
     ModelsStatus,
+    resolve_download_plan,
     status,
     status_for_style,
+    validate_download_plan,
     validate_worker_cache_dir,
 )
 
@@ -54,7 +58,7 @@ class AppContext:
     syncer: SyncControl | None = None
     poller: PollerService | None = None
     models: Callable[[str], ModelsStatus] | None = None
-    """Per-key status for the separate cutout flow and injected setup providers."""
+    """Model inspection service, also accepting legacy per-key test injection."""
     download: ModelDownload | None = None
     hardware: Callable[[], hardware.Hardware] | None = None
     """Asks for the graphics card (hardware.probe, in a child process); asked once."""
@@ -79,6 +83,36 @@ class AppContext:
     portrait_plugin: PortraitPluginService | None = field(default=None, kw_only=True)
     """Read-only detection and confirmed action service for the optional FM plugin."""
 
+    def model_plan(self, settings: Settings, token: str | None = None) -> DownloadPlan:
+        """Resolve or validate a plan using the same configured-model inspection."""
+        if self.models is None:
+            raise ValueError("model setup unavailable")
+        validate_worker_cache_dir(settings.paths.model_cache_dir)
+
+        # Adapt legacy per-key injection at the boundary. Look up a declared capability
+        # so callable mocks do not manufacture a plan provider through __getattr__.
+        provider = self.models
+
+        def per_key(current: Settings) -> ConfiguredModelsStatus:
+            return status_for_style(
+                current.style,
+                model_cache_dir=current.paths.model_cache_dir,
+                status_provider=provider,
+            )
+
+        for_style: Callable[[Settings], ConfiguredModelsStatus] = (
+            provider.for_style
+            if getattr_static(provider, "for_style", None) is not None
+            else per_key
+        )
+
+        def inspect(style: StyleSettings) -> ConfiguredModelsStatus:
+            return for_style(replace(settings, style=style))
+
+        if token is None:
+            return resolve_download_plan(settings.style, plan_provider=inspect)
+        return validate_download_plan(settings.style, token, plan_provider=inspect)
+
     def inspect_models(
         self, settings: Settings
     ) -> tuple[ConfiguredModelsStatus | None, str | None]:
@@ -86,12 +120,7 @@ class AppContext:
         if self.models is None:
             return None, None
         try:
-            validate_worker_cache_dir(settings.paths.model_cache_dir)
-            return status_for_style(
-                settings.style,
-                model_cache_dir=settings.paths.model_cache_dir,
-                status_provider=self.models,
-            ), None
+            return self.model_plan(settings).snapshot, None
         except (OSError, ValueError) as exc:
             return None, str(exc)
 
