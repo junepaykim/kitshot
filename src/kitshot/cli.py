@@ -391,7 +391,10 @@ def cmd_models(
     def confirm(question: str) -> str:
         if terms:
             question = tr("model_choice.accept_terms") + " " + question
-        return ask(question)
+        answer = ask(question)
+        # A detached drive would otherwise look like a changed missing-file list.
+        models.validate_worker_cache_dir(folder)
+        return answer
 
     def transfer(
         snapshot: models.ModelsStatus | models.ConfiguredModelsStatus,
@@ -1048,7 +1051,7 @@ def main(
     except (OSError, ValueError) as exc:
         if args.command == "worker":
             return _worker_configuration_error(out, exc)
-        if args.command not in ("run", "status"):
+        if args.command != "run":
             raise
         print(f"Cannot read configuration: {exc}. Check the settings and retry.", file=out)
         return 2
@@ -1069,7 +1072,7 @@ def main(
         except (OSError, ValueError) as exc:
             if args.command == "worker":
                 return _worker_configuration_error(out, exc)
-            if args.command not in ("run", "status"):
+            if args.command != "run":
                 raise
             print(f"Cannot read configuration: {exc}. Check the settings and retry.", file=out)
             return 2
