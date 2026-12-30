@@ -21,6 +21,43 @@ if TYPE_CHECKING:
     from kitshot.core.settings_values import MyClubSettings
 
 
+def kit_for_model(kit: Kit, model: str | ImageModel) -> Kit:
+    """Keep the original two-slot home colours for legacy selection, ranking and prompts.
+
+    Only Z-Image uses the expanded templates. The kit table retains the full design
+    for signatures, including when a legacy model draws the portrait.
+    """
+    shirt = kit.game_shirt
+    if (
+        model != "zimage_turbo"
+        and model is not IMAGE_MODELS["zimage_turbo"]
+        and not kit.goalkeeper
+        and shirt is not None
+        and shirt.style in (17, 18, 26, 27, 34, 40, 42, 50, 52, 54, 55)
+    ):
+        return game_home_kit(GameShirt(0, shirt.colours))
+    return kit
+
+
+def _legacy_wear(wear: Wear, model: ImageModel) -> Wear:
+    """Also support callers that supply an already dressed look directly."""
+    if isinstance(wear, Outfit):
+        if wear.home is None or wear.custom or wear.look not in LOOKS:
+            return wear
+        home = kit_for_model(wear.home, model)
+        if home is wear.home:
+            return wear
+        # Tags read the prebuilt words, while sentences use the home kit.
+        dressed = dress(
+            home, wear.role, wear.look, wear.prop, wear.tone, press_pass=wear.press_pass
+        )
+        return replace(wear, home=home, text=dressed.text, rank=dressed.rank)
+    if isinstance(wear, KitLook):
+        kit = kit_for_model(wear.kit, model)
+        return wear if kit is wear.kit else replace(wear, kit=kit)
+    return kit_for_model(wear, model)
+
+
 def portrait_prompt(
     model: str | ImageModel,
     gender: str,
@@ -67,26 +104,7 @@ def portrait_prompt(
             body=body,
             resolved_appearance=resolved_appearance,
         )
-    kit = wear.home if isinstance(wear, Outfit) else wear.kit if isinstance(wear, KitLook) else wear
-    if (
-        isinstance(kit, Kit)
-        and not kit.goalkeeper
-        and kit.game_shirt is not None
-        and kit.game_shirt.style in (17, 18, 26, 27, 34, 40, 42, 50, 52, 54, 55)
-    ):
-        legacy = game_home_kit(GameShirt(0, kit.game_shirt.colours))
-        if isinstance(wear, Outfit):
-            # The tag dialect reads the prebuilt words, while the sentence dialect
-            # uses the home kit. Regenerate both projections for automatic outfits.
-            if not wear.custom and wear.look in LOOKS:
-                dressed = dress(
-                    legacy, wear.role, wear.look, wear.prop, wear.tone, press_pass=wear.press_pass
-                )
-                wear = replace(wear, home=legacy, text=dressed.text, rank=dressed.rank)
-        elif isinstance(wear, KitLook):
-            wear = replace(wear, kit=legacy)
-        else:
-            wear = legacy
+    wear = _legacy_wear(wear, spec)
     if gender == MAN:
         if man is None:
             raise ValueError("a picture of a man needs his sheet")

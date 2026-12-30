@@ -18,7 +18,7 @@ from kitshot.core.face_structure import (
     structure_tags,
 )
 from kitshot.core.job_records import Career, Job
-from kitshot.core.kit_values import ClubKits, GameShirt, Kit, KitTable
+from kitshot.core.kit_values import ClubKits, GameShirt, Kit, KitTable, game_kits
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.records import HUMAN_MANAGER_JOB
@@ -144,6 +144,54 @@ def test_mixed_role_preparation_matches_the_effective_single_model(
         assert record["prompt_recipe"] == "zimage_v2"
     else:
         assert "prompt_recipe" not in record
+
+
+@pytest.mark.parametrize("model", ["realvis", "animagine"])
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("role", ["player", "keeper", "coach", "press officer", HUMAN_MANAGER_JOB])
+def test_legacy_game_shirt_selection_matches_unmapped_template(
+    conn, settings, tmp_path, model, gender, role
+):
+    # Slot 3 would exclude the grey backdrop for the player and coach, or favour it
+    # for the keeper. These seeds also exercise a track jacket and a press officer's tie.
+    colours = ((255, 255, 255), (200, 16, 46), (125, 125, 125))
+    seed = 9 if role == "press officer" else 1
+    sheet = replace(SHEET, base_seed=seed)
+    man = replace(MAN, base_seed=seed, hair_style="shaved") if gender == "man" else None
+    settings = replace(
+        settings, style=replace(settings.style, model="zimage_turbo", framing="varied")
+    )
+    staff = role in ("coach", HUMAN_MANAGER_JOB)
+    job = replace(
+        JOB,
+        unique_id=3,
+        staff=staff,
+        staff_job=role if staff else None,
+        media_role="press officer" if role == "press officer" else None,
+        goalkeeper=role == "keeper",
+        admitted_model=model,
+        reserved_portrait_version=1,
+    )
+    images = ImageStore(conn, tmp_path, CAREER)
+
+    def prepare(style):
+        club = game_kits(GameShirt(style, colours), None)
+        kits = replace(KITS, game={1: club})
+        return prepare_portrait(settings, kits, CAREER, images, job, sheet, man, gender)
+
+    expected = prepare(0)
+    assert expected.prompt is not None and expected.model_key == model
+    if gender == "woman" and role in ("player", "coach", "press officer"):
+        assert expected.setup.backdrop.colours == ("grey",)
+    if role == HUMAN_MANAGER_JOB:
+        assert "track jacket" in expected.outfit_prompt
+    for style in (17, 18, 26, 27, 34, 40, 42, 50, 52, 54, 55):
+        actual = prepare(style)
+        assert actual.setup.backdrop == expected.setup.backdrop, style
+        assert actual.setup.wear.rank_tags() == expected.setup.wear.rank_tags(), style
+        assert actual.setup == expected.setup, style
+        assert actual.prompt == expected.prompt, style
+        assert actual.render_context(settings, job) == expected.render_context(settings, job), style
 
 
 @pytest.mark.parametrize("gender", ["man", "woman"])

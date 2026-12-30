@@ -21,6 +21,7 @@ from kitshot.core.manager_studio import (
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import IMAGE_MODELS, ImageModel, MyClubSettings, StyleSettings
 from kitshot.core.shoot import ResolvedShot
+from kitshot.core.style import kit_for_model
 from kitshot.core.swatch import skin_key, skin_shade, swatch_by_id
 from kitshot.core.traits import (
     CharacterSheet,
@@ -223,7 +224,8 @@ def _v2_appearance(
 NEUTRAL_KIT = Kit(shirt=("navy",))
 
 
-def resolve_outfit(text: str, home: Kit) -> str:
+def resolve_outfit(text: str, home: Kit, *, model_key: str = "realvis") -> str:
+    home = kit_for_model(home, model_key)
     primary = COLOURS[home.shirt[0]].words
     accent = home.trim or next((c for c in home.shirt if c != home.shirt[0]), home.shirt[0])
     return normalize_prompt(fill_colours(text, primary, COLOURS[accent].words))
@@ -234,7 +236,7 @@ def automatic_outfit(
 ) -> tuple[str, Outfit]:
     """Resolve the first wardrobe look and its editable text for the effective Staff model."""
     seed = derive_seed("seed", career_key, uid, 1)
-    outfit = outfit_for(home, HUMAN_MANAGER_JOB, age, seed, 1)
+    outfit = outfit_for(kit_for_model(home, model_key), HUMAN_MANAGER_JOB, age, seed, 1)
     if model_key == "zimage_turbo":
         text, _ = outfit_clothes_and_prop(outfit, woman=female)
     else:

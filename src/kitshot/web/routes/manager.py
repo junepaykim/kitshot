@@ -182,20 +182,22 @@ def _preset_home(kit: tuple[Kit, KitSource]) -> Kit:
 
 
 def _presets(
-    conn: sqlite3.Connection, t: Translator, home: Kit = manager_prompt.NEUTRAL_KIT, auto: str = ""
+    conn: sqlite3.Connection,
+    t: Translator,
+    model_key: str,
+    home: Kit = manager_prompt.NEUTRAL_KIT,
+    auto: str = "",
 ) -> list[dict]:
+    resolve = partial(manager_prompt.resolve_outfit, home=home, model_key=model_key)
     return [
         {
             "id": p.id,
             "name": t(f"manager.preset.{p.id}"),
-            "prompt": manager_prompt.resolve_outfit(p.prompt, home) if p.prompt else auto,
+            "prompt": resolve(p.prompt) if p.prompt else auto,
             "builtin": True,
         }
         for p in manager_studio.BUILTIN_PRESETS
-    ] + [
-        dict(p, prompt=manager_prompt.resolve_outfit(p["prompt"], home), builtin=False)
-        for p in manager.list_presets(conn)
-    ]
+    ] + [dict(p, prompt=resolve(p["prompt"]), builtin=False) for p in manager.list_presets(conn)]
 
 
 def _card_context(
@@ -246,7 +248,7 @@ def _card_context(
         model_key=preview.model_key,
         female=preview.gender == "woman",
     )
-    presets = _presets(conn, t, home, auto)
+    presets = _presets(conn, t, preview.model_key, home, auto)
     staff_model_name = IMAGE_MODELS[preview.model_key].name
     return {
         "plugin_available": plugin_available,
@@ -345,7 +347,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
     @router.get("/manager/presets")
     def presets(request: Request, conn: sqlite3.Connection = deps.connection) -> dict:
-        return {"presets": _presets(conn, translator_for(request, deps.settings_now(conn)))}
+        settings = deps.settings_now(conn)
+        model_key = settings.style.model_for(staff=True, media_role=None)
+        return {"presets": _presets(conn, translator_for(request, settings), model_key)}
 
     @router.post("/manager/presets")
     async def create_preset(request: Request) -> Response:
@@ -375,7 +379,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                         preset = manager.create_preset(
                             conn, form.get("name", ""), _studio_form(form).outfit_prompt
                         )
-                        preset["prompt"] = manager_prompt.resolve_outfit(preset["prompt"], home)
+                        preset["prompt"] = manager_prompt.resolve_outfit(
+                            preset["prompt"],
+                            home,
+                            model_key=settings.style.model_for(staff=True, media_role=None),
+                        )
                         payload = {"ok": True, "preset": dict(preset, builtin=False)}
                         message = t("manager.done.preset_saved")
                     else:
