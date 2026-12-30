@@ -31,7 +31,6 @@ from pathlib import Path
 from typing import TextIO
 
 from kitshot.desktop import instance
-from kitshot.persistence.db_backup import BackupError
 from kitshot.platform import fm_paths, platform_info
 from kitshot.platform.platform_info import Kind
 
@@ -129,6 +128,8 @@ def prepare(
 
 def _step(step: Callable[[TextIO], int], out: TextIO) -> int | None:
     """Return the step's exit code, or None when it failed before reporting a result."""
+    from kitshot.persistence.db_backup import BackupError
+
     try:
         return step(out)
     except BackupError:
@@ -250,6 +251,7 @@ def refresh_shortcuts(
 def cmd_launch(args: argparse.Namespace, out: TextIO) -> int:
     """`kitshot launch` (module docstring)."""
     from kitshot.persistence import db
+    from kitshot.persistence.db_backup import BackupError
     from kitshot.persistence.settings import (
         load_model_cache_dir,
         load_saved_settings,
