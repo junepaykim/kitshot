@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING
 
 from kitshot.core import woman_photo, zimage_prompt
 from kitshot.core.body import DEFAULT_BODY, BodyThresholds
+from kitshot.core.kit_values import GameShirt, Kit, game_home_kit
 from kitshot.core.man_prompt import anime_prompt, photo_prompt
 from kitshot.core.man_traits import HAIR_STYLE, ManSheet, drawn
 from kitshot.core.prompt import Prompt, Wear, build_prompt
 from kitshot.core.settings_values import IMAGE_MODELS, MAN, WOMAN, ImageModel
-from kitshot.core.shoot import Backdrop, Pose, ResolvedShot
+from kitshot.core.shoot import Backdrop, KitLook, Pose, ResolvedShot
 from kitshot.core.traits import CharacterSheet
 
 if TYPE_CHECKING:
@@ -64,6 +66,15 @@ def portrait_prompt(
             body=body,
             resolved_appearance=resolved_appearance,
         )
+    kit = wear.kit if isinstance(wear, KitLook) else wear
+    if (
+        isinstance(kit, Kit)
+        and not kit.goalkeeper
+        and kit.game_shirt is not None
+        and kit.game_shirt.style in (17, 18, 26, 27, 34, 40, 42, 50, 52, 54, 55)
+    ):
+        legacy = game_home_kit(GameShirt(0, kit.game_shirt.colours))
+        wear = replace(wear, kit=legacy) if isinstance(wear, KitLook) else legacy
     if gender == MAN:
         if man is None:
             raise ValueError("a picture of a man needs his sheet")
