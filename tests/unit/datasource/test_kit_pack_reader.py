@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageChops, ImageDraw
 
-from kitshot.core.kit_values import RGB, GameShirt, PackShirt, colour_name
+from kitshot.core.kit_values import RGB, GameShirt, Kit, PackShirt, colour_name, fine_shade_name
+from kitshot.core.zimage_kit import directional_kit, shirt_sentence
 from kitshot.datasource.kit_pack_reader import (
     EXTRACTOR_VERSION,
     MAX_PNG_BYTES,
@@ -435,6 +436,8 @@ def test_shoulder_stripes(tmp_path: Path, pattern: str, accent: RGB) -> None:
         ("directional", "yes"),
         ("shoulder_stripes", True),
         ("extra", "free text"),
+        ("two_tone_region", "left"),
+        ("two_tone_region", "sponsor text"),
     ],
 )
 def test_codec_rejects_invalid_payload(tmp_path: Path, field: str, value: object) -> None:
@@ -445,6 +448,16 @@ def test_codec_rejects_invalid_payload(tmp_path: Path, field: str, value: object
     payload = encode_pack_shirt(result)
     payload[field] = value
     with pytest.raises((ValueError, TypeError)):
+        decode_pack_shirt(payload)
+
+
+@pytest.mark.parametrize(
+    "region,directional", [("top", True), ("left", False), ("brand", True), ([], True)]
+)
+def test_codec_rejects_invalid_two_tone_region(region, directional):
+    payload = encode_pack_shirt(PackShirt(RED, "two-tone", (BLUE,)))
+    payload.update(two_tone_region=region, directional=directional)
+    with pytest.raises(ValueError):
         decode_pack_shirt(payload)
 
 
@@ -487,12 +500,17 @@ def test_cache_round_trip_and_invalid_payload(tmp_path: Path) -> None:
     entry.write_text(json.dumps(payload))
     assert load() == first
     assert len(calls) == 2
+    payload = json.loads(entry.read_text())
+    payload["shirt"]["two_tone_region"] = "left"
+    entry.write_text(json.dumps(payload))
+    assert load() == first
+    assert len(calls) == 3
     hint = GameShirt(3, (BLUE, RED, WHITE))
     assert load(hint=hint)[123].pattern == "stripes"
     assert calls[-1] == hint
-    assert len(calls) == 3
-    assert load(EXTRACTOR_VERSION + 1, hint)[123].pattern == "stripes"
     assert len(calls) == 4
+    assert load(EXTRACTOR_VERSION + 1, hint)[123].pattern == "stripes"
+    assert len(calls) == 5
 
 
 @pytest.mark.parametrize("kind", ["bytes", "dimensions"])
@@ -526,9 +544,35 @@ def test_hint_only_anchors_nearby_colours(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "layout,directional", [("horizontal", False), ("diagonal", True), ("quarters", True)]
+    "layout,directional,blue_region,red_region,geometry",
+    [
+        ("horizontal", False, "bottom", "top", "split horizontally"),
+        ("horizontal-top", False, "top", "bottom", "split horizontally"),
+        ("diagonal", True, "upper-left", "lower-right", "split diagonally"),
+        ("diagonal-other", True, "upper-right", "lower-left", "split diagonally"),
+        ("diagonal-lower-left", True, "lower-left", "upper-right", "split diagonally"),
+        ("diagonal-lower-right", True, "lower-right", "upper-left", "split diagonally"),
+        (
+            "quarters",
+            True,
+            "quarters-upper-left",
+            "quarters-upper-right",
+            "four alternating quarters",
+        ),
+        (
+            "quarters-other",
+            True,
+            "quarters-upper-right",
+            "quarters-upper-left",
+            "four alternating quarters",
+        ),
+        ("vertical-left", True, "left", "right", "split vertically"),
+        ("vertical-right", True, "right", "left", "split vertically"),
+    ],
 )
-def test_two_tone_variants(tmp_path: Path, layout: str, directional: bool) -> None:
+def test_two_tone_variants(
+    tmp_path: Path, layout: str, directional: bool, blue_region: str, red_region: str, geometry: str
+) -> None:
     path = tmp_path / "shirt.png"
     shirt = _shirt("plain")
     alpha = shirt.getchannel("A")
@@ -537,6 +581,21 @@ def test_two_tone_variants(tmp_path: Path, layout: str, directional: bool) -> No
         draw.rectangle((29, 77, 99, 127), fill=BLUE)
     elif layout == "diagonal":
         draw.polygon([(29, 32), (99, 32), (29, 119)], fill=BLUE)
+    elif layout == "horizontal-top":
+        draw.rectangle((29, 24, 99, 73), fill=BLUE)
+    elif layout == "diagonal-other":
+        draw.polygon([(29, 32), (99, 32), (99, 119)], fill=BLUE)
+    elif layout == "diagonal-lower-left":
+        draw.polygon([(29, 32), (29, 119), (99, 119)], fill=BLUE)
+    elif layout == "diagonal-lower-right":
+        draw.polygon([(99, 32), (29, 119), (99, 119)], fill=BLUE)
+    elif layout == "vertical-left":
+        draw.rectangle((29, 24, 61, 127), fill=BLUE)
+    elif layout == "vertical-right":
+        draw.rectangle((67, 24, 99, 127), fill=BLUE)
+    elif layout == "quarters-other":
+        draw.rectangle((64, 32, 99, 75), fill=BLUE)
+        draw.rectangle((29, 76, 63, 119), fill=BLUE)
     else:
         draw.rectangle((29, 32, 63, 75), fill=BLUE)
         draw.rectangle((64, 76, 99, 119), fill=BLUE)
@@ -546,6 +605,24 @@ def test_two_tone_variants(tmp_path: Path, layout: str, directional: bool) -> No
     assert result is not None
     assert result.pattern == "two-tone"
     assert result.directional is directional
+    assert result.two_tone_region == (
+        blue_region if colour_name(result.body_rgb) == "blue" else red_region
+    )
+    result = decode_pack_shirt(json.loads(json.dumps(encode_pack_shirt(result))))
+    kit = Kit(("red", "blue"), "two-tone", pack_shirt=result)
+    assert directional_kit(kit) is directional
+    sentence = shirt_sentence(kit)
+    assert geometry in sentence
+    for rgb in (result.body_rgb, *result.pattern_rgbs):
+        colour = colour_name(rgb)
+        shade = fine_shade_name(rgb, colour)
+        region = blue_region if colour == "blue" else red_region
+        if region.startswith("quarters-"):
+            side = region.removeprefix("quarters-upper-")
+            opposite = "left" if side == "right" else "right"
+            assert f"{shade} upper {side} and lower {opposite}" in sentence
+        else:
+            assert f"{shade} {region} half" in sentence
 
 
 @pytest.mark.parametrize("colour", [(245, 245, 245), (22, 22, 22)])

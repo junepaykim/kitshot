@@ -161,3 +161,41 @@ def test_worker_refreshes_pack_on_interval_without_per_image_scan(tmp_path, monk
     clock.return_value = 62.0
     assert service._kits_for(paths).kit_for(club, False)[1] == "fallback"
     assert scan.call_count == 3
+
+
+def test_pack_two_tone_geometry_survives_cache_and_updates(tmp_path):
+    club = 987654321
+    graphics = tmp_path / "fm" / "graphics"
+    graphics.mkdir(parents=True)
+    data = tmp_path / "data"
+    (graphics / "config.xml").write_text(
+        f'<list><record from="home" to="graphics/pictures/team/{club}/kits/home"/></list>'
+    )
+    home = graphics / "home.png"
+    _synthetic_shirt(home)
+    with Image.open(home) as image:
+        alpha = image.getchannel("A")
+    arguments = {"data_dir": data, "install_dir": None, "graphics_dir": graphics}
+
+    def write_shirt(panel):
+        image = Image.new("RGBA", alpha.size, "#c02030")
+        ImageDraw.Draw(image).rectangle(panel, fill="#173b9e")
+        image.putalpha(alpha)
+        image.save(home)
+
+    write_shirt((0, 77, 127, 127))
+    horizontal, source = kits.load_club_kit(club, **arguments)
+    assert source == "pack"
+    assert horizontal.home.pack_shirt.two_tone_region == "top"
+    assert "split horizontally" in shirt_sentence(horizontal.home)
+    assert not directional_kit(horizontal.home)
+    assert kits.load_club_kit(club, **arguments) == (horizontal, source)
+
+    write_shirt((67, 0, 127, 127))
+    vertical, source = kits.load_club_kit(club, **arguments)
+    assert source == "pack"
+    assert vertical.home.pack_shirt.two_tone_region == "left"
+    assert "split vertically" in shirt_sentence(vertical.home)
+    assert directional_kit(vertical.home)
+    assert horizontal.home.signature() != vertical.home.signature()
+    assert horizontal.goalkeeper == vertical.goalkeeper

@@ -157,6 +157,21 @@ class KitError(ValueError):
         self.code = code
 
 
+# Region occupied by body_rgb, as seen in the front-facing shirt image.
+TwoToneRegion = Literal[
+    "left",
+    "right",
+    "top",
+    "bottom",
+    "upper-left",
+    "upper-right",
+    "lower-left",
+    "lower-right",
+    "quarters-upper-left",
+    "quarters-upper-right",
+]
+
+
 @dataclass(frozen=True, slots=True)
 class PackShirt:
     """Extracted 2D home-shirt metadata, using RGB and the fixed kit vocabulary.
@@ -174,6 +189,7 @@ class PackShirt:
     accent_rgb: RGB | None = None
     directional: bool = False
     shoulder_stripes: bool = False
+    two_tone_region: TwoToneRegion | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,6 +310,8 @@ class Kit:
         signature = f"{role}|{'+'.join(self.shirt)}|{self.pattern}|trim={self.trim or ''}|{extra}"
         if self.pack_shirt is not None:
             signature += f"|pack={self.pack_shirt!r}"
+            if self.pack_shirt.two_tone_region is not None:
+                signature += f"|two-tone={self.pack_shirt.two_tone_region}"
         return signature
 
     def data(self) -> dict[str, Any]:

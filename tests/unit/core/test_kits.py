@@ -71,6 +71,7 @@ def test_pack_metadata_is_immutable_plain_data() -> None:
         "accent_rgb": (210, 170, 20),
         "directional": True,
         "shoulder_stripes": True,
+        "two_tone_region": None,
     }
     assert hash(PACK_SHIRT) == hash(replace(PACK_SHIRT))
     with pytest.raises(FrozenInstanceError):
@@ -89,3 +90,14 @@ def test_pack_changes_signature_without_changing_canonical_kit_contract() -> Non
     assert custom_kits_data({1: ClubKits(PACK, GAME.goalkeeper)}) == custom_kits_data(
         {1: ClubKits(canonical, GAME.goalkeeper)}
     )
+
+
+def test_pack_two_tone_region_changes_signature():
+    top = Kit(
+        ("red", "blue"),
+        "two-tone",
+        pack_shirt=PackShirt((200, 20, 30), "two-tone", ((20, 60, 180),), two_tone_region="top"),
+    )
+    bottom = replace(top, pack_shirt=replace(top.pack_shirt, two_tone_region="bottom"))
+    assert top.signature() != bottom.signature()
+    assert top.words() == bottom.words()

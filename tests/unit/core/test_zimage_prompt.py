@@ -357,3 +357,19 @@ def test_pack_shirt_prompt_projects_details_and_directionality():
         "bright white shoulder stripes",
     ):
         assert detail in prompt.positive
+
+
+def test_unknown_pack_two_tone_uses_neutral_wording():
+    from kitshot.core.kit_values import GameShirt, PackShirt
+    from kitshot.core.zimage_kit import directional_kit, shirt_sentence
+
+    kit = Kit(
+        ("red", "blue"),
+        "two-tone",
+        game_shirt=GameShirt(19, ((180, 20, 35), (20, 55, 155), (250, 250, 250))),
+        pack_shirt=PackShirt((180, 20, 35), "two-tone", ((20, 55, 155),)),
+    )
+    assert not directional_kit(kit)
+    assert "solid crimson and royal blue two-tone panels" in shirt_sentence(kit)
+    assert "split" not in shirt_sentence(kit)
+    assert directional_kit(replace(kit, pack_shirt=replace(kit.pack_shirt, directional=True)))

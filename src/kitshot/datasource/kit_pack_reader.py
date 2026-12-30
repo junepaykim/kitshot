@@ -10,13 +10,13 @@ import struct
 from dataclasses import asdict, fields
 from itertools import accumulate, pairwise
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
-from PIL import Image, ImageChops, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-from kitshot.core.kit_values import PATTERNS, RGB, GameShirt, PackShirt
+from kitshot.core.kit_values import PATTERNS, RGB, GameShirt, PackShirt, TwoToneRegion
 
-EXTRACTOR_VERSION = 5
+EXTRACTOR_VERSION = 6
 MAX_PNG_BYTES = 16 * 1024 * 1024
 MAX_DIMENSION = 4096
 SIZE = 128
@@ -63,6 +63,13 @@ def decode_pack_shirt(data: dict[str, Any]) -> PackShirt:
             raise ValueError("invalid pack flag")
     if data["shoulder_stripes"] and optional["accent_rgb"] is None:
         raise ValueError("missing shoulder stripe colour")
+    region = data["two_tone_region"]
+    if region is not None and (
+        pattern != "two-tone"
+        or region not in get_args(TwoToneRegion)
+        or data["directional"] != (region not in ("top", "bottom"))
+    ):
+        raise ValueError("invalid two-tone region")
     return PackShirt(
         body_rgb=body,
         pattern=pattern,
@@ -71,6 +78,7 @@ def decode_pack_shirt(data: dict[str, Any]) -> PackShirt:
         **optional,
         directional=data["directional"],
         shoulder_stripes=data["shoulder_stripes"],
+        two_tone_region=region,
     )
 
 
@@ -452,6 +460,46 @@ def _pattern(mask: Image.Image, occlusion: Image.Image) -> str | None:
     return None
 
 
+def _two_tone_region(body: Image.Image, other: Image.Image) -> TwoToneRegion | None:
+    """Match both fabric masks to complementary layouts, ignoring uncovered marks."""
+    width, height = body.size
+    mid_x, mid_y = width // 2, height // 2
+    layouts: list[tuple[TwoToneRegion, TwoToneRegion, list[list[tuple[int, int]]]]] = [
+        ("left", "right", [[(0, 0), (mid_x - 1, 0), (mid_x - 1, height), (0, height)]]),
+        ("top", "bottom", [[(0, 0), (width, 0), (width, mid_y - 1), (0, mid_y - 1)]]),
+        ("upper-left", "lower-right", [[(0, 0), (width - 1, 0), (0, height - 1)]]),
+        ("upper-right", "lower-left", [[(0, 0), (width - 1, 0), (width - 1, height - 1)]]),
+        (
+            "quarters-upper-left",
+            "quarters-upper-right",
+            [
+                [(0, 0), (mid_x - 1, 0), (mid_x - 1, mid_y - 1), (0, mid_y - 1)],
+                [(mid_x, mid_y), (width, mid_y), (width, height), (mid_x, height)],
+            ],
+        ),
+    ]
+    body_count, other_count = _count(body), _count(other)
+    if not body_count or not other_count:
+        return None
+    scores = []
+    for first, second, polygons in layouts:
+        panel = Image.new("L", body.size)
+        draw = ImageDraw.Draw(panel)
+        for polygon in polygons:
+            draw.polygon(polygon, fill=255)
+        body_overlap = _count(ImageChops.multiply(body, panel)) / body_count
+        other_overlap = _count(ImageChops.multiply(other, panel)) / other_count
+        scores.extend(
+            [
+                (min(body_overlap, 1 - other_overlap), first),
+                (min(1 - body_overlap, other_overlap), second),
+            ]
+        )
+    scores.sort(reverse=True)
+    best, region = scores[0]
+    return region if best >= 0.80 and best - scores[1][0] >= 0.08 else None
+
+
 def _collar(
     palette: list[tuple[RGB, Image.Image]], alpha: Image.Image, body: RGB
 ) -> tuple[RGB | None, Literal["round", "v", "polo"] | None]:
@@ -565,6 +613,7 @@ def extract_pack_shirt(path: Path, hint: GameShirt | None = None) -> PackShirt |
         pattern = "plain"
         others: list[RGB] = []
         directional = False
+        two_tone_region = None
         for rgb, mask in ranked[1:]:
             if rgb == body or rgb in others:
                 continue
@@ -577,6 +626,7 @@ def extract_pack_shirt(path: Path, hint: GameShirt | None = None) -> PackShirt |
                     directional = True
                 elif pattern == "two-tone":
                     panel = mask.crop(box)
+                    two_tone_region = _two_tone_region(ranked[0][1].crop(box), panel)
                     directional = (
                         _fraction(
                             ImageChops.difference(
@@ -585,6 +635,8 @@ def extract_pack_shirt(path: Path, hint: GameShirt | None = None) -> PackShirt |
                         )
                         > 0.30
                     )
+                    if two_tone_region is not None:
+                        directional = two_tone_region not in ("top", "bottom")
             if candidate == pattern and len(others) < PATTERNS[pattern][1] - 1:
                 others.append(rgb)
         sleeve, accent = _details(palette, alpha, left, right, body, others)
@@ -601,6 +653,7 @@ def extract_pack_shirt(path: Path, hint: GameShirt | None = None) -> PackShirt |
             accent_rgb=accent,
             directional=directional,
             shoulder_stripes=accent is not None,
+            two_tone_region=two_tone_region,
         )
     except (OSError, ValueError, SyntaxError, EOFError, struct.error, Image.DecompressionBombError):
         return None

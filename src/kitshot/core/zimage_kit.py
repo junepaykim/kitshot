@@ -72,6 +72,9 @@ def kit_shades(kit: Kit) -> tuple[str, list[str], str | None]:
 def directional_kit(kit: Kit) -> bool:
     """Whether mirroring would reverse an asymmetric match-shirt design."""
     if kit.pack_shirt is not None:
+        region = kit.pack_shirt.two_tone_region
+        if region is not None:
+            return region not in ("top", "bottom")
         return kit.pack_shirt.directional or kit.pack_shirt.pattern == "sash"
     pattern = kit.game_pattern or kit.pattern
     return pattern == "sash" or (
@@ -81,6 +84,38 @@ def directional_kit(kit: Kit) -> bool:
 
 def _two_tone(kit: Kit, shades: list[str]) -> str:
     c0, c1 = shades
+    if (pack := kit.pack_shirt) is not None:
+        match pack.two_tone_region:
+            case "left" | "right" as region:
+                opposite = "right" if region == "left" else "left"
+                return (
+                    f"split vertically into a solid {c0} {region} half and a solid {c1} "
+                    f"{opposite} half as viewed from the front"
+                )
+            case "top" | "bottom" as region:
+                opposite = "bottom" if region == "top" else "top"
+                return f"split horizontally into a solid {c0} {region} half and a solid {c1} {opposite} half"
+            case "upper-left" | "upper-right" | "lower-left" | "lower-right" as region:
+                opposite = {
+                    "upper-left": "lower-right",
+                    "upper-right": "lower-left",
+                    "lower-left": "upper-right",
+                    "lower-right": "upper-left",
+                }[region]
+                return (
+                    f"split diagonally into a solid {c0} {region} half and a solid {c1} "
+                    f"{opposite} half as viewed from the front"
+                )
+            case "quarters-upper-left" | "quarters-upper-right" as region:
+                first, second = (
+                    ("left", "right") if region == "quarters-upper-left" else ("right", "left")
+                )
+                return (
+                    f"divided into four alternating quarters, with {c0} upper {first} and lower {second} "
+                    f"and {c1} upper {second} and lower {first} as viewed from the front"
+                )
+            case _:
+                return f"with solid {c0} and {c1} two-tone panels across the front"
     style = kit.game_shirt.style if kit.game_shirt else 5
     match style:
         case 6:
