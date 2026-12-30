@@ -49,6 +49,8 @@ from kitshot.web.live import selection_revision
 from kitshot.web.messages import report_summary, settings_error_text
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to
+from kitshot.web.routes import cutout
+from kitshot.web.routes import hardware as hardware_routes
 from kitshot.web.settings_view import (
     ROLE_MODEL_SETTINGS,
     ROLE_MODEL_TARGETS,
@@ -333,6 +335,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             **history_context(conn, deps.translator(request, conn)),
         )
 
+    # Keep the flat settings router in its original registration order.
+    cutout.register_routes(router, deps, presentation)
+
     @router.get("/settings/advanced/panels/{panel}", response_class=HTMLResponse)
     def settings_panel(request: Request, panel: str, conn: sqlite3.Connection = Conn) -> Response:
         if panel not in TABS:
@@ -374,6 +379,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     def settings_advanced(request: Request, conn: sqlite3.Connection = Conn) -> Response:
         remember_level(deps.data_dir, "advanced")
         return settings_page(request, conn)
+
+    hardware_routes.register_routes(router, deps, presentation)
 
     @router.post("/settings", response_class=HTMLResponse)
     async def settings_post(request: Request) -> Response:

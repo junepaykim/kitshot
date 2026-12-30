@@ -20,8 +20,7 @@ from kitshot.web.responses import _redirect, back_to
 from kitshot.web.settings_view import outcome_message
 
 
-def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
-    router = APIRouter()
+def register_routes(router: APIRouter, deps: AppDependencies, presentation: Presentation) -> None:
     ctx = deps.ctx
     settings_now = deps.settings_now
     page = presentation.page
@@ -128,5 +127,3 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 return run()
 
         return await run_in_threadpool(locked_run)
-
-    return router
