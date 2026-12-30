@@ -588,7 +588,7 @@ def test_companion_loss_during_gpu_replacement_recovers(
     assert not proxy._failures.times and job_row(fake.db_path, job_id)["status"] == "queued"
 
 
-@pytest.mark.parametrize("malformed", ["fence", "poll", "poll-null"])
+@pytest.mark.parametrize("malformed", ["fence", "poll", "poll-null", "fence-drain-empty"])
 def test_malformed_companion_reply_during_gpu_replacement_recovers(
     fake: Fake, config_file: Path, monkeypatch: pytest.MonkeyPatch, malformed: str
 ) -> None:
@@ -607,6 +607,7 @@ from kitshot.runtime import companion_server
 
 target = sys.argv[1]
 answer = companion_server._answer
+send = companion_server.PipeLink.send
 fenced = False
 
 def malformed_answer(link, request, future):
@@ -621,6 +622,13 @@ def malformed_answer(link, request, future):
         answer(link, request, future)
 
 companion_server._answer = malformed_answer
+
+def malformed_send(link, message):
+    if target == 'fence-drain-empty' and message['type'] == 'drained':
+        message = {**message, 'result': {}}
+    send(link, message)
+
+companion_server.PipeLink.send = malformed_send
 raise SystemExit(main(sys.argv[2:]))
 """
     proxy = fake.proxy(
@@ -663,11 +671,22 @@ raise SystemExit(main(sys.argv[2:]))
     assert len(reaped) == 1 and reaped[0] < 3
     assert _child_reaped(cpu.process) and proxy._cpu is None
     assert log_text(proxy).count("CPU companion stopped unexpectedly") == 1
+    if malformed == "fence-drain-empty":
+        assert "CPU companion drain incomplete: KeyError" in log_text(proxy)
     assert job_row(fake.db_path, job_id)["status"] == "queued"
 
 
 @pytest.mark.parametrize("retire_ready", [False, True])
-def test_relay_preserves_poll_processing_error(fake: Fake, monkeypatch, retire_ready: bool):
+@pytest.mark.parametrize(
+    ("result", "error_type", "error_match"),
+    [
+        (None, "TypeError", "NoneType.*not subscriptable"),
+        ({"retire_ready": True}, "KeyError", "revision"),
+    ],
+)
+def test_relay_preserves_poll_processing_error(
+    fake: Fake, monkeypatch, retire_ready: bool, result, error_type: str, error_match: str
+):
     from unittest.mock import Mock
 
     from kitshot.runtime.companion_rpc import Requests
@@ -681,7 +700,7 @@ def test_relay_preserves_poll_processing_error(fake: Fake, monkeypatch, retire_r
     proxy._mirror.retire_ready = retire_ready
 
     def send_cpu(message):
-        cpu.requests.receive({"session": "cpu", "id": message["id"], "result": None})
+        cpu.requests.receive({"session": "cpu", "id": message["id"], "result": result})
 
     cpu.requests = Requests(send_cpu, "cpu")
     gpu = Requests(lambda _: None, "gpu")
@@ -689,14 +708,14 @@ def test_relay_preserves_poll_processing_error(fake: Fake, monkeypatch, retire_r
 
     def send_gpu(target, cmd, **fields):
         assert target is child and cmd == "cpu-reply"
-        assert "result" not in fields and fields["error_type"] == "TypeError"
+        assert "result" not in fields and fields["error_type"] == error_type
         gpu.receive(fields)
         return True
 
     monkeypatch.setattr(proxy, "_send_to", send_gpu)
     try:
         proxy._relay({"session": "gpu", "id": 1, "method": "poll", "args": {}})
-        with pytest.raises(RuntimeError, match="NoneType.*not subscriptable"):
+        with pytest.raises(RuntimeError, match=error_match):
             pending.result(timeout=0)
     finally:
         proxy._child = proxy._cpu = None
