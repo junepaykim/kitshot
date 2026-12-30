@@ -8,8 +8,9 @@ uninstaller (setup/cleanup.py), as the running app's own files cannot go.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import PurePath
 
-from kitshot.core.settings_values import Paths, StyleSettings
+from kitshot.core.settings_values import FOUND, Paths, StyleSettings
 from kitshot.i18n import Translator
 from kitshot.persistence.settings import MODEL_CACHE_KEY
 from kitshot.setup import cleanup
@@ -39,11 +40,21 @@ class StorageView:
     """The chosen model folder (FEAT-015); empty: Hugging Face's own cache is used."""
     origin: str = ""
     """Where the chosen folder is set (the local file's name); empty when none is chosen."""
+    origin_label: str = ""
+    """Concise localized description of the source."""
     can_open: bool = False
     """The folder can be shown in Explorer (Windows)."""
     can_browse: bool = False
     """Browse can open a folder dialog here."""
     error: str | None = None
+
+
+def folder_origin(origin: str | None, t: Translator) -> str:
+    if origin == FOUND:
+        return t("settings.folders.found")
+    if not origin or PurePath(origin).name == "local.toml":
+        return t("settings.folders.custom")
+    return t("settings.folders.config")
 
 
 def storage_view(
@@ -80,6 +91,7 @@ def storage_view(
         running,
         str(chosen) if chosen else "",
         origin,
+        folder_origin(origin, t) if chosen else t("settings.storage.folder_default"),
         ctx.open_folder is not None,
         ctx.browse is not None,
         error,

@@ -9,13 +9,19 @@ const tick = () => new Promise(setImmediate);
 function box(url, folder=null) {
   const h = new Element({dataset:{pluginRead:url}});
   if (!folder) h.setAttribute("data-plugin-manager","");
+  const disclosure = new Element();
+  disclosure.open = false;
   const output = new Element(), message = new Element({dataset:{checking:"checking",stale:"stale",failed:"failed"}});
   let markup;
   Object.defineProperty(output, "innerHTML", {
     get: () => markup,
     set(html) {
       markup = html;
-      if (folder) return;
+      if (folder) {
+        output.children.delete("[data-plugin-folder-problem]");
+        if (html === "missing folder") output.children.set("[data-plugin-folder-problem]", new Element());
+        return;
+      }
       const guide = new Element();
       guide.open = false;
       const summary = new Element();
@@ -27,8 +33,8 @@ function box(url, folder=null) {
   h.children.set("[data-plugin-content]",output);
   h.children.set("[data-plugin-message]",message);
   h.isConnected = true;
-  h.closest = () => folder ? {querySelector:()=>folder} : null;
-  return {h,output,message};
+  h.closest = () => folder ? {querySelector:selector=>selector === "[data-plugin-folder]" ? disclosure : folder} : null;
+  return {h,output,message,disclosure};
 }
 function install(context) {
   const requests=[], visibility=[], intersections=[];
@@ -86,8 +92,9 @@ async function system() {
   document.send("click",{target:retry,preventDefault(){}});
   assert.equal(requests[3].options.headers["X-Kitshot-Recheck"],"1");
   requests[3].reply("outdated",409);await tick();assert.equal(target.message.textContent,"stale");
-  visible(false);visible(true);requests[4].reply("current");await tick();
-  assert.equal(target.output.innerHTML,"current");assert.equal(target.message.textContent,"");
+  visible(false);visible(true);requests[4].reply("missing folder");await tick();
+  assert.equal(target.disclosure.open,true);
+  assert.equal(target.output.innerHTML,"missing folder");assert.equal(target.message.textContent,"");
   open(1);assert.equal(requests.length,5);
 
   const swaps = [];

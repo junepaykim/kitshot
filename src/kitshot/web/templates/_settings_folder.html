@@ -5,17 +5,20 @@
 <div class="card{{ ' folder-row' if level == 'basic' }}" id="folders" data-notes>
   <h2>{{ t("settings.folders.title") }}</h2>
   {% if level != "basic" %}
-  <table class="kv folder-paths">
-    {% for row in folders.rows %}
-    <tr><th>{{ t("settings.folders." ~ row.name) }}</th><td>{% if row.path %}<span class="path">{{ row.path }}</span> {% endif %}<span class="muted small origin">{{ row.origin }}</span></td></tr>
-    {% endfor %}
-  </table>
+  <div class="folder-label"><span>{{ t("settings.folders.user") }}</span>
+    <span class="muted small origin" title="{{ folders.user.source or folders.user.origin }}">{{ folders.user.origin }}</span>
+  </div>
   {% endif %}
   <form method="post" action="/setup/folder" class="folder-form" data-folder-apply><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ back }}">
     <input type="text" name="folder" value="{{ folders.value }}" placeholder="C:\Users\you\Documents\Sports Interactive\Football Manager 27" aria-label="{{ t('setup.folder.aria') }}" required>
     <noscript><button>{{ t("setup.folder.use") }}</button></noscript>
     {% if setup.browse %}<button formaction="/setup/browse" formnovalidate title="{{ t('setup.folder.browse_title') }}">{{ t("setup.folder.browse") }}</button>{% endif %}
   </form>
+  {% if level != "basic" %}
+  <table class="kv folder-paths">
+    <tr><th>{{ t("settings.folders.install") }}</th><td>{% if folders.install.path %}<span class="path">{{ folders.install.path }}</span> {% endif %}<span class="muted small origin" title="{{ folders.install.source or folders.install.origin }}">{{ folders.install.origin }}</span></td></tr>
+  </table>
+  {% endif %}
   {% if folders.can_open %}
   <div class="buttons folder-open">
     {% for name, label in (("fm", t("settings.folders.open_fm")), ("pack", t("settings.folders.open_pack"))) %}<form method="post" action="/folders/open" data-open-folder><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="name" value="{{ name }}"><input type="hidden" name="next" value="{{ back }}"><button>{{ label }}</button></form>{% endfor %}

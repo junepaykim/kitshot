@@ -51,8 +51,8 @@ from kitshot.web.messages import band_name
 # ends with the FM27 database IDs (Phase 17k).
 SECTION_ORDER = (
     "eligibility", "cutoffs", "style", "picture", "groups", "render", "reference", "age",
-    "my_club", "body", "personality", "staff", "media", "no_photo", "facepacks", "schedule",
-    "display",
+    "my_club", "body", "personality", "staff", "media", "no_photo", "facepacks", "display",
+    "schedule",
     "updates", "database_ids",
 )  # fmt: skip
 TABS: dict[str, tuple[str, ...]] = {
@@ -60,7 +60,7 @@ TABS: dict[str, tuple[str, ...]] = {
     "quality": ("groups", "picture", "render", "style", "reference"),
     "targets": ("staff", "media", "no_photo", "facepacks"),
     "appearance": ("age", "my_club", "body", "personality"),
-    "system": ("schedule", "display", "updates", "database_ids"),
+    "system": ("display", "schedule", "updates", "database_ids"),
 }  # fmt: skip
 """The Advanced page's tabs (Phase 16h, user 2026-11-20) and the top sections each holds:
 who is picked; how pictures are drawn; who else gets one; how people look (Appearance, D10,
