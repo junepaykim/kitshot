@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
 import sqlite3
 import threading
 from collections import deque
@@ -22,12 +23,27 @@ if TYPE_CHECKING:
     from kitshot.pipeline.draw_files import CandidateFiles, MasterRecord, SheetInputs
 
 
+logger = logging.getLogger(__name__)
+
+
 class CompanionDisconnected(BrokenPipeError):
     """The RPC channel is permanently closed."""
 
 
 def _error(message: dict) -> Exception:
     kind = message["error_type"]
+    body = message.get("error")
+    notes = message.get("notes", ())
+    if (
+        not isinstance(kind, str)
+        or not kind
+        or not isinstance(body, str)
+        or not isinstance(notes, (list, tuple))
+        or any(not isinstance(note, str) for note in notes)
+        or ("sqlite_errorcode" in message and type(message["sqlite_errorcode"]) is not int)
+        or "result" in message
+    ):
+        raise ValueError("Malformed CPU companion error reply")
     error = {
         "JobGone": jobs.JobGone,
         "OperationalError": sqlite3.OperationalError,
@@ -42,10 +58,10 @@ def _error(message: dict) -> Exception:
         "PermissionError": PermissionError,
         "ValueError": ValueError,
     }.get(kind, RuntimeError)
-    exc = error(message["error"])
+    exc = error(body)
     if isinstance(exc, sqlite3.OperationalError) and "sqlite_errorcode" in message:
         exc.sqlite_errorcode = message["sqlite_errorcode"]
-    for note in message.get("notes", ()):
+    for note in notes:
         exc.add_note(note)
     return exc
 
@@ -79,6 +95,8 @@ class Requests:
             self._next += 1
             number = self._next
             future = self._pending[number] = Future()
+            # An admitted operation has no local cancellation: the remote may commit it.
+            future.set_running_or_notify_cancel()
         try:
             self.send(
                 {
@@ -89,20 +107,44 @@ class Requests:
                     "args": args,
                 }
             )
-        except (ValueError, OSError):
+        except (TypeError, ValueError, OSError):
+            logger.warning("Could not send CPU companion request", exc_info=True)
             self.disconnect()
         return future
 
     def receive(self, message: dict) -> None:
-        if message["session"] != self.session:
+        session = message.get("session")
+        if isinstance(session, str) and session and session != self.session:
             return
-        with self._lock:
-            future = self._pending.pop(message["id"], None)
-        if future is not None:
+        number = message.get("id")
+        if session != self.session or type(number) is not int or number <= 0:
+            self.disconnect()
+            raise CompanionDisconnected("CPU companion reply has invalid ownership")
+
+        # Decode before removing the waiter. A malformed body belongs to this request,
+        # while disconnect and receive compete for ownership of the pending entry.
+        error = None
+        try:
             if "error_type" in message:
-                future.set_exception(_error(message))
+                error = _error(message)
+            elif "result" not in message or any(
+                field in message for field in ("error", "notes", "sqlite_errorcode")
+            ):
+                raise ValueError("Malformed CPU companion result reply")
+        except ValueError as exc:
+            error = exc
+
+        with self._lock:
+            issued = number <= self._next
+            future = self._pending.pop(number, None)
+        if not issued:
+            self.disconnect()
+            raise CompanionDisconnected("CPU companion reply has unknown request ID")
+        if future is not None:
+            if error is not None:
+                future.set_exception(error)
             else:
-                future.set_result(message.get("result"))
+                future.set_result(message["result"])
 
     def idle(self) -> bool:
         with self._lock:

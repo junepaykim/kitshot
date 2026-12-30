@@ -18,7 +18,7 @@ from kitshot.render.gpu import prepare_environment
 from kitshot.render.renderer import Renderer, Tagger
 from kitshot.render.rocm_probe import ProbeSession
 from kitshot.runtime.companion_process import SESSION_ENV
-from kitshot.runtime.companion_rpc import RemoteCompanion, Requests
+from kitshot.runtime.companion_rpc import CompanionDisconnected, RemoteCompanion, Requests
 from kitshot.runtime.contracts import Exit, LogLine, WorkerStatus
 from kitshot.runtime.worker_service import WorkerService
 from kitshot.runtime.worker_wire import job_to_json, line_to_json, status_to_json
@@ -160,14 +160,20 @@ def _route_replies(
     try:
         for raw in commands:
             message = decode(raw)
-            if message and message.get("cmd") == "cpu-reply":
+            if message is None or not isinstance(message.get("cmd"), str):
+                raise CompanionDisconnected("Invalid worker input message")
+            if message.get("cmd") == "cpu-reply":
                 requests.receive(message)
             else:
                 controls.put(raw)
+    except (OSError, ValueError):
+        logger.warning("Worker reply channel closed", exc_info=True)
     finally:
-        link.send({"type": "input-closed"})
         requests.disconnect()
-        controls.put(None)
+        try:
+            link.send({"type": "input-closed"})
+        finally:
+            controls.put(None)
 
 
 def serve_child(
@@ -205,7 +211,13 @@ def serve_child(
     try:
         remote = None
         if session := os.environ.get(SESSION_ENV):
-            requests = Requests(link.send, session)
+
+            def send_request(message: dict) -> None:
+                link.send(message)
+                if link.broken:
+                    raise CompanionDisconnected("Worker reply channel closed")
+
+            requests = Requests(send_request, session)
             remote = RemoteCompanion(requests, settings.paths.data_dir)
             controls: Queue[str | None] = Queue()
             threading.Thread(
