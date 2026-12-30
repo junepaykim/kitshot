@@ -508,6 +508,8 @@ def _sync_transaction(
                 stale = not (worker_progress or worker_changes)
             if attempt == 0 and existing and (stale or current != settings):
                 settings = current
+                prepared = candidates = None
+                worker_changes.clear()
                 continue
             if stale:
                 existing = _matching_career(conn, identity, display)
