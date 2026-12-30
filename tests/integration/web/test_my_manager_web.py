@@ -16,7 +16,7 @@ import pytest
 from factories import player, snapshot, staff_member
 from PIL import Image
 from support.portrait_fixtures import insert_portrait
-from support.web import KOREAN_WINDOWS, client_for, form_token
+from support.web import KOREAN_WINDOWS, career_form, client_for, form_token
 
 from kitshot.core.job_records import Career
 from kitshot.core.manager_studio import StudioSettings
@@ -752,7 +752,7 @@ def test_studio_suggestions_follow_palette_until_a_sheet_is_allocated(world, cli
 
     conn, career = world.conn, world.career
     path = f"/manager/{UID}"
-    form = {"career_id": career.id, "gender": "woman", "csrf_token": form_token(client, PAGE)}
+    form = career_form(career.id, gender="woman", csrf_token=form_token(client, PAGE))
 
     def suggestion(face):
         reply = client.post(path + "/preview", data=form | {"face": face})
@@ -848,12 +848,12 @@ def test_staff_model_label_and_prompt_follow_settings_history(world, client):
     token = form_token(client, PAGE)
     headers = {**JSON, "X-CSRF-Token": token}
     params = {"uid": UID, "career_id": world.career.id}
-    form = {
-        "career_id": world.career.id,
-        "gender": "woman",
-        "appearance_prompt": "small freckles",
-        "outfit_prompt": "a silver coat",
-    }
+    form = career_form(
+        world.career.id,
+        gender="woman",
+        appearance_prompt="small freckles",
+        outfit_prompt="a silver coat",
+    )
 
     def state(key, name):
         label = f"New drafts use the Staff model ({name})."
@@ -993,12 +993,9 @@ def test_draw_counts_queue_exact_redraw_request(world, client, count):
     select_sheet(world.conn, career.id, UID, 1)
     result = client.post(
         f"/manager/{UID}/draw",
-        data={
-            "career_id": career.id,
-            "csrf_token": form_token(client, PAGE),
-            "gender": "man",
-            "drafts": str(count),
-        },
+        data=career_form(
+            career.id, csrf_token=form_token(client, PAGE), gender="man", drafts=str(count)
+        ),
         headers=JSON,
     )
     assert result.status_code == 200, result.text
@@ -1149,7 +1146,7 @@ def test_face_mode_compares_saved_inputs_to_the_active_picture(world, client):
         manager=True,
         palette_mode="faithful",
     )
-    form = {"career_id": world.career.id, "csrf_token": form_token(client, PAGE)}
+    form = career_form(world.career.id, csrf_token=form_token(client, PAGE))
     image = world.image(1, current=True)
     world.conn.execute(
         """UPDATE images SET gender='man', render='{"appearance_prompt":"green eyes"}' WHERE id=?""",

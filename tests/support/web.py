@@ -99,6 +99,11 @@ def form_token(client: TestClient, path: str = "/settings") -> str:
     return response_form_token(client.get(path))
 
 
+def career_form(career_id: int | str, **fields: Any) -> dict[str, Any]:
+    """Prepare a form with the caller's captured career and explicit action fields."""
+    return {"career_id": career_id, **fields}
+
+
 def client_for(
     config_file: Path,
     db_path: Path,

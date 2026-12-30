@@ -36,6 +36,7 @@ from support.web import (
     BASE,
     KOREAN_WINDOWS,
     WorkerWebEnv,
+    career_form,
     client_for,
     fake_worker,
     form_token,
@@ -579,7 +580,7 @@ def test_toggle_json_and_form_with_publish_and_unpublish(env: Env) -> None:
     # 1. JSON unapply: removes published PNG + mapping, keeps master, updates counts.
     r = env.client.post(
         f"/club/player/{FT_APPLIED}/toggle",
-        data={"career_id": cid, "mode": "unapply"},
+        data=career_form(cid, mode="unapply"),
         headers={"Accept": "application/json"},
     )
     assert r.status_code == 200
@@ -605,7 +606,7 @@ def test_toggle_json_and_form_with_publish_and_unpublish(env: Env) -> None:
     #    master immediately without queueing a redraw.
     r = env.client.post(
         f"/club/player/{FT_APPLIED}/toggle",
-        data={"career_id": cid, "mode": "apply"},
+        data=career_form(cid, mode="apply"),
         headers={"Accept": "application/json"},
     )
     assert r.status_code == 200
@@ -624,7 +625,7 @@ def test_toggle_json_and_form_with_publish_and_unpublish(env: Env) -> None:
     # 3. JSON apply with explicit group on photo-protected player queues a job.
     r = env.client.post(
         f"/club/player/{FT_PHOTO}/toggle",
-        data={"career_id": cid, "mode": "apply", "group": "c"},
+        data=career_form(cid, mode="apply", group="c"),
         headers={"Accept": "application/json"},
     )
     assert r.status_code == 200
@@ -638,7 +639,7 @@ def test_toggle_json_and_form_with_publish_and_unpublish(env: Env) -> None:
     # 4. JSON auto resets pin to None (FT_PHOTO falls back to photo-protected).
     r = env.client.post(
         f"/club/player/{FT_PHOTO}/toggle",
-        data={"career_id": cid, "mode": "auto"},
+        data=career_form(cid, mode="auto"),
         headers={"Accept": "application/json"},
     )
     assert r.status_code == 200
@@ -651,7 +652,7 @@ def test_toggle_json_and_form_with_publish_and_unpublish(env: Env) -> None:
     # 5. Non-JS form submission redirects to safe next target with flash message.
     r = env.client.post(
         f"/club/player/{FT_APPLIED}/toggle",
-        data={"career_id": cid, "mode": "unapply", "next": "/club?tab=first_team"},
+        data=career_form(cid, mode="unapply", next="/club?tab=first_team"),
     )
     assert r.status_code == 303
     assert r.headers["location"].startswith("/club?tab=first_team&msg=")
@@ -787,7 +788,7 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
     # Bulk unapply
     r = env.client.post(
         "/club/action",
-        data={"career_id": cid, "action": "unapply", "uid": [str(FT_APPLIED), str(FT_PHOTO)]},
+        data=career_form(cid, action="unapply", uid=[str(FT_APPLIED), str(FT_PHOTO)]),
     )
     assert r.status_code == 303
     assert "Unapplied 2 member(s)." in unescape(env.client.get(r.headers["location"]).text)
@@ -797,12 +798,7 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
     # Bulk apply
     r = env.client.post(
         "/club/action",
-        data={
-            "career_id": cid,
-            "action": "apply",
-            "group": "b",
-            "uid": [str(FT_APPLIED), str(FT_UNAPPLIED)],
-        },
+        data=career_form(cid, action="apply", group="b", uid=[str(FT_APPLIED), str(FT_UNAPPLIED)]),
         headers={"Accept": "application/json"},
     )
     assert r.status_code == 200
@@ -813,7 +809,7 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
     # Bulk auto resets pin
     r = env.client.post(
         "/club/action",
-        data={"career_id": cid, "action": "auto", "uid": [str(FT_APPLIED), str(FT_PHOTO)]},
+        data=career_form(cid, action="auto", uid=[str(FT_APPLIED), str(FT_PHOTO)]),
     )
     assert r.status_code == 303
     assert env.one("SELECT pin FROM players WHERE unique_id = ?", FT_APPLIED) is None
@@ -823,7 +819,7 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
     env.drain(limit=30)
     r = env.client.post(
         "/club/action",
-        data={"career_id": cid, "action": "new-picture", "uid": [str(FT_APPLIED)]},
+        data=career_form(cid, action="new-picture", uid=[str(FT_APPLIED)]),
     )
     assert r.status_code == 303
     assert (
@@ -834,7 +830,7 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
     env.drain(limit=30)
     r = env.client.post(
         "/club/action",
-        data={"career_id": cid, "action": "new-face", "uid": [str(FT_APPLIED)]},
+        data=career_form(cid, action="new-face", uid=[str(FT_APPLIED)]),
     )
     assert r.status_code == 303
     assert (
@@ -868,7 +864,7 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
 
     r = env.client.post(
         "/club/action",
-        data={"career_id": cid, "action": "redraw-old-kit"},
+        data=career_form(cid, action="redraw-old-kit"),
         headers={"Accept": "application/json"},
     )
     assert r.status_code == 200
@@ -883,7 +879,7 @@ def test_bulk_actions_and_redraw_old_kit(env: Env) -> None:
     jobs = env.one("SELECT COUNT(*) FROM jobs")
     again = env.client.post(
         "/club/action",
-        data={"career_id": cid, "action": "redraw-old-kit"},
+        data=career_form(cid, action="redraw-old-kit"),
         headers={"Accept": "application/json"},
     )
     assert again.json()["message"] == "No old-kit portraits need redrawing."
@@ -1022,12 +1018,9 @@ def test_redraw_on_all_tab_updates_row_and_counts(env: Env) -> None:
     destination = "/club?tab=all"
     response = env.client.post(
         "/club/action",
-        data={
-            "career_id": str(env.career_id),
-            "uid": str(YOUTH_PLAYER),
-            "action": "new-picture",
-            "next": destination,
-        },
+        data=career_form(
+            str(env.career_id), uid=str(YOUTH_PLAYER), action="new-picture", next=destination
+        ),
         headers={"Accept": "application/json"},
     )
     assert response.status_code == 200
@@ -1404,7 +1397,7 @@ def test_manual_policy_withdraws_pack_and_history_restores_it(env: Env) -> None:
     assert uid not in _row_uids(env.client.get("/club?status=old_kit").text)
     redraw = env.client.post(
         "/club/action",
-        data={"career_id": str(env.career_id), "action": "redraw-old-kit"},
+        data=career_form(str(env.career_id), action="redraw-old-kit"),
         headers={"Accept": "application/json"},
     )
     assert redraw.json()["ok"]
