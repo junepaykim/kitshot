@@ -8,7 +8,8 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
-from fixtures.db.v18 import install_v18, populate_v18
+from fixtures.db.schema_v20 import SCHEMA_V42
+from fixtures.db.v18 import install_interrupted_v18, install_v18, populate_v18
 from support.config import write_config
 
 from kitshot.persistence import db
@@ -175,36 +176,23 @@ def test_invalid_decision_rolls_back_and_cli_selection_wins(
     assert read_overrides(conn) == {"style.model": "realvis"}
 
 
-def test_fresh_origin_survives_interrupted_initial_migration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_fresh_origin_survives_interrupted_initial_migration(tmp_path: Path) -> None:
     path = tmp_path / "interrupted.db"
-
-    def fail(conn: sqlite3.Connection) -> str:
-        raise RuntimeError("synthetic interruption")
-
-    with monkeypatch.context() as patch:
-        patch.setitem(db.UPGRADES, 19, fail)
-        with (
-            pytest.raises(RuntimeError, match="synthetic interruption"),
-            closing(sqlite3.connect(path)) as conn,
-        ):
-            db.migrate(conn)
+    with closing(sqlite3.connect(path)) as conn:
+        install_interrupted_v18(conn)
+        assert db.schema_version(conn) == 18
     with closing(db.connect(path)) as conn:
         state = read_model_onboarding(conn)
         assert state.origin == "new" and state.pending
 
 
-def test_schema_42_without_rows_is_still_an_upgrade(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_schema_42_without_rows_is_still_an_upgrade(tmp_path: Path) -> None:
     path = tmp_path / "old-v42.db"
-    legacy_database(path)
-    with monkeypatch.context() as patch:
-        patch.setattr(db, "LATEST_VERSION", 42)
-        with closing(db.connect(path)) as conn:
-            assert db.schema_version(conn) == 42
-            assert read_overrides(conn) == {}
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript(SCHEMA_V42)
+        conn.execute("INSERT INTO portrait_retention_backfill VALUES (1, 'done', NULL, '{}')")
+        conn.execute("PRAGMA user_version=42")
+        conn.commit()
     with closing(db.connect(path)) as conn:
         assert read_model_onboarding(conn).origin == "upgrade"
         assert read_model_onboarding(conn).pending

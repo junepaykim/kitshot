@@ -1,6 +1,7 @@
 """W0 freezes the schema shared by fresh databases and upgrades from v18."""
 
 import json
+import re
 import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -29,7 +30,7 @@ from fixtures.db.schema_v20 import (
 from fixtures.db.v18 import install_v18, populate_v18
 
 from kitshot.core.manager_studio import StudioSettings
-from kitshot.persistence import club_queries, db
+from kitshot.persistence import club_queries, db, image_store, publication, review_seen
 from kitshot.platform.procs import run_quiet
 
 EXPECTED_USER_VERSION = 43
@@ -67,6 +68,103 @@ def test_fresh_database_matches_golden_schema(conn: sqlite3.Connection) -> None:
     with closing(sqlite3.connect(":memory:")) as golden:
         golden.executescript(GOLDEN_SCHEMA)
         assert _schema(conn) == _schema(golden)
+
+
+def _install_fresh_reference(conn: sqlite3.Connection) -> None:
+    # The v20 snapshot predates two historical index-order corrections. Freeze
+    # their effective creation order independently of the production baseline.
+    script = GOLDEN_SCHEMA
+    for first, second in (
+        ("images_flagged", "images_one_current"),
+        ("jobs_by_player", "jobs_one_active"),
+    ):
+        pattern = rf"(CREATE (?:UNIQUE )?INDEX {first}\b[^;]*;)(\s*)(CREATE (?:UNIQUE )?INDEX {second}\b[^;]*;)"
+        script, changes = re.subn(pattern, r"\3\2\1", script)
+        assert changes == 1
+    conn.executescript(script)
+    conn.executescript("""
+        PRAGMA user_version=43;
+        INSERT INTO model_onboarding VALUES (1, 'new', 'pending');
+        INSERT INTO portrait_retention_backfill VALUES
+            (1, 'done', NULL, '{"players":0,"images":0,"career_images":{},"imports":0,"custom":0}');
+    """)
+
+
+def _assert_fresh_state(actual: sqlite3.Connection, expected: sqlite3.Connection) -> None:
+    assert db.schema_version(actual) == db.schema_version(expected) == EXPECTED_USER_VERSION
+    assert _schema(actual) == _schema(expected)
+    for kind, name in _schema(expected):
+        if kind == "table":
+            assert list(map(tuple, actual.execute(f'SELECT * FROM "{name}"'))) == list(
+                map(tuple, expected.execute(f'SELECT * FROM "{name}"'))
+            ), name
+            # Index list sequence is significant for equal-cost planner ties.
+            for pragma in ("index_list", "foreign_key_list"):
+                assert list(map(tuple, actual.execute(f"PRAGMA {pragma}('{name}')"))) == list(
+                    map(tuple, expected.execute(f"PRAGMA {pragma}('{name}')"))
+                ), (name, pragma)
+    for conn in (actual, expected):
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    for query in (
+        "SELECT unique_id FROM images WHERE career_id=1 AND flagged_at IS NOT NULL AND is_current=1",
+        "SELECT id FROM jobs WHERE career_id=1 AND unique_id=7 AND status IN ('queued','running') ORDER BY id",
+        "SELECT id FROM jobs WHERE status='queued' ORDER BY skipped,tier,rank,id",
+        "SELECT unique_id FROM players WHERE career_id=1 AND pin IS NOT NULL",
+    ):
+        assert [row[3] for row in actual.execute("EXPLAIN QUERY PLAN " + query)] == [
+            row[3] for row in expected.execute("EXPLAIN QUERY PLAN " + query)
+        ]
+
+
+@pytest.mark.parametrize("on_disk", [False, True])
+def test_direct_creation_matches_frozen_reference_before_and_after_lazy_tables(
+    tmp_path, monkeypatch, on_disk
+):
+    # A fresh production open must be independent of every historic upgrade.
+    monkeypatch.setattr(db, "UPGRADES", {})
+    path = tmp_path / "fresh.db" if on_disk else ":memory:"
+    with (
+        closing(db.connect(path)) as actual,
+        closing(sqlite3.connect(":memory:", isolation_level=None)) as expected,
+    ):
+        expected.execute("PRAGMA foreign_keys=ON")
+        _install_fresh_reference(expected)
+        _assert_fresh_state(actual, expected)
+        for conn in (actual, expected):
+            populate_v18(conn)
+            with db.transaction(conn):
+                publication.mark_pending(conn)
+                assert publication.first_portrait_policy_check(conn, 1)
+                review_seen.mark_seen(conn, 1, {"job:1"})
+                image_store.mark_pictures_changed(conn, 1)
+            assert publication.pending(conn)
+            assert review_seen.seen_keys(conn, 1) == {"job:1"}
+            assert image_store.picture_revision(conn, 1) == 1
+            # Exercise the update and mask cancellation triggers with real rows.
+            conn.execute(
+                "INSERT INTO image_masks (image_id,master_path,model,status)"
+                " SELECT id,master_path,'fixture','queued' FROM images"
+            )
+            conn.execute("UPDATE images SET is_current=0")
+            assert conn.execute("SELECT * FROM image_masks").fetchall() == []
+            conn.execute("UPDATE players SET agent_status=2")
+            assert (
+                conn.execute("SELECT revision FROM dashboard_revisions WHERE scope='1'").fetchone()[
+                    0
+                ]
+                == 2
+            )
+            for sql in (
+                "UPDATE players SET agent_status=256",
+                "UPDATE jobs SET drafts=5",
+                "UPDATE images SET career_id=99",
+                "INSERT INTO model_onboarding VALUES (2,'new','pending')",
+            ):
+                with pytest.raises(sqlite3.IntegrityError):
+                    conn.execute(sql)
+        _assert_fresh_state(actual, expected)
 
 
 def test_v18_upgrade_matches_fresh_schema_and_preserves_rows(

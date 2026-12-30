@@ -18,240 +18,23 @@ from typing import Any
 
 from kitshot.persistence.media_repairs import MEDIA_ID_REPAIRS
 from kitshot.persistence.publication import mark_pending
+from kitshot.persistence.schema_v43 import CREATE_SCHEMA, CREATE_VERSION
 from kitshot.persistence.transactions import transaction
 from kitshot.platform.fm_paths import require_outside_fm
 from kitshot.platform.locking import file_lock
 
-BASELINE_VERSION = 18
+MIN_SUPPORTED_VERSION = 18
 LATEST_VERSION = 43
 WAL_SIZE_LIMIT_BYTES = 16 * 1024 * 1024
 
-# Record fresh origin in the baseline transaction so an interrupted initial migration
-# cannot be mistaken for an established installation when it resumes.
+# Older interrupted fresh installs already have this table at schema 18.
+# The v43 upgrade preserves that recorded origin.
 _MODEL_ONBOARDING_SCHEMA = """
 CREATE TABLE IF NOT EXISTS model_onboarding (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     origin TEXT NOT NULL CHECK (origin IN ('new', 'upgrade')),
     decision TEXT NOT NULL CHECK (decision IN ('pending', 'accepted', 'dismissed'))
 );
-"""
-
-_BASELINE_V18 = """
-CREATE TABLE careers (
-    id INTEGER PRIMARY KEY,
-    key TEXT NOT NULL UNIQUE,
-    display_name TEXT NOT NULL,
-    fingerprint TEXT NOT NULL,
-    newgen_min_id INTEGER,
-    newgen_id_source TEXT,
-    managed_club_id INTEGER,
-    last_game_date TEXT,
-    last_save_file TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    last_save_mtime REAL
-);
-
-CREATE TABLE clubs (
-    career_id INTEGER NOT NULL REFERENCES careers(id),
-    club_id INTEGER NOT NULL,
-    name TEXT NOT NULL,
-    gender TEXT NOT NULL,
-    nation_id INTEGER,
-    in_my_league INTEGER NOT NULL DEFAULT 0,
-    continental INTEGER NOT NULL DEFAULT 0,
-    reputation INTEGER,
-    league_id INTEGER,
-    league_offset INTEGER,
-    PRIMARY KEY (career_id, club_id)
-);
-
-CREATE TABLE images (
-    id INTEGER PRIMARY KEY,
-    career_id INTEGER NOT NULL REFERENCES careers(id),
-    unique_id INTEGER NOT NULL,
-    version INTEGER NOT NULL,
-    reason TEXT NOT NULL CHECK (reason IN ('initial', 'kit', 'age', 'upgrade', 'reroll', 'redraw')),
-    group_name TEXT NOT NULL CHECK (group_name IN ('a', 'b', 'c')),
-    club_id INTEGER,
-    age_band TEXT,
-    traits_version INTEGER,
-    model TEXT NOT NULL,
-    prompt TEXT NOT NULL,
-    negative_prompt TEXT NOT NULL,
-    seed INTEGER NOT NULL,
-    master_path TEXT,
-    published_path TEXT,
-    check_result TEXT,
-    is_current INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    render TEXT,
-    restored_at TEXT,
-    restored_group TEXT CHECK (restored_group IN ('a', 'b', 'c')),
-    restored_club_id INTEGER,
-    restored_band TEXT,
-    gender TEXT NOT NULL DEFAULT 'woman' CHECK (gender IN ('woman', 'man')),
-    aspect TEXT NOT NULL DEFAULT '3:4' CHECK (aspect IN ('3:4', '1:1')),
-    flagged_at TEXT,
-    UNIQUE (career_id, unique_id, version)
-);
-
-CREATE TABLE jobs (
-    id INTEGER PRIMARY KEY,
-    career_id INTEGER NOT NULL REFERENCES careers(id),
-    unique_id INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('initial', 'kit', 'age', 'upgrade', 'reroll', 'redraw')),
-    group_name TEXT NOT NULL CHECK (group_name IN ('a', 'b', 'c')),
-    manual INTEGER NOT NULL DEFAULT 0,
-    tier INTEGER NOT NULL,
-    rank REAL NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'done', 'failed', 'cancelled')),
-    target_club_id INTEGER,
-    target_band TEXT,
-    reason TEXT NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    error TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    traits_version INTEGER,
-    revision INTEGER NOT NULL DEFAULT 0,
-    skipped INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE league_stats (
-    career_id INTEGER NOT NULL REFERENCES careers(id),
-    scope TEXT NOT NULL CHECK (scope IN ('league', 'above', 'below', 'continental')),
-    competitions TEXT NOT NULL,
-    newgen_ca TEXT NOT NULL,
-    newgen_pa TEXT NOT NULL,
-    no_photo_ca TEXT NOT NULL,
-    no_photo_pa TEXT NOT NULL,
-    game_date TEXT,
-    PRIMARY KEY (career_id, scope)
-);
-
-CREATE TABLE photo_scan (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    state TEXT NOT NULL,
-    game_known INTEGER NOT NULL,
-    game INTEGER NOT NULL,
-    facepack INTEGER NOT NULL,
-    facepack_files INTEGER NOT NULL,
-    warnings TEXT NOT NULL DEFAULT '[]',
-    scanned_at TEXT NOT NULL,
-    changed_at TEXT NOT NULL
-);
-
-CREATE TABLE photos (
-    unique_id INTEGER PRIMARY KEY,
-    game INTEGER NOT NULL DEFAULT 0,
-    facepack INTEGER NOT NULL DEFAULT 0
-) WITHOUT ROWID;
-
-CREATE TABLE players (
-    career_id INTEGER NOT NULL REFERENCES careers(id),
-    unique_id INTEGER NOT NULL,
-    name TEXT NOT NULL,
-    birth_date TEXT,
-    age INTEGER,
-    height_cm INTEGER,
-    ca INTEGER NOT NULL,
-    pa INTEGER,
-    is_goalkeeper INTEGER NOT NULL DEFAULT 0,
-    strength INTEGER,
-    club_id INTEGER,
-    loan_parent_club_id INTEGER,
-    home_grown_club_ids TEXT NOT NULL DEFAULT '[]',
-    club_since TEXT,
-    is_newgen INTEGER NOT NULL,
-    in_scope INTEGER NOT NULL,
-    at_my_club INTEGER NOT NULL,
-    in_my_league INTEGER NOT NULL,
-    in_continental INTEGER NOT NULL,
-    first_club_id INTEGER,
-    academy INTEGER NOT NULL,
-    present INTEGER NOT NULL DEFAULT 1,
-    first_seen_sync INTEGER,
-    last_seen_sync INTEGER,
-    group_name TEXT CHECK (group_name IN ('a', 'b', 'c')),
-    tracked INTEGER NOT NULL DEFAULT 0,
-    reasons TEXT NOT NULL DEFAULT '[]',
-    pin TEXT CHECK (pin IN ('a', 'b', 'c', 'never')),
-    active_traits_version INTEGER,
-    personality TEXT,
-    is_staff INTEGER NOT NULL DEFAULT 0,
-    staff_job TEXT,
-    youth_team INTEGER NOT NULL DEFAULT 0,
-    media_role TEXT CHECK (media_role IN ('journalist', 'press officer')),
-    local_media INTEGER NOT NULL DEFAULT 0,
-    female INTEGER,
-    nation INTEGER,
-    why TEXT,
-    PRIMARY KEY (career_id, unique_id)
-);
-
-CREATE TABLE settings (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE TABLE settings_history (
-    id INTEGER PRIMARY KEY,
-    at TEXT NOT NULL,
-    label TEXT NOT NULL,
-    before TEXT NOT NULL,
-    after TEXT NOT NULL,
-    report TEXT,
-    undone INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE sync_runs (
-    id INTEGER PRIMARY KEY,
-    career_id INTEGER REFERENCES careers(id),
-    started_at TEXT NOT NULL,
-    finished_at TEXT,
-    save_file TEXT NOT NULL,
-    save_mtime REAL,
-    build TEXT,
-    game_date TEXT,
-    counts TEXT,
-    error TEXT,
-    trigger TEXT,
-    unsupported INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE traits (
-    career_id INTEGER NOT NULL REFERENCES careers(id),
-    unique_id INTEGER NOT NULL,
-    version INTEGER NOT NULL,
-    base_seed INTEGER NOT NULL,
-    sheet TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    man_sheet TEXT,
-    PRIMARY KEY (career_id, unique_id, version)
-);
-
-CREATE INDEX players_by_group ON players (career_id, group_name);
-
-CREATE UNIQUE INDEX images_one_current ON images (career_id, unique_id)
-    WHERE is_current = 1;
-
-CREATE UNIQUE INDEX jobs_one_active ON jobs (career_id, unique_id)
-    WHERE status IN ('queued', 'running');
-
-CREATE INDEX jobs_by_player ON jobs (career_id, unique_id, id);
-
-CREATE INDEX sync_runs_by_save ON sync_runs (save_file, save_mtime);
-
-CREATE INDEX players_pinned ON players (career_id, unique_id)
-    WHERE pin IS NOT NULL;
-
--- images_flagged must follow images_one_current so flagged reads win equal-cost index ties.
-CREATE INDEX images_flagged ON images (career_id, unique_id)
-    WHERE flagged_at IS NOT NULL;
-
-CREATE INDEX jobs_queue ON jobs (status, skipped, tier, rank, id);
 """
 
 _V19 = """
@@ -859,9 +642,9 @@ def _check_version(version: int) -> None:
         raise RuntimeError(
             f"database schema {version} is newer than this code knows ({LATEST_VERSION})"
         )
-    if version != 0 and version < BASELINE_VERSION:
+    if version != 0 and version < MIN_SUPPORTED_VERSION:
         raise RuntimeError(
-            f"database schema {version} is older than the minimum supported version ({BASELINE_VERSION})"
+            f"database schema {version} is older than the minimum supported version ({MIN_SUPPORTED_VERSION})"
         )
 
 
@@ -872,12 +655,15 @@ def migrate(conn: sqlite3.Connection) -> int:
     database that other connections may be opening at the same time."""
     version = _supported_version(conn)
     if version == 0:
-        conn.executescript(
-            f"BEGIN;\n{_BASELINE_V18}\n{_MODEL_ONBOARDING_SCHEMA}"
-            "INSERT INTO model_onboarding VALUES (1, 'new', 'pending');\n"
-            f"PRAGMA user_version = {BASELINE_VERSION};\nCOMMIT;"
-        )
-        version = BASELINE_VERSION
+        try:
+            conn.executescript(
+                f"BEGIN IMMEDIATE;\n{CREATE_SCHEMA}\nPRAGMA user_version = {CREATE_VERSION};\nCOMMIT;"
+            )
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        version = CREATE_VERSION
     for number in range(version + 1, LATEST_VERSION + 1):
         upgrade = UPGRADES[number]
         script = upgrade(conn) if callable(upgrade) else upgrade

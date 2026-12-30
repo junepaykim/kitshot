@@ -9,6 +9,19 @@ def install_v18(conn: sqlite3.Connection) -> None:
     conn.executescript(Path(__file__).with_suffix(".sql").read_text(encoding="utf-8"))
 
 
+def install_interrupted_v18(conn: sqlite3.Connection) -> None:
+    """The previously committed first step of a fresh installation before v19."""
+    install_v18(conn)
+    conn.executescript("""
+        CREATE TABLE model_onboarding (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            origin TEXT NOT NULL CHECK (origin IN ('new', 'upgrade')),
+            decision TEXT NOT NULL CHECK (decision IN ('pending', 'accepted', 'dismissed'))
+        );
+        INSERT INTO model_onboarding VALUES (1, 'new', 'pending');
+    """)
+
+
 def populate_v18(conn: sqlite3.Connection) -> None:
     """Give one fictional player a selected sheet, current portrait and queued redraw."""
     conn.executescript(
