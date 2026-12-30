@@ -8,7 +8,7 @@ import os
 import stat
 import struct
 from dataclasses import asdict, fields
-from itertools import accumulate
+from itertools import accumulate, pairwise
 from pathlib import Path
 from typing import Any, Literal
 
@@ -16,7 +16,7 @@ from PIL import Image, ImageChops, ImageFilter
 
 from kitshot.core.kit_values import PATTERNS, RGB, GameShirt, PackShirt
 
-EXTRACTOR_VERSION = 4
+EXTRACTOR_VERSION = 5
 MAX_PNG_BYTES = 16 * 1024 * 1024
 MAX_DIMENSION = 4096
 SIZE = 128
@@ -335,6 +335,19 @@ def _axis_pattern(mask: Image.Image, vertical: bool, occlusion: Image.Image) -> 
         for value, lost in zip(profile, hidden, strict=True)
     ]
     runs = _runs(profile, 0.78)
+    if not vertical and len(runs) >= 2:
+        # A body-coloured sponsor on a chest band can split its full-width
+        # runs. Bridge compact chest gaps only where the fabric continues
+        # along both sides; actual gaps between hoops lack that continuity.
+        edge = max(1, mask.width // 8)
+        for (_, start), (end, _) in pairwise(runs):
+            if end - start > 0.15 * mask.height or end > 0.65 * mask.height:
+                continue
+            left = mask.crop((0, start, edge, end))
+            right = mask.crop((mask.width - edge, start, mask.width, end))
+            if min(_fraction(left), _fraction(right)) >= 0.90:
+                profile[start:end] = [1.0] * (end - start)
+        runs = _runs(profile, 0.78)
     if not runs or sum(b - a for a, b in runs) < 0.70 * sum(profile):
         return None
     size = len(profile)

@@ -183,6 +183,31 @@ def _assert_red_and_blue(result: PackShirt) -> None:
     assert sorted(colour_name(rgb) for rgb in colours) == ["blue", "red"]
 
 
+@pytest.mark.parametrize("antialiased", [False, True])
+@pytest.mark.parametrize("lettering", [False, True])
+@pytest.mark.parametrize("sponsor_colour", [RED, BLUE], ids=["body", "pattern"])
+def test_band_with_fabric_coloured_sponsor(
+    tmp_path: Path, antialiased: bool, lettering: bool, sponsor_colour: RGB
+) -> None:
+    path = tmp_path / "shirt.png"
+    shirt = _shirt("band")
+    draw = ImageDraw.Draw(shirt)
+    y = 66 if sponsor_colour == RED else 43
+    if lettering:
+        for x in range(41, 88, 7):
+            draw.rectangle((x, y, x + 3, y + 6), fill=(*sponsor_colour, 255))
+    else:
+        draw.rectangle((41, y, 87, y + 6), fill=(*sponsor_colour, 255))
+    if antialiased:
+        shirt = _antialiased(shirt)
+    shirt.save(path)
+    result = extract_pack_shirt(path)
+    assert result is not None
+    assert result.pattern == "band"
+    _assert_red_and_blue(result)
+    assert {result.body_rgb, *result.pattern_rgbs} == {RED, BLUE}
+
+
 @pytest.mark.parametrize(
     "pattern,full_pattern", [("stripes", True), ("two-tone", True), ("hoops", False)]
 )
