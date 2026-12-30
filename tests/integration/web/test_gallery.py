@@ -1077,3 +1077,96 @@ def test_classic_and_legacy_preview_follow_selected_crop(env, monkeypatch):
         selected = preview(picked, path)
         assert all(a != b for a, b in zip(current, selected, strict=True))
         assert env.client.get(current[0]).content == selected[2]
+
+
+@pytest.mark.parametrize(
+    "model,prompt_mode",
+    [("zimage_turbo", "match"), ("realvis", "studio"), ("animagine", "studio")],
+)
+def test_gunzo_worker_provenance_reaches_pack_and_preview(
+    config_file, monkeypatch, model, prompt_mode
+):
+    import json
+    from io import BytesIO
+
+    from fakes import FakeRenderer, FakeTagger, FakeZImageRenderer
+    from PIL import Image, ImageDraw
+
+    from kitshot.core.card import CARD_TEXT_KEY, NEUTRAL, CardSpec, CardStyle
+    from kitshot.core.job_records import JobFilter
+    from kitshot.datasource.kits import load_kits
+    from kitshot.persistence.jobs import load_career
+    from kitshot.persistence.settings import set_overrides
+    from kitshot.pipeline import worker
+    from kitshot.pipeline.masking import MaskProcessor
+    from kitshot.web.routes import assets
+
+    path = synced(config_file, [WORLD[0]])
+    match = prompt_mode == "match"
+    renderer = FakeZImageRenderer() if match else FakeRenderer(model)
+    # The same passing match silhouette as the worker framing gate, with no model assets.
+    matte = Image.new("L", (512, 512))
+    draw = ImageDraw.Draw(matte)
+    draw.rectangle((160, 120, 331, 290), fill=255)
+    draw.rectangle((40, 300, 470, 511), fill=255)
+    monkeypatch.setattr(worker, "create_coarse_masker", lambda: lambda _: matte.copy())
+    mask_processor = MaskProcessor(
+        available=lambda _: match, factory=lambda _: lambda im: matte.resize(im.size)
+    )
+    with closing(db.connect(path)) as conn:
+        settings = set_overrides(
+            conn, {"picture.background": "gunzo", "style.model": model}, config_file
+        )
+        settings.paths.fm_user_dir.mkdir(exist_ok=True)
+        career = load_career(conn)
+        assert career is not None
+        w = worker.Worker(
+            conn,
+            settings,
+            load_kits(),
+            career,
+            renderer_factory=lambda key: renderer,
+            tagger_factory=FakeTagger,
+            fm_check=lambda: False,
+            mask_processor=mask_processor,
+        )
+        summary = w.run(JobFilter(), limit=1, publish=False, unload=True)
+        assert len(summary.done) == 1 and not summary.failed
+        row = conn.execute("SELECT * FROM images WHERE is_current=1").fetchone()
+        assert row["unique_id"] == WORLD[0].unique_id and row["group_name"] == "a"
+        assert row["model"] == renderer.model and renderer.renders > 0
+        assert json.loads(row["check_result"])["passed"]
+        record = json.loads(row["render"])
+        assert record["card_style"] == "classic"
+        assert record["prompt_mode"] == prompt_mode
+        assert ("candid match-action" in row["prompt"]) is match
+        source = settings.paths.data_dir / row["master_path"]
+        crop = record["crop_box"]
+        if match:
+            assert crop is not None
+            x0, y0, x1, y1 = crop
+            with Image.open(source) as master:
+                assert 0 <= x0 < x1 <= master.width and 0 <= y0 < y1 <= master.height
+            assert x1 - x0 == y1 - y0
+        else:
+            assert crop is None
+        spec = CardSpec(
+            WORLD[0].name, *NEUTRAL, style=CardStyle.CLASSIC, crop_box=tuple(crop) if crop else None
+        )
+        w.publish()
+        published = conn.execute("SELECT * FROM images WHERE id=?", (row["id"],)).fetchone()
+        key = spec.published_background(False)
+        assert published["published_background"] == key
+        pack_path = Path(published["published_path"])
+        assert pack_path.is_relative_to(settings.paths.fm_user_dir / "graphics" / "kitshot")
+        with Image.open(pack_path) as pack:
+            assert pack.info[CARD_TEXT_KEY] == key
+            pack_pixels = pack.copy()
+
+    with client_for(config_file, path, token_path=None) as client:
+        response = client.get(f"/pictures/{row['id']}")
+    assert response.status_code == 200
+    assert response.content == assets.render_thumb(source, None, card=(spec, row["aspect"]))
+    with Image.open(BytesIO(response.content)) as preview:
+        assert preview.size == pack_pixels.size and preview.mode == pack_pixels.mode
+        assert preview.tobytes() == pack_pixels.tobytes()
