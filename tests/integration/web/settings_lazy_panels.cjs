@@ -66,7 +66,7 @@ document.querySelector = (s) => {
 };
 document.querySelectorAll = (s) => {
   if (s === "[data-tab-panel]") return [...mounted.values()];
-  if (s === "form[data-autosave]") return [...mounted.values()].map((p) => p.form);
+  if (s === "form[data-autosave]") return [...mounted.values()].flatMap((p) => p.forms);
   if (s.startsWith('.side a[href="/settings"]')) return [side, level];
   return [];
 };
@@ -101,6 +101,7 @@ function panelFor(name) {
   input.closest = (s) => s === "[data-field]" ? field : s === "[data-tab-panel]" ? panel : null;
   field.querySelector = () => error;
   panel.form = form;
+  panel.forms = [form];
   panel.input = input;
   panel.error = error;
   panel.contains = (node) => node === input;
@@ -133,6 +134,21 @@ function panelFor(name) {
   if (name === "appearance") {
     panel.personality = radioGroup(panel, "personality.weight", ["0", "1", "2", "4"], "2");
     fields.push(...panel.personality.radios);
+  }
+  if (name === "system") {
+    const databaseForm = new Element(), databaseField = new Element(), databaseError = new Element();
+    const fold = new Element();
+    fold.open = false;
+    const databaseInput = Object.assign(new Element(), {
+      type: "text", name: "newgen.fallback_min_unique_id", value: "1000000",
+      closest: (s) => s === "[data-field]" ? databaseField : s === "[data-tab-panel]" ? panel : null,
+    });
+    databaseField.querySelector = () => databaseError;
+    databaseField.closest = (s) => s === "details" ? fold : null;
+    databaseForm.querySelectorAll = (s) => s === "[data-key]" ? [databaseInput] : [];
+    databaseForm.querySelector = () => ({ value: "csrf" });
+    panel.forms.push(databaseForm);
+    Object.assign(panel, { databaseForm, databaseInput, databaseError, fold });
   }
   form.querySelectorAll = (s) => s === "[data-key]" ? fields : [];
   form.querySelector = () => ({ value: "csrf" });
@@ -312,12 +328,12 @@ const saveReply = (name, value, extra = {}) => ({
   assert.equal(quality.roles.handlers.get("click").length, 1);
   assert.equal(observers.length, 2);
   assert.equal(timerCount(30000), 1);
-  // Back/forward restoration and keyboard navigation reuse all five registered forms.
+  // Back/forward restoration and keyboard navigation reuse the registered forms.
   const beforeRevisits = reads().length;
   for (const name of names) {
     hash("#tab-" + name);
     assert.deepEqual(current(), [name]);
-    assert.equal(mounted.get(name).form.handlers.get("change").length, 3);
+    for (const form of mounted.get(name).forms) assert.equal(form.handlers.get("change").length, 3);
   }
   nav.emit("keydown", { target: links[4], key: "Home" });
   assert.deepEqual(current(), ["cutoffs"]);
@@ -406,4 +422,24 @@ const saveReply = (name, value, extra = {}) => ({
   await tick();
   assert.equal(location.reloads, 1);
   console.log("Five panel IDs, zero reads for five cached restorations; one POST per edit during a pending save.");
+  // Both System forms use the same serialized saves and history owner.
+  click("system");
+  const system = mounted.get("system");
+  const beforeSystem = saves().length;
+  edit("system", "dark");
+  system.databaseInput.value = "2000000";
+  system.databaseForm.emit("change", { target: system.databaseInput });
+  assert.equal(saves().length, beforeSystem + 1);
+  assert.deepEqual(Object.fromEntries(saves().at(-1).options.body), { "display.theme": "dark" });
+  saves().at(-1).save(saveReply("system", "dark"));
+  await tick();
+  assert.equal(saves().length, beforeSystem + 2);
+  assert.deepEqual(Object.fromEntries(saves().at(-1).options.body), { "newgen.fallback_min_unique_id": "2000000" });
+  saves().at(-1).save({
+    ok: true, changed: true, changed_any: true, can_undo: true,
+    fields: { "newgen.fallback_min_unique_id": { value: "2000000", text: "2000000", changed: true } },
+  });
+  await tick();
+  assert.equal(controls["[data-undo]"].disabled, false);
+  assert.equal(system.fold.open, false);
 })().catch((err) => { console.error(err); process.exitCode = 1; });

@@ -44,6 +44,7 @@ from kitshot.web.queries import portrait_gender
 HERE = Path(__file__).resolve().parent
 
 JS_TEXTS = (
+    "js.hold_failed",
     "js.saving",
     "js.no_answer",
     "js.unsaved_confirm",

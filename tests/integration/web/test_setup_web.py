@@ -255,7 +255,7 @@ def test_with_the_folder_in_its_usual_place_nothing_asks(
     )
     env = make_env(tmp_path)
     assert "Set up:" not in env.client.get("/").text
-    assert "found on this PC" in env.client.get("/settings/advanced").text
+    assert "Found on this PC" in env.client.get("/settings/advanced").text
 
 
 def test_a_folder_that_was_moved_is_asked_for_again(env: Env) -> None:

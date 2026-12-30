@@ -160,6 +160,46 @@ def keep_in_album(conn: sqlite3.Connection, owner: int) -> None:
     _release_holds(conn, owner)
 
 
+@dataclass(frozen=True, slots=True)
+class BulkHoldOutcome:
+    resolved_people: int
+    album_people: int
+    standard_people: int
+    released_versions: int
+
+
+def resolve_holds_bulk(
+    conn: sqlite3.Connection, *, choice: str, career_id: int | None = None
+) -> BulkHoldOutcome:
+    """Resolve a career's holds (or all holds) in the caller's write transaction.
+
+    Existing reconciliation schedules eligible versions and marks the transaction
+    for a single retention service wake after commit.
+    """
+    if not conn.in_transaction:
+        raise RuntimeError("Resolving legacy ownership requires the caller's write transaction")
+    if choice not in ("album", "standard"):
+        raise ValueError("Invalid legacy hold choice")
+    owners = conn.execute(
+        "SELECT o.id,COUNT(*) FROM images i INDEXED BY retention_legacy_hold"
+        " JOIN portrait_retention_owners o ON o.id=i.retention_owner"
+        " WHERE i.legacy_hold=1 AND i.storage_state='full'"
+        " AND (? IS NULL OR o.career_id=?) GROUP BY i.retention_owner ORDER BY o.id",
+        (career_id, career_id),
+    ).fetchall()
+    album_people = standard_people = released_versions = 0
+    for owner, versions in owners:
+        if choice == "album":
+            keep_in_album(conn, owner)
+            album_people += 1
+        elif resolve_standard(conn, owner):
+            standard_people += 1
+        else:
+            album_people += 1
+        released_versions += versions
+    return BulkHoldOutcome(len(owners), album_people, standard_people, released_versions)
+
+
 def _remember_current_upload(conn: sqlite3.Connection, cid: int, uid: int, owner: int) -> None:
     """Attribute an active upload when its owner becomes a manager or its UID changes hands."""
     upload = conn.execute(

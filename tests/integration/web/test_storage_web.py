@@ -18,10 +18,14 @@ import pytest
 from fastapi.testclient import TestClient
 from support.web import KOREAN_WINDOWS, settings_client
 
+from kitshot.core.settings_values import FOUND
+from kitshot.i18n import Translator
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_paths
 from kitshot.setup import cleanup, models
 from kitshot.setup.models import DownloadStatus, HubCache
+from kitshot.web.presentation import HtmlText, create_templates
+from kitshot.web.storage_view import StorageView, folder_origin
 
 
 def make_repo(hub: Path, repo: str, size: int, *, partial: int = 0) -> Path:
@@ -89,6 +93,45 @@ def message(response: Any) -> tuple[str, str]:
     return kind, location.split(f"{kind}=", 1)[1]
 
 
+@pytest.mark.parametrize("language", ["en", "ko"])
+def test_folder_origins_are_concise(language: str) -> None:
+    t = Translator(language)
+    assert folder_origin(FOUND, t) == t("settings.folders.found")
+    assert folder_origin("config/default.toml", t) == t("settings.folders.config")
+    assert folder_origin("config/local.toml", t) == t("settings.folders.custom")
+
+
+@pytest.mark.parametrize("downloading", [False, True])
+def test_model_folder_origin_and_download_lock_markup(downloading: bool) -> None:
+    t = Translator("en")
+    storage = StorageView(
+        cache="D:/example-models/hub",
+        models=[],
+        downloading=downloading,
+        folder="D:/example-models",
+        origin="example/default.toml",
+        origin_label=folder_origin("example/default.toml", t),
+        can_browse=True,
+        can_open=True,
+    )
+    markup = (
+        create_templates()
+        .get_template("_storage.html")
+        .render(
+            t=HtmlText(t),
+            tr=t,
+            storage=storage,
+            csrf_token="test-token",
+        )
+    )
+    assert 'title="example/default.toml">Set in config file</span>' in markup
+    assert ">example/default.toml<" not in markup
+    assert ('name="model_folder" value="D:/example-models"' in markup) is not downloading
+    assert ('formaction="/setup/model-folder/reset"' in markup) is not downloading
+    assert ('formaction="/setup/model-folder/browse"' in markup) is not downloading
+    assert 'action="/folders/open"' in markup
+
+
 def test_the_system_tab_lists_kitshots_model_files_with_their_sizes(client: TestClient) -> None:
     part = card(client.get("/settings/advanced").text)
     found = rows(part)
@@ -110,6 +153,7 @@ def test_the_system_tab_lists_kitshots_model_files_with_their_sizes(client: Test
     assert 'value="remove"' in found["RealVisXL V5.0"]
     assert "data-confirm=" in found["RealVisXL V5.0"]
     assert 'value="partial"' in found["Animagine XL 4.0"]
+    assert "Hugging Face&#39;s default" in part or "Hugging Face's default" in part
     assert "you can choose to delete Python, the models and the pictures" in part
 
 
