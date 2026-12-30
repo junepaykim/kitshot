@@ -79,6 +79,8 @@ def outlet(
     clubs: tuple[int, ...] = (),
     competitions: tuple[int, ...] = (),
     mapc: int = 1,
+    nations: tuple[int, ...] = (42, 45),
+    scope: int = 0,
 ) -> bytes:
     uid = u32(7500 + index)
     name = f"Média {index}".encode()
@@ -99,13 +101,12 @@ def outlet(
             u32(91),
             u32(1),
             u32(81),
-            u32(2),
-            u32(42),
-            u32(45),
+            u32(len(nations)),
+            b"".join(map(u32, nations)),
             u32(31),
             u32(len(clubs)),
             b"".join(u32(c) * 2 for c in clubs),
-            bytes(6),
+            bytes([0, scope, 0, 0, 0, 0]),
             bytes([len(reporters)]),
             b"".join(map(u32, reporters)),
             u32(1),

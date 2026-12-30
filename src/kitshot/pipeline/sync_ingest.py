@@ -10,7 +10,11 @@ from datetime import date
 from typing import TYPE_CHECKING, NamedTuple
 
 from kitshot.core.identity import is_newgen
-from kitshot.core.journalists import conference_regular, regular_journalists
+from kitshot.core.journalists import (
+    conference_regular,
+    press_conference_journalists,
+    regular_journalists,
+)
 from kitshot.core.leagues import (
     Ladder,
     agent_priority_club_ids,
@@ -775,7 +779,9 @@ def _prepare_ingest(
     ):
         compare(row, old, archive_outfit(row.outfit_cadence))
     old = None
-    clear_absent_statics = snapshot.outlets_read and snapshot.media_read
+    clear_absent_statics = (
+        snapshot.outlets_read and snapshot.media_read and snapshot.competitions_read
+    )
     absent_regulars = []
     deferred_manager_outfits = []
     vanished = []
@@ -1013,8 +1019,8 @@ def _media_rows(
 ) -> Iterator[tuple[_PlayerRow, _PlayerRow | None]]:
     """Snapshot facts for journalists, club contacts, agents and intermediaries.
 
-    They are never newgens or players: CA 0, no club for a journalist. Journalists from my
-    club's country and contacts attached to my club are local.
+    They are never newgens or players: CA 0, no club for a journalist. Journalists covering
+    relevant press conferences and contacts attached to my club are local.
     Someone who is also a player or on my club's staff is stored once, as that.
     """
     my_club = snapshot.managed_club_id
@@ -1028,9 +1034,28 @@ def _media_rows(
     adjacent_clubs = set(leagues.league_clubs) | {
         cid for cid, (_, offset) in leagues.ladder_clubs.items() if offset in (-1, 0, 1)
     }
+    covered = None
+    if snapshot.media_read and snapshot.outlets_read:
+        domestic_clubs = set(leagues.league_clubs) | {
+            c.club_id
+            for c in snapshot.clubs.values()
+            if my_nation is not None and c.nation_id == my_nation
+        }
+        relevant_competitions = (
+            {comp for comps in leagues.scopes.values() for comp in comps}
+            | {comp for comp, _ in leagues.ladder_clubs.values()}
+            | {
+                comp
+                for comp, counts in snapshot.fixture_counts.items()
+                if counts.get(my_club, 0) > 0
+            }
+        )
+        covered = press_conference_journalists(
+            snapshot.outlets, my_nation, domestic_clubs, relevant_competitions
+        )
     regulars = (
         regular_journalists(snapshot.outlets, my_club, league_key)
-        if snapshot.media_read and snapshot.outlets_read
+        if snapshot.media_read and snapshot.outlets_read and snapshot.competitions_read
         else None
     )
     observed = (
@@ -1069,11 +1094,14 @@ def _media_rows(
         m, in_scope, scoped_count = _scoped_agent(
             m, snapshot, elig, leagues, priority_clubs, adjacent_clubs
         )
-        local = (
-            my_nation is not None and m.nation_id == my_nation
-            if m.role == "journalist"
-            else at_my_club
-        )
+        local = at_my_club
+        if m.role == "journalist":
+            if covered is not None:
+                local = m.unique_id in covered
+            elif same_club and old and old.media_role == m.role and not reused:
+                local = bool(old.local_media)
+            else:
+                local = my_nation is not None and m.nation_id == my_nation
         in_continent = False
         if m.role == INTERMEDIARY:
             nation = _nation(m.nation, prior_agent)

@@ -389,7 +389,7 @@ class MediaSettings:
     """Automatic portraits for journalists, press officers, agents and intermediaries."""
 
     journalists: bool
-    """Journalists from my club's country are drawn without a request."""
+    """Press-conference journalists covering my club's country are drawn without a request."""
     press_officers: bool
     """My club's press officers are drawn without a request."""
     agents: bool = True

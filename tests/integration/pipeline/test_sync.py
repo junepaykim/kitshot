@@ -2132,7 +2132,7 @@ def test_conference_pick_recomputed_on_branch_and_reader_failure(
             base, meta=replace(base.meta, game_date=date(2026, 2, 4)), match_conferences=press[:4]
         ),
         base,  # Same game date, different set of completed conferences.
-        replace(later, competitions_read=False),
+        replace(later, competitions_read=False, outlets=()),
         replace(later, outlets_read=False, outlets=()),
         replace(later, media_read=False, media=(), outlets_read=False, outlets=()),
     ):
@@ -2147,6 +2147,218 @@ def test_conference_pick_recomputed_on_branch_and_reader_failure(
     sync(conn, later, settings, photos=photo_scan({AWAY_REPORTER}))
     assert status(AWAY_REPORTER) == (1, 1, 3)
     assert AWAY_REPORTER not in jobs_of(conn)
+
+
+def test_journalist_coverage_upgrade_replans_unchanged_save(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    drawn, pinned, manual_uid = 7100, 7101, 7102
+    photo, custom, never = 7103, 7104, 7105
+    base = snapshot(
+        media=[
+            *media_world()[:2],
+            *(media_person(uid) for uid in (drawn, pinned, manual_uid)),
+            *(media_person(uid, nation=2) for uid in (photo, custom, never)),
+        ]
+    )
+    report = sync(conn, base, settings, save_mtime=100)
+    assert set(queued(conn)) == {HOME_REPORTER, drawn, pinned, manual_uid}
+    add_image(conn, drawn, "b", None, "W09")
+    conn.execute("UPDATE images SET published_path = 'synthetic.png' WHERE unique_id = ?", (drawn,))
+    conn.execute("UPDATE players SET pin = 'b' WHERE unique_id = ?", (pinned,))
+    conn.execute("UPDATE players SET pin = 'never' WHERE unique_id = ?", (never,))
+    conn.execute("UPDATE jobs SET manual = 1 WHERE unique_id = ?", (manual_uid,))
+    conn.execute(
+        "INSERT INTO custom_portraits (career_id, unique_id, digest, png) VALUES (?, ?, '', X'')",
+        (report.career.id, custom),
+    )
+    conn.execute(
+        "UPDATE sync_runs SET counts = json_remove(counts, '$.journalist_coverage_revision')"
+    )
+    assert sync_of_save(conn, base.meta.file_name, 100) is None
+
+    upgraded = replace(
+        base,
+        outlets_read=True,
+        outlets=(
+            OutletRecord(1, (), (), (HOME_REPORTER, drawn, pinned, manual_uid), False, (1,)),
+            OutletRecord(2, (), (), (AWAY_REPORTER, photo, custom, never), True, (1, 2)),
+        ),
+    )
+    sync(conn, upgraded, settings, save_mtime=100, photos=photo_scan({photo}))
+    assert sync_of_save(conn, base.meta.file_name, 100) is not None
+    assert (
+        conn.execute(
+            "SELECT json_extract(counts, '$.journalist_coverage_revision')"
+            " FROM sync_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0]
+        == 1
+    )
+    assert set(queued(conn)) == {AWAY_REPORTER, pinned, manual_uid}
+    assert (
+        player_row(conn, AWAY_REPORTER)["group_name"],
+        player_row(conn, AWAY_REPORTER)["tracked"],
+    ) == ("b", 0)
+    assert json.loads(player_row(conn, AWAY_REPORTER)["why"]) == [{"code": "journalist"}]
+    assert player_row(conn, HOME_REPORTER)["group_name"] is None
+    assert (
+        conn.execute("SELECT status FROM jobs WHERE unique_id = ?", (HOME_REPORTER,)).fetchone()[0]
+        == "cancelled"
+    )
+    assert tuple(
+        conn.execute(
+            "SELECT is_current, published_path FROM images WHERE unique_id = ?", (drawn,)
+        ).fetchone()
+    ) == (1, "synthetic.png")
+    for uid in (photo, custom, never):
+        assert player_row(conn, uid)["local_media"] == 1
+    for key, value in (("cutoffs.scope", "my_league"), ("media.journalists", False)):
+        changed = set_override(conn, key, value)
+        reclassify(conn, report.career.id, changed)
+        assert AWAY_REPORTER not in queued(conn)
+        reclassify(
+            conn,
+            report.career.id,
+            set_override(conn, key, "all" if key == "cutoffs.scope" else True),
+        )
+        assert AWAY_REPORTER in queued(conn)
+
+
+def test_journalist_coverage_includes_full_pyramid_and_cross_border_league(
+    conn: sqlite3.Connection, settings: Settings
+) -> None:
+    from kitshot.core.records import CompetitionRules, DivisionList, LeagueTableRecord
+
+    lower, lowest, cup, foreign_comp = range(8100, 8104)
+    pyramid_reporter, league_club_reporter, cup_reporter, foreign_reporter = range(7300, 7304)
+    clubs = {**DEFAULT_CLUBS, RIVAL: club(RIVAL, nation=2), 8110: club(8110)}
+    base = snapshot(
+        clubs=clubs,
+        tables=(
+            LeagueTableRecord(MY_LEAGUE_COMP, (MY_CLUB, RIVAL)),
+            LeagueTableRecord(lower, (RIVAL_2,)),
+            LeagueTableRecord(lowest, (8110,)),
+        ),
+        competition_rules=CompetitionRules(
+            division_lists=(DivisionList(1, False, (MY_LEAGUE_COMP, lower, lowest)),)
+        ),
+        fixture_counts={cup: {MY_CLUB: 4}, foreign_comp: {ABROAD: 4}},
+        media=[
+            media_person(uid, nation=2)
+            for uid in (pyramid_reporter, league_club_reporter, cup_reporter, foreign_reporter)
+        ],
+    )
+    snap = replace(
+        base,
+        outlets_read=True,
+        outlets=(
+            OutletRecord(1, (lowest,), (), (pyramid_reporter,), True),
+            OutletRecord(2, (), (RIVAL,), (league_club_reporter,), True),
+            OutletRecord(3, (cup,), (), (cup_reporter,), True),
+            OutletRecord(4, (foreign_comp,), (), (foreign_reporter,), True, scope=6),
+        ),
+    )
+    sync(conn, snap, settings)
+    assert set(queued(conn)) == {pyramid_reporter, league_club_reporter, cup_reporter}
+    assert all(group == "b" for _, group in queued(conn).values())
+
+
+@pytest.mark.parametrize("partial", ["outlets", "competitions"])
+def test_journalist_coverage_partial_read_settles_upgrade_and_preserves_evidence(
+    conn: sqlite3.Connection, settings: Settings, partial: str
+) -> None:
+    league, domestic, worldwide, cup, regular, fresh_home, fresh_foreign, second_league = range(
+        7200, 7208
+    )
+    base = snapshot(
+        media=[
+            *media_world()[:2],
+            *(
+                media_person(uid, nation=2)
+                for uid in (league, domestic, worldwide, cup, regular, second_league)
+            ),
+        ],
+        fixture_counts={MY_LEAGUE_COMP: {MY_CLUB: 20, RIVAL: 20}, 9001: {MY_CLUB: 3}},
+    )
+    # The league's multiple reporters prevent static Group A promotion.
+    covered = replace(
+        base,
+        outlets_read=True,
+        outlets=(
+            OutletRecord(1, (), (), (AWAY_REPORTER,), True, (1,)),
+            OutletRecord(2, (MY_LEAGUE_COMP,), (), (league, second_league), True),
+            OutletRecord(3, (), (WOMENS,), (domestic,), True),
+            OutletRecord(4, (), (), (worldwide,), True, scope=6),
+            OutletRecord(5, (9001,), (), (cup,), True),
+            OutletRecord(6, (), (MY_CLUB,), (regular,), True),
+        ),
+    )
+    sync(conn, covered, settings, save_mtime=100)
+    assert set(queued(conn)) == {
+        AWAY_REPORTER,
+        league,
+        second_league,
+        domestic,
+        worldwide,
+        cup,
+        regular,
+    }
+    assert player_row(conn, regular)["regular_journalist"] == 1
+    conn.execute(
+        "UPDATE sync_runs SET counts = json_remove(counts, '$.journalist_coverage_revision')"
+    )
+    assert sync_of_save(conn, base.meta.file_name, 100) is None
+
+    extra = (media_person(fresh_home), media_person(fresh_foreign, nation=2))
+    if partial == "outlets":
+        unread = replace(covered, outlets=(), outlets_read=False, media=covered.media + extra)
+        expected = {
+            AWAY_REPORTER,
+            league,
+            second_league,
+            domestic,
+            worldwide,
+            cup,
+            regular,
+            fresh_home,
+        }
+    else:
+        unread = replace(
+            covered,
+            competitions_read=False,
+            league_tables=(),
+            fixture_counts={},
+            media=tuple(m for m in covered.media if m.unique_id != regular) + extra,
+            outlets=covered.outlets[:-1] + (OutletRecord(7, (), (), (fresh_foreign,), True, (1,)),),
+        )
+        expected = {AWAY_REPORTER, league, second_league, domestic, worldwide, fresh_foreign}
+    sync(conn, unread, settings, save_mtime=100)
+    assert set(queued(conn)) == expected
+    assert player_row(conn, regular)["regular_journalist"] == 1
+    assert sync_of_save(conn, base.meta.file_name, 100) is not None
+    assert (
+        conn.execute(
+            "SELECT json_extract(counts, '$.journalist_coverage_revision')"
+            " FROM sync_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0]
+        == 0
+    )
+    if partial == "outlets":
+        # A recycled UID is a newly seen person and uses personal-nationality fallback.
+        reused = replace(
+            unread,
+            media=tuple(
+                replace(m, birth_date=date(1975, 1, 1)) if m.unique_id == HOME_REPORTER else m
+                for m in unread.media
+            ),
+        )
+        sync(conn, reused, settings)
+        assert player_row(conn, HOME_REPORTER)["local_media"] == 1
+        moved = replace(reused, managed_club_id=ABROAD)
+        sync(conn, moved, settings)
+        assert player_row(conn, HOME_REPORTER)["local_media"] == 0
+        assert player_row(conn, fresh_home)["local_media"] == 0
+        assert player_row(conn, fresh_foreign)["local_media"] == 1
 
 
 def test_a_journalist_from_abroad_can_be_hand_picked(
@@ -2637,6 +2849,9 @@ def _full_upsert_sync(
                         **counts,
                         "club_changes": stats.club_changes,
                         "agent_exposure_revision": 1,
+                        "journalist_coverage_revision": int(
+                            snap.media_read and snap.outlets_read and snap.competitions_read
+                        ),
                     }
                 ),
                 sync_id,

@@ -83,7 +83,8 @@ class PlayerFacts:
     media: str | None = None
     """"journalist", a club contact, an agent or intermediary; None for players and staff."""
     local_media: bool = False
-    """A journalist or intermediary from my club's country, or a contact at my club."""
+    """A journalist with relevant press-conference coverage, an intermediary from my club's country,
+    or a contact at my club."""
     staff_job: str | None = None
     league_offset: int | None = None
     """How many levels their club's league is above mine (1: the league above, -1: below);
@@ -120,7 +121,7 @@ class Rules:
     no_photo: bool = True
     """Settings `no_photo.enabled`: pre-existing players without a photo are candidates."""
     journalists: bool = True
-    """Settings `media.journalists`: journalists from my club's country are in group B."""
+    """Settings `media.journalists`: press-conference journalists covering my club are in group B."""
     press_officers: bool = True
     """Settings `media.press_officers`: my club's press officers are in group B."""
 
@@ -175,7 +176,7 @@ _TEXT = {
     "youth_coach": "coaches my club's U23, U21 or U18 squad",
     "manager_no_photo": "manager in my league without a photo",
     "manager_league": "manager in my league",
-    "journalist": "journalist from my club's country",
+    "journalist": "press-conference journalist covering my club's country",
     "regular_journalist": "a regular journalist at my club",
     "press_officer": "my club's press officer",
     "super_agent": "super-agent",

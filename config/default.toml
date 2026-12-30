@@ -173,9 +173,12 @@ seasonal = false
 [media]
 # Journalists and press officers (user, 2026-11-13), read from the save by
 # src/kitshot/datasource/people.py. They are drawn once at group B quality, using [style]
-# staff_gender and clothes for their work, and are not tracked. Journalists from my club's country
-# and my club's press officers are drawn without a request; any other journalist can be
-# picked on the Players page. Pin a regular at my club to A on their page: group A quality,
+# staff_gender and clothes for their work, and are not tracked. Press-conference journalists
+# whose outlets cover my club's country, domestic or league clubs, relevant competitions,
+# or have worldwide scope without specific coverage links, and my club's press officers
+# are drawn without a request. If outlets cannot be read, previous eligibility or personal
+# nationality is used. Any other journalist can be picked on the Players page.
+# Pin a regular at my club to A on their page: group A quality,
 # and tracked like any group A person, so re-drawn when their age wording changes.
 journalists = true
 press_officers = true

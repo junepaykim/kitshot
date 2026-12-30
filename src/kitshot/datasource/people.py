@@ -480,6 +480,9 @@ class Outlet:
     clubs: tuple[int, ...]
     reporter_refs: tuple[int, ...]
     attends_press_conferences: bool
+    nations: tuple[int, ...] = ()
+    scope: int = 0
+    unresolved_coverage: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,12 +525,13 @@ def _outlet_at(db: bytes, start: int, limit: int) -> _OutletRow | None:
         at += 4
         n1 = count(500)
         at += 4 * n1
-        n2 = count(500)
-        at += 4 * n2 + 4
+        nations = ids(count(500))
+        at += 4
         pairs = ids(2 * count(2000))
         # Both fields must agree to establish coverage. The counted pair still
         # occupies the same space when its club association is unresolved.
         clubs = tuple(a for a, b in zip(pairs[::2], pairs[1::2]) if a == b)
+        scope = db[at + 1]
         at += 6
         reporters = db[at]
         at += 1
@@ -537,7 +541,17 @@ def _outlet_at(db: bytes, start: int, limit: int) -> _OutletRow | None:
         at += 4 * linked
         if at >= limit or db[at] > 1:
             return None
-        outlet = Outlet(index, uid, competitions, clubs, refs, bool(db[at]))
+        outlet = Outlet(
+            index,
+            uid,
+            competitions,
+            clubs,
+            refs,
+            bool(db[at]),
+            nations,
+            scope,
+            unresolved_coverage=len(clubs) != len(pairs) // 2,
+        )
         return _OutletRow(outlet, start, reporters_at, at + 1)
     except (IndexError, ValueError, struct.error):
         return None

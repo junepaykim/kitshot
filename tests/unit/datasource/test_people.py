@@ -100,10 +100,18 @@ def test_press_officers_of_my_club_only() -> None:
 
 @pytest.mark.parametrize("unequal_club_pair", [False, True])
 def test_media_table_walks_both_ways_from_largest_linked_index(unequal_club_pair) -> None:
-    first = outlet(0, (280102,), clubs=(9, 10, 11), competitions=(14,), mapc=0)
+    first = outlet(
+        0, (280102,), clubs=(9, 10, 11), competitions=(14,), mapc=0, nations=(139, 140), scope=3
+    )
     if unequal_club_pair:
         first = first.replace(u32(11) * 2, u32(11) + u32(15))
-    rows = first + outlet(1) + outlet(2, (280105,), competitions=(12,)) + outlet(3) + u32(4)
+    rows = (
+        first
+        + outlet(1, nations=())
+        + outlet(2, (280105,), competitions=(12,), nations=(139,), scope=2)
+        + outlet(3, nations=(), scope=6)
+        + u32(4)
+    )
     records = journalist(101, 0, 0, outlet_ref=1) + journalist(104, 1, 1, outlet_ref=3)
     # A copy of the anchor ref in the prefix is unrelated. The unlinked person is valid.
     db = u32(280105) + rows + records + journalist(105, 1, 0) + bytes(300)
@@ -121,7 +129,14 @@ def test_media_table_walks_both_ways_from_largest_linked_index(unequal_club_pair
     assert table is not None and [r.index for r in table] == [0, 1, 2, 3]
     expected_clubs = (9, 10) if unequal_club_pair else (9, 10, 11)
     assert (table[0].clubs, table[0].attends_press_conferences) == (expected_clubs, False)
+    assert [r.unresolved_coverage for r in table] == [unequal_club_pair, False, False, False]
     assert (table[0].competitions, table[0].reporter_refs) == ((14,), (280102,))
+    assert [(r.nations, r.scope) for r in table] == [
+        ((139, 140), 3),
+        ((), 0),
+        ((139,), 2),
+        ((), 6),
+    ]
     assert (table[2].competitions, table[2].reporter_refs, table[2].attends_press_conferences) == (
         (12,),
         (280105,),
@@ -145,6 +160,19 @@ def test_media_table_walks_both_ways_from_largest_linked_index(unequal_club_pair
     assert reporter_links([*found, found[0]], table) is None
 
 
+def test_worldwide_scope_with_discarded_sole_club_pair_has_unresolved_coverage() -> None:
+    row = outlet(0, (280102,), clubs=(9,), nations=(), scope=6)
+    row = row.replace(u32(9) * 2, u32(9) + u32(15))
+    db = row + u32(1) + journalist(101, 0, 0, outlet_ref=1) + bytes(300)
+    table = media_sources(db, journalists(db, **SIZES))
+    assert table is not None
+    (decoded,) = table
+    assert decoded.nations == decoded.clubs == decoded.competitions == ()
+    assert decoded.scope == 6
+    assert decoded.attends_press_conferences
+    assert decoded.unresolved_coverage
+
+
 @pytest.mark.parametrize(
     "rows",
     [
@@ -152,6 +180,10 @@ def test_media_table_walks_both_ways_from_largest_linked_index(unequal_club_pair
         + outlet(1)
         + outlet(2, (280105,))
         + u32(3),  # malformed club-pair count
+        outlet(0, (280102,), nations=(139,) * 501)
+        + outlet(1)
+        + outlet(2, (280105,))
+        + u32(3),  # too many covered nations
         outlet(0, (280102,)) + outlet(2, (280105,)) + u32(3),  # missing predecessor
         outlet(0) + outlet(1) + outlet(2, (280105,)) + u32(3),  # non-reciprocal lower link
         outlet(0, (280102,)) + outlet(1, mapc=2) + outlet(2, (280105,)) + u32(3),

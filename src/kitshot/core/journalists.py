@@ -1,7 +1,7 @@
-"""Select the journalists regularly covering the managed club's press conferences."""
+"""Select journalists covering the managed club's press conferences."""
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import date
 
 from kitshot.core.records import MatchConference, OutletRecord
@@ -11,6 +11,38 @@ CLUB_CAP = 2
 PLACES = 2
 CONFERENCE_WINDOW = 5
 MIN_SPEAKING_APPEARANCES = 3
+OUTLET_SCOPE_WORLDWIDE = 6
+
+
+def press_conference_journalists(
+    outlets: Iterable[OutletRecord],
+    my_nation_id: int | None,
+    domestic_club_ids: Collection[int],
+    relevant_competition_ids: Collection[int],
+) -> set[int]:
+    """Return game-facing journalist IDs from press outlets with relevant coverage.
+
+    A matching nation, club or competition is independently sufficient, even when
+    other links are foreign. Worldwide coverage requires genuinely unrestricted outlets.
+    """
+    reporters: set[int] = set()
+    for outlet in outlets:
+        if not outlet.attends_press_conferences:
+            continue
+        if (
+            (my_nation_id is not None and my_nation_id in outlet.nations)
+            or any(club_id in domestic_club_ids for club_id in outlet.clubs)
+            or any(comp_id in relevant_competition_ids for comp_id in outlet.competitions)
+            or (
+                outlet.scope == OUTLET_SCOPE_WORLDWIDE
+                and not outlet.nations
+                and not outlet.clubs
+                and not outlet.competitions
+                and not outlet.unresolved_coverage
+            )
+        ):
+            reporters.update(outlet.reporters)
+    return reporters
 
 
 def regular_journalists(
