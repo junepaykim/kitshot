@@ -18,11 +18,19 @@ import json
 import os
 import sqlite3
 from collections.abc import Iterator
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from support.gpu_cases import (
+    MODELS,
+    UID,
+    job_settings,
+    loaded_model,
+    run_one,
+    tagger_resource,
+    worker,
+)
 
 pytestmark = [
     pytest.mark.gpu,
@@ -31,8 +39,6 @@ pytestmark = [
     ),
 ]
 
-MODELS = ("animagine", "realvis", "zimage_turbo")
-UID = 1001  # a player of my club: group A
 MASTER_SIZE = {True: (1536, 1536), False: (1024, 1024)}
 """The square master: group A's detail pass at 1536x1536, or the 1024x1024 candidate if the
 detail pass failed the check."""
@@ -40,75 +46,16 @@ detail pass failed the check."""
 
 @pytest.fixture(scope="module")
 def tagger() -> Iterator[Any]:
-    from kitshot.render.tagger import Eva02Tagger
-
-    tagger = Eva02Tagger()
-    yield tagger
-    tagger.close()
+    yield from tagger_resource()
 
 
 @pytest.fixture(scope="module", params=MODELS)
 def loaded(request: pytest.FixtureRequest) -> Iterator[tuple[str, Any]]:
-    from kitshot.platform.memory import release_free_memory
-    from kitshot.runtime.dependencies import default_renderer
-
-    renderer = default_renderer(request.param)
-    yield request.param, renderer
-    print(f"\n{request.param} memory:", renderer.memory())
-    renderer.close()
-    release_free_memory()
-
-
-def _setup(conn: sqlite3.Connection, settings: Any, tmp_path: Path, model: str) -> Any:
-    from factories import player, snapshot
-
-    from kitshot.core.settings_values import PictureSettings, StyleSettings
-    from kitshot.persistence.settings import Paths
-    from kitshot.pipeline.sync import run_sync
-
-    s = replace(
-        settings,
-        paths=Paths(
-            fm_user_dir=tmp_path / "fm",
-            data_dir=tmp_path / "data",
-            fm_install_dir=tmp_path / "fm-install",
-        ),
-        style=StyleSettings(model=model, player_gender="female"),
-        picture=PictureSettings(aspect="1:1"),
-    )
-    run_sync(conn, snapshot([player(UID, name="Test Player", age=27)]), s, save_file="career.fm")
-    return s
-
-
-def _worker(conn: sqlite3.Connection, s: Any, renderer: Any, tagger: Any) -> Any:
-    from kitshot.datasource.kits import load_kits
-    from kitshot.persistence.jobs import load_career
-    from kitshot.pipeline.worker import Worker
-
-    career = load_career(conn)
-    assert career is not None
-    return Worker(
-        conn,
-        s,
-        load_kits(),
-        career,
-        renderer_factory=lambda key: renderer,
-        tagger_factory=lambda: tagger,
-        fm_check=lambda: False,
-        log=print,
-    )
+    yield from loaded_model(request.param)
 
 
 def _run_one(w: Any) -> sqlite3.Row:
-    from kitshot.core.job_records import JobFilter
-
-    summary = w.run(JobFilter(groups=frozenset({"a"}), my_club_only=True))
-    assert not summary.failed, [o.message for o in summary.failed]
-    assert [o.job.unique_id for o in summary.done] == [UID]
-    image = w.conn.execute(
-        "SELECT * FROM images WHERE unique_id = ? AND is_current = 1", (UID,)
-    ).fetchone()
-    assert image is not None
+    _, image = run_one(w)
     return image
 
 
@@ -147,8 +94,8 @@ def test_a_square_group_a_job_and_its_redraw(
     from kitshot.pipeline import manual
 
     model, renderer = loaded
-    s = _setup(conn, settings, tmp_path, model)
-    w = _worker(conn, s, renderer, tagger)
+    s = job_settings(conn, settings, tmp_path, model, "woman", "1:1")
+    w = worker(conn, s, model, renderer, tagger)
     torch.cuda.reset_peak_memory_stats()
 
     first = _run_one(w)
