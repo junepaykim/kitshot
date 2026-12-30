@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import TYPE_CHECKING, NamedTuple
@@ -31,6 +31,7 @@ from kitshot.core.records import (
     MediaRecord,
     PlayerRecord,
     Snapshot,
+    StaffRecord,
     is_first_team_manager,
 )
 from kitshot.core.retention import archive_outfit, archive_player
@@ -431,6 +432,59 @@ def ingest(
     return prepare_ingest(conn, career, snapshot, settings).apply(conn, sync_id)
 
 
+_PREVIOUS_BATCH_SIZE = 512
+
+
+def _previous_batch(
+    cursor: sqlite3.Cursor, cid: int, uids: Collection[int]
+) -> dict[int, _PlayerRow]:
+    if not uids:
+        return {}
+    previous = {
+        r[0]: _PlayerRow(*r)
+        for r in cursor.execute(
+            f"SELECT {', '.join(_ROSTER_FIELDS)} FROM players WHERE career_id = ?"
+            " AND unique_id IN (SELECT value FROM json_each(?))",
+            (cid, json.dumps(list(uids))),
+        )
+    }
+    # Only agents have client facts. Keep the common roster projection narrow, then
+    # fetch the agent-specific columns by primary key for the known agent rows.
+    agent_ids = [uid for uid, row in previous.items() if row.media_role in AGENT_ROLES]
+    if agent_ids:
+        for uid, *values in cursor.execute(
+            f"SELECT unique_id, {', '.join(_AGENT_FIELDS)} FROM players WHERE career_id = ?"
+            " AND unique_id IN (SELECT value FROM json_each(?))",
+            (cid, json.dumps(agent_ids)),
+        ):
+            previous[uid] = previous[uid]._replace(**dict(zip(_AGENT_FIELDS, values, strict=True)))
+    return previous
+
+
+def _with_previous[Person: (PlayerRecord, StaffRecord, MediaRecord)](
+    cursor: sqlite3.Cursor,
+    cid: int,
+    people: tuple[Person, ...],
+    *,
+    first_batch: dict[int, _PlayerRow] | None = None,
+) -> Iterator[tuple[Person, _PlayerRow | None]]:
+    """Compare in feed order, including duplicate UIDs, against original stored facts.
+
+    Hold at most one batch of full prior rows, plus the few loop-local references
+    across a batch boundary (and one replacement when loading agent fields).
+    """
+    for start in range(0, len(people), _PREVIOUS_BATCH_SIZE):
+        batch = people[start : start + _PREVIOUS_BATCH_SIZE]
+        previous = (
+            first_batch
+            if start == 0 and first_batch is not None
+            else _previous_batch(cursor, cid, {p.unique_id for p in batch})
+        )
+        for person in batch:
+            yield person, previous.get(person.unique_id)
+        previous.clear()
+
+
 def prepare_ingest(
     conn: sqlite3.Connection,
     career: Career,
@@ -449,26 +503,35 @@ def prepare_ingest(
     the leagues around it and the continental clubs stay as the last sync stored them, and so
     do the other clubs' managers it read, rather than counting as gone.
     """
+    if conn.in_transaction:
+        return _prepare_ingest(conn, career, snapshot, settings, restore_league_managers)
+    conn.execute("BEGIN")
+    try:
+        return _prepare_ingest(conn, career, snapshot, settings, restore_league_managers)
+    finally:
+        conn.execute("ROLLBACK")
+
+
+def _prepare_ingest(
+    conn: sqlite3.Connection,
+    career: Career,
+    snapshot: Snapshot,
+    settings: Settings,
+    restore_league_managers: bool,
+) -> IngestPlan:
     cid = career.id
     cursor = conn.cursor()
     cursor.row_factory = None
-    prev = {
-        r[0]: _PlayerRow(*r)
-        for r in cursor.execute(
-            f"SELECT {', '.join(_ROSTER_FIELDS)} FROM players WHERE career_id = ?", (cid,)
-        )
-    }
-    # Only agents have client facts. Keep the common roster projection narrow, then
-    # fetch the agent-specific columns by primary key for the known agent rows.
-    agent_ids = [uid for uid, row in prev.items() if row.media_role in AGENT_ROLES]
-    if agent_ids:
-        for uid, *values in cursor.execute(
-            f"SELECT unique_id, {', '.join(_AGENT_FIELDS)} FROM players WHERE career_id = ?"
-            " AND unique_id IN (SELECT value FROM json_each(?))",
-            (cid, json.dumps(agent_ids)),
-        ):
-            prev[uid] = prev[uid]._replace(**dict(zip(_AGENT_FIELDS, values, strict=True)))
-    legacy_through = legacy_agent_exposure_sync(conn, cid) if agent_ids else None
+    first_batch = _previous_batch(
+        cursor, cid, {p.unique_id for p in snapshot.players[:_PREVIOUS_BATCH_SIZE]}
+    )
+    # A career can have historical rows even when the incoming roster is entirely new.
+    first_sync = (
+        not first_batch
+        and cursor.execute("SELECT 1 FROM players WHERE career_id = ? LIMIT 1", (cid,)).fetchone()
+        is None
+    )
+    legacy_through = legacy_agent_exposure_sync(conn, cid)
     legacy_agents = (
         {
             r[0]
@@ -487,7 +550,6 @@ def prepare_ingest(
             f"SELECT {', '.join(_ClubRow._fields)} FROM clubs WHERE career_id = ?", (cid,)
         )
     }
-    first_sync = not prev
     recover_players, recover_staff = _pending_id_recovery(conn, cid)
     my_club = snapshot.managed_club_id
     elig = settings.eligibility
@@ -531,6 +593,7 @@ def prepare_ingest(
         if uid not in owners
     }
     retention = {}
+    review_changes: set[int] = set()
 
     def compare(row: _PlayerRow, old: _PlayerRow | None, archive: bool) -> None:
         uid = row.unique_id
@@ -541,9 +604,16 @@ def prepare_ingest(
             row = row._replace(birth_date=old.birth_date)
         if row != old:
             changed_rows[uid] = row
+            if (old is not None and (row.age is None) != (old.age is None)) or (
+                old is None and uid in owners
+            ):
+                review_changes.add(uid)
+            else:
+                review_changes.discard(uid)
         else:
             # A later copy of a duplicate UID can even restore the original facts.
             changed_rows.pop(uid, None)
+            review_changes.discard(uid)
         seen_uids.add(uid)
         known = owners.get(uid)
         manager = row.is_staff and row.staff_job == HUMAN_MANAGER_JOB
@@ -562,8 +632,7 @@ def prepare_ingest(
             retention.pop(uid, None)
 
     arrivals = 0
-    for p in snapshot.players:
-        old = prev.get(p.unique_id)
+    for p, old in _with_previous(cursor, cid, snapshot.players, first_batch=first_batch):
         club = snapshot.clubs.get(p.club_id) if p.club_id is not None else None
         # An ID missed by an earlier reader is not evidence of a mid-career debut.
         initial_record = first_sync or (recover_players and old is None and p.recovered_database_id)
@@ -601,6 +670,7 @@ def prepare_ingest(
                 else None
             )
             _count_club_changes(club_changes, my_club, p, previous)
+            del previous
         last_skin = old.fm_skin_tone if same_person else None
         last_hair = old.fm_hair_colour if same_person else None
         club_since = _club_since(old, p.club_id, p.club_join_date, game_date)
@@ -657,47 +727,44 @@ def prepare_ingest(
             old,
             archive_player(p, my_club),
         )
+    old = None
     staff_arrivals = 0
-    restored_staff = {
+    recovery_candidates = {
         s.unique_id
         for s in snapshot.staff
-        if s.unique_id not in prev
-        and (
-            (recover_staff and s.recovered_database_id)
-            # Restoring the league from this same save reveals incumbents omitted by the old reader.
-            or (
-                restore_league_managers
-                and s.club_id != my_club
-                and s.club_id in league_clubs
-                and s.team_slot == 0
-                and is_first_team_manager(s.job)
-            )
+        if (recover_staff and s.recovered_database_id)
+        or (
+            restore_league_managers
+            and s.club_id != my_club
+            and s.club_id in league_clubs
+            and s.team_slot == 0
+            and is_first_team_manager(s.job)
         )
     }
-    for row in _staff_rows(
+    for row, old, restored in _staff_rows(
         career,
         snapshot,
         elig,
-        prev,
+        _with_previous(cursor, cid, snapshot.staff),
         first_sync,
         league_clubs,
         continental_clubs,
         seen_uids,
-        restored_staff,
+        recovery_candidates,
     ):
-        old = prev.get(row.unique_id)
         if (
             not first_sync
-            and row.unique_id not in restored_staff
+            and not restored
             and row.at_my_club
             and not (old and old.present and old.at_my_club)
         ):
             staff_arrivals += 1
         compare(row, old, archive_outfit(row.outfit_cadence))
+    old = None
     league_ids = leagues.scopes.get("league", ())
-    for row in _media_rows(
+    for row, old in _media_rows(
         snapshot,
-        prev,
+        _with_previous(cursor, cid, snapshot.media),
         seen_uids,
         league_ids[0] if len(league_ids) == 1 else None,
         owners,
@@ -706,34 +773,50 @@ def prepare_ingest(
         same_club=my_club == career.previous_managed_club_id,
         legacy_agents=legacy_agents,
     ):
-        compare(row, prev.get(row.unique_id), archive_outfit(row.outfit_cadence))
+        compare(row, old, archive_outfit(row.outfit_cadence))
+    old = None
     clear_absent_statics = snapshot.outlets_read and snapshot.media_read
     absent_regulars = []
     deferred_manager_outfits = []
     vanished = []
-    for uid, old in prev.items():
-        if uid in seen_uids:
-            continue
-        if old.regular_journalist and (old.conference_regular or clear_absent_statics):
+    # Stream only compact departure evidence for unseen historical rows.
+    for (
+        uid,
+        regular_journalist,
+        was_conference_regular,
+        present,
+        outfit_requires_youth_squad,
+        media_role,
+        club_id,
+        is_staff,
+        at_my_club,
+    ) in cursor.execute(
+        "SELECT unique_id, regular_journalist, conference_regular, present,"
+        " outfit_requires_youth_squad, media_role, club_id, is_staff, at_my_club"
+        " FROM players WHERE career_id = ?"
+        " AND unique_id NOT IN (SELECT value FROM json_each(?)) ORDER BY unique_id",
+        (cid, json.dumps(list(seen_uids))),
+    ):
+        if regular_journalist and (was_conference_regular or clear_absent_statics):
             absent_regulars.append(uid)
-        if not old.present:
+        if not present:
             continue
-        if not snapshot.staff_read and old.outfit_requires_youth_squad:
+        if not snapshot.staff_read and outfit_requires_youth_squad:
             deferred_manager_outfits.append(uid)
         # Confirmed club changes retire old local staff and support contacts even if the
         # corresponding feed was incomplete.
-        if old.media_role in AGENT_ROLES:
+        if media_role in AGENT_ROLES:
             if snapshot.agents_read:
                 vanished.append((cid, uid))
             continue
-        if old.media_role in CLUB_SUPPORT_ROLES:
-            if old.club_id != my_club or (snapshot.media_read and snapshot.support_contacts_read):
+        if media_role in CLUB_SUPPORT_ROLES:
+            if club_id != my_club or (snapshot.media_read and snapshot.support_contacts_read):
                 vanished.append((cid, uid))
             continue
         if (
-            (snapshot.staff_read or not old.is_staff or (old.at_my_club and old.club_id != my_club))
-            and (snapshot.media_read or old.media_role is None)
-            and not (leagues.kept and old.is_staff and not old.at_my_club)
+            (snapshot.staff_read or not is_staff or (at_my_club and club_id != my_club))
+            and (snapshot.media_read or media_role is None)
+            and not (leagues.kept and is_staff and not at_my_club)
         ):
             vanished.append((cid, uid))
     changed_clubs = {}
@@ -773,13 +856,7 @@ def prepare_ingest(
         absent_regulars,
         deferred_manager_outfits,
         retention,
-        [
-            uid
-            for uid, row in changed_rows.items()
-            if (uid in prev and (row.age is None) != (prev[uid].age is None))
-            or uid not in prev
-            and uid in owners
-        ],
+        [uid for uid in changed_rows if uid in review_changes],
     )
 
 
@@ -800,22 +877,25 @@ def _staff_rows(
     career: Career,
     snapshot: Snapshot,
     elig: Eligibility,
-    prev: dict[int, _PlayerRow],
+    previous: Iterator[tuple[StaffRecord, _PlayerRow | None]],
     first_sync: bool,
     league_clubs: Collection[int],
     continental_clubs: Collection[int],
     players: set[int],
-    restored_staff: set[int],
-) -> list[_PlayerRow]:
+    recovery_candidates: set[int],
+) -> Iterator[tuple[_PlayerRow, _PlayerRow | None, bool]]:
     """Snapshot facts for my staff and league managers."""
     my_club = snapshot.managed_club_id
-    rows = []
-    for s in snapshot.staff:
-        if s.unique_id in players:
+    # The caller adds staff to the shared membership set as they are yielded.
+    # A duplicate staff UID still compares against the original stored row.
+    staff_seen: set[int] = set()
+    for s, old in previous:
+        if s.unique_id in players and s.unique_id not in staff_seen:
             continue  # a player-coach is drawn as a player
-        old = prev.get(s.unique_id)
+        staff_seen.add(s.unique_id)
         club = snapshot.clubs.get(s.club_id)
-        initial_record = first_sync or s.unique_id in restored_staff
+        restored = old is None and s.unique_id in recovery_candidates
+        initial_record = first_sync or restored
         newgen, in_scope = _identity(career, s.unique_id, old, initial_record, elig, club)
         # Without the people reader this time, keep what an earlier sync read.
         female = s.female
@@ -834,7 +914,7 @@ def _staff_rows(
                 and old.club_id == my_club
                 and _same_person(old, dob, s.name)
             )
-        rows.append(
+        yield (
             _PlayerRow(
                 unique_id=s.unique_id,
                 name=s.name,
@@ -869,9 +949,10 @@ def _staff_rows(
                 local_media=0,
                 female=None if female is None else int(female),
                 nation=_nation(s.nation, old),
-            )
+            ),
+            old,
+            restored,
         )
-    return rows
 
 
 def _scoped_agent(
@@ -920,7 +1001,7 @@ def _scoped_agent(
 
 def _media_rows(
     snapshot: Snapshot,
-    prev: dict[int, _PlayerRow],
+    previous: Iterator[tuple[MediaRecord, _PlayerRow | None]],
     players_and_staff: set[int],
     league_key: int | None,
     owners: Mapping[int, sqlite3.Row],
@@ -929,7 +1010,7 @@ def _media_rows(
     elig: Eligibility,
     same_club: bool,
     legacy_agents: Collection[int],
-) -> list[_PlayerRow]:
+) -> Iterator[tuple[_PlayerRow, _PlayerRow | None]]:
     """Snapshot facts for journalists, club contacts, agents and intermediaries.
 
     They are never newgens or players: CA 0, no club for a journalist. Journalists from my
@@ -958,14 +1039,12 @@ def _media_rows(
         else None
     )
     media_seen: set[int] = set()
-    rows = []
-    for m in snapshot.media:
+    for m, old in previous:
         agent = m.role in AGENT_ROLES
         if agent and not snapshot.agents_read:
             continue
         if m.role in CLUB_SUPPORT_ROLES and (my_club is None or m.club_id != my_club):
             continue
-        old = prev.get(m.unique_id)
         if (
             m.unique_id in players_and_staff
             or m.unique_id in media_seen
@@ -1036,7 +1115,7 @@ def _media_rows(
                     else min(prior_agent.agent_continental_client_count, scoped_count)
                 ),
             )
-        rows.append(
+        yield (
             _PlayerRow(
                 unique_id=m.unique_id,
                 name=m.name,
@@ -1084,6 +1163,6 @@ def _media_rows(
                 agent_adjacent_client_count=m.agent_adjacent_client_count,
                 agent_continental_client_count=m.agent_continental_client_count,
                 agent_in_my_continent=int(in_continent),
-            )
+            ),
+            old,
         )
-    return rows
