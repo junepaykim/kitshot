@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 import stat
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from kitshot.core.card import GUNZO, CardSpec
+from kitshot.core.kit_values import KitTable
 from kitshot.core.settings_values import MASKED_BACKGROUNDS
-from kitshot.persistence import db, masks
+from kitshot.persistence import db, image_checks, masks
 from kitshot.pipeline.cards import card_kits, card_spec
 
 if TYPE_CHECKING:
@@ -84,6 +89,104 @@ class _PagePaths:
         return path
 
 
+# Framing may decode a master and matte. Retain only the small resolved specs, keyed
+# by the exact file stamps, relevant kit and selected provenance, across page requests.
+_CARD_CACHE_LIMIT = 2048
+_card_cache: OrderedDict[tuple, CardSpec] = OrderedDict()
+_card_lock = Lock()
+
+
+@lru_cache(maxsize=_CARD_CACHE_LIMIT)
+def valid_card_mask(
+    master: Path, source_stamp: tuple[int, ...], mask: Path, mask_stamp: tuple[int, ...]
+) -> bool:
+    """Reject unreadable or mismatched mattes before passing them to the card renderer."""
+    from PIL import Image
+
+    try:
+        with Image.open(master) as source, Image.open(mask) as matte:
+            if source.size != matte.size:
+                return False
+            matte.load()
+        return True
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return False
+
+
+def selected_render(row: sqlite3.Row) -> str | None:
+    """Use the picked base candidate's crop when the automatic master is not selected."""
+    render = image_checks.json_record(row["render"])
+    if render is None:
+        return row["render"]
+    recipe = render.get("selected_appearance")
+    if isinstance(recipe, dict) and (
+        recipe.get("master_path") != row["master_path"]
+        or recipe.get("seed") != row["seed"]
+        or recipe.get("selection_revision") != row["apply_seq"]
+    ):
+        render.pop("selected_appearance")
+    if "-pick-" in Path(row["master_path"]).name:
+        render["crop_box"] = None
+        check = image_checks.json_record(row["check_result"]) or {}
+        chosen = check.get("selected", check.get("chosen"))
+        if isinstance(chosen, dict) and chosen.get("seed") == row["seed"]:
+            attempt, index = chosen.get("attempt"), chosen.get("index")
+            candidate = image_checks.candidate(check, attempt, index)
+            if (
+                candidate is not None
+                and image_checks.passed(candidate)
+                and candidate.get("seed") == row["seed"]
+                and Path(row["master_path"]).name
+                == f"v{row['version']:03d}-pick-a{attempt}c{index}.png"
+            ):
+                render["crop_box"] = candidate.get("crop_box")
+    return json.dumps(render)
+
+
+def picture_card(
+    row: sqlite3.Row,
+    kits: KitTable | None,
+    master: Path,
+    mask: Path | None,
+    source_stamp: tuple[int, ...],
+    mask_stamp: tuple[int, ...] | None,
+) -> CardSpec:
+    """Resolve the same card as publication; do not repeatedly analyze unchanged masks."""
+    render = selected_render(row)
+    kit = kits.kit_for(row["club_id"], False) if kits is not None else None
+    key = (
+        row["name"],
+        row["club_id"],
+        kit,
+        row["published_background"],
+        render,
+        master,
+        source_stamp,
+        mask,
+        mask_stamp,
+    )
+    with _card_lock:
+        cached = _card_cache.get(key)
+        if cached is not None:
+            _card_cache.move_to_end(key)
+            return cached
+    spec = card_spec(
+        row["name"],
+        row["club_id"],
+        kits,
+        published_background=row["published_background"],
+        render=render,
+        mask=mask,
+        master=master,
+    )
+    with _card_lock:
+        _card_cache[key] = spec
+        _card_cache.move_to_end(key)
+        if len(_card_cache) > _CARD_CACHE_LIMIT:
+            _card_cache.popitem(last=False)
+    return spec
+
+
 def renditions(
     deps: AppDependencies,
     conn: sqlite3.Connection,
@@ -104,7 +207,8 @@ def renditions(
     marks = ",".join("?" for _ in ids)
     rows = conn.execute(
         "SELECT i.id, i.career_id, c.key, i.created_at, i.version, i.unique_id,"
-        " i.master_path, i.aspect, p.name, p.club_id,"
+        " i.master_path, i.aspect, i.published_background, i.render, i.seed, i.apply_seq,"
+        " i.check_result, p.name, p.club_id,"
         " m.source_sha256,m.source_size,m.source_mtime_ns,m.mask_path FROM images i"
         " JOIN careers c ON c.id=i.career_id"
         " LEFT JOIN players p ON p.career_id=i.career_id AND p.unique_id=i.unique_id"
@@ -135,19 +239,32 @@ def renditions(
                 if source_stamp[2:4] != (r["source_size"], r["source_mtime_ns"]):
                     verified = False
                 if r["source_sha256"]:
-                    candidate = paths.file(r["mask_path"], "masks")
                     try:
+                        candidate = paths.file(r["mask_path"], "masks")
                         mask_stamp = _stamp(candidate)
-                        if not verify_mask or verified or masks.digest(path) == r["source_sha256"]:
+                        if (
+                            verified
+                            or (verify_mask and masks.digest(path) == r["source_sha256"])
+                            or (not verify_mask and background != GUNZO)
+                        ):
                             mask = candidate
                         else:
                             mask_stamp = None
-                    except FileNotFoundError:
-                        pass
+                    except (ValueError, OSError, RuntimeError):
+                        mask_stamp = None
         except (ValueError, OSError, RuntimeError):
             continue
+        if (
+            background == GUNZO
+            and mask is not None
+            and not valid_card_mask(path, source_stamp, mask, mask_stamp)
+        ):
+            mask = None
+            mask_stamp = None
         card = (
-            (card_spec(r["name"], r["club_id"], kits), r["aspect"]) if background == GUNZO else None
+            (picture_card(r, kits, path, mask, source_stamp, mask_stamp), r["aspect"])
+            if background == GUNZO
+            else None
         )
         # The same logical image may select another candidate or survive an app restart.
         # Scope conditional recovery to this database, data tree, career and image record.

@@ -315,3 +315,86 @@ def test_held_request_reselects_once_and_only_admits_post_race_bytes(config_file
             == 304
         )
         assert len(calls) == 2
+
+
+def test_card_cache_names_include_classic_crop_and_white_studio(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from kitshot.core.card import NEUTRAL, CardSpec, CardStyle
+    from kitshot.web.routes.assets import thumb_name
+
+    source = tmp_path / "synthetic.png"
+    Image.new("RGB", (120, 160), "blue").save(source)
+    legacy = CardSpec("Synthetic", *NEUTRAL)
+    classic = replace(legacy, style=CardStyle.CLASSIC)
+    crop = replace(classic, crop_box=(10, 6, 110, 106))
+    white = replace(crop, white_studio=True)
+    for size in (None, 192, 384):
+        names = [
+            thumb_name(source, size, card=(spec, "1:1")) for spec in (legacy, classic, crop, white)
+        ]
+        assert len(set(names)) == 4
+        recoloured = replace(classic, body=(100, 20, 40))
+        assert thumb_name(source, size, card=(recoloured, "1:1")) == names[1]
+
+
+def test_card_spec_receives_only_the_matching_selected_crop(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from kitshot.core.card import NEUTRAL, CardSpec, CardStyle
+    from kitshot.web import thumbnail_identity as identity
+
+    master = tmp_path / "v001-pick-a0c1.png"
+    Image.new("RGB", (120, 160), "blue").save(master)
+    selected = {"attempt": 0, "index": 1, "seed": 7}
+    crop = (10, 15, 100, 105)
+    check = {
+        "passed": True,
+        "chosen": selected,
+        "candidates": [{**selected, "passed": True, "crop_box": crop}],
+    }
+    render = {
+        "card_style": "classic",
+        "crop_box": [0, 0, 80, 80],
+        "selected_appearance": {
+            "master_path": "masters/v001.png",
+            "seed": 5,
+            "selection_revision": 1,
+        },
+    }
+    expected = CardSpec("Synthetic", *NEUTRAL, style=CardStyle.CLASSIC, crop_box=crop)
+    calls = []
+
+    def resolve(name, club_id, kits, *, published_background, render, mask, master):
+        calls.append(json.loads(render))
+        assert name == "Synthetic" and published_background == "studio"
+        assert mask is None and master.is_file()
+        return expected
+
+    monkeypatch.setattr(identity, "card_spec", resolve)
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT 'Synthetic' AS name, NULL AS club_id, 'studio' AS published_background,"
+            " ? AS master_path, 1 AS version, 7 AS seed, 2 AS apply_seq,"
+            " ? AS render, ? AS check_result",
+            (f"masters/{master.name}", json.dumps(render), json.dumps(check)),
+        ).fetchone()
+        for _ in range(2):
+            assert (
+                identity.picture_card(row, None, master, None, identity._stamp(master), None)
+                == expected
+            )
+        assert len(calls) == 1 and calls[0]["crop_box"] == list(crop)
+        assert "selected_appearance" not in calls[0]
+        # A failed or mismatched pick must discard the automatic winner's framing.
+        check["candidates"][0]["passed"] = False
+        failed = conn.execute(
+            "SELECT 'Synthetic' AS name, NULL AS club_id, 'studio' AS published_background,"
+            " ? AS master_path, 1 AS version, 7 AS seed, 2 AS apply_seq,"
+            " ? AS render, ? AS check_result",
+            (f"masters/{master.name}", json.dumps(render), json.dumps(check)),
+        ).fetchone()
+        assert json.loads(identity.selected_render(failed))["crop_box"] is None

@@ -578,6 +578,11 @@ def test_basic_style_help_follows_the_choice_and_the_tip_moves_to_the_title(
     assert '<p class="portrait-help muted small">Style, framing' not in card
     assert "data-role-model-vram hidden>Z-Image-Turbo is slower than RealVisXL" in card
     assert 'class="portrait-help cutout-help muted small">Remove the background' in card
+    assert "Classic Gunzo uses frameless rounded cards with gold names" in card
+    assert "Match photos require BiRefNet" in card
+    assert "Existing bordered cards keep their style" in card
+    korean = client.get("/settings/basic", headers=KOREAN_WINDOWS).text
+    assert "클래식 건조폼" in korean and "경기 사진에는 BiRefNet이 필요합니다" in korean
     advanced = unescape(client.get("/settings/advanced").text)
     assert "data-role-model-vram hidden>Z-Image-Turbo is slower than RealVisXL" in advanced
     assert '<p class="portrait-help muted small">Style, framing and gender changes' in advanced
