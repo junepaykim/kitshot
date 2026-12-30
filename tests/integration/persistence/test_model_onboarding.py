@@ -8,8 +8,9 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
-from fixtures.db.schema_v20 import SCHEMA_V42
-from fixtures.db.v18 import install_interrupted_v18, install_v18, populate_v18
+from fixtures.db import bridge
+from fixtures.db.supported import finish_fixture, install_supported, populate_fixture
+from fixtures.db.v18 import install_interrupted_v18
 from support.config import write_config
 
 from kitshot.persistence import db
@@ -30,13 +31,14 @@ def defaults(tmp_path: Path) -> Path:
 
 def legacy_database(path: Path, *, portraits: bool = False, **overrides: str) -> None:
     with closing(sqlite3.connect(path)) as conn:
-        install_v18(conn)
+        install_supported(conn)
         if portraits:
-            populate_v18(conn)
+            populate_fixture(conn)
         conn.executemany(
             "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 'fixture')",
             [(key, json.dumps(value)) for key, value in overrides.items()],
         )
+        finish_fixture(conn)
         conn.commit()
 
 
@@ -181,15 +183,39 @@ def test_fresh_origin_survives_interrupted_initial_migration(tmp_path: Path) -> 
     with closing(sqlite3.connect(path)) as conn:
         install_interrupted_v18(conn)
         assert db.schema_version(conn) == 18
+    bridge.convert(path)
     with closing(db.connect(path)) as conn:
         state = read_model_onboarding(conn)
         assert state.origin == "new" and state.pending
 
 
+@pytest.mark.parametrize("version", [40, 41, 42])
+@pytest.mark.parametrize("decision", ["pending", "accepted", "dismissed"])
+def test_supported_upgrade_preserves_existing_onboarding_origin(tmp_path, version, decision):
+    path = tmp_path / "previously-interrupted.db"
+    with closing(sqlite3.connect(path)) as conn:
+        install_supported(conn, version)
+        finish_fixture(conn)
+        # An older interrupted initial installation can have carried its origin
+        # through the numbered migrations into a supported schema.
+        conn.executescript("""
+            CREATE TABLE model_onboarding (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                origin TEXT NOT NULL CHECK (origin IN ('new', 'upgrade')),
+                decision TEXT NOT NULL CHECK (decision IN ('pending', 'accepted', 'dismissed'))
+            );
+        """)
+        conn.execute("INSERT INTO model_onboarding VALUES (1,'new',?)", (decision,))
+        conn.commit()
+    with closing(db.connect(path)) as conn:
+        state = read_model_onboarding(conn)
+        assert (state.origin, state.decision) == ("new", decision)
+
+
 def test_schema_42_without_rows_is_still_an_upgrade(tmp_path: Path) -> None:
     path = tmp_path / "old-v42.db"
     with closing(sqlite3.connect(path)) as conn:
-        conn.executescript(SCHEMA_V42)
+        install_supported(conn, 42)
         conn.execute("INSERT INTO portrait_retention_backfill VALUES (1, 'done', NULL, '{}')")
         conn.execute("PRAGMA user_version=42")
         conn.commit()

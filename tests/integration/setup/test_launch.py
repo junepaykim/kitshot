@@ -278,7 +278,7 @@ def test_pending_first_launch_preserves_custom_role_model(
 def test_established_default_model_still_prompts(tmp_path: Path, monkeypatch, origin: str) -> None:  # type: ignore[no-untyped-def]
     import sqlite3
 
-    from fixtures.db.v18 import install_v18
+    from fixtures.db.supported import finish_fixture, install_supported
 
     from kitshot.persistence import db
     from kitshot.persistence.settings import load_settings, read_model_onboarding, set_override
@@ -289,7 +289,8 @@ def test_established_default_model_still_prompts(tmp_path: Path, monkeypatch, or
     if origin == "upgrade":
         path.parent.mkdir()
         with closing(sqlite3.connect(path)) as conn:
-            install_v18(conn)
+            install_supported(conn)
+            finish_fixture(conn)
             conn.commit()
     with closing(db.connect(path)) as conn:
         if origin == "new":
@@ -751,22 +752,18 @@ def test_launch_rechecks_legacy_plan_after_confirmation(
         ) in out.getvalue()
 
 
-def test_recovery_command_uses_configured_database_without_migrating(
-    config_file, tmp_path, monkeypatch
-):
+def test_recovery_command_uses_configured_database_without_migrating(config_file, tmp_path):
     import sqlite3
     from contextlib import closing
 
-    from fixtures.db.v18 import install_v18, populate_v18
+    from fixtures.db.supported import populate_fixture
+    from fixtures.db.v18 import install_v18
 
-    from kitshot.persistence import db
-
-    monkeypatch.setattr(db, "MIN_SUPPORTED_VERSION", 40)
     path = tmp_path / "data" / "facegen.db"
     path.parent.mkdir(exist_ok=True)
     with closing(sqlite3.connect(path)) as conn:
         install_v18(conn)
-        populate_v18(conn)
+        populate_fixture(conn)
     out = io.StringIO()
     args = ["--config", str(config_file), "recovery-backup", "--standard"]
     assert main(args, out=out) == 0, out.getvalue()
@@ -787,8 +784,7 @@ def test_launch_blocks_startup_on_failed_migration_backup(
     import sqlite3
     from contextlib import closing
 
-    from fixtures.db import bridge
-    from fixtures.db.v18 import install_v18
+    from fixtures.db.supported import finish_fixture, install_supported
 
     from kitshot.persistence import db_backup
     from kitshot.setup import operations as setup_operations
@@ -796,8 +792,9 @@ def test_launch_blocks_startup_on_failed_migration_backup(
     path = tmp_path / "data" / "facegen.db"
     path.parent.mkdir(exist_ok=True)
     with closing(sqlite3.connect(path)) as conn:
-        install_v18(conn)
-    bridge.convert(path, 40)
+        install_supported(conn)
+        finish_fixture(conn)
+        conn.commit()
     monkeypatch.setattr(setup_operations, "prepare_native", lambda **kwargs: 0)
 
     def fail(*args):
@@ -821,3 +818,36 @@ def test_recovery_command_does_not_create_a_missing_database(config_file, tmp_pa
     assert main(["--config", str(config_file), "recovery-backup", "--standard"], out=out) == 2
     assert "database does not exist" in out.getvalue()
     assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.parametrize("command", ["launch", "status", "worker"])
+@pytest.mark.parametrize("version", [0, *range(1, 40), 44])
+def test_startup_refuses_unsupported_schema_without_mutation(
+    config_file, tmp_path, monkeypatch, command, version
+):
+    import json
+    import sqlite3
+
+    from kitshot.setup import operations
+
+    path = tmp_path / "data" / "facegen.db"
+    path.parent.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE fictional (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO fictional VALUES (1)")
+        conn.execute(f"PRAGMA user_version={version}")
+        conn.commit()
+    original = {file.name: file.read_bytes() for file in path.parent.iterdir()}
+
+    def unexpected(**kwargs):
+        pytest.fail("native preparation ran before schema refusal")
+
+    monkeypatch.setattr(operations, "prepare_native", unexpected)
+    out = io.StringIO()
+    assert main(["--config", str(config_file), command], out=out) == 2
+    assert original == {file.name: file.read_bytes() for file in path.parent.iterdir()}
+    if command == "worker":
+        event = json.loads(out.getvalue())
+        assert event["type"] == "exit"
+        assert event["reason"] == "configuration"
+    assert ("recovery-backup --standard" in out.getvalue()) == (18 <= version < 40)

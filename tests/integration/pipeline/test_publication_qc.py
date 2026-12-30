@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from factories import player, snapshot
 from fakes import FakeRenderer, FakeTagger
-from fixtures.db.v18 import install_v18
+from fixtures.db.supported import finish_fixture, install_supported
 from PIL import Image
 
 from kitshot.core.job_records import JobFilter
@@ -70,7 +70,7 @@ def test_migrated_qc_evidence_reconciles_already_published_and_unwritten_rows(
     uids = range(1, 1 + len(evidence))
     path = tmp_path / "old.sqlite"
     with closing(sqlite3.connect(path, isolation_level=None)) as old:
-        install_v18(old)
+        install_supported(old)
         old.execute(
             "INSERT INTO careers (id,key,display_name,fingerprint,created_at,updated_at)"
             " VALUES (1, 'k', 'Career', '[]', '', '')"
@@ -102,6 +102,7 @@ def test_migrated_qc_evidence_reconciles_already_published_and_unwritten_rows(
                     result,
                 ),
             )
+        finish_fixture(old)
     (folder / "config.xml").write_text(config_xml(uids), encoding="utf-8")
 
     with closing(db.connect(path)) as conn:

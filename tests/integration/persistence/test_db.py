@@ -9,7 +9,9 @@ from contextlib import closing
 from pathlib import Path, PureWindowsPath
 
 import pytest
+from fixtures.db import bridge
 from fixtures.db.schema_v20 import SCHEMA_V20, SCHEMA_V22, SCHEMA_V36, SCHEMA_V37, normalized_sql
+from fixtures.db.supported import finish_fixture, install_supported
 from fixtures.db.v18 import install_v18
 
 from kitshot.persistence import db, jobs
@@ -80,6 +82,7 @@ def test_v21_to_v22_indexes_existing_club_members_and_preserves_rows(tmp_path: P
         """)
         before = old.execute("SELECT * FROM players ORDER BY unique_id").fetchall()
 
+    bridge.convert(path)
     with closing(db.connect(path)) as upgraded:
         assert db.schema_version(upgraded) == db.LATEST_VERSION
         indexes = {r["name"]: r["partial"] for r in upgraded.execute("PRAGMA index_list(players)")}
@@ -126,6 +129,7 @@ def test_v22_to_v23_preserves_people_and_accepts_assistant(
         before = old.execute("SELECT * FROM players ORDER BY unique_id").fetchall()
         old.commit()
 
+    bridge.convert(path)
     with closing(db.connect(path)) as upgraded:
         assert db.schema_version(upgraded) == db.LATEST_VERSION
         assert [tuple(r) for r in upgraded.execute("SELECT * FROM players ORDER BY unique_id")] == [
@@ -250,7 +254,8 @@ def test_checkpoint_handles_connection_closing_during_truncate(tmp_path: Path) -
 def test_an_older_database_is_migrated_by_one_connection_at_a_time(tmp_path: Path) -> None:
     path = tmp_path / "facegen.db"
     with closing(sqlite3.connect(path, isolation_level=None)) as old:
-        install_v18(old)
+        install_supported(old)
+        finish_fixture(old)
     results: list[object] = []
 
     def open_it() -> None:
@@ -443,7 +448,7 @@ def test_migration_20_keeps_player_and_any_known_fm_colours(
                 " INTEGER CHECK (fm_skin_tone BETWEEN 0 AND 19)"
             )
             conn.execute("UPDATE players SET fm_skin_tone = ?", (skin,))
-        assert db.migrate(conn) == db.LATEST_VERSION
+        assert bridge.convert_connection(conn) == db.LATEST_VERSION
         assert db.migrate(conn) == db.LATEST_VERSION
         row = conn.execute("SELECT name, fm_hair_colour, fm_skin_tone FROM players").fetchone()
         assert tuple(row) == ("P", hair, skin)
@@ -563,6 +568,7 @@ def test_upgrade_from_36_preserves_current_pictures_and_populates_live_indexes(t
                     VALUES (1,7,'Manager',100,0,1,0,0,0,0,1,'manager (you)')""")
         old.commit()
 
+    bridge.convert(path)
     with closing(db.connect(path)) as conn:
         assert db.schema_version(conn) == db.LATEST_VERSION
         assert list(
@@ -609,6 +615,7 @@ def test_dashboard_generations_upgrade_an_existing_v37_roster(tmp_path: Path) ->
                     at_my_club,in_my_league,in_continental,academy) VALUES (1,7,'P',10,0,1,1,0,0,0)""")
         old.execute("INSERT INTO photos(unique_id,game) VALUES (7,1)")
         old.commit()
+    bridge.convert(path)
     with closing(db.connect(path)) as upgraded:
         assert photo_index.dashboard_revision(upgraded, 1) == (0, 0)
         assert tuple(upgraded.execute("SELECT unique_id, name FROM players").fetchone()) == (7, "P")
@@ -664,7 +671,9 @@ def test_failed_connect_closes_connection_and_can_resume(tmp_path, monkeypatch, 
             conn.execute("DROP TABLE journalist_pack_repairs")
     else:
         with closing(sqlite3.connect(path)) as conn:
-            install_v18(conn)
+            install_supported(conn)
+            finish_fixture(conn)
+            conn.commit()
 
     actual_connect = sqlite3.connect
     opened = []
@@ -691,7 +700,7 @@ def test_failed_connect_closes_connection_and_can_resume(tmp_path, monkeypatch, 
         patch.setattr(sqlite3, "connect", track_open)
         if stage == "migration":
             patch.setitem(
-                db.UPGRADES, 20, "CREATE TABLE incomplete_migration (value); SELECT missing;"
+                db.UPGRADES, 42, "CREATE TABLE incomplete_migration (value); SELECT missing;"
             )
             with pytest.raises(sqlite3.OperationalError, match="no such column: missing"):
                 db.connect(path)
@@ -707,7 +716,7 @@ def test_failed_connect_closes_connection_and_can_resume(tmp_path, monkeypatch, 
                 conn.execute("SELECT 1")
 
     with closing(actual_connect(path)) as conn:
-        expected = {"setup": 18, "migration": 19, "repair": db.LATEST_VERSION}
+        expected = {"setup": 40, "migration": 41, "repair": db.LATEST_VERSION}
         assert db.schema_version(conn) == expected[stage]
         assert (
             conn.execute("SELECT name FROM sqlite_schema WHERE name LIKE 'incomplete_%'").fetchall()

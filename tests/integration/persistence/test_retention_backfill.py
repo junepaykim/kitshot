@@ -1,4 +1,4 @@
-"""The schema-31 roster, versions and imports migrate in resumable writer transactions."""
+"""The schema-40 roster with incomplete retention backfill, versions and imports migrate in resumable writer transactions."""
 
 import json
 import sqlite3
@@ -6,7 +6,7 @@ from contextlib import closing
 
 import pytest
 from factories import ABROAD, player, snapshot
-from fixtures.db.schema_v20 import SCHEMA_V31
+from fixtures.db.supported import capture_retention_bounds, install_supported
 
 from kitshot.core.identity import fingerprint
 from kitshot.core.records import HUMAN_MANAGER_JOB
@@ -43,16 +43,15 @@ def _image(conn, uid, version, selected, *, render=None, held=None, rejected=Fal
 
 
 def _legacy(conn):
-    conn.executescript(SCHEMA_V31)
+    install_supported(conn)
     conn.executescript("""
-        PRAGMA user_version=31;
         INSERT INTO careers(id,key,display_name,fingerprint,created_at,updated_at)
           VALUES(1,'c','c','x','0','0');
         INSERT INTO players(career_id,unique_id,name,ca,is_newgen,in_scope,at_my_club,in_my_league,
                              in_continental,academy)
           VALUES(1,7,'Manager',0,0,1,1,0,0,0),(1,8,'Player',1,1,1,1,0,0,0),
                 (1,9,'Unselected',1,1,1,1,0,0,0),(1,10,'Staff',1,1,1,1,0,0,0);
-        INSERT INTO manager_import_history VALUES(1,7,'z',X'01','102');
+        INSERT INTO manager_import_history(career_id,unique_id,digest,png,applied_at) VALUES(1,7,'z',X'01','102');
         INSERT INTO custom_portraits(career_id,unique_id,digest,updated_at,png)
           VALUES(1,7,'active','104',X'02');
     """)
@@ -72,10 +71,11 @@ def _legacy(conn):
     return ids, other
 
 
-def test_v31_keysets_resume_with_interleaved_application_and_do_no_work_once_done(tmp_path):
+def test_v40_keysets_resume_with_interleaved_application_and_do_no_work_once_done(tmp_path):
     path = tmp_path / "history.db"
     with closing(_open(path)) as conn:
         ids, other = _legacy(conn)
+        capture_retention_bounds(conn)
         assert db.migrate(conn) == db.LATEST_VERSION
         original = conn.execute("SELECT upper_bounds FROM portrait_retention_backfill").fetchone()[
             0
@@ -167,6 +167,7 @@ def test_standard_resolution_during_versions_releases_only_legacy_holds_and_star
 
     with closing(_open(tmp_path / "holds.db")) as conn:
         _, other = _legacy(conn)
+        capture_retention_bounds(conn)
         db.migrate(conn)
         while not conn.execute(
             "SELECT 1 FROM images WHERE unique_id=8 AND legacy_hold=1"
@@ -209,6 +210,7 @@ def test_identity_change_before_version_pass_keeps_old_roster_evidence_and_sheet
             "INSERT INTO traits(career_id,unique_id,version,base_seed,sheet,created_at)"
             " VALUES(1,8,3,7,'{}','now')"
         )
+        capture_retention_bounds(conn)
         db.migrate(conn)
         with db.transaction(conn):
             observe_owner(
@@ -260,6 +262,7 @@ def test_historical_outfit_event_promotes_only_its_pre_upgrade_lifetime(tmp_path
             "UPDATE images SET reason='redraw',render=? WHERE id=?",
             (json.dumps({"season_outfit": True, "outfit_tone": "smart"}), originals[2]),
         )
+        capture_retention_bounds(conn)
         db.migrate(conn)
         with db.transaction(conn):
             observe_owner(
@@ -304,6 +307,7 @@ def test_live_transfer_before_backfill_preserves_only_original_legacy_club_evide
             "UPDATE careers SET fingerprint=?", (json.dumps(fingerprint((), None, "one.fm")),)
         )
     with closing(_open(path)) as conn:
+        capture_retention_bounds(conn)
         db.migrate(conn)
         while conn.execute("SELECT pass FROM portrait_retention_backfill").fetchone()[0] != stage:
             assert backfill_batch(conn, batch_size=1)
@@ -336,6 +340,7 @@ def test_reused_upload_keeps_its_legacy_position_during_partial_backfill(tmp_pat
     with closing(_open(tmp_path / "career.db")) as conn:
         _legacy(conn)
         conn.execute("UPDATE players SET birth_date='1980-01-01' WHERE unique_id=7")
+        capture_retention_bounds(conn)
         db.migrate(conn)
         while backfill_batch(conn, batch_size=1):
             if conn.execute(

@@ -831,13 +831,20 @@ def cmd_desktop(
     args: argparse.Namespace,
     source_factory: Callable[[], DataSource] | None,
     gpu: Gpu | None,
+    out: TextIO,
 ) -> int:
-    """`kitshot app` and `kitshot tray` (desktop.py). A failure while starting is written to
-    the log and shown in a message box on Windows, as when started without a console."""
+    """`kitshot app` and `kitshot tray` (desktop.py). Refuse unsupported databases before
+    desktop startup. Other failures are logged and shown in a message box on Windows."""
     from kitshot.desktop import shell as desktop
 
     try:
+        db.validate_schema(load_settings(defaults_path=args.config).paths.db_path)
         return desktop.run(args.command, args, source_factory=source_factory, gpu=gpu)
+    except db.UnsupportedSchemaError as exc:
+        if not desktop.has_console():
+            desktop.show_error("Kitshot could not start", str(exc))
+        print(str(exc), file=out)
+        return 2
     except KeyboardInterrupt:
         return 130
     except Exception as exc:  # noqa: BLE001 - shown, with where the details are
@@ -1031,6 +1038,8 @@ def main(
                 from kitshot.platform.pipes import JsonWriter
 
                 JsonWriter().send(out, {"type": "error", "message": str(exc)})
+            elif isinstance(exc, db.UnsupportedSchemaError):
+                print(str(exc), file=out)
             else:
                 print(
                     f"Cannot inspect model cache: {exc}. Check the model folder and retry.",
@@ -1051,7 +1060,7 @@ def main(
     if args.command == "sync-process":  # the request names the database and defaults
         return cmd_sync_process(source_factory or _default_source, out)
     if args.command in ("app", "tray"):  # takes its lock before it opens the database
-        return cmd_desktop(args, source_factory, gpu)
+        return cmd_desktop(args, source_factory, gpu, out)
     if args.command == "launch":  # Start.bat's: no database; it reads the settings itself
         from kitshot.setup.launch import cmd_launch
 
@@ -1093,7 +1102,7 @@ def main(
         return cmd_remove_pack(args, paths, out)
     try:
         conn = db.connect(paths.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)
-    except BackupError as exc:
+    except (BackupError, db.UnsupportedSchemaError) as exc:
         if args.command == "worker":
             return _worker_configuration_error(out, exc)
         print(str(exc), file=out)

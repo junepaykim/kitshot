@@ -600,16 +600,22 @@ UPGRADES: dict[int, str | Callable[[sqlite3.Connection], str]] = {
 def convert(path: Path, target: int = 43) -> None:
     """Run the pinned migrate loop on an existing disposable database."""
     with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as conn:
-        conn.execute("PRAGMA foreign_keys=ON")
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if not 18 <= version <= target <= 43:
-            raise ValueError("expected existing Standard schema 18–43")
-        for number in range(version + 1, target + 1):
-            upgrade = UPGRADES[number]
-            script = upgrade(conn) if callable(upgrade) else upgrade
-            conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {number};\nCOMMIT;")
-        assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
-        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        convert_connection(conn, target)
+
+
+def convert_connection(conn: sqlite3.Connection, target: int = 43) -> int:
+    """Exercise pinned historical migration SQL on a disposable fixture."""
+    conn.execute("PRAGMA foreign_keys=ON")
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if not 18 <= version <= target <= 43:
+        raise ValueError("expected existing Standard schema 18–43")
+    for number in range(version + 1, target + 1):
+        upgrade = UPGRADES[number]
+        script = upgrade(conn) if callable(upgrade) else upgrade
+        conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {number};\nCOMMIT;")
+    assert [tuple(row) for row in conn.execute("PRAGMA integrity_check")] == [("ok",)]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    return target
 
 
 if __name__ == "__main__":

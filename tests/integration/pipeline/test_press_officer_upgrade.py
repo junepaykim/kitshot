@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from factories import MY_CLUB, media_person, snapshot
-from fixtures.db.v18 import install_v18
+from fixtures.db.supported import finish_fixture, install_supported
 from PIL import Image
 
 from kitshot.core.identity import fingerprint
@@ -38,7 +38,9 @@ def test_a_press_officer_id_cannot_replace_a_journalist(
 
 def _legacy_database(path: Path, published: Path, master: Path | str) -> None:
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
-        install_v18(conn)
+        install_supported(conn)
+        conn.execute("DROP TABLE journalist_pack_repairs")
+        conn.execute("DROP TABLE press_officer_pack_repairs")
         conn.executemany(
             "INSERT INTO careers (id, key, display_name, fingerprint, created_at, updated_at)"
             " VALUES (?, ?, ?, ?, '', '')",
@@ -72,6 +74,8 @@ def _legacy_database(path: Path, published: Path, master: Path | str) -> None:
             " reason, created_at, updated_at) VALUES (1, ?, ?, 'b', 1, 1, ?, ?, '', '', '')",
             [(STORED_ID, "initial", "done", 0), (STORED_ID, "redraw", "queued", 1)],
         )
+
+        finish_fixture(conn)
 
 
 @pytest.mark.parametrize("manually_renamed", [False, True])

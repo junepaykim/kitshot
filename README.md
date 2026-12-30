@@ -237,12 +237,14 @@ originally used it. Application rollback folders under the installation's `data/
 contain replaced application files and can be pruned by later updates. Store the matching
 application and database backup together separately from that folder.
 
-#### One-time bridge for Standard schemas 18–39
+#### One-time bridge for Standard schemas 18-39
 
-During the transition these schemas remain supported directly. Once the minimum Standard
-schema becomes 40, the following offline bridge still works even if an older updater
-installed the latest app directly. Schemas 40–42 can migrate directly. Use this procedure
-only for Standard databases. Personal installations have their own recovery requirements.
+The minimum supported Standard schema is 40, covering v0.6.2 and all current 1.x
+releases. Schemas 40–42 migrate directly to 43. Schema 43 opens directly, and fresh
+databases start at 43. The following offline bridge is required for schemas 18–39
+even if an older updater installed the latest app directly. For schemas 1–17, retain
+the database and its matching application. Use this procedure only for Standard
+databases. Personal installations have their own recovery requirements.
 
 1. Close all Kitshot installations using the source data folder. In PowerShell, from the
    **current** installed Kitshot folder, run the following using its existing Python
