@@ -198,8 +198,8 @@ def test_seasonal_outfits_share_labels_and_history(client: TestClient, config_fi
             ),
             (
                 KOREAN_WINDOWS,
-                "자주 보는 스탭/기자 착장 변화 적용",
-                "게임에서 자주 만나는 내 구단 스탭과 기자가 한 시즌에 두세 가지 착장으로 등장합니다.",
+                "자주 보는 스태프·기자 착장 변화 적용",
+                "게임에서 자주 만나는 내 구단 스태프와 기자가 한 시즌에 두세 가지 착장으로 등장합니다.",
             ),
         ]:
             page = client.get(path, headers=headers).text
@@ -328,7 +328,7 @@ def test_portrait_controls_share_settings_and_history(tmp_path: Path) -> None:
         "다양한 구도",
         "생성 성별",
         "선수 성별",
-        "스탭·기자 성별",
+        "스태프·기자 성별",
         "FM 기본 컷아웃 페이스팩과 어울리게 배경을 제거합니다.",
         "💡 기존 FM 컷아웃 페이스팩과 통일하려면 얼굴 중심 (명함샷) 구도를 추천합니다.",
         "화풍·구도·성별 변경은 새로 그리는 초상화부터 적용됩니다.",
@@ -505,6 +505,7 @@ FOLDED = (
     "outfits.seasonal",
     "facepacks.ignore_at_my_club",
     "facepacks.ignore_everywhere",
+    "media.agents",
 )
 PRIMARY = ("staff.enabled", "media.journalists", "media.press_officers", "no_photo.enabled")
 
@@ -526,17 +527,17 @@ def test_basic_folds_the_secondary_targets_and_counts_those_on(
     for key in FOLDED:
         assert f'name="{key}" data-key' in fold and key not in before, key
     assert re.search(r"<summary><span>More target options</span>.*data-fold-count", fold)
-    assert 'data-format="{enabled} on" >1 on</span>' in fold  # my manager, on by default
+    assert 'data-format="{enabled} on" >2 on</span>' in fold  # my manager and agents, on by default
     assert client.post("/settings/save", data=dict.fromkeys(FOLDED[1:3], "on")).json()["ok"]
     _, fold = parts(client.get("/settings/basic").text)
-    assert 'data-format="{enabled} on" >3 on</span>' in fold
+    assert 'data-format="{enabled} on" >4 on</span>' in fold
     _, korean = parts(client.get("/settings/basic", headers=KOREAN_WINDOWS).text)
-    assert "세부 대상 옵션" in korean and ">3개 켜짐</span>" in korean
+    assert "세부 대상 옵션" in korean and ">4개 켜짐</span>" in korean
     assert client.post("/settings/save", data=dict.fromkeys(FOLDED, "")).json()["ok"]
     _, fold = parts(client.get("/settings/basic").text)
     assert 'data-format="{enabled} on" hidden>0 on</span>' in fold
     assert client.post("/settings", data={"action": "defaults"}).status_code == 303
-    assert [values(config_file)[key] for key in FOLDED] == [True, False, False, False]
+    assert [values(config_file)[key] for key in FOLDED] == [True, False, False, False, True]
 
 
 def test_basic_style_drops_defaults_and_shortens_labels_but_advanced_keeps_them(

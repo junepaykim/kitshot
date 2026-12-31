@@ -94,7 +94,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             club_name=club_name,
             leagues=filters.LEAGUES,
             origins=filters.ORIGINS,
-            roles=filters.ROLES,
+            roles=filters.role_options(f.role),
             group_filters=filters.GROUP_FILTERS,
             picture_filters=filters.PICTURE_FILTERS,
             photo_filters=filters.PHOTO_FILTERS,

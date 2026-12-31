@@ -119,6 +119,10 @@ def compare_dashboard(client, reader, career, monkeypatch, *, review=0):
     for url in ("/", "/status"):
         response = client.get(url)
         assert response.status_code == 200 and response.context["counts"] == expected
+        if expected is not None:
+            assert ("/players?role=agents&amp;group=grouped" in response.text) == bool(
+                expected["agents"] or expected["intermediaries"]
+            )
         assert (
             response.context["career"].id if career is not None else response.context["career"]
         ) == career
@@ -127,7 +131,7 @@ def compare_dashboard(client, reader, career, monkeypatch, *, review=0):
             reference = client.get(url)
         assert reference.status_code == 200 and reference.context["counts"] == expected
         # Compare the whole page/fragment, including the guide, queue and review badge
-        # as well as all four group-table bodies. Form tokens are app-scoped.
+        # as well as all three group-table bodies. Form tokens are app-scoped.
         assert response.text == reference.text
     return expected
 
@@ -505,3 +509,19 @@ def test_dashboard_oracle_distinguishes_agents_from_assistant_and_other_media(
         assert counts["a_agents"] == 2
         assert counts["super_agents"] == 1 and counts["top_intermediaries"] == 1
         assert counts["a_staff"] == 1
+        for path in ("/", "/status"):
+            for headers, heading, staff in (
+                ({}, "Overview", "1 staff</a> among all Detailed targets"),
+                (
+                    {"Accept-Language": "ko-KR"},
+                    "대상 현황",
+                    '전체 정밀 대상 중 <a href="/players?role=staff">스태프 1명</a>',
+                ),
+            ):
+                html = client.get(path, headers=headers).text
+                assert f"<h2>{heading}</h2>" in html
+                card = html.split('<table class="kv kv-groups">', 1)[1].split("</table>", 1)[0]
+                detail = card.split("<tr>", 1)[1].split("</tr>", 1)[0]
+                standard = card.split("<tr>", 2)[2].split("</tr>", 1)[0]
+                assert staff in detail
+                assert "/players?role=agents&amp;group=grouped" in standard

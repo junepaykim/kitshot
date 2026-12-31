@@ -98,6 +98,7 @@ def test_both_catalogs_have_the_same_keys_and_values_to_fill_in() -> None:
     en, ko = base_keys("en"), base_keys("ko")
     assert sorted(set(en) - set(ko)) == []
     assert sorted(set(ko) - set(en)) == []
+    assert all("스탭" not in text for texts in ko.values() for text in texts)
     for key, texts in en.items():
         wanted = set().union(*(fields(t) for t in texts))
         for text in ko[key]:
@@ -174,9 +175,8 @@ def test_journalist_messages_describe_press_conference_coverage(
     assert why_sentence(Why("journalist"), t) == reason
     assert t("player.journalist_local") == (reason.removeprefix("A ") if lang == "en" else reason)
     for key in (
-        "settings.note.media",
-        "settings.label_in.media.journalists",
-        "settings.basic.journalists",
+        "settings.tip.media",
+        "settings.field_tip.journalists",
     ):
         assert coverage in t.template(key), key
 
@@ -235,6 +235,7 @@ def vocabulary_keys() -> list[str]:
     keys += [f"settings.choice.scope.{k}" for k in CUTOFF_SCOPES]
     keys += [f"settings.choice.aspect.{k}" for k in ASPECT_CHOICES]
     keys += [f"settings.tab.{k}" for k in TABS]
+    keys += ["settings.tip.media"]
     keys += [f"cutoffs.found.{k}" for k in LEAGUE_SCOPES]
     keys += [f"settings.choice.language.{k}" for k in LANGUAGE_CHOICES]
     keys += [f"settings.choice.theme.{k}" for k in THEME_CHOICES]
@@ -243,6 +244,10 @@ def vocabulary_keys() -> list[str]:
         "settings.choice.model_override.same",
         "settings.field_tip.staff_model",
         "settings.field_tip.journalist_model",
+    ]
+    keys += [
+        f"player.agent_{kind}_clients"
+        for kind in ("priority", "club", "league", "adjacent", "continental")
     ]
     keys += [f"model_role.{role}" for role in ("players", "staff", "journalists")]
     keys += [f"settings.choice.gender.{k}" for k in GENDER_CHOICES]
