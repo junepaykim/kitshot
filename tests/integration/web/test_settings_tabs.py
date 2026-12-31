@@ -30,7 +30,7 @@ from kitshot.persistence import db
 from kitshot.persistence.settings import DEFAULTS_PATH, load_settings
 from kitshot.pipeline.sync import run_sync
 from kitshot.platform.procs import run_quiet
-from kitshot.web.forms import describe_key, label_parts
+from kitshot.web.forms import TAB_ANCHORS, describe_key, label_parts, tab_anchors
 
 TABS = ("cutoffs", "quality", "targets", "appearance", "system")
 
@@ -526,3 +526,17 @@ def test_autosave_after_sync_reloads_stale_previews_and_commits(
     assert (fresh.headers["X-Settings-Career"] != before["X-Settings-Career"]) == new_career
     quality = client.get("/settings/advanced/panels/quality")
     assert re.search(r'name="style\.palette_mode" value="free"[^>]* checked', quality.text)
+
+
+def test_existing_photo_legacy_anchors_and_history_labels() -> None:
+    for anchor in ("no_photo", "facepacks"):
+        assert TAB_ANCHORS[anchor] == tab_anchors()[anchor] == "targets"
+    assert describe_key("no_photo.enabled") == (
+        "Pre-existing players without a photo · Pick them by the same cuts as newgens"
+    )
+    assert describe_key("facepacks.ignore_at_my_club") == (
+        "Facepacks · Ignore existing photos at my club (FM27 and facepacks)"
+    )
+    assert describe_key("facepacks.ignore_everywhere") == (
+        "Facepacks · Ignore existing photos at every club (FM27 and facepacks)"
+    )

@@ -68,12 +68,14 @@ def test_basic_holds_who_quality_and_when_and_advanced_holds_everything(
         "notifications.new_pictures",
     ):  # fmt: skip
         assert f'name="{key}" data-key' in page, key
+    assert "can be picked automatically using the same ability cutoffs as newgens" in page
     assert 'name="cutoffs.everywhere.a_ca"' not in page and "About this run" not in page
     assert 'href="/settings/basic" class="on" aria-current="page">Basic' in page
     advanced = client.get("/settings/advanced").text
     assert 'name="cutoffs.everywhere.a_ca"' in advanced and "Recent changes" in advanced
     assert 'href="/settings/advanced" class="on" aria-current="page">Advanced' in advanced
     korean = unescape(client.get("/settings/basic", headers=KOREAN_WINDOWS).text)
+    assert "기존 선수도 생성 선수와 같은 능력치 기준으로 자동 선별합니다" in korean
     for text in ("그림 대상", "다른 구단 선수", "적게", "보통", "많이", "그림 품질", "메모리 절약"):
         assert text in korean, text
 

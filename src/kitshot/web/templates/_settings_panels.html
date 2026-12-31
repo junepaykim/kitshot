@@ -10,7 +10,10 @@
   <fieldset id="section-{{ section|replace('.', '-') }}">
     <legend>{{ t("settings.title." ~ section) if tr.has("settings.title." ~ section) else title }}{% if tr.has("settings.tip." ~ top) and section == top %} {{ tip(t("settings.tip." ~ top)) }}{% endif %}</legend>
     {% if note and (section == top) %}<p class="muted small">{{ t("settings.note." ~ top) }}</p>{% endif %}
-    {% for fd in fds %}{% if fd.key not in skip %}{{ field(fd, errors) }}{% endif %}{% endfor %}
+    {% for fd in fds %}{% if fd.key not in skip %}
+      {% if fd.key == "no_photo.enabled" %}{{ field(fd, errors, label=t("settings.existing_photo_pick"), help_key="settings.field_tip.no_photo_enabled") }}
+      {% else %}{{ field(fd, errors) }}{% endif %}
+    {% endif %}{% endfor %}
     {{ caller() if caller is defined }}
   </fieldset>
 {% endmacro %}

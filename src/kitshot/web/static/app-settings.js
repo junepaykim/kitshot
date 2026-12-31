@@ -75,7 +75,7 @@ const settingsEdits = (function autosave() {
     const field = fieldOf(el);
     if (!field) return;
     field.classList.toggle("changed", changed);
-    field.querySelectorAll("[data-dot], [data-use-default]").forEach((x) => { x.hidden = !changed; });
+    field.querySelectorAll("[data-dot], [data-use-default], [data-default-note]").forEach((x) => { x.hidden = !changed; });
   };
   // The bar says what the dot means only while a setting differs from its default.
   const showLegend = (changed) => {
