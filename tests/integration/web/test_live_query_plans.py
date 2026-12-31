@@ -193,6 +193,10 @@ def _measure(conn: sqlite3.Connection, path: Path) -> dict[str, int]:
         live.snapshot(ctx, conn)
         # No career means no manager query inside snapshot; check its populated plan explicitly.
         live.manager_revision(conn, 1)
+        club_queries.revision_rows(conn, 1, hide_abilities=settings.display.hide_abilities)
+        club_queries.revision_rows(
+            conn, 1, hide_abilities=settings.display.hide_abilities, background="gunzo"
+        )
         club_queries.human_managers(conn, 1, path.parent)
         club_queries.human_managers(conn, 1, path.parent, uid=7)
         settings_view._counts(conn, settings, 1, "staff")
@@ -203,7 +207,10 @@ def _measure(conn: sqlite3.Connection, path: Path) -> dict[str, int]:
     cards = [q for q in trace if "SELECT p.career_id, p.unique_id, p.name" in q]
     staff = next(q for q in trace if "SELECT age, 'a' AS grp" in q)
     images = next(q for q in trace if "TOTAL(id)" in q)
+    club, gunzo = [q for q in trace if "FROM players p INDEXED BY players_my_club" in q]
     queries = {
+        "club revision": club,
+        "gunzo club revision": gunzo,
         "revision": manager,
         "list": cards[0],
         "uid": cards[1],
@@ -212,8 +219,14 @@ def _measure(conn: sqlite3.Connection, path: Path) -> dict[str, int]:
     }
     for key, query in queries.items():
         plan = [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + query)]
-        index = "images_visible_current" if key == "images" else "players_present_staff"
+        index = {
+            "images": "images_visible_current",
+            "club revision": "players_my_club",
+            "gunzo club revision": "players_my_club",
+        }.get(key, "players_present_staff")
         assert any(index in detail for detail in plan), (key, plan)
+        if key == "gunzo club revision":
+            assert any("SEARCH m USING" in detail for detail in plan), plan
     # SQLite may open the images table and defer the seek. It must never fetch its payload.
     table_root = conn.execute("SELECT rootpage FROM sqlite_schema WHERE name='images'").fetchone()[
         0

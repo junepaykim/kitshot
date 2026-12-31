@@ -41,6 +41,7 @@ const kitshotLive = (() => {
   let applied = box?.dataset.rev;
   let reloading = false;
   let gallerySelecting = false;
+  let clubMerge;
 
   // A part comes back as sections with ids. A section the server sends as it did last time
   // keeps its elements, so no picture in it is drawn again; the latest pictures keep theirs
@@ -74,7 +75,7 @@ const kitshotLive = (() => {
 
   function markApplied(revision) {
     applied = revision;
-    if (topic === "manager" && revision) box.dataset.rev = revision;
+    if ((topic === "manager" || topic === "club") && revision) box.dataset.rev = revision;
   }
 
   // Parse Dashboard images inertly until we know which sections to keep.
@@ -230,7 +231,8 @@ const kitshotLive = (() => {
     let failed = false;
     try {
       const res = await fetch(path, {
-        headers: { "Accept": "text/html" }, signal: request.abort.signal,
+        headers: { "Accept": topic === "club" ? "application/json" : "text/html" },
+        signal: request.abort.signal,
       });
       if (!res.ok) {
         transient = res.status === 408 || res.status === 429 || res.status >= 500;
@@ -245,6 +247,20 @@ const kitshotLive = (() => {
       const responseCareer = topic === "pictures" ? res.headers?.get("X-View-Career") : null;
       if (responseCareer != null && responseCareer !== document.body.dataset.viewCareer) {
         reload();
+        return;
+      }
+      if (topic === "club") {
+        const data = JSON.parse(html);
+        if (String(data.career_id ?? "") !== document.body.dataset.viewCareer
+          || data.portrait_instance !== box.dataset.portraitInstance) {
+          reload();
+          return;
+        }
+        if (typeof data.rev !== "string" || !Array.isArray(data.rows)) throw new Error("club fragment");
+        if (!clubMerge) throw new Error("club view unavailable");
+        if (clubMerge(data)) markApplied(data.rev);
+        if (owner.pending === pending) owner.pending = null;
+        showError(false);
         return;
       }
       const parts = parseParts(html);
@@ -553,7 +569,8 @@ const kitshotLive = (() => {
     }
   }
 
-  const mode = ["status", "log", "pictures", "manager"].includes(topic) ? topic
+  const htmlTopics = ["status", "log", "pictures", "manager"];
+  const mode = topic === "club" || htmlTopics.includes(topic) ? topic
     : document.querySelector("[data-save-status]") ? "settings" : "sidebar";
   const eventsURL = "/events?view=1&mode=" + mode;
   const topics = topic && mode === topic && topic !== "status" ? ["status", topic] : ["status"];
@@ -634,7 +651,7 @@ const kitshotLive = (() => {
       refresh(session);
     }
   }
-  return { managerAction, gallerySelection };
+  return { managerAction, gallerySelection, clubView(merge) { clubMerge = merge; } };
 })();
 
 // Native lazy loading alone can fetch most of a 60-card wall. Keep URLs inert until

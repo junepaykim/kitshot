@@ -2114,6 +2114,8 @@ pending = "변경을 저장했습니다. Kitshot이 FM 그래픽 폴더 반영�
 publish_failed = "FM 그래픽 폴더에 반영하지 못했습니다. 폴더 경로와 쓰기 권한을 확인한 뒤 다시 시도하세요."
 
 [club]
+live_pending = "구단에 반영할 변경 사항이 있습니다."
+live_refresh = "명단 새로 고침"
 title = "내 구단"
 empty_title = "아직 동기화된 커리어가 없습니다"
 empty_body = "FM27 세이브를 동기화하면 여기에서 내 구단 선수들의 초상화를 관리할 수 있습니다."

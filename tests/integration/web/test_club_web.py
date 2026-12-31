@@ -223,6 +223,14 @@ def test_empty_state_before_first_sync(config_file: Path) -> None:
         assert en.status_code == 200
         assert "No career synced yet" in en.text
         assert 'href="/"' in en.text
+        assert en.headers["vary"] == "Accept"
+
+        fragment = client.get("/club", headers={"Accept": "application/json"})
+        assert fragment.status_code == 200
+        assert fragment.headers["content-type"] == "application/json"
+        assert fragment.headers["cache-control"] == "no-store"
+        assert fragment.headers["vary"] == "Accept"
+        assert fragment.json()["career_id"] is None
 
         ko = client.get("/club", headers=KOREAN_WINDOWS)
         assert ko.status_code == 200
@@ -525,6 +533,44 @@ def test_hidden_ca_and_pa_leave_my_club_rows_and_sorts(env: Env) -> None:
     assert '<option value="name" selected>' in sorts[1]
     by_name = [FT_APPLIED, FT_PHOTO, FT_UNAPPLIED]
     assert _row_uids(page) == _row_uids(env.client.get("/club?sort=pa").text) == by_name
+
+
+def test_live_fragment_matches_filtered_page_and_committed_counts(env: Env) -> None:
+    destination = "/club?tab=all&status=queued&sort=name"
+    document = env.client.get(destination, headers={"Accept": "text/html,application/json,*/*"})
+    assert document.status_code == 200
+    assert document.headers["content-type"].startswith("text/html")
+    assert document.headers["vary"] == "Accept"
+    assert document.headers["cache-control"] == "no-store"
+    initial = document.text
+    assert f'data-refresh="{destination}"' in unescape(initial)
+    revision = re.search(r'data-topic="club" data-rev="([^"]+)"', initial)[1]
+
+    def fragment():
+        response = env.client.get(destination, headers={"Accept": "application/json"})
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "application/json"
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["vary"] == "Accept"
+        body = response.json()
+        assert body["career_id"] == env.career_id
+        assert body["rev"] == env.client.get("/events?mode=club&once=1").json()["club"]["rev"]
+        current = env.client.get(destination).text
+        assert all(html.strip() in current for html in body["rows"])
+        assert _row_uids("".join(body["rows"])) == _row_uids(current)
+        assert {
+            key: (count["applied"], count["total"]) for key, count in body["tab_counts"].items()
+        } == _tab_counts(current)
+        return body
+
+    before = fragment()
+    assert before["rev"] == revision
+    with closing(env.conn()) as conn:
+        conn.execute("UPDATE jobs SET status='cancelled' WHERE unique_id=?", (FT_APPLIED,))
+    after = fragment()
+    assert after["rev"] != before["rev"]
+    assert after["summary_counts"]["queued"] == before["summary_counts"]["queued"] - 1
+    assert FT_APPLIED not in _row_uids("".join(after["rows"]))
 
 
 def test_kit_strip_renders_when_fm_install_dir_is_missing(
@@ -1692,6 +1738,7 @@ def test_template_modes_match_club_page_fragment_and_direct_row(
     ctx = AppContext(env.db_path, env.config)
     results = []
     tokens = []
+    namespaces = []
     for development in (False, True):
         if development:
             (tmp_path / ".git").mkdir()
@@ -1712,9 +1759,19 @@ def test_template_modes_match_club_page_fragment_and_direct_row(
             assert age_label in row and not re.search(r"<span>(?:CA|PA) \d+</span>", row)
             fragment = client.get("/status")
             assert fragment.status_code == 200 and fragment.text.strip()
-            results.append(
-                tuple(html.replace(token, "APP_TOKEN") for html in (page.text, fragment.text, row))
+            namespace = re.search(r'data-portrait-instance="([^"]+)"', page.text)[1]
+            assert (
+                client.get("/events?mode=club&once=1").json()["club"]["portrait_instance"]
+                == namespace
             )
+            results.append(
+                tuple(
+                    html.replace(token, "APP_TOKEN").replace(namespace, "APP_INSTANCE")
+                    for html in (page.text, fragment.text, row)
+                )
+            )
+            assert namespace not in namespaces
+            namespaces.append(namespace)
             if tokens:
                 assert token != tokens[0]
                 assert (

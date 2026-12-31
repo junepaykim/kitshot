@@ -2115,6 +2115,8 @@ pending = "Your change was saved. Kitshot will retry updating the FM graphics fo
 publish_failed = "Kitshot could not update the FM graphics folder. Check its path and write access, then try again."
 
 [club]
+live_pending = "My Club has updates waiting."
+live_refresh = "Refresh roster"
 title = "My Club"
 empty_title = "No career synced yet"
 empty_body = "Sync a Football Manager 27 save to manage your club's squad portraits here."

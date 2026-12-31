@@ -107,6 +107,15 @@
       const next = fragment.content.firstElementChild;
       next.querySelector('input[form="club-bulk"]').checked = checked;
       if (outstanding.has(row.dataset.uid)) next.setAttribute("aria-busy", "true");
+      const prior = row.querySelector("img.club-pic");
+      const image = next.querySelector("img.club-pic");
+      if (prior && image && prior.getAttribute("src") === image.getAttribute("src")
+        && prior.alt === image.alt) {
+        const marker = next.ownerDocument.createComment("");
+        image.replaceWith(marker);
+        document.adoptNode(next);
+        marker.replaceWith(prior);
+      }
       row.replaceWith(next);
       row.removeAttribute("aria-busy");
       if (hadFocus) {
@@ -123,6 +132,7 @@
         (neighbor?.querySelector('input[form="club-bulk"]') || page.querySelector('input[name="q"]')).focus({ preventScroll: true });
       }
     }
+    if (data.row_count_label === undefined) return;
     empty.hidden = roster.childElementCount > 0;
     page.querySelector("[data-club-row-count]").textContent = data.row_count_label;
     oldKit.innerHTML = data.old_kit_html;
@@ -134,6 +144,124 @@
   // A second switch click reads the mode rendered by the first response.
   let rowActions = Promise.resolve();
   const pending = new Set();
+  const notice = page.querySelector("[data-club-pending]");
+  let policySaving = false;
+  let clubChanged = false;
+  let refreshRequested = false;
+  const busy = () => outstanding.size > 0 || policySaving;
+  function requestLatest() {
+    if (!notice) return;
+    if (clubChanged && refreshRequested) { location.reload(); return; }
+    document.dispatchEvent(new CustomEvent("live:refresh"));
+  }
+  function waiting() {
+    if (notice) notice.hidden = false;
+  }
+  function reconcile() {
+    if (!busy()) requestLatest();
+  }
+  notice?.querySelector("button").addEventListener("click", () => {
+    // A request already in flight must finish before its results can be reconciled.
+    waiting();
+    refreshRequested = true;
+    reconcile();
+  });
+  function mergeLive(data) {
+    if (String(data.managed_club_id ?? "") !== page.dataset.managedClub) {
+      // The old kit editor belongs to a different club. A same-career transfer
+      // needs a deliberate page refresh before its controls can be used again.
+      clubChanged = true;
+      waiting();
+      return false;
+    }
+    clubChanged = false;
+    refreshRequested = false;
+    if (busy()) { waiting(); return false; }
+    if (!data.tab_counts || !data.summary_counts || !data.policy || !data.sorts
+      || typeof data.old_kit_html !== "string" || typeof data.row_count_label !== "string") {
+      throw new Error("Invalid club counts");
+    }
+    const template = document.createElement("template");
+    const incoming = data.rows.map((html) => {
+      template.innerHTML = html.trim();
+      const row = template.content.firstElementChild;
+      if (template.content.childElementCount !== 1 || !row?.matches("[data-club-row][data-uid]")
+        || !row.querySelector('input[form="club-bulk"]')) throw new Error("Invalid club row");
+      return row;
+    });
+    const wanted = new Set(incoming.map((row) => row.dataset.uid));
+    if (wanted.size !== incoming.length) throw new Error("Duplicate club row");
+    const focus = document.activeElement;
+    const scroll = [window.scrollX, window.scrollY];
+    // Preserve unchanged elements and all surviving ticks. Move only rows whose
+    // position changed. replaceRow restores a valid focused control without scrolling.
+    for (const row of Array.from(roster.children)) {
+      if (!wanted.has(row.dataset.uid)) replaceRow(row, {});
+    }
+    incoming.forEach((next, index) => {
+      let row = currentRow(next.dataset.uid);
+      if (row && row.outerHTML !== next.outerHTML) {
+        replaceRow(row, { row_html: next.outerHTML });
+        row = currentRow(next.dataset.uid);
+      }
+      row ||= next;
+      if (roster.children[index] !== row) {
+        const active = document.activeElement;
+        const restore = row.contains(active);
+        roster.insertBefore(row, roster.children[index] || null);
+        if (restore) active.focus({ preventScroll: true });
+      }
+    });
+    if (focus?.isConnected && document.activeElement !== focus) focus.focus({ preventScroll: true });
+    empty.hidden = roster.childElementCount > 0;
+    page.querySelector("[data-club-row-count]").textContent = data.row_count_label;
+    if (oldKit.innerHTML.trim() !== data.old_kit_html.trim()) {
+      const focused = oldKit.contains(document.activeElement);
+      oldKit.innerHTML = data.old_kit_html;
+      if (focused) (oldKit.querySelector("button") || page.querySelector('input[name="q"]')).focus({ preventScroll: true });
+    }
+    updateCounts(data);
+    const heading = document.querySelector(".page-head h1");
+    if (heading && heading.textContent !== data.club_name) heading.textContent = data.club_name;
+    const date = page.querySelector("[data-club-date]");
+    if (date.dateTime !== data.game_date) {
+      date.hidden = !data.game_date;
+      date.dateTime = data.game_date;
+      date.textContent = data.game_date ? madeText(new Date(data.game_date)) : "";
+    }
+    for (const input of page.querySelectorAll("[data-policy-input]")) {
+      const value = data.policy[input.name];
+      if (value === undefined) continue;
+      const original = input.form.elements["original." + input.name];
+      const current = input.type === "checkbox" ? (input.checked ? "on" : "off") : input.value;
+      if (current !== original.value) continue; // Keep an unsaved or failed edit.
+      original.value = typeof value === "boolean" ? (value ? "on" : "off") : String(value);
+      if (input.type === "checkbox") input.checked = value;
+      else input.value = original.value;
+    }
+    if (page.dataset.hideAbilities !== String(data.hide_abilities)) {
+      const sort = page.querySelector('select[name="sort"]');
+      sort.replaceChildren(...Object.entries(data.sorts).map(([value, label]) => new Option(label, value)));
+      sort.value = data.sort;
+      page.dataset.hideAbilities = String(data.hide_abilities);
+    }
+    page.dispatchEvent(new Event("club:row-changed"));
+    if (notice.contains(document.activeElement)) {
+      page.querySelector('input[name="q"]').focus({ preventScroll: true });
+    }
+    notice.hidden = true;
+    if (window.scrollX !== scroll[0] || window.scrollY !== scroll[1]) window.scrollTo(...scroll);
+    return true;
+  }
+  if (notice && typeof kitshotLive !== "undefined") kitshotLive.clubView(mergeLive);
+  page.addEventListener("submit", (e) => {
+    if (clubChanged && e.target.method === "post") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      waiting();
+      notice.querySelector("button").focus();
+    }
+  }, true);
   page.addEventListener("submit", (e) => {
     const submitted = e.target.closest("form[data-club-form]");
     if (!submitted || e.defaultPrevented) return;
@@ -152,13 +280,20 @@
     acceptedRow.setAttribute("aria-busy", "true");
     rowActions = rowActions.then(async () => {
       try {
+        if (clubChanged) return;
         const row = currentRow(uid);
         const current = liveButton(row, action);
         const form = current?.form;
         if (!form || form.elements.career_id.value !== career) return;
         const data = await submitJsonForm(form, new FormData(form, current));
         if (currentRow(uid) !== row) return;
-        replaceRow(row, data);
+        if (data.career_id !== undefined && String(data.career_id) !== career) return;
+        if (!notice || notice.hidden) replaceRow(row, data);
+        else if (outstanding.get(uid) > 1) {
+          // A queued second click needs the resulting mode, but the pending
+          // snapshot owns the final counts and all other roster changes.
+          replaceRow(row, { row_html: data.row_html });
+        }
         showToast(data.message, "ok");
       } catch (err) {
         showToast(err.message, "bad");
@@ -171,14 +306,24 @@
           currentRow(uid)?.removeAttribute("aria-busy");
         }
         pending.delete(key);
+        if (!busy()) requestLatest();
       }
     });
   });
 
-  initClubPolicy(page, { rowActions: () => rowActions, onSaved: updateCounts });
+  initClubPolicy(page, {
+    rowActions: () => rowActions,
+    canSave: () => !clubChanged,
+    onSaved: (data) => { if (!notice) updateCounts(data); },
+    onBusy: (active) => {
+      policySaving = active;
+      if (!active) reconcile();
+    },
+    reload: notice ? () => {} : undefined,
+  });
 })();
 
-function initClubPolicy(page, { rowActions, onSaved, onError, reload = () => location.reload() }) {
+function initClubPolicy(page, { rowActions, onSaved, onError, onBusy, canSave, reload = () => location.reload() }) {
   // Retain edited controls through live replacements. Copies on other cards and the
   // Staff tab show the same pending value, and only the last edit to a key is submitted.
   const edits = new Map();
@@ -211,16 +356,18 @@ function initClubPolicy(page, { rowActions, onSaved, onError, reload = () => loc
     failed.clear();  // A new edit or submit retries pending changes.
     if (saving) return;
     saving = true;
+    onBusy?.(true);
     try {
       for (;;) {
         const previousRows = rowActions?.();
         await previousRows;
         if (previousRows !== rowActions?.()) continue;
+        if (canSave && !canSave()) break;
         const dirty = Array.from(edits.values()).filter((el) => read(el) !== original(el).value);
         dirtyForms = new Set(dirty.map((el) => el.form));
         if (!dirtyForms.size) {
           edits.clear();
-          if (needsReload) reload?.();
+          if (needsReload) { needsReload = false; reload?.(); }
           break;
         }
         const next = Array.from(dirtyForms).find((form) => !failed.has(form));
@@ -263,16 +410,17 @@ function initClubPolicy(page, { rowActions, onSaved, onError, reload = () => loc
       }
     } finally {
       saving = false;
+      onBusy?.(false);
     }
   }
   page.addEventListener("change", (e) => {
-    if (!e.target.matches("[data-policy-input]")) return;
+    if (!e.target.matches("[data-policy-input]") || (canSave && !canSave())) return;
     edits.set(e.target.name, e.target);
     reflectEdits();
     savePolicy(e.target.form);
   });
   page.addEventListener("submit", (e) => {
-    if (!e.target.matches("[data-club-policy]")) return;
+    if (!e.target.matches("[data-club-policy]") || e.defaultPrevented) return;
     e.preventDefault();
     for (const el of e.target.querySelectorAll("[data-policy-input]")) {
       if (read(el) !== original(el).value) edits.set(el.name, el);

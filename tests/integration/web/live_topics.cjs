@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { view, flush, status, part } = require("./live_visibility.js");
 
 (async () => {
-  for (const mode of ["status", "pictures", "log", "manager", "sidebar", "settings"]) {
+  for (const mode of ["status", "pictures", "log", "manager", "club", "sidebar", "settings"]) {
     const fragment = !["sidebar", "settings"].includes(mode);
     const v = view({ topic: fragment ? mode : null, settings: mode === "settings" });
     assert.equal(v.active(), 1);
@@ -31,6 +31,14 @@ const { view, flush, status, part } = require("./live_visibility.js");
     v.browser(false);
   }
 
+  const club = view({ topic: "club" });
+  const clubPath = "/club?tab=all&sort=name";
+  club.box.dataset.refresh = clubPath;
+  club.source().event("club", { rev: "changed" });
+  assert.equal(club.calls(clubPath).length, 1);
+  assert.equal(club.calls(clubPath)[0].options.headers.Accept, "application/json");
+  club.browser(false);
+
   const log = view({ topic: "log" });
   const gallery = view({ topic: "pictures" });
   log.source().event("pictures", { rev: "changed" });
@@ -38,6 +46,7 @@ const { view, flush, status, part } = require("./live_visibility.js");
   gallery.source().event("pictures", { rev: "changed" });
   assert.equal(log.calls(part).length, 0);
   assert.equal(gallery.calls(part).length, 1);
+  assert.equal(gallery.calls(part)[0].options.headers.Accept, "text/html");
   const card = gallery.card("changed");
   gallery.calls(part)[0].answer("changed");
   await flush();
