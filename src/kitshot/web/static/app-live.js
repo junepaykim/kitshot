@@ -168,51 +168,127 @@ const kitshotLive = (() => {
     return true;
   }
 
-  async function refresh(owner, revision) {
+  const feedback = document.querySelector("[data-live-error]");
+  const retryButton = feedback?.querySelector("button");
+  const retryDelays = [1000, 2000, 4000];
+
+  function showError(show) {
+    if (feedback) feedback.hidden = !show;
+    if (retryButton) retryButton.disabled = false;
+  }
+
+  function cancelRead(owner) {
+    if (owner.retryTimer != null) clearTimeout(owner.retryTimer);
+    owner.retryTimer = null;
+    owner.pending = null;
+    const request = owner.busy;
+    owner.busy = null;
+    request?.abort.abort();
+    showError(false);
+  }
+
+  function refresh(owner, revision) {
     if (!box || session !== owner || reloading || gallerySelecting) return;
     if (owner.actions) {
       if (revision === undefined) owner.actions.refresh = true;
       else owner.actions.observed = revision;
       return;
     }
-    if (owner.busy) {
-      if (revision === undefined || revision !== owner.requested) owner.again = true;
-      owner.requested = revision;
-      return;
-    }
-    const request = {};
-    owner.busy = request;
-    owner.requested = revision;
-    const path = box.dataset.refresh;
-    const target = topic === "manager" ? managerTarget() : null;
+    // Polling and reconnects can repeat the same equality token. Keep its
+    // retry budget (including an exhausted budget) until a new read is needed.
+    if (revision !== undefined && owner.pending?.revision === revision) return;
+    if (owner.retryTimer != null) clearTimeout(owner.retryTimer);
+    owner.retryTimer = null;
+    owner.pending = {
+      revision: revision ?? owner.pending?.revision ?? applied,
+      force: revision === undefined || Boolean(owner.pending?.force),
+      failures: 0,
+      path: box.dataset.refresh,
+      target: topic === "manager" ? managerTarget() : null,
+    };
+    showError(false);
+    return read(owner);
+  }
+
+  async function read(owner) {
+    const pending = owner.pending;
+    if (!pending || owner.busy || session !== owner || reloading || gallerySelecting) return;
+    const { path, target, revision, force } = pending;
+    const mounted = () => session === owner && !reloading && !gallerySelecting
+      && document.querySelector("[data-refresh]") === box && path === box.dataset.refresh
+      && (!target || sameManager(target, managerTarget()));
+    if (!mounted()) { cancelRead(owner); return; }
     if (topic === "manager" && !target) { reload(); return; }
-    const current = () => session === owner && !reloading && owner.busy === request
-      && path === box.dataset.refresh && (!target || sameManager(target, managerTarget()));
+    const request = { abort: new AbortController() };
+    owner.busy = request;
+    const reading = () => mounted() && owner.busy === request;
+    let managerRevision;
+    const current = () => reading() && (owner.pending === pending
+      || (target && managerRevision && owner.pending && !owner.pending.force
+        && owner.pending.revision === managerRevision));
+    let transient = true;
+    let failed = false;
     try {
       const res = await fetch(path, {
-        headers: { "Accept": "text/html" }, signal: owner.abort.signal,
+        headers: { "Accept": "text/html" }, signal: request.abort.signal,
       });
-      if (!res.ok) return;
-      const text = await res.text();
+      if (!res.ok) {
+        transient = res.status === 408 || res.status === 429 || res.status >= 500;
+        failed = true;
+        return;
+      }
+      const html = await res.text();
+      if (!reading()) return;
+      transient = false;
+      if (target) managerRevision = res.headers.get("X-Manager-Revision");
       if (!current()) return;
-      const parts = parseParts(text);
+      const responseCareer = topic === "pictures" ? res.headers?.get("X-View-Career") : null;
+      if (responseCareer != null && responseCareer !== document.body.dataset.viewCareer) {
+        reload();
+        return;
+      }
+      const parts = parseParts(html);
       if (target && !managerParts(parts, target)) { reload(); return; }
-      const rev = target ? res.headers.get("X-Manager-Revision") : revision;
-      merge(owner, parts, rev, () => current() && (!owner.again
-        || owner.requested === undefined || owner.requested === rev), revision === undefined);
-    } catch (e) { /* the server may be restarting */ }
-    finally {
+      // Status and Log carry a career marker. Reject a switched career even
+      // if its status event has not reached this view yet.
+      const marker = Array.from(parts.children).find((el) => el.dataset?.career !== undefined);
+      if (marker && marker.dataset.career !== document.body.dataset.viewCareer) {
+        reload();
+        return;
+      }
+      const rev = target ? managerRevision : revision;
+      const merging = owner.pending;
+      if (merge(owner, parts, rev, current, force)) {
+        if (owner.pending === merging) owner.pending = null;
+        showError(false);
+      }
+    } catch {
+      failed = true;
+    } finally {
       if (owner.busy === request) {
         owner.busy = null;
-        if (session === owner && owner.again) {
-          owner.again = false;
-          if (!target || owner.requested === undefined || applied !== owner.requested) {
-            refresh(owner, owner.requested);
-          }
+        if (!mounted()) cancelRead(owner);
+        else if (owner.pending && owner.pending !== pending) read(owner);
+        else if (failed && owner.pending === pending) {
+          if (transient && pending.failures < retryDelays.length) {
+            owner.retryTimer = setTimeout(() => {
+              if (owner.pending !== pending || session !== owner) return;
+              owner.retryTimer = null;
+              read(owner);
+            }, retryDelays[pending.failures++]);
+          } else showError(true);
         }
       }
     }
   }
+
+  retryButton?.addEventListener("click", () => {
+    const owner = session;
+    if (!owner?.pending || owner.busy || owner.retryTimer) return;
+    owner.pending.failures = 0;
+    retryButton.disabled = true;
+    read(owner);
+  });
 
   // Hold manager events while a POST can answer with its own committed card. Overlapping
   // mutations have no reliable commit order on the client: read once when they both finish.
@@ -226,8 +302,8 @@ const kitshotLive = (() => {
     if (!active()) return { mounted, finish() {} };
     const batch = owner.actions ??= { pending: 0 };
     if (batch.pending++) batch.overlap = true;
-    owner.busy = null;  // An older fragment GET can no longer commit.
-    owner.again = false;
+    if (owner.pending?.force) batch.refresh = true;
+    cancelRead(owner);
     async function finish(data) {
       const current = () => active() && !batch.overlap && !batch.refresh
         && (batch.observed === undefined || batch.observed === data?.manager_rev);
@@ -441,11 +517,12 @@ const kitshotLive = (() => {
 
   function reload() {
     const report = document.querySelector("#bug-report[open]");
-    if (report) { report.setAttribute("data-reload", ""); return; }
     if (!reloading) {
       reloading = true;
+      if (session) cancelRead(session);
       session?.images.forEach((finish) => finish());
-      location.reload();
+      if (report) report.setAttribute("data-reload", "");
+      else location.reload();
     }
   }
 
@@ -471,7 +548,7 @@ const kitshotLive = (() => {
         }
       }
     }
-    if (name === topic && (applied !== data.rev || owner.busy || owner.actions)) {
+    if (name === topic && (applied !== data.rev || owner.pending || owner.actions)) {
       refresh(owner, data.rev);
     }
   }
@@ -517,7 +594,8 @@ const kitshotLive = (() => {
       if (session) {
         const old = session;
         session = null;
-        if (old.busy || old.actions || hasPortraits()) applied = undefined;
+        if (old.pending || old.actions || hasPortraits()) applied = undefined;
+        cancelRead(old);
         old.source?.close();
         old.abort.abort();
         old.images.forEach((finish) => finish());
@@ -551,8 +629,7 @@ const kitshotLive = (() => {
     if (!session) return;
     if (active) {
       // Invalidate a GET that was already in flight before the first selection.
-      session.busy = null;
-      session.again = false;
+      cancelRead(session);
     } else {
       refresh(session);
     }

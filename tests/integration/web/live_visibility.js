@@ -76,6 +76,10 @@ function view({ hosted = false, initial, sse = true, settings = false, career = 
   const box = new Element({ topic, refresh: part, rev: "p0" });
   const side = new Element(), sideText = new Element(), selections = [];
   const control = new Element(), cutoutBox = new Element(), form = new Element(), field = new Element();
+  const feedback = new Element(), retry = new Element();
+  feedback.hidden = true;
+  feedback.nodes.set("button", retry);
+  document.nodes.set("[data-live-error]", feedback);
   const state = { clocks: 0, reloads: 0, sources: [], requests: [] };
   document.getElementById = () => null;
   document.visibilityState = "visible";
@@ -122,8 +126,14 @@ function view({ hosted = false, initial, sse = true, settings = false, career = 
     location: { reload() { state.reloads++; } }, CSS: { escape: (s) => s },
     CustomEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); } },
     fetch(url, options) {
-      return new Promise((resolve) => state.requests.push({
-        url, options, answer(body) { resolve({ ok: true, text: async () => body, json: async () => body }); },
+      return new Promise((resolve, reject) => state.requests.push({
+        url, options, reject,
+        answer(body, headers = {}) {
+          resolve({ ok: true, text: async () => body, json: async () => body,
+            headers: { get: (name) => headers[name] ?? null } });
+        },
+        fail(status) { resolve({ ok: false, status }); },
+        interrupted() { resolve({ ok: true, text: async () => { throw new Error("body interrupted"); } }); },
       }));
     },
     clocks() { state.clocks++; }, localTimes() {}, text: (key) => key, applyParts() {},
@@ -134,7 +144,8 @@ function view({ hosted = false, initial, sse = true, settings = false, career = 
     vm.runInContext(fs.readFileSync("src/kitshot/web/static/" + name, "utf8"), ctx, { filename: name });
   }
   return {
-    ...{ window, document, box, sideText, selections, field, form, cutoutBox, clock, state },
+    ...{ window, document, box, sideText, selections, field, form, cutoutBox, clock, state, feedback, retry },
+    select(active) { vm.runInContext("kitshotLive.gallerySelection(" + active + ")", ctx); },
     source: () => state.sources.at(-1),
     active: () => state.sources.filter((s) => !s.closed).length,
     calls: (url) => state.requests.filter((r) => r.url === url),
