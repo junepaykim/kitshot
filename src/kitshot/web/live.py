@@ -13,15 +13,18 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Mapping
 from typing import Any
 
 from kitshot.core.job_records import Career
 from kitshot.core.records import HUMAN_MANAGER_JOB
-from kitshot.persistence import photo_index, publication
+from kitshot.datasource import custom_kits
+from kitshot.persistence import club_queries, photo_index, publication
 from kitshot.persistence.image_checks import PASSED_SQL
 from kitshot.persistence.image_store import picture_revision
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.retention import current_job_sql
+from kitshot.persistence.settings import load_settings_values
 from kitshot.runtime.contracts import SyncStatus, WorkerStatus
 from kitshot.web import queries
 from kitshot.web.context import AppContext
@@ -37,7 +40,7 @@ RETRY_MS = 1500
 """How soon the page reconnects after a stream ends or the server restarts."""
 
 
-VIEW_MODES = frozenset({"status", "log", "pictures", "manager", "settings", "sidebar"})
+VIEW_MODES = frozenset({"status", "log", "pictures", "manager", "club", "settings", "sidebar"})
 
 
 def _digest(value: Any) -> str:
@@ -86,6 +89,75 @@ def manager_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
     """
     rows = conn.execute(sql, (career_id, HUMAN_MANAGER_JOB))
     return _digest([career_id, publication.pending(conn), *map(tuple, rows)])
+
+
+def club_revision(
+    conn: sqlite3.Connection,
+    career: Career | None,
+    kit_stamp: tuple[int, int, int] | None,
+    values: Mapping[str, Any],
+    sync_state: tuple | None = None,
+) -> str:
+    if career is None:
+        return _digest(None)
+    photos = photo_index.status(conn)
+    settings = {
+        key: values[key]
+        for key in (
+            "display.hide_abilities",
+            "display.language",
+            "picture.background",
+            "facepacks.ignore_at_my_club",
+            "facepacks.ignore_everywhere",
+            "outfits.seasonal",
+            "staff.enabled",
+            "staff.include_human_manager",
+            "cutoffs.my_club.first_team",
+            "cutoffs.my_club.youth",
+            "cutoffs.my_club.loans",
+            "cutoffs.my_club.academy_alumni",
+        )
+    }
+    # The sync ID identifies the committed run independently of its wall-clock time.
+    return _digest(
+        [
+            career.id,
+            career.game_date,
+            (sync_state if sync_state is not None else _latest_sync(conn))[0],
+            kit_stamp,
+            club_queries.managed_club(conn, career.id),
+            photos is not None and photos.coverage_known,
+            settings,
+            club_queries.revision_rows(
+                conn,
+                career.id,
+                hide_abilities=values["display.hide_abilities"],
+                background=values["picture.background"],
+            ),
+        ]
+    )
+
+
+class ClubRevisionCache:
+    """Reuse the revision only within one stream's SQLite connection."""
+
+    def __init__(self) -> None:
+        self.stamp: tuple | None = None
+        self.rev: str | None = None
+
+    def read(
+        self, conn: sqlite3.Connection, career: Career | None, ctx: AppContext, last: tuple
+    ) -> str:
+        # Inside the caller's read transaction, data_version refers to the
+        # same committed snapshot as the sidebar and the club projection.
+        version = conn.execute("PRAGMA data_version").fetchone()[0]
+        kit_stamp = custom_kits.custom_stamp(ctx.db_path.parent)
+        stamp = (version, kit_stamp)
+        if self.rev is None or stamp != self.stamp:
+            values, _, _ = load_settings_values(conn, ctx.defaults_path)
+            self.rev = club_revision(conn, career, kit_stamp, values, last)
+            self.stamp = stamp
+        return self.rev
 
 
 def selection_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
@@ -271,6 +343,7 @@ def snapshot(
     sync: SyncStatus | None = None,
     mode: str | None = None,
     view: bool = False,
+    club_cache: ClubRevisionCache | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Return the original four ordered topics, or sidebar state and one selected fragment."""
     if mode is not None and mode not in VIEW_MODES:
@@ -304,6 +377,15 @@ def snapshot(
         parts["pictures"] = {"rev": pictures_revision(career_id, current, last[0])}
     if mode in (None, "manager"):
         parts["manager"] = {"rev": manager_revision(conn, career_id)}
+    if mode == "club":
+        if club_cache is not None:
+            rev = club_cache.read(conn, career, ctx, last)
+        else:
+            values, _, _ = load_settings_values(conn, ctx.defaults_path)
+            rev = club_revision(
+                conn, career, custom_kits.custom_stamp(ctx.db_path.parent), values, last
+            )
+        parts["club"] = {"rev": rev}
     return parts
 
 

@@ -31,7 +31,7 @@
 </section>
 {% else %}
 {% set photos_known = photo_status and photo_status.coverage_known %}
-<div class="club-page" data-club-page
+<div class="club-page" data-club-page data-refresh="{{ club_refresh }}" data-topic="club" data-rev="{{ club_rev }}" data-portrait-instance="{{ portrait_instance }}" data-managed-club="{{ managed_club_id if managed_club_id is not none else '' }}" data-hide-abilities="{{ 'true' if display.hide_abilities else 'false' }}"
   data-tpl-applied="{{ tr.template('club.summary_applied') }}"
   data-tpl-queued="{{ tr.template('club.summary_queued') }}"
   data-tpl-unapplied="{{ tr.template('club.summary_unapplied') }}"
@@ -39,7 +39,7 @@
 
   <section class="card club-header">
     <div class="club-header-facts">
-      {% if game_date %}<time class="muted small" datetime="{{ game_date }}">{{ game_date }}</time>{% endif %}
+      <time class="muted small" data-club-date datetime="{{ game_date or '' }}"{{ " hidden" if not game_date }}>{{ game_date or "" }}</time>
       <div class="club-summary-chips">
         <a class="badge tone-ok club-chip{{ ' on' if f.status == 'applied' }}" href="/club?{{ f.query(status='applied') }}" data-summary-chip="applied">{{ t("club.summary_applied", count=summary.applied) }}</a>
         <a class="badge tone-warn club-chip{{ ' on' if f.status == 'queued' }}" href="/club?{{ f.query(status='queued') }}" data-summary-chip="queued">{{ t("club.summary_queued", count=summary.queued) }}</a>
@@ -73,6 +73,11 @@
   {% if kit and kit.club_id is not none %}{% include "_club_kit_editor.html" %}{% endif %}
 
   <div data-club-old-kit>{% include "_club_old_kit.html" %}</div>
+
+  <div class="card club-callout" data-club-pending hidden role="status">
+    <span>{{ t("club.live_pending") }}</span>
+    <button type="button" data-club-refresh>{{ t("club.live_refresh") }}</button>
+  </div>
 
   <div class="club-toast" data-club-toast role="status" aria-live="polite" hidden></div>
 

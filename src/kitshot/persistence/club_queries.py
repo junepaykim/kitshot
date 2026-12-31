@@ -21,9 +21,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from kitshot.core.card import GUNZO
 from kitshot.core.domain import display_job_kind
 from kitshot.core.manager_studio import StudioSettings
 from kitshot.core.records import HUMAN_MANAGER_JOB
+from kitshot.core.settings_values import CUTOUT_MODEL, MASKED_BACKGROUNDS
 from kitshot.persistence import image_checks
 from kitshot.persistence.player_queries import (
     _IN_REVIEW,
@@ -164,6 +166,7 @@ def _columns(managed: int | None) -> str:
         " p.reasons, p.why, p.pin, p.club_id, p.loan_parent_club_id, p.is_goalkeeper,"
         " p.is_staff, p.staff_job, p.media_role, p.youth_team, p.local_media, c.name AS club,"
         " i.id AS image_id, i.published_path, i.group_name AS image_group,"
+        " i.master_path AS image_master_path, cp.digest AS custom_digest,"
         " i.flagged_at AS flagged, ph.game AS photo_game, ph.facepack AS photo_facepack,"
         " j.status AS job_status, j.kind AS job_kind, j.manual AS job_manual,"
         f" {_LATEST_JOB} AS latest_job,"
@@ -252,6 +255,65 @@ def managed_club(conn: sqlite3.Connection, career_id: int) -> tuple[int, str | N
         "SELECT name FROM clubs WHERE career_id = ? AND club_id = ?", (career_id, club)
     ).fetchone()
     return club, (row[0] if row is not None else None)
+
+
+def revision_rows(
+    conn: sqlite3.Connection, career_id: int, *, hide_abilities: bool, background: str = "studio"
+) -> list[tuple]:
+    """A narrow, indexed projection of all club tabs and their count dependencies.
+
+    No rendering, kit lookup, decoding, or career-wide Review subquery runs on a tick.
+    Membership and order inputs are included even for members outside the selected filter.
+    Hidden abilities must never affect the revision, including through stored reason values.
+    """
+    managed = managed_club_id(conn, career_id)
+    abilities = "NULL, NULL" if hide_abilities else "p.ca, p.pa"
+    # A completed matte changes the selected rendition without replacing the master.
+    # Join by its exact key so completions outside the club cannot invalidate this view.
+    masked = background in MASKED_BACKGROUNDS
+    mask_fields = (
+        ", m.revision, m.mask_path, m.source_sha256, m.source_size, m.source_mtime_ns"
+        if masked
+        else ""
+    )
+    card_fields = (
+        ", i.published_background, i.aspect, i.seed, i.apply_seq, i.version,"
+        " CASE WHEN json_valid(i.render) THEN json_extract(i.render, '$.card_style') END,"
+        " CASE WHEN json_valid(i.render) THEN json_extract(i.render, '$.prompt_mode') END,"
+        " CASE WHEN json_valid(i.render) THEN json_extract(i.render, '$.crop_box') END,"
+        " CASE WHEN json_valid(i.render) THEN json_extract(i.render, '$.picked_master') END,"
+        " CASE WHEN json_valid(i.render) THEN json_extract(i.render, '$.selected_appearance') END,"
+        " CASE WHEN i.master_path LIKE '%-pick-%' THEN i.check_result END"
+        if background == GUNZO
+        else ""
+    )
+    mask_join = (
+        " LEFT JOIN image_masks m ON m.image_id=i.id AND m.master_path=i.master_path"
+        " AND m.model=? AND m.status='done'"
+        if masked
+        else ""
+    )
+    rows = conn.execute(
+        f"SELECT p.unique_id, p.name, p.age, {abilities}, p.is_newgen, p.academy,"
+        f" p.at_my_club, p.group_name, {_PHOTO_PROTECTED}, {_MANUAL_ONLY},"
+        " p.pin, p.club_id, p.loan_parent_club_id,"
+        " p.is_goalkeeper, p.is_staff, p.staff_job, p.media_role, p.youth_team, p.local_media,"
+        " c.name, i.id, i.published_path, i.flagged_at IS NOT NULL, i.master_path,"
+        " CASE WHEN json_valid(i.render) THEN json_extract(i.render, '$.kit_source') END,"
+        " CASE WHEN json_valid(i.render) THEN json_extract(i.render, '$.kit_known') END,"
+        " CASE WHEN json_valid(i.render) THEN json_extract(i.render, '$.kit_signature') END,"
+        " ph.game, ph.facepack, j.status, j.kind, j.manual, cp.digest, cp.published,"
+        f" {_LATEST_JOB}{mask_fields}{card_fields} FROM players p INDEXED BY players_my_club"
+        + _JOINS["c"]
+        + _JOINS["i"]
+        + _JOINS["j"]
+        + _JOINS["ph"]
+        + _JOINS["cp"]
+        + mask_join
+        + f" WHERE {_BASE} AND {_any_tab(managed)} ORDER BY p.unique_id",
+        (CUTOUT_MODEL, career_id) if masked else (career_id,),
+    )
+    return list(map(tuple, rows))
 
 
 def tab_counts(conn: sqlite3.Connection, career_id: int) -> dict[str, TabCount]:

@@ -4,16 +4,24 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from contextlib import closing
 from unittest.mock import Mock
 
+import anyio.lowlevel
 import pytest
-from factories import player, snapshot, staff_member
+from anyio import CancelScope, run
+from factories import DB_PERSON, RIVAL, player, snapshot, staff_member
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
+from support.config import write_config
 from support.paths import ROOT, TESTS
 from support.web import client_for
 
-from kitshot.persistence import db
-from kitshot.persistence.settings import load_settings
+from kitshot.datasource import custom_kits
+from kitshot.persistence import club_queries, db
+from kitshot.persistence.jobs import load_career
+from kitshot.persistence.settings import load_settings, set_override
 from kitshot.pipeline.sync import run_sync
 from kitshot.platform.procs import run_quiet
 from kitshot.runtime.contracts import SyncStatus
@@ -21,6 +29,7 @@ from kitshot.setup.hardware import Hardware
 from kitshot.web import live, queries
 from kitshot.web.context import AppContext
 from kitshot.web.dependencies import AppDependencies, CardProbe
+from kitshot.web.routes.live import ClubStreamReader, ClubStreamResponse
 
 
 @pytest.fixture
@@ -60,7 +69,7 @@ def compare_projections(ctx, conn):
             k: v for k, v in full["status"].items() if k not in ("rev", "selection_rev")
         }
         assert list(scoped) == (
-            ["status", mode] if mode in ("manager", "log", "pictures") else ["status"]
+            ["status", mode] if mode in ("manager", "log", "pictures", "club") else ["status"]
         )
         if mode in ("manager", "log", "pictures"):
             assert scoped[mode] == full[mode]
@@ -115,7 +124,7 @@ def test_scoped_common_fields_and_revisions_under_state_transitions(config_file)
         ("/log", "log"),
         ("/manager", "manager"),
         ("/settings", "settings"),
-        ("/club", "sidebar"),
+        ("/club", "club"),
         ("/players", "sidebar"),
         ("/review", "sidebar"),
     ],
@@ -163,6 +172,11 @@ def test_initial_and_stream_only_read_visible_topic(career, config_file, monkeyp
             if match:
                 assert scoped[mode]["rev"] == match[2]
             assert len(side_calls) == 1 and counts_calls == []
+            assert sum("FROM players p INDEXED BY players_my_club" in q for q in trace) == int(
+                mode == "club"
+            )
+            if mode == "club":
+                assert not any(" AS old_kit" in q or " GROUP BY tab" in q for q in trace)
             assert (
                 sum("SELECT id, finished_at, error, unsupported FROM sync_runs" in q for q in trace)
                 == 1
@@ -175,6 +189,302 @@ def test_initial_and_stream_only_read_visible_topic(career, config_file, monkeyp
                 mode in ("settings", "status")
             )
         assert client.get("/events?mode=any-other-topic&once=1").status_code == 400
+
+
+def test_club_stream_projects_only_after_invalidation(career, config_file, monkeypatch):
+    settings = load_settings(defaults_path=config_file)
+    deps = AppDependencies(AppContext(career, config_file))
+    reader = ClubStreamReader(deps)
+    trace = []
+    opened = []
+    connect = deps.connect
+
+    def traced():
+        conn = connect()
+        opened.append(conn)
+        conn.set_trace_callback(trace.append)
+        return conn
+
+    monkeypatch.setattr(deps, "connect", traced)
+
+    def projections():
+        return sum("FROM players p INDEXED BY players_my_club" in sql for sql in trace)
+
+    def tick():
+        parts = reader.read()
+        assert len(opened) == 1 and not opened[0].in_transaction
+        return parts
+
+    def fallback(writer):
+        return live.snapshot(deps.ctx, writer, mode="club")["club"]["rev"]
+
+    try:
+        with closing(db.connect(career)) as writer:
+            # Explicit synthetic jobs make the count-neutral transition independent
+            # of the configured cutoff or pre-existing automatic queue.
+            writer.execute(
+                "UPDATE jobs SET status='cancelled' WHERE unique_id IN (?,?)"
+                " AND status IN ('queued','running')",
+                (1001, DB_PERSON),
+            )
+            writer.executemany(
+                """INSERT INTO jobs(career_id,unique_id,kind,group_name,tier,rank,
+                    status,reason,created_at,updated_at)
+                    VALUES(1,?,'initial','a',1,0,?,'synthetic','today','today')""",
+                [(1001, "queued"), (DB_PERSON, "cancelled")],
+            )
+            first = tick()
+            assert first["club"]["rev"] == fallback(writer)
+            assert projections() == 1
+            assert tick() == first
+            assert tick() == first
+            assert projections() == 1
+
+            # The first read pins the committed snapshot. Commit after the
+            # sidebar reads but before the version check. The next tick must
+            # notice the commit even though the queue total did not change.
+            sidebar = live.sidebar
+
+            def commit_during_read(*args, **kwargs):
+                side = sidebar(*args, **kwargs)
+                with db.transaction(writer):
+                    writer.execute(
+                        "UPDATE jobs SET status='done' WHERE unique_id=1001 AND status='queued'"
+                    )
+                    writer.execute(
+                        "UPDATE jobs SET status='queued' WHERE id=(SELECT MAX(id) FROM jobs WHERE unique_id=?)",
+                        (DB_PERSON,),
+                    )
+                return side
+
+            with monkeypatch.context() as patch:
+                patch.setattr(live, "sidebar", commit_during_read)
+                assert tick() == first
+            assert projections() == 1
+            second = tick()
+            assert second["status"]["queued"] == first["status"]["queued"]
+            assert second["club"]["rev"] != first["club"]["rev"]
+            assert second["club"]["rev"] == fallback(writer)
+            assert projections() == 2
+
+            # An unrelated club changes the database version, but does not
+            # produce a club event. The subsequent idle tick is cheap again.
+            assert (
+                writer.execute(
+                    "UPDATE clubs SET name='Unrelated' WHERE club_id=?", (RIVAL,)
+                ).rowcount
+                == 1
+            )
+            assert tick() == second
+            assert tick() == second
+            assert projections() == 3
+
+            custom_kits.custom_kits_path(career.parent).write_text(
+                '{"format":1,"clubs":{}}', encoding="utf-8"
+            )
+            kit = tick()
+            assert kit["club"]["rev"] != second["club"]["rev"]
+            assert kit["club"]["rev"] == fallback(writer)
+            assert projections() == 4
+
+            run_sync(
+                writer,
+                snapshot([player(1002)], staff=[staff_member(3401, human=True)]),
+                settings,
+                save_file="career.fm",
+            )
+            synced = tick()
+            assert synced["club"]["rev"] != kit["club"]["rev"]
+            assert synced["club"]["rev"] == fallback(writer)
+            members = {
+                row[0]
+                for row in club_queries.revision_rows(
+                    writer, synced["status"]["career"], hide_abilities=False
+                )
+            }
+            assert 1002 in members and 1001 not in members
+            assert projections() == 5
+            assert tick() == synced
+            assert projections() == 5
+
+            # A replaced path ends this request instead of reusing the old file
+            # or comparing versions from different SQLite connections.
+            monkeypatch.setattr(reader, "_identity", lambda: (0, 0))
+            assert reader.read() is None
+    finally:
+        reader.close()
+    assert reader.read() is None
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[0].execute("SELECT 1")
+
+
+@pytest.mark.parametrize("hide_default", [True, False])
+def test_club_revision_abilities_follow_effective_setting(tmp_path, hide_default):
+    config = write_config(tmp_path, hide_abilities=hide_default)
+    settings = load_settings(defaults_path=config)
+    ctx = AppContext(settings.paths.db_path, config)
+    reader = ClubStreamReader(AppDependencies(ctx))
+    try:
+        with closing(db.connect(ctx.db_path)) as writer:
+            run_sync(writer, snapshot([player(1001)]), settings, save_file="career.fm")
+
+            def revision():
+                effective = load_settings(writer, config)
+                initial = live.club_revision(writer, load_career(writer), None, effective.values)
+                fallback = live.snapshot(ctx, writer, mode="club")["club"]["rev"]
+                streamed = reader.read()["club"]["rev"]
+                assert initial == fallback == streamed
+                return streamed
+
+            def change_abilities(hide):
+                for field in ("ca", "pa"):
+                    before = revision()
+                    with db.transaction(writer):
+                        assert (
+                            writer.execute(
+                                f"UPDATE players SET {field}={field}+1 WHERE career_id=1 AND unique_id=1001"
+                            ).rowcount
+                            == 1
+                        )
+                    assert (revision() == before) == hide
+
+            change_abilities(hide_default)
+            before = revision()
+            set_override(writer, "display.hide_abilities", not hide_default, config)
+            assert revision() != before
+            change_abilities(not hide_default)
+    finally:
+        reader.close()
+
+
+def test_club_revision_ignores_unshown_reason_values_and_clock_changes(career, config_file):
+    ctx = AppContext(career, config_file)
+    with closing(db.connect(career)) as conn:
+        set_override(conn, "display.hide_abilities", True, config_file)
+        conn.execute(
+            "UPDATE players SET why=? WHERE unique_id=1001",
+            ('[{"code":"part_cut","part":"first_team","attr":"ca","value":80,"at":75}]',),
+        )
+        before = live.snapshot(ctx, conn, mode="club")["club"]
+        conn.execute("UPDATE players SET why=json_set(why,'$[0].value',81) WHERE unique_id=1001")
+        assert live.snapshot(ctx, conn, mode="club")["club"] == before
+        conn.execute("UPDATE sync_runs SET finished_at='2099-01-01T00:00:00'")
+        conn.execute("UPDATE jobs SET updated_at='2099-01-01T00:00:00'")
+        assert live.snapshot(ctx, conn, mode="club")["club"] == before
+        conn.execute(
+            "UPDATE players SET why=? WHERE unique_id=1001",
+            ('[{"code":"my_club_manual","part":"first_team"}]',),
+        )
+        assert live.snapshot(ctx, conn, mode="club")["club"] != before
+
+
+def test_club_revision_tolerates_malformed_render(career, config_file):
+    ctx = AppContext(career, config_file)
+    with closing(db.connect(career)) as conn:
+        conn.execute("""INSERT INTO images(career_id,unique_id,version,reason,group_name,
+            model,prompt,negative_prompt,seed,is_current,created_at,render)
+            VALUES(1,1001,1,'initial','a','model','','',42,1,'today',NULL)""")
+        initial = live.snapshot(ctx, conn, mode="club")["club"]
+        for malformed in ("broken JSON", "[]", "null"):
+            conn.execute("UPDATE images SET render=?", (malformed,))
+            assert live.snapshot(ctx, conn, mode="club")["club"] == initial
+        conn.execute("UPDATE images SET render=?", ('{"kit_source":"fallback"}',))
+        assert live.snapshot(ctx, conn, mode="club")["club"] != initial
+
+
+def test_club_revision_tracks_completed_mask_and_card_inputs(career, config_file):
+    ctx = AppContext(career, config_file)
+    reader = ClubStreamReader(AppDependencies(ctx))
+    try:
+        with closing(db.connect(career)) as conn:
+            image_id = conn.execute(
+                """INSERT INTO images(career_id,unique_id,version,reason,group_name,model,prompt,
+                    negative_prompt,seed,is_current,created_at,master_path)
+                    VALUES(1,1001,1,'initial','a','model','','',42,1,'today','masters/p.png')
+                    RETURNING id"""
+            ).fetchone()[0]
+
+            def revision():
+                effective = load_settings(conn, config_file)
+                initial = live.club_revision(conn, load_career(conn), None, effective.values)
+                assert initial == live.snapshot(ctx, conn, mode="club")["club"]["rev"]
+                assert initial == reader.read()["club"]["rev"]
+                return initial
+
+            set_override(conn, "picture.background", "cutout", config_file)
+            before = revision()
+            conn.execute(
+                "INSERT INTO image_masks(image_id,master_path,model,status)"
+                " VALUES(?,'masters/p.png','birefnet_lite_matting','running')",
+                (image_id,),
+            )
+            assert revision() == before
+            conn.execute(
+                "UPDATE image_masks SET status='done',revision=revision+1,mask_path='masks/p.png'"
+                " WHERE image_id=?",
+                (image_id,),
+            )
+            assert revision() != before
+            set_override(conn, "picture.background", "gunzo", config_file)
+            before = revision()
+            conn.execute(
+                "UPDATE images SET render=? WHERE id=?",
+                ('{"card_style":"legacy_bordered"}', image_id),
+            )
+            assert revision() != before
+    finally:
+        reader.close()
+
+
+@pytest.mark.parametrize("end", ["normal", "send-error", "cancel", "read-error"])
+def test_club_stream_closes_connection_on_exit(career, config_file, end, monkeypatch):
+    reader = ClubStreamReader(AppDependencies(AppContext(career, config_file)))
+    opened = []
+
+    if end == "read-error":
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("synthetic read failure")
+
+        monkeypatch.setattr(live, "club_revision", fail)
+
+    async def content():
+        try:
+            await run_in_threadpool(reader.read)
+        finally:
+            opened.append(reader.conn)
+            assert not reader.conn.in_transaction
+        yield "data: ready\n\n"
+
+    async def scenario():
+        async def receive():
+            raise AssertionError("ASGI 2.4 does not listen for disconnects")
+
+        with CancelScope() as scope:
+
+            async def send(message):
+                if message["type"] == "http.response.body":
+                    if end == "send-error":
+                        raise OSError("synthetic disconnect")
+                    if end == "cancel":
+                        scope.cancel()
+                        await anyio.lowlevel.checkpoint()
+
+            response = ClubStreamResponse(content(), reader)
+            await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+
+    if end == "send-error":
+        with pytest.raises(ClientDisconnect):
+            run(scenario)
+    elif end == "read-error":
+        with pytest.raises(RuntimeError, match="synthetic read failure"):
+            run(scenario)
+    else:
+        run(scenario)
+    assert reader.closed and reader.conn is None
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[0].execute("SELECT 1")
 
 
 def test_edits_between_render_and_subscribe_are_not_lost(career, config_file):

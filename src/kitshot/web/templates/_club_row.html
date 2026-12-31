@@ -5,9 +5,9 @@
   <div class="club-row-pic">
     {% if r.custom_portrait %}
       {% set picture = '/custom-portraits/' ~ r.unique_id ~ '/image?career_id=' ~ career.id %}
-      <a class="club-pic-link" href="{{ picture }}" data-lightbox="club" data-caption="{{ r.name }} · {{ tr('custom.badge') }}" data-player="/players/{{ r.unique_id }}"><img class="club-pic" src="{{ picture }}&amp;size=96" width="72" height="96" loading="lazy" alt="{{ tr('player.current_alt', name=r.name) }}"></a>
+      <a class="club-pic-link" href="{{ picture }}" data-lightbox="club" data-caption="{{ r.name }} · {{ tr('custom.badge') }}" data-player="/players/{{ r.unique_id }}"><img class="club-pic" src="{{ picture }}&amp;size=96&amp;rev={{ r.thumb_revision }}" width="72" height="96" loading="lazy" alt="{{ tr('player.current_alt', name=r.name) }}"></a>
     {% elif r.image_id %}
-      <a class="club-pic-link" href="/pictures/{{ r.image_id }}" data-lightbox="club" data-caption="{{ r.name }}" data-player="/players/{{ r.unique_id }}"><img class="club-pic" src="/pictures/{{ r.image_id }}?size=96" width="72" height="96" loading="lazy" alt="{{ tr('player.current_alt', name=r.name) }}"></a>
+      <a class="club-pic-link" href="/pictures/{{ r.image_id }}" data-lightbox="club" data-caption="{{ r.name }}" data-player="/players/{{ r.unique_id }}"><img class="club-pic" src="{{ r.rendition.url(r.image_id, 96) if r.rendition else '/pictures/' ~ r.image_id ~ '?size=96' }}" width="72" height="96" loading="lazy" alt="{{ tr('player.current_alt', name=r.name) }}"></a>
     {% else %}
       <span class="club-pic club-pic-none" role="img" title="{{ tr('players.no_picture_yet') }}" aria-label="{{ tr('players.no_picture_yet') }}"><svg viewBox="0 0 40 40" aria-hidden="true" focusable="false"><circle cx="20" cy="15.5" r="7"/><path d="M5 40c1-9 7.2-14.5 15-14.5S34 31 35 40Z"/></svg></span>
     {% endif %}

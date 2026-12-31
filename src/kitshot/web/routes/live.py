@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+import threading
 import time
 from collections.abc import AsyncIterator
+from contextlib import closing
 from typing import Any
 
+from anyio import CancelScope
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.types import Receive, Scope, Send
 
 from kitshot.i18n import Translator
 from kitshot.web import live
@@ -17,9 +22,87 @@ from kitshot.web.dependencies import AppDependencies
 from kitshot.web.messages import side_line
 
 
+def _look(
+    deps: AppDependencies,
+    conn: sqlite3.Connection,
+    view: bool,
+    mode: str | None,
+    club_cache: live.ClubRevisionCache | None = None,
+) -> dict[str, dict[str, Any]]:
+    extra = deps.live_extra() if mode in (None, "status") else None
+    parts = live.snapshot(deps.ctx, conn, extra, mode=mode, view=view, club_cache=club_cache)
+    if mode in ("pictures", "status", "club"):
+        parts[mode]["portrait_instance"] = deps.thumbnail_namespace
+    return parts
+
+
+class ClubStreamReader:
+    """One connection and revision fingerprint, owned by one club SSE request."""
+
+    def __init__(self, deps: AppDependencies) -> None:
+        self.deps = deps
+        self.conn: sqlite3.Connection | None = None
+        self.identity: tuple[int, int] | None = None
+        self.cache = live.ClubRevisionCache()
+        # A cancelled asyncio task can leave its blocking call running. Serialize
+        # close with that call too, and prevent a queued read from reopening.
+        self.lock = threading.Lock()
+        self.closed = False
+
+    def _identity(self) -> tuple[int, int] | None:
+        try:
+            stat = self.deps.ctx.db_path.stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_dev, stat.st_ino
+
+    def read(self) -> dict[str, dict[str, Any]] | None:
+        with self.lock:
+            if self.closed:
+                return None
+            identity = self._identity()
+            if self.conn is None:
+                self.conn = self.deps.connect()
+                self.identity = self._identity()
+                if identity is not None and identity != self.identity:
+                    return None
+            elif self.identity != identity:
+                # End the stream if the database was replaced. Reconnect opens and
+                # validates the new file through the usual dependency.
+                return None
+            conn = self.conn
+            with conn:
+                conn.execute("BEGIN")
+                parts = _look(self.deps, conn, True, "club", self.cache)
+            if self.identity != self._identity():
+                return None
+            return parts
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            if self.conn is not None:
+                self.conn.close()
+                self.conn = None
+
+
+class ClubStreamResponse(StreamingResponse):
+    """Close on completion, disconnect, or send failure (including between yields)."""
+
+    def __init__(self, content: AsyncIterator[str], reader: ClubStreamReader, **kwargs: Any):
+        super().__init__(content, media_type="text/event-stream", **kwargs)
+        self.reader = reader
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await run_in_threadpool(self.reader.close)
+
+
 def create_router(deps: AppDependencies) -> APIRouter:
     router = APIRouter()
-    ctx = deps.ctx
 
     async def _pause(seconds: float) -> None:
         """Wait between looks, but notice at once when the server stops."""
@@ -33,19 +116,10 @@ def create_router(deps: AppDependencies) -> APIRouter:
             data["short"] = side_line(data, t)
 
     def look(view: bool, mode: str | None) -> dict[str, dict[str, Any]]:
-        conn = deps.connect()
-        try:
+        with closing(deps.connect()) as conn, conn:
             if view or mode is not None:
-                conn.execute(
-                    "BEGIN"
-                )  # Identity, sidebar and fragment belong to one committed state.
-            extra = deps.live_extra() if mode in (None, "status") else None
-            parts = live.snapshot(ctx, conn, extra, mode=mode, view=view)
-            if mode in ("pictures", "status"):
-                parts[mode]["portrait_instance"] = deps.thumbnail_namespace
-            return parts
-        finally:
-            conn.close()
+                conn.execute("BEGIN")
+            return _look(deps, conn, view, mode)
 
     @router.get("/events")
     async def events(
@@ -64,6 +138,8 @@ def create_router(deps: AppDependencies) -> APIRouter:
             localize(parts["status"], t)
             return JSONResponse(parts, headers={"Cache-Control": "no-store"})
 
+        club_reader = ClubStreamReader(deps) if mode == "club" else None
+
         async def stream() -> AsyncIterator[str]:
             yield f"retry: {live.RETRY_MS}\n\n"
             sent: dict[str, str] = {}
@@ -74,7 +150,13 @@ def create_router(deps: AppDependencies) -> APIRouter:
                 now = time.monotonic()
                 if now - started >= live.STREAM_SECONDS:
                     return
-                for topic, data in (await run_in_threadpool(look, view, mode)).items():
+                if club_reader is not None:
+                    snapshot = await run_in_threadpool(club_reader.read)
+                    if snapshot is None:
+                        return
+                else:
+                    snapshot = await run_in_threadpool(look, view, mode)
+                for topic, data in snapshot.items():
                     if sent.get(topic) != data["rev"]:
                         sent[topic] = data["rev"]
                         localize(data, t)
@@ -85,10 +167,9 @@ def create_router(deps: AppDependencies) -> APIRouter:
                     last_ping = now
                 await _pause(live.TICK_SECONDS)
 
-        return StreamingResponse(
-            stream(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+        if club_reader is not None:
+            return ClubStreamResponse(stream(), club_reader, headers=headers)
+        return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)
 
     return router

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -28,7 +29,7 @@ from kitshot.pipeline import manual, settings_history
 from kitshot.pipeline.manual import CareerChanged, ManualError
 from kitshot.pipeline.publish import PublishError, publish_active
 from kitshot.runtime.logging import logger
-from kitshot.web import queries
+from kitshot.web import live, queries, thumbnail_identity
 from kitshot.web.actions import run_bulk
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.filters import ClubPageFilter
@@ -185,12 +186,42 @@ def _member_state(member: dict[str, Any], t: Translator) -> tuple[str, str]:
     return "no_picture", t("club.state_no_picture")
 
 
+def _decorate_members(
+    deps: AppDependencies,
+    conn: sqlite3.Connection,
+    rows: list[dict[str, Any]],
+    settings: Settings,
+    t: Translator,
+) -> None:
+    renditions = thumbnail_identity.renditions(
+        deps,
+        conn,
+        (row["image_id"] for row in rows if row["image_id"] and not row["custom_portrait"]),
+        settings.picture.background,
+        settings,
+    )
+    for row in rows:
+        row["state"], row["state_label"] = _member_state(row, t)
+        row["rendition"] = renditions.get(row["image_id"])
+        # Custom portraits use their own digest and endpoint.
+        row["thumb_revision"] = hashlib.sha256(
+            repr((row["custom_digest"], settings.picture.background)).encode()
+        ).hexdigest()[:16]
+
+
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
     router = APIRouter()
     ctx = deps.ctx
     settings_now = deps.settings_now
     Conn = deps.connection
     page = presentation.page
+
+    def committed_career(conn: sqlite3.Connection, expected: Career) -> Career:
+        conn.execute("BEGIN")
+        current = load_career(conn)
+        if current is None or current.id != expected.id:
+            raise CareerChanged()
+        return current
 
     def member_response(
         request: Request,
@@ -211,8 +242,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         uid = member["unique_id"]
         count, visible = club_queries.roster_membership(conn, career.id, filters, uid, ranks)
         counts = _counts(conn, career.id, ranks)
-        state, state_label = _member_state(member, t)
-        member.update(state=state, state_label=state_label)
+        _decorate_members(deps, conn, [member], settings, t)
         photo_status = photo_index.status(conn)
         context = {
             **presentation.texts(request, settings),
@@ -226,8 +256,12 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         }
         render = presentation.templates.get_template
         return {
+            "club_rev": live.club_revision(
+                conn, career, custom_kits.custom_stamp(ctx.db_path.parent), settings.values
+            ),
+            "career_id": career.id,
             "applied": member["applied"],
-            "state": state,
+            "state": member["state"],
             "group": member["group_name"],
             "pin": member["pin"],
             "published": bool(member["published_path"]),
@@ -241,13 +275,17 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
     @router.get("/club", response_class=HTMLResponse)
     def club(request: Request, conn: sqlite3.Connection = Conn) -> Response:
+        conn.execute("BEGIN")
         career = load_career(conn)
         settings = settings_now(conn)
         hide = settings.display.hide_abilities
         f = ClubPageFilter.from_query(request.query_params, hide_abilities=hide)
         sorts = list(club_queries.PLAIN_SORTS if hide else club_queries.SORTS)
         photo_status = photo_index.status(conn)
-        club_name = kit = tabs = summary = None
+        revision = live.club_revision(
+            conn, career, custom_kits.custom_stamp(ctx.db_path.parent), settings.values
+        )
+        club_id = club_name = kit = tabs = summary = None
         rows = []
         if career is not None:
             managed = club_queries.managed_club(conn, career.id)
@@ -259,17 +297,55 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             summary = club_queries.club_summary(conn, career.id, ranks)
             rows = club_queries.club_roster(conn, career.id, f, ranks)
             translator = translator_for(request, settings)
-            for row in rows:
-                row["state"], row["state_label"] = _member_state(row, translator)
-        return page(
+            _decorate_members(deps, conn, rows, settings, translator)
+        here = "/club" + ("?" + request.url.query if request.url.query else "")
+        if request.headers.getlist("accept") == ["application/json"]:
+            headers = {"Cache-Control": "no-store", "Vary": "Accept"}
+            if career is None:
+                return JSONResponse({"career_id": None, "rev": revision}, headers=headers)
+            context = {
+                **presentation.texts(request, settings),
+                "request": request,
+                "career": career,
+                "here": here,
+                "f": f,
+                "photos_known": photo_status is not None and photo_status.coverage_known,
+                "summary": summary,
+            }
+            render = presentation.templates.get_template
+            return JSONResponse(
+                {
+                    "career_id": career.id,
+                    "managed_club_id": club_id,
+                    "club_name": club_name,
+                    "game_date": career.game_date.isoformat() if career.game_date else "",
+                    "portrait_instance": deps.thumbnail_namespace,
+                    "rev": revision,
+                    "tab_counts": _tab_counts_json(tabs),
+                    "summary_counts": _summary_json(summary),
+                    "row_count_label": translator("club.total", count=len(rows)),
+                    "rows": [render("_club_row.html").render(context, r=row) for row in rows],
+                    "old_kit_html": render("_club_old_kit.html").render(context),
+                    "policy": {key: settings.values[key] for key in CLUB_POLICY_KEYS},
+                    "hide_abilities": hide,
+                    "sorts": {key: translator(f"club.sort.{key}") for key in sorts},
+                    "sort": f.sort,
+                },
+                headers=headers,
+            )
+        response = page(
             request,
             "club.html",
             conn,
             career=career,
             settings=settings,
+            club_rev=revision,
+            portrait_instance=deps.thumbnail_namespace,
+            club_refresh=here,
             values=settings.values,
             f=f,
             club_name=club_name,
+            managed_club_id=club_id,
             kit=kit,
             kit_editor=queries.kit_editor(),
             tabs=tabs,
@@ -281,6 +357,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             tier_choices=MY_CLUB_TIER_CHOICES,
             photo_status=photo_status,
         )
+        response.headers.add_vary_header("Accept")
+        return response
 
     async def _answer(
         request: Request,
@@ -334,6 +412,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             )
             if r.skipped:
                 raise ManualError(r.skipped[0][1])
+            career = committed_career(conn, career)
             ranks = queries.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True)
             member = club_queries.club_member(conn, career.id, uid, ranks)
             if mode == "apply":
@@ -404,6 +483,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     raise ManualError(f"unknown action {action!r}")
 
                 if back is not None and len(uids) == 1:
+                    career = committed_career(conn, career)
+                    ranks = queries.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True)
                     if r is not None and r.skipped:
                         raise ManualError(r.skipped[0][1])
                     member = club_queries.club_member(conn, career.id, uids[0], ranks)
@@ -414,6 +495,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                             **member_response(request, conn, career, member, ranks, back, t),
                         }
 
+            if not conn.in_transaction:
+                career = committed_career(conn, career)
+                ranks = queries.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True)
             return 200, {"ok": True, "message": message, **_counts(conn, career.id, ranks)}
 
         return await _answer(request, form, edit)
@@ -470,6 +554,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 message = t("msg.club.policy_saved", summary=sentence(rep) if rep else "").strip()
             else:
                 message = t("msg.settings.nothing")
+            career = committed_career(conn, career)
             return 200, {
                 "ok": True,
                 "changed": outcome.changed,
@@ -478,7 +563,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 **_counts(
                     conn,
                     career.id,
-                    queries.old_kit_ranks(conn, career.id, outcome.settings, my_club=True),
+                    queries.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True),
                 ),
             }
 
@@ -523,6 +608,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 if settings.picture.background == GUNZO:
                     mark_pictures_changed(conn, career.id)
                 logger.info("My Club kit for club %s: %s", club_id, action)
+            career = committed_career(conn, career)
             return 200, {
                 "ok": True,
                 "changed": False,  # nothing is queued, so the worker need not wake
