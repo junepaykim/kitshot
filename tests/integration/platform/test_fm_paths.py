@@ -677,7 +677,7 @@ def test_xbox_custom_library_hint(monkeypatch: pytest.MonkeyPatch) -> None:
         return b"RGBX\0\0\0\0" + "CustomLibrary\0".encode("utf-16-le")
 
     monkeypatch.setattr(fm_paths.RealDisk, "read_bytes", read_bytes)
-    install = Path("/mnt/f/CustomLibrary/Football Manager 27/Content")
+    install = PurePosixPath("/mnt/f/CustomLibrary/Football Manager 27/Content")
     assert fm_paths.inspect_xbox_cloud(None, fm_install_dir=install) == fm_paths.XboxCloudStatus(
         True, False, ()
     )

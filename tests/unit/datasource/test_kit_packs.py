@@ -16,7 +16,7 @@ def _config(folder: Path, *records: tuple[str, str], mtime: int = 10) -> Path:
     xml = folder / "config.xml"
     rows = "".join(f'<record from="{source}" to="{target}"/>' for source, target in records)
     xml.write_text(f'<record><list id="maps">{rows}</list></record>', encoding="utf-8")
-    os.utime(xml, ns=(mtime, mtime))
+    os.utime(xml, times=(mtime, mtime))  # Seconds keep distinct stamps on Windows.
     return xml
 
 
