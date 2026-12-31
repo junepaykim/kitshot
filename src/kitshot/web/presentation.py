@@ -304,8 +304,13 @@ class Presentation:
                 html = opening + separator + notice + content
             else:
                 html = notice + html
-            return Response(html, media_type="text/html")
-        return self.templates.TemplateResponse(request, name, {**texts, **context})
+            response = Response(html, media_type="text/html")
+        else:
+            response = self.templates.TemplateResponse(request, name, {**texts, **context})
+        if name == "_gallery.html":
+            career = context["career"]
+            response.headers["X-View-Career"] = str(career.id) if career else ""
+        return response
 
     def update_parts(
         self, request: Request, conn: sqlite3.Connection, *, here: str

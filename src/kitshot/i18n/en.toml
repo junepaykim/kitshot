@@ -62,6 +62,10 @@ failed = "Check failed"
 checked = "Checked {when}"
 reveal = "Show the update again"
 
+[live]
+read_failed = "Could not refresh this view. Try again to see the latest changes."
+retry = "Retry refresh"
+
 [common]
 close = "Close"
 unknown = "unknown"

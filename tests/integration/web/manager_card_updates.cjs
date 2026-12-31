@@ -114,6 +114,7 @@ function workspace({ initialActions } = {}) {
       clocks() {}, localTimes() {}, failText: () => "Request failed",
       fetch(path, options) {
         return new Promise((resolve) => requests.push({ path, options,
+          fail(status) { resolve({ ok: false, status }); },
           reply(data) { resolve({ ok: true, text: async () => data.card_html,
             headers: { get: () => data.manager_rev } }); },
         }));
@@ -275,6 +276,48 @@ if (require.main === module) (async () => {
   await flush(); r.event("different");
   assert.deepEqual(r.hooks(), [2, 2]);
   assert.equal(r.requests.length, 2);
+
+  // A committed action supersedes an older failed read and owns its one POST.
+  const recovering = workspace();
+  recovering.studio.fields.appearance_prompt.value = "unsaved studio edit";
+  recovering.studio.fields.appearance_prompt.send("input");
+  recovering.event("missed");
+  recovering.requests[0].fail(503);
+  await flush();
+  recovering.submit();
+  recovering.event("committed");
+  recovering.posts[0].reply(recovering.card("committed"));
+  await flush();
+  recovering.studio.timers();
+  await flush();
+  assert.equal(recovering.revision(), "committed");
+  assert.equal(recovering.studio.fields.appearance_prompt.value, "unsaved studio edit");
+  assert.deepEqual([recovering.requests.length, recovering.posts.length, ...recovering.hooks()], [1, 1, 1, 1]);
+
+  // An explicit refresh deferred by an action survives even when the action
+  // returned a valid card, and a failed follow-up GET never repeats that action.
+  recovering.submit("unlock");
+  recovering.doc.send("live:refresh");
+  recovering.posts[1].reply(recovering.card("action"));
+  await flush();
+  assert.equal(recovering.requests.length, 2);
+  recovering.requests[1].fail(503);
+  await flush();
+  recovering.studio.timers();
+  assert.equal(recovering.requests.length, 3);
+  recovering.requests[2].reply(recovering.card("latest"));
+  await flush();
+  assert.equal(recovering.revision(), "latest");
+  assert.equal(recovering.posts.length, 2);
+  assert.equal(recovering.studio.fields.appearance_prompt.value, "unsaved studio edit");
+
+  const matchingRead = workspace();
+  matchingRead.event("older");
+  matchingRead.event("newer");
+  matchingRead.requests[0].reply(matchingRead.card("newer"));
+  await flush();
+  assert.equal(matchingRead.revision(), "newer");
+  assert.deepEqual([matchingRead.requests.length, ...matchingRead.hooks()], [1, 1, 1]);
 
   // The browser cannot infer commit order from the POST completion order.
   const parallel = workspace();

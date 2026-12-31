@@ -191,6 +191,7 @@ def test_edits_between_render_and_subscribe_are_not_lost(career, config_file):
             return client.get("/events", params={"mode": mode, "once": 1, "view": 1}).json()
 
         gallery = render("/gallery")
+        assert client.get("/gallery/part").headers["X-View-Career"] == "1"
         manager = render("/manager")
         with db.transaction(writer):
             writer.execute("UPDATE jobs SET status='done' WHERE unique_id=3401")
@@ -212,7 +213,9 @@ def test_edits_between_render_and_subscribe_are_not_lost(career, config_file):
         assert read("pictures")["pictures"]["rev"] != gallery
         prior = read("sidebar")["status"]["career"]
         run_sync(writer, snapshot(career="new"), settings, save_file="other.fm")
-        assert read("log")["status"]["career"] != prior
+        switched = read("log")["status"]["career"]
+        assert switched != prior
+        assert client.get("/gallery/part").headers["X-View-Career"] == str(switched)
 
 
 def test_fast_card_probe_completion_reaches_legacy_and_scoped_dashboard(config_file, monkeypatch):
@@ -239,4 +242,13 @@ def test_fast_card_probe_completion_reaches_legacy_and_scoped_dashboard(config_f
 def test_browser_subscription_modes_and_reconciliation():
     run_quiet(
         ["node", str(TESTS / "integration/web/live_topics.cjs")], cwd=ROOT, check=True, timeout=30
+    )
+
+
+def test_manager_card_updates_and_read_recovery():
+    run_quiet(
+        ["node", str(TESTS / "integration/web/manager_card_updates.cjs")],
+        cwd=ROOT,
+        check=True,
+        timeout=30,
     )

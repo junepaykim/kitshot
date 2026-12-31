@@ -62,6 +62,10 @@
 {% endif %}
 {% if msg %}<div class="flash ok" role="status">{{ msg }}</div>{% endif %}
 {% if err %}<div class="flash bad" role="alert">{{ err }}</div>{% endif %}
+<div class="live-error" data-live-error hidden>
+  <span role="alert">{{ t("live.read_failed") }}</span>
+  <button type="button">{{ t("live.retry") }}</button>
+</div>
 {% block content %}{% endblock %}
 </main>
 </div>

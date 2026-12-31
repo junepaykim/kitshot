@@ -171,9 +171,10 @@ main { padding: 16px 20px 48px; min-width: 0; max-width: 1500px; }
                 gap: 8px; margin-left: auto; }
 .page-actions form { margin: 0; }
 
-.flash { padding: 8px 12px; border-radius: 6px; margin-bottom: 12px; }
+.flash, .live-error { padding: 8px 12px; border-radius: 6px; margin-bottom: 12px; }
 .flash.ok { background: var(--okbg); color: var(--ok); }
-.flash.bad { background: var(--badbg); color: var(--bad); }
+.flash.bad, .live-error { background: var(--badbg); color: var(--bad); }
+.live-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px;
          margin-bottom: 14px; }
