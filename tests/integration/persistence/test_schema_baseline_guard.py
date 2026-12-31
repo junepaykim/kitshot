@@ -4,9 +4,10 @@ import json
 import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 from fixtures.db import bridge
@@ -357,6 +358,76 @@ def test_refusal_preserves_initialized_version_zero_without_tables(tmp_path, jou
         with pytest.raises(db.UnsupportedSchemaError, match="unversioned database is not empty"):
             db.migrate(writer)
         assert _database_files(path) == before
+
+
+def test_preflight_reader_allows_last_connection_to_remove_wal(tmp_path):
+    path = tmp_path / "closing.db"
+    wal = Path(f"{path}-wal")
+    # Close the SQLite writer before releasing the preflight reader.
+    with ExitStack() as reader, closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute(f"PRAGMA user_version={EXPECTED_USER_VERSION}")
+        reader.enter_context(db.open_shared_read(wal))
+    assert not wal.exists()
+
+
+def test_transient_windows_denial_cannot_hide_newer_wal_schema(tmp_path, monkeypatch):
+    path = tmp_path / "denied.db"
+    real_open = db.open_shared_read
+    attempts = iter([5, "commit", 32, 33])
+    elapsed = []
+    committed = {}
+
+    def interrupted(wal):
+        match next(attempts, None):
+            case "commit":
+                # Another writer changes the snapshot. Its work takes longer than
+                # the denial limit, but leaves time on the overall busy timeout.
+                writer.execute(f"PRAGMA user_version={EXPECTED_USER_VERSION + 1}")
+                committed.update(_database_files(path))
+                elapsed.append(0.3)
+            case int(code):
+                error = PermissionError(13, "denied", str(wal))
+                error.winerror = code
+                raise error
+        return real_open(wal)
+
+    with closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        writer.execute(f"PRAGMA user_version={EXPECTED_USER_VERSION}")
+        writer.execute("PRAGMA journal_mode=WAL")
+        monkeypatch.setattr(db, "open_shared_read", interrupted)
+        monkeypatch.setattr(
+            db, "time", SimpleNamespace(monotonic=lambda: sum(elapsed), sleep=elapsed.append)
+        )
+        with pytest.raises(db.UnsupportedSchemaError, match="newer"):
+            db.validate_schema(path)
+        assert next(attempts, None) is None
+        assert _database_files(path) == committed
+
+
+@pytest.mark.parametrize(
+    "timeout_ms,winerror,wait", [(0, 5, 0), (12, 32, 0.012), (60000, 5, 0.25), (5000, None, 0)]
+)
+def test_denied_wal_preserves_error_and_bounds_wait(
+    tmp_path, monkeypatch, timeout_ms, winerror, wait
+):
+    path = tmp_path / "access.db"
+    denied = PermissionError(13, "denied", f"{path.resolve()}-wal")
+    if winerror is not None:
+        denied.winerror = winerror
+    sleeps = []
+
+    def blocked(wal):
+        raise denied
+
+    monkeypatch.setattr(db, "open_shared_read", blocked)
+    monkeypatch.setattr(
+        db, "time", SimpleNamespace(monotonic=lambda: sum(sleeps), sleep=sleeps.append)
+    )
+    with pytest.raises(PermissionError) as caught:
+        db.validate_schema(path, busy_timeout_ms=timeout_ms)
+    assert caught.value is denied
+    assert sum(sleeps) == pytest.approx(wait)
 
 
 def test_connect_reads_version_committed_in_wal(tmp_path: Path) -> None:

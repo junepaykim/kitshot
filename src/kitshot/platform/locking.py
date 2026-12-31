@@ -1,4 +1,4 @@
-"""Exclusive file locks for the worker and publisher, on Linux and Windows."""
+"""File sharing and locking on Linux and Windows."""
 
 from __future__ import annotations
 
@@ -8,10 +8,38 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO
 
 
 class LockBusy(RuntimeError):
     """Another process or thread holds the file lock."""
+
+
+def open_shared_read(path: Path) -> BinaryIO:
+    """Read a snapshot without blocking deletion or replacement by the file's owner."""
+    if os.name != "nt":
+        return path.open("rb")
+
+    import _winapi
+    import msvcrt
+
+    def opener(name: str, _flags: int) -> int:
+        # The CRT's normal open omits FILE_SHARE_DELETE. Keep read/write sharing too.
+        share = 0x1 | 0x2 | 0x4
+        try:
+            handle = _winapi.CreateFile(
+                name, _winapi.GENERIC_READ, share, 0, _winapi.OPEN_EXISTING, 0, 0
+            )
+        except OSError as exc:
+            exc.filename = name
+            raise
+        try:
+            return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except BaseException:
+            _winapi.CloseHandle(handle)
+            raise
+
+    return open(path, "rb", opener=opener)
 
 
 @contextmanager

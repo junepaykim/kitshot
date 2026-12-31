@@ -22,7 +22,7 @@ from kitshot.persistence.publication import mark_pending
 from kitshot.persistence.schema_v43 import CREATE_SCHEMA, CREATE_VERSION
 from kitshot.persistence.transactions import transaction
 from kitshot.platform.fm_paths import require_outside_fm
-from kitshot.platform.locking import file_lock
+from kitshot.platform.locking import file_lock, open_shared_read
 
 MIN_SUPPORTED_VERSION = 40
 LATEST_VERSION = 43
@@ -513,7 +513,7 @@ def _wal_page_one(path: Path) -> bytes | None:
     untouched, including when SQLite would have to reconstruct missing SHM.
     """
     try:
-        stream = path.open("rb")
+        stream = open_shared_read(path)
     except FileNotFoundError:
         return None
     with stream:
@@ -573,38 +573,63 @@ def _immutable_uri(path: PurePath) -> str:
     return sqlite_file_uri(path, "mode=ro&immutable=1")
 
 
+def _stable_version(resolved: Path, wal: Path) -> int | None:
+    """Return None if either file changed while classifying this snapshot."""
+    before = _file_signature(resolved), _file_signature(wal)
+    try:
+        page = _wal_page_one(wal)
+        if page is not None:
+            if page[:16] != b"SQLite format 3\x00":
+                raise sqlite3.DatabaseError("invalid database header in WAL")
+            version = int.from_bytes(page[60:64], "big", signed=True)
+            _check_version(version)
+            # A committed page one belongs to an existing version-zero file,
+            # even when sqlite_schema itself contains no objects.
+            if version == 0:
+                raise UnsupportedSchemaError("unversioned database is not empty")
+        elif before[0] is None:
+            version = 0
+        else:
+            # SQLite owns the main-file descriptor, so its VFS can preserve
+            # other SQLite connections' process locks. Immutable reads avoid
+            # creating or changing WAL/SHM even on the final close.
+            with closing(sqlite3.connect(_immutable_uri(resolved), uri=True)) as probe:
+                version = _supported_version(probe)
+    except (RuntimeError, sqlite3.Error):
+        if before == (_file_signature(resolved), _file_signature(wal)):
+            raise
+    else:
+        if before == (_file_signature(resolved), _file_signature(wal)):
+            return version
+    return None
+
+
 def _preflight(path: Path, busy_timeout_ms: int) -> int:
     """Classify a stable main/WAL snapshot without touching the live journals."""
     resolved = path.resolve()
     wal = Path(f"{resolved}-wal")
     deadline = time.monotonic() + max(0, busy_timeout_ms) / 1000
+    denial_deadline = None
     while True:
-        before = _file_signature(resolved), _file_signature(wal)
         try:
-            page = _wal_page_one(wal)
-            if page is not None:
-                if page[:16] != b"SQLite format 3\x00":
-                    raise sqlite3.DatabaseError("invalid database header in WAL")
-                version = int.from_bytes(page[60:64], "big", signed=True)
-                _check_version(version)
-                # A committed page one belongs to an existing version-zero file,
-                # even when sqlite_schema itself contains no objects.
-                if version == 0:
-                    raise UnsupportedSchemaError("unversioned database is not empty")
-            elif before[0] is None:
-                version = 0
-            else:
-                # SQLite owns the main-file descriptor, so its VFS can preserve
-                # other SQLite connections' process locks. Immutable reads avoid
-                # creating or changing WAL/SHM even on the final close.
-                with closing(sqlite3.connect(_immutable_uri(resolved), uri=True)) as probe:
-                    version = _supported_version(probe)
-        except (RuntimeError, sqlite3.Error):
-            if before == (_file_signature(resolved), _file_signature(wal)):
+            version = _stable_version(resolved, wal)
+        except PermissionError as exc:
+            # On Windows the last close can delete the WAL between stat and open.
+            # A denied WAL may contain the only version stamp. Retry the whole pair
+            # even if stat still sees the file, but don't wait 60s on a real denial.
+            if exc.filename != str(wal) or getattr(exc, "winerror", None) not in (5, 32, 33):
                 raise
-        else:
-            if before == (_file_signature(resolved), _file_signature(wal)):
-                return version
+            now = time.monotonic()
+            if denial_deadline is None:
+                denial_deadline = min(deadline, now + 0.25)
+            if now >= denial_deadline:
+                raise
+            time.sleep(min(0.005, denial_deadline - now))
+            continue
+        if version is not None:
+            return version
+        # A readable but changing snapshot ends this episode of access denial.
+        denial_deadline = None
         if time.monotonic() >= deadline:
             raise sqlite3.OperationalError("database changed during schema preflight")
         time.sleep(0.005)
