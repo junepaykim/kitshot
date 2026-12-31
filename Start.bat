@@ -99,8 +99,11 @@ rem Start.bat (from its first line), which sets up the new version's libraries a
 rem Explicit overrides and saved choices keep using the normal setup path.
 if defined GPU_SWITCH goto find_uv
 if exist "%ROOT%data\gpu-backend.txt" goto find_uv
+call :log "Starting Radeon detector"
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%ROOT%src\kitshot\setup\detect-radeon.ps1" -DataDir "%ROOT%data" 2>nul
-if "%ERRORLEVEL%"=="3" goto pause_and_fail
+set "CODE=%ERRORLEVEL%"
+call :log "Radeon detector: exit %CODE%"
+if "%CODE%"=="3" goto pause_and_fail
 
 rem --- 2. uv --------------------------------------------------------------------------------
 :find_uv
