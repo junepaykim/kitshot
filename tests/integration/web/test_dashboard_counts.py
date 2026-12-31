@@ -123,6 +123,16 @@ def compare_dashboard(client, reader, career, monkeypatch, *, review=0):
             assert ("/players?role=agents&amp;group=grouped" in response.text) == bool(
                 expected["agents"] or expected["intermediaries"]
             )
+            photo = response.context["photo_status"]
+            if photo and photo.coverage_known:
+                link = "/players?origin=existing&amp;role=players&amp;photo=none"
+                row = response.text.split("No photo</th>", 1)[1].split("</tr>", 1)[0]
+                assert link in row
+                if response.context["settings"].no_photo.enabled:
+                    assert f"{expected['without_photo_picked']:,} of them in a group" in row
+                else:
+                    assert "Off in Settings (" in row
+                    assert "of them in a group" not in row
         assert (
             response.context["career"].id if career is not None else response.context["career"]
         ) == career

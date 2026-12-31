@@ -291,7 +291,7 @@ def test_palette_segments_keep_per_mode_help_and_align_the_default(
     if level == "advanced":
         assert re.search(r'</span>\s*</span>\s*<span class="field-note">', row[0])
         default = Translator(lang)("settings.default", value=labels[0])
-        assert f'<span class="muted small">{default}</span>' in row[0]
+        assert f'<span class="muted small" data-default-note hidden>{default}</span>' in row[0]
         assert 'class="reset-one" data-use-default' in row[0]
     assert help_text in row[0]
     assert f'id="palette-note">{note}</p>' in panel

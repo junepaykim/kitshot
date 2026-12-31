@@ -17,7 +17,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
     querySelector() { return { value: "token" }; },
     querySelectorAll(selector) {
       if (selector === "[data-key]") {
-        return [mode, cutoff, theme, ...seg, ...palette, ...realism, ...scope, candidates, ...roleInputs];
+        return [mode, cutoff, theme, ...seg, ...palette, ...realism, ...scope, candidates, photo, ...roleInputs];
       }
       if (selector === "[data-min-scope]") return scopeFields;
       if (selector === "[data-step-of]") return [minus, plus];
@@ -29,11 +29,13 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
   const fields = [];
   function fieldBox(first, fold = null) {
     const fieldError = {};
+    const indicators = ["data-dot", "data-use-default", "data-default-note"].map(attr => ({ attr, hidden: true }));
     const box = {
+      indicators,
       changed: false,
       fieldError,
       classList: { toggle(name, on) { if (name === "changed") box.changed = on; } },
-      querySelectorAll: () => [],
+      querySelectorAll: (s) => indicators.filter(x => s.includes("[" + x.attr + "]")),
       querySelector: (s) => (s === "[data-key]" ? first() : s === "[data-error]" ? fieldError : {}),
       closest: (s) => (s === "details" ? fold : null),
     };
@@ -53,6 +55,16 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
       },
     };
   }
+  const photoField = fieldBox(() => photo);
+  const photo = input("no_photo.enabled", "on", false, photoField);
+  photo.type = "checkbox";
+  photo.checked = false;
+  photo.dataset = { default: "off" };
+  const photoReset = { closest: (s) => s === "[data-use-default]" ? photoReset : s === "[data-field]" ? photoField : null };
+  const togglePhoto = (checked) => {
+    photo.checked = checked;
+    for (const fn of listeners) fn({ target: photo });
+  };
   const mode = input("cutoffs.mode", "auto");
   const cutoff = input("cutoffs.everywhere.a_ca", "165");
   const preset = input("preset.quality", "medium", true);
@@ -240,6 +252,7 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
     vm.runInContext(fs.readFileSync(scriptPath, "utf8"), context, { filename: scriptPath });
   }
   return {
+    photo, photoField, togglePhoto, resetPhoto: () => click(photoReset),
     mode, cutoff, preset, theme, requests, status, scopeFields, chooseScope, choosePalette, chooseRealism,
     numbers, history, reloads: () => reloads,
     pickModel: (value) => choose(playerModel, value),
@@ -772,6 +785,22 @@ async function main() {
   s.requests[2].reply({ fields: { "personality.weight": { value: 2, text: "2", changed: false } } });
   await tick();
   assert.equal(s.legend.hidden, true);
+
+  const toggles = page();
+  toggles.togglePhoto(true);
+  assert.deepEqual(toggles.requests[0].values, { "no_photo.enabled": "on" });
+  toggles.requests[0].reply({ fields: { "no_photo.enabled": { value: true, changed: true } } });
+  await tick();
+  assert.equal(toggles.photo.checked, true);
+  assert.equal(toggles.photoField.changed, true);
+  assert(toggles.photoField.indicators.every(x => !x.hidden));
+  toggles.resetPhoto();
+  assert.deepEqual(toggles.requests[1].values, { "no_photo.enabled": "" });
+  toggles.requests[1].reply({ fields: { "no_photo.enabled": { value: false, changed: false } } });
+  await tick();
+  assert.equal(toggles.photo.checked, false);
+  assert.equal(toggles.photoField.changed, false);
+  assert(toggles.photoField.indicators.every(x => x.hidden));
 
   const custom = page({ personality: "3" });
   assert.deepEqual(custom.seg.map((r) => r.value), ["0", "1", "2", "4", "3"]);

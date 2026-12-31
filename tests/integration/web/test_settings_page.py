@@ -175,3 +175,29 @@ def test_only_mounted_system_gets_updated_storage(config_file: Path, tmp_path: P
         calls.clear()
         d = autosave(c, headers=headers, **{"staff.enabled": ""})
         assert d["ok"] and "storage" not in d["parts"] and not calls
+
+
+def test_existing_photo_switches_share_one_card(client: TestClient) -> None:
+    keys = ("no_photo.enabled", "facepacks.ignore_at_my_club", "facepacks.ignore_everywhere")
+    paths = ("/settings/advanced", "/settings/advanced/panels/targets")
+    for changed in (False, True):
+        if changed:
+            saved = autosave(client, **dict.fromkeys(keys, "on"))
+            assert saved["ok"] and all(saved["fields"][key]["changed"] for key in keys)
+        for path in paths:
+            page = client.get(path).text
+            card = page.split('<fieldset id="section-existing_photos">', 1)[1].split(
+                "</fieldset>", 1
+            )[0]
+            assert "<legend>Existing photos and facepacks</legend>" in card
+            assert card.count("field-bool") == 3
+            for key in keys:
+                assert f'<input type="hidden" name="{key}" value="off">' in card
+                assert f'<input type="checkbox" name="{key}" data-key' in card
+            assert card.count("data-default-note") == 3
+            assert card.count("data-default-note hidden") == (0 if changed else 3)
+            assert card.count("data-use-default") == 3
+            assert card.count("data-error") == 3
+            assert "can be picked automatically using the same ability cutoffs as newgens" in card
+            assert 'id="section-no_photo"' not in page
+            assert 'id="section-facepacks"' not in page

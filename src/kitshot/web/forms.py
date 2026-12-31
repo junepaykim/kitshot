@@ -51,14 +51,14 @@ from kitshot.web.messages import band_name
 # ends with the FM27 database IDs (Phase 17k).
 SECTION_ORDER = (
     "eligibility", "cutoffs", "style", "picture", "groups", "render", "reference", "age",
-    "my_club", "body", "personality", "staff", "media", "no_photo", "facepacks", "display",
+    "my_club", "body", "personality", "staff", "media", "existing_photos", "display",
     "schedule",
     "updates", "database_ids",
 )  # fmt: skip
 TABS: dict[str, tuple[str, ...]] = {
     "cutoffs": ("eligibility", "cutoffs"),
     "quality": ("groups", "picture", "render", "style", "reference"),
-    "targets": ("staff", "media", "no_photo", "facepacks"),
+    "targets": ("staff", "media", "existing_photos"),
     "appearance": ("age", "my_club", "body", "personality"),
     "system": ("display", "schedule", "updates", "database_ids"),
 }  # fmt: skip
@@ -67,6 +67,9 @@ who is picked; how pictures are drawn; who else gets one; how people look (Appea
 Phase 17l); how Kitshot runs. Who counts ("eligibility") opens Cutoffs (Phase 17k)."""
 KEY_SECTIONS: dict[str, str] = {
     "outfits.seasonal": "staff",
+    "no_photo.enabled": "existing_photos",
+    "facepacks.ignore_at_my_club": "existing_photos",
+    "facepacks.ignore_everywhere": "existing_photos",
     "eligibility.football": "cutoffs",
     "eligibility.loaned_out_at_my_club": "cutoffs.my_club",
     "notifications.new_pictures": "schedule",
@@ -75,10 +78,12 @@ KEY_SECTIONS: dict[str, str] = {
 }
 """Settings shown in another section than their key's, and so maybe in another tab (Phase 17k):
 the football choice beside the automatic range (user, 2026-11-29), loaned-out players beside "Players I loaned out", the notification with Running, and the two
-FM27 database IDs in one folded card at the bottom of System. Only where a setting is shown:
-its key, its history line and its label stay."""
+FM27 database IDs in one folded card at the bottom of System, and existing-photo policies
+in one Targets card. Only where a setting is shown: its key and its history line stay."""
 TAB_ANCHORS = {
     "ages": "appearance",
+    "no_photo": "targets",
+    "facepacks": "targets",
     "about": "system",
     "portrait-plugin": "system",
     "portrait-storage": "system",

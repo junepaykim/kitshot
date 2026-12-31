@@ -267,7 +267,7 @@ reload = "New pictures show in FM27 after Settings → Reload Skin."
 
 [dash.sync]
 active = "Active pack: <strong>{name}</strong> (newest save)"
-others = "Other careers: {names}"
+others = "Other careers ({count:,})"
 recovered = "Recovered the active career's FM27 pack."
 title = "Last sync"
 save = "Save"
@@ -315,7 +315,7 @@ pictures = "Pictures"
 pictures_value = "<a href=\"/players?picture=yes\">{current:,}</a> ({published:,} in FM27)"
 no_photo = "No photo"
 no_photo_value = "<a href=\"/players?origin=existing&amp;role=players&amp;photo=none\">{count:,}</a> pre-existing players, {picked:,} of them in a group"
-off_in_settings = "(off in Settings)"
+off_in_settings = "Off in Settings (<a href=\"/players?origin=existing&amp;role=players&amp;photo=none\">{count:,}</a> pre-existing players)"
 photos_unknown = "Unknown until the photo scan finishes successfully"
 no_career = "No career yet. Sync a save to begin."
 
@@ -891,6 +891,7 @@ figure = "No person found against the background"
 head = "Head too low ({share} down)"
 
 [settings]
+existing_photo_pick = "Pick existing players without a photo by the same cuts as newgens"
 all_sections = "Show all settings"
 panel_failed = "This settings section could not be loaded."
 panel_retry = "Try again"
@@ -1073,6 +1074,7 @@ staff = "My club's staff"
 media = "Media and agents"
 no_photo = "Pre-existing players without a photo"
 facepacks = "Facepacks"
+existing_photos = "Existing photos and facepacks"
 eligibility = "Who counts"
 newgen = "Newgens"
 age = "Age looks"
@@ -1104,7 +1106,6 @@ style = "Z-Image-Turbo is slower than RealVisXL and does not support reference-f
 
 [settings.tip]
 media = "Regular journalists at my club get {a} portraits. Other press-conference journalists covering my club's country and my press officers get {b} portraits. Eligible super-agents and top intermediaries get one {a} portrait. Other agents and intermediaries relevant to my club get one {b} portrait."
-no_photo = "When enabled, existing players at other clubs with neither a built-in FM27 photo nor a facepack photo can be picked automatically using the same ability cutoffs as newgens. When disabled, they are not drawn automatically and keep FM27's silhouette; only players you request are drawn."
 cutoffs = "Players at other clubs are picked by their share of a league: top 12% means the best 12% of its newgens and players without a photo, by CA or PA. Shares are measured again at every sync, so they follow promotion and relegation. Manual sets my league's cuts as numbers instead. - switches a cell off."
 cutoffs_my_club = "Set each part of my club to a group, or Manual only (-) to draw only hand-picked players. Youth teams and players I loaned out reach {a} by my league's or the global {a} cut unless set to Manual only (-)."
 age = "The age each look starts at; it lasts until the next one used. An empty cell is a look the column does not use. The grey words are what the picture is drawn with."
@@ -1113,6 +1114,7 @@ reference = "When a picture is drawn again (a new kit, an older look, a new pict
 style = "Style, framing and gender changes apply to newly drawn portraits."
 
 [settings.field_tip]
+no_photo_enabled = "When enabled, existing players at other clubs with neither a built-in FM27 photo nor a facepack photo can be picked automatically using the same ability cutoffs as newgens. When disabled, they are not drawn automatically and keep FM27's silhouette; only players you request are drawn."
 journalists = "Draw regular journalists at my club and press-conference journalists covering my club's country."
 agents = "Draw relevant agents and intermediaries once, based on their clients or regional reach. Other in-scope people can be drawn manually. Turning this off cancels queued automatic portraits and keeps existing pictures."
 journalist_model = "This model also draws player agents and intermediaries."

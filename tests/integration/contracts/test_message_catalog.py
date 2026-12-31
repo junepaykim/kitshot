@@ -515,3 +515,14 @@ def test_save_problem_and_watcher_placeholders(lang: str) -> None:
     }
     for key, wanted in expected.items():
         assert all(fields(text) == wanted for text in texts[key]), key
+
+
+@pytest.mark.parametrize(
+    "lang,summary", [("en", "Other careers (1,234)"), ("ko", "다른 커리어 1,234개")]
+)
+def test_dashboard_disclosure_and_disabled_photo_count_format(lang: str, summary: str) -> None:
+    t = Translator(lang)
+    assert t("dash.sync.others", count=1234) == summary
+    disabled = t("dash.counts.off_in_settings", count=1234)
+    assert "1,234" in disabled
+    assert "/players?origin=existing&amp;role=players&amp;photo=none" in disabled

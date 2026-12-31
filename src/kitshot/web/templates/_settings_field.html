@@ -65,7 +65,7 @@
   {% endif %}
 {% endmacro %}
 
-{# The grid's third column (Phase 17j): the default, quiet, and ↺ to put it back once changed. #}
+{# A changed field shows its default and ↺. Keep validation feedback independent of changes. #}
 {# The Basic page (`compact`, FEAT-018) keeps only the error: the dot says a field is changed and
    the bar's Undo and Reset all put it back. #}
 {% macro note(fd, errors, off=False, compact=False) -%}
@@ -73,13 +73,14 @@
   <span class="bad small" data-error>{% if fd.key in errors %} · {{ errors[fd.key] }}{% endif %}</span>
   {%- else %}
   <span class="field-note">
-    <span class="muted small">{{ t("settings.default", value=fd.default_text) }}</span>
+    <span class="muted small" data-default-note{{ " hidden" if not fd.changed }}>{{ t("settings.default", value=fd.default_text) }}</span>
     <button type="button" class="reset-one" data-use-default title="{{ tr('settings.use_default') }}" aria-label="{{ tr('settings.use_default') }}" {{ "hidden" if not fd.changed }}{{ " disabled" if off }}>↺</button>
     <span class="bad small" data-error>{% if fd.key in errors %} · {{ errors[fd.key] }}{% endif %}</span></span>
   {%- endif %}
 {%- endmacro %}
 
-{# Label | control | default and ↺, on one grid in every card (Phase 17j). A row with several
+{# Label | control | default and ↺ (Phase 17j). Boolean rows put the note with the switch
+   in the right column. A row with several
    controls (tick boxes, buttons, a stepper) is a div: a label would pass a click on its name
    to the first of them. The group tick boxes take the control and default columns, on one line
    with their default (Phase 17k), and so do the automatic range's buttons, wider than the
@@ -88,17 +89,18 @@
   {%- if min_scope %} data-min-scope="{{ min_scope }}"{% if unavailable %} data-unavailable{% endif %}{% endif -%}
 {%- endmacro %}
 
-{% macro field(fd, errors, off=False, min_scope=None, compact=False, as_select=False) %}
+{% macro field(fd, errors, off=False, min_scope=None, compact=False, as_select=False, label=None, help_key=None) %}
   {% set unavailable = off %}
   {% set off = off or (min_scope and values["cutoffs.scope"] not in (min_scope, "all")) %}
   {% set box = "div" if fd.kind == "groups" or (fd.control in ("segmented", "stepper") and not as_select) else "label" %}
   {% set wide = fd.kind == "groups" or fd.key == "cutoffs.scope" %}
   {% set name = fd.key.rsplit(".", 1)[-1] %}
-  <{{ box }} class="field {{ 'changed' if fd.changed }} {{ 'error' if fd.key in errors }} {{ 'off' if off }}{{ ' wide' if wide }}" data-field{{ scope_attrs(min_scope, unavailable) }}>
-    {% set field_tip = "settings.field_tip." ~ name %}
-    <span class="name">{% if fd.label_key %}{{ t(fd.label_key, **fd.label_values) }}{% else %}{{ fd.label }}{% endif %}{% if tr.has(field_tip) %} {{ tip(t(field_tip)) }}{% endif %} <span class="dot" data-dot title="{{ t('settings.default', value=fd.default_text) }}" {{ "hidden" if not fd.changed }}></span></span>
-    <span class="control">{{ input(fd, off=off, compact=compact, as_select=as_select) }}{% if wide %}{{ note(fd, errors, off, compact) }}{% endif %}</span>
-    {% if not wide %}{{ note(fd, errors, off, compact) }}{% endif %}
+  {% set toggle = fd.kind == "bool" and not compact %}
+  <{{ box }} class="field {{ 'changed' if fd.changed }} {{ 'error' if fd.key in errors }} {{ 'off' if off }}{{ ' wide' if wide }}{{ ' field-bool' if toggle }}" data-field{{ scope_attrs(min_scope, unavailable) }}>
+    {% set field_tip = help_key or ("settings.field_tip." ~ name) %}
+    <span class="name">{% if label %}{{ label }}{% elif fd.label_key %}{{ t(fd.label_key, **fd.label_values) }}{% else %}{{ fd.label }}{% endif %}{% if tr.has(field_tip) %} {{ tip(t(field_tip)) }}{% endif %} <span class="dot" data-dot title="{{ t('settings.default', value=fd.default_text) }}" {{ "hidden" if not fd.changed }}></span></span>
+    <span class="control">{{ input(fd, label=(label or fd.label) if toggle else none, off=off, compact=compact, as_select=as_select) }}{% if wide or toggle %}{{ note(fd, errors, off, compact) }}{% endif %}</span>
+    {% if not wide and not toggle %}{{ note(fd, errors, off, compact) }}{% endif %}
     {% if tr.has("settings.hint." ~ name) %}<span class="field-hint muted small">{{ t("settings.hint." ~ name) }}</span>{% endif %}
   </{{ box }}>
 {% endmacro %}

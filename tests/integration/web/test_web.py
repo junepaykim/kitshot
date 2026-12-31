@@ -1179,6 +1179,18 @@ def test_photos_on_the_players_pages_and_the_dashboard(env: Env) -> None:
 
     status = env.client.get("/status").text
     assert "1 of them in a group" in status
+    assert 'href="/players?origin=existing&amp;role=players&amp;photo=none"' in status
+    assert env.client.post("/settings/save", data={"no_photo.enabled": "off"}).json()["ok"]
+    for path in ("/", "/status"):
+        disabled = env.client.get(path).text
+        assert (
+            'Off in Settings (<a href="/players?origin=existing&amp;role=players&amp;photo=none">'
+            "1</a> pre-existing players)"
+        ) in disabled
+        assert "of them in a group" not in disabled
+    korean = env.client.get("/status", headers=KOREAN_WINDOWS).text
+    assert "설정에서 꺼짐 (기존 선수" in korean
+    assert "생성 대상" not in korean.split("사진 없음</th>", 1)[1].split("</tr>", 1)[0]
     # FM27's photo list itself is in Settings' About this run (Phase 12 feedback).
     assert "FM27's photo list</th><td>1 photos" in unescape(
         env.client.get("/settings/advanced").text
@@ -1207,7 +1219,7 @@ def test_photos_on_the_players_pages_and_the_dashboard(env: Env) -> None:
 def test_the_no_photo_setting_is_on_the_settings_page(env: Env) -> None:
     for path, label in (
         ("/settings", "Existing players with no photo"),
-        ("/settings/advanced", "Pre-existing players without a photo"),
+        ("/settings/advanced", "Existing photos and facepacks"),
     ):
         text = env.client.get(path).text
         assert label in text
@@ -1404,16 +1416,21 @@ def test_dashboard_names_the_career_fm27_is_shown(env: Env) -> None:
     )
     c.close()
     text = env.client.get("/").text
-    # Phase 17e: the active pack on a line of its own, the other careers muted below it.
+    # The active pack stays visible outside the closed native disclosure.
     assert (
         '<p class="small careers-active">Active pack: <strong>two</strong> (newest save)</p>'
         in text
     )
-    assert '<p class="muted small careers-others">Other careers: career</p>' in text
+    assert '<details class="muted small careers-others" id="other-careers">' in text
+    assert "<summary>Other careers (1)</summary>" in text
+    assert "<ul><li>career</li></ul>" in text
+    fragment = env.client.get("/status").text
+    assert "<summary>Other careers (1)</summary>" in fragment
+    assert "Active pack: <strong>two</strong>" in fragment
     korean = env.client.get("/", headers=KOREAN_WINDOWS).text
     assert (
         "FM27 적용: <strong>two</strong> (최신 세이브)" in korean
-        and "다른 커리어: career" in korean
+        and "<summary>다른 커리어 1개</summary>" in korean
     )
 
 

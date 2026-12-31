@@ -315,7 +315,7 @@ def test_the_default_is_quiet_and_a_reset_button_puts_it_back(client: TestClient
         page,
         re.DOTALL,
     )[0]
-    assert '<span class="muted small">Default: 1:1 square</span>' in shape
+    assert '<span class="muted small" data-default-note hidden>Default: 1:1 square</span>' in shape
     assert re.search(
         r'<button type="button" class="reset-one" data-use-default title="Use default" '
         r'aria-label="Use default" hidden>↺</button>',
@@ -330,6 +330,7 @@ def test_the_default_is_quiet_and_a_reset_button_puts_it_back(client: TestClient
         re.DOTALL,
     )[0]
     assert 'class="field changed' in shape
+    assert '<span class="muted small" data-default-note>Default: 1:1 square</span>' in shape
     assert 'aria-label="Use default" >↺</button>' in shape
     korean = client.get("/settings/advanced", headers=KOREAN_WINDOWS).text
     assert "기본값: 1:1 정사각형" in korean
