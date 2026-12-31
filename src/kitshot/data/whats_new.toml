@@ -4,16 +4,44 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
-version = "1.3.1"
+version = "1.4.0"
 
 [release.en]
 new = [
-  "Select multiple AI portraits on a Gallery page and remove them from FM27 at once. You can restore them from each person’s picture history.",
+  "New Classic Gunzo cards have rounded corners, gold names and no border. Existing cards keep their borders.",
+  "With BiRefNet installed, Z-Image-Turbo can draw players and goalkeepers against a stadium backdrop for Classic Gunzo cards.",
+  "Kitshot reads colours and patterns from supported 2D home kit packs installed in FM27 for outfield players. Your My Club overrides take priority.",
+  "Drag to select AI portraits across Gallery pages, then use Redraw, New face or Remove picture on the whole selection.",
+  "Undo a Gallery removal within 45 seconds. You can still restore individual portraits from picture history later.",
+]
+improved = [
+  "Kitshot recognizes 11 more FM27 shirt designs and better reflects details such as shoulder stripes and collar trim.",
+  "Kitshot now selects press conference journalists by the areas their outlets cover, so reporters from abroad can appear too.",
+  "Review held portrait history by career and choose whether to keep it in the album or apply normal cleanup rules in bulk.",
+  "Language, display, app behaviour and update settings now appear at the top of the System tab.",
+]
+fixed = [
+  "When no save is found, Kitshot shows which folders it checked and explains how to save locally for Xbox or PC Game Pass.",
+  "Kitshot now flags inaccessible model folders so you can check the path and permissions before downloading again.",
 ]
 
 [release.ko]
 new = [
-  "갤러리에서 같은 페이지의 AI 초상화를 여러 장 선택해 FM27에서 한 번에 지울 수 있습니다. 각 인물의 그림 이력에서 다시 복원할 수 있습니다.",
+  "새로 만드는 클래식 건조폼 카드는 테두리 없이 모서리를 둥글게 처리하고 이름을 금색으로 표시합니다. 기존 카드의 테두리는 유지됩니다.",
+  "BiRefNet을 설치하면 Z-Image-Turbo에서 선수와 골키퍼의 클래식 건조폼 사진을 경기장 배경으로 생성할 수 있습니다.",
+  "FM27에 설치한 호환 2D 유니폼 팩에서 필드 플레이어의 홈 유니폼 색상과 무늬를 읽어 초상화에 반영합니다. 내 구단에서 직접 지정한 유니폼이 우선합니다.",
+  "갤러리에서 드래그로 AI 초상화를 여러 장 선택하고, 페이지를 넘겨도 선택을 유지한 채 ‘다시 그리기’, ‘새 얼굴’, ‘그림 지우기’를 한 번에 적용할 수 있습니다.",
+  "갤러리에서 그림을 지운 뒤 45초 안에 되돌릴 수 있습니다. 이후에도 각 인물의 그림 이력에서 복원할 수 있습니다.",
+]
+improved = [
+  "FM27 유니폼 디자인 11가지를 추가로 인식하고 어깨 줄무늬와 옷깃 배색을 더 세밀하게 반영합니다.",
+  "소속 매체의 취재 지역을 기준으로 기자회견 기자를 선정해 내 구단이 속한 국가를 취재하는 외국인 기자도 그립니다.",
+  "보류된 초상화 기록을 커리어별로 확인하고, 한 번에 앨범에 남기거나 일반 정리 규칙을 적용할 수 있습니다.",
+  "시스템 탭 상단에 언어와 화면, 프로그램 동작, 업데이트 설정을 모았습니다.",
+]
+fixed = [
+  "세이브를 찾지 못하면 확인한 폴더를 표시하고 Xbox와 PC Game Pass 사용자를 위해 로컬 저장 방법을 안내합니다.",
+  "모델 폴더에 접근할 수 없을 때 다시 다운로드하기 전에 경로와 접근 권한을 확인하도록 안내합니다.",
 ]
 
 [[release]]
