@@ -41,7 +41,7 @@ const nav = new Element({ panelUrl: "/settings/advanced/panels/", selectionRev: 
   anchors: JSON.stringify({ ages: "appearance", about: "system", "portrait-plugin": "system", media: "targets" }) });
 nav.querySelectorAll = () => links;
 const document = new Element(), window = new Element(), history = new Element(), location = {
-  pathname: "/settings/advanced", search: "?panels=1", hash: "#tab-quality", reload() { this.reloads = (this.reloads || 0) + 1; },
+  pathname: "/settings/advanced", search: "?panels=1", hash: process.argv[3] === "blank" ? "" : "#tab-quality", reload() { this.reloads = (this.reloads || 0) + 1; },
 };
 const addresses = [];
 history.pushState = (_, __, hash) => { location.hash = hash; addresses.push(hash); };
@@ -208,6 +208,29 @@ const saveReply = (name, value, extra = {}) => ({
 
 (async () => {
   const action = process.argv[3];
+  if (action === "blank") {
+    const selected = () => links.filter((link) => link.attrs["aria-current"] === "page").map((link) => link.dataset.tab);
+    assert.deepEqual(current(), ["cutoffs"]);
+    assert.deepEqual(selected(), ["cutoffs"]);
+    assert.equal(reads().length, 0);
+    assert.equal(addresses.length, 0);
+    assert.equal(document.handlers.get("submit").length >= 2, true); // handlers after tab bootstrap
+    click("targets");
+    last().answer("targets");
+    await tick();
+    assert.deepEqual(current(), ["targets"]);
+    assert.deepEqual(selected(), ["targets"]);
+    for (const fragment of ["", "#tab-targets", "#missing", "#%E0%A4%A", ""]) {
+      hash(fragment);
+      const expected = fragment === "#tab-targets" ? "targets" : "cutoffs";
+      assert.deepEqual(current(), [expected]);
+      assert.deepEqual(selected(), [expected]);
+    }
+    assert.deepEqual(addresses, ["#tab-targets"]);
+    assert.equal(reads().length, 1);
+    assert.equal(mounted.get("cutoffs").form.handlers.get("change").length, 3);
+    return;
+  }
   if (action) {
     // A fresh page for each navigation: the real handler sets leaving once it submits.
     assert.ok(["undo", "redo", "defaults"].includes(action));
