@@ -27,6 +27,15 @@ ROLES = {
     "agent": "player agents",
     "intermediary": "intermediaries",
 }
+
+
+def role_options(selected: str) -> tuple[str, ...]:
+    """Keep legacy role choices visible only while that filter is active."""
+    return tuple(
+        role for role in ROLES if role not in ("agent", "intermediary") or role == selected
+    )
+
+
 GROUP_FILTERS = {
     "any": "any group",
     "grouped": "in a group",

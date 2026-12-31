@@ -118,21 +118,18 @@
       {% if not p.media_role and not display.hide_abilities %}<dt>CA / PA</dt><dd>{{ p.ca if p.ca or not p.is_staff else "?" }} / {{ p.pa if p.pa is not none else "?" }}</dd>{% endif %}
       {% if p.media_role in agent_roles %}
         {% if p.media_role == "agent" %}
-        <dt>{{ t("player.agent_clients") }}</dt><dd>{{ p.agent_client_count|num }}</dd>
-        <dt>{{ t("player.agent_priority_clients") }}</dt><dd>{{ p.agent_priority_client_count|num }}</dd>
-        <dt>{{ t("player.agent_club_clients") }}</dt><dd>{{ p.agent_my_club_client_count|num }}</dd>
-        <dt>{{ t("player.agent_league_clients") }}</dt><dd>{{ p.agent_my_league_client_count|num }}</dd>
-        <dt>{{ t("player.agent_adjacent_clients") }}</dt><dd>{{ p.agent_adjacent_client_count|num }}</dd>
-        <dt>{{ t("player.agent_continental_clients") }}</dt><dd>{{ p.agent_continental_client_count|num }}</dd>
+        {% if p.agent_client_count %}<dt>{{ t("player.agent_clients") }}</dt><dd>{{ p.agent_client_count|num }}</dd>{% endif %}
+        {% set exposure = namespace(items=[]) %}
+        {% for key, count in (("player.agent_priority_clients", p.agent_priority_client_count), ("player.agent_club_clients", p.agent_my_club_client_count), ("player.agent_league_clients", p.agent_my_league_client_count), ("player.agent_adjacent_clients", p.agent_adjacent_client_count), ("player.agent_continental_clients", p.agent_continental_client_count)) %}
+          {% if count %}{% set exposure.items = exposure.items + [t(key, count=count)] %}{% endif %}
+        {% endfor %}
+        {% if exposure.items %}<dt>{{ t("player.agent_exposure") }}</dt><dd>{{ exposure.items|join(", ") }}</dd>{% endif %}
         {% if not display.hide_abilities %}
-        <dt>{{ t("player.agent_elite_clients") }}</dt><dd>{{ p.agent_elite_client_count|num }}</dd>
-        <dt>{{ t("player.agent_max_ca") }}</dt><dd>{{ p.agent_max_client_ca if p.agent_client_count else "?" }}</dd>
+        {% if p.agent_elite_client_count %}<dt>{{ t("player.agent_elite_clients") }}</dt><dd>{{ p.agent_elite_client_count|num }}</dd>{% endif %}
+        {% if p.agent_max_client_ca %}<dt>{{ t("player.agent_max_ca") }}</dt><dd>{{ p.agent_max_client_ca }}</dd>{% endif %}
         {% endif %}
         {% else %}
         <dt>{{ t("player.agent_region") }}</dt><dd>{% if p.local_media %}{{ t("player.agent_same_nation") }}{% elif p.agent_in_my_continent %}{{ t("player.agent_same_continent") }}{% else %}{{ t("player.agent_region_elsewhere") }}{% endif %}</dd>
-        {% endif %}
-        {% if p.agent_status is not none and not display.hide_abilities %}
-        <dt>{{ t("player.agent_status") }}</dt><dd>{{ p.agent_status }}</dd>
         {% endif %}
       {% endif %}
       <dt>{{ t("col.why") }}</dt><dd>{{ why_lines(p)|join("; ") or t("player.no_rule") }}</dd>

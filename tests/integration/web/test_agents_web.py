@@ -1,5 +1,6 @@
 """FEAT-032 agent roster, profile, gallery and live settings flow."""
 
+import re
 from contextlib import closing
 from dataclasses import replace
 from io import StringIO
@@ -27,6 +28,15 @@ SUPER = 2000900101
 REGULAR = 2000900102
 INTERMEDIARY = 2000900103
 REPORTER = 2000900104
+
+
+def assert_role_options(html: str, selected: str) -> None:
+    select = html.split('<select name="role"', 1)[1].split("</select>", 1)[0]
+    options = re.findall(r'<option value="([^"]+)"', select)
+    assert options.count("agents") == 1
+    assert ("agent" in options) == (selected == "agent")
+    assert ("intermediary" in options) == (selected == "intermediary")
+    assert f'<option value="{selected}" selected>' in select
 
 
 def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path) -> None:
@@ -96,10 +106,13 @@ def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path)
         assert report.counts["agents"] == 2
         assert report.counts["intermediaries"] == 1
         assert report.counts["agents_picked"] == 3
-        assert "2 player agents (1 super-agents)" in format_report(report)
+        formatted = format_report(report)
+        assert "2 player agents (1 super-agents)" in formatted
+        assert "1 intermediaries (1 top-tier)" in formatted
         output = StringIO()
         assert cmd_status(settings, conn, output) == 0
         assert "2 player agents (1 super-agents)" in output.getvalue()
+        assert "1 intermediaries (1 top-tier)" in output.getvalue()
 
     worker = fake_worker(config_file, db_path)
     with client_for(config_file, db_path, worker) as client:
@@ -107,8 +120,10 @@ def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path)
         def people(role: str, **filters):
             response = client.get("/players", params={"role": role, "shown": "everyone", **filters})
             assert response.status_code == 200
+            assert_role_options(response.text, role)
             return {r["unique_id"] for r in response.context["rows"]}
 
+        assert_role_options(client.get("/players").text, "any")
         assert people("agents") == {SUPER, REGULAR, INTERMEDIARY}
         assert people("agent") == {SUPER, REGULAR}
         assert people("intermediary") == {INTERMEDIARY}
@@ -118,6 +133,11 @@ def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path)
         assert not people("agents", group="tracked")
         page = client.get("/players?role=agents&shown=everyone", headers=KOREAN_WINDOWS)
         assert "거물 에이전트" in page.text and "중개인" in page.text
+        for uid, tag in ((SUPER, "거물 에이전트"), (INTERMEDIARY, "최상위 중개인")):
+            name = page.text.split(f'<td class="col-name"><a href="/players/{uid}">', 1)[1]
+            assert f'<span class="tag">{tag}</span>' in name.split("</td>", 1)[0]
+        name = page.text.split(f'<td class="col-name"><a href="/players/{REGULAR}">', 1)[1]
+        assert '<span class="tag">에이전트</span>' not in name.split("</td>", 1)[0]
         for tab in ("all", "first_team", "staff", "youth", "loans", "alumni"):
             club = client.get(f"/club?tab={tab}")
             assert club.status_code == 200
@@ -129,36 +149,83 @@ def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path)
             counts = dashboard.context["counts"]
             assert (counts["agents"], counts["intermediaries"], counts["a_agents"]) == (2, 1, 2)
             assert (counts["super_agents"], counts["top_intermediaries"]) == (1, 1)
-            assert "/players?role=agent&amp;group=grouped" in dashboard.text
-            korean = client.get(path, headers=KOREAN_WINDOWS)
-            assert "거물 에이전트 1명" in korean.text and "최상위 중개인 1명" in korean.text
+            for role, key in (
+                ("agents", None),
+                ("agent", "agents"),
+                ("intermediary", "intermediaries"),
+            ):
+                results = client.get(f"/players?role={role}&group=grouped")
+                assert results.status_code == 200
+                assert results.context["total"] == (counts[key] if key else 3)
+            for headers, label, sync_label in (
+                ({}, "3 agents &amp; intermediaries", "Agents read"),
+                (KOREAN_WINDOWS, "에이전트·중개인 3명", "읽은 에이전트·중개인"),
+            ):
+                html = client.get(path, headers=headers).text if headers else dashboard.text
+                card = html.split('<table class="kv kv-groups">', 1)[1].split("</table>", 1)[0]
+                assert card.count("<tbody>") == 3
+                assert card.count("/players?role=agents&amp;group=grouped") == 1
+                assert label in card and sync_label not in html
+                assert "/players?role=agent&amp;group=grouped" not in card
+                assert "/players?role=intermediary&amp;group=grouped" not in card
 
-        for path in ("/settings/basic", "/settings/advanced?tab=targets"):
-            page = client.get(path)
-            assert page.status_code == 200 and 'name="media.agents"' in page.text
-            korean = client.get(path, headers=KOREAN_WINDOWS)
-            assert "에이전트와 중개인" in korean.text
-            assert "FM status 2" in page.text and "three eligible clients" in page.text
-            assert "one level above or below" in page.text and "drawn manually" in page.text
-            assert "FM 상태 코드가 2" in korean.text and "CA 150 이상 선수" in korean.text
-            assert "한 단계 위·아래 리그" in korean.text and "직접 그릴 수 있습니다" in korean.text
+        for path in ("/settings/basic", "/settings/advanced", "/settings/advanced/panels/targets"):
+            for headers, agent_label, journalist_label, media_heading, raw_status in (
+                (
+                    {},
+                    "Agents and intermediaries"
+                    if path.endswith("basic")
+                    else "Draw agents and intermediaries",
+                    "Journalists" if path.endswith("basic") else "Draw journalists",
+                    "Media and agents",
+                    "FM status 2",
+                ),
+                (
+                    KOREAN_WINDOWS,
+                    "에이전트·중개인" if path.endswith("basic") else "에이전트·중개인 그리기",
+                    "기자" if path.endswith("basic") else "기자 그리기",
+                    "미디어·에이전트",
+                    "FM 상태 코드",
+                ),
+            ):
+                page = client.get(path, headers=headers)
+                assert page.status_code == 200 and 'name="media.agents"' in page.text
+                assert agent_label in page.text and journalist_label in page.text
+                assert raw_status not in page.text
+                if not path.endswith("basic"):
+                    section = page.text.split('id="section-media">', 1)[1].split("</fieldset>", 1)[
+                        0
+                    ]
+                    legend = section.split("</legend>", 1)[0]
+                    assert media_heading in legend and 'class="info"' in legend
+                    assert '<p class="muted small">' not in section
+                    assert ("기자회견" if headers else "press-conference") in legend
+                    if path == "/settings/advanced":
+                        age = page.text.split('id="age-others">', 1)[1].split("</thead>", 1)[0]
+                        assert media_heading in age
         assert 'name="media.agents" data-key checked' in client.get("/settings/basic").text
 
         profile = client.get(f"/players/{SUPER}")
         assert "super-agent" in profile.text and "Highest client CA" in profile.text
-        assert "Clients with CA 150+" in profile.text and "FM agent status code" in profile.text
+        assert "Clients with CA 150+" in profile.text and "FM agent status code" not in profile.text
         assert "<dd>177</dd>" in profile.text and "<dd>9</dd>" in profile.text
-        assert "Clients in my league or one level above or below</dt><dd>4</dd>" in profile.text
-        assert "Clients at clubs in my continental competitions</dt><dd>4</dd>" in profile.text
+        assert "4 in my league or one level above or below" in profile.text
+        assert "4 in my continental competitions" in profile.text
         korean = client.get(f"/players/{SUPER}", headers=KOREAN_WINDOWS)
         assert "거물 에이전트" in korean.text and "담당 선수 최고 CA" in korean.text
-        assert "내 리그 및 한 단계 위·아래 리그 소속 선수</dt><dd>4</dd>" in korean.text
-        assert "내 구단과 같은 대륙 대회 참가 구단 소속 선수</dt><dd>4</dd>" in korean.text
+        assert "내 리그 및 한 단계 위·아래 4명" in korean.text
+        assert "같은 대륙 대회 참가 구단 4명" in korean.text
+        regular = client.get(f"/players/{REGULAR}").text
+        assert "Client exposure" in regular
+        assert "1 in my continental competitions" in regular
+        assert "Client exposure" not in client.get(f"/players/{INTERMEDIARY}").text
+        assert "Clients with CA 150+" not in regular
+        assert "FM agent status code" not in regular
         assert autosave(client, **{"display.hide_abilities": "on"})["ok"]
         hidden = client.get(f"/players/{SUPER}")
         assert "Highest client CA" not in hidden.text and "Clients with CA 150+" not in hidden.text
         assert "FM agent status code" not in hidden.text and "<dd>177</dd>" not in hidden.text
-        assert "Clients in priority leagues" in hidden.text
+        assert "in priority leagues" in hidden.text
         assert "CA 150" not in hidden.text and "FM status 2" not in hidden.text
         assert autosave(client, **{"display.hide_abilities": "off"})["ok"]
 
@@ -170,6 +237,7 @@ def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path)
             assert {row["unique_id"] for row in current} == {SUPER, INTERMEDIARY}
             assert all("sports talent agent" in row["prompt"] for row in current)
             assert all("club" not in row["prompt"] for row in current)
+        assert_role_options(client.get("/gallery").text, "any")
         for role, expected in (
             ("agent", {SUPER}),
             ("intermediary", {INTERMEDIARY}),
@@ -177,12 +245,16 @@ def test_agents_web_roster_settings_counts_and_manual_actions(config_file: Path)
         ):
             gallery = client.get("/gallery", params={"role": role})
             assert gallery.status_code == 200
+            assert_role_options(gallery.text, role)
             assert {r["unique_id"] for r in gallery.context["rows"]} == expected
         rendered_profile = client.get(f"/players/{SUPER}").text
         assert "sports talent agent" in rendered_profile and "Outfit:" in rendered_profile
         assert "(fallback kit)" not in rendered_profile
         for path in ("/", "/status"):
-            for headers, label in (({}, "1 super-agents"), (KOREAN_WINDOWS, "거물 에이전트 1명")):
+            for headers, label in (
+                ({}, "3 agents &amp; intermediaries"),
+                (KOREAN_WINDOWS, "에이전트·중개인 3명"),
+            ):
                 after = client.get(path, headers=headers)
                 assert after.status_code == 200
                 assert after.context["counts"]["pictures"] == 2
@@ -365,6 +437,22 @@ def test_filtered_agents_remain_searchable_and_manually_drawable(config_file: Pa
         assert rows[regional]["group_name"] == "b"
         assert rows[domestic]["group_name"] == "b"
         assert "super-agent" not in roster.text
+        for uid, role_label in ((status_only, "Agent"), (regional, "Intermediary")):
+            row = next(
+                row
+                for row in re.findall(r"<tr>.*?</tr>", roster.text, re.DOTALL)
+                if f'href="/players/{uid}"' in row
+            )
+            name = row.split('class="col-name">', 1)[1].split("</td>", 1)[0]
+            why = row.split('class="why">', 1)[1].split("</td>", 1)[0]
+            assert f'<span class="tag">{role_label.lower()}</span>' not in name
+            assert f'class="cell-main">{role_label.lower()}</span>' in row
+            assert f">{role_label}</span>" not in why
+            assert ">One-time portrait</span>" in why
+        regular_profile = client.get(f"/players/{unrelated}").text
+        assert "Client exposure" not in regular_profile
+        assert "Clients with CA 150+" not in regular_profile
+        assert "FM agent status code" not in regular_profile
         dashboard = client.get("/")
         assert dashboard.context["counts"]["agents"] == 2
         assert dashboard.context["counts"]["super_agents"] == 0

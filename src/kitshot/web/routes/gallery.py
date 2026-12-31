@@ -67,7 +67,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             portrait_instance=deps.thumbnail_namespace,
             wheres=filters.WHERE_FILTERS,
             groups=filters.GALLERY_GROUPS,
-            roles=filters.ROLES,
+            roles=filters.role_options(context["f"].role),
             **context,
         )
 
