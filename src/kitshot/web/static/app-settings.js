@@ -842,7 +842,7 @@ const pluginStatusReader = (() => {
     try { id = decodeURIComponent(location.hash.slice(1)); } catch { id = ""; }
     const legacy = id.startsWith("section-") ? id.slice(8).split("-")[0] : id;
     const tab = id.startsWith("tab-") ? id.slice(4) : "";
-    const mounted = id && document.getElementById(id)?.closest("[data-tab-panel]");
+    const mounted = id ? document.getElementById(id)?.closest("[data-tab-panel]") : null;
     const name = names.includes(tab) ? tab : (anchors[tab] || mounted?.dataset.tabPanel || anchors[legacy]);
     scrollId = tab || !name ? "" : id;
     const next = names.includes(name) ? name : (id === "history" ? wanted : names[0]);

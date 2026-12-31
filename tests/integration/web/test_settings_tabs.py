@@ -61,8 +61,10 @@ def test_autosave_waits_for_edits_before_reload() -> None:
     run_browser_script("settings_autosave.cjs", *APP_SCRIPTS)
 
 
-def test_lazy_settings_panels_share_one_autosave_owner() -> None:
-    run_browser_script("settings_lazy_panels.cjs", "app-settings.js")
+@pytest.mark.parametrize("entry", ["deep-link", "blank"])
+def test_lazy_settings_panels_share_one_autosave_owner(entry: str) -> None:
+    args = ("blank",) if entry == "blank" else ()
+    run_browser_script("settings_lazy_panels.cjs", "app-settings.js", args=args)
 
 
 @pytest.mark.parametrize("action", ["undo", "redo", "defaults"])
