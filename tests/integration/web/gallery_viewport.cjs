@@ -12,10 +12,13 @@ class Node extends EventTarget {
     this.id = id;
     this.children = [];
     this.dataset = {};
+    this.attributes = new Map();
   }
   querySelector(s) {
     if (s.startsWith(":scope > #")) return this.children.find((n) => n.id === s.slice(10));
     if (s === ".thumbs") return this.grid;
+    if (s === ".thumb-pic img") return this.image;
+    if (s === ".thumb-pic") return this.frame;
     return null;
   }
   querySelectorAll(s) {
@@ -34,6 +37,9 @@ class Node extends EventTarget {
     this.parentElement = null;
   }
   contains(child) { return child === this || this.children.some((n) => n.contains(child)); }
+  getAttribute(s) { return this.attributes.get(s) ?? null; }
+  setAttribute(s, value) { this.attributes.set(s, value); }
+  removeAttribute(s) { this.attributes.delete(s); }
   hasAttribute(s) { return s === "data-pictures" && this.id === "wall-grid"; }
   cloneNode() { return this; }
 }
@@ -48,9 +54,11 @@ function setup({ observer = true } = {}) {
   doc.querySelector = (s) => ["[data-refresh]", "[data-gallery-viewport]"].includes(s) ? wall : null;
   doc.createRange = () => ({createContextualFragment: (key) => ({children: parts.get(key)})});
   win.matchMedia = () => ({matches: true});
-  function card(id) {
+  function card(id, rev) {
     const item = new Node(), frame = new Node(), image = new Node();
     item.dataset.id = id;
+    frame.setAttribute("data-caption", rev + " " + id);
+    image.setAttribute("alt", rev + " " + id);
     item.insertBefore(frame, null); frame.insertBefore(image, null);
     image.dataset.gallerySrc = "/" + id + "?size=192";
     if (!id.startsWith("custom")) image.dataset.gallerySrcset = "/" + id + "?size=192 1x, /" + id + "?size=384 2x";
@@ -74,7 +82,7 @@ function setup({ observer = true } = {}) {
     const s = new Node("wall-grid");
     s.outerHTML = rev;
     s.grid = new Node(); s.insertBefore(s.grid, null);
-    for (const id of ids) s.grid.insertBefore(card(id), null);
+    for (const id of ids) s.grid.insertBefore(card(id, rev), null);
     return s;
   }
   const ids = Array.from({length: 60}, (_, i) => i % 3 === 0 ? "custom-" + i : String(i));
@@ -143,6 +151,9 @@ function setup({ observer = true } = {}) {
   assert.equal(grid.children[1], kept);
   assert.equal(v.doc.activeElement, kept.frame);
   assert.equal(grid.children[2], first);
+  assert.equal(kept.image.getAttribute("alt"), "changed " + v.ids[1]);
+  assert.equal(first.frame.getAttribute("data-caption"), "changed " + v.ids[0]);
+  assert.equal(grid.children.at(-2).image.getAttribute("alt"), "changed " + v.ids[58]);
   assert.ok(!io.targets.has(removed));
   io.entries([removed]);
   assert.ok(!urls().includes(v.ids[59]));

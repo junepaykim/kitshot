@@ -10,14 +10,27 @@ function completion() {
   return { resolve, reject, decode() { return promise; } };
 }
 
+// Model the Dashboard's inert fragment parser using the controlled response sections.
+function statusTemplate(v) {
+  const createRange = v.document.createRange;
+  v.document.createElement = tag => {
+    assert.equal(tag, "template");
+    return {
+      set innerHTML(key) { this.content = createRange().createContextualFragment(key); },
+    };
+  };
+}
+
 async function portraits() {
   const v = view({topic: "status"});
+  statusTemplate(v);
   const hooks = [];
   for (const event of ["live:before", "live:after"]) v.document.addEventListener(event, () => hooks.push(event));
   v.box.querySelector = (selector) => selector === ":scope > #now" ? v.box.children[0] : null;
-  async function accept(key, pending, portrait = key) {
+  async function accept(key, pending, portrait = key, alt = "Current") {
     const card = v.card(key, pending.decode, portrait);
     card.id = "now";
+    card.nodes.get("img[data-live-current]").alt = alt;
     v.source().event("status", status(1, key));
     v.calls(part).at(-1).answer(key);
     await flush();
@@ -28,8 +41,9 @@ async function portraits() {
   const first = await accept("drawing", old);
   assert.equal(v.sideText.textContent, "sidebar-drawing");
   assert.equal(first.style.opacity, "0");
-  const retained = await accept("same-picture-new-label", { decode() { throw Error("duplicate decode"); } }, "drawing");
+  const retained = await accept("same-picture-new-label", { decode() { throw Error("duplicate decode"); } }, "drawing", "Renamed current portrait");
   assert.equal(retained, first);
+  assert.equal(retained.alt, "Renamed current portrait");
   assert.deepEqual(v.clock.delays(), [1000,1500]);
   const next = await accept("finished", later);
   assert.equal(first.style.opacity, "");
@@ -89,6 +103,7 @@ async function manager() {
 
 async function cards(topic) {
   const v = view({ topic });
+  if (topic === "status") statusTemplate(v);
   const sectionId = topic === "status" ? "recent" : "wall-grid";
   const hooks = [];
   v.window.matchMedia = () => ({ matches: true });

@@ -77,6 +77,16 @@ const kitshotLive = (() => {
     if (topic === "manager" && revision) box.dataset.rev = revision;
   }
 
+  // Parse Dashboard images inertly until we know which sections to keep.
+  // Gallery already delays thumbnail URLs until viewport admission. Its normal
+  // contextual parser keeps noscript fallback markup inert as text.
+  function parseParts(html) {
+    if (topic !== "status") return document.createRange().createContextualFragment(html);
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    return template.content;
+  }
+
   function merge(owner, parts, revision, current, force = false) {
     const before = career();
     const keys = new Map();
@@ -109,7 +119,8 @@ const kitshotLive = (() => {
       const prior = old?.querySelector("img[data-live-current]");
       const next = el.querySelector("img[data-live-current]");
       if (prior && next && prior.dataset.liveCurrent === next.dataset.liveCurrent
-        && prior.src === next.src && prior.alt === next.alt) portraitsToKeep.push([prior, next]);
+        && (prior.src === next.src || prior.getAttribute("src") === next.getAttribute("src"))
+        && (topic === "status" || prior.alt === next.alt)) portraitsToKeep.push([prior, next, el]);
       wanted.push(el);
       fresh.push(...el.querySelectorAll("img[data-live-current]"));
     }
@@ -128,7 +139,17 @@ const kitshotLive = (() => {
     keys.forEach((html, id) => sent.set(id, html));
     // A page's own script keeps what the part's elements held (the Log's scroll, Phase 17i).
     document.dispatchEvent(new CustomEvent("live:before"));
-    for (const [prior, next] of portraitsToKeep) next.replaceWith(prior);
+    for (const [prior, next, section] of portraitsToKeep) {
+      if (section.ownerDocument !== prior.ownerDocument) {
+        // Adopt only after removing the redundant image, and keep the loaded
+        // portrait out of the template's inert document throughout the move.
+        const marker = section.ownerDocument.createComment("");
+        next.replaceWith(marker);
+        document.adoptNode(section);
+        marker.replaceWith(prior);
+      } else next.replaceWith(prior);
+      if (prior.alt !== next.alt) prior.alt = next.alt;
+    }
     place(box, wanted);
     after.forEach((done) => done());
     document.dispatchEvent(new CustomEvent("live:after"));
@@ -174,7 +195,7 @@ const kitshotLive = (() => {
       if (!res.ok) return;
       const text = await res.text();
       if (!current()) return;
-      const parts = document.createRange().createContextualFragment(text);
+      const parts = parseParts(text);
       if (target && !managerParts(parts, target)) { reload(); return; }
       const rev = target ? res.headers.get("X-Manager-Revision") : revision;
       merge(owner, parts, rev, () => current() && (!owner.again
@@ -255,6 +276,75 @@ const kitshotLive = (() => {
     image.decode().then(finish, finish);
   }
 
+  // The key identifies the rendition, while the server can change its presentation
+  // independently. Keep the picture's admission state, the quick form's in-flight
+  // feedback and focused controls. Only reconcile server-owned fields.
+  function patchCard(kept, incoming) {
+    function attributes(selector, names) {
+      const old = kept.querySelector(selector);
+      const next = incoming.querySelector(selector);
+      if (!old || !next) return;
+      for (const name of names) {
+        const value = next.getAttribute(name);
+        if (old.getAttribute(name) === value) continue;
+        if (value === null) old.removeAttribute(name);
+        else old.setAttribute(name, value);
+      }
+    }
+    attributes(".thumb-pic", ["href", "aria-label", "data-lightbox", "data-caption",
+      "data-player", "data-made", "title"]);
+    attributes(".thumb-pic img", ["alt"]);
+    attributes(".gallery-tick", ["aria-label"]);
+    attributes(".thumb-acts", ["aria-label", "action"]);
+    attributes('.thumb-acts input[name="next"]', ["value"]);
+
+    // An open lightbox can be showing this same picture during a sync. Its
+    // caption's first child is the name, followed by the time and step count.
+    // Keep the full image, zoom and navigation state while updating that name.
+    const link = kept.querySelector(".thumb-pic");
+    const lightbox = document.querySelector("#lightbox[open]");
+    const large = lightbox?.querySelector(".lb-img");
+    if (link && large && large.src === link.href) {
+      const words = link.dataset.caption;
+      const caption = lightbox.querySelector(".lb-caption");
+      const name = caption.firstChild;
+      const player = link.dataset.player;
+      if (large.alt !== words) large.alt = words;
+      if (player && name?.nodeName === "A") {
+        if (name.getAttribute("href") !== player) name.href = player;
+        if (name.textContent !== words) name.textContent = words;
+      } else if (!player && name?.nodeType === 3) {
+        if (name.textContent !== words) name.textContent = words;
+      } else {
+        const next = player ? document.createElement("a") : document.createTextNode(words);
+        if (player) { next.href = player; next.textContent = words; }
+        if (name) name.replaceWith(next);
+        else caption.prepend(next);
+      }
+    }
+
+    // Custom cards can gain or lose a club, or switch between a name link and
+    // an ID when the person is absent from the save. Preserve existing links
+    // when their content changes.
+    let before = null;
+    for (const selector of [".thumb-meta", ".thumb-club", ".thumb-name"]) {
+      const old = kept.querySelector(selector);
+      const next = incoming.querySelector(selector);
+      if (!next) { old?.remove(); continue; }
+      if (!old || old.tagName !== next.tagName) {
+        if (old) old.replaceWith(next);
+        else kept.insertBefore(next, before);
+        before = next;
+      } else {
+        if (old.innerHTML !== next.innerHTML) old.innerHTML = next.innerHTML;
+        if (old.tagName === "A" && old.getAttribute("href") !== next.getAttribute("href")) {
+          old.setAttribute("href", next.getAttribute("href"));
+        }
+        before = old;
+      }
+    }
+  }
+
   // The latest pictures: keep the cards shown, add a new one at the front, and let the others
   // glide to their new places.
   function mergePictures(oldSection, newSection) {
@@ -270,9 +360,10 @@ const kitshotLive = (() => {
     const motion = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const was = motion ? new Map(Array.from(shown, ([id, card]) => [id, offset(card)])) : null;
     const fresh = [];
+    const patches = [];
     const cards = Array.from(incoming.children, (card) => {
       const kept = shown.get(card.dataset.id);
-      if (kept) return kept;
+      if (kept) { patches.push([kept, card]); return kept; }
       if (motion) {
         card.classList.add("fresh");
         card.addEventListener("animationend", function ended(e) {
@@ -289,6 +380,7 @@ const kitshotLive = (() => {
       done() {
         // A card's buttons keep the keyboard's focus while the cards move (Phase 17f).
         const focused = grid.contains(document.activeElement) ? document.activeElement : null;
+        patches.forEach(([kept, incoming]) => patchCard(kept, incoming));
         place(grid, cards);
         // A note under the cards (the Reload Skin hint, Phase 17i) is as the server sends it.
         oldSection.querySelectorAll(":scope > [data-note]").forEach((n) => n.remove());

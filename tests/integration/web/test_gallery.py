@@ -14,12 +14,14 @@ from unittest.mock import patch
 
 import pytest
 from factories import ABROAD, NEWGEN, RIVAL, player, snapshot
+from support.paths import ROOT, TESTS
 from support.web import KOREAN_WINDOWS, WorkerWebEnv, client_for, fake_worker, synced
 
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import manual
 from kitshot.pipeline.sync import run_sync
+from kitshot.platform.procs import run_quiet
 from kitshot.web import live, queries
 from kitshot.web.app import AppContext
 from kitshot.web.filters import GalleryFilter
@@ -538,6 +540,61 @@ def thumbnail(page, image_id):
     )
     assert found
     return unescape(found[0])
+
+
+def test_shipped_gallery_viewport():
+    run_quiet(
+        ["node", str(TESTS / "integration/web/gallery_viewport.cjs")],
+        cwd=ROOT,
+        check=True,
+        timeout=30,
+    )
+
+
+def test_metadata_sync_preserves_studio_rendition_and_custom_identity(env):
+    env.draw(1)
+    ctx = AppContext(env.db_path, env.config, env.worker)
+    with closing(env.conn()) as conn:
+        image_id, uid = conn.execute(
+            "SELECT id,unique_id FROM images WHERE is_current=1"
+        ).fetchone()
+        custom_uid = 1002 if uid != 1002 else 1001
+        conn.execute(
+            "INSERT INTO custom_portraits(career_id,unique_id,digest,png)"
+            " VALUES(1,?,'same-custom',X'00')",
+            (custom_uid,),
+        )
+        prior = env.client.get("/gallery/part").text
+        revision = live.snapshot(ctx, conn)["pictures"]["rev"]
+        conn.execute(
+            "UPDATE players SET name='Updated Coach',club_id=NULL,is_staff=1,staff_job='coach'"
+            " WHERE unique_id=?",
+            (uid,),
+        )
+        conn.execute(
+            "UPDATE players SET name='Updated Scout',club_id=NULL,is_staff=1,staff_job='scout'"
+            " WHERE unique_id=?",
+            (custom_uid,),
+        )
+        conn.execute(
+            "INSERT INTO sync_runs(career_id,started_at,finished_at,save_file)"
+            " VALUES(1,'2026-12-30T12:00:00','2026-12-30T12:00:00','synthetic.fm')"
+        )
+        assert live.snapshot(ctx, conn)["pictures"]["rev"] != revision
+    current = env.client.get("/gallery/part").text
+    assert thumbnail(prior, image_id) == thumbnail(current, image_id)
+    assert f'data-id="custom-{custom_uid}-same-custom"' in prior
+    assert f'data-id="custom-{custom_uid}-same-custom"' in current
+    assert 'data-caption="Updated Coach · v1"' in current
+    assert 'aria-label="Select Updated Coach"' in current
+    assert 'alt="Updated Coach"' in current
+    assert 'aria-label="Updated Scout"' in current
+    assert 'alt="Updated Scout"' in current
+    assert '<span class="thumb-club muted small">free agent</span>' in current
+    assert 'title="Coach">Coach</span>' in current
+    assert 'title="Scout">Scout</span>' in current
+    assert current.count('class="gallery-tick"') == 1
+    assert current.count('data-quick role="group"') == 1
 
 
 def test_shared_thumbnail_identity_and_bounded_page_work(env, monkeypatch):
