@@ -145,3 +145,48 @@ switching_renderers_releases_tagger_memory_during_reload,\
 an_error_pauses_the_worker_and_keeps_the_job}
 )
 ```
+
+### Served web UI in Chromium (DEBT-047)
+
+Run the explicit offline browser gate from the repository root with the prepared
+Kitshot environment and a locally installed Playwright with cached headless
+Chromium. The selected Python need only have Playwright. If it is omitted, the
+runner tries the current interpreter.
+
+```bash
+env -u KITSHOT_TEST_GPU -u KITSHOT_TEST_SAVE HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  python scripts/check_web_browser.py --all
+KITSHOT_PLAYWRIGHT_PYTHON=/path/to/prepared/python \
+  python scripts/check_web_browser.py --case settings-smoke-en
+KITSHOT_PLAYWRIGHT_PYTHON=/path/to/prepared/python \
+  python -m pytest tests/integration/web/test_browser_runner.py -ra
+```
+
+Use the locally prepared Chromium cache (including `PLAYWRIGHT_BROWSERS_PATH`
+if supplied by the environment). The command never installs packages or browsers.
+Missing interpreters, Playwright, Chromium, or loopback access fail the explicit
+run. The ordinary pytest suite can collect without Playwright. The real-browser
+runner self-tests are selected when `KITSHOT_PLAYWRIGHT_PYTHON` is set. Select
+that interpreter for the browser gate's self-tests.
+
+Each case starts a real app on an OS-assigned loopback port, with a synthetic
+career, temporary defaults, DB, browser profile and model-cache path, and a fake
+worker without a background loop. The usual synthetic Animagine women defaults
+match the fake tagger, with CA/PA hidden. The existing server shutdown closes live
+streams. The driver closes Chromium in a finally block, and the parent removes
+temporary files after the server stops. Network routing blocks other origins and
+websockets, and Chromium uses the local server as a proxy for non-loopback
+requests. All unexpected HTTP errors, request failures and uncaught page errors
+fail the case. Explicit context teardown and EventSource cancellation can abort
+requests normally.
+
+Add cases under `tests/support/browser_cases/` by exporting a `CASES` mapping
+with unique case names and functions accepting a `BrowserSession`. Public
+modules are discovered by `--all`. Underscore-prefixed modules are reserved for
+intentional failure cases selected by `--faults`. Use Playwright locator
+assertions and `session.wait_response` around actions. Use `session.fault_http`
+for one-shot, expected local HTTP faults and `session.step_worker` for a
+controlled worker pass via the synthetic app's CSRF-protected endpoint. Use the
+`expected_aborts` counts only for deliberately cancelled requests and match their
+paths exactly. Case names ending in `-ko` receive a Korean browser locale.
+Keep existing HTTP and Node coverage alongside the real browser cases.
