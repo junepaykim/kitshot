@@ -55,6 +55,7 @@ jobs:
           ROLE: ${{ matrix.role }}
           QUIET: ${{ inputs.quiet }}
           HF_HUB_OFFLINE: "1"
+          KITSHOT_TEST_JINJA_CACHE: ${{ vars.KITSHOT_TEST_JINJA_CACHE || '0' }}
           TRANSFORMERS_OFFLINE: "1"
         run: |
           Remove-Item Env:KITSHOT_TEST_GPU -ErrorAction SilentlyContinue

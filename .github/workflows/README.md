@@ -85,3 +85,11 @@ gh workflow run release.yml --ref "$validation_branch" -f release_tag= -f window
    that SHA must report **BLOCK** and skip the installer. A partial rerun or
    expired artifact supplies no reuse approval. Retry with **Re-run all jobs**
    when a current CI attempt is needed.
+
+## Web test template cache
+
+Set the Actions repository variable `KITSHOT_TEST_JINJA_CACHE` to `1` to reuse
+compiled templates within each web test process on Linux and Windows, including
+the Windows release fallback. Unset it or set it to `0` for an uncached control.
+Compare the same commit's serial reports with and without the cache, including
+phase outcomes and reason IDs. This setting does not affect the installed app.

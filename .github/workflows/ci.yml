@@ -39,6 +39,7 @@ jobs:
         id: pytest
         env:
           HF_HUB_OFFLINE: "1"
+          KITSHOT_TEST_JINJA_CACHE: ${{ vars.KITSHOT_TEST_JINJA_CACHE || '0' }}
           TRANSFORMERS_OFFLINE: "1"
         run: env -u KITSHOT_TEST_GPU -u KITSHOT_TEST_SAVE uv run --no-sync python scripts/pytest_timings.py run --output "${{ runner.temp }}/pytest-timings.json"
       - name: Summarize pytest timings
