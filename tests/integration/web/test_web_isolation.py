@@ -31,6 +31,7 @@ from kitshot.runtime.policy import BUSY_TIMEOUT_MS
 from kitshot.setup.hardware import Hardware
 from kitshot.web.app import AppContext, create_app
 from kitshot.web.routes import assets
+from kitshot.web.routes import settings as settings_routes
 from kitshot.web.thumb_cache import ThumbCache
 
 
@@ -349,15 +350,20 @@ def test_request_connections_close_after_reads_mutations_and_errors(
         return conn
 
     monkeypatch.setattr(db, "connect", tracked_connect)
-    with TestClient(app, base_url=BASE, follow_redirects=False) as client:
+    with TestClient(
+        app, base_url=BASE, follow_redirects=False, raise_server_exceptions=False
+    ) as client:
         client.headers["X-CSRF-Token"] = form_token(client, "/")
         for method, path, data, expected in (
             ("GET", "/status", None, 200),
             ("GET", "/players/1001", None, 409),
             ("GET", "/hardware", None, 200),
+            ("GET", "/settings/advanced/panels/targets", None, 200),
+            ("GET", "/settings/advanced/panels/unknown", None, 404),
             ("POST", "/settings/save", {"groups.a.candidates": "2"}, 200),
             ("POST", "/settings/save", {"groups.a.candidates": "invalid"}, 200),
             ("POST", "/settings", {"action": "unknown"}, 400),
+            ("POST", "/settings", {"action": "apply-some", "groups.a.candidates": "invalid"}, 200),
         ):
             before = len(connections)
             response = client.request(method, path, data=data)
@@ -366,6 +372,26 @@ def test_request_connections_close_after_reads_mutations_and_errors(
             for conn in connections:
                 with pytest.raises(sqlite3.ProgrammingError, match="closed"):
                     conn.execute("SELECT 1")
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("synthetic settings presentation failure")
+
+        # Both a panel read and committed autosave enter their read transaction
+        # before calling presentation. Even a rendering exception closes it.
+        for helper, method, path, data in (
+            ("advanced_context", "GET", "/settings/advanced/panels/targets", None),
+            ("save_response_data", "POST", "/settings/save", {"groups.a.candidates": "4"}),
+        ):
+            with monkeypatch.context() as patch:
+                patch.setattr(settings_routes, helper, fail)
+                before = len(connections)
+                assert client.request(method, path, data=data).status_code == 500
+                assert len(connections) == before + 1
+                with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                    connections[-1].execute("SELECT 1")
+        with closing(connect(settings.paths.db_path)) as conn:
+            assert load_settings(conn, config_file).values["groups.a.candidates"] == 4
+            assert conn.execute("SELECT COUNT(*) FROM settings_history").fetchone()[0] == 2
 
 
 def test_installed_app_reads_updated_templates_and_static_hash_on_restart(

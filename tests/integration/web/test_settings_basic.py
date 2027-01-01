@@ -16,6 +16,7 @@ from support.config import write_config
 from support.web import BASE, KOREAN_WINDOWS, client_for, fake_worker, synced
 
 from kitshot.core import presets
+from kitshot.i18n import Translator
 from kitshot.persistence import db
 from kitshot.persistence.settings import load_defaults, load_settings
 from kitshot.pipeline import settings_history
@@ -685,6 +686,25 @@ def test_model_role_fold_counts_pins_and_reveals_validation_errors(client: TestC
     tag, body = fold(rejected.text)
     assert " open" in tag and "must be one of same" in body
     assert '<option value="animagine" selected>' in body
+    rejected_ko = client.post(
+        "/settings",
+        data={
+            "action": "apply-some",
+            "next": "/settings/basic",
+            "style.staff_model": "unknown",
+            "style.journalist_model": "animagine",
+        },
+        headers=KOREAN_WINDOWS,
+    )
+    assert rejected_ko.status_code == 200
+    assert '<html lang="ko"' in rejected_ko.text
+    tag, body = fold(rejected_ko.text)
+    assert " open" in tag
+    error = Translator("ko")(
+        "settings.error.choice", choices="same, zimage_turbo, realvis, animagine"
+    )
+    assert error in unescape(body)
+    assert body.count('<option value="animagine" selected>') == 2
 
 
 def test_model_targets_show_hints_without_disabling_overrides(client: TestClient) -> None:

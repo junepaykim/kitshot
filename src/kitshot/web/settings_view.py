@@ -1,8 +1,8 @@
 """Read models for the Advanced settings page's live parts (Phase 16e, 16f, 17l): what each
 cutoff cell gives in the latest save, each group's count, the leagues found, and each age
-table's looks with their ages and, for staff and media, how many people have each. Pure reads;
-the routes render them. This module also handles settings forms, history labels, and the
-remembered settings level."""
+table's looks with their ages and, for staff and media, how many people have each. Shared
+settings context and feedback builders also use the history and role-model presentation here.
+This module handles settings forms and the remembered settings level."""
 
 from __future__ import annotations
 
@@ -25,14 +25,15 @@ from kitshot.core.cutoffs import (
     share_text,
     split_cell,
 )
-from kitshot.core.settings_values import Settings
+from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.i18n import Translator
 from kitshot.persistence import db, league_stats, masks
 from kitshot.persistence.league_stats import FoundLeague
 from kitshot.persistence.settings import SettingsError, load_defaults
 from kitshot.pipeline import settings_history
 from kitshot.pipeline.reclassification import scope_tier_counts
-from kitshot.setup.models import cutout_download_token, gigabytes
+from kitshot.setup.models import ConfiguredModelsStatus, cutout_download_token, gigabytes
+from kitshot.web import guide
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import TABS, change_lines, is_age_mode
 from kitshot.web.live import selection_revision
@@ -548,3 +549,48 @@ def outcome_message(
     if any(k.startswith("eligibility.") for e in outcome.entries for k in e.after):
         note += " " + t("msg.settings.eligibility")
     return note
+
+
+def history_context(
+    conn: sqlite3.Connection, defaults: dict[str, Any], t: Translator
+) -> dict[str, Any]:
+    """Format history from the caller's snapshot and native defaults."""
+    entries = settings_history.entries(conn)
+    return {
+        "history": [
+            {
+                "entry": e,
+                "title": entry_title(e.label, t),
+                "lines": change_lines(e.display_before, e.display_after, defaults, t),
+                "summary": report_summary(e.report, t) if e.report else "",
+            }
+            for e in entries
+        ],
+        "latest_done": next((e.id for e in entries if not e.undone), None),
+        "can_undo": settings_history.can_undo(conn),
+        "can_redo": settings_history.can_redo(conn),
+    }
+
+
+def history_revision(conn: sqlite3.Connection) -> str:
+    # Entries are append-only apart from Undo/Redo and dropping the redo branch.
+    latest, done = conn.execute(
+        "SELECT MAX(id), MAX(CASE WHEN undone=0 THEN id END) FROM settings_history"
+    ).fetchone()
+    return f"{latest or 0}-{done or 0}"
+
+
+def role_model_context(
+    status: ConfiguredModelsStatus | None, model_error: str | None
+) -> dict[str, Any]:
+    if model_error is not None:
+        return {"role_model_error": model_error}
+    if status is None:
+        return {}
+    return {
+        "artifact_choices": guide.artifact_choices(status),
+        "role_model_status": status,
+        "role_model_total": status.total_bytes,
+        "missing_role_models": ", ".join(IMAGE_MODELS[key].name for key in status.missing_models),
+        "missing_role_model_size": gigabytes(status.missing_bytes),
+    }

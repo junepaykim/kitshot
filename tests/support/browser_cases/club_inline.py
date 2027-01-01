@@ -201,6 +201,19 @@ def club_inline_actions(session):
 
     seed_queue(members=3, total=3)
     page = session.page
+    # A newer snapshot can already be applied via a forced fetch while
+    # older EventSource updates are in transit. Observe actual stream delivery.
+    page.add_init_script("""{
+        const Source = window.EventSource;
+        window.EventSource = class extends Source {
+            constructor(...args) {
+                super(...args);
+                this.addEventListener("club", event => {
+                    window.lastClubRevision = JSON.parse(event.data).rev;
+                });
+            }
+        };
+    }""")
     route = "/club?sort=name"
     with session.wait_response("/events"):
         session.goto(route)
@@ -259,6 +272,7 @@ def club_inline_actions(session):
                 return (await response.json()).rev;
             }"""
         )
+        page.wait_for_function("rev => window.lastClubRevision === rev", arg=revision)
         expect(page.locator("[data-club-page]")).to_have_attribute("data-rev", revision)
         current_url = urlsplit(page.url)
         next_value = current_url.path + ("?" + current_url.query if current_url.query else "")
