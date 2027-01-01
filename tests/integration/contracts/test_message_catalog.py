@@ -90,6 +90,15 @@ def base_keys(lang: str) -> dict[str, list[str]]:
     return keys
 
 
+def test_deferred_scripts_receive_all_literal_catalog_keys() -> None:
+    # Script extraction must keep the page text payload complete for every consumer.
+    literal = re.compile(r"""\btext\(\s*["']([a-z_][a-z0-9_.]+)["']""")
+    available = set(presentation.JS_TEXTS)
+    for script in (WEB / "static").glob("app-*.js"):
+        keys = set(literal.findall(script.read_text(encoding="utf-8")))
+        assert keys <= available, (script.name, keys - available)
+
+
 def fields(text: str) -> set[str]:
     return {name.split(":")[0] for _, name, _, _ in string.Formatter().parse(text) if name}
 

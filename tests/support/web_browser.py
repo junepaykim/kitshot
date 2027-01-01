@@ -42,7 +42,7 @@ def discover(*, faults: bool = False) -> dict[str, Case]:
 
 
 @contextmanager
-def served_app(root: Path) -> Iterator[str]:
+def served_app(root: Path, *, case: str = "") -> Iterator[str]:
     from kitshot.persistence import db
     from kitshot.runtime.composition import ServerThread
     from kitshot.web.app import AppContext, create_app
@@ -64,7 +64,12 @@ def served_app(root: Path) -> Iterator[str]:
     db_path = synced(config, players_world())
     with closing(db.connect(db_path)) as conn:
         worker = fake_worker(config, db_path, conn=conn)
-        app = create_app(AppContext(db_path, config, worker))
+        ctx = AppContext(db_path, config, worker)
+        if case == "page-scripts-services":
+            from support.browser_cases.page_scripts import configure_context
+
+            configure_context(ctx, root)
+        app = create_app(ctx)
 
         @app.post("/__browser__/step")
         def step() -> dict:
@@ -246,7 +251,7 @@ def run_case(name: str, *, faults: bool = False, python: str | None = None) -> N
         raise RuntimeError(f"browser interpreter not found: {interpreter}")
     with TemporaryDirectory(prefix="kitshot-browser-") as directory:
         root = Path(directory)
-        with served_app(root) as url:
+        with served_app(root, case=name) as url:
             print(f"{name}: loopback {url} in {root}", flush=True)
             env = {
                 **os.environ,

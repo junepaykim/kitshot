@@ -249,6 +249,10 @@ function page({ storage = new Map(), hash = "", club = null, models = null, basi
     location: { pathname: basic ? "/settings/basic" : "/settings/advanced", hash, reload() { reloads++; } },
   });
   for (const scriptPath of process.argv.slice(2)) {
+    const name = require("node:path").basename(scriptPath);
+    if (name === "app-club.js" && !club) continue;
+    if (club && (name.startsWith("app-settings") || name === "app-plugin.js")) continue;
+    if (basic && (name === "app-settings-history.js" || name === "app-plugin.js")) continue;
     vm.runInContext(fs.readFileSync(scriptPath, "utf8"), context, { filename: scriptPath });
   }
   return {

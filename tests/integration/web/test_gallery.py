@@ -262,10 +262,10 @@ def test_a_new_picture_reaches_an_open_wall(env: Env) -> None:
     assert '<section id="wall-grid" data-pictures>' in part and "<html" not in part
     # The page's script merges the wall like the dashboard's latest pictures.
     live_js = env.client.get(re.search(r'src="(/static/app-live\.js[^"]*)"', page)[1]).text
-    settings_js = env.client.get(re.search(r'src="(/static/app-settings\.js[^"]*)"', page)[1]).text
+    forms_js = env.client.get(re.search(r'src="(/static/app-forms\.js[^"]*)"', page)[1]).text
     assert 'old.hasAttribute("data-pictures")' in live_js
     assert '["status", "log", "pictures", "manager"]' in live_js
-    assert "form[data-autosubmit]" in settings_js
+    assert "form[data-autosubmit]" in forms_js
 
 
 # The page's script asks for JSON; its form token goes in a header (the client holds it).

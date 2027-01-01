@@ -140,7 +140,7 @@ function view({ hosted = false, initial, sse = true, settings = false, career = 
     setTimeout: clock.setTimeout, setInterval: clock.setInterval,
     clearTimeout: clock.clear, clearInterval: clock.clear,
   });
-  for (const name of ["app-live.js", "app-settings.js"]) {
+  for (const name of ["app-live.js", "app-forms.js", "app-settings.js", "app-settings-panels.js"]) {
     vm.runInContext(fs.readFileSync("src/kitshot/web/static/" + name, "utf8"), ctx, { filename: name });
   }
   return {

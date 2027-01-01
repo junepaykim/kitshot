@@ -11,11 +11,18 @@
 <script src="/static/app-live.js?v={{ static_version }}" defer></script>
 <script src="/static/app-ui.js?v={{ static_version }}" defer></script>
 <script src="/static/app-report.js?v={{ static_version }}" defer></script>
-{% if path == "/gallery" %}<script src="/static/app-gallery.js?v={{ static_version }}" defer></script>{% endif %}
+{% if page_template == "gallery.html" %}<script src="/static/app-gallery.js?v={{ static_version }}" defer></script>{% endif %}
 <script src="/static/app-lightbox.js?v={{ static_version }}" defer></script>
+<script src="/static/app-forms.js?v={{ static_version }}" defer></script>
+{% if page_template in ("dashboard.html", "hardware.html", "model_download_preview.html") %}<script src="/static/app-models.js?v={{ static_version }}" defer></script>{% endif %}
+{% if page_template in ("my_manager.html", "settings.html") %}<script src="/static/app-plugin.js?v={{ static_version }}" defer></script>{% endif %}
+{% if page_template in ("settings_basic.html", "settings.html") %}
 <script src="/static/app-settings.js?v={{ static_version }}" defer></script>
-<script src="/static/app-club.js?v={{ static_version }}" defer></script>
-{% if path == "/manager" %}<script src="/static/app-manager.js?v={{ static_version }}" defer></script>{% endif %}
+<script src="/static/app-settings-panels.js?v={{ static_version }}" defer></script>
+{% endif %}
+{% if page_template == "settings.html" %}<script src="/static/app-settings-history.js?v={{ static_version }}" defer></script>{% endif %}
+{% if page_template == "club.html" %}<script src="/static/app-club.js?v={{ static_version }}" defer></script>{% endif %}
+{% if page_template == "my_manager.html" %}<script src="/static/app-manager.js?v={{ static_version }}" defer></script>{% endif %}
 <script type="application/json" id="texts">{{ js_texts|tojson }}</script>
 </head>
 <body data-view-career="{{ career.id if career else '' }}">

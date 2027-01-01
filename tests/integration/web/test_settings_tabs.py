@@ -40,7 +40,11 @@ APP_SCRIPTS = (
     "app-live.js",
     "app-ui.js",
     "app-lightbox.js",
+    "app-forms.js",
+    "app-plugin.js",
     "app-settings.js",
+    "app-settings-panels.js",
+    "app-settings-history.js",
     "app-club.js",
 )
 

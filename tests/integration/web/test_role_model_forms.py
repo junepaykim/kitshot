@@ -270,7 +270,7 @@ def test_upgrade_preview_browser_actions() -> None:
         [
             node,
             Path(__file__).with_name("model_upgrade.cjs"),
-            ROOT / "src/kitshot/web/static/app-settings.js",
+            ROOT / "src/kitshot/web/static/app-models.js",
         ],
         check=True,
         timeout=15,

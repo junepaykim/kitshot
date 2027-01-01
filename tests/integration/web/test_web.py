@@ -1434,29 +1434,62 @@ def test_dashboard_names_the_career_fm27_is_shown(env: Env) -> None:
     )
 
 
+COMMON_SCRIPTS = ("app-core.js", "app-live.js", "app-ui.js", "app-report.js")
+SHARED_FORMS = ("app-lightbox.js", "app-forms.js")
+EDITOR_SCRIPTS = ("app-settings.js", "app-settings-panels.js")
+
+
 def test_pages_link_the_script_and_styles_by_version(env: Env) -> None:
     from kitshot.web.app import HERE, static_version
 
     version = static_version(HERE / "static")
-    page = env.client.get("/settings/advanced").text
-    expected_scripts = (
-        "app-core.js",
-        "app-live.js",
-        "app-ui.js",
-        "app-report.js",
-        "app-lightbox.js",
-        "app-settings.js",
-        "app-club.js",
-    )
-    assert f'/static/style.css?v={version}"' in page
-    assert "/static/app.js" not in page
-    positions = []
-    for name in expected_scripts:
-        tag = f'<script src="/static/{name}?v={version}" defer></script>'
-        assert tag in page, name
-        positions.append(page.index(tag))
-        assert env.client.get(f"/static/{name}?v={version}").status_code == 200
-    assert positions == sorted(positions)
+    cases = {
+        "/": (*SHARED_FORMS, "app-models.js"),
+        "/club": (*SHARED_FORMS, "app-club.js", "custom-portraits.js"),
+        "/manager": (*SHARED_FORMS, "app-plugin.js", "app-manager.js"),
+        "/gallery": ("app-gallery.js", *SHARED_FORMS),
+        "/players": (*SHARED_FORMS, "custom-portraits.js"),
+        f"/players/{MINE}": (*SHARED_FORMS, "custom-portraits.js"),
+        "/review": SHARED_FORMS,
+        "/log": SHARED_FORMS,
+        "/hardware": (*SHARED_FORMS, "app-models.js"),
+        "/settings/basic": (*SHARED_FORMS, *EDITOR_SCRIPTS),
+        "/settings/advanced": (
+            *SHARED_FORMS,
+            "app-plugin.js",
+            *EDITOR_SCRIPTS,
+            "app-settings-history.js",
+        ),
+        "/settings/advanced?panels=1": (
+            *SHARED_FORMS,
+            "app-plugin.js",
+            *EDITOR_SCRIPTS,
+            "app-settings-history.js",
+        ),
+        "/settings?panels=1": (
+            *SHARED_FORMS,
+            "app-plugin.js",
+            *EDITOR_SCRIPTS,
+            "app-settings-history.js",
+        ),
+    }
+    checked = set()
+    for path, scripts in cases.items():
+        response = env.client.get(path)
+        page = response.text
+        assert response.status_code == 200, path
+        assert f'/static/style.css?v={version}"' in page
+        expected = [f"/static/{name}?v={version}" for name in (*COMMON_SCRIPTS, *scripts)]
+        assert re.findall(r'<script src="([^"]+)" defer></script>', page) == expected, path
+        assert len(re.findall(r"<script\s+src=", page)) == len(expected)
+        for url in expected:
+            if url not in checked:
+                assert env.client.get(url).status_code == 200
+                checked.add(url)
+    missing = env.client.get("/missing-script-inventory", headers={"accept": "text/html"})
+    assert missing.status_code == 404
+    assert "<script src=" not in missing.text
+    assert f'/static/style.css?v={version}"' in missing.text
     assert env.client.get("/static/app.js").status_code == 404
 
 
