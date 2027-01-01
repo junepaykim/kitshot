@@ -13,13 +13,13 @@ import pytest
 from anyio import CancelScope, run
 from factories import DB_PERSON, RIVAL, player, snapshot, staff_member
 from starlette.concurrency import run_in_threadpool
-from starlette.requests import ClientDisconnect
+from starlette.requests import ClientDisconnect, Request
 from support.config import write_config
 from support.paths import ROOT, TESTS
 from support.web import client_for
 
 from kitshot.datasource import custom_kits
-from kitshot.persistence import club_queries, db
+from kitshot.persistence import club_queries, db, review_seen
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import load_settings, set_override
 from kitshot.pipeline.sync import run_sync
@@ -30,7 +30,12 @@ from kitshot.web import live
 from kitshot.web.context import AppContext
 from kitshot.web.dependencies import AppDependencies, CardProbe
 from kitshot.web.queries import dashboard as dashboard_reads
-from kitshot.web.routes.live import ClubStreamReader, ClubStreamResponse
+from kitshot.web.routes.live import (
+    ClubStreamReader,
+    ClubStreamResponse,
+    StreamReader,
+    create_router,
+)
 
 
 @pytest.fixture
@@ -437,9 +442,11 @@ def test_club_revision_tracks_completed_mask_and_card_inputs(career, config_file
         reader.close()
 
 
+@pytest.mark.parametrize("mode", ["club", "status"])
 @pytest.mark.parametrize("end", ["normal", "send-error", "cancel", "read-error"])
-def test_club_stream_closes_connection_on_exit(career, config_file, end, monkeypatch):
-    reader = ClubStreamReader(AppDependencies(AppContext(career, config_file)))
+def test_scoped_stream_closes_connection_on_exit(career, config_file, end, mode, monkeypatch):
+    deps = AppDependencies(AppContext(career, config_file))
+    reader = ClubStreamReader(deps) if mode == "club" else StreamReader(deps, mode, False)
     opened = []
 
     if end == "read-error":
@@ -447,7 +454,7 @@ def test_club_stream_closes_connection_on_exit(career, config_file, end, monkeyp
         def fail(*args, **kwargs):
             raise RuntimeError("synthetic read failure")
 
-        monkeypatch.setattr(live, "club_revision", fail)
+        monkeypatch.setattr(live, "club_revision" if mode == "club" else "dashboard_revision", fail)
 
     async def content():
         try:
@@ -486,6 +493,253 @@ def test_club_stream_closes_connection_on_exit(career, config_file, end, monkeyp
     assert len(opened) == 1
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         opened[0].execute("SELECT 1")
+
+
+@pytest.mark.parametrize("view", [False, True])
+def test_status_stream_matches_fresh_reads_and_owns_connections(config_file, monkeypatch, view):
+    settings = load_settings(defaults_path=config_file)
+    path = settings.paths.db_path
+    deps = AppDependencies(AppContext(path, config_file))
+    opened, trace = [], []
+    connect = deps.connect
+
+    def traced():
+        conn = connect()
+        opened.append(conn)
+        conn.set_trace_callback(trace.append)
+        return conn
+
+    monkeypatch.setattr(deps, "connect", traced)
+    first, second = (StreamReader(deps, "status", view) for _ in range(2))
+    ticks = 0
+
+    def tick():
+        nonlocal ticks
+        # Replay the original per-tick open and snapshot in a fresh connection.
+        with closing(connect()) as fresh, fresh:
+            fresh.execute("BEGIN")
+            expected = live.snapshot(deps.ctx, fresh, deps.live_extra(), mode="status", view=view)
+            expected["status"]["portrait_instance"] = deps.thumbnail_namespace
+        start = len(trace)
+        assert first.read() == second.read() == expected
+        ticks += 2
+        assert len(opened) == 2 and opened[0] is not opened[1]
+        assert all(not conn.in_transaction for conn in opened)
+        statements = trace[start:]
+        assert statements.count("PRAGMA user_version") == 2
+        assert statements.count("PRAGMA journal_mode") == 2
+        assert sum("TOTAL(id)" in sql for sql in statements) == 2
+        for start in (i for i, sql in enumerate(statements) if sql == "BEGIN"):
+            assert statements[start + 1 : start + 3] == [
+                "PRAGMA user_version",
+                "PRAGMA journal_mode",
+            ]
+        return expected["status"]
+
+    try:
+        with closing(db.connect(path)) as writer:
+            empty = tick()
+            assert empty["career"] is None and empty["review"] == 0
+            assert tick() == empty
+            run_sync(writer, snapshot([player(1001)]), settings, save_file="career.fm")
+            active = tick()
+            assert active["career"] == 1 and active["rev"] != empty["rev"]
+            with db.transaction(writer):
+                writer.execute("UPDATE jobs SET status='done' WHERE unique_id=1001")
+                image_id = writer.execute(
+                    """INSERT INTO images(career_id,unique_id,version,reason,group_name,model,
+                       prompt,negative_prompt,seed,is_current,created_at,flagged_at)
+                       VALUES(1,1001,1,'initial','a','model','','',42,1,'today','first')
+                       RETURNING id"""
+                ).fetchone()[0]
+                # A busy writer must leave both readers on the last committed snapshot.
+                assert tick() == active
+            flagged = tick()
+            assert flagged["review"] == 1 and flagged["rev"] != active["rev"]
+            with db.transaction(writer):
+                review_seen.mark_seen(writer, 1, [f"flag:{image_id}:first"])
+            seen = tick()
+            assert seen["review"] == 0
+            writer.execute("UPDATE images SET flagged_at='again' WHERE id=?", (image_id,))
+            assert tick()["review"] == 1
+            writer.execute("UPDATE images SET is_current=0, restored_at='then'")
+            restored = tick()
+            assert restored["review"] == 0 and restored["rev"] != flagged["rev"]
+            writer.execute(
+                """INSERT INTO settings_history(at,label,before,after)
+                   VALUES('now','edit','{}','{"staff.enabled":false}')"""
+            )
+            selected = tick()
+            assert selected["selection_rev"] != restored["selection_rev"]
+            run_sync(writer, snapshot(career="two"), settings, save_file="other.fm")
+            switched = tick()
+            assert switched["career"] != selected["career"]
+            assert ticks == 20
+            assert len(opened) == 2
+            # Closing one request does not close or invalidate the other.
+            first.close()
+            assert first.read() is None
+            assert second.read()["status"] == switched
+    finally:
+        first.close()
+        second.close()
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
+
+
+@pytest.mark.parametrize("failure", ["missing", "replaced", "during-read", "schema", "wal"])
+def test_status_stream_rejects_invalid_database_before_emitting(
+    career, config_file, monkeypatch, failure
+):
+    deps = AppDependencies(AppContext(career, config_file))
+    reader = StreamReader(deps, "status", True)
+    try:
+        assert reader.read() is not None
+        conn = reader.conn
+        assert conn is not None
+        trace = []
+        conn.set_trace_callback(trace.append)
+        if failure == "schema":
+            with closing(db.connect(career)) as writer:
+                writer.execute(f"PRAGMA user_version={db.LATEST_VERSION + 1}")
+        elif failure == "wal":
+            # SQLite refuses a live journal-mode change while another connection
+            # holds WAL. Simulate a connection reporting a non-WAL database.
+            with closing(sqlite3.connect(":memory:", isolation_level=None)) as other:
+                other.execute(f"PRAGMA user_version={db.LATEST_VERSION}")
+                other.set_trace_callback(trace.append)
+                reader.conn = other
+                assert reader.read() is None and not other.in_transaction
+            reader.conn = conn
+        elif failure == "during-read":
+            with monkeypatch.context() as patch:
+                patch.setattr(reader, "_identity", Mock(side_effect=[reader.identity, (0, 0)]))
+                assert reader.read() is None
+            assert any("TOTAL(id)" in sql for sql in trace)
+        else:
+            monkeypatch.setattr(
+                reader, "_identity", lambda: None if failure == "missing" else (0, 0)
+            )
+        if failure not in ("wal", "during-read"):
+            assert reader.read() is None
+        assert not conn.in_transaction
+        if failure != "during-read":
+            assert not any("TOTAL(id)" in sql for sql in trace)
+    finally:
+        reader.close()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        conn.execute("SELECT 1")
+    if failure == "schema":
+        replacement = StreamReader(deps, "status", True)
+        try:
+            assert replacement.read() is None
+            assert replacement.conn is None
+        finally:
+            replacement.close()
+        with closing(sqlite3.connect(career, isolation_level=None)) as writer:
+            assert db.schema_version(writer) == db.LATEST_VERSION + 1
+            writer.execute(f"PRAGMA user_version={db.LATEST_VERSION}")
+        recovered = StreamReader(deps, "status", True)
+        try:
+            assert recovered.read() is not None
+        finally:
+            recovered.close()
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_status_stream_checks_identity_on_open(career, config_file, monkeypatch, missing):
+    deps = AppDependencies(AppContext(career, config_file))
+    reader = StreamReader(deps, "status", True)
+    trace = []
+    opened = []
+    connect = deps.connect
+
+    def traced():
+        conn = connect()
+        opened.append(conn)
+        conn.set_trace_callback(trace.append)
+        return conn
+
+    monkeypatch.setattr(deps, "connect", traced)
+    identity = reader._identity()
+    monkeypatch.setattr(
+        reader, "_identity", Mock(side_effect=[None] if missing else [identity, (0, 0)])
+    )
+    try:
+        assert reader.read() is None
+        assert len(opened) == (0 if missing else 1)
+        assert trace == []
+    finally:
+        reader.close()
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
+
+
+@pytest.mark.parametrize("mode", ["status", None, "pictures"])
+def test_stream_endpoint_keeps_event_order_and_closes_direct_iterator(
+    career, config_file, monkeypatch, mode
+):
+    deps = AppDependencies(AppContext(career, config_file))
+    endpoint = create_router(deps).routes[0].endpoint
+    opened = []
+    connect = deps.connect
+
+    def tracked():
+        conn = connect()
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(deps, "connect", tracked)
+    monkeypatch.setattr(live, "TICK_SECONDS", 0)
+    monkeypatch.setattr(live, "PING_SECONDS", float("inf"))
+
+    async def scenario(writer):
+        request = Request({"type": "http", "headers": [], "query_string": b""})
+        checks = 0
+
+        async def disconnect():
+            nonlocal checks
+            checks += 1
+            if checks == 3:
+                writer.execute(
+                    "UPDATE sync_runs SET error='synthetic warning', finished_at='2030-01-01'"
+                )
+            return checks == 4
+
+        request.is_disconnected = disconnect
+        response = await endpoint(request, mode=mode, view=False)
+        messages = [message async for message in response.body_iterator]
+        assert checks == 4
+        initial_topics = (
+            ["status", "log", "pictures", "manager"]
+            if mode is None
+            else ["status"]
+            if mode == "status"
+            else ["status", "pictures"]
+        )
+        topics = [message.splitlines()[0] for message in messages[1:]]
+        assert messages[0].startswith("retry:")
+        assert topics == [f"event: {topic}" for topic in initial_topics] + (
+            ["event: status", "event: log"] if mode is None else ["event: status"]
+        )
+        assert parts("".join(messages))["status"]["sync_warn"]
+        # One translator connection plus either one stream connection or three fresh reads.
+        assert len(opened) == (2 if mode == "status" else 4)
+        for conn in opened:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                conn.execute("SELECT 1")
+        opened.clear()
+        fallback = await endpoint(request, mode=mode, view=False, once=True)
+        assert json.loads(fallback.body) == parts("".join(messages))
+        assert len(opened) == 2
+        for conn in opened:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                conn.execute("SELECT 1")
+
+    with closing(db.connect(career)) as writer:
+        run(scenario, writer)
 
 
 def test_edits_between_render_and_subscribe_are_not_lost(career, config_file):
