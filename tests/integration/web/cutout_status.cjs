@@ -4,7 +4,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const tick = () => new Promise(setImmediate);
-const script = fs.readFileSync(path.join(__dirname, "../../../src/kitshot/web/static/app-settings.js"), "utf8");
+const script = ["app-forms.js", "app-settings.js", "app-settings-panels.js"].map(name =>
+  fs.readFileSync(path.join(__dirname, "../../../src/kitshot/web/static", name), "utf8")).join("\n");
 const { idle, progress, download, panel: qualityHTML } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const progressElement = /<[a-z][^>]*\sdata-cutout-progress(?=[\s=>])[^>]*>/i;
 

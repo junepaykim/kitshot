@@ -115,7 +115,7 @@ def test_browser_status_ownership() -> None:
             "node",
             Path(__file__).with_name("plugin_status_loading.cjs"),
             ROOT / "src/kitshot/web/static/app-manager.js",
-            ROOT / "src/kitshot/web/static/app-settings.js",
+            ROOT / "src/kitshot/web/static/app-plugin.js",
         ],
         check=True,
         timeout=15,

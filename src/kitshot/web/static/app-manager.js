@@ -21,11 +21,13 @@
     flashLine.textContent = message;
   }
   const refresh = () => document.dispatchEvent(new Event("live:refresh"));
-  initClubPolicy(page, {
-    onSaved(data) { announce(data.message, true); refresh(); },
-    onError(message) { announce(message, false); refresh(); },
-    reload: null,
-  });
+  try {
+    initClubPolicy(page, {
+      onSaved(data) { announce(data.message, true); refresh(); },
+      onError(message) { announce(message, false); refresh(); },
+      reload: null,
+    });
+  } catch (error) { console.error("Manager policy", error); }
 
   const modelLabel = page.querySelector("[data-studio-model]");
   const disclosure = studio.querySelector("[data-prompt-preview]");
@@ -280,9 +282,11 @@
   function syncCards() {
     const current = page.querySelector("#manager-current");
     syncDrawButton();
-    if (!current) return;
     // A replacement owns its own response. Studio and its focus remain outside the fragment.
-    if (typeof pluginStatusReader !== "undefined") pluginStatusReader.mount(current.querySelector("[data-plugin-read]"));
+    try {
+      if (typeof pluginStatusReader !== "undefined") pluginStatusReader.mount(current?.querySelector("[data-plugin-read]"));
+    } catch (error) { console.error("Plugin status", error); }
+    if (!current) return;
     const active = current.dataset;
     const [, model, , , realism] = JSON.parse(active.previewContext);
     const modelChanged = previewModel !== undefined && model !== previewModel;

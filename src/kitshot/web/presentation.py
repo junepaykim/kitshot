@@ -393,6 +393,7 @@ class Presentation:
                 "msg": request.query_params.get("msg"),
                 "err": request.query_params.get("err"),
                 "path": request.url.path,
+                "page_template": name,
                 "here": _here(request),
                 "setup": setup,
                 "folder_text": request.query_params.get("folder"),

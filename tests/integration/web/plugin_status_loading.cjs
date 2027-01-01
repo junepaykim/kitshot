@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const {fixture,Element} = require("./manager_role_models.cjs");
-const settings = fs.readFileSync(process.argv[3],"utf8");
+const settings = ["app-plugin.js", "app-forms.js", "app-settings.js", "app-settings-panels.js"].map(name =>
+  fs.readFileSync(require("node:path").join(require("node:path").dirname(process.argv[3]), name), "utf8")).join("\n");
 const tick = () => new Promise(setImmediate);
 
 function box(url, folder=null) {
@@ -36,7 +37,7 @@ function box(url, folder=null) {
   h.closest = () => folder ? {querySelector:selector=>selector === "[data-plugin-folder]" ? disclosure : folder} : null;
   return {h,output,message,disclosure};
 }
-function install(context) {
+function install(context, managerOnly = false) {
   const requests=[], visibility=[], intersections=[];
   let visible = true;
   context.AbortController=AbortController;
@@ -50,7 +51,7 @@ function install(context) {
     disconnect(){}
     show(on){this.fn([{target:this.target,isIntersecting:on}]);}
   };
-  vm.runInContext(settings,context);
+  vm.runInContext(managerOnly ? fs.readFileSync(process.argv[3], "utf8") : settings, context);
   return {requests,intersections,visible(on){visible=on;visibility.forEach(fn=>fn(on));}};
 }
 async function system() {
@@ -178,7 +179,7 @@ async function manager() {
     doc=api.document;page=api.page;
     replace=api.makeCard;
     page.querySelector("#manager-current").children.set("[data-plugin-read]",original.h);
-    network=install(api.context);
+    network=install(api.context, true);
   }});
   assert.equal(network.requests.length,0);
   network.intersections[0].show(true);

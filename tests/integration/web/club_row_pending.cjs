@@ -5,7 +5,8 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const script = readFileSync(path.join(__dirname, "../../../src/kitshot/web/static/app-club.js"), "utf8");
+const script = ["app-forms.js", "app-club.js"].map(name =>
+  readFileSync(path.join(__dirname, "../../../src/kitshot/web/static", name), "utf8")).join("\n");
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
 function events() {
@@ -24,6 +25,7 @@ function events() {
 function workspace() {
   const rows = new Map(), fragments = new Map(), posts = [];
   const document = events(), page = events(), window = events();
+  document.querySelectorAll = () => [];
   const toast = {}, empty = {}, banner = {}, count = {}, chip = { textContent: "Applied 0" };
   const tab = { textContent: "0" }, label = {}, all = events(), bulkButton = {}, bulk = events();
   const status = {}, search = { focus() { document.activeElement = search; } };

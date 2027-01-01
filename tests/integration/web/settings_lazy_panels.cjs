@@ -190,7 +190,9 @@ const context = vm.createContext({
   sessionStorage: { getItem: (k) => store.get(k), setItem: (k, v) => store.set(k, v) },
   kitshotView: { visible: () => visible, observe(fn) { observers.push(fn); fn(visible); } },
 });
-vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), context);
+for (const name of ["app-forms.js", "app-plugin.js", "app-settings.js", "app-settings-panels.js", "app-settings-history.js"]) {
+  vm.runInContext(fs.readFileSync(require("node:path").join(require("node:path").dirname(process.argv[2]), name), "utf8"), context);
+}
 const current = () => [...mounted.values()].filter((p) => !p.hidden).map((p) => p.dataset.tabPanel);
 const reads = () => requests.filter((r) => r.url.includes("/panels/"));
 const saves = () => requests.filter((r) => r.url === "/settings/save");

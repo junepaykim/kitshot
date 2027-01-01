@@ -2,11 +2,16 @@
 // and the player page's pin.
 "use strict";
 
+function initializeUi(name, initialize) {
+  try { initialize(); }
+  catch (error) { console.error(name + " initialization", error); }
+}
+
 // Hover texts for Kitshot's own words (Phase 12): a group chip says what the group is, and so
 // do a few terms such as auto-update and pinned (data-tip), and each ⓘ (its hidden .tip, which
 // may hold group chips). One floating box, placed by the word inside the window, so no table
 // or card cuts it off. Hover or focus shows it. A click or tap keeps it open until dismissed.
-(function hoverTips() {
+initializeUi("Tooltips", function hoverTips() {
   const tip = document.createElement("div");
   tip.id = "hover-tip";
   tip.className = "hover-tip";
@@ -87,12 +92,12 @@
   window.addEventListener("scroll", hide, true);
   // A live update can take the word away under the mouse.
   setInterval(() => { if (current && !current.isConnected) hide(); }, 500);
-})();
+});
 
 // Players and Review: tick all on the page, count the ticks, and enable the bulk buttons.
 // Players' bar (Phase 17g, data-bulk) is tinted while a player is ticked and shows its actions
 // and Clear selection only then; its height is --bulk-h, where the column titles stick.
-(function ticks() {
+initializeUi("Bulk selection", function ticks() {
   const form = document.getElementById("bulk");
   if (!form) return;
   const boxes = () => Array.from(form.querySelectorAll('input[name="uid"]'));
@@ -128,25 +133,27 @@
       form.style.setProperty("--bulk-h", bar.getBoundingClientRect().height + "px");
     }).observe(bar);
   }
-})();
+});
 
 // A table whose box scrolls sideways only when it does not fit (Phase 17g, data-fit): while it
 // fits, the box lets the page scroll it, so its column titles can stay at the top (style.css).
-document.querySelectorAll(".table-wrap[data-fit]").forEach((wrap) => {
-  const table = wrap.querySelector("table");
-  if (!table || !window.ResizeObserver) return;
-  const check = () => {
-    wrap.classList.toggle("fits", table.getBoundingClientRect().width <= wrap.clientWidth + 0.5);
-  };
-  const watch = new ResizeObserver(check);
-  watch.observe(wrap);
-  watch.observe(table);
+initializeUi("Responsive tables", () => {
+  document.querySelectorAll(".table-wrap[data-fit]").forEach((wrap) => {
+    const table = wrap.querySelector("table");
+    if (!table || !window.ResizeObserver) return;
+    const check = () => {
+      wrap.classList.toggle("fits", table.getBoundingClientRect().width <= wrap.clientWidth + 0.5);
+    };
+    const watch = new ResizeObserver(check);
+    watch.observe(wrap);
+    watch.observe(table);
+  });
 });
 
 // The Log page (Phase 17i). Copy report fetches the report and puts it on the clipboard (Open log
 // folder is below, with the other Open folder buttons). The log reads oldest first and stays at the bottom while new lines come, unless it was scrolled up:
 // then the line at the top stays where it was. "Errors and warnings" hides the other lines.
-(function logPage() {
+initializeUi("Log page", function logPage() {
   const head = document.querySelector(".page-head");
   const note = head && head.querySelector("[data-report-note]");
   const say = (words) => {
@@ -222,7 +229,7 @@ document.querySelectorAll(".table-wrap[data-fit]").forEach((wrap) => {
   document.addEventListener("live:after", () => { shown(); restore(); });
   shown();
   toBottom();
-})();
+});
 
 // Review: a player's candidates side by side, with the picture FM27 shows now (Phase 12i), opened
 // by its Compare button. The pictures load when the dialog opens; each opens in the lightbox.
