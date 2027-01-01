@@ -13,7 +13,7 @@ import pkgutil
 import shutil
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -38,11 +38,17 @@ def discover(*, faults: bool = False) -> dict[str, Case]:
             if name in cases:
                 raise ValueError(f"duplicate browser case {name}")
             cases[name] = case
+    if not faults:
+        from support.web_profile import browser_regression
+
+        cases["profile-live"] = browser_regression
     return cases
 
 
 @contextmanager
-def served_app(root: Path, *, case: str = "") -> Iterator[str]:
+def served_app(
+    root: Path, *, case: str = "", workload=None, recorder=None, counts=None
+) -> Iterator[str]:
     from kitshot.persistence import db
     from kitshot.runtime.composition import ServerThread
     from kitshot.web.app import AppContext, create_app
@@ -51,7 +57,7 @@ def served_app(root: Path, *, case: str = "") -> Iterator[str]:
 
     # Use the same Animagine women style as the HTTP fixtures so FakeTagger
     # can pass portraits for cases that step the worker.
-    config = write_config(root, hide_abilities=True)
+    config = write_config(root, style=workload is not None, hide_abilities=True)
     (root / "fm").mkdir()
     cache = root / "models"
     cache.mkdir()
@@ -61,15 +67,35 @@ def served_app(root: Path, *, case: str = "") -> Iterator[str]:
         ),
         encoding="utf-8",
     )
-    db_path = synced(config, players_world())
+    if workload is None:
+        db_path = synced(config, players_world())
+    else:
+        from kitshot.persistence.settings import load_settings
+        from kitshot.web import guide
+        from support.web_profile import seed, seed_model_markers, world
+
+        db_path = synced(config, world(workload))
+        counts.update(seed(root, db_path, workload))
+        counts["model_markers"] = seed_model_markers(
+            cache, load_settings(defaults_path=config).style
+        )
+        guide.close(root / "data")
+    if recorder is not None:
+        recorder.capture = True
     with closing(db.connect(db_path)) as conn:
         worker = fake_worker(config, db_path, conn=conn)
         ctx = AppContext(db_path, config, worker)
+        if workload is not None:
+            from kitshot.web.context import ModelStatusProvider
+
+            recorder.worker = worker
+            ctx.models = ModelStatusProvider(lambda: cache)
         if case == "page-scripts-services":
             from support.browser_cases.page_scripts import configure_context
 
             configure_context(ctx, root)
-        app = create_app(ctx)
+        with recorder.span("app_create") if recorder is not None else nullcontext():
+            app = create_app(ctx)
 
         @app.post("/__browser__/step")
         def step() -> dict:
@@ -77,6 +103,11 @@ def served_app(root: Path, *, case: str = "") -> Iterator[str]:
             # middleware still applies. No background worker runs between steps.
             return {"delay": worker.step()}
 
+        if recorder is not None:
+            from support.web_profile import wrap_handlers
+
+            wrap_handlers(app, recorder)
+            app.add_middleware(recorder.middleware)
         server = ServerThread(app, "127.0.0.1", 0)
         try:
             server.start()
@@ -251,7 +282,19 @@ def run_case(name: str, *, faults: bool = False, python: str | None = None) -> N
         raise RuntimeError(f"browser interpreter not found: {interpreter}")
     with TemporaryDirectory(prefix="kitshot-browser-") as directory:
         root = Path(directory)
-        with served_app(root, case=name) as url:
+        recorder = None
+        workload = None
+        instrumentation = nullcontext()
+        if name == "profile-live":
+            from support.web_profile import Recorder, Workload, instrument
+
+            recorder = Recorder(ledger=root / "profile-events.jsonl", capture=False)
+            workload = Workload(25)
+            instrumentation = instrument(recorder)
+        with (
+            instrumentation,
+            served_app(root, case=name, recorder=recorder, workload=workload, counts={}) as url,
+        ):
             print(f"{name}: loopback {url} in {root}", flush=True)
             env = {
                 **os.environ,
@@ -268,6 +311,10 @@ def run_case(name: str, *, faults: bool = False, python: str | None = None) -> N
             if faults:
                 command.append("--faults")
             run_quiet(command, env=env, check=True, timeout=CASE_TIMEOUT)
+        if recorder is not None:
+            from support.web_profile import validate_live_attribution
+
+            validate_live_attribution(recorder.report())
 
 
 def main(argv: list[str] | None = None) -> int:
