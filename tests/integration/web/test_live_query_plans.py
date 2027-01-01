@@ -96,7 +96,7 @@ EXPECTED = {
 }
 
 
-def _dashboard_revision(conn, side, schema_36_revision):
+def _dashboard_revision(conn, side, schema_36_revision, *, pending=False):
     """Rebuild this fixture's hash from facts, independently of the live queries and triggers."""
     career = conn.execute("SELECT MAX(id) FROM careers").fetchone()[0]
     images = list(conn.execute("SELECT id,is_current,storage_state FROM images ORDER BY id"))
@@ -121,6 +121,7 @@ def _dashboard_revision(conn, side, schema_36_revision):
         return hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
     assert digest() == schema_36_revision
+    db_fields.append(pending)  # Only the pending fixture has an unpublished change.
     if career is not None:
         # Each present player and each global photo was inserted once; no batches or removals.
         # These are expected generations from the fixture, never read from dashboard_revisions.
@@ -128,7 +129,7 @@ def _dashboard_revision(conn, side, schema_36_revision):
             "SELECT COUNT(*) FROM players WHERE career_id=?", (career,)
         ).fetchone()[0]
         photos = conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
-        db_fields.extend((roster, photos))
+        db_fields.extend((roster, photos, None))  # No worker generation is due.
     return digest()
 
 
@@ -150,7 +151,7 @@ def test_complete_snapshots_match_schema_36(conn: sqlite3.Connection, tmp_path: 
         }
         expected = {
             "status": {
-                "rev": _dashboard_revision(conn, side, status),
+                "rev": _dashboard_revision(conn, side, status, pending=state == "pending"),
                 "selection_rev": selection,
                 **side,
             },

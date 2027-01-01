@@ -140,7 +140,7 @@ def test_the_first_pictures_step_says_what_holds_it() -> None:
         assert (step.state, step.data) == expected, reason
 
 
-def test_finished_it_stays_a_day_unless_closed_and_never_for_an_old_install() -> None:
+def test_finished_guide_remains_reopenable_for_old_and_dismissed_installs() -> None:
     done = facts(
         folder_ok=True, folder="/fm", models=None, career="Colchester", pictures=3,
         card=Hardware("Fake 8 GB", 8 * GIB),  # a suggestion left open holds nothing up
@@ -148,9 +148,9 @@ def test_finished_it_stays_a_day_unless_closed_and_never_for_an_old_install() ->
     )  # fmt: skip
     g = guide.build(done)
     assert g is not None and g.complete and states(g)["gpu"] == "ask"
-    assert guide.build(replace(done, closed=True)) is None
+    assert guide.build(replace(done, closed=True)).complete
     old = (NOW - timedelta(days=5)).isoformat()
-    assert guide.build(replace(done, first_picture_at=old)) is None
+    assert guide.build(replace(done, first_picture_at=old)).complete
     # A folder that went missing on an old install brings the guide back for it.
     assert (
         states(guide.build(replace(done, first_picture_at=old, folder_ok=False)))["folder"] == "ask"
@@ -227,15 +227,18 @@ def test_from_nothing_to_the_first_picture_on_one_page(tmp_path: Path) -> None:
     assert step_head(page, "Your save") == "career · in-game 2026-03-01"
     worker.step()  # the first picture
     page = client.get("/status").text
-    assert "Ready" in page and step_head(page, "First pictures").startswith("1 picture made.")
-    assert 'id="now"' in page  # the dashboard is back below the guide
+    assert "Setup complete" in page and step_head(page, "First pictures").startswith(
+        "1 picture made."
+    )
+    assert page.index('id="now"') < page.index('id="setup"')
+    assert '<details id="setup-summary"><summary>Setup complete</summary>' in page
     korean = client.get("/status", headers=KOREAN_WINDOWS).text
     assert "준비 완료" in korean and "그림 1장을 만들었습니다." in korean
 
     r = client.post("/setup/guide")
     assert r.status_code == 303 and r.headers["location"] == "/"
     assert (data_dir / guide.CLOSED).exists()
-    assert "Getting started" not in client.get("/").text and "Ready" not in client.get("/").text
+    assert '<details id="setup-summary"><summary>Setup complete</summary>' in client.get("/").text
 
 
 def test_the_cards_suggestion_is_applied_from_the_guide(tmp_path: Path) -> None:
@@ -761,7 +764,7 @@ def test_first_run_model_choice_and_download_render_without_http(tmp_path: Path,
     page = render(done, "zimage_turbo")
     assert t("guide.title_done") in page
     assert t("guide.pictures.done", count=1) in page
-    assert 'action="/setup/guide"' in page
+    assert '<details id="setup-summary">' in page
 
 
 @pytest.mark.parametrize("origin", ["new", "upgrade"])

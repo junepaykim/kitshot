@@ -16,7 +16,7 @@ from kitshot.core.job_records import Career
 from kitshot.core.records import CLUB_CHANGE_NUMBERS
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.i18n import Translator
-from kitshot.persistence import photo_index
+from kitshot.persistence import photo_index, publication
 from kitshot.persistence.jobs import load_career
 from kitshot.pipeline.manual import CareerChanged
 from kitshot.runtime.contracts import ERROR_REASONS, SYNC_NUMBERS, SyncStatus, WorkerStatus
@@ -145,7 +145,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             now=datetime.now(UTC),
         )
         shown = guide.build(facts)
-        if shown is not None and deps.card.known() is None:
+        if (
+            shown is not None
+            and any(step.key == "gpu" for step in shown.steps)
+            and deps.card.known() is None
+        ):
             deps.card.start()  # a few seconds in the background; the page updates when done
         if shown is not None:
             for step in shown.steps:
@@ -179,19 +183,67 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             if key not in CLUB_CHANGE_NUMBERS
             and (key != "new_at_my_club" or not has_club_change_numbers)
         )
-        sync_raw = (sync.error if sync and not sync.running else None) or (
-            last_sync["error"] if last_sync and not last_sync.get("unsupported") else None
-        )
+        sync_raw = None
+        if not (sync and sync.running):
+            sync_raw = (sync.error if sync else None) or (
+                last_sync["error"] if last_sync and not last_sync.get("unsupported") else None
+            )
         setup = ctx.setup(settings)
         download = setup.download
         download_error = (
             download.error if download is not None and download.model != CUTOUT_MODEL else None
         )
+        now = now_context(conn, career, settings, worker, t)
+        shown_guide = first_run(conn, career, settings, setup, worker, sync, counts, t)
+        if setup.model_error is not None and worker and worker.reason == "model_cache_error":
+            # The setup notice already includes the diagnosis and recovery link.
+            now["worker_problem"] = None
+            now["worker_text"] = ""
+        sync_problem = problem("sync", t("problem.sync"), sync_raw, t)
+        next_action = None
+        setup_blocked = bool(
+            shown_guide
+            and any(
+                (step.key in ("folder", "models", "sync") and step.state != guide.DONE)
+                or (step.key == "gpu" and step.state == guide.PROBLEM)
+                for step in shown_guide.steps
+            )
+        )
+        guide_leading = setup_blocked or bool(
+            shown_guide
+            and any(
+                step.key == "pictures"
+                and step.state == guide.ASK
+                and step.data.get("why") == "nobody"
+                for step in shown_guide.steps
+            )
+        )
+        if setup_blocked or setup.model_error or (worker and worker.gpu_fault):
+            next_action = None
+        elif worker and worker.paused:
+            next_action = "resume"
+        elif sync_problem and sync and not sync.running:
+            next_action = "sync"
+        elif now["worker_problem"]:
+            next_action = None
+        elif now["generate_now"] and worker and worker.reason in (*WAITING_FOR_FM, "held"):
+            next_action = "generate-now"
+        elif (
+            counts
+            and counts["review"]
+            and (not worker or worker.reason == "queue_empty" or worker.state == "idle")
+        ):
+            next_action = "review"
         return {
-            **now_context(conn, career, settings, worker, t),
+            **now,
+            "next_action": next_action,
+            "pack_pending": publication.pending(conn)
+            or bool(career and publication.worker_generation(conn, career.id) is not None)
+            or bool(worker and worker.cpu_pack_due),
             "career": career,
             **guide.model_context(deps, conn, settings, setup=setup),
-            "guide": first_run(conn, career, settings, setup, worker, sync, counts, t),
+            "guide": shown_guide,
+            "guide_leading": guide_leading,
             "counts": counts,
             "queue": queries.queue(conn, career.id) if career else [],
             "last_sync": last_sync,
@@ -200,7 +252,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "sync": sync,
             "sync_numbers": queue_numbers,
             "club_changes": queries.club_change_counts(club_change_numbers),
-            "sync_problem": problem("sync", t("problem.sync"), sync_raw, t),
+            "sync_problem": sync_problem,
             "download_problem": problem("download", t("problem.download"), download_error, t),
             "artifact_choices": guide.artifact_choices(setup.models),
             "requires_model_terms": bool(setup.models and guide.needs_model_terms(setup.models)),
@@ -234,6 +286,15 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         rev = live.initial_dashboard_revision(
             ctx, conn, career, worker, sync, side, guide_state, last
         )
+        setup_notice = None
+        if context["setup"].model_error is not None:
+            t = translator_for(request, context["settings"])
+            setup_notice = presentation.cache_problem(
+                context["setup"].model_error,
+                t,
+                part="_status",
+                progress=presentation.cache_progress(context, t),
+            )
         return page(
             request,
             "dashboard.html",
@@ -241,6 +302,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             rev=rev,
             side=side,
             portrait_instance=deps.thumbnail_namespace,
+            setup_notice=setup_notice,
             **context,
         )
 

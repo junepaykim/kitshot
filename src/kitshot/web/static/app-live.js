@@ -52,6 +52,11 @@ const kitshotLive = (() => {
     return copy.outerHTML;
   };
   const sent = new Map();
+  function identifySetupNotice(parent) {
+    const notice = Array.from(parent.children).find((el) => el.querySelector("#model-cache-_status-detail"));
+    if (notice) notice.id = "setup-problem";
+  }
+  if (topic === "status") identifySetupNotice(box);
   if (box) Array.from(box.children).forEach((el) => { if (el.id) sent.set(el.id, key(el)); });
 
   function managerTarget() {
@@ -85,6 +90,7 @@ const kitshotLive = (() => {
     if (topic !== "status") return document.createRange().createContextualFragment(html);
     const template = document.createElement("template");
     template.innerHTML = html;
+    identifySetupNotice(template.content);
     return template.content;
   }
 
@@ -97,6 +103,15 @@ const kitshotLive = (() => {
     const inputsToKeep = [];
     const portraitsToKeep = [];
     let refocus = null;
+    const focused = topic === "status" && box.contains?.(document.activeElement)
+      ? document.activeElement : null;
+    const focusSection = focused?.closest?.("[data-refresh] > [id]");
+    const focusKey = (node) => node.dataset?.liveFocus || JSON.stringify([
+      node.tagName, node.id, node.getAttribute("name"), node.getAttribute("href"),
+      node.getAttribute("formaction"), node.getAttribute("value"),
+      node.closest("form")?.getAttribute("action"), node.closest("details[id]")?.id,
+    ]);
+    const focusedKey = focused && focusKey(focused);
     for (const el of Array.from(parts.children)) {
       const old = el.id ? box.querySelector(":scope > #" + CSS.escape(el.id)) : null;
       const html = el.id ? key(el) : null;
@@ -161,6 +176,27 @@ const kitshotLive = (() => {
       const [input, start, end] = refocus;
       input.focus();
       try { input.setSelectionRange(start, end); } catch (e) { /* not a text box */ }
+    }
+    if (focused && document.activeElement !== focused && !refocus) {
+      // A section can change while a keyboard user is on its disclosure or action.
+      // Match the same control, or return focus to a nearby action if it disappeared.
+      const section = focusSection && box.querySelector(":scope > #" + CSS.escape(focusSection.id));
+      const matches = section && Array.from(section.querySelectorAll(
+        "a[href], button, summary, input, select, textarea, [tabindex]"
+      )).filter((node) => focusKey(node) === focusedKey);
+      let target = focused.isConnected ? focused : matches?.length === 1 ? matches[0] : null;
+      if (!target && focusSection?.id === "now") {
+        target = section?.querySelector("[data-live-focus=worker-toggle]");
+      }
+      if (!target && focusSection?.id === "queue") {
+        target = box.querySelector("#now [data-live-focus=worker-toggle]");
+      }
+      if (!target && focusSection?.id === "setup") {
+        target = section?.querySelector("summary, .current button:not(:disabled)");
+      }
+      if (target && !target.disabled && target.getClientRects().length) {
+        target.focus({ preventScroll: true });
+      }
     }
     localTimes(box);
     clocks();

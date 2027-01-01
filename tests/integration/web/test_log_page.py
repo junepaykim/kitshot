@@ -318,22 +318,21 @@ def test_the_dashboard_says_reload_skin_once_after_new_pictures(
     config_file: Path, db_path: Path
 ) -> None:
     worker = fake_worker(config_file, db_path)
-    note = "New pictures show in FM27 after Settings → Reload Skin."
+    note = "In FM27, reload the skin or restart the game to see pack updates."
     with client_for(config_file, db_path, worker) as c:
         assert note not in c.get("/").text  # nothing made yet
         worker.step()  # draws and publishes one picture
         page = c.get("/").text
-        recent = page[page.index('id="recent"') :]
-        assert recent.count(note) == 1
-        assert f'<p class="muted small recent-note" data-note>{note}</p>' in recent
+        stages = page[page.index('id="stages"') : page.index('id="recent"')]
+        assert page.count(note) == 1 and note in stages
         assert (
-            "새 그림은 FM27에서 설정 → 스킨 다시 불러오기를 하면 보입니다."
+            "FM27에서 스킨을 다시 불러오거나 게임을 재시작하면 팩 갱신 내용을 볼 수 있습니다."
             in c.get("/", headers=KOREAN_WINDOWS).text
         )
-    # Another run that has made nothing yet shows the pictures without the note.
+    # A published pack still needs the hint after Kitshot restarts.
     with client_for(config_file, db_path, fake_worker(config_file, db_path)) as c:
         page = c.get("/").text
-        assert 'id="recent"' in page and note not in page
+        assert 'id="recent"' in page and page.count(note) == 1
 
 
 def test_copy_report_checks_distinct_configured_models_even_with_targets_off(

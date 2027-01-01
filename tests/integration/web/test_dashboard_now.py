@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from factories import NEWGEN, RIVAL, player, snapshot
+from factories import ABROAD, NEWGEN, RIVAL, player, snapshot
 from fastapi.testclient import TestClient
 from PIL import Image
 from support.web import (
@@ -30,10 +30,11 @@ from support.web import (
 
 from kitshot.core.job_records import Job
 from kitshot.i18n import Translator
-from kitshot.persistence import db
+from kitshot.persistence import db, publication
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.sync import run_sync
 from kitshot.runtime.contracts import SyncControl, SyncStatus, WorkerStatus
+from kitshot.runtime.worker_service import WorkerService
 from kitshot.web.messages import clock, duration, worker_sentence
 from kitshot.web.routes import dashboard
 
@@ -64,18 +65,27 @@ class Env:
 
 @pytest.fixture
 def env(config_file: Path) -> Env:
+    # The synced-career fixtures represent a valid synthetic FM user folder.
+    folder = load_settings(defaults_path=config_file).paths.fm_user_dir
+    assert folder is not None
+    folder.mkdir(exist_ok=True)
     return Env(config_file, synced(config_file, world()))
 
 
 @pytest.fixture
-def drawn(env: Env) -> Iterator[TestClient]:
+def drawn_worker(env: Env) -> WorkerService:
     """The three at my club and three kids drawn; three kids still queued."""
     worker = fake_worker(env.config, env.db_path)
     for _ in range(6):
         assert worker.step() == 0.0
     env.times("a", 20.0)
     env.times("b", 7.0)
-    client = client_for(env.config, env.db_path, worker)
+    return worker
+
+
+@pytest.fixture
+def drawn(env: Env, drawn_worker: WorkerService) -> Iterator[TestClient]:
+    client = client_for(env.config, env.db_path, drawn_worker)
     yield client
     client.close()
 
@@ -123,14 +133,26 @@ def test_the_queue_is_how_many_are_left_and_when_it_is_done(drawn: TestClient) -
     assert "남은 그림 3장" in korean and "약 21초 예상" in korean
 
 
-def test_groups_not_drawn_automatically_wait_for_generate_now(env: Env, drawn: TestClient) -> None:
+def test_groups_not_drawn_automatically_wait_for_generate_now(
+    env: Env, drawn: TestClient, drawn_worker: WorkerService
+) -> None:
     r = drawn.post("/settings/save", data={"schedule.auto_groups": "a"})
     assert r.json()["ok"]
+    drawn_worker.step()
+    status = drawn.get("/status").text
+    assert (
+        '<p class="now-text">3 pictures in Standard are not drawn automatically. '
+        "Generate now draws them.</p>"
+    ) in status
+    assert re.search(r'action="/worker/generate-now">.*?<button class="primary"', status)
+    assert 'action="/worker/pause"' in status
+    assert 'action="/worker/resume"' not in status and 'action="/worker/skip"' not in status
+    assert "about 21 s once started" in status and "data-done-in" not in status
     assert post_player_action(drawn, f"/players/{MINE[0]}/new-picture").status_code == 303
     status = drawn.get("/status").text
     assert "3 of them wait for Generate now" in status
     assert 'class="qseg qseg-b held"' in status
-    assert "about 20 s" in status  # only the group A redraw
+    assert "about 20 s for automatic jobs" in status  # only the group A redraw
     with closing(db.connect(env.db_path)) as conn:
         career_id = db.active_career_id(conn)
     assert drawn.post("/worker/generate-now", data={"career_id": str(career_id)}).status_code == 303
@@ -146,12 +168,16 @@ def test_waiting_for_fm27_is_said_in_plain_words(env: Env) -> None:
     english = client.get("/status").text
     wait = "Waiting for FM27 to close, so the game keeps the graphics card. 9 pictures wait."
     assert wait in english
+    assert english.index('id="now"') < english.index('id="setup"')
     korean = client.get("/status", headers=KOREAN_WINDOWS).text
     assert (
         "FM27이 실행 중이라 그래픽카드를 게임에 양보하고 있습니다. 그림 9장이 대기 중입니다."
         in korean
     )
     assert "the time shows after a few pictures" in english
+    assert "data-done-in" not in english
+    assert re.search(r'action="/worker/generate-now">.*?<button class="primary"', english)
+    assert 'action="/worker/skip"' not in english
     client.close()
 
 
@@ -228,12 +254,16 @@ def test_someone_drawn_for_the_first_time_shimmers_in_the_placeholder(
         env.config, env.db_path, StubWorker(drawing(KIDS[4], "Kid 4", 3, "initial", "b"))
     )
     status = client.get("/status").text
+    from kitshot.web.app import HERE, static_version
+
+    mark = f"/static/kitshot.svg?v={static_version(HERE / 'static')}"
+    assert f'<img class="now-pic-mark" src="{mark}"' in status
     assert '<div class="now-pic-none shimmer" aria-hidden="true">' in status
     assert "now-current" not in status and "busy" not in status
     assert f'Generating <a href="/players/{KIDS[4]}">Kid 4</a> · first picture ·' in status
     client.close()
-    idle = drawn.get("/status").text  # nothing is drawn: a still placeholder
-    assert '<div class="now-pic-none" aria-hidden="true">' in idle
+    idle = drawn.get("/status").text  # no portrait frame when nothing is being drawn
+    assert 'class="now-pic"' not in idle
 
 
 def test_an_upgrade_names_its_group_once(env: Env, drawn: TestClient) -> None:
@@ -266,7 +296,7 @@ def test_an_upgrade_names_its_group_once(env: Env, drawn: TestClient) -> None:
 def generate_now(page: str) -> str | None:
     """Generate now's button tip, or None when the page has no such button."""
     found = re.search(
-        r'<form method="post" action="/worker/generate-now">.*?<button title="([^"]*)">'
+        r'<form method="post" action="/worker/generate-now">.*?<button(?: class="primary")? title="([^"]*)">'
         r"(?:Generate now|생성 시작)</button>",
         page,
     )
@@ -300,11 +330,11 @@ def test_generate_now_while_waiting_for_fm27(env: Env) -> None:
     assert generate_now(page) == (
         "Generate the whole queue now, every group, even while FM27 is running"
     )
-    # The first-run guide and worker card both identify the queue shown when clicked.
+    # The single worker action identifies the queue shown when clicked.
     forms = re.findall(r'<form method="post" action="/worker/generate-now">(.*?)</form>', page)
     with closing(db.connect(env.db_path)) as conn:
         career_id = db.active_career_id(conn)
-    assert len(forms) == 2
+    assert len(forms) == 1
     assert all(f'name="career_id" value="{career_id}"' in form for form in forms)
     reply = client.post(
         "/worker/generate-now",
@@ -346,7 +376,7 @@ def test_generate_now_rejects_a_stale_or_missing_career(env: Env) -> None:
         )
         assert "6 of them wait for Generate now" in page
         forms = re.findall(r'<form method="post" action="/worker/generate-now">(.*?)</form>', page)
-        assert len(forms) == 2
+        assert len(forms) == 1
         assert all(f'name="career_id" value="{new_career}"' in form for form in forms)
         message = Translator("en")("manual.error.career_changed")
         for data in ({"career_id": field[1]}, {}):
@@ -362,13 +392,56 @@ def test_generate_now_rejects_a_stale_or_missing_career(env: Env) -> None:
         assert worker.status().reason == "fm_running" and not worker.status().generate_now
 
 
+def test_model_inspection_has_one_live_recovery_alert(env: Env) -> None:
+    error = "synthetic cache inspection denied"
+
+    def denied(_key: str) -> None:
+        raise PermissionError(error)
+
+    worker = StubWorker(
+        WorkerStatus(
+            "idle", "", None, False, False, False, True, 0, 0, None, (), reason="queue_empty"
+        )
+    )
+    message = "Cannot inspect the model cache. Check the configured model folder and permissions, then retry."
+    with client_for(env.config, env.db_path, worker, models=denied) as client:
+        for status in (
+            worker.current_status,
+            replace(
+                worker.current_status,
+                state="error",
+                reason="model_cache_error",
+                values={"error": error},
+            ),
+        ):
+            worker.current_status = status
+            for route in ("/", "/status"):
+                response = client.get(route)
+                assert response.status_code == 200
+                page = response.text
+                assert page.count('<div class="problem" role="alert">') == 1
+                assert page.count(error) == 1
+                assert page.count(message) == 1
+                assert 'href="/settings/advanced#storage"' in page
+                assert 'class="flash bad"' not in page
+                if route == "/":
+                    assert page.index('id="status"') < page.index(message)
+        page = client.get("/", params={"err": "Separate action error"}).text
+        assert "Separate action error" in page and page.count(error) == 1
+
+
 def test_paused_with_nothing_held_offers_resume_only(env: Env) -> None:
     worker = fake_worker(env.config, env.db_path)
     worker.pause()
     worker.step()
     client = client_for(env.config, env.db_path, worker)
     status = client.get("/status").text
+    assert '<p class="now-text">Paused.</p>' in status
+    assert status.index('id="now"') < status.index('id="setup"')
     assert 'action="/worker/resume"' in status and generate_now(status) is None
+    assert re.search(r'action="/worker/resume">.*?<button class="primary"', status)
+    assert 'action="/worker/pause"' not in status
+    assert 'action="/worker/skip"' not in status and "data-done-in" not in status
     client.close()
 
 
@@ -442,6 +515,7 @@ def test_the_last_sync_says_what_it_did_in_chips(env: Env) -> None:
         korean = client.get("/", headers=KOREAN_WINDOWS).text
         assert chips(korean) == ["대기열 1,552장 추가", "내 구단 새 선수 1명", "새 스태프 8명"]
         assert '<span class="badge badge-warn">경고 2개</span>' in korean
+        assert page.index('id="sync-warnings"') < page.index('id="facts"')
     nothing = SyncStatus(message="Synced career.fm", numbers=dict.fromkeys(numbers, 0))
     with synced_client(env, nothing) as client:
         assert chips(client.get("/").text) == ["Queue unchanged"]
@@ -451,7 +525,7 @@ def test_the_last_sync_says_what_it_did_in_chips(env: Env) -> None:
     )
     with synced_client(env, recovered) as client:
         korean = client.get("/", headers=KOREAN_WINDOWS).text
-        assert "중단됐던 FM27 그림 적용을 마쳤습니다." in korean and "Recovered" not in korean
+        assert "중단됐던 그래픽 팩 갱신을 마쳤습니다." in korean and "Recovered" not in korean
 
 
 def test_club_changes_are_grouped_in_dashboard_and_log(env: Env) -> None:
@@ -798,3 +872,101 @@ def test_drawing_shows_zimage_execution(env: Env, drawn: TestClient) -> None:
     page = client.get("/status").text
     assert "Z-Image-Turbo · GPU 0 · VRAM tier 16 GB · Reduced" in page
     assert "Mine 1" in page
+
+
+def test_first_pictures_without_eligible_people_leads_with_settings(config_file: Path) -> None:
+    folder = load_settings(defaults_path=config_file).paths.fm_user_dir
+    assert folder is not None
+    folder.mkdir(exist_ok=True)
+    path = synced(config_file, [player(NEWGEN + 2, ca=20, pa=30, club_id=ABROAD)])
+    worker = fake_worker(config_file, path)
+    assert worker.step() > 0 and worker.status().reason == "queue_empty"
+    with client_for(config_file, path, worker) as client:
+        for route in ("/", "/status"):
+            response = client.get(route)
+            assert response.status_code == 200
+            assert response.context["career"] is not None
+            assert response.context["counts"]["pictures"] == 0
+            page = response.text
+            reason = (
+                "Nobody in this save gets a picture yet. Check the group thresholds in Settings."
+            )
+            settings = '<a class="button" href="/settings/basic#who">Open Settings</a>'
+            assert page.index('id="setup"') < page.index(reason) < page.index(settings)
+            assert page.index(settings) < page.index('id="now"') < page.index('id="stages"')
+            assert page.index(settings) < page.index('id="facts"')
+
+
+def test_first_pictures_empty_queue_still_prioritizes_outstanding_review(env: Env) -> None:
+    with closing(db.connect(env.db_path)) as conn:
+        conn.execute("UPDATE jobs SET status='cancelled' WHERE status='queued'")
+        conn.execute(
+            "UPDATE jobs SET status='failed', error='synthetic failure' WHERE unique_id=?",
+            (MINE[0],),
+        )
+    worker = fake_worker(env.config, env.db_path)
+    assert worker.step() > 0 and worker.status().reason == "queue_empty"
+    with client_for(env.config, env.db_path, worker) as client:
+        for route in ("/", "/status"):
+            response = client.get(route)
+            assert response.status_code == 200
+            assert response.context["counts"]["pictures"] == 0
+            assert response.context["guide_leading"]
+            assert response.context["next_action"] == "review"
+            assert 'class="button primary" href="/review"' in response.text
+
+
+def test_dashboard_pack_intent_and_primary_recovery(env: Env, drawn: TestClient) -> None:
+    """Writing a checked picture and finishing the pack are separate committed facts."""
+    worker = StubWorker(
+        WorkerStatus(
+            "idle", "", None, False, False, False, True, 6, 0, None, (), reason="queue_empty"
+        )
+    )
+    syncer = Mock(spec=SyncControl)
+    syncer.status.return_value = SyncStatus()
+    with (
+        client_for(env.config, env.db_path, worker, syncer=syncer) as client,
+        closing(db.connect(env.db_path)) as conn,
+    ):
+        career = db.active_career_id(conn)
+        publication.finish(conn)
+        conn.execute("UPDATE jobs SET status='cancelled' WHERE status='queued'")
+        idle = client.get("/status")
+        assert idle.context["next_action"] is None
+        assert (
+            '<p class="now-text">No jobs waiting. New jobs are queued when FM27 saves.</p>'
+            in idle.text
+        )
+        assert 'action="/worker/pause"' in idle.text
+        for action in ("resume", "generate-now", "skip"):
+            assert f'action="/worker/{action}"' not in idle.text
+        assert "data-done-in" not in idle.text
+        conn.execute("UPDATE images SET published_path=NULL WHERE unique_id=?", (MINE[0],))
+        conn.execute("UPDATE images SET flagged_at='2026-01-01' WHERE unique_id=?", (MINE[0],))
+        for route in ("/", "/status"):
+            response = client.get(route)
+            assert response.context["next_action"] == "review"
+            assert "6 current · 5 written to pack" in response.text
+            assert "1 picture outside the pack" in response.text
+            assert "Pack update pending." not in response.text
+            assert 'class="button primary" href="/review"' in response.text
+        publication.mark_pending(conn)
+        for route in ("/", "/status"):
+            assert "Pack update pending." in client.get(route).text
+        publication.finish(conn)
+        publication.mark_worker_due(conn, career)
+        assert "Pack update pending." in client.get("/status").text
+        syncer.status.return_value = SyncStatus(error="synthetic sync failure")
+        page = client.get("/status").text
+        assert page.index('id="stages"') < page.index('id="now"')
+        assert re.search(r'action="/sync">.*?<button class="primary"', page)
+        assert "synthetic sync failure" in page
+        assert 'class="button primary" href="/review"' not in page
+        worker.current_status = replace(
+            worker.current_status, state="gpu-fault", gpu_fault=True, reason="gpu_fault"
+        )
+        page = client.get("/status").text
+        assert "Close Kitshot and start it again to go on." in page
+        assert 'action="/worker/resume"' not in page and 'action="/worker/pause"' not in page
+        assert generate_now(page) is None

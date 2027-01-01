@@ -192,7 +192,7 @@ def test_journalist_messages_describe_press_conference_coverage(
 
 @pytest.mark.parametrize(
     ("lang", "expected"),
-    [("en", "1,552</a> (1,203 in FM27)"), ("ko", "1,552장</a> (FM27 적용 1,203장)")],
+    [("en", "1,552</a> (1,203 in graphics pack)"), ("ko", "1,552장</a> (그래픽 팩에 1,203장)")],
 )
 def test_big_numbers_read_the_same_way_everywhere(lang: str, expected: str) -> None:
     t = presentation.HtmlText(Translator(lang))

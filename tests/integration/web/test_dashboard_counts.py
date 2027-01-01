@@ -15,7 +15,7 @@ from support.config import write_config
 from support.web import StubWorker, client_for
 
 from kitshot.datasource.photos import PhotoIndex, PhotoScan
-from kitshot.persistence import db, photo_index
+from kitshot.persistence import db, photo_index, publication
 from kitshot.persistence.settings import load_settings, set_overrides
 from kitshot.pipeline import manual, settings_history
 from kitshot.pipeline.sync import run_sync
@@ -120,6 +120,15 @@ def compare_dashboard(client, reader, career, monkeypatch, *, review=0):
         response = client.get(url)
         assert response.status_code == 200 and response.context["counts"] == expected
         if expected is not None:
+            assert (
+                f"{expected['pictures']:,} current · {expected['published']:,} written to pack"
+                in response.text
+            )
+            assert ("Pack update pending." in response.text) == publication.pending(reader)
+            if expected["pictures"] > expected["published"] and not publication.pending(reader):
+                outside = expected["pictures"] - expected["published"]
+                word = "picture" if outside == 1 else "pictures"
+                assert f"{outside:,} {word} outside the pack" in response.text
             assert ("/players?role=agents&amp;group=grouped" in response.text) == bool(
                 expected["agents"] or expected["intermediaries"]
             )
