@@ -3,87 +3,52 @@
 from __future__ import annotations
 
 import sqlite3
-import time
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import replace
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from kitshot.core import presets
-from kitshot.core.age import PLAYER_TABLES, TABLES
-from kitshot.core.settings_values import FOUND, IMAGE_MODELS, MASKED_BACKGROUNDS
-from kitshot.i18n import Translator
-from kitshot.persistence import db, photo_index
+from kitshot.persistence import db
 from kitshot.persistence.jobs import load_career
-from kitshot.persistence.retention_status import cleanup_status
-from kitshot.persistence.settings import SettingsError, folder_not_set_message, load_defaults
+from kitshot.persistence.settings import SettingsError, load_defaults
 from kitshot.pipeline import settings_history
 from kitshot.pipeline.settings_history import Outcome
-from kitshot.setup import hardware
-from kitshot.setup.models import (
-    ConfiguredModelsStatus,
-    gigabytes,
-)
 from kitshot.web import guide
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import (
     TABS,
     blamed_keys,
-    change_lines,
-    editable_keys,
     form_of,
-    input_text,
-    look_words,
     parse_settings_changes,
     parse_settings_form,
-    setting_field,
-    settings_sections,
-    settings_tabs,
     tab_anchors,
 )
 from kitshot.web.live import selection_revision
-from kitshot.web.messages import report_summary, settings_error_text
+from kitshot.web.messages import settings_error_text
 from kitshot.web.presentation import Presentation
 from kitshot.web.responses import _redirect, back_to
 from kitshot.web.routes import cutout
 from kitshot.web.routes import hardware as hardware_routes
 from kitshot.web.routes.storage import held_page, held_scope
+from kitshot.web.settings_feedback import save_response_data
+from kitshot.web.settings_panels import advanced_context, basic_context
 from kitshot.web.settings_view import (
-    ROLE_MODEL_SETTINGS,
-    ROLE_MODEL_TARGETS,
-    SaveFeedback,
     SaveResponseView,
-    age_columns,
-    age_texts,
-    cutoff_view,
-    cutout_context,
-    entry_title,
-    live_parts,
+    history_context,
+    history_revision,
     outcome_message,
     posted_preset,
     posted_shifts,
     reloads,
     remember_level,
     remembered_level,
-    tier_summary,
 )
-from kitshot.web.storage_view import folder_origin, storage_view
 
-OTHER_TABLES = tuple(name for name in TABLES if name not in PLAYER_TABLES)
-"""Staff and media: the second age table, below the players' (Phase 17l)."""
 BASIC = "/settings/basic"
 ADVANCED = "/settings/advanced"
-
-
-def _settings_card(card: hardware.Hardware | None, t: Translator) -> hardware.Hardware | None:
-    """Include the experimental label where settings show the detected card's name."""
-    if card and card.experimental and card.name:
-        return replace(card, name=f"{card.name} ({t('hardware.experimental')})")
-    return card
 
 
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
@@ -93,7 +58,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     Conn = deps.connection
     page = presentation.page
     wake = deps.wake
-    templates = presentation.templates
 
     def locked_run(run: Callable[[], Response]) -> Response:
         with guide.model_lock(deps):
@@ -110,68 +74,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
     # be undone; settings_history.py keeps the history. Without the script, the page's Save
     # button posts the whole form.
 
-    def history_context(conn: sqlite3.Connection, t: Translator) -> dict[str, Any]:
-        defaults = load_defaults(ctx.defaults_path)
-        entries = settings_history.entries(conn)
-        return {
-            "history": [
-                {
-                    "entry": e,
-                    "title": entry_title(e.label, t),
-                    "lines": change_lines(e.display_before, e.display_after, defaults, t),
-                    "summary": report_summary(e.report, t) if e.report else "",
-                }
-                for e in entries
-            ],
-            "latest_done": next((e.id for e in entries if not e.undone), None),
-            "can_undo": settings_history.can_undo(conn),
-            "can_redo": settings_history.can_redo(conn),
-        }
-
-    def folder_row(name: str, current: Any, t: Translator) -> dict[str, str]:
-        """Present the folder and its concise origin, keeping source detail in a tooltip."""
-        key = f"paths.fm_{name}_dir"
-        path = getattr(current.paths, f"fm_{name}_dir")
-        origin = current.paths.origins.get(key)
-        if path is None:
-            said = t("settings.folders.none")
-        else:
-            said = folder_origin(origin, t)
-        return {
-            "name": name,
-            "path": str(path) if path is not None else "",
-            "origin": said,
-            "source": origin if path and origin != FOUND else "",
-        }
-
-    def folders_of(request: Request, current: Any, t: Translator) -> dict[str, Any]:
-        return {
-            "user": folder_row("user", current, t),
-            "install": folder_row("install", current, t),
-            "user_missing": current.paths.fm_user_dir is None,
-            "not_set": folder_not_set_message(),
-            "value": request.query_params.get("folder") or current.paths.fm_user_dir or "",
-            # Open FM27's folder and our pack folder (Phase 17k): Windows only.
-            "can_open": ctx.open_folder is not None and current.paths.fm_user_dir is not None,
-        }
-
-    def role_model_context(
-        status: ConfiguredModelsStatus | None, model_error: str | None
-    ) -> dict[str, Any]:
-        if model_error is not None:
-            return {"role_model_error": model_error}
-        if status is None:
-            return {}
-        return {
-            "artifact_choices": guide.artifact_choices(status),
-            "role_model_status": status,
-            "role_model_total": status.total_bytes,
-            "missing_role_models": ", ".join(
-                IMAGE_MODELS[key].name for key in status.missing_models
-            ),
-            "missing_role_model_size": gigabytes(status.missing_bytes),
-        }
-
     def basic_page(
         request: Request,
         conn: sqlite3.Connection,
@@ -179,143 +81,55 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         *,
         errors: dict[str, str] | None = None,
     ) -> Response:
-        """Who gets a picture, the quality preset and when to draw, on one screen (Phase 12g)."""
         if request.method == "GET" and not conn.in_transaction:
             guide.preselect_model(deps)
         defaults = load_defaults(ctx.defaults_path)
         current = settings_now(conn)
-        deps.card.start()  # the recommended quality, once the card has answered
+        deps.card.start()
         card = deps.card.known()
-        values = dict(current.values) | (changes or {})
-        models = presets.effective_models(values)
-        recommended = (
-            hardware.recommend(card.vram_gib, models=models).name
-            if card is not None and card.has_gpu
-            else None
-        )
         career = load_career(conn)
         t = deps.translator(request, conn)
-        cutout = (
-            cutout_context(deps, conn, current)
-            if values["picture.background"] in MASKED_BACKGROUNDS
-            else {}
-        )
-        setup = ctx.setup(current)
-        return page(
-            request,
-            "settings_basic.html",
+        data = basic_context(
+            deps,
             conn,
-            settings=current,
-            folders=folders_of(request, current, t),
-            reach=presets.current("reach", values, defaults),
-            reach_options=list(presets.REACH_STEPS),
-            scope_field=setting_field(
-                "cutoffs.scope", values["cutoffs.scope"], defaults["cutoffs.scope"], t
-            ),
-            **tier_summary(conn, career.id if career else None, current),
-            quality=presets.current("quality", values, defaults, models=models),
-            quality_options=list(presets.QUALITY),
-            recommended=recommended,
-            card=_settings_card(card, t),
-            fields={
-                key: setting_field(
-                    key, values[key], defaults[key], t, primary_model=values["style.model"]
-                )
-                for key in (
-                    "style.model",
-                    "style.staff_model",
-                    "style.journalist_model",
-                    "style.palette_mode",
-                    "style.face_realism",
-                    "picture.background",
-                    "style.framing",
-                    "style.player_gender",
-                    "style.staff_gender",
-                )
-            },
-            **cutout,
-            setup=setup,
-            **role_model_context(setup.models, setup.model_error),
-            **guide.model_context(deps, conn, current, setup=setup),
-            values=values,
-            errors=errors or {},
-            err=t("msg.settings.check_field") if errors else request.query_params.get("err"),
-            can_undo=settings_history.can_undo(conn),
-            can_redo=settings_history.can_redo(conn),
+            current,
+            defaults,
+            career,
+            t,
+            card,
+            changes,
+            errors,
+            folder=request.query_params.get("folder"),
+            err=request.query_params.get("err"),
         )
+        return page(request, "settings_basic.html", conn, **data)
 
-    def history_revision(conn: sqlite3.Connection) -> str:
-        # Entries are append-only apart from Undo/Redo and dropping the redo branch.
-        latest, done = conn.execute(
-            "SELECT MAX(id), MAX(CASE WHEN undone=0 THEN id END) FROM settings_history"
-        ).fetchone()
-        return f"{latest or 0}-{done or 0}"
-
-    def advanced_context(
+    def panel_data(
         request: Request,
         conn: sqlite3.Connection,
         panel: str | None,
+        defaults: dict[str, Any],
         values: dict[str, Any] | None = None,
         errors: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        defaults = load_defaults(ctx.defaults_path)
         current = settings_now(conn)
         t = deps.translator(request, conn)
-        shown = dict(current.values) | (values or {})
-        sections = settings_sections(shown, defaults, t, panel=panel)
         career = load_career(conn)
-        data = dict(
-            settings=current,
-            career=career,
-            level="advanced",
-            panel=panel,
-            tabs=settings_tabs(sections),
-            fields={f.key: f for _, _, _, fs in sections for f in fs},
-            changed_any=any(shown[k] != defaults[k] for k in editable_keys(defaults)),
-            values=shown,
-            errors=errors or {},
-            **live_parts(conn, current, career.id if career else None, t, panel=panel),
+        return advanced_context(
+            deps,
+            conn,
+            current,
+            defaults,
+            career,
+            t,
+            panel,
+            values,
+            errors,
+            folder=request.query_params.get("folder"),
+            held_page=held_page(request.query_params.get("held_page")),
+            held_scope=held_scope(request.query_params.get("held_scope")),
+            holds_open="held_page" in request.query_params,
         )
-        if panel is not None:
-            data["history_rev"] = history_revision(conn)
-        if panel in (None, "quality", "system"):
-            data["card"] = _settings_card(deps.card.known(), t)
-        if panel in (None, "quality"):
-            setup = ctx.setup(current)
-            data["setup"] = setup
-            data.update(role_model_context(setup.models, setup.model_error))
-            data.update(guide.model_context(deps, conn, current, setup=setup))
-            if shown["picture.background"] in MASKED_BACKGROUNDS:
-                data.update(cutout_context(deps, conn, current))
-        if panel in (None, "appearance"):
-            data.update(
-                look_words=look_words(), player_tables=PLAYER_TABLES, other_tables=OTHER_TABLES
-            )
-        if panel in (None, "system"):
-            selected = deps.portrait_plugin_root
-            data.update(
-                info={
-                    "worker": ctx.worker.status() if ctx.worker else None,
-                    "watching": ctx.poller is not None,
-                    "photos": photo_index.status(conn),
-                },
-                storage=storage_view(
-                    ctx, current.style, current.picture.background, current.paths, t=t
-                ),
-                portrait_storage=cleanup_status(
-                    conn,
-                    int(time.time()),
-                    held_page=held_page(request.query_params.get("held_page")),
-                    held_scope=held_scope(request.query_params.get("held_scope")),
-                ),
-                holds_open="held_page" in request.query_params,
-                folders=folders_of(request, current, t),
-                plugin_available=ctx.portrait_plugin is not None,
-                plugin_selection=selected or "",
-                plugin_folder_missing=current.paths.fm_install_dir is None,
-                plugin_browse=ctx.browse is not None,
-            )
-        return data
 
     def settings_page(
         request: Request,
@@ -335,7 +149,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             if request.method == "GET":
                 guide.preselect_model(deps)
             conn.execute("BEGIN")
-        data = advanced_context(request, conn, panel, values, errors)
+        defaults = load_defaults(ctx.defaults_path)
+        data = panel_data(request, conn, panel, defaults, values, errors)
         return page(
             request,
             "settings.html",
@@ -343,7 +158,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             **data,
             tab_anchors=tab_anchors(),
             error=error,
-            **history_context(conn, deps.translator(request, conn)),
+            **history_context(conn, defaults, deps.translator(request, conn)),
         )
 
     # Keep the flat settings router in its original registration order.
@@ -355,12 +170,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             raise HTTPException(status_code=404)
         guide.preselect_model(deps)
         conn.execute("BEGIN")
-        data = advanced_context(request, conn, panel)
-        if panel == "system":
-            current = data["settings"]
-            data.update(
-                setup=ctx.setup(current), update=deps.update_offer(enabled=current.updates.check)
-            )
+        data = panel_data(request, conn, panel, load_defaults(ctx.defaults_path))
         career = data["career"]
         response = presentation.fragment(
             request, "_settings_panels.html", conn, **data, path=ADVANCED
@@ -475,66 +285,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
         return await run_in_threadpool(locked_run, run)
 
-    def save_parts(
-        texts: dict[str, Any],
-        conn: sqlite3.Connection,
-        outcome: Outcome,
-        need: SaveFeedback,
-        panels: frozenset[str],
-        t: Translator,
-    ) -> tuple[dict[str, str], dict[str, str]]:
-        settings = outcome.settings
-        report = outcome.report
-        moved = bool(report and report.changed_total)
-        parts: dict[str, str] = {}
-        effective: dict[str, str] = {}
-        tiers = need.tiers and not panels.isdisjoint({"cutoffs", "basic"})
-        cells = need.cutoffs and "cutoffs" in panels
-        ages = need.age_tables if "appearance" in panels else ()
-        career_id = db.active_career_id(conn) if tiers or cells or ages else None
-        if tiers:
-            parts["tier-summary"] = templates.get_template("_tier_summary.html").render(
-                **texts,
-                **tier_summary(conn, career_id, settings),
-                counts_before={g: report.before[g] for g in ("a", "b", "c")}
-                if report and moved
-                else None,
-            )
-        if cells:
-            effective.update(
-                cutoff_view(conn, settings, career_id, t, include_leagues=False).effective
-            )
-        if need.everywhere and "cutoffs" in panels:
-            parts["everywhere-summary"] = templates.get_template("_everywhere_summary.html").render(
-                **texts, values=settings.values
-            )
-        if ages:
-            effective.update(age_texts(age_columns(conn, settings, career_id, tables=ages), t))
-        if need.roles and not panels.isdisjoint({"quality", "basic"}):
-            # The empty rendered string explicitly clears an old missing-model warning.
-            role_context = role_model_context(*ctx.inspect_models(settings))
-            error = role_context.get("role_model_error")
-            parts["role-model-status"] = (
-                presentation.cache_problem(error, t, part="roles")
-                if error is not None
-                else templates.get_template("_role_model_status.html").render(
-                    **texts, **role_context
-                )
-            )
-        if need.storage and "system" in panels and ctx.model_cache is not None:
-            storage = storage_view(
-                ctx, settings.style, settings.picture.background, settings.paths, t=t
-            )
-            parts["storage"] = templates.get_template("_storage.html").render(
-                **texts, storage=storage
-            )
-            if storage is not None and storage.error is not None:
-                parts["storage"] = (
-                    str(presentation.cache_problem(storage.error, t, part="storage"))
-                    + parts["storage"]
-                )
-        return parts, effective
-
     @router.post("/settings/save")
     async def settings_save(request: Request) -> Response:
         """Autosave: the fields the page changed. Answers JSON for the page's script."""
@@ -614,24 +364,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 # below are already in the language as saved.
                 t = deps.translator(request, conn)
                 wake_after_settings(outcome)
-                # The values as stored (lists lower-cased, numbers tidied), for the page to show:
-                # those posted, and those a mode switch or a shift changed with them.
-                current = outcome.settings.values
                 committed = {key for entry in outcome.entries for key in entry.after}
                 touched = set(values) | committed
-                model_controls = ROLE_MODEL_SETTINGS | ROLE_MODEL_TARGETS
-                # Bring the coupled controls up to date after an edit in another tab.
-                # The client reconciles these with edits made while the request was in flight.
-                returned = touched | model_controls if touched & model_controls else touched
-                fields = {
-                    key: {
-                        "value": current[key],
-                        "text": input_text(current[key], key),
-                        "changed": current[key] != defaults[key],
-                    }
-                    for key in sorted(returned)
-                    if key in current
-                }
                 # Read the post-commit feedback from one snapshot. View hints only shape
                 # this response; the validated save and its side effects are already complete.
                 conn.execute("BEGIN")
@@ -653,53 +387,22 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     if not refresh_shell and not external_commit and not need.tiers:
                         revision_info["selection_before"] = before[0]
                 texts = presentation.texts(request, outcome.settings)
-                parts, effective = save_parts(
+                data = save_response_data(
+                    presentation,
                     texts,
                     conn,
                     outcome,
+                    defaults,
+                    touched,
                     need,
-                    view.panels,
+                    view,
                     t,
+                    refresh_shell=refresh_shell,
+                    reload=refresh_shell or (any(reloads(k) for k in values) and outcome.changed),
                 )
-                chosen_now = {
-                    kind: presets.current(
-                        kind, current, defaults, models=outcome.settings.style.active_models()
-                    )
-                    for kind in presets.KINDS
-                }
-                history_data = {}
-                if view.include_history(changed=outcome.changed, refresh_shell=refresh_shell):
-                    history = history_context(conn, t)
-                    history_data.update(
-                        history_html=templates.get_template("_settings_history.html").render(
-                            **texts, **history
-                        ),
-                        history_count=len(history["history"]),
-                        can_undo=history["can_undo"],
-                        can_redo=history["can_redo"],
-                    )
-                else:
-                    history_data.update(
-                        can_undo=settings_history.can_undo(conn),
-                        can_redo=settings_history.can_redo(conn),
-                    )
                 return JSONResponse(
                     {
-                        "ok": True,
-                        "changed": outcome.changed,
-                        "changed_any": any(
-                            current[k] != defaults[k] for k in editable_keys(defaults)
-                        ),
-                        "reload": refresh_shell
-                        or (any(reloads(k) for k in values) and outcome.changed),
-                        "message": outcome_message("saved", outcome, t, ctx.defaults_path)
-                        if outcome.changed
-                        else t("msg.settings.nothing"),
-                        "fields": fields,
-                        "effective": effective,
-                        "parts": parts,
-                        "presets": chosen_now,
-                        **history_data,
+                        **data,
                         **revision_info,
                         "history_rev": latest[1]
                         if client_history is not None

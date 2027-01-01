@@ -14,9 +14,11 @@ from support.web import KOREAN_WINDOWS, autosave, client_for, players_world, syn
 
 from kitshot.i18n import Translator
 from kitshot.persistence import db
-from kitshot.persistence.settings import load_settings
-from kitshot.web import settings_view
-from kitshot.web.routes import settings
+from kitshot.persistence.jobs import load_career
+from kitshot.persistence.settings import load_defaults, load_settings
+from kitshot.web import settings_panels, settings_view
+from kitshot.web.context import AppContext
+from kitshot.web.dependencies import AppDependencies
 
 PANELS = ("cutoffs", "quality", "targets", "appearance", "system")
 ADVANCED = "/settings/advanced"
@@ -34,8 +36,11 @@ def test_only_opened_providers_run(config_file: Path, monkeypatch: pytest.Monkey
         (settings_view, "age_columns"),
         (settings_view, "cutoff_view"),
         (settings_view, "tier_summary"),
-        (settings, "storage_view"),
-        (settings, "cleanup_status"),
+        (settings_panels, "tier_summary"),
+        (settings_panels, "storage_view"),
+        (settings_panels, "cleanup_status"),
+        (AppContext, "setup"),
+        (AppContext, "inspect_models"),
     ):
         provider = getattr(module, name)
 
@@ -54,7 +59,7 @@ def test_only_opened_providers_run(config_file: Path, monkeypatch: pytest.Monkey
             assert page.status_code == 200
             assert re.findall(r'data-tab-panel="(\w+)"', page.text) == ["cutoffs"]
             assert re.findall(r'data-tab="(\w+)"', page.text) == list(PANELS)
-            assert calls == {"cutoff_view": 1, "tier_summary": 1}
+            assert calls == {"cutoff_view": 1, "tier_summary": 1, "setup": 1, "inspect_models": 1}
             plugin.status.assert_not_called()
 
         for name in ("appearance", "quality", "targets", "system", "unknown"):
@@ -71,7 +76,12 @@ def test_only_opened_providers_run(config_file: Path, monkeypatch: pytest.Monkey
             assert response.headers["X-Settings-Revision"]
             assert response.headers["Cache-Control"] == "no-store"
             if name == "system":
-                assert calls == {"storage_view": 1, "cleanup_status": 1}
+                assert calls == {
+                    "storage_view": 1,
+                    "cleanup_status": 1,
+                    "setup": 1,
+                    "inspect_models": 1,
+                }
                 plugin.status.assert_not_called()
                 assert 'href="/settings/portrait-plugin/status" data-plugin-retry' in response.text
                 assert response.text.count("data-autosave") == 2
@@ -90,8 +100,66 @@ def test_only_opened_providers_run(config_file: Path, monkeypatch: pytest.Monkey
                 assert client.get("/settings/portrait-plugin/status").status_code == 503
                 plugin.status.assert_called_once()
             else:
-                assert calls == ({"age_columns": 1} if name == "appearance" else {})
+                assert (
+                    calls
+                    == {
+                        "appearance": {"age_columns": 1},
+                        "quality": {"setup": 1, "inspect_models": 1},
+                        "targets": {},
+                    }[name]
+                )
                 plugin.status.assert_not_called()
+
+    # Assemble a validation redisplay without HTTP or another settings load. The
+    # explicit current snapshot drives read models, the posted values drive controls.
+    deps = AppDependencies(AppContext(db_path, config_file))
+    with closing(db.connect(db_path)) as conn:
+        conn.execute("BEGIN")
+        current = load_settings(conn, config_file)
+        defaults = load_defaults(config_file)
+        career = load_career(conn)
+        assert career is not None
+        monkeypatch.setattr(
+            AppDependencies, "settings_now", lambda *_: pytest.fail("context reloaded settings")
+        )
+        calls.clear()
+        data = settings_panels.advanced_context(
+            deps,
+            conn,
+            current,
+            defaults,
+            career,
+            Translator("ko"),
+            "targets",
+            {"staff.enabled": False},
+            {"staff.enabled": "synthetic error"},
+        )
+        assert data["settings"] is current and data["career"] is career
+        assert current.staff.enabled is True
+        assert data["fields"]["staff.enabled"].value is False
+        assert data["fields"]["staff.enabled"].default == defaults["staff.enabled"]
+        assert data["errors"] == {"staff.enabled": "synthetic error"}
+        assert data["changed_any"]
+        assert not calls and conn.in_transaction
+        basic = settings_panels.basic_context(
+            deps,
+            conn,
+            current,
+            defaults,
+            career,
+            Translator("en"),
+            None,
+            {"style.staff_model": "realvis"},
+            {"style.journalist_model": "synthetic error"},
+            folder="",
+            err=None,
+        )
+        assert basic["settings"] is current
+        assert basic["fields"]["style.staff_model"].value == "realvis"
+        assert basic["fields"]["style.staff_model"].default == "same"
+        assert basic["errors"] == {"style.journalist_model": "synthetic error"}
+        assert basic["err"] == Translator("en")("msg.settings.check_field")
+        assert calls == {"setup": 1, "inspect_models": 1, "tier_summary": 1} and conn.in_transaction
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -118,6 +186,28 @@ def test_panel_matches_fallback_after_save(config_file: Path, lang: str) -> None
             assert 'name="csrf_token" value=""' not in response.text
         assert page.count('value="apply-some"') == 6
         assert 'data-role-model-target="staff.enabled" hidden' not in section(page, "quality")
+        rejected = client.post(
+            "/settings",
+            data={
+                "action": "apply-some",
+                "next": ADVANCED + "?panels=1#tab-quality",
+                "groups.a.candidates": "invalid",
+                "render.vae_tiling": "on",
+            },
+            headers=headers,
+        )
+        assert rejected.status_code == 200
+        assert re.findall(r'data-tab-panel="(\w+)"', rejected.text) == list(PANELS)
+        quality = section(rejected.text, "quality")
+        assert re.search(
+            r'class="cell-field [^"]*error[^"]*"[^>]*>((?!data-field).)*?name="groups.a.candidates"',
+            quality,
+            re.DOTALL,
+        )
+        assert re.search(r'name="render.vae_tiling" data-key[^>]* checked', quality)
+        assert section(client.get(ADVANCED, headers=headers).text, "quality") == section(
+            page, "quality"
+        )
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])

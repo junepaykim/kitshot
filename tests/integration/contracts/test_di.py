@@ -128,3 +128,21 @@ def test_process_launches_go_through_the_quiet_platform_adapter() -> None:
         for line, name in launch_calls(tree, path, {}):
             violations.append(f"{path.relative_to(ROOT)}:{line}: calls {name}")
     assert not violations, "Launch through procs.run_quiet/popen_quiet:\n" + "\n".join(violations)
+
+
+def test_settings_views_do_not_import_request_handlers() -> None:
+    web = SOURCE / "web"
+    for name in ("settings_view.py", "settings_panels.py", "settings_feedback.py"):
+        path = web / name
+        imports = []
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom):
+                base = import_base(node, path)
+                imports.extend(f"{base}.{alias.name}" for alias in node.names)
+            elif isinstance(node, ast.Import):
+                imports.extend(alias.name for alias in node.names)
+        assert not any(
+            module == forbidden or module.startswith(forbidden + ".")
+            for module in imports
+            for forbidden in ("kitshot.web.app", "kitshot.web.routes")
+        ), path

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from html import unescape
@@ -18,7 +19,8 @@ from support.web import autosave, client_for
 from kitshot.persistence import db, publication
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.sync import run_sync
-from kitshot.web import settings_view
+from kitshot.web import settings_feedback, settings_panels, settings_view
+from kitshot.web.context import AppContext
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.routes import settings as routes
 
@@ -80,14 +82,11 @@ def test_unrelated_edits_do_constant_feedback_work(
 
         monkeypatch.setattr(AppDependencies, "connect", trace)
         monkeypatch.setattr(Environment, "get_template", observe)
-        for name in (
-            "age_columns",
-            "cutoff_view",
-            "tier_summary",
-            "storage_view",
-            "cutout_context",
-        ):
-            monkeypatch.setattr(routes, name, unrelated)
+        for name in ("age_columns", "cutoff_view", "tier_summary", "storage_view"):
+            monkeypatch.setattr(settings_feedback, name, unrelated)
+        monkeypatch.setattr(settings_panels, "cutout_context", unrelated)
+        monkeypatch.setattr(AppContext, "inspect_models", unrelated)
+        monkeypatch.setattr(AppContext, "setup", unrelated)
         for key, v, view in (
             ("display.theme", "dark", BASIC),
             ("style.palette_mode", "free", BASIC),
@@ -202,7 +201,7 @@ def test_basic_and_lazy_only_refresh_owned_feedback(
     def no_storage(*args, **kwargs):
         pytest.fail("unmounted Storage queried")
 
-    monkeypatch.setattr(routes, "storage_view", no_storage)
+    monkeypatch.setattr(settings_feedback, "storage_view", no_storage)
     d = autosave(
         client,
         headers=BASIC,
@@ -399,7 +398,9 @@ def test_save_distinguishes_worker_writes_from_changes_to_the_displayed_view(
     # actual connections outside the application write transaction at controlled times.
     with monkeypatch.context() as m:
         m.setattr(routes.settings_history, "save", interleaved)
-        m.setattr(routes, "tier_summary", lambda *args: pytest.fail("unexpected tier scan"))
+        m.setattr(
+            settings_feedback, "tier_summary", lambda *args: pytest.fail("unexpected tier scan")
+        )
         result = autosave(
             client,
             headers={**BASIC, "X-Settings-Selection": initial},
@@ -585,3 +586,37 @@ def test_hardware_uses_the_same_history_and_app_local_model_lock(
         assert len(calls) == 5
         assert all(lock is calls[0] for lock in calls[:4])
         assert calls[4] is not calls[0]
+
+
+def test_feedback_uses_committed_outcome_inside_read_transaction(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build = settings_feedback.save_response_data
+    database = career(config_file)
+    feedback_connections = []
+    wakes = []
+    monkeypatch.setattr(AppDependencies, "wake", lambda self: wakes.append(self))
+
+    def observe(presentation, texts, conn, outcome, defaults, touched, need, view, t, **kwargs):
+        assert conn.in_transaction
+        assert len(wakes) == 1
+        assert outcome.changed and touched == {"groups.a.candidates"}
+        # A separate reader can see both the new setting and history entry already
+        # committed. The feedback owns no writer or worker notification.
+        with closing(db.connect(database)) as other:
+            assert load_settings(other, config_file).values["groups.a.candidates"] == 4
+            assert other.execute("SELECT COUNT(*) FROM settings_history").fetchone()[0] == 1
+        before = conn.total_changes
+        data = build(presentation, texts, conn, outcome, defaults, touched, need, view, t, **kwargs)
+        assert conn.total_changes == before and conn.in_transaction
+        feedback_connections.append(conn)
+        return data
+
+    monkeypatch.setattr(routes, "save_response_data", observe)
+    with client_for(config_file, database) as client:
+        data = autosave(client, headers=ADV, **{"groups.a.candidates": "4"})
+    assert data["changed"] and data["history_count"] == 1
+    assert data["fields"] == {"groups.a.candidates": {"value": 4, "text": "4", "changed": True}}
+    assert len(wakes) == len(feedback_connections) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        feedback_connections[0].execute("SELECT 1")
