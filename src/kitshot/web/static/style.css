@@ -1149,9 +1149,9 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
                      color: var(--warn); background: var(--warnbg); overflow-wrap: anywhere; }
 
 /* My Club workspace (/club): header, kit strip, sub-tabs, inline policy bar and squad rows. */
-.club-header { padding: 0 12px; margin-bottom: 8px; }
+.club-header { padding: 0 10px; margin-bottom: 4px; }
 .club-header-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
-                     padding: 7px 0; }
+                     padding: 4px 0; }
 .club-kit-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-left: auto; }
 .kit-item { display: inline-flex; align-items: center; gap: 6px; }
 .kit-swatches { display: inline-flex; align-items: center; gap: 3px; }
@@ -1172,10 +1172,12 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .kit-c-grey { background: var(--kit-grey); }
 .kit-c-pink { background: var(--kit-pink); }
 .kit-sep { width: 1px; height: 14px; background: var(--line); }
-.club-kit-editor { padding: 6px 12px; margin-bottom: 8px; }
+.club-secondary { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; border-top: 1px solid var(--line); }
+.club-kit-editor { padding: 3px 0; margin: 0; }
+.club-kit-editor[open] { flex-basis: 100%; border-top: 1px solid var(--line); }
 .club-kit-editor > summary { margin: 0; }
 .club-kit-editor[open] > summary { margin-bottom: 8px; color: var(--fg); }
-.kit-editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+.kit-editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 10px; }
 .kit-editor-part { display: flex; gap: 12px; align-items: flex-start; margin: 0;
                    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .kit-editor-part legend { padding: 0 4px; font-weight: 600; }
@@ -1201,15 +1203,16 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .club-tabs a { padding: 3px 10px; }
 .club-tab-count { font-variant-numeric: tabular-nums; opacity: .85; }
 .club-policy { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; font-size: 13px; }
-.club-policy-wide { border-top: 1px solid var(--line); padding: 5px 0; margin: 0; }
-.club-policy-section { padding: 6px 12px; margin-bottom: 8px; }
+.club-policy-wide { flex: 1 1 auto; padding: 4px 0; margin: 0; }
+.club-policy-section { padding: 3px 10px; margin-bottom: 4px; }
 .club-policy .save-status:empty { display: none; }
 .club-policy-scope { font-size: var(--text-small); }
 .club-policy-field, .club-filter-select { display: inline-flex; align-items: center; gap: 6px; }
 .club-policy-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .club-policy-check input { margin: 0; }
 .club-policy-link { margin-left: auto; order: 1; }
-.club-filters { gap: 6px 8px; }
+.club-filters { gap: 4px 8px; margin-bottom: 4px; }
+.club-page .bulk { padding: 4px 10px; margin-bottom: 4px; }
 .club-filters input[type=search] { flex: 1 1 9rem; min-width: 0; max-width: 15rem; }
 .club-filter-select { font-size: var(--text-small); color: var(--muted); }
 .club-status-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
@@ -1218,24 +1221,24 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
                        font-weight: 600; }
 
 /* Squad roster rows */
-.club-roster { display: flex; flex-direction: column; gap: 8px; }
+.club-roster { display: flex; flex-direction: column; gap: 4px; }
 .club-row { display: grid;
-            grid-template-columns: auto 72px minmax(140px, 1.4fr) minmax(130px, 210px) 220px;
-            gap: 10px 12px; align-items: center; padding: 10px 12px;
+            grid-template-columns: auto 42px minmax(0, 1.5fr) minmax(120px, 1fr) auto;
+            gap: 4px 10px; align-items: center; padding: 4px 10px;
             background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
 .club-row:hover { background: var(--row); }
 .club-row.is-unapplied { opacity: .78; }
 .club-row.is-running { border-color: var(--ok); background: var(--okbg); }
 .club-row[aria-busy="true"] { opacity: .65; }
 .club-row-check input { margin: 0; }
-.club-pic-link { display: block; width: 72px; border-radius: 6px; }
+.club-pic-link { display: block; width: 42px; border-radius: 6px; }
 .club-pic-link:hover img, .club-pic-link:focus-visible img { outline: var(--focus-ring); outline-offset: 1px; }
-.club-pic { width: 72px; height: 96px; border-radius: 6px; object-fit: cover; object-position: 50% 15%;
+.club-pic { width: 42px; height: 56px; border-radius: 6px; object-fit: cover; object-position: 50% 15%;
             display: block; background: var(--row); }
 .club-pic-none { display: grid; place-items: center; background: var(--line); color: var(--muted);
                  overflow: hidden; }
-.club-pic-none svg { width: 44px; height: 44px; fill: currentColor; opacity: .5; }
-.club-row-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.club-pic-none svg { width: 28px; height: 28px; fill: currentColor; opacity: .5; }
+.club-row-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .club-row-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .club-row-name a { color: var(--fg); overflow-wrap: anywhere; }
 .club-row-name a:hover { color: var(--accent); }
@@ -1248,7 +1251,13 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 .club-row-state [data-club-group]:empty { display: none; }
 .club-row-state .badge { white-space: normal; }
 .club-row-tags .tag, .club-row-state .tag { margin-left: 0; }
-.club-row-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.club-row-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; }
+.club-disclosure { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-small); padding: 4px 8px; }
+.club-disclosure::after { content: ""; width: 6px; height: 6px; border-right: 1px solid currentColor;
+                          border-bottom: 1px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+.club-disclosure[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+.club-disclosure[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+.club-editor { grid-column: 1 / -1; border-top: 1px solid var(--line); padding: 7px 2px 3px; min-width: 0; }
 .club-toggle-form, .club-group-picker, form.club-quick-btns { margin: 0; }
 
 /* Primary Apply / Unapply Toggle Switch */
@@ -1268,10 +1277,10 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 }
 
 /* Secondary quick actions */
-.club-row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
-                    gap: 4px 6px; }
+.club-row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start;
+                    gap: 6px; }
 .club-group-picker { display: inline-flex; border: 1px solid var(--line); border-radius: 6px;
-                     overflow: hidden; background: var(--card); align-items: center; }
+                     flex-wrap: wrap; background: var(--card); align-items: center; }
 .club-group-label { font-size: 11px; padding: 0 6px; }
 .grp-pick { padding: 2px 7px; border: 0; border-radius: 0; background: none; color: var(--muted);
             font-size: 11px; font-weight: 700; min-width: 24px; }
@@ -1284,18 +1293,17 @@ img[src^="/pictures/"], img[src^="/custom-portraits/"], .portrait-stage canvas, 
 @media (max-width: 900px) {
   .club-kit-strip { margin-left: 0; }
   .club-status-chips { flex-basis: 100%; }
-  .club-row { grid-template-columns: auto 60px minmax(0, 1fr) 180px; row-gap: 3px; }
+  .club-row { grid-template-columns: auto 42px minmax(0, 1fr) auto; row-gap: 3px; }
   .club-row-check, .club-row-pic { grid-row: 1 / span 2; }
   .club-row-main { grid-column: 3; align-self: end; }
   .club-row-state { grid-column: 3; align-self: start; }
   .club-row-controls { grid-column: 4; grid-row: 1 / span 2; }
-  .club-pic, .club-pic-link { width: 60px; height: 80px; }
 }
 @media (max-width: 640px) {
   .club-policy-link { margin-left: 0; }
-  .club-row { grid-template-columns: auto 60px minmax(0, 1fr); padding: 8px 10px; column-gap: 8px; }
+  .club-row { grid-template-columns: auto 42px minmax(0, 1fr); padding: 4px 8px; column-gap: 8px; }
   .club-row-controls { grid-area: 3 / 2 / auto / -1; flex-direction: row; flex-wrap: wrap;
-                       align-items: center; padding-top: 3px; }
+                       align-items: center; justify-content: flex-start; padding-top: 3px; }
   .club-row-actions, .club-quick-btns { justify-content: flex-start; }
 }
 

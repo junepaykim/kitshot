@@ -8,7 +8,7 @@ from collections.abc import Callable
 from contextlib import closing
 from functools import partial
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -186,6 +186,24 @@ def _member_state(member: dict[str, Any], t: Translator) -> tuple[str, str]:
     return "no_picture", t("club.state_no_picture")
 
 
+def _secondary_actions(member: dict[str, Any]) -> list[str]:
+    """Eligible secondary submitters, shared by the compact row and its editor."""
+    if member["custom_portrait"]:
+        return []
+    actions = []
+    if member["job_status"] != "running":
+        actions.extend(("group-a", "group-b", "group-c"))
+        if member["pin"]:
+            actions.append("auto")
+        if member["image_id"] and member["applied"]:
+            actions.append("new-picture")
+        if (member["applied"] or member["in_review"]) and member["pin"] != "never":
+            actions.append("new-face")
+    if member["image_id"] and not member["flagged"] and member["pin"] != "never":
+        actions.append("flag")
+    return actions
+
+
 def _decorate_members(
     deps: AppDependencies,
     conn: sqlite3.Connection,
@@ -202,6 +220,7 @@ def _decorate_members(
     )
     for row in rows:
         row["state"], row["state_label"] = _member_state(row, t)
+        row["secondary_actions"] = _secondary_actions(row)
         row["rendition"] = renditions.get(row["image_id"])
         # Custom portraits use their own digest and endpoint.
         row["thumb_revision"] = hashlib.sha256(
@@ -280,6 +299,53 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         settings = settings_now(conn)
         hide = settings.display.hide_abilities
         f = ClubPageFilter.from_query(request.query_params, hide_abilities=hide)
+        raw_actions = request.query_params.get("actions")
+        expanded_uid = None
+        if (
+            raw_actions
+            and raw_actions.isascii()
+            and raw_actions.isdecimal()
+            and len(raw_actions) <= 19
+            and int(raw_actions) <= 2**63 - 1
+        ):
+            expanded_uid = int(raw_actions)
+        query = request.url.query
+        if raw_actions is not None:
+            query = "&".join(
+                part
+                for part in query.split("&")
+                if unquote_plus(part.partition("=")[0]) != "actions"
+            )
+        here = "/club" + ("?" + query if query else "")
+        if raw_actions is not None and request.headers.getlist("accept") == ["application/json"]:
+            # Read only the requested member under the current roster filters and career.
+            member = None
+            if career is not None and expanded_uid is not None:
+                ranks = queries.old_kit_ranks(conn, career.id, settings, my_club=True)
+                _, visible = club_queries.roster_membership(conn, career.id, f, expanded_uid, ranks)
+                if visible:
+                    member = club_queries.club_member(conn, career.id, expanded_uid, ranks)
+            html = None
+            if member is not None and not member["custom_portrait"]:
+                member["secondary_actions"] = _secondary_actions(member)
+                html = presentation.templates.get_template("_club_row_actions.html").render(
+                    **presentation.texts(request, settings),
+                    request=request,
+                    career=career,
+                    here=here,
+                    r=member,
+                )
+            return JSONResponse(
+                {
+                    "career_id": career.id if career else None,
+                    "managed_club_id": club_queries.managed_club_id(conn, career.id)
+                    if career
+                    else None,
+                    "uid": expanded_uid,
+                    "html": html,
+                },
+                headers={"Cache-Control": "no-store", "Vary": "Accept"},
+            )
         sorts = list(club_queries.PLAIN_SORTS if hide else club_queries.SORTS)
         photo_status = photo_index.status(conn)
         revision = live.club_revision(
@@ -298,7 +364,6 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             rows = club_queries.club_roster(conn, career.id, f, ranks)
             translator = translator_for(request, settings)
             _decorate_members(deps, conn, rows, settings, translator)
-        here = "/club" + ("?" + request.url.query if request.url.query else "")
         if request.headers.getlist("accept") == ["application/json"]:
             headers = {"Cache-Control": "no-store", "Vary": "Accept"}
             if career is None:
@@ -351,6 +416,8 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             tabs=tabs,
             summary=summary,
             rows=rows,
+            expanded_uid=expanded_uid,
+            here=here,
             tab_order=club_queries.TABS,
             origin_filters=club_queries.ORIGIN_FILTERS,
             sorts=sorts,
