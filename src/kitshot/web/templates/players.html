@@ -12,16 +12,20 @@
 {# The filters used most in one row; the rest folded under "More filters", which opens by
    itself while one of them is set and counts them on its button (Phase 17g). #}
 <form class="filters players-filters" method="get" action="/players">
-  <input type="search" name="q" value="{{ f.q }}" placeholder="{{ t('players.filter.name') }}" aria-label="{{ t('players.filter.name') }}">
-  {% if f.club_id is not none %}
-    <input type="hidden" name="club_id" value="{{ f.club_id }}">
-    <span class="chip">{{ t("players.filter.club_chip", club=club_name) }} <a href="/players?{{ f.query(club_id=None, page=1) }}" title="{{ t('players.filter.any_club') }}">×</a></span>
-  {% else %}
-    <input type="search" name="club" value="{{ f.club }}" placeholder="{{ t('col.club') }}" aria-label="{{ t('col.club') }}">
-  {% endif %}
-  <select name="group" aria-label="{{ t('col.group') }}">{% for k in group_filters %}<option value="{{ k }}" {{ "selected" if f.group == k }}>{{ tr("players.group." ~ k) }}</option>{% endfor %}</select>
-  <select name="picture" aria-label="{{ t('col.picture') }}">{% for k in picture_filters %}<option value="{{ k }}" {{ "selected" if f.picture == k }}>{{ t("players.picture." ~ k) }}</option>{% endfor %}</select>
-  <select name="photo" aria-label="{{ t('players.filter.photo') }}" title="{{ t('players.filter.photo_title') }}">{% for k in photo_filters %}<option value="{{ k }}" {{ "selected" if f.photo == k }}>{{ t("players.photo." ~ k) }}</option>{% endfor %}</select>
+  <div class="filter-search">
+    <input type="search" name="q" value="{{ f.q }}" placeholder="{{ t('players.filter.name') }}" aria-label="{{ t('players.filter.name') }}">
+    {% if f.club_id is not none %}
+      <input type="hidden" name="club_id" value="{{ f.club_id }}">
+      <span class="chip">{{ t("players.filter.club_chip", club=club_name) }} <a href="/players?{{ f.query(club_id=None, page=1) }}" title="{{ t('players.filter.any_club') }}">×</a></span>
+    {% else %}
+      <input type="search" name="club" value="{{ f.club }}" placeholder="{{ t('col.club') }}" aria-label="{{ t('col.club') }}">
+    {% endif %}
+  </div>
+  <div class="filter-options">
+    <select name="group" aria-label="{{ t('col.group') }}">{% for k in group_filters %}<option value="{{ k }}" {{ "selected" if f.group == k }}>{{ tr("players.group." ~ k) }}</option>{% endfor %}</select>
+    <select name="picture" aria-label="{{ t('col.picture') }}">{% for k in picture_filters %}<option value="{{ k }}" {{ "selected" if f.picture == k }}>{{ t("players.picture." ~ k) }}</option>{% endfor %}</select>
+    <select name="photo" aria-label="{{ t('players.filter.photo') }}" title="{{ t('players.filter.photo_title') }}">{% for k in photo_filters %}<option value="{{ k }}" {{ "selected" if f.photo == k }}>{{ t("players.photo." ~ k) }}</option>{% endfor %}</select>
+  </div>
   <select name="sort" aria-label="{{ t('players.filter.sort') }}">{% for k in sorts %}<option value="{{ k }}" {{ "selected" if f.sort == k }}>{{ t("players.sort." ~ k) }}</option>{% endfor %}</select>
   <details class="filters-more"{{ " open" if f.folded }}>
     <summary class="button">{{ t("players.filter.more") }}{% if f.folded %} <span class="badge badge-count">{{ f.folded }}</span>{% endif %}</summary>

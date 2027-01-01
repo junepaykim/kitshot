@@ -77,6 +77,13 @@ def test_before_any_picture_the_wall_says_so(env: Env) -> None:
     page = env.client.get("/gallery").text
     assert "No pictures yet." in page and 'href="/">See the progress on the Dashboard' in page
     assert 'href="/gallery" class="on"' in page  # in the sidebar, after the dashboard
+    header = page.split('<header class="page-head">', 1)[1].split("</header>", 1)[0]
+    assert '<button type="button" id="gallery-select"' in header
+    form = page.split('<form class="filters filters-sticky"', 1)[1].split("</form>", 1)[0]
+    assert 'method="get" action="/gallery" data-autosubmit' in form
+    options = form.split('<div class="filter-options">', 1)[1].split("</div>", 1)[0]
+    assert re.findall(r'<select name="([^"]+)"', options) == ["where", "group", "role"]
+    assert 'id="gallery-select"' not in form
     korean = env.client.get("/gallery", headers=KOREAN_WINDOWS).text
     assert "아직 그림이 없습니다." in korean and "갤러리" in korean
 

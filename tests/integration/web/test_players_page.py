@@ -200,6 +200,10 @@ def test_the_main_filters_come_first_and_the_rest_fold_away(env: WorkerWebEnv) -
     form = filter_form(env.client.get("/players").text)
     main, fold = form.split('<details class="filters-more">', 1)
     assert names(main) == list(MAIN)
+    search_group = main.split('<div class="filter-search">', 1)[1].split("</div>", 1)[0]
+    options_group = main.split('<div class="filter-options">', 1)[1].split("</div>", 1)[0]
+    assert names(search_group) == ["q", "club"]
+    assert names(options_group) == ["group", "picture", "photo"]
     assert names(fold) == list(FOLDED)
     # Folded while none of them is set; the button carries no count.
     assert '<summary class="button">More filters</summary>' in fold
