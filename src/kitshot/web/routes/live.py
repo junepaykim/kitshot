@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
 from kitshot.i18n import Translator
+from kitshot.persistence import db
 from kitshot.web import live
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.messages import side_line
@@ -36,14 +37,16 @@ def _look(
     return parts
 
 
-class ClubStreamReader:
-    """One connection and revision fingerprint, owned by one club SSE request."""
+class StreamReader:
+    """One exclusive connection owned by a scoped SSE request."""
 
-    def __init__(self, deps: AppDependencies) -> None:
+    def __init__(self, deps: AppDependencies, mode: str, view: bool) -> None:
         self.deps = deps
+        self.mode = mode
+        self.view = view
         self.conn: sqlite3.Connection | None = None
         self.identity: tuple[int, int] | None = None
-        self.cache = live.ClubRevisionCache()
+        self.cache = live.ClubRevisionCache() if mode == "club" else None
         # A cancelled asyncio task can leave its blocking call running. Serialize
         # close with that call too, and prevent a queued read from reopening.
         self.lock = threading.Lock()
@@ -62,7 +65,14 @@ class ClubStreamReader:
                 return None
             identity = self._identity()
             if self.conn is None:
-                self.conn = self.deps.connect()
+                if self.mode == "status" and identity is None:
+                    return None
+                try:
+                    self.conn = self.deps.connect()
+                except db.UnsupportedSchemaError:
+                    if self.mode == "status":
+                        return None
+                    raise
                 self.identity = self._identity()
                 if identity is not None and identity != self.identity:
                     return None
@@ -73,7 +83,13 @@ class ClubStreamReader:
             conn = self.conn
             with conn:
                 conn.execute("BEGIN")
-                parts = _look(self.deps, conn, True, "club", self.cache)
+                if self.mode == "status" and (
+                    db.schema_version(conn) != db.LATEST_VERSION
+                    or conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal"
+                ):
+                    # A reconnect must use the regular opening/migration checks.
+                    return None
+                parts = _look(self.deps, conn, self.view, self.mode, self.cache)
             if self.identity != self._identity():
                 return None
             return parts
@@ -86,10 +102,17 @@ class ClubStreamReader:
                 self.conn = None
 
 
+class ClubStreamReader(StreamReader):
+    """One connection and revision fingerprint, owned by one club SSE request."""
+
+    def __init__(self, deps: AppDependencies) -> None:
+        super().__init__(deps, "club", True)
+
+
 class ClubStreamResponse(StreamingResponse):
     """Close on completion, disconnect, or send failure (including between yields)."""
 
-    def __init__(self, content: AsyncIterator[str], reader: ClubStreamReader, **kwargs: Any):
+    def __init__(self, content: AsyncIterator[str], reader: StreamReader, **kwargs: Any):
         super().__init__(content, media_type="text/event-stream", **kwargs)
         self.reader = reader
 
@@ -138,38 +161,47 @@ def create_router(deps: AppDependencies) -> APIRouter:
             localize(parts["status"], t)
             return JSONResponse(parts, headers={"Cache-Control": "no-store"})
 
-        club_reader = ClubStreamReader(deps) if mode == "club" else None
+        reader: StreamReader | None = None
+        if mode == "club":
+            reader = ClubStreamReader(deps)
+        elif mode == "status":
+            reader = StreamReader(deps, mode, view)
 
         async def stream() -> AsyncIterator[str]:
-            yield f"retry: {live.RETRY_MS}\n\n"
-            sent: dict[str, str] = {}
-            started = last_ping = time.monotonic()
-            while not deps.closing.is_set():
-                if await request.is_disconnected():
-                    return
-                now = time.monotonic()
-                if now - started >= live.STREAM_SECONDS:
-                    return
-                if club_reader is not None:
-                    snapshot = await run_in_threadpool(club_reader.read)
-                    if snapshot is None:
+            try:
+                yield f"retry: {live.RETRY_MS}\n\n"
+                sent: dict[str, str] = {}
+                started = last_ping = time.monotonic()
+                while not deps.closing.is_set():
+                    if await request.is_disconnected():
                         return
-                else:
-                    snapshot = await run_in_threadpool(look, view, mode)
-                for topic, data in snapshot.items():
-                    if sent.get(topic) != data["rev"]:
-                        sent[topic] = data["rev"]
-                        localize(data, t)
-                        yield live.event(topic, data)
+                    now = time.monotonic()
+                    if now - started >= live.STREAM_SECONDS:
+                        return
+                    if reader is not None:
+                        snapshot = await run_in_threadpool(reader.read)
+                        if snapshot is None:
+                            return
+                    else:
+                        snapshot = await run_in_threadpool(look, view, mode)
+                    for topic, data in snapshot.items():
+                        if sent.get(topic) != data["rev"]:
+                            sent[topic] = data["rev"]
+                            localize(data, t)
+                            yield live.event(topic, data)
+                            last_ping = now
+                    if now - last_ping >= live.PING_SECONDS:
+                        yield ": ping\n\n"
                         last_ping = now
-                if now - last_ping >= live.PING_SECONDS:
-                    yield ": ping\n\n"
-                    last_ping = now
-                await _pause(live.TICK_SECONDS)
+                    await _pause(live.TICK_SECONDS)
+            finally:
+                if reader is not None:
+                    with CancelScope(shield=True):
+                        await run_in_threadpool(reader.close)
 
         headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
-        if club_reader is not None:
-            return ClubStreamResponse(stream(), club_reader, headers=headers)
+        if reader is not None:
+            return ClubStreamResponse(stream(), reader, headers=headers)
         return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)
 
     return router
