@@ -112,7 +112,7 @@ drawing = "generating"
 queued = "queued: {kind}"
 in_review = "in review"
 sent_to_review = "sent to Review"
-published = "in FM27"
+published = "made · pack written"
 drawn = "made"
 
 [job_status]
@@ -235,7 +235,7 @@ unknown = "<strong>{file}</strong>: the save reader does not support its game or
 advice = "Existing pictures and the queue are kept, and nothing new is queued from this save. A later Kitshot update may add support for this build."
 
 [dash.worker]
-title = "Status"
+title = "Current work"
 drawing = "Generating {name} · {kind} · {group}"
 restart = "Close Kitshot and start it again to go on."
 resume = "Resume"
@@ -263,13 +263,15 @@ timing = "{elapsed} / avg {each}"
 [dash.recent]
 title = "Latest pictures"
 all = "View all in Gallery →"
-reload = "New pictures show in FM27 after Settings → Reload Skin."
+reload = "Reload the skin or restart FM27 to see pack updates."
 
 [dash.sync]
+synced = "Save synced"
 active = "Active pack: <strong>{name}</strong> (newest save)"
 others = "Other careers ({count:,})"
 recovered = "Recovered the active career's FM27 pack."
 title = "Last sync"
+details = "Sync details"
 save = "Save"
 when = "When"
 failed = "Failed: {error}"
@@ -312,17 +314,30 @@ media = "<a href=\"/players?role=media&amp;group=grouped\">{count:,} journalists
 tracked = "Auto-update"
 pinned = "Pinned"
 pictures = "Pictures"
-pictures_value = "<a href=\"/players?picture=yes\">{current:,}</a> ({published:,} in FM27)"
+pictures_value = "<a href=\"/players?picture=yes\">{current:,}</a> ({published:,} in graphics pack)"
 no_photo = "No photo"
 no_photo_value = "<a href=\"/players?origin=existing&amp;role=players&amp;photo=none\">{count:,}</a> pre-existing players, {picked:,} of them in a group"
 off_in_settings = "Off in Settings (<a href=\"/players?origin=existing&amp;role=players&amp;photo=none\">{count:,}</a> pre-existing players)"
 photos_unknown = "Unknown until the photo scan finishes successfully"
 no_career = "No career yet. Sync a save to begin."
 
+[dash.pack]
+title = "Graphics pack"
+counts = "{current:,} current · {published:,} written to pack"
+pending = "Pack update pending."
+unpublished = { one = "{count:,} picture outside the pack", other = "{count:,} pictures outside the pack" }
+reload = "In FM27, reload the skin or restart the game to see pack updates."
+
+[dash.review]
+outstanding = { one = "{count:,} person awaiting review", other = "{count:,} people awaiting review" }
+open = "Open Review"
+
 [dash.queue]
 title = "Queue"
 left = { one = "{count:,} picture left", other = "{count:,} pictures left" }
 eta = "about {time}"
+eta_auto = "about {time} for automatic jobs"
+eta_held = "about {time} once started"
 eta_unknown = "the time shows after a few pictures"
 held = { one = "{count:,} of them waits for Generate now", other = "{count:,} of them wait for Generate now" }
 empty = "The queue is empty."
@@ -678,7 +693,7 @@ agent_max_ca = "Highest client CA"
 outfit = "Outfit: {outfit}"
 current_alt = "Current picture of {name}"
 restored_on = "restored {date}"
-not_published = "not in FM27 yet"
+not_published = "made · outside pack"
 no_picture = "no picture"
 unique_id = "unique ID {uid}"
 staff_now = "on my club's staff"
@@ -1761,7 +1776,7 @@ draining = "Finishing background work."
 cutout = "Removing the portrait background"
 starting = "Starting…"
 no_career = "No career yet: generating starts once Kitshot has read a save."
-queue_empty = "Every picture is up to date. New ones are queued when FM27 saves."
+queue_empty = "No jobs waiting. New jobs are queued when FM27 saves."
 held = { one = "{count:,} picture in {groups} is not drawn automatically. Generate now draws it.", other = "{count:,} pictures in {groups} are not drawn automatically. Generate now draws them." }
 paused = "Paused."
 paused_error = "Paused after an error."
@@ -2016,7 +2031,7 @@ experimental_amd = "Z-Image-Turbo is not recommended on the experimental Radeon 
 
 [guide]
 title = "Getting started"
-title_done = "Ready"
+title_done = "Setup complete"
 close = "Close"
 
 [guide.step]
@@ -2076,7 +2091,7 @@ unlock_confirm = "Remove this custom photo and allow Kitshot to generate portrai
 
 [guide.pictures]
 card_blocked = "Pictures cannot be made on this graphics card."
-done = { one = "{count:,} picture made. In FM27: Settings → Reload Skin to see it.", other = "{count:,} pictures made. In FM27: Settings → Reload Skin to see them." }
+done = { one = "{count:,} picture made. Check the graphics pack status.", other = "{count:,} pictures made. Check the graphics pack status." }
 wait = "Starts once the save is read and the models are here."
 drawing = "Generating {name}…"
 starting = "Starting…"

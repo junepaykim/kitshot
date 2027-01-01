@@ -681,6 +681,8 @@ def test_toggle_json_and_form_with_publish_and_unpublish(env: Env) -> None:
     assert body["ok"] is True
     assert body["applied"] is True
     assert body["state"] == "published"
+    assert "made · pack written" in body["row_html"]
+    assert "생성됨 · 그래픽 팩에 기록됨" in env.client.get("/club", headers=KOREAN_WINDOWS).text
     assert body["group"] == "a"
     assert body["pin"] == "a"
     assert body["published"] is True

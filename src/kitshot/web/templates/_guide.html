@@ -28,7 +28,8 @@
 {% endmacro %}
 {% if guide %}
 <section class="card guide{{ ' complete' if guide.complete }}" id="setup">
-  <h2>{{ t("guide.title_done" if guide.complete else "guide.title") }}</h2>
+  {% if guide.complete %}<details id="setup-summary"><summary>{{ t("guide.title_done") }}</summary>
+  {% else %}<h2>{{ t("guide.title") }}</h2>{% endif %}
   <ol class="steps">
   {% for s in guide.steps %}
     <li class="step step-{{ s.state }}{{ ' current' if s.key == guide.current }}">
@@ -138,25 +139,21 @@
             <div class="buttons"><button class="primary" {{ "disabled" if not m.enough_space or model_folder_locked or awaiting_probe }}>{{ t("setup.models.confirm_batch", size=gigabytes(m.missing_bytes)) if m.active_models|length > 1 else t("setup.models.download", size=gigabytes(m.missing_bytes)) }}</button></div>
           </form>
         {% elif s.key == "sync" and s.state in ("ask", "wait") %}
-          {% if sync_problem %}{{ problem(sync_problem) }}{% endif %}
+          {% if sync_problem and not career %}{{ problem(sync_problem) }}{% endif %}
           {% if s.state == "ask" and s.data.can_sync %}<form method="post" action="/sync"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><div class="buttons"><button>{{ t("dash.sync.now") }}</button></div></form>{% endif %}
         {% elif s.key == "pictures" and s.state == "ask" %}
-          {% if s.data.why == "paused" %}
-            <form method="post" action="/worker/resume"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><div class="buttons"><button class="primary">{{ t("dash.worker.resume") }}</button></div></form>
-          {% elif s.data.why == "nobody" %}
+          {% if s.data.why == "nobody" %}
             <p><a class="button" href="/settings/basic#who">{{ t("problem.link.settings") }}</a></p>
-          {% else %}
-            <form method="post" action="/worker/generate-now"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="career_id" value="{{ career.id }}"><div class="buttons"><button class="primary">{{ t("dash.worker.generate_now") }}</button></div></form>
+
           {% endif %}
         {% elif s.key == "pictures" and s.state == "problem" %}
-          {% if worker_problem %}{{ problem(worker_problem) }}{% endif %}
+          {% if worker_problem and not career %}{{ problem(worker_problem) }}{% endif %}
         {% endif %}
       </div>
     </li>
   {% endfor %}
   </ol>
   {% if guide.complete %}
-  <form method="post" action="/setup/guide"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><div class="buttons"><button>{{ t("guide.close") }}</button></div></form>
-  {% endif %}
+  </details>{% endif %}
 </section>
 {% endif %}

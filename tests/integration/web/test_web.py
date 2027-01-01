@@ -265,7 +265,9 @@ def test_find_tick_and_generate_a_pre_existing_player(env: Env) -> None:
     assert image_id is not None
     page = env.client.get(f"/players/{STAR}").text
     assert "pinned: Standard" in page and f"/pictures/{image_id}?size=384" in page
-    assert "in FM27" in page
+    assert "made · pack written" in page
+    for path in (f"/players/{STAR}", back):
+        assert "생성됨 · 그래픽 팩에 기록됨" in env.client.get(path, headers=KOREAN_WINDOWS).text
     thumb = env.client.get(f"/pictures/{image_id}?size=96")
     assert thumb.status_code == 200 and thumb.headers["content-type"] == "image/webp"
     assert env.client.get(f"/pictures/{image_id}").headers["content-type"] == "image/png"
@@ -940,7 +942,11 @@ def test_review_page_and_retry(env: Env) -> None:
     candidate = re.search(r'src="/files\?path=([^"&]+)&amp;size=192"', page)
     assert candidate is not None
     assert env.client.get(f"/files?path={candidate.group(1)}&size=192").status_code == 200
-    assert 'class="count badge badge-count"' not in env.client.get("/").text  # seen: cleared
+    for route in ("/", "/status"):
+        dashboard = env.client.get(route).text
+        assert 'class="count badge badge-count"' not in dashboard  # seen: cleared
+        assert "1 person awaiting review" in dashboard
+        assert '<a href="/review">1</a>' in dashboard
     r = post_player_action(env.client, f"/players/{B_NEWGEN}/retry", data={"next": "/review"})
     assert r.headers["location"].startswith("/review?msg=")
     assert "No pinned pictures or failed draws." in follow(env, r)
@@ -1429,7 +1435,7 @@ def test_dashboard_names_the_career_fm27_is_shown(env: Env) -> None:
     assert "Active pack: <strong>two</strong>" in fragment
     korean = env.client.get("/", headers=KOREAN_WINDOWS).text
     assert (
-        "FM27 적용: <strong>two</strong> (최신 세이브)" in korean
+        "현재 그래픽 팩: <strong>two</strong> (최신 세이브)" in korean
         and "<summary>다른 커리어 1개</summary>" in korean
     )
 
@@ -1516,7 +1522,7 @@ def test_pages_carry_the_kitshot_name_and_mark(
         assert f'<img class="logo" src="{mark}" alt=""' in brand[0]
         assert '<span class="label">Kitshot</span>' in brand[0] and ">fg<" not in page
         dashboard = e.client.get("/").text
-        assert f'<img class="now-pic-mark" src="{mark}"' in dashboard and ">fg<" not in dashboard
+        assert "now-pic-mark" not in dashboard and ">fg<" not in dashboard
         svg = e.client.get(mark)
         assert svg.status_code == 200 and svg.headers["content-type"] == "image/svg+xml"
         assert svg.text.startswith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"')

@@ -562,3 +562,26 @@ def test_manager_card_updates_and_read_recovery():
         check=True,
         timeout=30,
     )
+
+
+def test_dashboard_revision_tracks_publication_alone(career, config_file):
+    from kitshot.persistence import publication
+
+    ctx = AppContext(career, config_file)
+    with closing(db.connect(career)) as conn:
+
+        def revision():
+            return live.snapshot(ctx, conn, mode="status")["status"]["rev"]
+
+        active = load_career(conn)
+        publication.finish(conn)
+        baseline = revision()
+        publication.mark_pending(conn)
+        assert revision() != baseline
+        publication.finish(conn)
+        assert revision() == baseline
+        publication.mark_worker_due(conn, active.id)
+        assert revision() != baseline
+        generation = publication.worker_generation(conn, active.id)
+        publication.clear_worker_due(conn, active.id, generation)
+        assert revision() == baseline

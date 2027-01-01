@@ -7,8 +7,8 @@ user's one confirmation (AGENTS.md hard rule 4), and the card's suggested settin
 only on request; neither the card's suggestion nor a step this process does not run holds up the
 rest.
 
-The guide shows while setup is unfinished, and for a day after the first picture until it is
-closed, so a new user sees how it ended; an install whose first pictures are older never sees it.
+The guide stays expanded while setup is unfinished. Once complete, its details remain available
+in a collapsed summary.
 """
 
 from __future__ import annotations
@@ -156,7 +156,7 @@ def model_context(
 
 
 FRESH_HOURS = 24.0
-"""How long the finished guide stays after the first picture, unless closed."""
+"""How long a newly completed guide continues its initial card check."""
 CLOSED = "guide-closed"
 """A file in the data folder: the user closed the finished guide."""
 
@@ -286,8 +286,8 @@ def _pictures_step(f: Facts, models_done: bool) -> Step | None:
     return Step("pictures", WORKING, {"name": None})
 
 
-def build(f: Facts) -> Guide | None:
-    """The guide, or None when it is not shown."""
+def build(f: Facts) -> Guide:
+    """Build the setup steps and their completion state for the dashboard."""
     folder = (
         Step("folder", DONE, {"folder": f.folder})
         if f.folder_ok
@@ -303,7 +303,10 @@ def build(f: Facts) -> Guide | None:
     # The card's suggestion never holds the rest up.
     complete = all(s.state == DONE for s in steps if s.key != "gpu")
     if complete and (f.closed or not _fresh(f.first_picture_at, f.now)):
-        return None
+        # The legacy dismissal and age flags still suppress unsolicited card probing.
+        steps = [s for s in steps if s.key != "gpu" or s.state != WORKING]
+    if any(s.key == "gpu" and s.state == PROBLEM for s in steps):
+        complete = False
     return Guide(tuple(steps), complete)
 
 

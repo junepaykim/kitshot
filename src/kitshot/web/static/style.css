@@ -1549,3 +1549,17 @@ details.fold-card#section-database_ids > summary { font-size: 16px; font-weight:
   table.portrait-holds td.storage-action { flex: 1 1 100%; }
   table.portrait-holds td button { margin: 2px 0; }
 }
+
+/* Dashboard operational stages stay ahead of the recent portraits and detailed counts. */
+.dashboard-stages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.dashboard-stages .stage { min-width: 0; overflow-wrap: anywhere; }
+.dashboard-stages .stage + .stage { border-inline-start: 1px solid var(--line); padding-inline-start: 16px; }
+.dashboard-stages a.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.dashboard-stages .stage p { margin: 4px 0 8px; }
+.now-main h2 { flex-wrap: wrap; }
+.now-text { font-size: 17px; overflow-wrap: anywhere; }
+.guide.complete summary { font-weight: 600; }
+@media (max-width: 850px) {
+  .dashboard-stages { grid-template-columns: 1fr; gap: 12px; }
+  .dashboard-stages .stage + .stage { border-inline-start: 0; padding-inline-start: 0; border-top: 1px solid var(--line); padding-top: 12px; }
+}

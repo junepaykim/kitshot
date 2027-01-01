@@ -269,8 +269,11 @@ def dashboard_revision(
         ).fetchone()
     )
     db.extend(selection)
+    # Publication can finish without changing a picture, job or roster revision.
+    db.append(publication.pending(conn))
     if career_id is not None:
         db.extend(photo_index.dashboard_revision(conn, career_id))
+        db.append(publication.worker_generation(conn, career_id))
     shown = None
     if worker is not None:
         shown = [
@@ -283,6 +286,7 @@ def dashboard_revision(
             worker.cpu_stage,
             worker.cpu_pending,
             worker.cpu_active_error,
+            worker.cpu_pack_due,
             worker.paused,
             worker.gpu_fault,
             worker.generate_now,
