@@ -311,7 +311,14 @@ def test_support_contacts_stay_in_localized_staff_rows_across_resyncs(env: Env) 
                 row = _row(page.text, uid)
                 assert f'<span class="tag">{label}</span>' in row
                 assert (en_group, ko_group)[language] in row
-                assert RowControls(row).available() >= {"toggle", "group-a", "group-b", "group-c"}
+                assert RowControls(row).available() == {"toggle"}
+                expanded = env.client.get(f"{route}&actions={uid}", headers=headers)
+                assert RowControls(_row(expanded.text, uid)).available() >= {
+                    "toggle",
+                    "group-a",
+                    "group-b",
+                    "group-c",
+                }
                 for term in (str(uid), person.name.split()[0]):
                     found = env.client.get(f"{route}&q={term}", headers=headers)
                     assert _row_uids(found.text) == [uid]
@@ -325,7 +332,7 @@ def test_support_contacts_stay_in_localized_staff_rows_across_resyncs(env: Env) 
         assert link in staff.text and link not in media.text
 
     next_page = "/club?tab=staff"
-    original = env.client.get(next_page).text
+    original = env.client.get(f"{next_page}&actions={spokesperson.unique_id}").text
     path, fields = RowControls(_row(original, spokesperson.unique_id)).native_post("group-c")
     assert env.client.post(path, data=fields, follow_redirects=False).status_code == 303
     assert env.one("SELECT pin FROM players WHERE unique_id=?", spokesperson.unique_id) == "c"
@@ -377,6 +384,12 @@ def test_sub_tabs_counts_summary_and_visibility_of_protected_and_unapplied(env: 
     # Photo-protected and unapplied (pin='never') first-team players remain visible.
     assert _row_uids(first.text) == [FT_APPLIED, FT_PHOTO, FT_UNAPPLIED]
     assert "Photo protected" in first.text
+    for uid, eligible in (
+        (FT_PHOTO, {"toggle", "group-a", "group-b", "group-c"}),
+        (FT_UNAPPLIED, {"toggle", "group-a", "group-b", "group-c", "auto"}),
+    ):
+        expanded = env.client.get(f"/club?actions={uid}").text
+        assert RowControls(_row(expanded, uid)).available() == eligible
     assert "Unapplied" in first.text
     assert "Omega Womens" not in first.text
 
@@ -442,11 +455,13 @@ def test_club_header_row_labels_and_group_controls(env: Env) -> None:
     row = _row(page, FT_APPLIED)
     assert "club-override-auto" in row
     assert ">Auto</span>" in row
-    assert ">Group<" in row
+    assert "data-club-disclosure" in row and ">Group<" not in row
     assert "grp grp-a" not in row
+    expanded = _row(env.client.get(f"/club?actions={FT_APPLIED}").text, FT_APPLIED)
+    assert ">Group<" in expanded
     for key, group in (("a", "Detailed"), ("b", "Standard"), ("c", "Light")):
         assert re.search(
-            rf'data-club-group-btn="{key}"[^>]*title="{group}"[^>]*>{key.upper()}<', row
+            rf'data-club-group-btn="{key}"[^>]*title="{group}"[^>]*>{group}<', expanded
         )
     assert "data-club-switch-text>Included<" in row
     assert "data-club-switch-text>Off<" in _row(page, FT_UNAPPLIED)
@@ -479,6 +494,12 @@ def test_no_photo_tag_only_on_rows_without_a_portrait(env: Env) -> None:
     assert ">no photo<" not in custom
     assert 'role="switch" aria-checked="false" disabled' in custom
     assert not RowControls(custom).buttons
+    assert "data-club-disclosure" not in custom
+    detail = env.client.get(
+        f"/club?actions={FT_UNAPPLIED}", headers={"Accept": "application/json"}
+    ).json()
+    assert detail["html"] is None
+    assert "data-club-editor" not in env.client.get(f"/club?actions={FT_UNAPPLIED}").text
 
 
 def test_per_tab_filters_status_origin_search_and_sort(env: Env) -> None:
@@ -741,8 +762,10 @@ def test_redraw_controls_and_kit_banner_match_page_after_reapply(env: Env) -> No
         assert body["row_html"].strip() in page
         assert body["row_count_label"] == "1 member"
         ready = mode == "apply"
-        assert ('data-club-action="new-picture"' in body["row_html"]) is ready
-        assert ('data-club-action="new-face"' in body["row_html"]) is ready
+        assert "data-club-editor" not in body["row_html"]
+        actions = env.client.get(f"{destination}&actions={uid}", headers=headers).json()["html"]
+        assert ('data-club-action="new-picture"' in actions) is ready
+        assert ('data-club-action="new-face"' in actions) is ready
         assert ("data-old-kit-banner" in body["old_kit_html"]) is ready
         assert ("data-old-kit-banner" in page) is ready
 
@@ -776,7 +799,7 @@ def test_running_job_disables_toggle_button(env: Env) -> None:
     assert row_match is not None
     assert "is-running" in row_match[0]
     assert 'role="switch" aria-checked="true" disabled' in row_match[0]
-    controls = RowControls(row_match[0])
+    controls = RowControls(_row(env.client.get(f"/club?actions={FT_APPLIED}").text, FT_APPLIED))
     assert not controls.available()  # no portrait yet to flag
     assert all("disabled" in controls.buttons["group-" + group][0] for group in "abc")
     assert "disabled" in controls.buttons["auto"][0]
@@ -1938,7 +1961,7 @@ def test_compact_native_buttons_target_one_member(env: Env, club_http: httpx.Cli
     env.drain(limit=30)
 
     def row():
-        return RowControls(_row(club_http.get(route).text, uid))
+        return RowControls(_row(club_http.get(f"{route}&actions={uid}").text, uid))
 
     def send(action):
         path, fields = row().native_post(action)
@@ -1994,11 +2017,8 @@ def test_compact_native_buttons_target_one_member(env: Env, club_http: httpx.Cli
     assert env.one("SELECT pin FROM players WHERE unique_id=?", uid) == "a"
 
 
-@pytest.mark.parametrize(("size", "old_bytes"), [(25, 157075), (100, 628450)])
-def test_applied_rows_keep_all_actions_with_less_markup(
-    env: Env, size: int, old_bytes: int, monkeypatch
-) -> None:
-    # Baseline at 93ec08e, same English app/template, token, UIDs and image state.
+@pytest.mark.parametrize("size", [25, 60, 120, 240])
+def test_applied_rows_mount_only_one_secondary_editor(env: Env, size: int, monkeypatch) -> None:
     monkeypatch.setenv("KITSHOT_TEMPLATE_RELOAD", "1")
     with client_for(env.config, env.db_path, env.worker) as client:
         page = client.get("/club?tab=all", headers={"Accept-Language": "en"})
@@ -2016,31 +2036,58 @@ def test_applied_rows_keep_all_actions_with_less_markup(
             group_name="a",
             state="published",
             state_label="Published",
+            secondary_actions=list(ROW_ACTIONS[1:]),
         )
         context = {**page.context, "csrf_token": "fixture-token", "here": "/club?tab=all"}
         template = templates.get_template("_club_row.html")
-        ids, counts, total_bytes = set(), Counter(), 0
+        ids, counts, total_bytes, expanded_bytes = set(), Counter(), 0, 0
+        expanded_counts = Counter()
         for i in range(size):
             uid = 2000 + i
-            html = template.render(context, r={**row, "unique_id": uid, "name": f"Player {i}"})
+            member = {**row, "unique_id": uid, "name": f"Player {i}"}
+            html = template.render(context, r=member)
             controls = RowControls(html)
             assert ids.isdisjoint(controls.ids)
             ids.update(controls.ids)
             counts.update(controls.counts)
             total_bytes += len(html.encode())
-            assert controls.available() == set(ROW_ACTIONS)
+            assert controls.available() == {"toggle"}
+            assert "data-club-editor" not in html
+            assert "data-club-disclosure" in html
+            expanded = template.render(context, r=member, expanded_uid=uid)
+            expanded_bytes += len(expanded.encode())
+            active = RowControls(expanded)
+            expanded_counts.update(active.counts)
+            assert active.available() == set(ROW_ACTIONS)
             for action in ROW_ACTIONS:
-                path, data = controls.native_post(action)
+                path, data = active.native_post(action)
                 assert data["csrf_token"] == "fixture-token" and data["next"] == "/club?tab=all"
                 if action in ("new-picture", "new-face", "flag"):
                     assert path == "/club/action" and data["uid"] == str(uid)
                 else:
                     assert path == f"/club/player/{uid}/toggle" and "uid" not in data
-        assert counts["form"] == 3 * size < 8 * size
-        assert counts["input"] == 12 * size < 39 * size
-        assert counts["button"] == 9 * size
-        assert sum(counts.values()) < 87 * size
-        assert total_bytes < old_bytes
+        assert counts["form"] == size < expanded_counts["form"] == 3 * size
+        assert sum(counts.values()) < sum(expanded_counts.values())
+        assert total_bytes < expanded_bytes
+
+
+def test_lazy_actions_respect_membership_and_rendered_career(env: Env) -> None:
+    base = "/club?tab=all&q=Alpha"
+    headers = {"Accept": "application/json"}
+    closed = env.client.get(base).text
+    assert "data-club-editor" not in closed
+    for uid in (FT_APPLIED, FT_PHOTO, 99999):
+        result = env.client.get(f"{base}&actions={uid}", headers=headers).json()
+        assert result["career_id"] == env.career_id and result["uid"] == uid
+        native = env.client.get(f"{base}&actions={uid}").text
+        if uid == FT_APPLIED:
+            assert native.count("data-club-editor") == 1
+            assert result["html"].strip() in native
+            assert "data-club-action" in result["html"]
+        else:
+            assert result["html"] is None
+            assert "data-club-editor" not in native
+    assert env.client.get(f"{base}&actions=invalid", headers=headers).json()["html"] is None
 
 
 def test_rendered_button_owners_on_each_roster_tab(env: Env) -> None:
@@ -2050,7 +2097,7 @@ def test_rendered_button_owners_on_each_roster_tab(env: Env) -> None:
         uids = _row_uids(html)
         assert uids, tab
         for uid in uids:
-            controls = RowControls(_row(html, uid))
+            controls = RowControls(_row(env.client.get(f"{route}&actions={uid}").text, uid))
             for action in controls.available():
                 target, fields = controls.native_post(action)
                 assert fields["next"] == route

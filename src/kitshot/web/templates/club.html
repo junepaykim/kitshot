@@ -32,6 +32,7 @@
 {% else %}
 {% set photos_known = photo_status and photo_status.coverage_known %}
 <div class="club-page" data-club-page data-refresh="{{ club_refresh }}" data-topic="club" data-rev="{{ club_rev }}" data-portrait-instance="{{ portrait_instance }}" data-managed-club="{{ managed_club_id if managed_club_id is not none else '' }}" data-hide-abilities="{{ 'true' if display.hide_abilities else 'false' }}"
+  data-actions-loading="{{ tr('club.actions_loading') }}" data-actions-error="{{ tr('club.actions_error') }}" data-actions-retry="{{ tr('club.actions_retry') }}"
   data-tpl-applied="{{ tr.template('club.summary_applied') }}"
   data-tpl-queued="{{ tr.template('club.summary_queued') }}"
   data-tpl-unapplied="{{ tr.template('club.summary_unapplied') }}"
@@ -63,14 +64,15 @@
       </div>
       {% endif %}
     </div>
+    <div class="club-secondary">
     {% call policy_form("club-wide-settings", t("club.policy_club_wide"), "club-policy-wide") %}
       {{ policy_check("facepacks.ignore_at_my_club", t("club.policy_replace_photos")) }}
       {% if values["facepacks.ignore_everywhere"] %}<span class="muted small" data-photos-ignored-everywhere>{{ t("club.policy_photos_everywhere") }}</span>{% endif %}
       <a class="club-policy-link small" href="/settings/advanced#cutoffs">{{ t("club.policy_more") }} →</a>
     {% endcall %}
+    {% if kit and kit.club_id is not none %}{% include "_club_kit_editor.html" %}{% endif %}
+    </div>
   </section>
-
-  {% if kit and kit.club_id is not none %}{% include "_club_kit_editor.html" %}{% endif %}
 
   <div data-club-old-kit>{% include "_club_old_kit.html" %}</div>
 
@@ -146,7 +148,10 @@
       <button name="action" value="new-picture" data-club-needs-tick>{{ t("club.bulk_redraw") }}</button>
       <button name="action" value="new-face" data-club-needs-tick>{{ t("club.bulk_new_face") }}</button>
     </div>
-    <noscript><style>.bulk-acts[data-club-when-ticked][hidden] { display: flex !important; }</style></noscript>
+    <noscript><style>
+      .club-page:has(input[name="uid"][form="club-bulk"]:checked) .bulk-acts[data-club-when-ticked][hidden] { display: flex !important; }
+      #club-bulk .tick-all { display: none; }
+    </style></noscript>
     <span class="muted grow small" data-club-row-count>{{ t("club.total", count=rows|length) }}</span>
   </form>
 

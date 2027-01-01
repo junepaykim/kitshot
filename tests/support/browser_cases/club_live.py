@@ -7,12 +7,12 @@ import struct
 import tempfile
 import zlib
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from support.browser_cases.gallery_metadata import database, png, sync_revision
 
 
-def seed_queue():
+def seed_queue(*, members=25, total=115):
     """Keep the real fixture's first job and populate the remaining synthetic queue."""
     with database() as conn:
         conn.execute("UPDATE jobs SET status='cancelled' WHERE unique_id!=1001")
@@ -28,8 +28,8 @@ def seed_queue():
         fields = ",".join(columns)
         rival = conn.execute("SELECT club_id FROM players WHERE unique_id=1002").fetchone()[0]
         home = conn.execute("SELECT club_id FROM players WHERE unique_id=1001").fetchone()[0]
-        for uid in range(2001, 2115):
-            mine = uid < 2025
+        for uid in range(2001, 2000 + total):
+            mine = uid < 2000 + members
             conn.execute(
                 f"INSERT INTO players(unique_id,name,at_my_club,club_id,{fields})"
                 f" SELECT ?,?,?,?,{fields} FROM players WHERE unique_id=1001",
@@ -49,6 +49,7 @@ def is_club_fragment(request):
         request.method == "GET"
         and urlsplit(request.url).path == "/club"
         and request.headers.get("accept") == "application/json"
+        and "actions" not in parse_qs(urlsplit(request.url).query)
     )
 
 

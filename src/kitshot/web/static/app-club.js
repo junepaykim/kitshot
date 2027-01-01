@@ -91,6 +91,90 @@
   const oldKit = page.querySelector("[data-club-old-kit]");
   const outstanding = new Map();
   const currentRow = (uid) => roster.querySelector(`[data-uid="${CSS.escape(uid)}"]`);
+  // Only the currently disclosed row owns an editor. The region itself is the
+  // request identity, so a late response cannot populate another row or reopening.
+  let openRow = page.querySelector("[data-club-editor]")?.closest("[data-club-row]");
+  const actionsUrl = (uid) => page.dataset.refresh
+    + (page.dataset.refresh.includes("?") ? "&" : "?") + "actions=" + encodeURIComponent(uid);
+  function closeEditor(restoreFocus = false) {
+    if (!openRow) return;
+    const link = openRow.querySelector("[data-club-disclosure]");
+    openRow.querySelector("[data-club-editor]")?.remove();
+    link.setAttribute("aria-expanded", "false");
+    link.removeAttribute("aria-controls");
+    link.href = actionsUrl(openRow.dataset.uid) + "#" + link.id;
+    if (restoreFocus) link.focus({ preventScroll: true });
+    openRow = null;
+  }
+  async function readEditor(row, region) {
+    const current = () => openRow === row && region.isConnected;
+    const uid = row.dataset.uid;
+    const url = actionsUrl(uid);
+    region.setAttribute("aria-busy", "true");
+    const status = document.createElement("span");
+    status.setAttribute("role", "status");
+    status.textContent = page.dataset.actionsLoading;
+    region.replaceChildren(status);
+    try {
+      const response = await fetch(url, { headers: { Accept: "application/json" } });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (!current()) return;
+      if (String(data.uid) !== uid || String(data.career_id) !== document.body.dataset.viewCareer
+          || String(data.managed_club_id ?? "") !== page.dataset.managedClub
+          || typeof data.html !== "string") {
+        closeEditor(region.contains(document.activeElement));
+        return;
+      }
+      region.innerHTML = data.html;
+    } catch {
+      if (!current()) return;
+      status.textContent = page.dataset.actionsError + " ";
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = page.dataset.actionsRetry;
+      retry.addEventListener("click", () => {
+        row.querySelector("[data-club-disclosure]").focus({ preventScroll: true });
+        readEditor(row, region);
+      });
+      region.append(retry);
+    } finally {
+      region.removeAttribute("aria-busy");
+    }
+  }
+  function openEditor(row) {
+    const link = row.querySelector("[data-club-disclosure]");
+    if (!link || clubChanged) return;
+    closeEditor();
+    openRow = row;
+    const region = document.createElement("div");
+    region.className = "club-editor";
+    region.id = "club-editor-" + row.dataset.uid;
+    region.dataset.clubEditor = "";
+    region.setAttribute("role", "region");
+    region.setAttribute("aria-labelledby", link.id);
+    link.setAttribute("aria-expanded", "true");
+    link.setAttribute("aria-controls", region.id);
+    row.append(region);
+    return readEditor(row, region);
+  }
+  page.addEventListener("click", (e) => {
+    const link = e.target.closest("[data-club-disclosure]");
+    if (!link || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    const row = link.closest("[data-club-row]");
+    if (openRow === row) closeEditor(true);
+    else openEditor(row);
+  });
+  page.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && openRow?.contains(e.target)) {
+      e.preventDefault();
+      closeEditor(true);
+    } else if (e.key === " " && e.target.matches("[data-club-disclosure]")) {
+      e.preventDefault();
+      e.target.click();
+    }
+  });
   function liveButton(row, action) {
     const button = row?.querySelector(`button[data-club-action="${CSS.escape(action)}"]:enabled:not([hidden])`);
     return button?.form && !button.form.hidden && !button.closest("[hidden]") ? button : null;
@@ -101,6 +185,8 @@
     const hadFocus = row.contains(focused);
     const action = focused?.closest("[data-club-action]")?.dataset.clubAction;
     const neighbor = row.nextElementSibling || row.previousElementSibling;
+    const editorFocused = openRow === row && row.querySelector("[data-club-editor]")?.contains(focused);
+    if (openRow === row) closeEditor();
     if (data.row_html) {
       const fragment = document.createElement("template");
       fragment.innerHTML = data.row_html.trim();
@@ -120,7 +206,9 @@
       row.removeAttribute("aria-busy");
       if (hadFocus) {
         let target;
-        if (action) target = liveButton(next, action);
+        if (editorFocused) target = next.querySelector("[data-club-disclosure]");
+        else if (action) target = liveButton(next, action);
+        else if (focused.matches("[data-club-disclosure]")) target = next.querySelector("[data-club-disclosure]");
         else if (focused.matches('a[href]')) target = next.querySelector(`a[href="${CSS.escape(focused.getAttribute("href"))}"]`);
         else if (focused.matches('[data-copy]')) target = next.querySelector('[data-copy]');
         (target || next.querySelector('input[form="club-bulk"]')).focus({ preventScroll: true });
@@ -171,6 +259,7 @@
       // The old kit editor belongs to a different club. A same-career transfer
       // needs a deliberate page refresh before its controls can be used again.
       clubChanged = true;
+      closeEditor(openRow?.contains(document.activeElement));
       waiting();
       return false;
     }
@@ -200,7 +289,16 @@
     }
     incoming.forEach((next, index) => {
       let row = currentRow(next.dataset.uid);
-      if (row && row.outerHTML !== next.outerHTML) {
+      let comparable = row;
+      if (row && row === openRow) {
+        comparable = row.cloneNode(true);
+        comparable.querySelector("[data-club-editor]")?.remove();
+        const disclosure = comparable.querySelector("[data-club-disclosure]");
+        disclosure.setAttribute("aria-expanded", "false");
+        disclosure.removeAttribute("aria-controls");
+        disclosure.setAttribute("href", next.querySelector("[data-club-disclosure]")?.getAttribute("href") || "");
+      }
+      if (row && comparable.outerHTML !== next.outerHTML) {
         replaceRow(row, { row_html: next.outerHTML });
         row = currentRow(next.dataset.uid);
       }
@@ -273,6 +371,9 @@
     const uid = acceptedRow.dataset.uid;
     if (liveButton(currentRow(uid), action) !== button) return;
     const career = submitted.elements.career_id.value;
+    // A disclosure can close while a previously accepted secondary action waits.
+    // Keep its exact submitter and fields, but still revalidate after a row replacement.
+    const acceptedBody = action === "toggle" ? null : new FormData(submitted, button);
     const key = uid + "/" + action;
     if (action !== "toggle" && pending.has(key)) return;
     if (action !== "toggle") pending.add(key);
@@ -283,9 +384,13 @@
         if (clubChanged) return;
         const row = currentRow(uid);
         const current = liveButton(row, action);
-        const form = current?.form;
+        const eligible = row?.querySelector("[data-club-disclosure]")?.dataset.clubEligible;
+        const closed = acceptedBody && button.isConnected === false
+          && !row?.querySelector("[data-club-editor] .club-row-actions")
+          && eligible?.split(" ").includes(action);
+        const form = current?.form || (closed ? submitted : null);
         if (!form || form.elements.career_id.value !== career) return;
-        const data = await submitJsonForm(form, new FormData(form, current));
+        const data = await submitJsonForm(form, current ? new FormData(form, current) : acceptedBody);
         if (currentRow(uid) !== row) return;
         if (data.career_id !== undefined && String(data.career_id) !== career) return;
         if (!notice || notice.hidden) replaceRow(row, data);

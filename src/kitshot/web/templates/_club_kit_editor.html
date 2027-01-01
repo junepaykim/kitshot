@@ -54,7 +54,7 @@
   </div>
 </fieldset>
 {% endmacro %}
-<details class="card club-kit-editor" data-kit-editor>
+<details class="club-kit-editor" data-kit-editor>
   <summary>{{ t("club.kit_edit") }}</summary>
   <form method="post" action="/club/kit" data-kit-form data-kit-counts="{{ kit_editor.counts|tojson|forceescape }}" aria-label="{{ tr('club.kit_editor_label') }}">
     {% include "_player_action_fields.html" %}

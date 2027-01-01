@@ -1,0 +1,27 @@
+<div class="club-row-actions">
+      <form method="post" action="/club/player/{{ r.unique_id }}/toggle" class="club-group-picker" data-club-form role="group" aria-label="{{ tr('club.action_group') }}">
+        {% include "_player_action_fields.html" %}
+        <input type="hidden" name="next" value="{{ here }}">
+        <input type="hidden" name="mode" value="apply">
+        <span class="club-group-label muted">{{ t("club.action_group") }}</span>
+        {% for g in ("a", "b", "c") %}
+        <button type="submit" name="group" value="{{ g }}" data-club-action="group-{{ g }}" class="grp-pick{{ ' on' if r.group_name == g }}" data-club-group-btn="{{ g }}" title="{{ tr('group.' ~ g) }}"{{ " disabled" if ("group-" ~ g) not in r.secondary_actions }}>{{ t("group." ~ g) }}</button>
+        {% endfor %}
+      </form>
+      <div class="club-quick-btns">
+        {% set redraw = "new-picture" in r.secondary_actions %}
+        {% set new_face = "new-face" in r.secondary_actions %}
+        {% set flag = "flag" in r.secondary_actions %}
+        {% if redraw or new_face or flag %}
+        <form method="post" action="/club/action" class="club-quick-btns" data-club-form>
+          {% include "_player_action_fields.html" %}
+          <input type="hidden" name="uid" value="{{ r.unique_id }}">
+          <input type="hidden" name="next" value="{{ here }}">
+          {% if redraw %}<button type="submit" name="action" value="new-picture" data-club-action="new-picture" class="small" title="{{ tr('player.new_picture_title') }}">{{ t("players.redraw") }}</button>{% endif %}
+          {% if new_face %}<button type="submit" name="action" value="new-face" data-club-action="new-face" class="small" title="{{ tr('player.new_face_title') }}">{{ t("player.new_face") }}</button>{% endif %}
+          {% if flag %}<button type="submit" name="action" value="flag" data-club-action="flag" class="small" title="{{ tr('player.flag_title') }}">{{ t("player.flag") }}</button>{% endif %}
+        </form>
+        {% endif %}
+        <button type="submit" form="club-toggle-{{ r.unique_id }}" name="mode" value="auto" data-club-action="auto" class="small" title="{{ tr('club.action_auto') }}"{{ " hidden" if not r.pin }}{{ " disabled" if r.job_status == "running" }}>{{ t("club.action_auto") }}</button>
+      </div>
+    </div>

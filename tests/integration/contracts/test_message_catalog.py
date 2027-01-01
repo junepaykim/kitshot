@@ -403,6 +403,7 @@ def vocabulary_keys() -> list[str]:
             "revert",
         )
     ]
+    keys += [f"group.{k}" for k in ("a", "b", "c")]  # My Club group-picker labels.
     keys += [f"club.status.{k}" for k in club_queries.STATUS_FILTERS]
     keys += [f"club.origin.{k}" for k in club_queries.ORIGIN_FILTERS]
     keys += [f"club.sort.{k}" for k in club_queries.SORTS]
