@@ -29,7 +29,7 @@ from kitshot.pipeline import manual, settings_history
 from kitshot.pipeline.manual import CareerChanged, ManualError
 from kitshot.pipeline.publish import PublishError, publish_active
 from kitshot.runtime.logging import logger
-from kitshot.web import live, queries, thumbnail_identity
+from kitshot.web import live, thumbnail_identity
 from kitshot.web.actions import run_bulk
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.filters import ClubPageFilter
@@ -43,6 +43,7 @@ from kitshot.web.messages import (
     settings_error_text,
 )
 from kitshot.web.presentation import Presentation
+from kitshot.web.queries import kits as kits_reads
 from kitshot.web.responses import _redirect, back_to, wants_json
 
 CLUB_POLICY_KEYS = frozenset(
@@ -321,7 +322,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             # Read only the requested member under the current roster filters and career.
             member = None
             if career is not None and expanded_uid is not None:
-                ranks = queries.old_kit_ranks(conn, career.id, settings, my_club=True)
+                ranks = kits_reads.old_kit_ranks(conn, career.id, settings, my_club=True)
                 _, visible = club_queries.roster_membership(conn, career.id, f, expanded_uid, ranks)
                 if visible:
                     member = club_queries.club_member(conn, career.id, expanded_uid, ranks)
@@ -357,9 +358,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             managed = club_queries.managed_club(conn, career.id)
             club_id = managed[0] if managed else None
             club_name = (managed[1] if managed and managed[1] else None) or career.display_name
-            kit = queries.managed_club_kit(club_id, settings)
+            kit = kits_reads.managed_club_kit(club_id, settings)
             tabs = club_queries.tab_counts(conn, career.id)
-            ranks = queries.old_kit_ranks(conn, career.id, settings, my_club=True)
+            ranks = kits_reads.old_kit_ranks(conn, career.id, settings, my_club=True)
             summary = club_queries.club_summary(conn, career.id, ranks)
             rows = club_queries.club_roster(conn, career.id, f, ranks)
             translator = translator_for(request, settings)
@@ -412,7 +413,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             club_name=club_name,
             managed_club_id=club_id,
             kit=kit,
-            kit_editor=queries.kit_editor(),
+            kit_editor=kits_reads.kit_editor(),
             tabs=tabs,
             summary=summary,
             rows=rows,
@@ -480,7 +481,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             if r.skipped:
                 raise ManualError(r.skipped[0][1])
             career = committed_career(conn, career)
-            ranks = queries.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True)
+            ranks = kits_reads.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True)
             member = club_queries.club_member(conn, career.id, uid, ranks)
             if mode == "apply":
                 eff_group = (member["group_name"] if member else None) or group or "b"
@@ -506,7 +507,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         ) -> _Reply:
             settings = settings_now(conn)
             fresh = partial(settings_now, conn)
-            ranks = queries.old_kit_ranks(conn, career.id, settings, my_club=True)
+            ranks = kits_reads.old_kit_ranks(conn, career.id, settings, my_club=True)
             if action == "redraw-old-kit":
                 uids = club_queries.old_kit_uids(conn, career.id, ranks)
                 if uids:
@@ -551,7 +552,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
                 if back is not None and len(uids) == 1:
                     career = committed_career(conn, career)
-                    ranks = queries.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True)
+                    ranks = kits_reads.old_kit_ranks(
+                        conn, career.id, settings_now(conn), my_club=True
+                    )
                     if r is not None and r.skipped:
                         raise ManualError(r.skipped[0][1])
                     member = club_queries.club_member(conn, career.id, uids[0], ranks)
@@ -564,7 +567,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
             if not conn.in_transaction:
                 career = committed_career(conn, career)
-                ranks = queries.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True)
+                ranks = kits_reads.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True)
             return 200, {"ok": True, "message": message, **_counts(conn, career.id, ranks)}
 
         return await _answer(request, form, edit)
@@ -630,7 +633,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 **_counts(
                     conn,
                     career.id,
-                    queries.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True),
+                    kits_reads.old_kit_ranks(conn, career.id, settings_now(conn), my_club=True),
                 ),
             }
 
@@ -681,9 +684,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 "changed": False,  # nothing is queued, so the worker need not wake
                 "reload": changed,
                 "message": message,
-                "kit": queries.managed_club_kit(club_id, settings),
+                "kit": kits_reads.managed_club_kit(club_id, settings),
                 **_counts(
-                    conn, career.id, queries.old_kit_ranks(conn, career.id, settings, my_club=True)
+                    conn,
+                    career.id,
+                    kits_reads.old_kit_ranks(conn, career.id, settings, my_club=True),
                 ),
             }
 

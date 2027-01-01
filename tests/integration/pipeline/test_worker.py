@@ -59,7 +59,8 @@ from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import MAX_ATTEMPTS, Preview, Worker
 from kitshot.render.renderer import ANIMAGINE, REALVIS, SdxlModel
 from kitshot.runtime.locks import WorkerBusy, worker_lock
-from kitshot.web import queries
+from kitshot.web.queries import players as players_reads
+from kitshot.web.queries import review as review_reads
 
 OLD_HAND = 1001  # my club, 29: W08
 KEEPER = 1002  # my club goalkeeper, 17: W02 (under 18)
@@ -396,7 +397,7 @@ def test_interrupted_reroll_reuses_allocated_sheet_seed_and_preview(env: Env) ->
 def test_restore_sheet_controls_next_redraw_and_reroll_versions(env: Env) -> None:
     from kitshot.persistence.sheet_store import load_sheet
     from kitshot.pipeline import manual
-    from kitshot.web.queries import player_detail
+    from kitshot.web.queries.players import player_detail
 
     w, _, _ = env.worker()
 
@@ -1495,7 +1496,7 @@ def test_unknown_ages_wait_for_a_later_sync_before_drawing_and_publishing(
             " VALUES (1, ?, 'initial', 'a', 2, 0, 'failed', ?, NULL, '', 'age unknown', '', '')",
             (STAR, ABROAD),
         )
-    assert queries.review_items(conn, 1) == [] and queries.review_count(conn, 1) == 0
+    assert review_reads.review_items(conn, 1) == [] and review_reads.review_count(conn, 1) == 0
 
     report = run_sync(
         conn, snapshot([replace(abroad, age=17), keeper, *others]), settings, save_file="career.fm"
@@ -1511,7 +1512,7 @@ def test_unknown_ages_wait_for_a_later_sync_before_drawing_and_publishing(
     assert (env.pack / f"{STAR}.png").is_file()
     assert f'from="{STAR}"' in (env.pack / "config.xml").read_text()
     assert KEEPER not in env.jobs()
-    assert queries.review_items(conn, 1) == [] and queries.review_count(conn, 1) == 0
+    assert review_reads.review_items(conn, 1) == [] and review_reads.review_count(conn, 1) == 0
 
 
 def test_the_sheet_is_weighted_by_the_players_personality(env: Env) -> None:
@@ -1902,7 +1903,7 @@ def test_season_outfits_survive_restart_and_settings_history(
         assert json.loads(second["render"])["reference"]["version"] == 1
         assert second["traits_version"] == first_image["traits_version"]
         assert (
-            queries.player_detail(conn, worker.career.id, press)["current"]["display_kind"]
+            players_reads.player_detail(conn, worker.career.id, press)["current"]["display_kind"]
             == "season_outfit"
         )
         sync_day(date(2026, 8, 16))
@@ -1944,7 +1945,7 @@ def test_season_outfits_survive_restart_and_settings_history(
         worker.run_job(manual_job, publish=False)
         assert env.current(press)["outfit_period"] == "2026:2/3"
         assert (
-            queries.player_detail(conn, worker.career.id, press)["current"]["display_kind"]
+            players_reads.player_detail(conn, worker.career.id, press)["current"]["display_kind"]
             == "redraw"
         )
         manual.restore_picture(
@@ -2650,7 +2651,7 @@ def test_fm_colours_apply_to_a_new_face_while_redraw_keeps_the_stored_sheet(
 ) -> None:
     from kitshot.core.swatch import skin_shade
     from kitshot.pipeline import manual
-    from kitshot.web.queries import player_detail
+    from kitshot.web.queries.players import player_detail
 
     settings = _style(env.settings, gender=gender)
     worker, renderer, _ = env.worker(settings=settings)
@@ -2817,7 +2818,7 @@ def test_missing_man_sheet_for_a_v1_parent_matches_preview_and_draw(env: Env) ->
 def test_a_mans_details_show_the_mens_sheet_he_was_drawn_from(env: Env) -> None:
     """The player page describes the man from the sheet stored for this picture."""
     from kitshot.core.man_traits import ManSheet
-    from kitshot.web.queries import player_detail
+    from kitshot.web.queries.players import player_detail
 
     men = _style(env.settings, "realvis", "man")
     w, _, _ = env.worker(renderer=FakeRenderer("realvis"), settings=men)

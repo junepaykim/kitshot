@@ -28,7 +28,8 @@ from kitshot.pipeline import manual
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import Worker
 from kitshot.web import live
-from kitshot.web.queries import SHOT_FIELDS, review_items
+from kitshot.web.queries.players import SHOT_FIELDS
+from kitshot.web.queries.review import review_items
 
 
 def sheet_section(html: str) -> str:

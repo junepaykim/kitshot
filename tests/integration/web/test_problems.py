@@ -25,9 +25,9 @@ from support.web import (
 from kitshot.i18n import Translator
 from kitshot.persistence import db
 from kitshot.runtime.contracts import PollerStatus, WorkerStatus
-from kitshot.web import queries
 from kitshot.web.app import AppContext, create_app
 from kitshot.web.messages import problem_line, watcher_line
+from kitshot.web.queries import dashboard as dashboard_reads
 
 MINE = 1001
 KID = NEWGEN + 2
@@ -182,7 +182,7 @@ def test_a_missing_page_and_an_unexpected_error_are_pages(
     def broken(*args: object, **kwargs: object) -> None:
         raise AttributeError("'NoneType' object has no attribute 'unet'")
 
-    monkeypatch.setattr(queries, "counts", broken)
+    monkeypatch.setattr(dashboard_reads, "counts", broken)
     app = create_app(AppContext(env.db_path, env.config, fake_worker(env.config, env.db_path)))
     with TestClient(app, base_url=BASE, raise_server_exceptions=False) as raw:
         page = raw.get("/", headers={"Accept": "text/html"})

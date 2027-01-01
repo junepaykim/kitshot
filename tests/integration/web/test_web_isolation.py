@@ -517,7 +517,7 @@ def test_simultaneous_dashboard_fills_with_equal_career_and_revision_are_app_loc
 ):
     from kitshot.datasource.photos import PhotoIndex, PhotoScan
     from kitshot.persistence import photo_index
-    from kitshot.web import queries
+    from kitshot.web.queries import dashboard as dashboard_reads
 
     clients, writers, expected, keys = [], [], [], []
     with ExitStack() as stack, ThreadPoolExecutor(2) as pool:
@@ -549,7 +549,7 @@ def test_simultaneous_dashboard_fills_with_equal_career_and_revision_are_app_loc
                 )
             writers.append(writer)
             keys.append(photo_index.dashboard_revision(writer, career))
-            expected.append(queries.counts(writer, career))
+            expected.append(dashboard_reads.counts(writer, career))
             clients.append(
                 stack.enter_context(
                     TestClient(create_app(AppContext(settings.paths.db_path, cfg)), base_url=BASE)
@@ -565,7 +565,7 @@ def test_simultaneous_dashboard_fills_with_equal_career_and_revision_are_app_loc
         def references():
             with monkeypatch.context() as patch:
                 patch.setattr(
-                    queries.DashboardRosterCache,
+                    dashboard_reads.DashboardRosterCache,
                     "counts",
                     lambda self, conn, cid: photo_index.player_counts(
                         conn, cid, include_groups=True
@@ -599,7 +599,7 @@ def test_simultaneous_dashboard_fills_with_equal_career_and_revision_are_app_loc
             request_pair(("/", "/status"))
         request_pair(("/status", "/"))
         writers[0].execute("UPDATE players SET group_name='b' WHERE career_id=1 AND unique_id=1001")
-        expected[0] = queries.counts(writers[0], 1)
+        expected[0] = dashboard_reads.counts(writers[0], 1)
         html = references()
         assert photo_index.dashboard_revision(writers[0], 1) != keys[0]
         assert photo_index.dashboard_revision(writers[1], 1) == keys[1]

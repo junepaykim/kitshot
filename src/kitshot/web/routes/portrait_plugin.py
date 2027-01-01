@@ -14,7 +14,6 @@ from starlette.concurrency import run_in_threadpool
 from kitshot.i18n import Translator
 from kitshot.persistence.jobs import load_career
 from kitshot.setup.portrait_plugin import PluginError, PluginStatus
-from kitshot.web import queries
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.forms import form_of
 from kitshot.web.portrait_plugin import (
@@ -24,6 +23,7 @@ from kitshot.web.portrait_plugin import (
     manager_plugin_view,
 )
 from kitshot.web.presentation import Presentation
+from kitshot.web.queries import manager as manager_reads
 from kitshot.web.responses import _redirect
 
 
@@ -63,7 +63,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                 if manager:
                     career = load_career(conn)
                     if career and uid is not None and 0 < uid < 2**32 and career.id == career_id:
-                        cards = queries.manager_cards(conn, career, settings, uid=uid)
+                        cards = manager_reads.manager_cards(conn, career, settings, uid=uid)
                         if cards:
                             pub = cards[0]["publication"]
                             if pub.state == "published" and str(pub.selection) == selection:

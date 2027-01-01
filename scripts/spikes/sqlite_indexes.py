@@ -33,8 +33,10 @@ from typing import Any
 
 from kitshot.persistence import db, player_queries
 from kitshot.persistence.player_queries import PER_PAGE, PlayerFilter
-from kitshot.web import queries
 from kitshot.web.filters import GalleryFilter
+from kitshot.web.queries import dashboard as dashboard_reads
+from kitshot.web.queries import gallery as gallery_reads
+from kitshot.web.queries import review as review_reads
 
 REPEATS = 7
 
@@ -283,10 +285,10 @@ def write_costs(conn: sqlite3.Connection, career_id: int) -> dict[str, float]:
 
 def other_queries(conn: sqlite3.Connection, career_id: int) -> dict[str, Callable[[], Any]]:
     return {
-        "dashboard counts": lambda: queries.counts(conn, career_id),
-        "review count": lambda: queries.review_count(conn, career_id),
-        "review items": lambda: len(queries.review_items(conn, career_id)),
-        "gallery": lambda: queries.gallery_page(conn, career_id, GalleryFilter())[1],
+        "dashboard counts": lambda: dashboard_reads.counts(conn, career_id),
+        "review count": lambda: review_reads.review_count(conn, career_id),
+        "review items": lambda: len(review_reads.review_items(conn, career_id)),
+        "gallery": lambda: gallery_reads.gallery_page(conn, career_id, GalleryFilter())[1],
     }
 
 

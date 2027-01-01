@@ -26,8 +26,10 @@ from kitshot.persistence.jobs import load_career
 from kitshot.persistence.retention import current_job_sql
 from kitshot.persistence.settings import load_settings_values
 from kitshot.runtime.contracts import SyncStatus, WorkerStatus
-from kitshot.web import queries
 from kitshot.web.context import AppContext
+from kitshot.web.queries import dashboard as dashboard_reads
+from kitshot.web.queries import review as review_reads
+from kitshot.web.queries.portraits import current_image_sql
 
 TICK_SECONDS = 1.0
 """How often a stream looks for a change."""
@@ -213,8 +215,8 @@ def sidebar(
         "reason": worker.reason if worker else None,
         "paused": bool(worker and worker.paused),
         "fault": bool(worker and worker.gpu_fault),
-        "queued": queries.queued_count(conn, career.id) if career else 0,
-        "review": queries.review_unseen_count(conn, career.id) if career else 0,
+        "queued": dashboard_reads.queued_count(conn, career.id) if career else 0,
+        "review": review_reads.review_unseen_count(conn, career.id) if career else 0,
         "sync_warn": sync_went_wrong(sync, conn, stored_warning),
     }
 
@@ -226,7 +228,7 @@ def _current_pictures(conn: sqlite3.Connection, career_id: int | None) -> list:
             "SELECT MAX(id), COUNT(*), TOTAL(id),"
             " (SELECT value FROM settings WHERE key='picture.background')"
             " FROM images INDEXED BY images_visible_current"
-            " WHERE is_current = 1 AND storage_state!='purged'"
+            f" WHERE {current_image_sql()}"
         ).fetchone()
     )
     background_override = current.pop()

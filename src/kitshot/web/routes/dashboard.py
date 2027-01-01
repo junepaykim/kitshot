@@ -22,12 +22,15 @@ from kitshot.pipeline.manual import CareerChanged
 from kitshot.runtime.contracts import ERROR_REASONS, SYNC_NUMBERS, SyncStatus, WorkerStatus
 from kitshot.runtime.policy import SKIP_TIMEOUT
 from kitshot.setup.models import CUTOUT_MODEL, download_token
-from kitshot.web import guide, live, queries, thumbnail_identity
+from kitshot.web import guide, live, thumbnail_identity
 from kitshot.web.context import SetupState
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.forms import describe_key, value_text
 from kitshot.web.messages import problem, seconds_since, worker_sentence, zimage_sentence
 from kitshot.web.presentation import Presentation
+from kitshot.web.queries import dashboard as dashboard_reads
+from kitshot.web.queries import portraits as portraits_reads
+from kitshot.web.queries import sync as sync_reads
 from kitshot.web.responses import _redirect, back_to, wants_json
 
 WAITING_FOR_FM = frozenset({"fm_running", "fm_unknown"})
@@ -72,10 +75,10 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         model = IMAGE_MODELS[
             settings.style.model
         ].repo  # approximate the queue by the Players model
-        per_picture = seconds_per_picture(queries.drawn_times(conn), model)
+        per_picture = seconds_per_picture(dashboard_reads.drawn_times(conn), model)
         estimate = None
         if career:
-            queued = queries.queued_by_group(conn, career.id)
+            queued = dashboard_reads.queued_by_group(conn, career.id)
             groups = (
                 queued.keys() if worker and worker.generate_now else settings.schedule.auto_groups
             )
@@ -87,11 +90,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             each = per_picture.get(job.group) or max(per_picture.values(), default=None)
             drawing = {
                 "job": job,
-                "picture": queries.current_picture_id(conn, career.id, job.unique_id),
+                "picture": portraits_reads.current_picture_id(conn, career.id, job.unique_id),
                 "each": each,
                 "elapsed": elapsed or 0.0,  # ticks on in the page (app.js, data-since)
             }
-        recent = queries.recent_pictures(conn, career.id) if career else []
+        recent = dashboard_reads.recent_pictures(conn, career.id) if career else []
         current_url = thumbnail_identity.decorate(
             deps, conn, recent, settings, drawing["picture"] if drawing else None
         )
@@ -140,7 +143,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             watching=ctx.poller is not None,
             worker=worker,
             pictures=counts["pictures"] if counts else 0,
-            first_picture_at=queries.first_picture_at(conn, career.id) if career else None,
+            first_picture_at=dashboard_reads.first_picture_at(conn, career.id) if career else None,
             closed=guide.closed(deps.data_dir),
             now=datetime.now(UTC),
         )
@@ -169,9 +172,11 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         t = translator_for(request, settings)
         worker = ctx.worker_status_for(career)
         counts = (
-            queries.counts(conn, career.id, roster_cache=deps.dashboard_roster) if career else None
+            dashboard_reads.counts(conn, career.id, roster_cache=deps.dashboard_roster)
+            if career
+            else None
         )
-        last_sync = queries.last_sync(conn)
+        last_sync = sync_reads.last_sync(conn)
         live_numbers = sync.numbers if sync else {}
         club_change_numbers = (
             last_sync["counts"].get("club_changes", live_numbers) if last_sync else live_numbers
@@ -245,13 +250,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "guide": shown_guide,
             "guide_leading": guide_leading,
             "counts": counts,
-            "queue": queries.queue(conn, career.id) if career else [],
+            "queue": dashboard_reads.queue(conn, career.id) if career else [],
             "last_sync": last_sync,
-            "careers": queries.careers(conn),
+            "careers": sync_reads.careers(conn),
             "worker": worker,
             "sync": sync,
             "sync_numbers": queue_numbers,
-            "club_changes": queries.club_change_counts(club_change_numbers),
+            "club_changes": sync_reads.club_change_counts(club_change_numbers),
             "sync_problem": sync_problem,
             "download_problem": problem("download", t("problem.download"), download_error, t),
             "artifact_choices": guide.artifact_choices(setup.models),

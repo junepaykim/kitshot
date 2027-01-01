@@ -38,7 +38,7 @@ from kitshot.pipeline import manual, sync_ingest
 from kitshot.pipeline.custom_portraits import normalize_picture, set_portrait
 from kitshot.pipeline.reclassification import reclassify
 from kitshot.pipeline.sync import run_sync
-from kitshot.web import queries
+from kitshot.web.queries import kits as kits_reads
 
 
 def _setup_world(
@@ -341,7 +341,7 @@ def test_scoped_old_kit_output_agrees_with_complete_sources_on_every_tab(conn, s
             for club in (9999992, 9999994)
         },
     )
-    actual = queries.old_kit_ranks(conn, cid, settings, my_club=True)
+    actual = kits_reads.old_kit_ranks(conn, cid, settings, my_club=True)
     assert cq.club_summary(conn, cid, actual) == cq.club_summary(conn, cid, reference)
     assert cq.old_kit_uids(conn, cid, actual) == cq.old_kit_uids(conn, cid, reference)
     assert cq.club_summary(conn, cid, actual).old_kit > 0

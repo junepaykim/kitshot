@@ -20,8 +20,8 @@ from kitshot.persistence.settings import load_settings, set_overrides
 from kitshot.pipeline import manual, settings_history
 from kitshot.pipeline.sync import run_sync
 from kitshot.runtime.contracts import WorkerStatus
-from kitshot.web import queries
 from kitshot.web.dependencies import AppDependencies
+from kitshot.web.queries import dashboard as dashboard_reads
 
 
 def independent_roster(conn, career):
@@ -146,7 +146,7 @@ def compare_dashboard(client, reader, career, monkeypatch, *, review=0):
             response.context["career"].id if career is not None else response.context["career"]
         ) == career
         with monkeypatch.context() as patch:
-            patch.setattr(queries, "counts", uncached)
+            patch.setattr(dashboard_reads, "counts", uncached)
             reference = client.get(url)
         assert reference.status_code == 200 and reference.context["counts"] == expected
         # Compare the whole page/fragment, including the guide, queue and review badge

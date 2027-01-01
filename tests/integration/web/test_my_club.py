@@ -15,7 +15,7 @@ from kitshot.persistence import club_queries
 from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import load_settings
 from kitshot.pipeline.sync import run_sync
-from kitshot.web import queries
+from kitshot.web.queries import kits as kits_reads
 
 
 def test_pack_old_kit_lifecycle_and_labels(conn, config_file: Path):
@@ -69,7 +69,7 @@ def test_pack_old_kit_lifecycle_and_labels(conn, config_file: Path):
     conn.execute("DELETE FROM jobs")
 
     def old():
-        ranks = queries.old_kit_ranks(conn, career.id, settings, my_club=True)
+        ranks = kits_reads.old_kit_ranks(conn, career.id, settings, my_club=True)
         return club_queries.old_kit_uids(conn, career.id, ranks)
 
     assert old() == []
@@ -105,16 +105,16 @@ def test_pack_old_kit_lifecycle_and_labels(conn, config_file: Path):
 
     make_shirt("red")
     assert old() == [1001]
-    strip = queries.managed_club_kit(MY_CLUB, settings)
+    strip = kits_reads.managed_club_kit(MY_CLUB, settings)
     assert strip["source"] == "pack"
     assert Translator("en")("club.kit_source.pack") == "2D Kit Pack"
     assert Translator("ko")("club.kit_source.pack") == "2D 유니폼 팩"
-    resolved, source = queries.club_kits_with_source(MY_CLUB, settings)
+    resolved, source = kits_reads.club_kits_with_source(MY_CLUB, settings)
     store(1001, resolved.home, source)
     assert old() == []
     make_shirt("blue")
     assert old() == [1001]
-    resolved, source = queries.club_kits_with_source(MY_CLUB, settings)
+    resolved, source = kits_reads.club_kits_with_source(MY_CLUB, settings)
     store(1001, resolved.home, source)
     assert old() == []
     png.unlink()

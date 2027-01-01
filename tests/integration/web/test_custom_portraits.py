@@ -13,7 +13,7 @@ from support.web import client_for, synced
 
 from kitshot.persistence import db, player_queries
 from kitshot.pipeline import custom_portraits
-from kitshot.web import queries
+from kitshot.web.queries import dashboard as dashboard_reads
 
 
 def photo(fmt: str = "WEBP", color: str = "red") -> bytes:
@@ -65,7 +65,7 @@ def test_search_and_upload_outside_current_filters(roster, config_file: Path):
             assert count == expected
             assert all(row["custom_override"] for row in rows)
         assert player_queries.player_row(conn, 1, 700)["custom_override"]
-        totals = queries.counts(conn, 1)
+        totals = dashboard_reads.counts(conn, 1)
         assert (totals["pictures"], totals["published"]) == (1, 1)
     finally:
         conn.close()

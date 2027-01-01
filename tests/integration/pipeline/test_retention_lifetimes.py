@@ -19,7 +19,7 @@ from kitshot.pipeline.publish import publish_active
 from kitshot.pipeline.retention_cleanup import run_due_batch
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import Worker
-from kitshot.web.queries import player_detail
+from kitshot.web.queries.players import player_detail
 
 UID = 743
 

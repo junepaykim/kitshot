@@ -29,9 +29,11 @@ from kitshot.pipeline import manager_portrait as manager
 from kitshot.pipeline import publish
 from kitshot.pipeline.custom_portraits import set_portrait
 from kitshot.pipeline.sync import run_sync
-from kitshot.web import live, queries
+from kitshot.web import live
 from kitshot.web.context import AppContext
 from kitshot.web.presentation import create_templates, text_context
+from kitshot.web.queries import kits as kits_reads
+from kitshot.web.queries import manager as manager_reads
 
 UID = 3401
 OTHER = 3402
@@ -658,7 +660,7 @@ def test_live_revision_tracks_queue_drawing_completion_and_publication(world):
     template = create_templates().get_template("_my_manager_cards.html")
 
     def render(settings):
-        cards = queries.manager_cards(conn, career, settings, uid=UID)
+        cards = manager_reads.manager_cards(conn, career, settings, uid=UID)
         return template.render(
             **text_context(Translator("en"), settings),
             m=cards[0],
@@ -914,7 +916,7 @@ def test_auto_outfit_preset_follows_effective_staff_model(world, client, gender)
     conn.execute("UPDATE careers SET key=? WHERE id=?", (career.key, career.id))
     club_queries.store_studio(conn, career.id, UID, StudioSettings(gender))
     person = manager.studio_person(conn, career.id, UID)
-    shirts, source = queries.club_kits_with_source(person["club_id"], world.settings)
+    shirts, source = kits_reads.club_kits_with_source(person["club_id"], world.settings)
     home = manager_prompt.NEUTRAL_KIT if source == "fallback" else shirts.home
     age = person["age"]
     seed = derive_seed("seed", career.key, UID, 1)

@@ -14,10 +14,10 @@ from fastapi.responses import HTMLResponse, Response
 
 from kitshot.persistence import db, review_seen
 from kitshot.persistence.jobs import load_career
-from kitshot.web import queries
 from kitshot.web.dependencies import AppDependencies
 from kitshot.web.messages import check_failure_text, review_problem
 from kitshot.web.presentation import Presentation
+from kitshot.web.queries import review as review_reads
 
 _RETRY_INTERVAL = 0.1
 _RETRY_SECONDS = 5.0
@@ -36,7 +36,7 @@ def _try_acknowledge(path: Path, career_id: int, displayed: set[str]) -> bool:
             with db.transaction(conn):
                 active = load_career(conn)
                 if active is not None and active.id == career_id:
-                    current = {key for _, key in queries.review_entries(conn, career_id)}
+                    current = {key for _, key in review_reads.review_entries(conn, career_id)}
                     saved = review_seen.seen_keys(conn, career_id)
                     # Keep a newer visit's acknowledgements and leave unshown arrivals unread.
                     review_seen.replace_keys(conn, career_id, saved, current & (displayed | saved))
@@ -124,7 +124,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         conn.execute("BEGIN")
         try:
             career = load_career(conn)
-            items = queries.review_items(conn, career.id, keys=keys) if career else []
+            items = review_reads.review_items(conn, career.id, keys=keys) if career else []
             saved = review_seen.seen_keys(conn, career.id) if career else set()
         finally:
             conn.rollback()

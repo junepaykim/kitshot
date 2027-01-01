@@ -92,3 +92,87 @@ def test_parent_process_isolation(tmp_path: Path) -> None:
     assert not loaded.intersection({"torch", "PIL", "fastapi"})
     if ENFORCE_W2_PARENT_ISOLATION:
         assert not loaded.intersection({"kitshot.pipeline.worker", "kitshot.runtime.companion"})
+
+
+def test_web_read_models_are_imported_from_their_owners() -> None:
+    package = "kitshot.web.queries"
+    directory = ROOT / "src" / "kitshot" / "web" / "queries"
+    assert not directory.with_suffix(".py").exists()
+    initializers = ast.parse((directory / "__init__.py").read_text(encoding="utf-8"))
+    assert initializers.body == [] or (
+        len(initializers.body) == 1 and ast.get_docstring(initializers) is not None
+    )
+
+    # Inventory the contracts migrated from the former single module. A caller
+    # must name the feature module, including tests and standalone diagnostics.
+    owned = {
+        "dashboard": {
+            "DashboardRosterCache",
+            "counts",
+            "queue",
+            "TIMING_PICTURES",
+            "drawn_times",
+            "queued_count",
+            "queued_by_group",
+            "recent_pictures",
+            "first_picture_at",
+        },
+        "gallery": {"GALLERY_PER_PAGE", "gallery_page"},
+        "kits": {
+            "KIT_SOURCES",
+            "KIT_EDITOR_PATTERNS",
+            "old_kit_ranks",
+            "club_kits_with_source",
+            "managed_club_kit",
+            "kit_editor",
+        },
+        "manager": {"manager_cards"},
+        "players": {"player_detail", "SHOT_FIELDS"},
+        "portraits": {
+            "portrait_gender",
+            "current_picture_id",
+            "current_image_sql",
+            "NO_CUSTOM_PORTRAIT_SQL",
+        },
+        "review": {"review_count", "review_entries", "review_unseen_count", "review_items"},
+        "sync": {"careers", "last_sync", "club_change_counts"},
+    }
+    owners = {name: module for module, names in owned.items() for name in names}
+    violations = []
+    for root in (ROOT / "src", ROOT / "tests", ROOT / "scripts"):
+        for path in sorted(root.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            bindings = {}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    base = node.module
+                    if node.level and root == ROOT / "src":
+                        parent = ".".join(path.parent.relative_to(root).parts)
+                        base = resolve_name("." * node.level + (base or ""), parent)
+                    if base is None:
+                        continue
+                    imports = [f"{base}.{alias.name}" for alias in node.names]
+                elif isinstance(node, ast.Import):
+                    imports = [alias.name for alias in node.names]
+                else:
+                    continue
+                for alias, name in zip(node.names, imports, strict=True):
+                    if name != package and not name.startswith(package + "."):
+                        continue
+                    suffix = name.removeprefix(package).lstrip(".").split(".")
+                    if suffix[0] not in owned or (
+                        len(suffix) > 1 and suffix[1] not in owned[suffix[0]]
+                    ):
+                        violations.append(f"{path.relative_to(ROOT)}:{node.lineno}: {name}")
+                    elif len(suffix) == 1:
+                        bindings[alias.asname or alias.name] = suffix[0]
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                    module = bindings.get(node.value.id)
+                    if module and node.attr in owners and owners[node.attr] != module:
+                        violations.append(
+                            f"{path.relative_to(ROOT)}:{node.lineno}: {module}.{node.attr}"
+                        )
+    assert not violations, "Read models must be imported from their owners:\n" + "\n".join(
+        violations
+    )
