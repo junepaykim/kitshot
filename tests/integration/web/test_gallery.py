@@ -22,9 +22,10 @@ from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import manual
 from kitshot.pipeline.sync import run_sync
 from kitshot.platform.procs import run_quiet
-from kitshot.web import live, queries
+from kitshot.web import live
 from kitshot.web.app import AppContext
 from kitshot.web.filters import GalleryFilter
+from kitshot.web.queries import gallery as gallery_reads
 
 WORLD = [
     player(1001, name="Mine Alpha", ca=150, pa=160),
@@ -222,7 +223,7 @@ def test_mixed_sixty_card_wall_and_fragment_defer_every_fetchable_thumbnail(conf
 
 def test_pages_of_pictures(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     env.draw(4)
-    monkeypatch.setattr(queries, "GALLERY_PER_PAGE", 3)
+    monkeypatch.setattr(gallery_reads, "GALLERY_PER_PAGE", 3)
     first = env.client.get("/gallery?sort=name").text
     assert cards(first) == ["Abroad Star", "Mine Alpha", "Mine Beta"]
     assert 'href="/gallery?sort=name&amp;page=2" rel="next"' in first

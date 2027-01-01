@@ -39,7 +39,7 @@ from kitshot.web.messages import (
     why_lines,
     why_tracking,
 )
-from kitshot.web.queries import portrait_gender
+from kitshot.web.queries.portraits import portrait_gender
 
 HERE = Path(__file__).resolve().parent
 

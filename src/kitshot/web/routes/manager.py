@@ -28,12 +28,15 @@ from kitshot.pipeline import manager_portrait as manager
 from kitshot.pipeline.manual import CareerChanged, ManualError
 from kitshot.pipeline.portrait_setup import studio_preview
 from kitshot.runtime.logging import logger
-from kitshot.web import live, queries
+from kitshot.web import live
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.forms import form_of
 from kitshot.web.messages import manual_error_text, problem_line
 from kitshot.web.portrait_plugin import CONTROL_URL
 from kitshot.web.presentation import Presentation
+from kitshot.web.queries import kits as kits_reads
+from kitshot.web.queries import manager as manager_reads
+from kitshot.web.queries import portraits as portraits_reads
 from kitshot.web.responses import _redirect, back_to, wants_json
 
 type Action = Literal[
@@ -173,7 +176,7 @@ def _act(
 
 def _kit_with_source(club_id: int | None, settings: Settings) -> tuple[Kit, KitSource]:
     """Use the same current home kit, including installed packs, as the portrait worker."""
-    shirts, source = queries.club_kits_with_source(club_id, settings)
+    shirts, source = kits_reads.club_kits_with_source(club_id, settings)
     return shirts.home, source
 
 
@@ -214,7 +217,7 @@ def _card_context(
     uid = m["unique_id"]
     kit = _kit_with_source(m["club_id"], settings)
     studio = manager_studio.StudioSettings(
-        queries.portrait_gender(m, settings), m["outfit_prompt"], m["appearance_prompt"]
+        portraits_reads.portrait_gender(m, settings), m["outfit_prompt"], m["appearance_prompt"]
     )
     preview = studio_preview(conn, career, uid, studio, settings, kit=kit)
     home = _preset_home(kit)
@@ -294,7 +297,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         conn.execute("BEGIN")
         career = load_career(conn)
         settings = deps.settings_now(conn)
-        cards = queries.manager_cards(conn, career, settings) if career else []
+        cards = manager_reads.manager_cards(conn, career, settings) if career else []
         if not cards:
             return presentation.page(
                 request, "my_manager.html", conn, career=career, settings=settings, m=None
@@ -326,7 +329,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         if not career or str(career.id) != career_id or not 0 < uid < 2**32:
             return HTMLResponse("")
         settings = deps.settings_now(conn)
-        cards = queries.manager_cards(conn, career, settings, uid=uid)
+        cards = manager_reads.manager_cards(conn, career, settings, uid=uid)
         if not cards:
             return HTMLResponse("")
         response = presentation.fragment(
@@ -525,7 +528,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
                     else:
                         settings = deps.settings_now(conn)
                         try:
-                            cards = queries.manager_cards(conn, active, settings, uid=uid)
+                            cards = manager_reads.manager_cards(conn, active, settings, uid=uid)
                             if cards:
                                 html = presentation.templates.get_template(
                                     "_my_manager_cards.html"

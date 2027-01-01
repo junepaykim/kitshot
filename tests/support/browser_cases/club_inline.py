@@ -249,11 +249,23 @@ def club_inline_actions(session):
     for action in ("unapply", "apply", "auto", "new-picture", "new-face"):
         for uid in (target, neighbor):
             row(page, uid).locator('input[form="club-bulk"]').check()
+        # A native navigation would cancel an in-flight reconciliation after
+        # flagging or drawing. Wait for the live page to apply the committed revision.
+        revision = page.evaluate(
+            """async () => {
+                const path = document.querySelector('[data-club-page]').dataset.refresh;
+                const response = await fetch(path, {headers: {Accept: 'application/json'}});
+                if (!response.ok) throw new Error('club revision read failed');
+                return (await response.json()).rev;
+            }"""
+        )
+        expect(page.locator("[data-club-page]")).to_have_attribute("data-rev", revision)
         current_url = urlsplit(page.url)
         next_value = current_url.path + ("?" + current_url.query if current_url.query else "")
         button = page.locator(f'#club-bulk button[value="{action}"]')
         with (
             session.wait_response("/club/action", method="POST", status=303) as result,
+            session.wait_response("/events"),
             page.expect_navigation(),
         ):
             button.click()

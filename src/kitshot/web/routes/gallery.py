@@ -14,7 +14,7 @@ from kitshot.core.settings_values import Settings
 from kitshot.persistence.jobs import load_career
 from kitshot.pipeline import manual
 from kitshot.pipeline.publish import FolderNotSetError, PublishConflictError, PublishError
-from kitshot.web import filters, live, queries, thumbnail_identity
+from kitshot.web import filters, live, thumbnail_identity
 from kitshot.web.actions import run_bulk
 from kitshot.web.dependencies import AppDependencies, form_career
 from kitshot.web.filters import GalleryFilter
@@ -26,6 +26,7 @@ from kitshot.web.messages import (
     removal_undo_summary,
 )
 from kitshot.web.presentation import Presentation
+from kitshot.web.queries import gallery as gallery_reads
 from kitshot.web.responses import _redirect, _safe_next, wants_json
 
 
@@ -38,9 +39,9 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         settings = deps.settings_now(conn)
         hide = settings.display.hide_abilities
         f, rows, total, pages = filters.one_page(
-            lambda asked: queries.gallery_page(conn, career.id, asked) if career else ([], 0),
+            lambda asked: gallery_reads.gallery_page(conn, career.id, asked) if career else ([], 0),
             GalleryFilter.from_query(request.query_params, hide_abilities=hide),
-            queries.GALLERY_PER_PAGE,
+            gallery_reads.GALLERY_PER_PAGE,
         )
         thumbnail_identity.decorate(deps, conn, rows, settings)
         return {
@@ -126,7 +127,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             ):
                 return error(t("msg.player.bad_id"), 400)
             uids = list(dict.fromkeys(int(raw) for raw in values))
-            if len(values) - len(uids) >= queries.GALLERY_PER_PAGE:
+            if len(values) - len(uids) >= gallery_reads.GALLERY_PER_PAGE:
                 return error(t("msg.player.bad_id"), 400)
 
         undo_retryable = False

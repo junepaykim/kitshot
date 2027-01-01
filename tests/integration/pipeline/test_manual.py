@@ -41,8 +41,11 @@ from kitshot.pipeline.reclassification import reclassify, reconcile_facepacks
 from kitshot.pipeline.sync import run_sync
 from kitshot.pipeline.worker import Worker
 from kitshot.runtime.worker_service import WorkerService
-from kitshot.web import queries
 from kitshot.web.filters import GalleryFilter
+from kitshot.web.queries import dashboard as dashboard_reads
+from kitshot.web.queries import gallery as gallery_reads
+from kitshot.web.queries import players as players_reads
+from kitshot.web.queries import review as review_reads
 
 MINE = 1001  # pre-existing at my club: A
 STAR = 1002  # pre-existing star at another club: in no group, picked by hand
@@ -1079,8 +1082,8 @@ def test_interrupted_manual_removal_recovers_the_retired_png_and_xml(env, monkey
         "UPDATE images SET storage_state='purged',master_path=NULL WHERE career_id=? AND unique_id=?",
         (cid, MINE),
     )
-    assert not queries.player_detail(env.conn, cid, MINE)["images"]
-    gallery, total = queries.gallery_page(env.conn, cid, GalleryFilter(q=str(MINE)))
+    assert not players_reads.player_detail(env.conn, cid, MINE)["images"]
+    gallery, total = gallery_reads.gallery_page(env.conn, cid, GalleryFilter(q=str(MINE)))
     assert gallery == [] and total == 0
     report = publish.publish_pack(env.conn, env.settings, cid, key)
     assert report.withdrawn == 1 and not png.exists()
@@ -1347,10 +1350,10 @@ def test_retry_queues_a_review_job_again(env: Env) -> None:
         manual.retry(env.conn, env.cid, WOMAN, env.settings)
     assert (refused.value.code, refused.value.values) == ("not_mens", {"name": "Woman"})
     env.draw(JobFilter(groups=frozenset({"b"})), FakeTagger(["sensitive"] * 3))
-    assert [i["unique_id"] for i in queries.review_items(env.conn, env.cid)] == [B_NEWGEN]
+    assert [i["unique_id"] for i in review_reads.review_items(env.conn, env.cid)] == [B_NEWGEN]
     manual.retry(env.conn, env.cid, B_NEWGEN, env.settings)
     assert env.queue()[0] == (B_NEWGEN, "initial", "b", 1, 0)
-    assert queries.review_items(env.conn, env.cid) == []
+    assert review_reads.review_items(env.conn, env.cid) == []
     env.draw(ONLY_MANUAL)
     assert (
         env.conn.execute(
@@ -1838,8 +1841,8 @@ def _flagged(env: Env, uid: int) -> str | None:
 
 
 def _in_review(env: Env) -> list[int]:
-    items = queries.review_items(env.conn, env.cid)
-    assert queries.review_count(env.conn, env.cid) == len(items)
+    items = review_reads.review_items(env.conn, env.cid)
+    assert review_reads.review_count(env.conn, env.cid) == len(items)
     return [it["unique_id"] for it in items]
 
 
@@ -1858,7 +1861,7 @@ def test_send_to_review_lists_the_picture_until_a_new_one_passes(env: Env) -> No
     assert not manual.flag(env.conn, env.cid, B_NEWGEN, env.settings)  # already there
     assert _flagged(env, B_NEWGEN) and env.active(B_NEWGEN) == []
     assert _image(env, B_NEWGEN, 1)["published_path"] == v1["published_path"] is not None
-    [item] = queries.review_items(env.conn, env.cid)
+    [item] = review_reads.review_items(env.conn, env.cid)
     assert (item["unique_id"], item["job_id"], item["kind"], item["image"]) == (
         B_NEWGEN, None, None, None,
     )  # fmt: skip
@@ -1867,7 +1870,7 @@ def test_send_to_review_lists_the_picture_until_a_new_one_passes(env: Env) -> No
     manual.new_picture(env.conn, env.cid, B_NEWGEN, env.settings)
     assert _in_review(env) == []  # the replacement is queued
     env.draw(ONLY_MANUAL, FakeTagger(["sensitive"] * 3))  # it fails the check
-    [item] = queries.review_items(env.conn, env.cid)
+    [item] = review_reads.review_items(env.conn, env.cid)
     assert item["unique_id"] == B_NEWGEN and item["job_id"] and item["flagged"]
     assert _image(env, B_NEWGEN, 1)["is_current"]  # still the picture in FM27
 
@@ -1946,7 +1949,9 @@ def test_a_skipped_job_waits_behind_the_rest_until_a_new_request(env: Env) -> No
     assert order() == [B_NEWGEN, MINE, A_NEWGEN]  # the latest skip goes last
     row = env.conn.execute("SELECT * FROM jobs WHERE id = ?", (mine,)).fetchone()
     assert (row["status"], row["skipped"], row["traits_version"]) == ("queued", 1, 1)
-    assert [q["unique_id"] for q in queries.queue(env.conn, env.cid)] == order()  # dashboard
+    assert [
+        q["unique_id"] for q in dashboard_reads.queue(env.conn, env.cid)
+    ] == order()  # dashboard
 
     run_sync(env.conn, snapshot(world()), env.settings, save_file="career.fm")
     assert order() == [B_NEWGEN, MINE, A_NEWGEN]
@@ -2254,7 +2259,7 @@ def test_rejected_draws_schedule_displaced_image_and_follow_custom_review(env: E
         return {r[0] for r in env.conn.execute("SELECT image_id FROM portrait_cleanup")}
 
     assert first["id"] in pending() and second["id"] not in pending()
-    assert queries.review_items(env.conn, env.cid)[0]["image"]["id"] == second["id"]
+    assert review_reads.review_items(env.conn, env.cid)[0]["image"]["id"] == second["id"]
     # Uploading removes the failed job from Review. Removing it exposes the same
     # rejected result again without needing another draw or a filesystem inventory.
     source = BytesIO()
@@ -2262,7 +2267,7 @@ def test_rejected_draws_schedule_displaced_image_and_follow_custom_review(env: E
     set_portrait(env.conn, env.settings, env.cid, uid, normalize_picture(source.getvalue()))
     assert {first["id"], second["id"]} <= pending()
     clear_portrait(env.conn, env.settings, env.cid, uid)
-    assert queries.review_items(env.conn, env.cid)[0]["image"]["id"] == second["id"]
+    assert review_reads.review_items(env.conn, env.cid)[0]["image"]["id"] == second["id"]
     assert first["id"] in pending() and second["id"] not in pending()
 
     manual.retry(env.conn, env.cid, uid, env.settings)
@@ -2272,7 +2277,7 @@ def test_rejected_draws_schedule_displaced_image_and_follow_custom_review(env: E
     manual.retry(env.conn, env.cid, uid, env.settings)
     [retry] = env.active(uid)
     assert send_to_review(env.conn, retry["id"], "driver failed before rendering")
-    assert queries.review_items(env.conn, env.cid)[0]["image"]["id"] == second["id"]
+    assert review_reads.review_items(env.conn, env.cid)[0]["image"]["id"] == second["id"]
     assert first["id"] in pending() and second["id"] not in pending()
 
 

@@ -21,10 +21,11 @@ from kitshot.pipeline.publish import packs_root
 from kitshot.platform import platform_info
 from kitshot.platform.fm_paths import inspect_xbox_cloud
 from kitshot.runtime import bug_report, report
-from kitshot.web import live, queries
+from kitshot.web import live
 from kitshot.web.dependencies import AppDependencies, translator_for
 from kitshot.web.messages import watcher_line
 from kitshot.web.presentation import Presentation
+from kitshot.web.queries import sync as sync_reads
 from kitshot.web.responses import _redirect, back_to, wants_json
 
 CARD_WAIT_SECONDS = 15.0
@@ -46,12 +47,12 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         poller = ctx.poller.status() if ctx.poller else None
         settings = deps.settings_now(conn)
         t = translator_for(request, settings)
-        last_sync = queries.last_sync(conn)
+        last_sync = sync_reads.last_sync(conn)
         return {
             "settings": settings,
             "career": load_career(conn),
             "last_sync": last_sync,
-            "club_changes": queries.club_change_counts(
+            "club_changes": sync_reads.club_change_counts(
                 last_sync["counts"].get("club_changes", {}) if last_sync else {}
             ),
             "worker": worker,
@@ -86,7 +87,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         try:
             settings = deps.settings_now(conn)
             career = load_career(conn)
-            last_sync = queries.last_sync(conn)
+            last_sync = sync_reads.last_sync(conn)
             photos = photo_index.status(conn)
         finally:
             conn.close()

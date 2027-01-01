@@ -20,7 +20,7 @@ from kitshot.pipeline import manual
 from kitshot.pipeline.manual import CareerChanged, ManualError
 from kitshot.pipeline.publish import PublishError
 from kitshot.runtime.logging import logger
-from kitshot.web import filters, queries
+from kitshot.web import filters
 from kitshot.web.actions import BULK_ACTIONS, run_bulk
 from kitshot.web.dependencies import AppDependencies, form_career, need_career, translator_for
 from kitshot.web.filters import PlayerPageFilter
@@ -35,6 +35,8 @@ from kitshot.web.messages import (
     review_problem,
 )
 from kitshot.web.presentation import Presentation, uses_reference
+from kitshot.web.queries import kits as kits_reads
+from kitshot.web.queries import players as players_reads
 from kitshot.web.responses import _redirect, _safe_next, back_to, wants_json
 
 
@@ -53,7 +55,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         hide = settings.display.hide_abilities
         filters_asked = PlayerPageFilter.from_query(request.query_params, hide_abilities=hide)
         ranks = (
-            queries.old_kit_ranks(conn, career.id, settings)
+            kits_reads.old_kit_ranks(conn, career.id, settings)
             if career and filters_asked.picture == "old_kit"
             else None
         )
@@ -184,7 +186,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         settings = settings_now(conn)
         t = translator_for(request, settings)
         career = need_career(conn, t)
-        detail = queries.player_detail(conn, career.id, uid, data_dir, settings=settings)
+        detail = players_reads.player_detail(conn, career.id, uid, data_dir, settings=settings)
         if detail is None:
             raise HTTPException(404, t("msg.player.none", uid=uid))
         for image in detail["images"]:

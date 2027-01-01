@@ -53,7 +53,7 @@ from kitshot.pipeline.reclassification import ChangeReport, reclassify, reclassi
 from kitshot.pipeline.sync import Career, SyncReport, record_failed_sync, run_sync, sync_of_save
 from kitshot.pipeline.sync_ingest import IngestPlan, IngestStats
 from kitshot.pipeline.sync_operation import describe_sync, sync_numbers
-from kitshot.web import queries
+from kitshot.web.queries import review as review_reads
 
 
 @pytest.fixture
@@ -188,7 +188,7 @@ def test_sync_cancels_automatic_and_manual_jobs_when_ages_disappear(
         (MINE_OLD, 0, "cancelled", "age unknown"),
         (MINE_NEW, 1, "cancelled", "age unknown"),
     ]
-    assert queries.review_items(conn, 1) == [] and queries.review_count(conn, 1) == 0
+    assert review_reads.review_items(conn, 1) == [] and review_reads.review_count(conn, 1) == 0
 
 
 def test_scope_replans_stored_rosters_and_keeps_manual_requests_and_images(

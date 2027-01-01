@@ -29,9 +29,12 @@ from kitshot.persistence.settings import load_settings
 from kitshot.pipeline import manual
 from kitshot.pipeline.worker import Worker
 from kitshot.runtime.composition import ServerThread
-from kitshot.web import queries
 from kitshot.web.app import AppContext, create_app
+from kitshot.web.filters import GalleryFilter
 from kitshot.web.messages import check_failure_text
+from kitshot.web.queries import dashboard as dashboard_reads
+from kitshot.web.queries import gallery as gallery_reads
+from kitshot.web.queries import review as review_reads
 from kitshot.web.routes import review
 
 ONE, TWO, THREE = NEWGEN + 2, NEWGEN + 4, NEWGEN + 6
@@ -265,7 +268,7 @@ def test_locked_review_keeps_new_arrivals_reflags_and_failed_retries_unread(
             "VALUES(1,?,99,'initial','b','fake','','',1,'0',1,'first')",
             (ONE,),
         )
-        prior = {key for uid, key in queries.review_entries(writer, 1) if uid != ONE}
+        prior = {key for uid, key in review_reads.review_entries(writer, 1) if uid != ONE}
         assert review_badge(get("/log")) == "3"  # ONE has both an unseen failure and a flag.
         with db.transaction(writer):
             # The response itself is the barrier: this writer stays locked until the GET returns.
@@ -334,7 +337,7 @@ def test_an_older_read_finishing_after_a_new_visit_cannot_acknowledge_a_returnin
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     captured, resume = threading.Event(), threading.Event()
-    query = queries.review_items
+    query = review_reads.review_items
 
     def pause_first(*args, **kwargs):
         items = query(*args, **kwargs)
@@ -343,7 +346,7 @@ def test_an_older_read_finishing_after_a_new_visit_cannot_acknowledge_a_returnin
             assert resume.wait(5)
         return items
 
-    monkeypatch.setattr(queries, "review_items", pause_first)
+    monkeypatch.setattr(review_reads, "review_items", pause_first)
     with closing(env.conn()) as writer, review_server(env.config, env.db_path) as (get, _):
         with ThreadPoolExecutor(max_workers=1) as pool:
             first = pool.submit(get)
@@ -456,9 +459,10 @@ def test_review_images_preserve_eligibility_in_two_reads(conn: sqlite3.Connectio
         }
 
     statements: list[str] = []
+    keys: set[str] = set()
     conn.set_trace_callback(statements.append)
     try:
-        items = queries.review_items(conn, 1)
+        items = review_reads.review_items(conn, 1, keys=keys)
     finally:
         conn.set_trace_callback(None)
     # Flag-only ties have no specified order. Failed jobs with tied timestamps sort by ID.
@@ -476,7 +480,7 @@ def test_review_images_preserve_eligibility_in_two_reads(conn: sqlite3.Connectio
         ),
         expected(5, "2025-01-03", 3, error="no output", current_id=10),
     ]
-    assert queries.review_items(conn, 2) == [
+    assert review_reads.review_items(conn, 2) == [
         expected(
             3,
             "2025-01-09",
@@ -489,6 +493,59 @@ def test_review_images_preserve_eligibility_in_two_reads(conn: sqlite3.Connectio
         )
     ]
     assert sum(stmt.lstrip().upper().startswith(("SELECT", "WITH")) for stmt in statements) == 2
+
+    # Both reasons on one card are independently acknowledged by the sidebar.
+    expected_keys = {
+        "flag:1:2025-01-06",
+        "flag:2:2025-01-06",
+        "flag:7:2025-01-08",
+        "job:1",
+        "job:2",
+        "job:3",
+    }
+    assert keys == expected_keys
+    assert set(review_reads.review_entries(conn, 1)) == {
+        (1, "flag:1:2025-01-06"),
+        (2, "flag:2:2025-01-06"),
+        (3, "flag:7:2025-01-08"),
+        (3, "job:1"),
+        (4, "job:2"),
+        (5, "job:3"),
+    }
+    assert dashboard_reads.counts(conn, 1)["review"] == review_reads.review_count(conn, 1) == 5
+    assert review_reads.review_unseen_count(conn, 1) == 5
+    with db.transaction(conn):
+        review_seen.mark_seen(conn, 1, expected_keys - {"flag:7:2025-01-08"})
+    assert review_reads.review_unseen_count(conn, 1) == 1
+    assert review_reads.review_count(conn, 1) == 5
+    assert review_reads.review_unseen_count(conn, 2) == 1
+
+    # Dashboard includes current portraits whose masters are missing; Gallery
+    # excludes them, and excludes the purged current and archived rejection.
+    assert dashboard_reads.counts(conn, 1)["pictures"] == 4
+    page, total = gallery_reads.gallery_page(conn, 1, GalleryFilter(), per_page=1)
+    assert total == 2 and [row["id"] for row in page] == [10]
+    page, total = gallery_reads.gallery_page(conn, 1, GalleryFilter(page=2), per_page=1)
+    assert total == 2 and [row["id"] for row in page] == [1]
+
+    # A custom portrait hides both the failure and flag from every Review consumer.
+    conn.execute(
+        "INSERT INTO custom_portraits(career_id,unique_id,digest,png,updated_at)"
+        " VALUES(1,3,'synthetic',X'00','2025-01-15')"
+    )
+    assert dashboard_reads.counts(conn, 1)["review"] == review_reads.review_count(conn, 1) == 4
+    assert {item["unique_id"] for item in review_reads.review_items(conn, 1)} == {1, 2, 4, 5}
+    assert review_reads.review_unseen_count(conn, 1) == 0
+    assert review_reads.review_count(conn, 2) == 1
+    assert dashboard_reads.counts(conn, 1)["pictures"] == 4
+    page, total = gallery_reads.gallery_page(conn, 1, GalleryFilter())
+    assert total == 3 and [(row["unique_id"], row["id"]) for row in page] == [
+        (3, None),
+        (5, 10),
+        (1, 1),
+    ]
+    page, total = gallery_reads.gallery_page(conn, 2, GalleryFilter())
+    assert total == 1 and [row["id"] for row in page] == [12]
 
 
 def test_the_candidates_side_by_side_with_the_picture_fm27_shows(env: Env) -> None:
@@ -566,7 +623,7 @@ def test_legacy_age_failure_is_excluded_from_review_lists_and_counts(
 ) -> None:
     env = legacy_age_failure
     with closing(env.conn()) as conn:
-        assert queries.review_count(conn, 1) == queries.review_unseen_count(conn, 1) == 3
+        assert review_reads.review_count(conn, 1) == review_reads.review_unseen_count(conn, 1) == 3
     assert review_badge(env.client.get("/log").text) == "3"
     assert sorted(listed(env.client.get("/review").text)) == [ONE, TWO, THREE]
 

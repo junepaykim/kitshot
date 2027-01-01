@@ -11,7 +11,7 @@ import pytest
 
 from kitshot.persistence import db, player_queries
 from kitshot.persistence.player_queries import PlayerFilter, players_page
-from kitshot.web.queries import review_count
+from kitshot.web.queries.review import review_count
 
 CAREER = 1
 _ids = count(1)

@@ -26,9 +26,10 @@ from kitshot.pipeline.sync import run_sync
 from kitshot.platform.procs import run_quiet
 from kitshot.runtime.contracts import SyncStatus
 from kitshot.setup.hardware import Hardware
-from kitshot.web import live, queries
+from kitshot.web import live
 from kitshot.web.context import AppContext
 from kitshot.web.dependencies import AppDependencies, CardProbe
+from kitshot.web.queries import dashboard as dashboard_reads
 from kitshot.web.routes.live import ClubStreamReader, ClubStreamResponse
 
 
@@ -138,7 +139,7 @@ def test_initial_and_stream_only_read_visible_topic(career, config_file, monkeyp
         conn.set_trace_callback(trace.append)
         return conn
 
-    side, counts = live.sidebar, queries.counts
+    side, counts = live.sidebar, dashboard_reads.counts
 
     def see_side(*args, **kwargs):
         side_calls.append(1)
@@ -150,7 +151,7 @@ def test_initial_and_stream_only_read_visible_topic(career, config_file, monkeyp
 
     monkeypatch.setattr(AppDependencies, "connect", traced)
     monkeypatch.setattr(live, "sidebar", see_side)
-    monkeypatch.setattr(queries, "counts", see_counts)
+    monkeypatch.setattr(dashboard_reads, "counts", see_counts)
     monkeypatch.setattr(live, "TICK_SECONDS", 0.05)
     monkeypatch.setattr(live, "STREAM_SECONDS", 0.03)
     with client_for(config_file, career, token_path=None) as client:

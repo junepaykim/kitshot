@@ -65,7 +65,8 @@ from kitshot.web.filters import (
 )
 from kitshot.web.forms import INT_CHOICES, TABS, editable_keys, settings_sections
 from kitshot.web.messages import CHECK_FAILURES, JOB_REASONS, why_chip, why_sentence
-from kitshot.web.queries import KIT_SOURCES, SHOT_FIELDS
+from kitshot.web.queries.kits import KIT_SOURCES
+from kitshot.web.queries.players import SHOT_FIELDS
 from kitshot.web.routes.storage import ACTIONS as STORAGE_ACTIONS
 
 WEB = ROOT / "src" / "kitshot" / "web"
