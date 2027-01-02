@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
-from kitshot.core.domain import GroupName, JobKind
+from kitshot.core.domain import GroupName, JobKind, display_job_kind
 from kitshot.core.records import Personality
 from kitshot.core.settings_values import StyleSettings
 
@@ -58,9 +58,17 @@ class Job:
     admitted_face_realism: str | None = None
     """The drawing policy captured by the claim, carried only in memory and on the wire."""
 
+    reason: str | None = None
+
     @property
     def season_outfit(self) -> bool:
-        return self.kind == "redraw" and not self.manual and self.target_outfit is not None
+        return (
+            self.target_outfit is not None
+            and display_job_kind(
+                self.kind, self.manual, reason=self.reason, target_outfit=self.target_outfit
+            )
+            == "season_outfit"
+        )
 
     @property
     def display_kind(self) -> str:

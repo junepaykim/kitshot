@@ -354,7 +354,7 @@ _COLUMNS = (
     " ph.game AS photo_game, ph.facepack AS photo_facepack,"
     " i.published_path, i.group_name AS image_group, i.flagged_at AS flagged,"
     " j.status AS job_status,"
-    f" j.kind AS job_kind, j.manual AS job_manual, {_LATEST_JOB} AS latest_job"
+    f" j.kind AS job_kind, j.manual AS job_manual, j.reason AS job_reason, j.target_outfit AS job_outfit, {_LATEST_JOB} AS latest_job"
 )
 
 
@@ -371,7 +371,12 @@ def _decode_player(r: sqlite3.Row) -> dict[str, Any]:
     """The row with its reasons read: `reasons` in English, `why` as records (None for a row
     not classified since `why` was added: the pages show `reasons` then)."""
     row = dict(r)
-    row["job_display_kind"] = display_job_kind(row["job_kind"], row["job_manual"])
+    row["job_display_kind"] = display_job_kind(
+        row["job_kind"],
+        row["job_manual"],
+        reason=row["job_reason"],
+        target_outfit=row["job_outfit"],
+    )
     row["reasons"] = json.loads(row["reasons"] or "[]")
     row["why"] = whys_from_json(row.get("why"))
     return row
@@ -426,7 +431,7 @@ def player_row(conn: sqlite3.Connection, career_id: int, uid: int) -> dict[str, 
         "SELECT p.*, c.name AS club, c.gender AS club_gender, lp.name AS loan_parent_club, ms.gender AS gender_override,"
         " i.id AS image_id, cp.unique_id IS NOT NULL AS custom_override,"
         " ph.game AS photo_game, ph.facepack AS photo_facepack,"
-        f" j.status AS job_status, j.kind AS job_kind, j.manual AS job_manual,"
+        f" j.status AS job_status, j.kind AS job_kind, j.manual AS job_manual, j.reason AS job_reason, j.target_outfit AS job_outfit,"
         f" {_LATEST_JOB} AS latest_job{_FROM}"
         " LEFT JOIN manager_studio ms ON ms.career_id=p.career_id AND ms.unique_id=p.unique_id"
         " LEFT JOIN clubs lp ON lp.career_id = p.career_id AND lp.club_id = p.loan_parent_club_id"

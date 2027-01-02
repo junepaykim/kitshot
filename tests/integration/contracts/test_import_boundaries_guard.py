@@ -106,6 +106,7 @@ def test_web_read_models_are_imported_from_their_owners() -> None:
     # Inventory the contracts migrated from the former single module. A caller
     # must name the feature module, including tests and standalone diagnostics.
     owned = {
+        "queue": {"queue_page", "queue_counts", "quick_search"},
         "dashboard": {
             "DashboardRosterCache",
             "counts",

@@ -238,7 +238,7 @@ class GalleryFilter(_FilterParamsMixin):
         return replace(self, page=1, sort="new") != GalleryFilter()
 
 
-def one_page[PageFilter: (PlayerPageFilter, GalleryFilter)](
+def one_page[PageFilter: (PlayerPageFilter, GalleryFilter, QueueFilter)](
     fetch: Callable[[PageFilter], tuple[list[dict[str, Any]], int]],
     f: PageFilter,
     per_page: int,
@@ -287,3 +287,28 @@ class ClubPageFilter(club_queries.ClubFilter, _FilterParamsMixin):
     @property
     def active(self) -> bool:
         return bool(self.q) or self.status != "all" or self.origin != "all"
+
+
+@dataclass(frozen=True, slots=True)
+class QueueFilter(_FilterParamsMixin):
+    """Filters for the active queue; search and pagination retain the selected scope."""
+
+    _keep_on_clear = ("scope",)
+    scope: str = "all"
+    group: str = "any"
+    q: str = ""
+    page: int = 1
+
+    @classmethod
+    def from_query(cls, params: Mapping[str, str]) -> QueueFilter:
+        scope, group = params.get("scope"), params.get("group")
+        return cls(
+            scope=scope if scope in ("all", "manual", "auto") else "all",
+            group=group if group in ("a", "b", "c") else "any",
+            q=(params.get("q") or "").strip()[:100],
+            page=_page(params.get("page")),
+        )
+
+    @property
+    def active(self) -> bool:
+        return replace(self, page=1) != QueueFilter()

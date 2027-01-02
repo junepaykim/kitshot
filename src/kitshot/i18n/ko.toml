@@ -35,6 +35,7 @@ W11 = "중년 외형"
 W12 = "장년 외형"
 
 [nav]
+queue = "대기열"
 manager = "내 감독"
 label = "페이지"
 dashboard = "대시보드"
@@ -811,6 +812,7 @@ restore_confirm = "v{version}을 현재 Kitshot 그림으로 되돌릴까요? FM
 jobs_count = "작업 ({count:,}건)"
 
 [job_reason]
+prioritize = "요청: 우선 생성"
 studio = "스튜디오 시안"
 season_outfit = "시즌 착장 {period}"
 first = "첫 그림"
@@ -2600,3 +2602,35 @@ large = "제보 용량이 64KB를 넘습니다. 설명을 줄이거나 내용을
 invalid = "문제 설명을 5자 이상 입력해 주세요."
 sending = "보내는 중…"
 sent = "제보가 접수되었습니다. 접수 번호 {ref}"
+
+[queue]
+group_changed = "그룹을 변경했습니다"
+quick_title = "빠른 추가"
+quick_placeholder = "전체 세이브에서 이름 또는 UID 검색"
+filter_placeholder = "이름, 구단 또는 UID 검색"
+search = "검색"
+portrait = "초상화"
+existing_photo = "기존 사진"
+generate = "대기열 추가"
+redraw = "다시 그리기"
+prioritize = "우선 생성"
+queued = "대기 중"
+no_matches = "검색 결과가 없습니다"
+worker_absent = "생성 작업자가 없습니다"
+view_all = "전체 보기 →"
+manual_summary = "직접 추가 {count:,}명"
+hidden_order = "CA/PA 숨김 중에는 능력치 순위의 자동 대기 항목을 이름순으로 표시합니다."
+change_group = "그룹 변경"
+actions = "작업"
+front = "맨 앞으로"
+never = "그리지 않음"
+changed = "대기열 항목이 변경되었습니다. 새로고침 후 다시 시도하세요."
+cancelled = "요청 {count:,}명 취소"
+prioritized = "우선 생성 요청 완료"
+added = "대기열에 추가했습니다"
+row_add = "+ 대기열"
+
+[queue.scope]
+all = "전체"
+manual = "직접 추가"
+auto = "자동 대기"

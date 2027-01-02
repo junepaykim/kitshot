@@ -354,6 +354,8 @@ def vocabulary_keys() -> list[str]:
     keys += [f"review.failure.{key}" for _, key in CHECK_FAILURES]
     # The player page (FEAT-002): job reasons, personality leans and attributes.
     keys += [f"job_reason.{key}" for _, key in JOB_REASONS]
+    keys += [f"queue.scope.{scope}" for scope in ("all", "manual", "auto")]
+    keys += [f"queue.{action}" for action in ("generate", "redraw", "prioritize")]
     keys += [f"expression.{lean.expression}" for lean in (*LEANS, *LEANS_V2)]
     keys += [f"expression.{lean.secondary}" for lean in LEANS_V2]
     keys += [f"expression.{name}" for name in EXPRESSION_V2]

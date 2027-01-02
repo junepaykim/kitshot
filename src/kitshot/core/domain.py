@@ -11,6 +11,15 @@ JOB_KINDS = get_args(JobKind.__value__)
 ACTIVE_JOB_STATUSES = ("queued", "running")
 
 
-def display_job_kind(kind: str | None, manual: bool) -> str | None:
+PRIORITIZE_REASON = "requested: prioritize"
+
+
+def display_job_kind(
+    kind: str | None, manual: bool, *, reason: str | None = None, target_outfit: str | None = None
+) -> str | None:
     """Season changes are the only automatically scheduled jobs of kind redraw."""
-    return "season_outfit" if kind == "redraw" and not manual else kind
+    return (
+        "season_outfit"
+        if kind == "redraw" and (not manual or (reason == PRIORITIZE_REASON and target_outfit))
+        else kind
+    )

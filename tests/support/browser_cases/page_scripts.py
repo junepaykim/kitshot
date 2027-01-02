@@ -82,6 +82,7 @@ def pages_and_filters(session):
     for path, scripts in (
         ("/", (*FORMS, "app-models.js")),
         ("/players", (*FORMS, "custom-portraits.js")),
+        ("/queue", ("app-queue.js", *FORMS)),
         ("/players/1001", (*FORMS, "custom-portraits.js")),
         ("/review", FORMS),
         ("/log", FORMS),

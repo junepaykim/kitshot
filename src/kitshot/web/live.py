@@ -42,7 +42,9 @@ RETRY_MS = 1500
 """How soon the page reconnects after a stream ends or the server restarts."""
 
 
-VIEW_MODES = frozenset({"status", "log", "pictures", "manager", "club", "settings", "sidebar"})
+VIEW_MODES = frozenset(
+    {"status", "log", "pictures", "manager", "club", "settings", "sidebar", "queue"}
+)
 
 
 def _digest(value: Any) -> str:
@@ -253,6 +255,86 @@ def log_revision(worker: WorkerStatus | None, poller: object, sync_state: tuple)
     )
 
 
+def _active_jobs_revision(conn: sqlite3.Connection, career_id: int | None) -> str:
+    if career_id is None:
+        return _digest(None)
+    return _digest(
+        [
+            tuple(row)
+            for row in conn.execute(
+                "SELECT j.id, j.unique_id, j.status, j.manual, j.tier, j.rank, j.skipped,"
+                " j.revision, j.group_name, j.kind, j.reason, j.target_outfit, p.name,"
+                " p.is_staff, p.media_role, c.name"
+                " FROM jobs j JOIN players p ON p.career_id=j.career_id AND p.unique_id=j.unique_id"
+                " LEFT JOIN clubs c ON c.career_id=p.career_id AND c.club_id=p.club_id"
+                " WHERE j.career_id=? AND j.status IN ('queued','running') ORDER BY j.id",
+                (career_id,),
+            )
+        ]
+    )
+
+
+class ActiveJobsRevisionCache:
+    """Reuse the active-job fingerprint within one stream's read-only connection."""
+
+    def __init__(self) -> None:
+        self.stamp: tuple[int, int | None] | None = None
+        self.rev: str | None = None
+
+    def read(self, conn: sqlite3.Connection, career_id: int | None) -> str:
+        # The caller has already established the read transaction's snapshot.
+        version = conn.execute("PRAGMA data_version").fetchone()[0]
+        stamp = (version, career_id)
+        if self.rev is None or stamp != self.stamp:
+            self.rev = _active_jobs_revision(conn, career_id)
+            self.stamp = stamp
+        return self.rev
+
+
+def queue_revision(
+    conn: sqlite3.Connection,
+    career_id: int | None,
+    worker: WorkerStatus | None,
+    *,
+    jobs_cache: ActiveJobsRevisionCache | None = None,
+    sync_state: tuple | None = None,
+) -> str:
+    """Fingerprint active jobs and worker presentation, including same-second changes."""
+    roster = photo_index.dashboard_revision(conn, career_id) if career_id is not None else None
+    shown = (
+        None
+        if worker is None
+        else (
+            worker.state,
+            worker.reason,
+            worker.values,
+            worker.resident_model,
+            worker.since,
+            worker.paused,
+            worker.gpu_fault,
+            worker.generate_now,
+            worker.models_loaded,
+            worker.current,
+            worker.cpu_stage,
+            worker.cpu_pending,
+            worker.last_error,
+        )
+    )
+    settings = [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT key,value FROM settings WHERE key='display.hide_abilities'"
+            " OR key LIKE 'style.%' OR key LIKE 'schedule.%' ORDER BY key"
+        )
+    ]
+    pictures = picture_revision(conn, career_id) if career_id is not None else None
+    jobs_rev = (
+        jobs_cache.read(conn, career_id) if jobs_cache else _active_jobs_revision(conn, career_id)
+    )
+    last = sync_state if sync_state is not None else _latest_sync(conn)
+    return _digest([career_id, jobs_rev, roster, pictures, shown, settings, last])
+
+
 def dashboard_revision(
     ctx: AppContext,
     conn: sqlite3.Connection,
@@ -263,6 +345,8 @@ def dashboard_revision(
     extra: Any,
     selection: tuple,
     current: list,
+    *,
+    jobs_cache: ActiveJobsRevisionCache | None = None,
 ) -> str:
     db = list(
         conn.execute(
@@ -271,6 +355,12 @@ def dashboard_revision(
         ).fetchone()
     )
     db.extend(selection)
+    if db[2]:
+        db.append(
+            jobs_cache.read(conn, career_id)
+            if jobs_cache
+            else _active_jobs_revision(conn, career_id)
+        )
     # Publication can finish without changing a picture, job or roster revision.
     db.append(publication.pending(conn))
     if career_id is not None:
@@ -282,6 +372,7 @@ def dashboard_revision(
             worker.state,
             worker.reason,
             worker.values,
+            worker.resident_model,
             worker.since,
             worker.current.id if worker.current else None,
             worker.current.revision if worker.current else None,
@@ -350,6 +441,7 @@ def snapshot(
     mode: str | None = None,
     view: bool = False,
     club_cache: ClubRevisionCache | None = None,
+    jobs_cache: ActiveJobsRevisionCache | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Return the original four ordered topics, or sidebar state and one selected fragment."""
     if mode is not None and mode not in VIEW_MODES:
@@ -369,7 +461,16 @@ def snapshot(
         current = _current_pictures(conn, career_id)
     if mode in (None, "status"):
         rev = dashboard_revision(
-            ctx, conn, career_id, worker, sync, side, extra, selection, current
+            ctx,
+            conn,
+            career_id,
+            worker,
+            sync,
+            side,
+            extra,
+            selection,
+            current,
+            jobs_cache=jobs_cache,
         )
     else:
         rev = _digest([career_id, side, selection_fields])
@@ -383,6 +484,10 @@ def snapshot(
         parts["pictures"] = {"rev": pictures_revision(career_id, current, last[0])}
     if mode in (None, "manager"):
         parts["manager"] = {"rev": manager_revision(conn, career_id)}
+    if mode == "queue":
+        parts["queue"] = {
+            "rev": queue_revision(conn, career_id, worker, jobs_cache=jobs_cache, sync_state=last)
+        }
     if mode == "club":
         if club_cache is not None:
             rev = club_cache.read(conn, career, ctx, last)

@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from kitshot.core.estimate import QueueEstimate, estimate_queue, seconds_per_picture
+from kitshot.core.estimate import estimate_queue, seconds_per_picture
 from kitshot.core.job_records import Career
 from kitshot.core.records import CLUB_CHANGE_NUMBERS
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
@@ -26,35 +26,20 @@ from kitshot.web import guide, live, thumbnail_identity
 from kitshot.web.context import SetupState
 from kitshot.web.dependencies import AppDependencies, form_career, translator_for
 from kitshot.web.forms import describe_key, value_text
-from kitshot.web.messages import problem, seconds_since, worker_sentence, zimage_sentence
+from kitshot.web.messages import (
+    WAITING_FOR_FM,
+    generate_now_offer,
+    problem,
+    seconds_since,
+    skip_offer,
+    worker_sentence,
+    zimage_sentence,
+)
 from kitshot.web.presentation import Presentation
 from kitshot.web.queries import dashboard as dashboard_reads
 from kitshot.web.queries import portraits as portraits_reads
 from kitshot.web.queries import sync as sync_reads
 from kitshot.web.responses import _redirect, back_to, wants_json
-
-WAITING_FOR_FM = frozenset({"fm_running", "fm_unknown"})
-
-
-def generate_now_offer(worker: WorkerStatus | None, estimate: QueueEstimate | None) -> str | None:
-    """Why Generate now would change something, which its button's tip says (Phase 17e):
-    "fm" while the worker waits for FM27 to close, "held" while pictures wait in groups not
-    drawn automatically, "both"; None when it would do nothing, so the button is not shown."""
-    if worker is None or worker.gpu_fault or worker.generate_now:
-        return None
-    fm = worker.reason in WAITING_FOR_FM
-    held = bool(estimate and estimate.held)
-    if fm and held:
-        return "both"
-    return "fm" if fm else "held" if held else None
-
-
-def skip_offer(worker: WorkerStatus | None, estimate: QueueEstimate | None) -> bool:
-    """Whether Skip is shown (Phase 17m, D8): while a picture is being drawn and the worker
-    would draw another one after it; otherwise the skipped picture would come straight back."""
-    if worker is None or worker.current is None or worker.state != "running" or not estimate:
-        return False
-    return (estimate.queued if worker.generate_now else estimate.will_draw) > 0
 
 
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
@@ -250,7 +235,16 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             "guide": shown_guide,
             "guide_leading": guide_leading,
             "counts": counts,
-            "queue": dashboard_reads.queue(conn, career.id) if career else [],
+            "queue": dashboard_reads.queue(
+                conn,
+                career.id,
+                hide_abilities=settings.display.hide_abilities,
+                role_models=settings.style.role_models(),
+                resident_model=worker.resident_model if worker else None,
+            )
+            if career
+            else [],
+            "manual_queued": sum(g.manual for g in now["estimate"].groups) if career else 0,
             "last_sync": last_sync,
             "careers": sync_reads.careers(conn),
             "worker": worker,
@@ -347,6 +341,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         if worker is None:
             return answer(err=t("msg.worker_absent"))
         if action == "skip":
+            if "career_id" in form:
+                try:
+                    await run_in_threadpool(form_career, conn, form["career_id"], t)
+                except CareerChanged:
+                    return answer(err=t("manual.error.career_changed"), status_code=409)
+                except HTTPException as exc:
+                    return answer(err=str(exc.detail), status_code=exc.status_code)
             # The job the page showed: a picture finished meanwhile is not skipped instead.
             try:
                 job_id = int(str(form.get("job") or ""))

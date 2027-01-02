@@ -120,7 +120,8 @@
           {% elif r.job_status == "queued" %}<span class="st q">{{ t("status.queued", kind=t("kind." ~ r.job_display_kind)) }}</span>
           {% elif r.latest_job == "failed" and r.pin != "never" %}<a class="st bad" href="/review">{{ t("status.in_review") }}</a>
           {% elif r.flagged %}<a class="st bad" href="/review">{{ t("status.sent_to_review") }}</a>
-          {% elif r.image_id %}<span class="st ok">{{ t("status.published" if r.published_path else "status.drawn") }}</span>{% endif %}</td>
+          {% elif r.image_id %}<span class="st ok">{{ t("status.published" if r.published_path else "status.drawn") }}</span>{% endif %}
+          {% if r.queue_action %}<button type="submit" class="queue-row-add" form="queue-player-{{ r.unique_id }}" data-player-queue-button aria-label="{{ tr('queue.prioritize' if r.queue_action == 'queue-prioritize' else 'queue.row_add') }} · {{ r.name }}">{{ t("queue.prioritize" if r.queue_action == "queue-prioritize" else "queue.row_add") }}</button>{% endif %}</td>
       </tr>
     {% else %}
       <tr><td colspan="{{ 11 if abilities else 9 }}" class="muted">{{ t("players.none") }}</td></tr>
@@ -129,6 +130,11 @@
   </table>
   </div>
 </form>
+{% for r in rows if r.queue_action %}
+<form method="post" action="/players/{{ r.unique_id }}/{{ r.queue_action }}" id="queue-player-{{ r.unique_id }}" data-player-queue>{% include "_player_action_fields.html" %}
+  <input type="hidden" name="next" value="{{ here }}">
+</form>
+{% endfor %}
 
 {% if pages > 1 %}<div class="pager-foot">{{ pager(f, pages, "/players", "jump-bottom") }}</div>{% endif %}
 {{ editor(career, search=true) }}

@@ -13,7 +13,7 @@ from typing import Any
 
 from kitshot.core.age import age_wording, audience
 from kitshot.core.body import BodyThresholds
-from kitshot.core.domain import FinishedStatus, JobKind
+from kitshot.core.domain import PRIORITIZE_REASON, FinishedStatus, JobKind
 from kitshot.core.job_records import Career, Job, JobFilter
 from kitshot.core.man_traits import ManSheet, sample_man_sheet
 from kitshot.core.planner import TIER_MANUAL, Plan
@@ -135,6 +135,7 @@ def queued_jobs(
     fields = (
         "SELECT j.id, j.unique_id, j.kind, j.group_name, j.target_club_id, j.target_band,"
         " j.target_outfit, j.drafts, j.manual, j.traits_version, j.revision, j.reserved_portrait_version,"
+        " j.reason,"
         " p.name, p.at_my_club, p.is_goalkeeper,"
         " p.height_cm, p.strength, p.age, p.personality, p.is_staff,"
         " p.staff_job, p.media_role, p.nation, p.female, p.fm_skin_tone, p.fm_hair_colour,"
@@ -195,6 +196,7 @@ def queued_jobs(
             target_club_id=r["target_club_id"],
             target_band=r["target_band"],
             target_outfit=r["target_outfit"],
+            reason=r["reason"],
             drafts=r["drafts"],
             name=r["name"],
             at_my_club=bool(r["at_my_club"]),
@@ -716,3 +718,24 @@ def queue_manual(
                 ),
             )
             reconcile_review_changes(conn, career_id, (p["unique_id"],))
+
+
+def prioritize(conn: sqlite3.Connection, career_id: int, uid: int, rank: float) -> bool:
+    """Promote or move a queued job without replacing its rendering targets or sheet."""
+    cur = conn.execute(
+        "UPDATE jobs SET manual=1, tier=?, rank=?, skipped=0, revision=revision+1,"
+        " reason=CASE WHEN manual=1 THEN reason ELSE ? END, updated_at=?"
+        " WHERE career_id=? AND unique_id=? AND status='queued'",
+        (TIER_MANUAL, rank, PRIORITIZE_REASON, now(), career_id, uid),
+    )
+    return cur.rowcount == 1
+
+
+def cancel_manual(conn: sqlite3.Connection, career_id: int, uid: int) -> sqlite3.Row | None:
+    """Withdraw a queued manual job, returning the reason and group for pin reconciliation."""
+    return conn.execute(
+        "UPDATE jobs SET status='cancelled', error='cancelled in the UI', updated_at=?"
+        " WHERE career_id=? AND unique_id=? AND status='queued' AND manual=1"
+        " RETURNING group_name, reason",
+        (now(), career_id, uid),
+    ).fetchone()

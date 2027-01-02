@@ -103,13 +103,14 @@ const kitshotLive = (() => {
     const inputsToKeep = [];
     const portraitsToKeep = [];
     let refocus = null;
-    const focused = topic === "status" && box.contains?.(document.activeElement)
+    const focused = (topic === "status" || topic === "queue") && box.contains?.(document.activeElement)
       ? document.activeElement : null;
     const focusSection = focused?.closest?.("[data-refresh] > [id]");
     const focusKey = (node) => node.dataset?.liveFocus || JSON.stringify([
       node.tagName, node.id, node.getAttribute("name"), node.getAttribute("href"),
       node.getAttribute("formaction"), node.getAttribute("value"),
       node.closest("form")?.getAttribute("action"), node.closest("details[id]")?.id,
+      node.closest("[data-queue-uid]")?.dataset.queueUid,
     ]);
     const focusedKey = focused && focusKey(focused);
     for (const el of Array.from(parts.children)) {
@@ -127,7 +128,7 @@ const kitshotLive = (() => {
         if (twin) twin.open = true;
       });
       // So does what the user is typing (the guide's folder box).
-      if (old) old.querySelectorAll("input[name]:not([type=hidden])").forEach((input) => {
+      if (old) old.querySelectorAll(topic === "queue" ? "input[name=q]" : "input[name]:not([type=hidden])").forEach((input) => {
         const twin = el.querySelector(`input[name="${CSS.escape(input.name)}"]`);
         if (!twin || twin.type !== input.type) return;
         inputsToKeep.push([input, twin]);
@@ -605,7 +606,7 @@ const kitshotLive = (() => {
     }
   }
 
-  const htmlTopics = ["status", "log", "pictures", "manager"];
+  const htmlTopics = ["status", "log", "pictures", "manager", "queue"];
   const mode = topic === "club" || htmlTopics.includes(topic) ? topic
     : document.querySelector("[data-save-status]") ? "settings" : "sidebar";
   const eventsURL = "/events?view=1&mode=" + mode;
@@ -687,7 +688,7 @@ const kitshotLive = (() => {
       refresh(session);
     }
   }
-  return { managerAction, gallerySelection, clubView(merge) { clubMerge = merge; } };
+  return { managerAction, gallerySelection, queueSelection: gallerySelection, clubView(merge) { clubMerge = merge; } };
 })();
 
 // Native lazy loading alone can fetch most of a 60-card wall. Keep URLs inert until

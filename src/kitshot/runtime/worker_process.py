@@ -420,6 +420,7 @@ class WorkerProxy:
                 generate_now=self._generate_now is not None,
                 generate_now_career_id=self._generate_now.career_id if self._generate_now else None,
                 models_loaded=models,
+                resident_model=child.resident_model if child else None,
                 done=self._done
                 + (self._mirror.done if self._gpu_uses_cpu or self._cpu is not None else done),
                 failed=self._failed

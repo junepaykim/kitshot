@@ -22,6 +22,7 @@ from kitshot.web.routes import (
     manager,
     players,
     portrait_plugin,
+    queue,
     review,
     settings,
     setup,
@@ -60,6 +61,7 @@ def create_app(ctx: AppContext) -> FastAPI:
     app.include_router(gallery.create_router(deps, presentation))
     app.include_router(players.create_router(deps, presentation))
     app.include_router(custom_portraits.create_router(deps))
+    app.include_router(queue.create_router(deps, presentation))
     app.include_router(review.create_router(deps, presentation))
     app.include_router(settings.create_router(deps, presentation))
     app.include_router(portrait_plugin.create_router(deps, presentation))

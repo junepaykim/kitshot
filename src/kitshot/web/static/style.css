@@ -1563,3 +1563,25 @@ details.fold-card#section-database_ids > summary { font-size: 16px; font-weight:
   .dashboard-stages { grid-template-columns: 1fr; gap: 12px; }
   .dashboard-stages .stage + .stage { border-inline-start: 0; padding-inline-start: 0; border-top: 1px solid var(--line); padding-top: 12px; }
 }
+
+/* Queue search and management share the list, button and card colours. */
+.queue-search, .queue-worker, .queue-worker-actions, .queue-tabs,
+.queue-bulk, #queue-bulk, .queue-row-actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.queue-search { margin: 8px 0; }
+.queue-search input[type=search] { flex: 1 1 180px; min-width: 0; }
+.queue-worker { justify-content: space-between; }
+.queue-worker-actions { justify-content: flex-end; }
+.queue-tabs { margin-bottom: 10px; }
+.queue-bulk { margin: 10px 0; justify-content: space-between; }
+.queue-row-actions { gap: 4px; }
+.queue-row-actions button, .queue-row-actions select, .queue-row-add { font-size: 12px; padding: 4px 8px; }
+.queue-search-results { list-style: none; margin: 0; padding: 0; }
+.queue-search-results li {
+  display: flex; justify-content: space-between; align-items: center;
+  flex-wrap: wrap; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line);
+}
+.queue-uid { display: block; }
+a.side-state-text { color: var(--muted); text-decoration: none; }
+a.side-state-text:hover { text-decoration: underline; }

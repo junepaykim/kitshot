@@ -167,7 +167,7 @@
 
 {% if estimate and not first_run %}
 <section class="card queue-card" id="queue">
-  <h2>{{ t("dash.queue.title") }}</h2>
+  <h2 class="card-head">{{ t("dash.queue.title") }} <a class="small" href="/queue">{{ t("queue.view_all") }}</a></h2>
   {% if estimate.queued %}
     {% set left = estimate.seconds() if estimate.will_draw else estimate.seconds(held=True) %}
     <p class="queue-left"><strong class="big">{{ t("dash.queue.left", count=estimate.queued) }}</strong>
@@ -177,8 +177,13 @@
     </div>
     <p class="qlegend">{% for g in estimate.groups if g.queued %}<span>{{ grp(g.group) }} {{ g.queued|num }}</span>{% endfor %}</p>
     {% if estimate.held %}<p class="muted small">{{ t("dash.queue.held", count=estimate.held) }}</p>{% endif %}
+  {% elif not queue %}
+    <p class="muted">{{ t("dash.queue.empty") }}</p>
+  {% endif %}
+    {% if manual_queued %}<p class="small"><a href="/queue?scope=manual">{{ t("queue.manual_summary", count=manual_queued) }}</a></p>{% endif %}
     {% if queue %}
     <details id="queue-list"><summary>{{ t("dash.queue.list") }}</summary>
+      {% if settings.display.hide_abilities %}<p class="muted small">{{ t("queue.hidden_order") }}</p>{% endif %}
       <div class="table-wrap">
       <table class="list">
         <thead><tr><th>{{ t("col.player") }}</th><th>{{ t("col.club") }}</th><th>{{ t("col.job") }}</th><th>{{ t("col.group") }}</th><th></th></tr></thead>
@@ -198,9 +203,6 @@
       {% if estimate.queued > queue|length %}<p class="muted small">{{ t("dash.queue.first", count=queue|length) }}</p>{% endif %}
     </details>
     {% endif %}
-  {% else %}
-    <p class="muted">{{ t("dash.queue.empty") }}</p>
-  {% endif %}
 </section>
 {% endif %}
 

@@ -612,3 +612,167 @@ def test_hidden_reasons_name_where_and_what_but_no_cut() -> None:
     assert len(why_chips({"why": league}, en)) == 2
     assert why_chips({"why": league}, en, hide=True) == [("My league", "Newgen, in my league")]
     assert why_lines({"why": league}, en, hide=True) == ["Newgen, in my league"]
+
+
+def test_row_queue_json_and_native_form(env: WorkerWebEnv, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    wake = Mock()
+    monkeypatch.setattr(env.worker, "wake", wake)
+    url = "/players?shown=everyone"
+    page = env.client.get(url).text
+    roster = rows(page)
+    assert f'form="queue-player-{MINE}"' in roster["Mine Player"]
+    assert "Prioritize</button>" in roster["Mine Player"]
+    assert "+ Queue</button>" in roster["Famous Striker"]
+    assert f'action="/players/{STAR}/queue-add"' in page
+    assert f'action="/players/{MINE}/queue-prioritize"' in page
+    # The independent forms follow the bulk form; the row submitters explicitly own them.
+    assert page.index(f'id="queue-player-{STAR}"') > page.index("</table>")
+    headers = {"Accept": "application/json"}
+    fields = {"career_id": "1", "next": url}
+    added = env.client.post(
+        f"/players/{STAR}/queue-add", data={**fields, "group": "a"}, headers=headers
+    ).json()
+    assert added["ok"] and added["row"]["state"] == ["st q", "queued: first picture"]
+    assert wake.call_count == 1
+    with closing(env.conn()) as conn:
+        assert tuple(
+            conn.execute(
+                "SELECT j.group_name,j.manual,j.tier,p.pin FROM jobs j JOIN players p "
+                "USING(career_id,unique_id) WHERE j.unique_id=? AND j.status='queued'",
+                (STAR,),
+            ).fetchone()
+        ) == ("b", 1, 0, "b")
+    saved_header = env.client.headers.pop("X-CSRF-Token")
+    try:
+        promoted = env.client.post(
+            f"/players/{MINE}/queue-prioritize", data={**fields, "csrf_token": saved_header}
+        )
+    finally:
+        env.client.headers["X-CSRF-Token"] = saved_header
+    assert promoted.status_code == 303 and promoted.headers["location"].startswith(url + "&")
+    assert wake.call_count == 2
+    with closing(env.conn()) as conn:
+        assert tuple(
+            conn.execute(
+                "SELECT j.group_name,j.manual,j.tier,p.pin FROM jobs j JOIN players p "
+                "USING(career_id,unique_id) WHERE j.unique_id=? AND j.status='queued'",
+                (MINE,),
+            ).fetchone()
+        ) == ("a", 1, 0, None)
+    roster = rows(env.client.get(url).text)
+    assert "data-player-queue-button" not in roster["Mine Player"]
+    assert "data-player-queue-button" not in roster["Famous Striker"]
+    # A stale duplicate request must not change rank, and a stale career cannot enqueue.
+    rank = env.one("SELECT rank FROM jobs WHERE unique_id=? AND status='queued'", MINE)
+    assert not env.client.post(
+        f"/players/{MINE}/queue-prioritize", data=fields, headers=headers
+    ).json()["ok"]
+    assert env.one("SELECT rank FROM jobs WHERE unique_id=? AND status='queued'", MINE) == rank
+    assert not env.client.post(
+        f"/players/{KID}/queue-prioritize", data={"career_id": "999"}, headers=headers
+    ).json()["ok"]
+    assert env.one("SELECT manual FROM jobs WHERE unique_id=? AND status='queued'", KID) == 0
+    assert (
+        env.client.post(
+            f"/players/{KID}/queue-prioritize", data=fields, headers={"X-CSRF-Token": ""}
+        ).status_code
+        == 403
+    )
+
+
+def test_row_queue_refuses_changed_eligibility_and_uses_existing_group(
+    env: WorkerWebEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitshot.pipeline import manual
+
+    url = "/players?shown=everyone&scope=all"
+    fields = {"career_id": "1"}
+    headers = {"Accept": "application/json"}
+    with closing(env.conn()) as conn:
+        conn.execute("UPDATE players SET group_name='c' WHERE unique_id=?", (STAR,))
+        conn.execute("UPDATE jobs SET status='running' WHERE unique_id=?", (MINE,))
+        conn.execute("UPDATE players SET age=NULL WHERE unique_id=?", (KID,))
+    roster = rows(env.client.get(url).text)
+    assert "data-player-queue-button" not in roster["Mine Player"]
+    assert "data-player-queue-button" not in roster["Rival Kid"]
+    assert "+ Queue</button>" in roster["Famous Striker"]
+    assert not env.client.post(
+        f"/players/{MINE}/queue-prioritize", data=fields, headers=headers
+    ).json()["ok"]
+    assert not env.client.post(
+        f"/players/{KID}/queue-prioritize", data=fields, headers=headers
+    ).json()["ok"]
+    with closing(env.conn()) as conn:
+        conn.execute("UPDATE players SET in_scope=0 WHERE unique_id=?", (STAR,))
+    assert not env.client.post(f"/players/{STAR}/queue-add", data=fields, headers=headers).json()[
+        "ok"
+    ]
+    assert env.one("SELECT pin FROM players WHERE unique_id=?", STAR) is None
+    with closing(env.conn()) as conn:
+        conn.execute("UPDATE players SET in_scope=1 WHERE unique_id=?", (STAR,))
+
+    original_generate = manual.generate
+
+    def changed_before_lock(conn, career_id, uids, settings, group, **kwargs):
+        # Simulate a sync between the optimistic offer and the pipeline's write lock.
+        conn.execute("UPDATE players SET age=NULL WHERE unique_id=?", (STAR,))
+        return original_generate(conn, career_id, uids, settings, group, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manual, "generate", changed_before_lock)
+        assert not env.client.post(
+            f"/players/{STAR}/queue-add", data=fields, headers=headers
+        ).json()["ok"]
+    assert env.one("SELECT pin FROM players WHERE unique_id=?", STAR) is None
+    assert env.one("SELECT status FROM jobs WHERE unique_id=?", STAR) is None
+    with closing(env.conn()) as conn:
+        conn.execute("UPDATE players SET age=20 WHERE unique_id=?", (STAR,))
+    assert env.client.post(f"/players/{STAR}/queue-add", data=fields, headers=headers).json()["ok"]
+    assert env.one("SELECT group_name FROM jobs WHERE unique_id=? AND status='queued'", STAR) == "c"
+
+
+def test_row_queue_offer_with_picture_and_lock_facts(conn, config_file):
+    """The batched eligibility query supplies role defaults, current pictures and locks."""
+    from support.portrait_fixtures import insert_portrait
+
+    from kitshot.persistence import player_queue
+    from kitshot.web.routes.players import _queue_offer
+
+    settings = load_settings(conn, config_file)
+    run_sync(conn, snapshot(WORLD), settings, save_file="synthetic.fm")
+    conn.execute("UPDATE jobs SET status='cancelled' WHERE unique_id=?", (MINE,))
+    conn.execute("UPDATE players SET group_name=NULL WHERE unique_id=?", (MINE,))
+    people = player_queue.queue_people(conn, 1, [MINE, STAR])
+    assert _queue_offer(people[MINE], settings, 1) == ("queue-add", "a")
+    assert _queue_offer(people[STAR], settings, 1) == ("queue-add", "b")
+    image = insert_portrait(
+        conn,
+        settings.paths.data_dir,
+        {
+            "career_id": 1,
+            "unique_id": MINE,
+            "version": 1,
+            "master_path": "synthetic.png",
+            "is_current": 1,
+        },
+        Image.new("RGB", (8, 8)),
+    )
+    assert _queue_offer(player_queue.queue_people(conn, 1, [MINE])[MINE], settings, 1) is None
+    conn.execute("UPDATE images SET group_name='c' WHERE id=?", (image,))
+    assert _queue_offer(player_queue.queue_people(conn, 1, [MINE])[MINE], settings, 1) == (
+        "queue-add",
+        "a",
+    )
+    conn.execute(
+        "INSERT INTO portrait_locks(career_id,unique_id,image_id,locked_at) VALUES(1,?,?,'today')",
+        (MINE, image),
+    )
+    conn.execute(
+        "INSERT INTO custom_portraits(career_id,unique_id,digest,png) VALUES(1,?,'synthetic',X'00')",
+        (STAR,),
+    )
+    people = player_queue.queue_people(conn, 1, [MINE, STAR])
+    assert _queue_offer(people[MINE], settings, 1) is None
+    assert _queue_offer(people[STAR], settings, 1) is None

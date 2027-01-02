@@ -133,6 +133,9 @@ class WorkerStatus:
     rocm_historical: bool = False
     """The observation belongs to a stopped or faulted worker."""
 
+    resident_model: str | None = None
+    """Loaded renderer key for queue ordering, independent of the status message."""
+
     @property
     def zimage(self) -> ZImageExecution | None:
         return self.values.get("zimage")

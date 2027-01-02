@@ -68,7 +68,7 @@ def review_items(
     If supplied, fill keys with every listed reason, including both reasons on one card."""
     # A flag survives a missing master path; the comparison needs a viewable picture.
     rows = conn.execute(
-        "SELECT j.id AS job_id, j.unique_id, j.kind, j.manual, j.group_name, j.error, j.updated_at,"
+        "SELECT j.id AS job_id, j.unique_id, j.kind, j.manual, j.reason, j.target_outfit, j.group_name, j.error, j.updated_at,"
         " p.name, p.age, p.in_scope, p.present, p.pin, c.name AS club, cur.flagged_at AS flagged,"
         " CASE WHEN cur.master_path IS NOT NULL THEN cur.id END AS current_id,"
         " rejected.id AS rejected_id, rejected.check_result AS rejected_check FROM jobs j"
@@ -102,7 +102,12 @@ def review_items(
     for r in [*rows, *(r for r in sent if r["unique_id"] not in failed)]:
         item = dict(r)
         item.pop("flag_id", None)
-        item["display_kind"] = display_job_kind(r["kind"], r["manual"])
+        item["display_kind"] = display_job_kind(
+            r["kind"],
+            r["manual"],
+            reason=item.pop("reason", None),
+            target_outfit=item.pop("target_outfit", None),
+        )
         rejected_id = item.pop("rejected_id")
         rejected_check = item.pop("rejected_check")
         item["image"] = (
