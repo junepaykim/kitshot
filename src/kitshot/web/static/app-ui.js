@@ -257,3 +257,53 @@ document.querySelectorAll("form[data-submit-on-change]").forEach((form) => {
   form.querySelectorAll("[data-change-button]").forEach((button) => { button.hidden = true; });
   form.addEventListener("change", (e) => { if (e.target.matches("select")) form.requestSubmit(); });
 });
+
+// Players: the row button belongs to its own form, outside the bulk form.
+document.addEventListener("submit", async (event) => {
+  const form = event.target;
+  if (!form.matches("[data-player-queue]")) return;
+  event.preventDefault();
+  if (form.hasAttribute("aria-busy")) return;
+  const button = event.submitter;
+  const row = button.closest("tr");
+  form.setAttribute("aria-busy", "true");
+  button.disabled = true;
+  try {
+    const data = await submitJsonForm(form, new URLSearchParams(new FormData(form)));
+    const result = data.row;
+    const state = row.querySelector(".col-state");
+    const append = (parent, cls, label, title = "") => {
+      const node = document.createElement("span");
+      node.className = cls;
+      node.textContent = label;
+      if (title) node.title = title;
+      parent.append(node, " ");
+      return node;
+    };
+    state.replaceChildren();
+    if (result.state.length) {
+      const [cls, label, href] = result.state;
+      const node = document.createElement(href ? "a" : "span");
+      node.className = cls;
+      node.textContent = label;
+      if (href) node.href = href;
+      state.append(node);
+    }
+    const group = row.querySelector(".col-group");
+    group.innerHTML = result.group;
+    if (result.pin) append(group, "tag", result.pin);
+    if (result.tracked) append(group, "tag", result.tracked, result.tracking);
+    const why = row.querySelector(".why");
+    why.replaceChildren();
+    for (const [chip, full] of result.why) append(why, "why-chip", chip, full);
+    form.remove();
+    state.tabIndex = -1;
+    state.focus({ preventScroll: true });
+    flash(data.message, true);
+  } catch (error) {
+    flash(error.message || failText(0), false);
+  } finally {
+    form.removeAttribute("aria-busy");
+    button.disabled = false;
+  }
+});

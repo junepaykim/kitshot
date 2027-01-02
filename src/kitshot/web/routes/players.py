@@ -5,18 +5,21 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import replace
 from functools import partial
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from kitshot.core.age import audience, table_name
-from kitshot.core.classify import Group
+from kitshot.core.classify import GROUP_RANK, Group
 from kitshot.core.planner import REFERENCE_KINDS
-from kitshot.core.records import HUMAN_MANAGER_JOB
-from kitshot.persistence import photo_index, player_queries
+from kitshot.core.records import AGENT_ROLES, HUMAN_MANAGER_JOB
+from kitshot.core.settings_values import Settings
+from kitshot.i18n import Translator
+from kitshot.persistence import club_queries, photo_index, player_queries, player_queue
 from kitshot.persistence.jobs import load_career
-from kitshot.pipeline import manual
+from kitshot.pipeline import manual, manual_common
 from kitshot.pipeline.manual import CareerChanged, ManualError
 from kitshot.pipeline.publish import PublishError
 from kitshot.runtime.logging import logger
@@ -33,11 +36,69 @@ from kitshot.web.messages import (
     problem,
     problem_line,
     review_problem,
+    why_chips,
+    why_tracking,
 )
-from kitshot.web.presentation import Presentation, uses_reference
+from kitshot.web.presentation import Presentation, group_chip, uses_reference
 from kitshot.web.queries import kits as kits_reads
 from kitshot.web.queries import players as players_reads
 from kitshot.web.responses import _redirect, _safe_next, back_to, wants_json
+
+
+def _queue_offer(
+    person: dict[str, Any], settings: Settings, managed: int | None
+) -> tuple[str, str] | None:
+    """Only offer initial/upgrade requests or promotion of an automatic job."""
+    if manual_common._refusal(person) or person["locked_image_id"] is not None:
+        return None
+    target = person["group_name"] or manual.apply_group(person, settings, managed)
+    if person["job_status"] == "queued":
+        if not person["job_manual"] and person["pin"] != "never":
+            return "queue-prioritize", target
+        return None
+    image = person["image_group"]
+    if not image or GROUP_RANK[Group(target)] < GROUP_RANK[Group(image)]:
+        return "queue-add", target
+    return None
+
+
+def _queue_state(person: dict[str, Any], t: Translator, settings: Settings) -> dict[str, Any]:
+    """Return the committed row's display state, including the worker's actual job kind."""
+    status = person["job_status"]
+    if person["custom_override"]:
+        state = ["badge tone-accent", t("custom.badge")]
+    elif status == "queued":
+        state = ["st q", t("status.queued", kind=t("kind." + person["job_display_kind"]))]
+    elif status == "running":
+        state = ["st run", t("status.drawing")]
+    elif person["latest_job"] == "failed" and person["pin"] != "never":
+        state = ["st bad", t("status.in_review"), "/review"]
+    elif person["flagged"]:
+        state = ["st bad", t("status.sent_to_review"), "/review"]
+    elif person["image_id"]:
+        state = ["st ok", t("status.published" if person["published_path"] else "status.drawn")]
+    else:
+        state = []
+    pin = person["pin"]
+    chips = why_chips(person, t, settings.display.hide_abilities)
+    role = person["media_role"]
+    if role in AGENT_ROLES:
+        chips = [
+            (t("players.agent_once") if chip == t("why." + role) else chip, full)
+            for chip, full in chips
+        ]
+    return {
+        "state": state,
+        "group": str(group_chip(person["group_name"], t)) if person["group_name"] else "",
+        "pin": t(
+            "tag.pin", pin=t("group." + pin) if pin in ("a", "b", "c") else t("player.pin_never")
+        )
+        if pin
+        else "",
+        "tracked": t("tag.tracked") if person["tracked"] and not person["custom_override"] else "",
+        "tracking": why_tracking(person, t),
+        "why": chips,
+    }
 
 
 def create_router(deps: AppDependencies, presentation: Presentation) -> APIRouter:
@@ -50,6 +111,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
 
     @router.get("/players", response_class=HTMLResponse)
     def players(request: Request, conn: sqlite3.Connection = Conn) -> Response:
+        conn.execute("BEGIN")
         career = load_career(conn)
         settings = settings_now(conn)
         hide = settings.display.hide_abilities
@@ -70,6 +132,13 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             filters_asked,
             player_queries.PER_PAGE,
         )
+        if career and rows:
+            people = player_queue.queue_people(conn, career.id, [r["unique_id"] for r in rows])
+            managed = club_queries.managed_club_id(conn, career.id)
+            for row in rows:
+                person = people.get(row["unique_id"])
+                offer = _queue_offer(person, settings, managed) if person else None
+                row["queue_action"] = offer[0] if offer else None
         club_name = None
         if f.club_id is not None and career is not None:
             club_name = player_queries.club_name(conn, career.id, f.club_id)
@@ -256,6 +325,7 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         # The picture cards' quick actions (Phase 17f) post by script and show the answer in
         # place: JSON instead of a redirect with a message.
         is_json = wants_json(request)
+        quick_state = None
 
         def answer(
             to: str, msg: str | None = None, err: str | None = None, *, status: int = 200
@@ -265,15 +335,61 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
             if err is not None:
                 return JSONResponse({"ok": False, "error": err}, status_code=status)
             reply = {"ok": True, "message": msg}
+            if quick_state is not None:
+                reply["row"] = quick_state
             if action == "flag":  # the card's note: not "Queued" (Phase 17m)
                 reply["note"] = t("gallery.sent")
             return JSONResponse(reply)
 
         def run() -> str:
+            nonlocal quick_state
             conn = deps.connect()
             try:
                 career = form_career(conn, form.get("career_id"), t)
                 settings = settings_now(conn)
+                if action in ("queue-add", "queue-prioritize"):
+
+                    def offer(current: Settings) -> tuple[str, str] | None:
+                        person = player_queue.queue_people(conn, career.id, [uid]).get(uid)
+                        managed = club_queries.managed_club_id(conn, career.id)
+                        return _queue_offer(person, current, managed) if person else None
+
+                    initial = offer(settings)
+                    if initial is None or initial[0] != action:
+                        raise ManualError(t("queue.changed"))
+                    checked = False
+
+                    def recheck() -> Settings:
+                        nonlocal checked
+                        current = settings_now(conn)
+                        # Publication may call this reader again after the transaction.
+                        if not checked:
+                            if offer(current) != initial:
+                                raise ManualError(t("queue.changed"))
+                            checked = True
+                        return current
+
+                    if action == "queue-prioritize":
+                        if not manual.prioritize(
+                            conn, career.id, uid, settings, active_only=True, read_settings=recheck
+                        ):
+                            raise ManualError(t("queue.changed"))
+                    else:
+                        result = manual.generate(
+                            conn,
+                            career.id,
+                            [uid],
+                            settings,
+                            initial[1],
+                            active_only=True,
+                            read_settings=recheck,
+                        )
+                        if not result.queued:
+                            raise ManualError(t("queue.changed"))
+                    if is_json:
+                        person = player_queue.queue_people(conn, career.id, [uid])[uid]
+                        quick_state = _queue_state(person, t, settings_now(conn))
+                    return t("queue.prioritized" if action == "queue-prioritize" else "queue.added")
                 # Read again under the write lock, so a settings change saved meanwhile stands.
                 fresh = partial(settings_now, conn)
                 match action:
@@ -426,14 +542,26 @@ def create_router(deps: AppDependencies, presentation: Presentation) -> APIRoute
         except HTTPException as exc:
             return answer(back_to(form, back), err=str(exc.detail))
         except (PublishError, OSError) as exc:
-            if action not in {"pick", "restore", "remove", "generate", "pin", "cancel"}:
+            if action not in {
+                "pick",
+                "restore",
+                "remove",
+                "generate",
+                "pin",
+                "cancel",
+                "queue-add",
+                "queue-prioritize",
+            }:
                 if is_json:
                     return failed(exc)
                 raise
             logger.error("publishing failed for player %s", uid, exc_info=exc)
             person_page = back_to(form, back)
             return answer(
-                person_page if person_page.startswith(f"{back}?back=") else back,
+                person_page
+                if action in ("queue-add", "queue-prioritize")
+                or person_page.startswith(f"{back}?back=")
+                else back,
                 err=t("msg.player.publish_failed", error=problem_line(str(exc), t)),
             )
         except Exception as exc:
