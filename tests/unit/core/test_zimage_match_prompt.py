@@ -28,6 +28,32 @@ LOOKS = (
     ("high collar", "long-sleeved"),
 )
 FORBIDDEN = ("football", "soccer player", "softbox", "broadcast", "catchlights")
+EXPECTED_MOMENTS = {
+    "sprinting across the pitch",
+    "chasing the play",
+    "turning to follow the play",
+    "watching play intently",
+    "shouting instructions during play",
+    "catching breath during a pause in play",
+    "smiling naturally during the match",
+    "glancing sideways at the approaching play",
+    "turning the head slightly left with shoulders almost square",
+    "leaning slightly forward with shoulders angled and eyes fixed ahead",
+    "lifting the chin slightly to follow an aerial ball",
+    "reacting to a near miss with a brief look of surprise",
+    "looking toward the touchline with a focused expression",
+}
+EXPECTED_SCENES = {
+    "night stadium floodlights with softly blurred distant stands",
+    "natural daylight with a distant crowd blurred into indistinct colours",
+    "warm evening light with softly blurred stadium seating",
+    "natural outdoor light with a softly blurred green pitch backdrop",
+    "sunlit pitch light on the face with softly blurred shaded stands",
+    "cool dusk light with softly blurred stadium floodlights",
+    "soft stadium light with hazy blurred night lights",
+    "diffused daylight with softly blurred bands of crowd colour",
+    "overcast pitch light with softly blurred stadium terraces",
+}
 
 
 def _prompt(gender="man", model="zimage_turbo", **kwargs):
@@ -80,20 +106,37 @@ def test_match_kit_and_camera(gender, kit, look, garment):
     assert wear.look == look
 
 
-def test_seeded_moments_and_lighting_vary_by_version_and_seed():
+@pytest.mark.parametrize("gender", ["man", "woman"])
+@pytest.mark.parametrize("kit", [HOME, KEEPER])
+def test_seeded_moments_and_lighting_vary_by_version_and_seed(gender, kit):
     man = sample_man_sheet("match", 31, 1)
-    moments, scenes = set(), set()
-    for version in range(1, 65):
-        prompt = _prompt(man=man, image_version=version)
-        assert prompt == _prompt(man=man, image_version=version)
-        moment = zimage_match.select_match_moment(man.base_seed, version)
-        scene = zimage_match.select_stadium_lighting(man.base_seed, version)
-        assert moment in prompt.positive and scene in prompt.positive
-        moments.add(moment)
-        scenes.add(scene)
-    assert len(moments) == 7 and len(scenes) == 4
-    assert len({zimage_match.select_match_moment(seed, 1) for seed in range(64)}) == 7
-    assert len({zimage_match.select_stadium_lighting(seed, 1) for seed in range(64)}) == 4
+    sheet = sample_sheet("match", 31, 1)
+    subject = man if gender == "man" else sheet
+    pairs = set()
+    for version in range(1, 129):
+        kwargs = {"man": man, "sheet": sheet, "image_version": version, "wear": kit}
+        prompt = _prompt(gender, **kwargs)
+        assert prompt == _prompt(gender, **kwargs)
+        _safe(prompt)
+        moment = zimage_match.select_match_moment(subject.base_seed, version)
+        scene = zimage_match.select_stadium_lighting(subject.base_seed, version)
+        assert {choice for choice in EXPECTED_MOMENTS if choice in prompt.positive} == {moment}
+        assert {choice for choice in EXPECTED_SCENES if choice in prompt.positive} == {scene}
+        assert "face clearly visible" in prompt.positive
+        assert "arms and hands below the face" in prompt.positive
+        assert ("goalkeeper gloves" in prompt.positive) == kit.goalkeeper
+        pairs.add((moment, scene))
+    assert {moment for moment, _ in pairs} == EXPECTED_MOMENTS
+    assert {scene for _, scene in pairs} == EXPECTED_SCENES
+    assert all(
+        len({scene for pose, scene in pairs if pose == moment}) > 1 for moment in EXPECTED_MOMENTS
+    )
+    assert all(
+        len({moment for moment, backdrop in pairs if backdrop == scene}) > 1
+        for scene in EXPECTED_SCENES
+    )
+    assert {zimage_match.select_match_moment(seed, 1) for seed in range(64)} == EXPECTED_MOMENTS
+    assert {zimage_match.select_stadium_lighting(seed, 1) for seed in range(64)} == EXPECTED_SCENES
 
 
 @pytest.mark.parametrize("age,beard", [(17, "full beard"), (28, "full beard"), (28, "stubble")])

@@ -1190,6 +1190,7 @@ def test_zimage_preparation_exceptions(conn, settings, tmp_path, monkeypatch, ge
         studio_anatomy.assert_not_called()
 
 
+@pytest.mark.parametrize("gender", ["man", "woman"])
 @pytest.mark.parametrize(
     "model,ready,role,mode",
     [
@@ -1199,12 +1200,14 @@ def test_zimage_preparation_exceptions(conn, settings, tmp_path, monkeypatch, ge
         ("zimage_turbo", True, "journalist", "white_studio"),
         ("zimage_turbo", True, "agent", "white_studio"),
         ("zimage_turbo", False, "player", "studio"),
+        ("zimage_turbo", False, "keeper", "studio"),
         ("zimage_turbo", False, "coach", "studio"),
+        ("zimage_turbo", True, HUMAN_MANAGER_JOB, "studio"),
         ("realvis", True, "player", "studio"),
         ("animagine", True, "player", "studio"),
     ],
 )
-def test_classic_prompt_gate(conn, settings, tmp_path, model, ready, role, mode):
+def test_classic_prompt_gate(conn, settings, tmp_path, gender, model, ready, role, mode):
     settings = replace(
         settings,
         style=replace(settings.style, model=model),
@@ -1212,26 +1215,93 @@ def test_classic_prompt_gate(conn, settings, tmp_path, model, ready, role, mode)
     )
     job = replace(
         JOB,
-        staff=role == "coach",
-        staff_job="coach" if role == "coach" else None,
+        staff=role in ("coach", HUMAN_MANAGER_JOB),
+        staff_job=role if role in ("coach", HUMAN_MANAGER_JOB) else None,
         goalkeeper=role == "keeper",
         media_role=role if role in ("journalist", "agent") else None,
+        reserved_portrait_version=7,
+    )
+    # Different subject seeds detect accidental selection from the other gender's sheet.
+    sheet = replace(SHEET, base_seed=9)
+    man = replace(MAN, base_seed=11)
+    images = ImageStore(conn, tmp_path, CAREER)
+    studio = (
+        StudioSettings(gender=gender, outfit_prompt="navy coat")
+        if role == HUMAN_MANAGER_JOB
+        else None
     )
     portrait = prepare_portrait(
         settings,
         KITS,
         CAREER,
-        ImageStore(conn, tmp_path, CAREER),
+        images,
         job,
-        SHEET,
-        MAN,
-        "man",
+        sheet,
+        man,
+        gender,
+        studio=studio,
         birefnet_ready=ready,
     )
     assert portrait.prompt_mode == mode
     assert portrait.prompt is not None
     assert ("candid match-action" in portrait.prompt.positive) is (mode == "match")
     assert ("pure-white studio backdrop" in portrait.prompt.positive) is (mode == "white_studio")
+    standard = prepare_portrait(
+        replace(settings, picture=replace(settings.picture, background="studio")),
+        KITS,
+        CAREER,
+        images,
+        job,
+        sheet,
+        man,
+        gender,
+        studio=studio,
+        birefnet_ready=ready,
+    )
+    if mode == "match":
+        expected_pose, expected_backdrop = (
+            (
+                "leaning slightly forward with shoulders angled and eyes fixed ahead",
+                "sunlit pitch light on the face with softly blurred shaded stands",
+            )
+            if gender == "man"
+            else (
+                "looking toward the touchline with a focused expression",
+                "diffused daylight with softly blurred bands of crowd colour",
+            )
+        )
+        assert portrait.version == 7
+        assert portrait.sheet is sheet and portrait.man is man
+        assert portrait.pose_text() == expected_pose
+        assert portrait.backdrop_text() == expected_backdrop
+        text = portrait.prompt.positive
+        assert expected_pose in text and expected_backdrop in text
+        assert "match jersey" in text
+        assert ("goalkeeper gloves" in text) == (role == "keeper")
+        assert ("green" if role == "keeper" else "red") in text.split(" wears ", 1)[1].split(
+            ", fully clothed.", 1
+        )[0]
+        for cue in (
+            "fully clothed",
+            "centered head and upper shoulders",
+            "face clearly visible",
+            "arms and hands below the face",
+            "200–300mm telephoto lens",
+            "sharp focus on the eyes",
+            "out-of-focus background",
+        ):
+            assert cue in text
+        assert text.endswith("is the only person in the picture.")
+        assert standard.prompt is not None
+        identity = standard.prompt.positive.split(". ", 1)[1].split(
+            " He wears " if gender == "man" else " She wears ", 1
+        )[0]
+        assert identity in text
+    elif mode == "studio":
+        assert portrait.prompt == standard.prompt
+        assert portrait.setup == standard.setup
+        assert portrait.pose_text() == standard.pose_text()
+        assert portrait.backdrop_text() == standard.backdrop_text()
     context = portrait.render_context(settings, job)
     assert (context["card_style"], context["prompt_mode"], context["crop_box"]) == (
         "classic",
