@@ -201,9 +201,14 @@ def player_detail(
             sheet = _sheet_detail(sheet_row, gender, my_club)
             schema = sheet["appearance_schema"]
     jobs = [
-        dict(j, display_kind=display_job_kind(j["kind"], j["manual"]))
+        dict(
+            j,
+            display_kind=display_job_kind(
+                j["kind"], j["manual"], reason=j["reason"], target_outfit=j["target_outfit"]
+            ),
+        )
         for j in conn.execute(
-            "SELECT id, kind, group_name, manual, status, reason, attempts, error, created_at,"
+            "SELECT id, kind, group_name, manual, status, reason, target_outfit, attempts, error, created_at,"
             " drafts, updated_at FROM jobs j WHERE career_id = ? AND unique_id = ?"
             f" AND {current_job_sql('j')} ORDER BY id DESC LIMIT 20",
             (career_id, uid),

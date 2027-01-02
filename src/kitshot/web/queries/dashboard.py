@@ -9,11 +9,10 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
-from kitshot.core.domain import display_job_kind
 from kitshot.core.estimate import Drawn
 from kitshot.persistence import photo_index
-from kitshot.persistence.jobs import QUEUE_ORDER
 from kitshot.web.queries.portraits import NO_CUSTOM_PORTRAIT_SQL, current_image_sql
+from kitshot.web.queries.queue import queue_page
 from kitshot.web.queries.review import review_count
 
 
@@ -74,24 +73,23 @@ def counts(
     return out
 
 
-def queue(conn: sqlite3.Connection, career_id: int, limit: int = 15) -> list[dict[str, Any]]:
-    return [
-        dict(r, display_kind=display_job_kind(r["kind"], r["manual"]))
-        for r in conn.execute(
-            "SELECT j.id, j.unique_id, j.kind, j.group_name, j.manual, j.tier, j.status, j.reason,"
-            " j.skipped,"
-            " p.name, p.at_my_club, p.is_staff, p.media_role, p.female, c.gender AS club_gender,"
-            " ms.gender AS gender_override, c.name AS club, i.master_path, i.model, i.gender, j.drafts FROM jobs j"
-            " JOIN players p ON p.career_id = j.career_id AND p.unique_id = j.unique_id"
-            " LEFT JOIN manager_studio ms ON ms.career_id=p.career_id AND ms.unique_id=p.unique_id"
-            " LEFT JOIN clubs c ON c.career_id = p.career_id AND c.club_id = p.club_id"
-            " LEFT JOIN images i ON i.career_id = j.career_id AND i.unique_id = j.unique_id"
-            f"  AND {current_image_sql('i')}"
-            " WHERE j.career_id = ? AND j.status IN ('queued', 'running')"
-            f" ORDER BY j.status = 'queued', {QUEUE_ORDER} LIMIT ?",
-            (career_id, limit),
-        )
-    ]
+def queue(
+    conn: sqlite3.Connection,
+    career_id: int,
+    limit: int = 15,
+    *,
+    hide_abilities: bool = True,
+    role_models: tuple[str, str, str] | None = None,
+    resident_model: str | None = None,
+) -> list[dict[str, Any]]:
+    return queue_page(
+        conn,
+        career_id,
+        per_page=limit,
+        hide_abilities=hide_abilities,
+        role_models=role_models,
+        resident_model=resident_model,
+    )[0]
 
 
 TIMING_PICTURES = 400

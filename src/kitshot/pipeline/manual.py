@@ -135,6 +135,7 @@ __all__ = [
     "apply_group",
     "apply_players",
     "cancel",
+    "cancel_many",
     "flag",
     "generate",
     "keep_picture",
@@ -144,6 +145,7 @@ __all__ = [
     "new_picture",
     "new_pictures",
     "pick_candidate",
+    "prioritize",
     "remove_picture",
     "remove_pictures",
     "request_rank",
@@ -626,25 +628,65 @@ def cancel(
     Cancelling a Generate request also clears the pin it set, so the hand-pick is undone;
     any other pin stays.
     """
-    with manual_common._pin_transaction(
-        conn, career_id, active_only, settings, read_settings, [uid]
-    ) as current:
-        job = conn.execute(
-            "SELECT id, group_name, reason FROM jobs WHERE career_id = ? AND unique_id = ?"
-            " AND status = 'queued' AND manual = 1",
-            (career_id, uid),
-        ).fetchone()
-        if job is None:
-            return False
-        conn.execute(
-            "UPDATE jobs SET status = 'cancelled', error = 'cancelled in the UI', updated_at = ?"
-            " WHERE id = ?",
-            (jobs.now(), job["id"]),
+    return bool(
+        cancel_many(
+            conn, career_id, [uid], settings, active_only=active_only, read_settings=read_settings
         )
-        if job["reason"] == _generate_reason(job["group_name"]):
-            conn.execute(
-                "UPDATE players SET pin = NULL WHERE career_id = ? AND unique_id = ? AND pin = ?",
-                (career_id, uid, job["group_name"]),
-            )
+    )
+
+
+def cancel_many(
+    conn: sqlite3.Connection,
+    career_id: int,
+    uids: Iterable[int],
+    settings: Settings,
+    *,
+    active_only: bool = False,
+    read_settings: SettingsReader | None = None,
+) -> list[int]:
+    """Cancel queued manual requests together; return the affected player IDs."""
+    selected = list(dict.fromkeys(uids))
+    cancelled: list[int] = []
+    with manual_common._pin_transaction(
+        conn, career_id, active_only, settings, read_settings, cancelled
+    ) as current:
+        for uid in selected:
+            job = jobs.cancel_manual(conn, career_id, uid)
+            if job is None:
+                continue
+            if job["reason"] == _generate_reason(job["group_name"]):
+                conn.execute(
+                    "UPDATE players SET pin=NULL WHERE career_id=? AND unique_id=? AND pin=?",
+                    (career_id, uid, job["group_name"]),
+                )
+            cancelled.append(uid)
+        if cancelled:
+            classify_and_plan(conn, career_id, current, only=cancelled)
+    return cancelled
+
+
+def prioritize(
+    conn: sqlite3.Connection,
+    career_id: int,
+    uid: int,
+    settings: Settings,
+    *,
+    now: float | None = None,
+    active_only: bool = False,
+    read_settings: SettingsReader | None = None,
+) -> bool:
+    """Bring a queued manual or automatic job forward, keeping its existing pin."""
+    with manual_common._action_transaction(
+        conn, career_id, active_only, settings, read_settings
+    ) as current:
+        p = _player(conn, career_id, uid)
+        if why := _refusal(p):
+            raise _refused(why, name=p["name"])
+        if p["locked_image_id"] is not None:
+            raise _refused(REFUSALS["portrait_locked"], name=p["name"])
+        if p["pin"] == "never":
+            raise _refused(REFUSALS["never"], name=p["name"])
+        if not jobs.prioritize(conn, career_id, uid, request_rank(now)):
+            return False
         classify_and_plan(conn, career_id, current, only=(uid,))
     return True

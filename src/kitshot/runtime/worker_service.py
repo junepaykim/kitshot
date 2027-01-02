@@ -298,6 +298,7 @@ class WorkerService:
                 log=tuple(self._log),
                 reason=self._reason,
                 values={**self._values, **({"zimage": dict(self._zimage)} if self._zimage else {})},
+                resident_model=self._worker.resident_model if self._worker else None,
                 since=self._since,
                 cpu_stage=self._cpu_stage,
                 cpu_pending=self._cpu_pending,

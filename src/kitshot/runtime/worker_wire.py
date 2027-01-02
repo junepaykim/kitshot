@@ -94,6 +94,8 @@ def status_to_json(status: WorkerStatus) -> dict[str, Any]:
     for name in ("cpu_stage", "cpu_pending", "cpu_pack_due", "cpu_last_error", "cpu_active_error"):
         if value := getattr(status, name):
             data[name] = value
+    if status.resident_model is not None:
+        data["resident_model"] = status.resident_model
     if status.rocm is not None:
         data["rocm"] = dataclasses.asdict(status.rocm)
         if status.rocm_historical:
@@ -112,6 +114,7 @@ def status_from_json(data: dict[str, Any]) -> WorkerStatus:
         reason=str(data.get("reason") or ""),
         values=dict(data.get("values") or {}),
         since=data.get("since"),
+        resident_model=data.get("resident_model"),
         cpu_stage=data.get("cpu_stage"),
         cpu_pending=int(data.get("cpu_pending", 0)),
         cpu_pack_due=bool(data.get("cpu_pack_due", False)),

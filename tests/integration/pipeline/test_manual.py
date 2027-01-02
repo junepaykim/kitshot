@@ -161,6 +161,10 @@ def test_career_switch_before_manual_write_refuses_previously_valid_target(env: 
     assert env.cid != form_career_id
     with pytest.raises(manual.CareerChanged):
         manual.set_pin(env.conn, form_career_id, [STAR], "b", env.settings, active_only=True)
+    with pytest.raises(manual.CareerChanged):
+        manual.prioritize(env.conn, form_career_id, MINE, env.settings, active_only=True)
+    with pytest.raises(manual.CareerChanged):
+        manual.cancel_many(env.conn, form_career_id, [MINE], env.settings, active_only=True)
     assert [
         r[0] for r in env.conn.execute("SELECT pin FROM players WHERE unique_id = ?", (STAR,))
     ] == [None, None]
@@ -2325,3 +2329,65 @@ def test_alternate_from_later_round_is_selectable_after_rejected_originals_are_r
         Image.open(env.settings.paths.data_dir / other["path"]) as candidate,
     ):
         assert master.convert("RGB").tobytes() == candidate.convert("RGB").tobytes()
+
+
+def test_prioritize_and_bulk_cancel_keep_automatic_pins(env: Env):
+    from kitshot.persistence import jobs
+
+    manual.generate(env.conn, env.cid, [STAR, OTHER], env.settings, now=1)
+    before = env.active(MINE)[0]
+    env.conn.execute("UPDATE jobs SET skipped=2 WHERE id=?", (before["id"],))
+    assert manual.prioritize(env.conn, env.cid, MINE, env.settings, now=2)
+    promoted = env.active(MINE)[0]
+    assert (
+        promoted["id"],
+        promoted["manual"],
+        promoted["tier"],
+        promoted["rank"],
+        promoted["skipped"],
+        promoted["reason"],
+    ) == (before["id"], 1, 0, -2_000_000, 0, "requested: prioritize")
+    assert manual.prioritize(env.conn, env.cid, STAR, env.settings, now=3)
+    assert env.active(STAR)[0]["reason"] == "requested: generate as B"
+    assert [j.unique_id for j in jobs.queued_jobs(env.conn, env.cid, JobFilter())][:3] == [
+        STAR,
+        MINE,
+        OTHER,
+    ]
+    untouched = dict(env.active(B_NEWGEN)[0])
+    assert manual.cancel_many(env.conn, env.cid, [STAR, MINE, STAR, B_NEWGEN], env.settings) == [
+        STAR,
+        MINE,
+    ]
+    assert not env.active(STAR)
+    assert not env.active(MINE)[0]["manual"]
+    assert dict(env.active(B_NEWGEN)[0]) == untouched
+    assert env.active(OTHER)[0]["manual"]
+    assert (
+        env.conn.execute("SELECT pin FROM players WHERE unique_id=?", (STAR,)).fetchone()[0] is None
+    )
+
+
+def test_promoted_season_outfit_keeps_targets_and_returns_to_automatic(env: Env):
+    from kitshot.persistence import jobs
+
+    settings = replace(env.settings, outfits=replace(env.settings.outfits, seasonal=True))
+    env.conn.execute("UPDATE careers SET season_first='2026-08-01',last_game_date='2026-12-01'")
+    env.conn.execute("UPDATE players SET outfit_cadence=3 WHERE unique_id=?", (MINE,))
+    job = env.active(MINE)[0]
+    env.conn.execute(
+        "INSERT INTO images(career_id,unique_id,version,reason,group_name,model,prompt,"
+        " negative_prompt,seed,is_current,created_at,club_id,age_band,outfit_period)"
+        " VALUES(?,?,1,'initial','a','synthetic','','',1,1,'now',?,?,'2026:0/3')",
+        (env.cid, MINE, job["target_club_id"], job["target_band"]),
+    )
+    reclassify(env.conn, env.cid, settings)
+    queued = env.active(MINE)[0]
+    assert queued["kind"] == "redraw" and queued["target_outfit"] == "2026:1/3"
+    assert manual.prioritize(env.conn, env.cid, MINE, settings, now=42)
+    promoted = jobs.queued_jobs(env.conn, env.cid, JobFilter(), job_id=queued["id"])[0]
+    assert promoted.manual and promoted.season_outfit and promoted.target_outfit == "2026:1/3"
+    assert dashboard_reads.queue(env.conn, env.cid)[0]["display_kind"] == "season_outfit"
+    assert manual.cancel(env.conn, env.cid, MINE, settings)
+    restored = env.active(MINE)[0]
+    assert not restored["manual"] and restored["target_outfit"] == "2026:1/3"

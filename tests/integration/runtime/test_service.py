@@ -589,6 +589,7 @@ def test_draws_my_club_first_publishes_and_goes_idle(env: Env) -> None:
     ]
     status = svc.status()
     assert status.state == "idle" and status.done == 4 and status.models_loaded
+    assert status.resident_model == env.settings.style.model
     assert env.queued() == []
     pack = env.settings.paths.fm_user_dir / "graphics" / "kitshot"
     assert len(list(pack.glob("*/*.png"))) == 4

@@ -75,7 +75,9 @@ def compare_projections(ctx, conn):
             k: v for k, v in full["status"].items() if k not in ("rev", "selection_rev")
         }
         assert list(scoped) == (
-            ["status", mode] if mode in ("manager", "log", "pictures", "club") else ["status"]
+            ["status", mode]
+            if mode in ("manager", "log", "pictures", "club", "queue")
+            else ["status"]
         )
         if mode in ("manager", "log", "pictures"):
             assert scoped[mode] == full[mode]
@@ -840,3 +842,42 @@ def test_dashboard_revision_tracks_publication_alone(career, config_file):
         generation = publication.worker_generation(conn, active.id)
         publication.clear_worker_due(conn, active.id, generation)
         assert revision() == baseline
+
+
+def test_queue_topic_tracks_same_second_priority_and_worker_changes(career, config_file):
+    from kitshot.runtime.contracts import WorkerStatus
+
+    worker = WorkerStatus(
+        state="idle",
+        detail="",
+        current=None,
+        paused=False,
+        gpu_fault=False,
+        generate_now=False,
+        models_loaded=False,
+        done=0,
+        failed=0,
+        last_error=None,
+        log=(),
+    )
+    control = Mock(status=Mock(return_value=worker))
+    ctx = AppContext(career, config_file, worker=control)
+    with closing(db.connect(career)) as conn:
+        original = live.snapshot(ctx, conn, mode="queue")
+        assert list(original) == ["status", "queue"]
+        conn.execute("UPDATE jobs SET rank=rank-1, revision=revision+1 WHERE status='queued'")
+        moved = live.snapshot(ctx, conn, mode="queue")
+        assert original["queue"] != moved["queue"]
+        assert original["status"] == moved["status"]
+        from dataclasses import replace
+
+        control.status.return_value = replace(worker, resident_model="synthetic")
+        resident = live.snapshot(ctx, conn, mode="queue")
+        assert moved["queue"] != resident["queue"]
+        set_override(conn, "display.hide_abilities", False, defaults_path=config_file)
+        assert live.snapshot(ctx, conn, mode="queue")["queue"] != resident["queue"]
+    reader = StreamReader(AppDependencies(ctx), "queue", True)
+    try:
+        assert list(reader.read()) == ["status", "queue"]
+    finally:
+        reader.close()

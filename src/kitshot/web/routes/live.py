@@ -32,7 +32,7 @@ def _look(
 ) -> dict[str, dict[str, Any]]:
     extra = deps.live_extra() if mode in (None, "status") else None
     parts = live.snapshot(deps.ctx, conn, extra, mode=mode, view=view, club_cache=club_cache)
-    if mode in ("pictures", "status", "club"):
+    if mode in ("pictures", "status", "club", "queue"):
         parts[mode]["portrait_instance"] = deps.thumbnail_namespace
     return parts
 
@@ -164,7 +164,7 @@ def create_router(deps: AppDependencies) -> APIRouter:
         reader: StreamReader | None = None
         if mode == "club":
             reader = ClubStreamReader(deps)
-        elif mode == "status":
+        elif mode in ("status", "queue"):
             reader = StreamReader(deps, mode, view)
 
         async def stream() -> AsyncIterator[str]:

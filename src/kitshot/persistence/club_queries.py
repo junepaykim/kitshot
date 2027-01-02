@@ -168,7 +168,7 @@ def _columns(managed: int | None) -> str:
         " i.id AS image_id, i.published_path, i.group_name AS image_group,"
         " i.master_path AS image_master_path, cp.digest AS custom_digest,"
         " i.flagged_at AS flagged, ph.game AS photo_game, ph.facepack AS photo_facepack,"
-        " j.status AS job_status, j.kind AS job_kind, j.manual AS job_manual,"
+        " j.status AS job_status, j.kind AS job_kind, j.manual AS job_manual, j.reason AS job_reason, j.target_outfit AS job_outfit,"
         f" {_LATEST_JOB} AS latest_job,"
         " cp.unique_id IS NOT NULL AS custom_portrait,"
         f" {_loaned(managed)} AS loaned_out,"
@@ -544,7 +544,7 @@ def human_managers(
         " p.in_scope, p.pin, p.group_name, pl.image_id AS locked_image_id,"
         " cp.unique_id IS NOT NULL AS custom_portrait, cp.published IS 1 AS custom_published,"
         " cp.digest AS custom_digest, j.status AS job_status, j.kind AS job_kind,"
-        " j.manual AS job_manual, (SELECT last.status FROM jobs last"
+        " j.manual AS job_manual, j.reason AS job_reason, j.target_outfit AS job_outfit, (SELECT last.status FROM jobs last"
         " WHERE last.career_id=p.career_id AND last.unique_id=p.unique_id"
         f" AND {current_job_sql('last')} ORDER BY last.id DESC LIMIT 1) IS 'failed' AS latest_failed"
         " FROM players p INDEXED BY players_present_staff"
@@ -561,7 +561,12 @@ def human_managers(
     managers = {
         r["unique_id"]: dict(
             r,
-            job_display_kind=display_job_kind(r["job_kind"], r["job_manual"]),
+            job_display_kind=display_job_kind(
+                r["job_kind"],
+                r["job_manual"],
+                reason=r["job_reason"],
+                target_outfit=r["job_outfit"],
+            ),
             current=None,
             drafts_tab=[],
         )

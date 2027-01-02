@@ -602,3 +602,35 @@ def test_agent_queue_tiers_and_lexicographic_order() -> None:
     assert ranked_a == sorted(set(ranked_a))
     assert {tier for tier, _ in ranked_a} == {TIER_A}
     assert ranked_a[-1] < player_b
+
+
+def test_promoted_seasonal_redraw_retains_display_kind():
+    from kitshot.core.domain import display_job_kind
+    from kitshot.core.job_records import Job
+
+    pending = Job(
+        id=1,
+        unique_id=1,
+        kind="redraw",
+        group="b",
+        target_club_id=10,
+        target_band="W04",
+        name="Synthetic",
+        at_my_club=True,
+        goalkeeper=False,
+        height_cm=None,
+        strength=None,
+        age=45,
+        target_outfit="2026:1/3",
+    )
+    promoted = replace(pending, manual=True, reason="requested: prioritize")
+    ordinary = replace(promoted, reason="requested: new picture")
+    assert pending.season_outfit and promoted.season_outfit
+    assert promoted.display_kind == "season_outfit"
+    assert (
+        display_job_kind(
+            "redraw", True, reason=promoted.reason, target_outfit=promoted.target_outfit
+        )
+        == "season_outfit"
+    )
+    assert not ordinary.season_outfit and ordinary.display_kind == "redraw"
