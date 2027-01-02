@@ -472,3 +472,151 @@ def test_default_merge_mode_prefers_ff_on_integration_and_no_ff_on_main(repo):
 
     with pytest.raises(WorkflowError, match="Unsupported merge mode"):
         worktree.merge_worktree(repo, "nonexistent", mode="rebase")
+
+
+def test_landed_ticket_moves_and_records_manual_after_later_main_and_doc_edits(repo):
+    (repo / ".git/info/exclude").write_text("/docs/\n", encoding="utf-8")
+    write(repo, "docs/spec/note.md", "initial spec\n")
+    draft = write(repo, "var/" + FILENAME, ticket_text(manual=True))
+    assert ticket_cli(repo, "register", str(draft)).returncode == 0
+    integration = Path(worktree.create_worktree(repo, "int", branch="ticket/feat-001")["path"])
+    assert ticket_cli(integration, "move", ID, "in-progress").returncode == 0
+    cfg = {
+        "scope": ["src/alpha.py", "docs/spec/note.md"],
+        "waves": [
+            {
+                "id": "core",
+                "depends_on": [],
+                "tasks": [
+                    {
+                        "owner": "implementer",
+                        "scope": ["src/alpha.py", "docs/spec/note.md"],
+                        "inputs": ["Spec"],
+                        "outputs": ["Code and spec"],
+                        "acs": ["AC1"],
+                    }
+                ],
+                "required_checks": ["offline"],
+            }
+        ],
+    }
+    cfg_path = write(repo, "var/plan.json", json.dumps(cfg))
+    assert ticket_cli(integration, "start", ID, str(cfg_path)).returncode == 0
+
+    write(integration, "src/alpha.py", "ALPHA = 2\n")
+    write(repo, "docs/spec/note.md", "updated by feat-001\n")
+    _commit(integration, "Implement FEAT-001")
+    checks(integration, "core")
+    approve(integration, "core")
+    checks(integration)
+    approve(integration)
+
+    # Another ticket lands on main and updates shared files before FEAT-001 merges.
+    write(repo, "src/beta.py", "BETA = 2\n")
+    _commit(repo, "Concurrent work on main")
+    _git(repo, "merge", "--no-ff", "--quiet", "-m", "Merge FEAT-001", "ticket/feat-001")
+    merge_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Later commits and doc updates drift main away from the reviewed snapshot.
+    write(repo, "src/alpha.py", "ALPHA = 3\n")
+    write(repo, "docs/spec/note.md", "updated by later ticket\n")
+    _commit(repo, "Follow-up ticket edits alpha")
+
+    # Uncommitted edits in scope still block landed moves.
+    write(repo, "src/alpha.py", "ALPHA = 99\n")
+    dirty = ticket_cli(repo, "move", ID, "verify", "--commit", merge_sha)
+    assert dirty.returncode != 0
+    assert "uncommitted" in dirty.stderr.lower()
+    _git(repo, "checkout", "--", "src/alpha.py")
+
+    moved = ticket_cli(repo, "move", ID, "verify", "--commit", merge_sha)
+    assert moved.returncode == 0, moved.stderr
+    verify_path = repo / "docs/tickets/verify" / FILENAME
+    assert f"commit: {merge_sha}" in verify_path.read_text(encoding="utf-8")
+    assert "[x] **AC1**" in verify_path.read_text(encoding="utf-8")
+    assert "[ ] **AC3**" in verify_path.read_text(encoding="utf-8")
+
+    # Even after further drift on main, manual verification still closes the ticket.
+    write(repo, "src/alpha.py", "ALPHA = 4\n")
+    write(repo, "docs/spec/note.md", "third revision\n")
+    _commit(repo, "Another follow-up edit")
+    assert ticket_cli(repo, "record-manual", ID, "AC3", "Verified on Windows").returncode == 0
+    done = ticket_cli(repo, "move", ID, "done")
+    assert done.returncode == 0, done.stderr
+    assert "[x] **AC3**" in (repo / "docs/tickets/done" / FILENAME).read_text(encoding="utf-8")
+    worktree.remove_worktree(repo, "int", delete_branch=True)
+
+
+def test_unreviewed_post_pass_commit_and_ac_edit_are_rejected(repo):
+    (repo / ".git/info/exclude").write_text("/docs/\n", encoding="utf-8")
+    draft = write(repo, "var/" + FILENAME, ticket_text())
+    assert ticket_cli(repo, "register", str(draft)).returncode == 0
+    integration = Path(worktree.create_worktree(repo, "int2", branch="ticket/feat-002")["path"])
+    assert ticket_cli(integration, "move", ID, "in-progress").returncode == 0
+    cfg = {"scope": ["src/alpha.py"], "waves": [plan("core", "src/alpha.py", "AC1")]}
+    cfg_path = write(repo, "var/plan2.json", json.dumps(cfg))
+    assert ticket_cli(integration, "start", ID, str(cfg_path)).returncode == 0
+
+    write(integration, "src/alpha.py", "ALPHA = 2\n")
+    reviewed_sha = _commit(integration, "Reviewed FEAT-001")
+    checks(integration, "core")
+    approve(integration, "core")
+    checks(integration)
+    approve(integration)
+
+    # An unreviewed commit stacked after final PASS must be rejected even if merged to main.
+    write(integration, "src/alpha.py", "ALPHA = 3\n")
+    unreviewed_sha = _commit(integration, "Unreviewed edit after PASS")
+    _git(repo, "merge", "--no-ff", "--quiet", "-m", "Merge unreviewed", "ticket/feat-002")
+    merge_sha = _git(repo, "rev-parse", "HEAD")
+
+    for sha in (unreviewed_sha, merge_sha):
+        rejected = ticket_cli(repo, "move", ID, "done", "--commit", sha)
+        assert rejected.returncode != 0
+        assert "does not match reviewed tracked files" in rejected.stderr
+
+    # Editing ticket requirements after PASS must also reject even with the reviewed SHA.
+    in_progress = repo / "docs/tickets/in-progress" / FILENAME
+    in_progress.write_text(
+        in_progress.read_text(encoding="utf-8").replace("a required second line", "altered line"),
+        encoding="utf-8",
+    )
+    ac_rejected = ticket_cli(repo, "move", ID, "done", "--commit", reviewed_sha)
+    assert ac_rejected.returncode != 0
+    assert "requirements changed" in ac_rejected.stderr.lower()
+    worktree.remove_worktree(repo, "int2", delete_branch=True)
+
+
+def test_legacy_pre_evidence_in_progress_ticket_requires_ticked_auto_and_main_commit(repo):
+    (repo / ".git/info/exclude").write_text("/docs/\n", encoding="utf-8")
+    main_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "--quiet", "-b", "side")
+    write(repo, "src/alpha.py", "ALPHA = 9\n")
+    side_sha = _commit(repo, "Unmerged side commit")
+    _git(repo, "checkout", "--quiet", "main")
+
+    legacy_path = write(
+        repo,
+        "docs/tickets/in-progress/FEAT-032-legacy.md",
+        ticket_text("FEAT-032", manual=True, status="in-progress"),
+    )
+    # Unticked automated AC cannot bypass evidence tracking.
+    assert ticket_cli(repo, "move", "FEAT-032", "verify", "--commit", main_sha).returncode != 0
+
+    # Tick automated AC1, leave manual AC3 open.
+    legacy_path.write_text(
+        legacy_path.read_text(encoding="utf-8").replace("- [ ] **AC1**", "- [x] **AC1**"),
+        encoding="utf-8",
+    )
+    # Commit not on main is rejected.
+    off_main = ticket_cli(repo, "move", "FEAT-032", "verify", "--commit", side_sha)
+    assert off_main.returncode != 0
+    assert "main" in off_main.stderr.lower()
+    # Moving directly to done with open manual AC3 is rejected.
+    assert ticket_cli(repo, "move", "FEAT-032", "done", "--commit", main_sha).returncode != 0
+
+    moved = ticket_cli(repo, "move", "FEAT-032", "verify", "--commit", main_sha)
+    assert moved.returncode == 0, moved.stderr
+    verify_path = repo / "docs/tickets/verify/FEAT-032-legacy.md"
+    assert verify_path.is_file()
+    assert f"commit: {main_sha}" in verify_path.read_text(encoding="utf-8")
