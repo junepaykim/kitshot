@@ -274,8 +274,30 @@ def _active_jobs_revision(conn: sqlite3.Connection, career_id: int | None) -> st
     )
 
 
+class ActiveJobsRevisionCache:
+    """Reuse the active-job fingerprint within one stream's read-only connection."""
+
+    def __init__(self) -> None:
+        self.stamp: tuple[int, int | None] | None = None
+        self.rev: str | None = None
+
+    def read(self, conn: sqlite3.Connection, career_id: int | None) -> str:
+        # The caller has already established the read transaction's snapshot.
+        version = conn.execute("PRAGMA data_version").fetchone()[0]
+        stamp = (version, career_id)
+        if self.rev is None or stamp != self.stamp:
+            self.rev = _active_jobs_revision(conn, career_id)
+            self.stamp = stamp
+        return self.rev
+
+
 def queue_revision(
-    conn: sqlite3.Connection, career_id: int | None, worker: WorkerStatus | None
+    conn: sqlite3.Connection,
+    career_id: int | None,
+    worker: WorkerStatus | None,
+    *,
+    jobs_cache: ActiveJobsRevisionCache | None = None,
+    sync_state: tuple | None = None,
 ) -> str:
     """Fingerprint active jobs and worker presentation, including same-second changes."""
     roster = photo_index.dashboard_revision(conn, career_id) if career_id is not None else None
@@ -302,13 +324,15 @@ def queue_revision(
         tuple(row)
         for row in conn.execute(
             "SELECT key,value FROM settings WHERE key='display.hide_abilities'"
-            " OR key LIKE 'style.%' ORDER BY key"
+            " OR key LIKE 'style.%' OR key LIKE 'schedule.%' ORDER BY key"
         )
     ]
     pictures = picture_revision(conn, career_id) if career_id is not None else None
-    return _digest(
-        [career_id, _active_jobs_revision(conn, career_id), roster, pictures, shown, settings]
+    jobs_rev = (
+        jobs_cache.read(conn, career_id) if jobs_cache else _active_jobs_revision(conn, career_id)
     )
+    last = sync_state if sync_state is not None else _latest_sync(conn)
+    return _digest([career_id, jobs_rev, roster, pictures, shown, settings, last])
 
 
 def dashboard_revision(
@@ -321,6 +345,8 @@ def dashboard_revision(
     extra: Any,
     selection: tuple,
     current: list,
+    *,
+    jobs_cache: ActiveJobsRevisionCache | None = None,
 ) -> str:
     db = list(
         conn.execute(
@@ -330,7 +356,11 @@ def dashboard_revision(
     )
     db.extend(selection)
     if db[2]:
-        db.append(_active_jobs_revision(conn, career_id))
+        db.append(
+            jobs_cache.read(conn, career_id)
+            if jobs_cache
+            else _active_jobs_revision(conn, career_id)
+        )
     # Publication can finish without changing a picture, job or roster revision.
     db.append(publication.pending(conn))
     if career_id is not None:
@@ -411,6 +441,7 @@ def snapshot(
     mode: str | None = None,
     view: bool = False,
     club_cache: ClubRevisionCache | None = None,
+    jobs_cache: ActiveJobsRevisionCache | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Return the original four ordered topics, or sidebar state and one selected fragment."""
     if mode is not None and mode not in VIEW_MODES:
@@ -430,7 +461,16 @@ def snapshot(
         current = _current_pictures(conn, career_id)
     if mode in (None, "status"):
         rev = dashboard_revision(
-            ctx, conn, career_id, worker, sync, side, extra, selection, current
+            ctx,
+            conn,
+            career_id,
+            worker,
+            sync,
+            side,
+            extra,
+            selection,
+            current,
+            jobs_cache=jobs_cache,
         )
     else:
         rev = _digest([career_id, side, selection_fields])
@@ -445,7 +485,9 @@ def snapshot(
     if mode in (None, "manager"):
         parts["manager"] = {"rev": manager_revision(conn, career_id)}
     if mode == "queue":
-        parts["queue"] = {"rev": queue_revision(conn, career_id, worker)}
+        parts["queue"] = {
+            "rev": queue_revision(conn, career_id, worker, jobs_cache=jobs_cache, sync_state=last)
+        }
     if mode == "club":
         if club_cache is not None:
             rev = club_cache.read(conn, career, ctx, last)

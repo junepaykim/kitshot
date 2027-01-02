@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from unittest.mock import Mock
 
 import anyio.lowlevel
@@ -24,7 +25,7 @@ from kitshot.persistence.jobs import load_career
 from kitshot.persistence.settings import load_settings, set_override
 from kitshot.pipeline.sync import run_sync
 from kitshot.platform.procs import run_quiet
-from kitshot.runtime.contracts import SyncStatus
+from kitshot.runtime.contracts import SyncStatus, WorkerStatus
 from kitshot.setup.hardware import Hardware
 from kitshot.web import live
 from kitshot.web.context import AppContext
@@ -845,8 +846,6 @@ def test_dashboard_revision_tracks_publication_alone(career, config_file):
 
 
 def test_queue_topic_tracks_same_second_priority_and_worker_changes(career, config_file):
-    from kitshot.runtime.contracts import WorkerStatus
-
     worker = WorkerStatus(
         state="idle",
         detail="",
@@ -869,15 +868,119 @@ def test_queue_topic_tracks_same_second_priority_and_worker_changes(career, conf
         moved = live.snapshot(ctx, conn, mode="queue")
         assert original["queue"] != moved["queue"]
         assert original["status"] == moved["status"]
-        from dataclasses import replace
-
         control.status.return_value = replace(worker, resident_model="synthetic")
         resident = live.snapshot(ctx, conn, mode="queue")
         assert moved["queue"] != resident["queue"]
         set_override(conn, "display.hide_abilities", False, defaults_path=config_file)
         assert live.snapshot(ctx, conn, mode="queue")["queue"] != resident["queue"]
+        for key, value in (
+            ("schedule.auto_groups", ["a"]),
+            ("schedule.generate_while_fm_running", True),
+        ):
+            before = live.snapshot(ctx, conn, mode="queue")
+            set_override(conn, key, value, defaults_path=config_file)
+            after = live.snapshot(ctx, conn, mode="queue")
+            assert after["queue"] != before["queue"]
+            assert after["status"] == before["status"]
+        conn.execute("UPDATE sync_runs SET finished_at='2030-01-01'")
+        assert live.snapshot(ctx, conn, mode="queue")["queue"] != after["queue"]
     reader = StreamReader(AppDependencies(ctx), "queue", True)
     try:
         assert list(reader.read()) == ["status", "queue"]
+    finally:
+        reader.close()
+
+
+@pytest.mark.parametrize("mode", ["status", "queue"])
+def test_active_jobs_revision_cache_tracks_commits_and_worker(
+    career, config_file, monkeypatch, mode
+):
+    worker = WorkerStatus(
+        state="idle",
+        detail="",
+        current=None,
+        paused=False,
+        gpu_fault=False,
+        generate_now=False,
+        models_loaded=False,
+        done=0,
+        failed=0,
+        last_error=None,
+        log=(),
+    )
+    control = Mock(status=Mock(return_value=worker))
+    ctx = AppContext(career, config_file, worker=control)
+    deps = AppDependencies(ctx)
+    reader = StreamReader(deps, mode, True)
+    trace = []
+    opened = []
+    connect = deps.connect
+
+    def traced():
+        conn = connect()
+        opened.append(conn)
+        conn.set_trace_callback(trace.append)
+        return conn
+
+    monkeypatch.setattr(deps, "connect", traced)
+
+    def scans():
+        return sum("SELECT j.id, j.unique_id, j.status, j.manual" in sql for sql in trace)
+
+    def tick():
+        result = reader.read()
+        assert len(opened) == 1 and not opened[0].in_transaction
+        with closing(connect()) as fresh, fresh:
+            fresh.execute("BEGIN")
+            expected = live.snapshot(
+                ctx, fresh, deps.live_extra() if mode == "status" else None, mode=mode, view=True
+            )
+            expected[mode]["portrait_instance"] = deps.thumbnail_namespace
+        assert result == expected
+        return result
+
+    try:
+        with closing(db.connect(career)) as writer:
+            baseline = tick()
+            assert scans() == 1
+            assert opened[0].execute("PRAGMA query_only").fetchone()[0] == 1
+            assert tick() == baseline
+            assert scans() == 1
+
+            control.status.return_value = replace(worker, resident_model="synthetic")
+            resident = tick()
+            assert resident[mode]["rev"] != baseline[mode]["rev"]
+            assert scans() == 1
+
+            # A commit after the snapshot is pinned must be observed on the next tick.
+            sidebar = live.sidebar
+
+            def commit_during_read(*args, **kwargs):
+                side = sidebar(*args, **kwargs)
+                assert (
+                    writer.execute(
+                        "UPDATE jobs SET rank=rank-1, revision=revision+1 WHERE status='queued'"
+                    ).rowcount
+                    > 0
+                )
+                return side
+
+            with monkeypatch.context() as patch:
+                patch.setattr(live, "sidebar", commit_during_read)
+                assert reader.read() == resident
+            assert scans() == 1
+            moved = tick()
+            assert moved[mode]["rev"] != resident[mode]["rev"]
+            assert scans() == 2
+            assert tick() == moved
+            assert scans() == 2
+
+            # A new reader gets its own cache, even with the same dependencies.
+            other = StreamReader(deps, mode, True)
+            try:
+                assert other.read() == moved
+                assert len(opened) == 2 and scans() == 3
+            finally:
+                other.close()
     finally:
         reader.close()

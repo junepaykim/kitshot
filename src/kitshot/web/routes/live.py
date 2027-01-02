@@ -29,9 +29,12 @@ def _look(
     view: bool,
     mode: str | None,
     club_cache: live.ClubRevisionCache | None = None,
+    jobs_cache: live.ActiveJobsRevisionCache | None = None,
 ) -> dict[str, dict[str, Any]]:
     extra = deps.live_extra() if mode in (None, "status") else None
-    parts = live.snapshot(deps.ctx, conn, extra, mode=mode, view=view, club_cache=club_cache)
+    parts = live.snapshot(
+        deps.ctx, conn, extra, mode=mode, view=view, club_cache=club_cache, jobs_cache=jobs_cache
+    )
     if mode in ("pictures", "status", "club", "queue"):
         parts[mode]["portrait_instance"] = deps.thumbnail_namespace
     return parts
@@ -47,6 +50,7 @@ class StreamReader:
         self.conn: sqlite3.Connection | None = None
         self.identity: tuple[int, int] | None = None
         self.cache = live.ClubRevisionCache() if mode == "club" else None
+        self.jobs_cache = live.ActiveJobsRevisionCache() if mode in ("status", "queue") else None
         # A cancelled asyncio task can leave its blocking call running. Serialize
         # close with that call too, and prevent a queued read from reopening.
         self.lock = threading.Lock()
@@ -76,6 +80,8 @@ class StreamReader:
                 self.identity = self._identity()
                 if identity is not None and identity != self.identity:
                     return None
+                if self.jobs_cache is not None:
+                    self.conn.execute("PRAGMA query_only=ON")
             elif self.identity != identity:
                 # End the stream if the database was replaced. Reconnect opens and
                 # validates the new file through the usual dependency.
@@ -89,7 +95,7 @@ class StreamReader:
                 ):
                     # A reconnect must use the regular opening/migration checks.
                     return None
-                parts = _look(self.deps, conn, self.view, self.mode, self.cache)
+                parts = _look(self.deps, conn, self.view, self.mode, self.cache, self.jobs_cache)
             if self.identity != self._identity():
                 return None
             return parts
