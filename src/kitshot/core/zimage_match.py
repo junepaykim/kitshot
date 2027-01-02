@@ -14,6 +14,12 @@ MATCH_MOMENTS = (
     "shouting instructions during play",
     "catching breath during a pause in play",
     "smiling naturally during the match",
+    "glancing sideways at the approaching play",
+    "turning the head slightly left with shoulders almost square",
+    "leaning slightly forward with shoulders angled and eyes fixed ahead",
+    "lifting the chin slightly to follow an aerial ball",
+    "reacting to a near miss with a brief look of surprise",
+    "looking toward the touchline with a focused expression",
 )
 
 STADIUM_LIGHTING_SCENES = (
@@ -21,6 +27,11 @@ STADIUM_LIGHTING_SCENES = (
     "natural daylight with a distant crowd blurred into indistinct colours",
     "warm evening light with softly blurred stadium seating",
     "natural outdoor light with a softly blurred green pitch backdrop",
+    "sunlit pitch light on the face with softly blurred shaded stands",
+    "cool dusk light with softly blurred stadium floodlights",
+    "soft stadium light with hazy blurred night lights",
+    "diffused daylight with softly blurred bands of crowd colour",
+    "overcast pitch light with softly blurred stadium terraces",
 )
 
 MATCH_FRAMING = (
