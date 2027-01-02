@@ -1,6 +1,6 @@
 {
-  "qualified_version": "1.1.0",
-  "sha256": "2b15f5b14b43de9eb87f0587f61ec8af48d5244d2aa515ed349a46ffb2524f98",
+  "qualified_version": "1.2.0",
+  "sha256": "82f03b97663e5ca7060d49d886587712884b04021bec05d27fae7ff796f11d16",
   "tested": [
     {
       "os": "windows",

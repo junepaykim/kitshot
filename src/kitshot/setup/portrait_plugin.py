@@ -43,6 +43,7 @@ from kitshot.setup.portrait_plugin_payload import (
     PortraitPluginPayload,
     load_payload,
     probe_revision,
+    supports_unpinned_loader,
 )
 from kitshot.setup.portrait_plugin_records import (
     VERSION,
@@ -198,6 +199,8 @@ def _compatibility(
     if not rows:
         return False, False
     observed = game.loader_version
+    if supports_unpinned_loader(payload.version):
+        return True, game.loader == "ready"
     if revision:
         return True, all(
             row.loader_version == PROBE_LOADER for row in payload.tested

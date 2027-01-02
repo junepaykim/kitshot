@@ -22,7 +22,7 @@ from kitshot.setup.portrait_plugin_payload import (
 from support.paths import ROOT
 
 
-def sample(version: str = "1.0.0") -> tuple[bytes, dict]:
+def sample(version: str = "1.0.0", *, loader_version: str | None = None) -> tuple[bytes, dict]:
     # PE fields the reader checks. Synthetic bytes are confined to distribution fixtures.
     data = bytearray(512)
     data[:2] = b"MZ"
@@ -45,16 +45,18 @@ def sample(version: str = "1.0.0") -> tuple[bytes, dict]:
                 "arch": "x64",
                 "storefront": "steam",
                 "fm_build": "27.2.0.2531741",
-                "loader_version": PROBE_LOADER if probe_revision(version) else "6.0.0-be.793",
+                "loader_version": loader_version
+                if loader_version is not None
+                else (PROBE_LOADER if probe_revision(version) else "6.0.0-be.793"),
             }
         ],
     }
 
 
-def write_pair(root: Path, version: str = "1.0.0") -> Path:
+def write_pair(root: Path, version: str = "1.0.0", *, loader_version: str | None = None) -> Path:
     folder = root / RESOURCE_PATH
     folder.mkdir(parents=True, exist_ok=True)
-    data, manifest = sample(version)
+    data, manifest = sample(version, loader_version=loader_version)
     (folder / DLL_NAME).write_bytes(data)
     (folder / "manifest.json").write_text(json.dumps(manifest))
     return folder

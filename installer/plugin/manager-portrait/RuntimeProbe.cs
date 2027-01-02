@@ -15,10 +15,9 @@ internal sealed class ProbeFault : Exception
 
 internal static class RuntimeProbe
 {
-    internal const string LoaderSha = "bd556379b6ad83f5fdc57b768776c1138bad45eef491d18f832806d5f1ffecae";
-
     internal static bool IsSupportedPlatform(bool windowsX64, string loaderIdentity, string loaderDigest) =>
-        windowsX64 && loaderIdentity == RuntimeContract.LoaderIdentity && loaderDigest == LoaderSha;
+        windowsX64 && !string.IsNullOrWhiteSpace(loaderIdentity)
+        && Regex.IsMatch(loaderDigest ?? "", @"\A[0-9a-fA-F]{64}\z");
 
     internal static string MetadataPath(string root) =>
         Path.Combine(root, "fm_Data", "il2cpp_data", "Metadata", "global-metadata.dat");
@@ -137,17 +136,56 @@ internal static class RuntimeProbe
     internal static string ValidateInterop(string root, string loaderRoot, string gameData, string processName,
         Assembly loader)
     {
-        const BindingFlags members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
-        Type manager = loader.GetType("BepInEx.Unity.IL2CPP.Il2CppInteropManager", throwOnError: true);
-        string ReadPath(string name) => (string)manager.GetProperty(name, members).GetValue(null);
-        object metadataSetting = manager.GetField("GlobalMetadataPath", members).GetValue(null);
-        string configuredMetadata = (string)metadataSetting.GetType().GetProperty("Value").GetValue(metadataSetting);
-        configuredMetadata = Path.Combine(root, configuredMetadata.Replace("{BepInEx}", loaderRoot)
-            .Replace("{GameDataPath}", gameData).Replace("{ProcessName}", processName));
+        try
+        {
+            const BindingFlags members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+            Type manager = loader.GetType("BepInEx.Unity.IL2CPP.Il2CppInteropManager");
+            if (manager == null)
+                throw new ProbeFault("hook.interop");
 
-        return ValidateInteropFiles(root, ReadPath("GameAssemblyPath"), configuredMetadata,
-            ReadPath("IL2CPPInteropAssemblyPath"), ReadPath("HashPath"), () =>
-                (string)manager.GetMethod("ComputeHash", members, null, Type.EmptyTypes, null).Invoke(null, null));
+            string ReadPath(string name) => ReadInteropString(manager.GetProperty(name, members), null);
+            FieldInfo metadataField = manager.GetField("GlobalMetadataPath", members);
+            object metadataSetting = metadataField?.GetValue(null);
+            if (metadataSetting == null)
+                throw new ProbeFault("hook.interop");
+            string configuredMetadata = ReadInteropString(metadataField.FieldType.GetProperty("Value",
+                BindingFlags.Public | BindingFlags.Instance), metadataSetting);
+            configuredMetadata = Path.Combine(root, configuredMetadata.Replace("{BepInEx}", loaderRoot)
+                .Replace("{GameDataPath}", gameData).Replace("{ProcessName}", processName));
+
+            MethodInfo computeHash = manager.GetMethod("ComputeHash", members, null, Type.EmptyTypes, null);
+            if (computeHash == null || computeHash.IsGenericMethod || computeHash.ReturnType != typeof(string)
+                || (computeHash.CallingConvention & CallingConventions.VarArgs) != 0)
+                throw new ProbeFault("hook.interop");
+
+            return ValidateInteropFiles(root, ReadPath("GameAssemblyPath"), configuredMetadata,
+                ReadPath("IL2CPPInteropAssemblyPath"), ReadPath("HashPath"), () =>
+                {
+                    string checksum = (string)computeHash.Invoke(null, null);
+                    if (string.IsNullOrWhiteSpace(checksum))
+                        throw new ProbeFault("hook.interop");
+                    return checksum;
+                });
+        }
+        catch (Exception error) when (error is not ProbeFault && !IsFileContention(error))
+        {
+            // Reflection failures, including ambiguous members and throwing getters, are
+            // loader incompatibilities. Sharing violations remain retryable preflight I/O.
+            throw new ProbeFault("hook.interop", error);
+        }
+    }
+
+    private static string ReadInteropString(PropertyInfo property, object instance)
+    {
+        MethodInfo getter = property?.GetGetMethod(nonPublic: true);
+        if (getter == null || property.PropertyType != typeof(string) || property.GetIndexParameters().Length != 0
+            || getter.IsStatic != (instance == null))
+            throw new ProbeFault("hook.interop");
+
+        string value = (string)getter.Invoke(instance, null);
+        if (string.IsNullOrWhiteSpace(value))
+            throw new ProbeFault("hook.interop");
+        return value;
     }
 
     internal static string ValidateInteropFiles(string root, string gamePath, string metadataPath,
