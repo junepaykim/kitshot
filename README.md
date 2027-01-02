@@ -421,9 +421,9 @@ KITSHOT_TEST_GPU=1 uv run --no-sync pytest tests/opt_in/test_gpu_square.py
 <details>
 <summary>Optional FM27 manager portrait plugin</summary>
 
-Kitshot bundles version 1.1.0 for offline installation from Settings. You supply BepInEx IL2CPP and choose whether to install the plugin. Automatic plugin updates require separate opt-in.
+Kitshot bundles version 1.2.0 for offline installation from Settings on Windows x64 Steam FM27. You supply BepInEx 6 IL2CPP and choose whether to install the plugin. Any loader that Kitshot detects as ready is eligible, including bleeding-edge and stable builds. Automatic plugin updates require separate opt-in.
 
-The plugin checks the local Steam FM27 build, loader, interop and portrait binding before applying a local picture. The [build and QA notes](installer/plugin/manager-portrait/README.md) describe the tested environments and remaining in-game checks.
+The plugin checks the local FM27 build, loader, interop and portrait binding before applying a local picture. If a compatibility check fails, the plugin falls back to vanilla FM27 portraits and quarantines that exact game, loader and plugin combination until it changes or you request a recheck. Automatic rollback also requires a compatible backup. Version 1.1.x requires its original pinned BepInEx build. The [build and QA notes](installer/plugin/manager-portrait/README.md) describe the tested environments and remaining in-game checks.
 
 </details>
 
