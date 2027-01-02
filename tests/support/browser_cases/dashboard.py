@@ -41,6 +41,8 @@ def dashboard_work(session, *, lang):
     expect(page.locator("html")).to_have_attribute("lang", lang)
     now, queue, stages = (page.locator(f"#{key}") for key in ("now", "queue", "stages"))
     recent, facts = page.locator("#recent"), page.locator("#facts")
+    expect(queue.locator('h2 a[href="/queue"]')).to_be_visible()
+    expect(page.locator(".side [data-side-text]")).to_have_attribute("href", "/queue")
     summary = queue.locator("summary")
     expect(page.locator("#setup")).to_be_visible()
     expect(page.locator("#setup-summary")).to_have_count(0)

@@ -15,6 +15,7 @@ from typing import Any
 
 from kitshot.core.classify import Why
 from kitshot.core.cutoffs import Met, share_text
+from kitshot.core.estimate import QueueEstimate
 from kitshot.core.problems import UNKNOWN, diagnose, problem_values
 from kitshot.i18n import Translator
 from kitshot.pipeline.manual import (
@@ -27,6 +28,29 @@ from kitshot.pipeline.manual import (
 )
 from kitshot.pipeline.reclassification import GROUP_COUNT_KEYS, ChangeReport
 from kitshot.runtime.contracts import PollerStatus, WorkerStatus
+
+WAITING_FOR_FM = frozenset({"fm_running", "fm_unknown"})
+
+
+def generate_now_offer(worker: WorkerStatus | None, estimate: QueueEstimate | None) -> str | None:
+    """Why Generate now would change something, which its button's tip says (Phase 17e):
+    "fm" while the worker waits for FM27 to close, "held" while pictures wait in groups not
+    drawn automatically, "both"; None when it would do nothing, so the button is not shown."""
+    if worker is None or worker.gpu_fault or worker.generate_now:
+        return None
+    fm = worker.reason in WAITING_FOR_FM
+    held = bool(estimate and estimate.held)
+    if fm and held:
+        return "both"
+    return "fm" if fm else "held" if held else None
+
+
+def skip_offer(worker: WorkerStatus | None, estimate: QueueEstimate | None) -> bool:
+    """Whether Skip is shown (Phase 17m, D8): while a picture is being drawn and the worker
+    would draw another one after it; otherwise the skipped picture would come straight back."""
+    if worker is None or worker.current is None or worker.state != "running" or not estimate:
+        return False
+    return (estimate.queued if worker.generate_now else estimate.will_draw) > 0
 
 
 def manual_summary(result: ActionResult, t: Translator) -> str:
@@ -436,6 +460,7 @@ JOB_REASONS = (
     (re.compile(r"requested: new face"), "new_face"),
     (re.compile(r"requested: new picture"), "new_picture"),
     (re.compile(r"requested: retry"), "retry"),
+    (re.compile(r"requested: prioritize"), "prioritize"),
     (re.compile(r"requested: generate as (?P<group>[A-Ca-c])"), "generate"),
 )
 """The reasons the planner and manual requests store with a job (core.planner,

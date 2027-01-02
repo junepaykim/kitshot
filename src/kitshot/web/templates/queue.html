@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_page.html" import page_head %}
+{% from "_queue_body.html" import quick_results with context %}
+{% block title %}{{ t("nav.queue") }}{% endblock %}
+{% block head %}{{ page_head(t("nav.queue")) }}{% endblock %}
+{% block content %}
+{% if career %}
+<section class="card" id="queue-quick">
+  <h2>{{ t("queue.quick_title") }}</h2>
+  <form method="get" action="/queue" class="queue-search" id="queue-search">
+    {% for name, value in f.params().items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <input type="search" name="quick" value="{{ quick }}" placeholder="{{ tr('queue.quick_placeholder') }}" aria-label="{{ tr('queue.quick_placeholder') }}" maxlength="100" required>
+    <select name="quick_group" aria-label="{{ tr('col.group') }}">
+      {% for g in ("a", "b", "c") %}<option value="{{ g }}"{{ " selected" if quick_group == g }}>{{ t("group." ~ g) }}</option>{% endfor %}
+    </select>
+    <button type="submit">{{ t("queue.search") }}</button>
+  </form>
+  <div id="queue-search-results" aria-live="polite">{{ quick_results() }}</div>
+</section>
+{% endif %}
+<div id="queue-view" data-refresh="/queue/part{{ '?' ~ f.query() if f.query() }}" data-topic="queue" data-rev="{{ rev }}">
+  {% include "_queue_body.html" %}
+</div>
+{% endblock %}

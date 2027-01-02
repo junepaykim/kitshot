@@ -11,6 +11,7 @@
 <script src="/static/app-live.js?v={{ static_version }}" defer></script>
 <script src="/static/app-ui.js?v={{ static_version }}" defer></script>
 <script src="/static/app-report.js?v={{ static_version }}" defer></script>
+{% if page_template == "queue.html" %}<script src="/static/app-queue.js?v={{ static_version }}" defer></script>{% endif %}
 {% if page_template == "gallery.html" %}<script src="/static/app-gallery.js?v={{ static_version }}" defer></script>{% endif %}
 <script src="/static/app-lightbox.js?v={{ static_version }}" defer></script>
 <script src="/static/app-forms.js?v={{ static_version }}" defer></script>
@@ -35,6 +36,7 @@
     <a href="/manager" class="{{ 'on' if path.startswith('/manager') }}" title="{{ t('nav.manager') }}">{{ icon("manager") }}<span class="label">{{ t("nav.manager") }}</span></a>
     <a href="/gallery" class="{{ 'on' if path == '/gallery' }}" title="{{ t('nav.gallery') }}">{{ icon("pictures") }}<span class="label">{{ t("nav.gallery") }}</span></a>
     <a href="/players" class="{{ 'on' if path.startswith('/players') }}" title="{{ t('nav.players') }}">{{ icon("players") }}<span class="label">{{ t("nav.players") }}</span></a>
+    <a href="/queue" class="{{ 'on' if path == '/queue' }}" title="{{ t('nav.queue') }}">{{ icon("queue") }}<span class="label">{{ t("nav.queue") }}</span></a>
     <a href="/review" class="{{ 'on' if path == '/review' }}" title="{{ t('nav.review') }}">{{ icon("review") }}<span class="label">{{ t("nav.review") }}</span>{% if side.review %}<span class="count badge badge-count">{{ side.review|num }}</span>{% endif %}</a>
     <span class="nav-sep" aria-hidden="true"></span>
     <a href="/log" class="{{ 'on' if path == '/log' }}" title="{{ t('nav.log') }}">{{ icon("log") }}<span class="label">{{ t("nav.log") }}</span><span class="dot-warn" data-sync-warn role="img" title="{{ tr('side.sync_warn') }}" aria-label="{{ tr('side.sync_warn') }}"{{ " hidden" if not side.sync_warn }}></span></a>
@@ -50,7 +52,7 @@
       {% if side.state %}
       <div class="side-state">
         <span class="dot-state state-{{ side.state }}" aria-hidden="true"></span>
-        <span class="side-state-text" data-side-text>{{ side_text }}</span>
+        <a href="/queue" class="side-state-text" data-side-text>{{ side_text }}</a>
         <form method="post" action="/worker/pause" data-side-pause{{ " hidden" if side.paused or side.fault }}><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ here }}"><button class="side-act" title="{{ tr('dash.worker.pause') }}" aria-label="{{ tr('dash.worker.pause') }}">{{ icon("pause") }}</button></form>
         <form method="post" action="/worker/resume" data-side-resume{{ " hidden" if not side.paused or side.fault }}><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ here }}"><button class="side-act" title="{{ tr('dash.worker.resume') }}" aria-label="{{ tr('dash.worker.resume') }}">{{ icon("play") }}</button></form>
       </div>

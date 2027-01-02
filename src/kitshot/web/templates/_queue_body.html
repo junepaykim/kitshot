@@ -1,0 +1,133 @@
+{% from "_pager.html" import pager with context %}
+{% macro quick_results() %}
+{% if quick %}
+{% if quick_rows %}
+<ul class="queue-search-results">
+  {% for p in quick_rows %}
+  <li data-quick-uid="{{ p.unique_id }}">
+    <div><a href="/players/{{ p.unique_id }}">{{ p.name }}</a> <span class="muted small">{{ p.club or t("common.free_agent") }} · {{ p.unique_id }}</span>
+      {% if p.image_group %}<span class="tag">{{ grp(p.image_group) }} {{ t("queue.portrait") }}</span>{% elif p.photo_game or p.photo_facepack %}<span class="tag">{{ t("queue.existing_photo") }}</span>{% endif %}
+    </div>
+    {% if p.action in ("generate", "redraw", "prioritize") %}
+    <form method="post" action="/queue/action" data-queue-action data-quick-action data-search="{{ quick }}">
+      {% include "_player_action_fields.html" %}
+      <input type="hidden" name="uid" value="{{ p.unique_id }}">
+      <input type="hidden" name="group" value="{{ quick_group }}">
+      {% if p.job_id %}<input type="hidden" name="job" value="{{ p.job_id }}">{% endif %}
+      <input type="hidden" name="next" value="/queue?{{ f.query() ~ '&' if f.query() }}quick={{ quick|urlencode }}&amp;quick_group={{ quick_group }}">
+      <button class="small" name="action" value="{{ p.action }}">{{ t("queue." ~ p.action) }}</button>
+    </form>
+    {% elif p.action == "queued" %}
+    <button disabled>{{ t("queue.queued") }} {{ grp(p.job_group) }}</button>
+    {% else %}
+    <button disabled title="{{ tr("manual.refusal." ~ p.refusal) }}">{{ t("manual.refusal." ~ p.refusal) }}</button>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}<p class="muted">{{ t("queue.no_matches") }}</p>{% endif %}
+{% endif %}
+{% endmacro %}
+{% if search_only %}
+<span hidden data-career="{{ career.id if career else '' }}"></span>{{ quick_results() }}
+{% else %}
+<span hidden data-career="{{ career.id if career else '' }}"></span>
+{% if career %}
+<section class="card queue-worker" id="queue-worker">
+  <div>
+    {% if worker and worker.current and worker.state == "running" %}
+      {% set who %}<a href="/players/{{ worker.current.unique_id }}">{{ worker.current.name }}</a>{% endset %}
+      <strong>{{ t(drawing_key(worker.current.display_kind), name=who, kind=tr("kind." ~ worker.current.display_kind), group=tr("group." ~ worker.current.group)) }}</strong>
+      <span class="muted small" data-since="{{ worker.since or '' }}"><span data-elapsed>{{ clock(elapsed) }}</span></span>
+    {% else %}
+      <strong>{{ worker_text or t("queue.worker_absent") }}</strong>
+    {% endif %}
+  </div>
+  <div class="queue-worker-actions">
+    {% if skip %}
+    <form method="post" action="/worker/skip" data-queue-action>
+      {% include "_player_action_fields.html" %}
+      <input type="hidden" name="next" value="{{ queue_url }}">
+      <input type="hidden" name="job" value="{{ worker.current.id }}">
+      <input type="hidden" name="revision" value="{{ worker.current.revision }}">
+      <button title="{{ tr('dash.worker.skip_title', name=worker.current.name) }}">{{ t("dash.worker.skip") }}</button>
+    </form>
+    {% elif generate_now %}
+    <form method="post" action="/worker/generate-now" data-queue-action>
+      {% include "_player_action_fields.html" %}
+      <input type="hidden" name="next" value="{{ queue_url }}">
+      <button class="primary" title="{{ tr('dash.worker.generate_now_why.' ~ generate_now, count=estimate.held) }}">{{ t("dash.worker.generate_now") }}</button>
+    </form>
+    {% endif %}
+    <strong>{{ t("dash.queue.left", count=estimate.queued) }}</strong>
+    {% if estimate.queued %}
+    {% set left = estimate.seconds() if estimate.will_draw else estimate.seconds(held=True) %}
+    <span class="muted small">{{ t("dash.queue.eta_unknown") if left is none else t("dash.queue.eta_auto" if estimate.held and estimate.will_draw else ("dash.queue.eta_held" if estimate.held else "dash.queue.eta"), time=dur(left)) }}</span>
+    {% endif %}
+  </div>
+</section>
+<section class="card" id="queue-table">
+  <div class="queue-tabs" aria-label="{{ tr('nav.queue') }}">
+    {% for scope in ("all", "manual", "auto") %}
+    <a class="button{{ ' primary' if f.scope == scope }}" href="/queue{{ '?' ~ f.query(scope=scope, page=1) if f.query(scope=scope, page=1) }}"{{ ' aria-current=page' if f.scope == scope }}>{{ t("queue.scope." ~ scope) }} <span>{{ counts["total" if scope == "all" else scope]|num }}</span></a>
+    {% endfor %}
+  </div>
+  <form method="get" action="/queue" class="queue-search" data-autosubmit>
+    <input type="hidden" name="scope" value="{{ f.scope }}">
+    <input type="search" name="q" value="{{ f.q }}" placeholder="{{ tr('queue.filter_placeholder') }}" aria-label="{{ tr('queue.filter_placeholder') }}">
+    <select name="group" aria-label="{{ tr('col.group') }}">
+      {% for g in ("any", "a", "b", "c") %}<option value="{{ g }}"{{ " selected" if f.group == g }}>{{ t("players.group." ~ g) }}{% if g != "any" %} ({{ counts[g]|num }}){% endif %}</option>{% endfor %}
+    </select>
+    <button>{{ t("queue.search") }}</button>
+  </form>
+  {% if settings.display.hide_abilities %}<p class="muted small">{{ t("queue.hidden_order") }}</p>{% endif %}
+  <div class="queue-bulk">
+    <form id="queue-bulk" method="post" action="/queue/action" data-queue-action>
+      {% include "_player_action_fields.html" %}
+      <input type="hidden" name="next" value="{{ queue_url }}">
+      <button name="action" value="cancel">{{ t("dash.queue.cancel") }}</button>
+      <select name="group" aria-label="{{ tr('col.group') }}">{% for g in ("a", "b", "c") %}<option value="{{ g }}"{{ " selected" if g == "b" }}>{{ t("group." ~ g) }}</option>{% endfor %}</select>
+      <button name="action" value="group">{{ t("queue.change_group") }}</button>
+    </form>
+    <span class="small muted" data-queue-selected role="status"></span>
+    {% if pages > 1 %}{{ pager(f, pages, "/queue", "queue-jump") }}{% endif %}
+  </div>
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="list queue-list">
+      <thead><tr><th><input type="checkbox" data-queue-all hidden aria-label="{{ tr('gallery.select_all') }}"></th><th>{{ t("col.player") }}</th><th>{{ t("col.club") }}</th><th>{{ t("col.job") }}</th><th>{{ t("col.group") }}</th><th>{{ t("queue.actions") }}</th></tr></thead>
+      <tbody>
+        {% for j in rows %}
+        <tr data-queue-uid="{{ j.unique_id }}" class="{{ 'running' if j.status == 'running' }}">
+          <td>{% if j.manual and j.status == "queued" %}<input type="checkbox" form="queue-bulk" name="uid" value="{{ j.unique_id }}" aria-label="{{ j.name }}"><input type="hidden" form="queue-bulk" name="expected.{{ j.unique_id }}" value="{{ j.id }}:{{ j.revision }}">{% endif %}</td>
+          <td><a href="/players/{{ j.unique_id }}">{{ j.name }}</a><small class="muted queue-uid">{{ j.unique_id }}</small></td>
+          <td>{{ j.club or t("common.free_agent") }}</td>
+          <td>{{ t("kind." ~ j.display_kind) }}{% if j.status == "running" %} <span class="st run">{{ t("status.drawing") }}</span>{% elif j.skipped %} <span class="tag">{{ t("dash.queue.skipped") }}</span>{% endif %}</td>
+          <td>{{ grp(j.group_name) }}</td>
+          <td>{% if j.status == "queued" %}
+          <form method="post" action="/queue/action" data-queue-action class="queue-row-actions">
+            {% include "_player_action_fields.html" %}
+            <input type="hidden" name="next" value="{{ queue_url }}">
+            <input type="hidden" name="uid" value="{{ j.unique_id }}">
+            <input type="hidden" name="job" value="{{ j.id }}">
+            <input type="hidden" name="revision" value="{{ j.revision }}">
+            {% if j.manual %}
+            <button name="action" value="front">{{ t("queue.front") }}</button>
+            <button name="action" value="cancel">{{ t("dash.queue.cancel") }}</button>
+            <select name="group" aria-label="{{ tr('col.group') }}">{% for g in ("a", "b", "c") %}<option value="{{ g }}"{{ " selected" if j.group_name == g }}>{{ t("group." ~ g) }}</option>{% endfor %}</select>
+            <button name="action" value="group">{{ t("queue.change_group") }}</button>
+            {% else %}
+            <button name="action" value="prioritize">{{ t("queue.prioritize") }}</button>
+            <button name="action" value="never">{{ t("queue.never") }}</button>
+            {% endif %}
+          </form>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="muted">{{ t("queue.no_matches") if f.active else t("dash.queue.empty") }}</p>{% endif %}
+  {% if pages > 1 %}<div class="pager-foot">{{ pager(f, pages, "/queue", "queue-jump-bottom") }}</div>{% endif %}
+</section>
+{% else %}<p class="muted" id="queue-empty">{{ t("msg.no_career") }}</p>{% endif %}
+{% endif %}

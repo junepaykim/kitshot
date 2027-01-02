@@ -129,6 +129,7 @@ def test_the_queue_is_how_many_are_left_and_when_it_is_done(drawn: TestClient) -
         r'<span><span class="grp grp-b" data-tip="[^"]+">Standard</span> 3</span>', status
     )
     assert '<details id="queue-list">' in status and "Kid 3" in status
+    assert 'href="/queue">View all' in status
     korean = drawn.get("/status", headers=KOREAN_WINDOWS).text
     assert "남은 그림 3장" in korean and "약 21초 예상" in korean
 

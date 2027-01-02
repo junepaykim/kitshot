@@ -26,6 +26,7 @@ PAGES = (
     "/manager",
     "/gallery",
     "/players",
+    "/queue",
     "/review",
     "/log",
     "/settings",
@@ -105,9 +106,12 @@ def test_the_card_says_the_state_and_how_many_are_left(
     left = queued(db_path)
     assert left > 0
     part = card(client.get("/").text)
-    assert f'<span class="side-state-text" data-side-text>Starting · {left:,} left</span>' in part
+    assert (
+        f'<a href="/queue" class="side-state-text" data-side-text>Starting · {left:,} left</a>'
+        in part
+    )
     korean = card(client.get("/", headers=KOREAN_WINDOWS).text)
-    assert f"data-side-text>시작 중 · {left:,}장 남음</span>" in korean
+    assert f"data-side-text>시작 중 · {left:,}장 남음</a>" in korean
 
 
 def test_pause_and_resume_from_the_card_come_back_to_the_page(
@@ -153,7 +157,7 @@ def test_without_a_worker_or_a_career(config_file: Path, tmp_path: Path) -> None
 def test_two_menu_groups(setup: tuple[TestClient, WorkerService]) -> None:
     client, _ = setup
     nav = side(client.get("/").text)
-    links = re.findall(r'<a href="(/[a-z]*)"|<span class="(nav-sep)"', nav)
+    links = re.findall(r'<a href="(/[a-z]*)"|<span class="(nav-sep)"', nav.split("</nav>")[0])
     order = [href or sep for href, sep in links]
     assert order == [
         "/",
@@ -161,6 +165,7 @@ def test_two_menu_groups(setup: tuple[TestClient, WorkerService]) -> None:
         "/manager",
         "/gallery",
         "/players",
+        "/queue",
         "/review",
         "nav-sep",
         "/log",
