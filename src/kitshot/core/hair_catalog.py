@@ -151,6 +151,9 @@ _WOMAN_BRAID_WEIGHT = 7
 """A woman's braid-family weight on a finer scale, so French braid at CUT_WEIGHT gets about
 a third of an even share (2/37 against 1/6; FEAT-022). The family's own weight still comes
 from CUT_WEIGHT, so braids as a whole keep their share."""
+_SWEPT_BACK_WEIGHT = 5
+"""A finer scale for the swept-back family so pompadour at CUT_WEIGHT gets half of its old
+even share (2/12 against 1/3) for both sexes without changing the family's overall share."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +279,8 @@ BASE_CUTS = {
         "swept back",
         "hair slicked back, short hair",
         "hair smoothed back off the forehead",
+        woman_weight=_SWEPT_BACK_WEIGHT,
+        man_weight=_SWEPT_BACK_WEIGHT,
     ),
     "quiff": _cut(
         "swept back",
@@ -284,6 +289,8 @@ BASE_CUTS = {
         "swept back",
         "quiff",
         "a raised front swept away from the forehead",
+        woman_weight=_SWEPT_BACK_WEIGHT,
+        man_weight=_SWEPT_BACK_WEIGHT,
     ),
     "pompadour": _cut(
         "swept back",
@@ -292,6 +299,8 @@ BASE_CUTS = {
         "swept back",
         "pompadour",
         "a high, rounded crest swept back from the brow",
+        woman_weight=CUT_WEIGHT,  # half of its old share (user, 2026-12-30)
+        man_weight=CUT_WEIGHT,
     ),
     "side part": _cut(
         "parted cut",
@@ -595,6 +604,11 @@ ILLUSTRATION_CUTS = {"afro": "very short"}
 """Cuts an illustration model draws as another (FEAT-016); the sheet keeps its own."""
 ILLUSTRATION_WOMAN_CUTS = {**ILLUSTRATION_CUTS, "buzz": "very short", "crew": "pixie"}
 """An illustrated woman also gets no buzz (FEAT-016) or crew cut (FEAT-022)."""
+ILLUSTRATION_POMPADOUR_KEPT = 2
+"""An illustrated pompadour is kept on one sheet in this many (user, 2026-12-30);
+combined with its halved sampling share, new sheets draw it at a quarter of the old rate."""
+ILLUSTRATION_POMPADOUR_FALLBACK = "slicked back"
+"""Cut drawn on an illustration model when a sheet's pompadour is not kept."""
 
 
 def legacy_hair_style(base_cut: str, *, male: bool, texture: str | None = None) -> str:

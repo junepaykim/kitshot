@@ -48,6 +48,7 @@ _SRC_ROOT = _REPO_ROOT / "src"
 if str(_SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(_SRC_ROOT))
 
+from kitshot.core.hair_catalog import BASE_CUTS, CUT_WEIGHT, DEFAULT_TEXTURES, NATURAL_TEXTURES
 from kitshot.core.kit_values import (
     RGB,
     SHIRT_STYLES,
@@ -62,6 +63,7 @@ from kitshot.core.kit_values import (
 from kitshot.core.man_prompt import (
     clothes_sentence,
 )
+from kitshot.core.man_traits import LOOKS as MAN_LOOKS
 from kitshot.core.man_traits import ManSheet, sample_man_sheet
 from kitshot.core.prompt import Prompt, Wear
 from kitshot.core.records import AGENT_ROLES
@@ -1453,6 +1455,28 @@ class PreparedItem:
     audit_issues: tuple[str, ...]
 
 
+def _replay_swept_back_cut[S: CharacterSheet | ManSheet](subject: S, *, male: bool) -> S:
+    """Replay the audited even swept-back cut weights before the 2026-12-30 pompadour tuning."""
+    appearance = subject.appearance
+    if appearance is None or BASE_CUTS[appearance.base_cut].family != "swept back":
+        return subject
+    mode = appearance.palette_mode
+    if male and mode != "free":
+        affinity = sum(MAN_LOOKS[subject.look].texture.values())
+    else:
+        affinity = sum(3 if t in NATURAL_TEXTURES else 1 for t in DEFAULT_TEXTURES)
+    weight = affinity * CUT_WEIGHT
+    cuts = {name: Option("", weight) for name in ("slicked back", "quiff", "pompadour")}
+    base_cut = pick(
+        cuts, "hair structure", subject.base_seed, mode, "man" if male else "woman", "cut"
+    )
+    if base_cut == appearance.base_cut:
+        return subject
+    return dataclasses.replace(
+        subject, appearance=dataclasses.replace(appearance, base_cut=base_cut)
+    )
+
+
 def _build_sheets(case: StudyCase) -> tuple[CharacterSheet, ManSheet | None]:
     sheet = sample_sheet(
         STUDY_CAREER,
@@ -1497,6 +1521,9 @@ def _build_sheets(case: StudyCase) -> tuple[CharacterSheet, ManSheet | None]:
                 eye_secondary=eyes.eye_secondary,
             ),
         )
+    sheet = _replay_swept_back_cut(sheet, male=False)
+    if man is not None:
+        man = _replay_swept_back_cut(man, male=True)
     return sheet, man
 
 

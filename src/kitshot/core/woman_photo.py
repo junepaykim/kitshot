@@ -148,7 +148,7 @@ def _face(
         else:
             skin = f"She has {SKIN[sheet.skin]} skin."
         colour, cut = hair_sentence_parts(
-            drawn_appearance(appearance, photo=photo, male=False),
+            drawn_appearance(appearance, photo=photo, male=False, base_seed=sheet.base_seed),
             pronoun="she",
             photo=photo,
             banned=banned,

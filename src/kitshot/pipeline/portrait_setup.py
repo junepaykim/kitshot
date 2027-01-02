@@ -277,7 +277,9 @@ class _PreparedPortrait:
         grounded = grounded_features(photo=model.photo, male=male, mode=mode)
         shape = effective_eye_shape(identity.eye_shape, subject.base_seed, self.my_club)
         grey = grey_hair_override(subject, job.age) if male else None
-        hair, hair_changes = _rendered_hair(identity, model, grounded, banned, grey, male=male)
+        hair, hair_changes = _rendered_hair(
+            identity, model, grounded, banned, grey, male=male, base_seed=subject.base_seed
+        )
         eyes, eye_changes = _rendered_eyes(identity, model, grounded, shape)
         expression = EXPRESSION_V2[identity.expression]
         effective.update(
@@ -391,13 +393,14 @@ def _rendered_hair(
     grey: str | None,
     *,
     male: bool,
+    base_seed: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     tags = model.dialect == "tags"
     colour = hair_colour_words(identity, tags=tags, photo=model.photo, colour=grey)
     axes = ("base_cut", "texture", "fringe", "hair_detail")
     requested = hair_structure_words(identity, tags=tags, photo=False)
     applied = hair_structure_words(
-        drawn_appearance(identity, photo=model.photo, male=male),
+        drawn_appearance(identity, photo=model.photo, male=male, base_seed=base_seed),
         tags=tags,
         photo=model.photo,
         grounded=grounded,

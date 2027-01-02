@@ -17,10 +17,12 @@ from kitshot.core.face_structure import (
     structure_tables,
     structure_tags,
 )
+from kitshot.core.hair_catalog import BASE_CUTS
 from kitshot.core.job_records import Career, Job
 from kitshot.core.kit_values import ClubKits, GameShirt, Kit, KitTable, game_kits
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.manager_studio import StudioSettings
+from kitshot.core.prompt import drawn_appearance
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.core.shoot import (
@@ -1238,3 +1240,62 @@ def test_classic_prompt_gate(conn, settings, tmp_path, model, ready, role, mode)
         mode,
         None,
     )
+
+
+@pytest.mark.parametrize("gender", ["woman", "man"])
+def test_render_context_records_animagine_pompadour_substitution(conn, settings, tmp_path, gender):
+    male = gender == "man"
+    woman = sample_sheet("club", 7, 1, palette_mode="faithful")
+    man = sample_man_sheet("club", 7, 1, palette_mode="faithful", nation=5)
+    base = man if male else woman
+    identity = replace(
+        base.appearance,
+        base_cut="pompadour",
+        texture="straight",
+        fringe="forehead",
+        hair_detail="none",
+    )
+    kept_seed = next(
+        s
+        for s in range(100)
+        if drawn_appearance(identity, photo=False, male=male, base_seed=s).base_cut == "pompadour"
+    )
+    replaced_seed = next(
+        s
+        for s in range(100)
+        if drawn_appearance(identity, photo=False, male=male, base_seed=s).base_cut
+        == "slicked back"
+    )
+    images = ImageStore(conn, tmp_path, CAREER)
+    job = replace(JOB, staff=False, staff_job=None, age=25)
+    anime_settings = replace(settings, style=replace(settings.style, model="animagine"))
+    for seed, kept in ((kept_seed, True), (replaced_seed, False)):
+        sheet_w = replace(woman, base_seed=seed, appearance=identity) if not male else woman
+        sheet_m = replace(man, base_seed=seed, appearance=identity) if male else None
+        prepared = prepare_portrait(
+            anime_settings, KITS, CAREER, images, job, sheet_w, sheet_m, gender
+        )
+        record = prepared.render_context(anime_settings, job)
+        assert record["appearance"]["base_cut"] == "pompadour"
+        if kept:
+            assert "pompadour" in prepared.prompt.positive
+            assert "base_cut" not in record["substitutions"]
+        else:
+            assert "pompadour" not in prepared.prompt.positive
+            assert "hair slicked back, short hair" in prepared.prompt.positive
+            assert (
+                record["effective"]["hair_structure"]["base_cut"] == "hair slicked back, short hair"
+            )
+            assert record["substitutions"]["base_cut"] == "hair slicked back, short hair"
+
+    # Photo models keep the sheet's pompadour even on a seed that Animagine substitutes.
+    sheet_w = replace(woman, base_seed=replaced_seed, appearance=identity) if not male else woman
+    sheet_m = replace(man, base_seed=replaced_seed, appearance=identity) if male else None
+    for model in ("realvis", "zimage_turbo"):
+        photo_settings = replace(settings, style=replace(settings.style, model=model))
+        prepared = prepare_portrait(
+            photo_settings, KITS, CAREER, images, job, sheet_w, sheet_m, gender
+        )
+        record = prepared.render_context(photo_settings, job)
+        assert BASE_CUTS["pompadour"].words.photo in prepared.prompt.positive
+        assert "base_cut" not in record["substitutions"]

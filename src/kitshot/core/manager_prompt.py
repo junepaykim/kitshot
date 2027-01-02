@@ -213,7 +213,7 @@ def _v2_appearance(
     if identity.iris_effect == "gradient":
         features.append(eye_words["iris_effect"])
     features.extend(eye_words[axis] for axis in ("pupil_shape", "sanpaku") if axis in eye_words)
-    hair = prompt.drawn_appearance(identity, photo=photo, male=male)
+    hair = prompt.drawn_appearance(identity, photo=photo, male=male, base_seed=sheet.base_seed)
     details = [hair_catalog.BASE_CUTS[hair.base_cut].words]
     if hair.base_cut != "bald":
         ornament = prompt.effective_hair_detail(hair, banned_traits)
