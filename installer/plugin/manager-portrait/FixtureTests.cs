@@ -11,6 +11,8 @@ public static class FixtureTests
     private const int ManagerUid = 2002194642;
     private const int SaveLocalId = 2002194641;
     private const int OtherManagerUid = 2002194643;
+    private const string FixtureLoaderIdentity = "6.0.0-be.793+dbc82f05b8ea34833de5b6a723eb60dd8398e0b1";
+    private const string FixtureLoaderDigest = "bd556379b6ad83f5fdc57b768776c1138bad45eef491d18f832806d5f1ffecae";
 
     public static string Run()
     {
@@ -58,7 +60,7 @@ public static class FixtureTests
         Check(ProbeEvidence.InstallationKey(canonicalAlias) == ProbeEvidence.InstallationKey(actual));
         string key = ProbeEvidence.InstallationKey(actual);
         var identity = new ProbeIdentity(key, new string('a', 64), new string('b', 64), new string('c', 64),
-            RuntimeContract.LoaderIdentity, RuntimeProbe.LoaderSha, new string('d', 64), 0);
+            FixtureLoaderIdentity, FixtureLoaderDigest, new string('d', 64), 0);
         try
         {
             using var probe = ProbeEvidence.Open(alias, actual, identity);
@@ -131,7 +133,8 @@ public static class FixtureTests
         string bepInEx = Path.Combine(root, "BepInEx");
         string core = Path.Combine(bepInEx, "core");
         string loaderPath = Path.Combine(core, "BepInEx.Unity.IL2CPP.dll");
-        Check(ProbeEvidence.Digest(loaderPath) == RuntimeProbe.LoaderSha);
+        string loaderDigest = ProbeEvidence.Digest(loaderPath);
+        string loaderIdentity;
         string cache = Path.Combine(bepInEx, "interop");
         Assembly Resolve(object sender, ResolveEventArgs args)
         {
@@ -144,6 +147,9 @@ public static class FixtureTests
         AppDomain.CurrentDomain.AssemblyResolve += Resolve;
         try
         {
+            Assembly loader = Assembly.LoadFrom(loaderPath);
+            loaderIdentity = loader.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            Check(RuntimeProbe.IsSupportedPlatform(true, loaderIdentity, loaderDigest));
             var fm = new Fm27(name => RuntimeProbe.LoadInterop(name, cache, core), (_, _) => { });
             Check(fm.Hook.ReturnType == typeof(void));
         }
@@ -153,17 +159,24 @@ public static class FixtureTests
         }
         string version = System.Diagnostics.FileVersionInfo.GetVersionInfo(
             Path.Combine(root, "fm_Data", "Plugins", "x86_64", "game_plugin.dll")).ProductVersion;
-        return $"FM27 {version} generated interop surface passed at {root} (read-only). Loader {RuntimeContract.LoaderIdentity} digest matched.";
+        return $"FM27 {version} generated interop surface passed at {root} (read-only). Loader {loaderIdentity}, SHA-256 {loaderDigest}.";
     }
 
     private static void ProbeFingerprintAndSessionOutcomes()
     {
-        const string loader = "6.0.0-be.793+dbc82f05b8ea34833de5b6a723eb60dd8398e0b1";
-        const string digest = "bd556379b6ad83f5fdc57b768776c1138bad45eef491d18f832806d5f1ffecae";
-        Check(RuntimeProbe.IsSupportedPlatform(true, loader, digest));
-        Check(!RuntimeProbe.IsSupportedPlatform(false, loader, digest));
-        Check(!RuntimeProbe.IsSupportedPlatform(true, "6.0.0-be.793", digest));
-        Check(!RuntimeProbe.IsSupportedPlatform(true, loader, "changed"));
+        const string loader = FixtureLoaderIdentity;
+        const string digest = FixtureLoaderDigest;
+        foreach (string identity in new[] { loader, "6.0.0-be.794+new", "6.0.0-be.700", "6.0.0" })
+        {
+            Check(RuntimeProbe.IsSupportedPlatform(true, identity, digest));
+            Check(RuntimeProbe.IsSupportedPlatform(true, identity, new string('F', 64)));
+            Check(!RuntimeProbe.IsSupportedPlatform(false, identity, digest));
+        }
+        foreach (string identity in new[] { null, "", " \t" })
+            Check(!RuntimeProbe.IsSupportedPlatform(true, identity, digest));
+        foreach (string invalid in new[] { null, "", "changed", new string('g', 64),
+            new string('a', 63), new string('a', 65), digest + "\n" })
+            Check(!RuntimeProbe.IsSupportedPlatform(true, loader, invalid));
         Check(RuntimeProbe.ReadSteamField("\"appid\" \"4530370\"", "appid") == "4530370");
         Check(RuntimeProbe.ReadSteamField("\"appid\" \"4530370\" \"appid\" \"999\"", "appid") == null);
 
@@ -273,7 +286,7 @@ public static class FixtureTests
                 string game = Directory.CreateDirectory(Path.Combine(temp, "fm")).FullName;
                 string key = ProbeEvidence.InstallationKey(game);
                 var identity = new ProbeIdentity(key, new string('a', 64), new string('b', 64), new string('c', 64),
-                    RuntimeContract.LoaderIdentity, RuntimeProbe.LoaderSha, new string('d', 64), 123);
+                    FixtureLoaderIdentity, FixtureLoaderDigest, new string('d', 64), 123);
                 string folder = Directory.CreateDirectory(Path.Combine(temp, "Kitshot", "manager-portrait")).FullName;
                 string path = Path.Combine(folder, key + ".json");
                 // Substitute only the file handle. Use the real exclusive lock, writer and recovery path.
@@ -386,7 +399,7 @@ public static class FixtureTests
             File.WriteAllText(build, "fixture");
             string key = ProbeEvidence.InstallationKey(root);
             var original = new ProbeIdentity(key, new string('a', 64), new string('b', 64), new string('c', 64),
-                RuntimeContract.LoaderIdentity, RuntimeProbe.LoaderSha, new string('d', 64), RuntimeProbe.InteropStamp(root));
+                FixtureLoaderIdentity, FixtureLoaderDigest, new string('d', 64), RuntimeProbe.InteropStamp(root));
             Check(original.interop_stamp > 0);
             string result = Path.Combine(temp, "Kitshot", "manager-portrait", key + ".json");
 
@@ -640,7 +653,7 @@ public static class FixtureTests
             string app = Directory.CreateDirectory(Path.Combine(temp, "app")).FullName;
             string key = ProbeEvidence.InstallationKey(game);
             var identity = new ProbeIdentity(key, new string('a', 64), new string('b', 64), new string('c', 64),
-                RuntimeContract.LoaderIdentity, RuntimeProbe.LoaderSha, new string('d', 64), 123);
+                FixtureLoaderIdentity, FixtureLoaderDigest, new string('d', 64), 123);
             using (var probe = ProbeEvidence.Open(app, game, identity))
             {
                 try

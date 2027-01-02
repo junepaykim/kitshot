@@ -27,6 +27,7 @@ dev = [
     "httpx>=0.27",
     "pytest>=8",
     "ruff>=0.6",
+    "ty==1.5.0",
 ]
 # Image generation and the tagger (Phase 0.3 onwards). Several gigabytes with CUDA;
 # AGENTS.md rule 4. The pure modules and their tests never import these.

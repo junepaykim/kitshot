@@ -1,6 +1,7 @@
 """Editable human-manager prompt fields and the exact model input shared with the studio."""
 
 from collections.abc import Collection, Iterable
+from typing import TypedDict
 
 from kitshot.core import hair_catalog, man_prompt, man_traits, prompt, woman_photo, zimage_prompt
 from kitshot.core.face_structure import (
@@ -18,7 +19,7 @@ from kitshot.core.manager_studio import (
     fill_colours,
     normalize_prompt,
 )
-from kitshot.core.records import HUMAN_MANAGER_JOB
+from kitshot.core.records import HUMAN_MANAGER_JOB, Personality
 from kitshot.core.settings_values import IMAGE_MODELS, ImageModel, MyClubSettings, StyleSettings
 from kitshot.core.shoot import ResolvedShot
 from kitshot.core.style import kit_for_model
@@ -33,6 +34,14 @@ from kitshot.core.traits import (
 )
 from kitshot.core.wardrobe import Outfit, outfit_for
 from kitshot.core.zimage_kit import outfit_clothes_and_prop
+
+
+class _CompanionOverrides(TypedDict, total=False):
+    palette_revision: int
+    personality: Personality | None
+    personality_weight: int
+    round_eyes: float
+    banned_traits: Collection[str]
 
 
 def default_appearance(
@@ -54,7 +63,7 @@ def default_appearance(
 ) -> str:
     """Suggest an editable description of the selected face, or sample a new one in the chosen mode."""
     if gender == "man":
-        companion_inputs = {"banned_traits": banned_traits}
+        companion_inputs: _CompanionOverrides = {"banned_traits": banned_traits}
         if man is None and isinstance(sheet, CharacterSheetV2):
             # A male companion created later must replay this version's original allocation.
             nation = sheet.companion_inputs.nation
@@ -204,7 +213,7 @@ def _v2_appearance(
     if identity.iris_effect == "gradient":
         features.append(eye_words["iris_effect"])
     features.extend(eye_words[axis] for axis in ("pupil_shape", "sanpaku") if axis in eye_words)
-    hair = prompt.drawn_appearance(identity, photo=photo, male=male)
+    hair = prompt.drawn_appearance(identity, photo=photo, male=male, base_seed=sheet.base_seed)
     details = [hair_catalog.BASE_CUTS[hair.base_cut].words]
     if hair.base_cut != "bald":
         ornament = prompt.effective_hair_detail(hair, banned_traits)

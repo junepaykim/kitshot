@@ -22,6 +22,8 @@ from kitshot.core.hair_catalog import (
     HAIR_DETAILS,
     HAIR_FRINGES,
     ILLUSTRATION_CUTS,
+    ILLUSTRATION_POMPADOUR_FALLBACK,
+    ILLUSTRATION_POMPADOUR_KEPT,
     ILLUSTRATION_WOMAN_CUTS,
     LEGACY_TEXTURES,
     HairWords,
@@ -372,17 +374,29 @@ def hair_colour_words(
     return _join(*swatch.tags)
 
 
-def drawn_appearance(appearance: Appearance, *, photo: bool, male: bool) -> Appearance:
+def drawn_appearance(
+    appearance: Appearance,
+    *,
+    photo: bool,
+    male: bool,
+    base_seed: int | None = None,
+) -> Appearance:
     """The identity as the model draws it; the sheet keeps the one it was assigned.
 
     An illustration draws an afro, and a woman's buzz cut, as very short hair (FEAT-016),
-    and a woman's crew cut as a pixie (FEAT-022), keeping a texture and fringe the drawn
-    cut allows. A retired texture is drawn as its
-    replacement (hair_catalog.LEGACY_TEXTURES).
+    a woman's crew cut as a pixie (FEAT-022), and half of pompadours slicked back
+    when `base_seed` is provided, keeping a texture and fringe the drawn cut allows.
+    A retired texture is drawn as its replacement (hair_catalog.LEGACY_TEXTURES).
     """
     cut = appearance.base_cut
     if not photo:
         cut = (ILLUSTRATION_CUTS if male else ILLUSTRATION_WOMAN_CUTS).get(cut, cut)
+        if (
+            cut == "pompadour"
+            and base_seed is not None
+            and derive_seed("illustration pompadour", base_seed) % ILLUSTRATION_POMPADOUR_KEPT
+        ):
+            cut = ILLUSTRATION_POMPADOUR_FALLBACK
     texture = LEGACY_TEXTURES.get(appearance.texture, appearance.texture)
     if cut == appearance.base_cut and texture == appearance.texture:
         return appearance
@@ -667,7 +681,7 @@ def build_prompt(
     if appearance is not None:
         shape = effective_eye_shape(appearance.eye_shape, sheet.base_seed, my_club)
         hair = hair_tags(
-            drawn_appearance(appearance, photo=photo, male=False),
+            drawn_appearance(appearance, photo=photo, male=False, base_seed=sheet.base_seed),
             grounded=photo,
             banned=banned,
             photo=photo,

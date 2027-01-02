@@ -10,6 +10,7 @@ internal static class ReflectionFixtures
     public static void Run()
     {
         ReplayKnownAndNewRuntimePreflight();
+        RejectMissingOrRetypedLoaderMember();
         RejectMissingOrRetypedMember();
         RejectStaleOrAmbiguousNativeHook();
         RejectOtherInteropAssemblyOrigins();
@@ -56,6 +57,10 @@ internal static class ReflectionFixtures
                 File.SetLastWriteTimeUtc(stamp, day.AddSeconds(11));
                 Check(RuntimeProbe.IsFm27Steam(root, _ => ("Football Manager 27", version)));
                 Check(RuntimeProbe.ValidateInteropFiles(root, assembly, metadata, cache, stamp, () => checksum) == cache);
+                Check(RuntimeProbe.ValidateInterop(root, Path.Combine(root, "BepInEx"), Path.Combine(root, "fm_Data"),
+                    "fm", LoaderFixture(root, checksum, "")) == cache);
+                Reject("hook.interop", () => RuntimeProbe.ValidateInterop(root, Path.Combine(root, "BepInEx"),
+                    Path.Combine(root, "fm_Data"), "fm", LoaderFixture(root, checksum, "hash-null")));
                 Check(RuntimeProbe.InteropStamp(root) == day.AddSeconds(11).ToFileTimeUtc());
                 Reject("interop.redirected", () =>
                     RuntimeProbe.ValidateInteropFiles(root, assembly, temp, cache, stamp, () => checksum));
@@ -87,6 +92,127 @@ internal static class ReflectionFixtures
         {
             Directory.Delete(temp, recursive: true);
         }
+    }
+
+    private static void RejectMissingOrRetypedLoaderMember()
+    {
+        string temp = Directory.CreateTempSubdirectory("kitshot-loader-").FullName;
+        try
+        {
+            string root = Directory.CreateDirectory(Path.Combine(temp, "fm")).FullName;
+            string app = Directory.CreateDirectory(Path.Combine(temp, "app")).FullName;
+            string key = ProbeEvidence.InstallationKey(root);
+            string path = Path.Combine(app, "Kitshot", "manager-portrait", key + ".json");
+            var identity = new ProbeIdentity(key, new string('a', 64), new string('b', 64), new string('c', 64),
+                "6.0.0-be.794+fixture", new string('d', 64), new string('e', 64), 123);
+
+            int combination = 0;
+            foreach (string fault in new[] { "manager", "GameAssemblyPath", "IL2CPPInteropAssemblyPath", "HashPath",
+                "path-type", "path-null", "path-no-getter", "GlobalMetadataPath", "metadata-null", "Value",
+                "value-type", "value-null", "value-throws", "ComputeHash", "hash-type", "hash-parameter",
+                "hash-generic" })
+            {
+                Assembly loader = LoaderFixture(root, new string('a', 32), fault);
+                void Validate() => RuntimeProbe.ValidateInterop(root, Path.Combine(root, "BepInEx"),
+                    Path.Combine(root, "fm_Data"), "fm", loader);
+
+                Reject("hook.interop", Validate);
+                using (var probe = ProbeEvidence.Open(app, root, identity))
+                {
+                    bool restored = false;
+                    var session = new ProbeSession(probe, () => restored = true, (_, _) => { });
+                    Check(!session.Start(_ => Validate()));
+                    Check(session.Disabled && restored && probe.IsBlocked);
+                    var written = System.Text.Json.JsonSerializer.Deserialize<ProbeResult>(File.ReadAllText(path));
+                    Check(written.Matches(identity) && written.state == "incompatible" && written.stage == "hook.interop");
+                }
+                using (var restarted = ProbeEvidence.Open(app, root, identity))
+                    Check(!restarted.Prepare() && restarted.IsBlocked);
+
+                // Changing the loader digest permits a new probe after each failed combination.
+                identity = identity with { loader_sha256 = (++combination).ToString("x64") };
+                using var changed = ProbeEvidence.Open(app, root, identity);
+                Check(changed.Prepare() && !changed.IsBlocked);
+            }
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    private static Assembly LoaderFixture(string root, string checksum, string fault)
+    {
+        var loader = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("LoaderFixture"), AssemblyBuilderAccess.Run);
+        var module = loader.DefineDynamicModule("LoaderFixture");
+        if (fault == "manager")
+            return loader;
+
+        var type = module.DefineType("BepInEx.Unity.IL2CPP.Il2CppInteropManager");
+        const MethodAttributes access = MethodAttributes.Private | MethodAttributes.Static;
+        void PathProperty(string name, string value)
+        {
+            if (fault == name)
+                return;
+            Type result = fault == "path-type" ? typeof(int) : typeof(string);
+            var property = type.DefineProperty(name, PropertyAttributes.None, result, Type.EmptyTypes);
+            if (fault == "path-no-getter")
+            {
+                var setter = type.DefineMethod("set_" + name, access | MethodAttributes.SpecialName,
+                    typeof(void), new[] { result });
+                setter.GetILGenerator().Emit(OpCodes.Ret);
+                property.SetSetMethod(setter);
+                return;
+            }
+            var getter = type.DefineMethod("get_" + name, access | MethodAttributes.SpecialName, result, Type.EmptyTypes);
+            var body = getter.GetILGenerator();
+            if (result == typeof(int))
+                body.Emit(OpCodes.Ldc_I4_0);
+            else if (fault == "path-null")
+                body.Emit(OpCodes.Ldnull);
+            else
+                body.Emit(OpCodes.Ldstr, value);
+            body.Emit(OpCodes.Ret);
+            property.SetGetMethod(getter);
+        }
+
+        string cache = Path.Combine(root, "BepInEx", "interop");
+        PathProperty("GameAssemblyPath", Path.Combine(root, "GameAssembly.dll"));
+        PathProperty("IL2CPPInteropAssemblyPath", cache);
+        PathProperty("HashPath", Path.Combine(cache, "assembly-hash.txt"));
+
+        object setting = fault switch
+        {
+            "Value" => new object(),
+            "value-type" => new Lazy<int>(() => 0),
+            "value-null" => new Lazy<string>(() => null),
+            "value-throws" => new Lazy<string>(() => throw new InvalidOperationException("Altered loader getter.")),
+            _ => new Lazy<string>(() => "{GameDataPath}/il2cpp_data/Metadata/global-metadata.dat"),
+        };
+        if (fault != "GlobalMetadataPath")
+            type.DefineField("GlobalMetadataPath", setting.GetType(), FieldAttributes.Private | FieldAttributes.Static);
+
+        if (fault != "ComputeHash")
+        {
+            Type result = fault == "hash-type" ? typeof(int) : typeof(string);
+            var method = type.DefineMethod("ComputeHash", access, result,
+                fault == "hash-parameter" ? new[] { typeof(int) } : Type.EmptyTypes);
+            if (fault == "hash-generic")
+                method.DefineGenericParameters("T");
+            var body = method.GetILGenerator();
+            if (result == typeof(int))
+                body.Emit(OpCodes.Ldc_I4_0);
+            else if (fault == "hash-null")
+                body.Emit(OpCodes.Ldnull);
+            else
+                body.Emit(OpCodes.Ldstr, checksum);
+            body.Emit(OpCodes.Ret);
+        }
+
+        Type manager = type.CreateType();
+        manager.GetField("GlobalMetadataPath", BindingFlags.Static | BindingFlags.NonPublic)
+            ?.SetValue(null, fault == "metadata-null" ? null : setting);
+        return loader;
     }
 
     private static void RejectMissingOrRetypedMember()

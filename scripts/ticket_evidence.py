@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import subprocess
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -19,6 +21,7 @@ from scripts.review_inputs import (
     capture,
     delta,
     ensure_safe,
+    excluded,
     read_plain,
     require_orchestrator,
     scope_paths,
@@ -294,7 +297,16 @@ def _material(root: Path, ticket: schema.Ticket, state: dict, wave: str | None) 
         "wave": wave,
         "changes": changes,
     }
-    return {"change_hash": sha256(canonical(fingerprint)), "diff": changes}
+    tracked_files = {
+        path: {"mode": value["mode"], "sha256": value["sha256"]}
+        for path, value in sorted(now.items())
+        if not within(path, "docs")
+    }
+    return {
+        "change_hash": sha256(canonical(fingerprint)),
+        "diff": changes,
+        "tracked_files": tracked_files,
+    }
 
 
 def change_hash(root: Path, ticket_id: str, *, wave: str | None = None) -> str:
@@ -390,6 +402,7 @@ def record_checks(
             "checks": schema.checks_for(checks, acs, root),
             "dependencies": _dependency_hash(state, wave),
             "sequence": state["checks"].get(_phase_key(wave), {}).get("sequence", 0) + 1,
+            "tracked_files": material["tracked_files"],
         }
         _save(root, ticket, state)
 
@@ -452,6 +465,204 @@ def record_review(root: Path, ticket_id: str, record: ReviewRecord) -> None:
         _save(root, ticket, state)
 
 
+def _git_bytes(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
+    from scripts.worktree import _GIT_CONTEXT
+
+    env = {key: value for key, value in os.environ.items() if key not in _GIT_CONTEXT}
+    result = subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(root), *args],
+        input=stdin,
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip() or f"git {args[0]} failed"
+        raise WorkflowError(detail)
+    return result.stdout
+
+
+def _verify_commit_on_main(root: Path, commit: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        raise WorkflowError("Invalid landing commit")
+    if not (root / ".git").exists():
+        return commit
+    from scripts.worktree import _git
+
+    resolved = _git(root, "rev-parse", "--verify", f"{commit}^{{commit}}").stdout.strip()
+    if _git(root, "merge-base", "--is-ancestor", resolved, "main", check=False).returncode:
+        raise WorkflowError("The landing SHA must exist on main")
+    return resolved
+
+
+def _git_tracked_digests(
+    root: Path, commit: str, scopes: tuple[str, ...]
+) -> dict[str, dict[str, str]]:
+    tracked_scopes = [path for path in scopes if not within(path, "docs")]
+    if not tracked_scopes:
+        return {}
+    raw = _git_bytes(root, "ls-tree", "-r", "-z", commit, "--", *tracked_scopes)
+    entries: list[tuple[str, str, str]] = []
+    for record in raw.split(b"\0"):
+        if not record:
+            continue
+        meta, sep, path_bytes = record.partition(b"\t")
+        if not sep:
+            continue
+        mode, kind, oid = meta.decode("ascii").split(" ")
+        path = path_bytes.decode("utf-8")
+        if within(path, "docs") or excluded(path):
+            continue
+        if mode == "120000":
+            raise WorkflowError("Unsafe link in source scope")
+        if kind != "blob":
+            continue
+        entries.append((path, "executable" if mode == "100755" else "file", oid))
+    if not entries:
+        return {}
+    batch_in = "\n".join(oid for _, _, oid in entries).encode("ascii") + b"\n"
+    batch_out = _git_bytes(root, "cat-file", "--batch", stdin=batch_in)
+    digests: dict[str, dict[str, str]] = {}
+    pos = 0
+    for path, mode, _ in entries:
+        header_end = batch_out.index(b"\n", pos)
+        header = batch_out[pos:header_end].decode("ascii").split(" ")
+        if len(header) != 3 or header[1] != "blob":
+            raise WorkflowError("Unable to read reviewed blob from Git commit")
+        size = int(header[2])
+        start = header_end + 1
+        blob = batch_out[start : start + size]
+        pos = start + size + 1
+        digests[path] = {"mode": mode, "sha256": hashlib.sha256(blob).hexdigest()}
+    return dict(sorted(digests.items()))
+
+
+def _require_clean_tracked_scope(root: Path, scopes: tuple[str, ...]) -> None:
+    tracked_scopes = [path for path in scopes if not within(path, "docs")]
+    if not tracked_scopes:
+        return
+    raw = _git_bytes(
+        root, "status", "--porcelain", "-z", "--untracked-files=all", "--", *tracked_scopes
+    )
+    parts = raw.split(b"\0")
+    i = 0
+    while i < len(parts):
+        entry = parts[i]
+        i += 1
+        if not entry or len(entry) < 4:
+            continue
+        status = entry[:2].decode("ascii", errors="replace")
+        path = entry[3:].decode("utf-8", errors="replace")
+        paths = [path]
+        if ("R" in status or "C" in status) and i < len(parts):
+            paths.append(parts[i].decode("utf-8", errors="replace"))
+            i += 1
+        if any(not within(item, "docs") and not excluded(item) for item in paths):
+            raise WorkflowError("Scoped tracked files have uncommitted changes")
+
+
+def _verified_recorded_chain(root: Path, ticket: schema.Ticket, state: dict) -> str:
+    from scripts import review
+
+    if sha256(canonical(state["baseline"])) != state["starting_tree"]:
+        raise WorkflowError("Starting tree no longer matches its fingerprint")
+    if _original_ticket(ticket, state).content() != ticket.content():
+        raise WorkflowError("Ticket requirements changed after review")
+    for wave in [item["id"] for item in state["waves"]] + [None]:
+        phase = _phase_key(wave)
+        acs, required = _phase_requirements(ticket, state, wave)
+        check_record = state["checks"].get(phase, {})
+        raw = check_record.get("checks")
+        if check_record.get("dependencies") != _dependency_hash(state, wave) or not raw:
+            raise WorkflowError(f"Fresh integrated check evidence is required for {phase}")
+        checks = schema.checks_for(raw, acs, root)
+        if not schema.checks_pass(checks, required, acs):
+            raise WorkflowError(f"Required integrated checks or ACs did not pass for {phase}")
+        latest = next((item for item in reversed(state["reviews"]) if item["phase"] == phase), None)
+        if (
+            latest is None
+            or latest["status"] != "PASS"
+            or latest["change_hash"] != check_record.get("change_hash")
+            or latest["checks_hash"] != sha256(canonical(check_record))
+            or not _independent(state, latest["session"], earlier=latest)
+            or review.validated_response(
+                latest["response"],
+                latest["reviewer"],
+                latest["session"],
+                latest["change_hash"],
+                acs,
+            )
+            != "PASS"
+        ):
+            raise WorkflowError(f"Fresh independent PASS required for {phase}")
+    return state["checks"]["final"]["change_hash"]
+
+
+def _verified_landed_hash(
+    root: Path, ticket: schema.Ticket, state: dict, commit: str | None
+) -> str | None:
+    effective = commit or ticket.fields.get("commit", "none")
+    if not (root / ".git").exists() or effective == "none":
+        return None
+    from scripts.worktree import _git
+
+    resolved = _verify_commit_on_main(root, effective)
+    scopes = tuple(state["scope"])
+    _require_clean_tracked_scope(root, scopes)
+    sealed_hash = _verified_recorded_chain(root, ticket, state)
+    final_check = state["checks"]["final"]
+    parents = _git(root, "rev-list", "--parents", "-n", "1", resolved).stdout.strip().split()[1:]
+
+    if "tracked_files" in final_check:
+        expected = final_check["tracked_files"]
+        if not expected and ticket.status != "verify":
+            return None
+        candidates = [resolved, *parents] if len(parents) > 1 else [resolved]
+        if not any(_git_tracked_digests(root, sha, scopes) == expected for sha in candidates):
+            raise WorkflowError("Landing commit does not match reviewed tracked files")
+        return sealed_hash
+
+    if ticket.status == "verify":
+        recorded_commit = ticket.fields.get("commit", "none")
+        if recorded_commit != "none" and _verify_commit_on_main(root, recorded_commit) != resolved:
+            raise WorkflowError("Landing commit disagrees with recorded verify commit")
+        return sealed_hash
+
+    tracked_scopes = [path for path in scopes if not within(path, "docs")]
+    if tracked_scopes:
+        baseline_tracked = {
+            path: {"mode": value["mode"], "sha256": value["sha256"]}
+            for path, value in sorted(state["baseline"].items())
+            if not within(path, "docs")
+        }
+        if _git_tracked_digests(root, resolved, scopes) == baseline_tracked:
+            raise WorkflowError("Landing commit contains no scoped tracked changes")
+    main_head = _git(root, "rev-parse", "main").stdout.strip()
+    ev_mtime = _state_file(root, ticket).stat().st_mtime
+    board = board_root(root)
+    docs_drifted = any(
+        (board / path).exists() and (board / path).stat().st_mtime > ev_mtime
+        for path in scopes
+        if within(path, "docs")
+    )
+    if resolved == main_head and len(parents) <= 1 and not docs_drifted:
+        return None
+    return sealed_hash
+
+
+def _manual_change_hash(root: Path, ticket: schema.Ticket, state: dict) -> str:
+    live = _material(root, ticket, state, None)["change_hash"]
+    try:
+        _require_reviews(root, ticket, state, {item["id"] for item in state["waves"]} | {None})
+        return live
+    except WorkflowError:
+        if ticket.status == "verify":
+            sealed = _verified_landed_hash(root, ticket, state, None)
+            if sealed is not None:
+                return sealed
+        return live
+
+
 def record_manual(
     root: Path, ticket_id: str, ac: str, *, evidence: str, waived_by: str | None = None
 ) -> None:
@@ -463,17 +674,25 @@ def record_manual(
             raise WorkflowError("Unknown manual or live acceptance criterion")
         state = _state(root, ticket)
         state["manual"][ac] = {
-            "change_hash": _material(root, ticket, state, None)["change_hash"],
+            "change_hash": _manual_change_hash(root, ticket, state),
             "evidence": schema.label(evidence),
             "waived_by": schema.label(waived_by) if waived_by is not None else None,
         }
         _save(root, ticket, state)
 
 
-def _completion(root: Path, ticket: schema.Ticket, status: str) -> set[str]:
+def _completion(
+    root: Path, ticket: schema.Ticket, status: str, *, commit: str | None = None
+) -> set[str]:
     state = _state(root, ticket)
-    _require_reviews(root, ticket, state, {item["id"] for item in state["waves"]} | {None})
-    change = _material(root, ticket, state, None)["change_hash"]
+    try:
+        _require_reviews(root, ticket, state, {item["id"] for item in state["waves"]} | {None})
+        change = _material(root, ticket, state, None)["change_hash"]
+    except WorkflowError:
+        sealed = _verified_landed_hash(root, ticket, state, commit)
+        if sealed is None:
+            raise
+        change = sealed
     manual = {
         ac
         for ac in ticket.manual
@@ -500,20 +719,16 @@ def move(root: Path, ticket_id: str, status: str, *, commit: str | None = None) 
         target = folder / ticket.path.name
         if target.exists() or target.is_symlink():
             raise WorkflowError("Ticket destination already exists")
-        checked = _completion(root, ticket, status) if status in {"verify", "done"} else set()
+        checked = (
+            _completion(root, ticket, status, commit=commit)
+            if status in {"verify", "done"}
+            else set()
+        )
         content = ticket.transition_text(status, checked)
         if commit:
             if status not in {"verify", "done"}:
                 raise WorkflowError("A landing commit only applies to verify or done")
-            if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
-                raise WorkflowError("Invalid landing commit")
-            if (root / ".git").exists():
-                from scripts.worktree import _git
-
-                if _git(
-                    root, "merge-base", "--is-ancestor", commit, "main", check=False
-                ).returncode:
-                    raise WorkflowError("The landing SHA must exist on main")
+            _verify_commit_on_main(root, commit)
             content = re.sub(r"(?m)^commit: [^\n]+", f"commit: {commit}", content, count=1)
         if (
             status in {"verify", "done"}

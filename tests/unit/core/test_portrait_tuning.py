@@ -8,8 +8,15 @@ from dataclasses import replace
 
 import pytest
 
-from kitshot.core import man_traits
-from kitshot.core.hair_catalog import BASE_CUTS, CUT_WEIGHT, FULL_SILHOUETTE_CUTS, HAIR_TEXTURES
+from kitshot.core import man_traits, manager_prompt
+from kitshot.core.hair_catalog import (
+    BASE_CUTS,
+    CUT_WEIGHT,
+    DEFAULT_TEXTURES,
+    FULL_SILHOUETTE_CUTS,
+    HAIR_TEXTURES,
+    NATURAL_TEXTURES,
+)
 from kitshot.core.kit_values import BAG_PROPS, CROPS, HELD_PROPS, Kit, prop_visible
 from kitshot.core.man_prompt import PROP_SENTENCES, anime_prompt, photo_prompt
 from kitshot.core.man_traits import ManSheet, sample_hair_structure, sample_man_sheet
@@ -21,7 +28,7 @@ from kitshot.core.prompt import (
     drawn_mark,
     hair_structure_words,
 )
-from kitshot.core.settings_values import IMAGE_MODELS
+from kitshot.core.settings_values import IMAGE_MODELS, PALETTE_MODES
 from kitshot.core.shoot import (
     DEFAULT_BACKDROP,
     MIRROR_PERCENT,
@@ -131,6 +138,204 @@ def test_illustrations_draw_no_afro_and_no_buzz_cut_on_a_woman() -> None:
     assert drawn_appearance(buzz, photo=False, male=True) == buzz  # men keep the buzz cut
     tags = anime_prompt(replace(man, appearance=afro), 25, HOME, ResolvedShot("upper")).positive
     assert "afro" not in tags
+
+
+SWEPT_BACK = tuple(name for name, cut in BASE_CUTS.items() if cut.family == "swept back")
+
+
+def _pompadour_shares(
+    monkeypatch, *, before: bool
+) -> dict[tuple[str, bool, str], tuple[float, float]]:
+    """Exact (family_share, pompadour_share) across modes, sexes and look texture priors."""
+    if before:
+        for name in SWEPT_BACK:
+            monkeypatch.setitem(
+                BASE_CUTS,
+                name,
+                replace(BASE_CUTS[name], woman_weight=CUT_WEIGHT, man_weight=CUT_WEIGHT),
+            )
+    man_traits._cut_families.cache_clear()
+    default_priors = tuple((t, 3 if t in NATURAL_TEXTURES else 1) for t in DEFAULT_TEXTURES)
+    prior_cases = [("default", default_priors, 0)]
+    for look_name in ("east asian", "west african"):
+        look = man_traits.LOOKS[look_name]
+        merged: dict[str, int] = {}
+        for tex, weight in look.texture.items():
+            key = "curly" if tex == "afro" else tex
+            merged[key] = merged.get(key, 0) + weight
+        prior_cases.append((look_name, tuple(merged.items()), look.texture.get("afro", 0)))
+    shares = {}
+    try:
+        for mode in PALETTE_MODES:
+            for male in (False, True):
+                for label, priors, natural in prior_cases:
+                    families, cuts = man_traits._cut_families(mode, male, priors, natural)
+                    fam_share = families["swept back"].weight / sum(
+                        f.weight for f in families.values()
+                    )
+                    within = cuts["swept back"]
+                    cut_share = within["pompadour"].weight / sum(c.weight for c in within.values())
+                    shares[mode, male, label] = (fam_share, fam_share * cut_share)
+    finally:
+        monkeypatch.undo()
+        man_traits._cut_families.cache_clear()
+    return shares
+
+
+def test_pompadour_weights_halve_its_share_while_keeping_swept_back_unchanged(monkeypatch) -> None:
+    now = _pompadour_shares(monkeypatch, before=False)
+    before = _pompadour_shares(monkeypatch, before=True)
+    for key, (fam_now, cut_now) in now.items():
+        fam_before, cut_before = before[key]
+        assert fam_now == pytest.approx(fam_before), key
+        assert cut_now / cut_before == pytest.approx(0.5), key
+
+
+@pytest.mark.parametrize("mode", PALETTE_MODES)
+@pytest.mark.parametrize("male", [False, True])
+def test_sampled_pompadour_falls_to_half_on_photos_and_a_quarter_on_animagine(
+    mode: str, male: bool, monkeypatch
+) -> None:
+    seeds = range(20_000)
+    template = (
+        _woman(1, mode) if not male else sample_man_sheet("feat16", 1, 1, palette_mode=mode)
+    ).appearance
+    now_cuts = [sample_hair_structure(s, mode, male=male).base_cut for s in seeds]
+    anime_pompadours = sum(
+        drawn_appearance(
+            replace(template, base_cut=cut, fringe="forehead", hair_detail="none"),
+            photo=False,
+            male=male,
+            base_seed=s,
+        ).base_cut
+        == "pompadour"
+        for s, cut in zip(seeds, now_cuts, strict=True)
+        if cut == "pompadour"
+    )
+    for name in SWEPT_BACK:
+        monkeypatch.setitem(
+            BASE_CUTS,
+            name,
+            replace(BASE_CUTS[name], woman_weight=CUT_WEIGHT, man_weight=CUT_WEIGHT),
+        )
+    man_traits._cut_families.cache_clear()
+    try:
+        before_cuts = [sample_hair_structure(s, mode, male=male).base_cut for s in seeds]
+    finally:
+        monkeypatch.undo()
+        man_traits._cut_families.cache_clear()
+    old_pompadours = before_cuts.count("pompadour")
+    photo_ratio = now_cuts.count("pompadour") / old_pompadours
+    anime_ratio = anime_pompadours / old_pompadours
+    assert 0.38 < photo_ratio < 0.62, (mode, male, photo_ratio)
+    assert 0.17 < anime_ratio < 0.33, (mode, male, anime_ratio)
+    assert sum(BASE_CUTS[c].family == "swept back" for c in now_cuts) == sum(
+        BASE_CUTS[c].family == "swept back" for c in before_cuts
+    )
+
+
+@pytest.mark.parametrize("male", [False, True])
+def test_illustrations_draw_half_of_pompadours_slicked_back_and_photos_keep_them(
+    male: bool,
+) -> None:
+    base = (
+        sample_man_sheet("pomp", 7, 1, palette_mode="faithful", nation=5)
+        if male
+        else _woman(7, "faithful")
+    )
+    identity = replace(
+        base.appearance, base_cut="pompadour", texture="wavy", fringe="forehead", hair_detail="none"
+    )
+    results = {
+        s: drawn_appearance(identity, photo=False, male=male, base_seed=s) for s in range(2000)
+    }
+    assert {r.base_cut for r in results.values()} == {"pompadour", "slicked back"}
+    kept_share = sum(r.base_cut == "pompadour" for r in results.values()) / len(results)
+    assert 0.45 < kept_share < 0.55, kept_share
+    assert all(
+        drawn_appearance(identity, photo=True, male=male, base_seed=s) == identity
+        for s in range(200)
+    )
+
+    kept_seed = next(s for s, r in results.items() if r.base_cut == "pompadour")
+    replaced_seed = next(s for s, r in results.items() if r.base_cut == "slicked back")
+    gender = "man" if male else "woman"
+    for seed, kept in ((kept_seed, True), (replaced_seed, False)):
+        subject = replace(base, base_seed=seed, appearance=identity)
+        kwargs = (
+            {"sheet": _woman(seed, "faithful"), "man": subject}
+            if male
+            else {"sheet": subject, "man": None}
+        )
+        anime_v1 = portrait_prompt(
+            "animagine",
+            gender,
+            **kwargs,
+            wording="W07",
+            age=25,
+            wear=HOME,
+            pose="",
+            backdrop=DEFAULT_BACKDROP,
+            framing="varied",
+            image_version=1,
+        )
+        anime_v8 = portrait_prompt(
+            "animagine",
+            gender,
+            **kwargs,
+            wording="W07",
+            age=25,
+            wear=HOME,
+            pose="",
+            backdrop=DEFAULT_BACKDROP,
+            framing="varied",
+            image_version=8,
+        )
+        assert anime_v1 is not None and anime_v8 is not None
+        for anime in (anime_v1, anime_v8):
+            assert ("pompadour" in anime.positive) is kept
+            assert ("hair slicked back, short hair" in anime.positive) is (not kept)
+
+        for model in PHOTO_MODELS:
+            photo = portrait_prompt(
+                model,
+                gender,
+                **kwargs,
+                wording="W07",
+                age=25,
+                wear=HOME,
+                pose="",
+                backdrop=DEFAULT_BACKDROP,
+                framing="varied",
+                image_version=1,
+            )
+            assert photo is not None and BASE_CUTS["pompadour"].words.photo in photo.positive
+
+        studio_anime = manager_prompt.default_appearance(
+            gender,
+            "pomp",
+            7,
+            age=42,
+            nation=5,
+            fm_skin_tone=None,
+            fm_hair_colour=None,
+            photo=False,
+            **kwargs,
+        )
+        studio_photo = manager_prompt.default_appearance(
+            gender,
+            "pomp",
+            7,
+            age=42,
+            nation=5,
+            fm_skin_tone=None,
+            fm_hair_colour=None,
+            photo=True,
+            **kwargs,
+        )
+        assert (BASE_CUTS["pompadour"].words.illustration in studio_anime) is kept
+        assert (BASE_CUTS["slicked back"].words.illustration in studio_anime) is (not kept)
+        assert BASE_CUTS["pompadour"].words.photo in studio_photo
 
 
 # --- marks ------------------------------------------------------------------------------------

@@ -9,8 +9,8 @@ using BepInEx.Unity.IL2CPP;
 using HarmonyLib;
 
 [assembly: TargetFramework(".NETCoreApp,Version=v6.0", FrameworkDisplayName = ".NET 6.0")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 [assembly: AssemblyInformationalVersion(Kitshot.ManagerPortrait.Plugin.Version)]
 
 namespace Kitshot.ManagerPortrait;
@@ -20,7 +20,7 @@ namespace Kitshot.ManagerPortrait;
 public sealed class Plugin : BasePlugin
 {
     public const string Id = "kitshot.managerportrait";
-    internal const string Version = "1.1.0";
+    internal const string Version = "1.2.0";
 
     private static Plugin active;
     private readonly Dictionary<IntPtr, Request> requests = new();

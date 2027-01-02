@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
@@ -605,7 +606,7 @@ def test_local_record_link_ancestor_is_rejected_before_resolution(scenario, tmp_
     assert list(outside.iterdir()) == []
 
 
-@pytest.mark.parametrize("version", ["1.1.0", "1.1.1", "1.10.0", "2.0.0"])
+@pytest.mark.parametrize("version", ["1.1.0", "1.1.1", "1.1.9"])
 def test_probe_capable_dll_keeps_platform_and_loader_guards_on_unlisted_patch(scenario, version):
     fm, app, state = scenario
     confirm(app, "install")
@@ -632,6 +633,64 @@ def test_probe_capable_dll_keeps_platform_and_loader_guards_on_unlisted_patch(sc
     write(fm.root / "BepInEx/core/BepInEx.Unity.IL2CPP.dll", b"wrong digest")
     state["bundle"] = bundle(version, b"probe fixture", loader_version=LOADER_VERSION)
     assert "loader_untested" in app.status().reasons and app.status().actions == ("uninstall",)
+
+
+@pytest.mark.parametrize(
+    ("version", "loader"),
+    [
+        ("1.2.0", "6.0.0-be.794+abc"),
+        ("1.2.0", "6.0.0-be.700"),
+        ("1.2.0", "6.0.0"),
+        ("1.10.0", "6.1.0"),
+        ("2.0.0", "6.1.2-rc.1+build.2"),
+    ],
+)
+def test_unpinned_probe_install_and_update_on_ready_loader(scenario, version, loader):
+    fm, app, state = scenario
+    fm.set_build("27.2.1+2536568")
+    fm.set_loader(version=loader, data=b"alternate loader assembly")
+    state["bundle"] = bundle(version, b"probe fixture", loader_version=loader)
+    status = app.status()
+    assert status.loader == "ready" and status.actions == ("install",)
+    assert "loader_untested" not in status.reasons
+    assert confirm(app, "install").installed_version == version
+    major, minor, patch = map(int, version.split("."))
+    state["bundle"] = bundle(f"{major}.{minor}.{patch + 1}", b"updated fixture")
+    assert app.status().actions == ("update", "uninstall")
+    assert "loader_untested" not in app.status().reasons
+    fm.set_loader(enabled=False, version=loader)
+    assert app.status().actions == ("uninstall",)
+    assert "loader_disabled" in app.status().reasons
+    fm.set_loader(version=loader)
+    fm.set_build("28.0.0+2536568", "Football Manager 28")
+    assert app.status().actions == ("uninstall",)
+    fm.set_build("27.2.1+2536568")
+    assert confirm(app, "update").installed_version == state["bundle"].version
+
+
+@pytest.mark.parametrize(
+    "state_name", ["absent", "disabled", "partial", "incompatible", "indeterminate"]
+)
+def test_unpinned_payload_rejects_nonready_loader(scenario, state_name):
+    fm, app, state = scenario
+    state["bundle"] = bundle("1.2.0")
+    if state_name == "absent":
+        # The detector requires all loader traces to be absent.
+        shutil.rmtree(fm.root / "BepInEx")
+        shutil.rmtree(fm.root / "dotnet")
+        for name in ("winhttp.dll", ".doorstop_version", "doorstop_config.ini"):
+            (fm.root / name).unlink()
+    elif state_name == "disabled":
+        fm.set_loader(enabled=False)
+    elif state_name == "partial":
+        (fm.root / "BepInEx/core/Il2CppInterop.Runtime.dll").unlink()
+    elif state_name == "incompatible":
+        write(fm.root / "BepInEx/core/BepInEx.Unity.Mono.dll")
+    else:
+        fm.metadata[fm.root / "BepInEx/core/BepInEx.Core.dll"]["ProductVersion"] = "6.0.0"
+    status = app.status()
+    assert status.loader == state_name
+    assert status.actions == () and f"loader_{state_name}" in status.reasons
 
 
 @pytest.fixture
@@ -1116,6 +1175,82 @@ def test_verified_rollback_quarantines_only_failed_combination(scenario, runtime
         os.utime(stamp, (123, 123))
     restart(app).reconcile()
     assert app.status().installed_version == "1.1.1" and fm.target.read_bytes() == b"upgraded"
+
+
+@pytest.mark.parametrize(
+    ("previous_version", "loader", "build", "restores"),
+    [
+        ("1.0.0", LOADER_VERSION, "27.2.0+2531741", True),
+        ("1.0.0", LOADER_VERSION, "27.2.1+2536568", False),
+        ("1.0.0", "6.0.0", "27.2.0+2531741", False),
+        ("1.1.0", LOADER_VERSION, "27.2.1+2536568", True),
+        ("1.1.0", "6.0.0-be.794+abc", "27.2.1+2536568", False),
+        ("1.2.0", "6.0.0-be.794+abc", "27.2.1+2536568", True),
+        ("1.2.0", "6.0.0", "27.2.1+2536568", True),
+    ],
+)
+def test_automatic_restore_uses_backup_version_contract(
+    scenario, runtime_record, previous_version, loader, build, restores
+):
+    from kitshot.setup.portrait_plugin_records import RecordPaths, read_consent
+
+    fm, app, state = scenario
+    path, record, _ = runtime_record
+    previous = state["bundle"]
+    if previous_version == "1.0.0":
+        fm.set_build("27.2.0+2531741")
+        confirm(app, "uninstall")
+        previous = state["bundle"] = bundle(previous_version, b"legacy fixture")
+        confirm(app, "install")
+    elif previous_version == "1.2.0":
+        previous = state["bundle"] = bundle(previous_version, b"previous fixture")
+        assert app.status().probe.state == "assigned"
+        assert confirm(app, "update").probe == ProbeResult()
+        record = record | {"dll_sha256": previous.sha256}
+        write(path, json.dumps(record))
+    fm.set_build(build)
+    assert app.status().probe.state == ("legacy" if previous_version == "1.0.0" else "assigned")
+    if loader != LOADER_VERSION:
+        fm.set_loader(version=loader, data=b"alternate loader")
+        assert app.status().probe.state == ("legacy" if previous_version == "1.0.0" else "pending")
+    app.local_action("enable", app.status().scope)
+    candidate = state["bundle"] = bundle("1.2.1", b"new trial")
+    app.reconcile()
+    assert fm.target.read_bytes() == candidate.data
+    assert app.status().probe == ProbeResult()
+    loader_sha = hashlib.sha256(
+        (fm.root / "BepInEx/core/BepInEx.Unity.IL2CPP.dll").read_bytes()
+    ).hexdigest()
+    write(
+        path,
+        json.dumps(
+            record
+            | {
+                "loader_identity": loader,
+                "loader_sha256": loader_sha,
+                "dll_sha256": candidate.sha256,
+                "state": "incompatible",
+                "stage": "hook.interop",
+            }
+        ),
+    )
+    result = app.status().probe
+    assert result.state == "incompatible" and result.combination
+    app.reconcile()
+    paths = RecordPaths.for_root(app.data_dir, fm.root)
+    assert (candidate.sha256, result.combination) in read_consent(paths.consent).quarantine
+    assert fm.target.read_bytes() == (previous.data if restores else candidate.data)
+    assert app.status().installed_version == (previous.version if restores else candidate.version)
+    fm.set_loader(version="6.1.0", data=b"another loader")
+    assert app.status().probe.state == (
+        "legacy" if restores and previous_version == "1.0.0" else "pending"
+    )
+    assert "quarantined" not in app.status().reasons
+    app.reconcile()
+    assert fm.target.read_bytes() == candidate.data
+    state["bundle"] = bundle("1.2.2", b"fixed")
+    app.reconcile()
+    assert fm.target.read_bytes() == state["bundle"].data
 
 
 def test_automatic_update_never_restores_known_incompatible_dll(scenario, runtime_record):

@@ -388,13 +388,14 @@ See [`AGENTS.md`](AGENTS.md) for local setup (`uv sync --locked --no-group gpu -
 
 - **Enforced architecture boundaries:** `src/kitshot/core/` may import only Python's standard library and `kitshot.core` — verified by AST traversal (including lazy and type-only imports) and isolated subprocess import checks ([`test_di.py`](tests/integration/contracts/test_di.py)).
 - **Deterministic regression matrix:** [`test_determinism_golden.py`](tests/integration/contracts/test_determinism_golden.py) checks **144** `(model × gender × role × framing × appearance)` cases across independent Python processes with different `PYTHONHASHSEED` and locale settings against SHA-256 golden digests.
-- **Test suite & CI:** **3,374** Python `test_*` functions across 240 modules (unit, integration, parity, architecture contracts), **18** Rust `#[test]`s, **15** Node.js frontend scripts, and C# fixture tests. GitHub Actions runs [CI](.github/workflows/ci.yml) (Linux + Windows Ruff & offline pytest), [native wheels](.github/workflows/wheels.yml) (`cargo test`, `clippy`, `rustfmt`, `abi3` wheels + mandatory native parity), and [Windows releases](.github/workflows/release.yml) (Inno Setup + `SHA256SUMS`).
+- **Test suite & CI:** **3,374** Python `test_*` functions across 240 modules (unit, integration, parity, architecture contracts), **18** Rust `#[test]`s, **15** Node.js frontend scripts, and C# fixture tests. GitHub Actions runs [CI](.github/workflows/ci.yml) (Ruff and offline pytest on Linux and Windows, plus required `ty` checks for the entire `core/` tree and `runtime/contracts.py` on Ubuntu), [native wheels](.github/workflows/wheels.yml) (`cargo test`, `clippy`, `rustfmt`, `abi3` wheels + mandatory native parity), and [Windows releases](.github/workflows/release.yml) (Inno Setup + `SHA256SUMS`).
 
 ```bash
 # Default offline verification suite (matches CI)
 env -u KITSHOT_TEST_GPU -u KITSHOT_TEST_SAVE HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
   uv run --no-sync pytest -ra
 uv run --no-sync ruff check . && uv run --no-sync ruff format --check .
+uv run --no-sync ty check src/kitshot/core src/kitshot/runtime/contracts.py
 cargo test --locked --manifest-path native/Cargo.toml
 cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
 ```
@@ -421,9 +422,9 @@ KITSHOT_TEST_GPU=1 uv run --no-sync pytest tests/opt_in/test_gpu_square.py
 <details>
 <summary>Optional FM27 manager portrait plugin</summary>
 
-Kitshot bundles version 1.1.0 for offline installation from Settings. You supply BepInEx IL2CPP and choose whether to install the plugin. Automatic plugin updates require separate opt-in.
+Kitshot bundles version 1.2.0 for offline installation from Settings on Windows x64 Steam FM27. You supply BepInEx 6 IL2CPP and choose whether to install the plugin. Any loader that Kitshot detects as ready is eligible, including bleeding-edge and stable builds. Automatic plugin updates require separate opt-in.
 
-The plugin checks the local Steam FM27 build, loader, interop and portrait binding before applying a local picture. The [build and QA notes](installer/plugin/manager-portrait/README.md) describe the tested environments and remaining in-game checks.
+The plugin checks the local FM27 build, loader, interop and portrait binding before applying a local picture. If a compatibility check fails, the plugin falls back to vanilla FM27 portraits and quarantines that exact game, loader and plugin combination until it changes or you request a recheck. Automatic rollback also requires a compatible backup. Version 1.1.x requires its original pinned BepInEx build. The [build and QA notes](installer/plugin/manager-portrait/README.md) describe the tested environments and remaining in-game checks.
 
 </details>
 

@@ -288,12 +288,13 @@ def test_legacy_json_is_unchanged_and_discriminator_controls_replay(sample):
 
     sheet = sample("baseline", 11, 4, fm_skin_tone=0, fm_hair_colour=17)
     saved = sheet.to_json()
-    fields = json.loads(saved)
-    assert "appearance_schema" not in fields and "palette_mode" not in fields
+    data = json.loads(saved)
+    assert "appearance_schema" not in data and "palette_mode" not in data
     assert sheet.appearance_schema == 1 and traits.effective_palette_mode(sheet) == "faithful"
+    assert not {"appearance", "companion_inputs"} & {f.name for f in fields(sheet)}
     # Future-looking metadata alone must never opt an old portrait into v2.
     loaded = type(sheet).from_json(
-        json.dumps({**fields, "palette_mode": "free", "source_skin_code": 19}), sheet.base_seed
+        json.dumps({**data, "palette_mode": "free", "source_skin_code": 19}), sheet.base_seed
     )
     assert loaded == sheet and loaded.to_json() == saved
 
@@ -337,6 +338,7 @@ def test_v2_json_omits_absent_fields_and_preserves_compatible_lookup_keys(sample
         restored = reader.from_json(json.dumps({**data, "future": 0}), sheet.base_seed)
         assert restored == sheet and restored.to_json() == sheet.to_json()
         if sample is sample_sheet:
+            assert [f.name for f in fields(sheet)[-2:]] == ["companion_inputs", "appearance"]
             assert all(getattr(sheet, name) in table for name, table in FIELDS.items())
 
 

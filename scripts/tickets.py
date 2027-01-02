@@ -121,6 +121,24 @@ def set_fields(text: str, fields: dict[str, str]) -> str:
     return "---\n" + "\n".join(lines) + text[end:]
 
 
+def _legacy_in_progress_ready(root: Path, path: Path, status: str, commit: str | None) -> bool:
+    """Allow pre-evidence in-progress tickets that already ticked all automated ACs and landed."""
+    from scripts import ticket_schema
+    from scripts.ticket_evidence import _verify_commit_on_main
+
+    parsed = ticket_schema.parse(path, read(path))
+    if not parsed.automated or not all(parsed.automated.values()):
+        return False
+    pending_manual = any(not done for done in parsed.manual.values())
+    if (status == "verify" and not pending_manual) or (status == "done" and pending_manual):
+        return False
+    effective = commit or parsed.fields.get("commit", "none")
+    if effective == "none":
+        return False
+    _verify_commit_on_main(root, effective)
+    return True
+
+
 def relocate(path: Path, dest_dir: Path, fields: dict[str, str]) -> Path:
     dest = dest_dir / path.name
     if dest != path and dest.exists():
@@ -250,6 +268,14 @@ def main() -> int:
             dest = relocate(path, dest_dir, fields)
         elif path.parent == TICKETS / "verify" and args.status == "done" and not state.exists():
             # Tickets already in manual verification before evidence tracking.
+            dest = relocate(path, dest_dir, fields)
+        elif (
+            path.parent == TICKETS / "in-progress"
+            and args.status in {"verify", "done"}
+            and not state.exists()
+            and _legacy_in_progress_ready(ROOT, path, args.status, args.commit)
+        ):
+            # Legacy pre-evidence tickets whose automated checks were already ticked and landed.
             dest = relocate(path, dest_dir, fields)
         else:
             from scripts import ticket_evidence

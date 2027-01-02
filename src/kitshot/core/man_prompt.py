@@ -147,7 +147,7 @@ def anime_prompt(
     if appearance := sheet.appearance:
         grounded = grounded_features(photo=photo, male=True, mode=appearance.palette_mode)
         hair = hair_tags(
-            drawn_appearance(appearance, photo=photo, male=True),
+            drawn_appearance(appearance, photo=photo, male=True, base_seed=sheet.base_seed),
             photo=photo,
             grounded=grounded,
             banned=banned,
@@ -565,7 +565,7 @@ def photo_prompt(
             presentation = skin_presentation(appearance.skin_step, mode=appearance.palette_mode)
             skin = presentation.photo if photo else presentation.illustration
         hair_colour, hair_structure = hair_sentence_parts(
-            drawn_appearance(appearance, photo=photo, male=True),
+            drawn_appearance(appearance, photo=photo, male=True, base_seed=sheet.base_seed),
             pronoun="he",
             photo=photo,
             grounded=grounded,

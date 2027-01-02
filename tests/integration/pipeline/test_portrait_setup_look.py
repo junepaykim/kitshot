@@ -17,10 +17,12 @@ from kitshot.core.face_structure import (
     structure_tables,
     structure_tags,
 )
+from kitshot.core.hair_catalog import BASE_CUTS
 from kitshot.core.job_records import Career, Job
 from kitshot.core.kit_values import ClubKits, GameShirt, Kit, KitTable, game_kits
 from kitshot.core.man_traits import sample_man_sheet
 from kitshot.core.manager_studio import StudioSettings
+from kitshot.core.prompt import drawn_appearance
 from kitshot.core.records import HUMAN_MANAGER_JOB
 from kitshot.core.settings_values import IMAGE_MODELS, Settings
 from kitshot.core.shoot import (
@@ -1190,6 +1192,7 @@ def test_zimage_preparation_exceptions(conn, settings, tmp_path, monkeypatch, ge
         studio_anatomy.assert_not_called()
 
 
+@pytest.mark.parametrize("gender", ["man", "woman"])
 @pytest.mark.parametrize(
     "model,ready,role,mode",
     [
@@ -1199,12 +1202,14 @@ def test_zimage_preparation_exceptions(conn, settings, tmp_path, monkeypatch, ge
         ("zimage_turbo", True, "journalist", "white_studio"),
         ("zimage_turbo", True, "agent", "white_studio"),
         ("zimage_turbo", False, "player", "studio"),
+        ("zimage_turbo", False, "keeper", "studio"),
         ("zimage_turbo", False, "coach", "studio"),
+        ("zimage_turbo", True, HUMAN_MANAGER_JOB, "studio"),
         ("realvis", True, "player", "studio"),
         ("animagine", True, "player", "studio"),
     ],
 )
-def test_classic_prompt_gate(conn, settings, tmp_path, model, ready, role, mode):
+def test_classic_prompt_gate(conn, settings, tmp_path, gender, model, ready, role, mode):
     settings = replace(
         settings,
         style=replace(settings.style, model=model),
@@ -1212,29 +1217,155 @@ def test_classic_prompt_gate(conn, settings, tmp_path, model, ready, role, mode)
     )
     job = replace(
         JOB,
-        staff=role == "coach",
-        staff_job="coach" if role == "coach" else None,
+        staff=role in ("coach", HUMAN_MANAGER_JOB),
+        staff_job=role if role in ("coach", HUMAN_MANAGER_JOB) else None,
         goalkeeper=role == "keeper",
         media_role=role if role in ("journalist", "agent") else None,
+        reserved_portrait_version=7,
+    )
+    # Different subject seeds detect accidental selection from the other gender's sheet.
+    sheet = replace(SHEET, base_seed=9)
+    man = replace(MAN, base_seed=11)
+    images = ImageStore(conn, tmp_path, CAREER)
+    studio = (
+        StudioSettings(gender=gender, outfit_prompt="navy coat")
+        if role == HUMAN_MANAGER_JOB
+        else None
     )
     portrait = prepare_portrait(
         settings,
         KITS,
         CAREER,
-        ImageStore(conn, tmp_path, CAREER),
+        images,
         job,
-        SHEET,
-        MAN,
-        "man",
+        sheet,
+        man,
+        gender,
+        studio=studio,
         birefnet_ready=ready,
     )
     assert portrait.prompt_mode == mode
     assert portrait.prompt is not None
     assert ("candid match-action" in portrait.prompt.positive) is (mode == "match")
     assert ("pure-white studio backdrop" in portrait.prompt.positive) is (mode == "white_studio")
+    standard = prepare_portrait(
+        replace(settings, picture=replace(settings.picture, background="studio")),
+        KITS,
+        CAREER,
+        images,
+        job,
+        sheet,
+        man,
+        gender,
+        studio=studio,
+        birefnet_ready=ready,
+    )
+    if mode == "match":
+        expected_pose, expected_backdrop = (
+            (
+                "leaning slightly forward with shoulders angled and eyes fixed ahead",
+                "sunlit pitch light on the face with softly blurred shaded stands",
+            )
+            if gender == "man"
+            else (
+                "looking toward the touchline with a focused expression",
+                "diffused daylight with softly blurred bands of crowd colour",
+            )
+        )
+        assert portrait.version == 7
+        assert portrait.sheet is sheet and portrait.man is man
+        assert portrait.pose_text() == expected_pose
+        assert portrait.backdrop_text() == expected_backdrop
+        text = portrait.prompt.positive
+        assert expected_pose in text and expected_backdrop in text
+        assert "match jersey" in text
+        assert ("goalkeeper gloves" in text) == (role == "keeper")
+        assert ("green" if role == "keeper" else "red") in text.split(" wears ", 1)[1].split(
+            ", fully clothed.", 1
+        )[0]
+        for cue in (
+            "fully clothed",
+            "centered head and upper shoulders",
+            "face clearly visible",
+            "arms and hands below the face",
+            "200–300mm telephoto lens",
+            "sharp focus on the eyes",
+            "out-of-focus background",
+        ):
+            assert cue in text
+        assert text.endswith("is the only person in the picture.")
+        assert standard.prompt is not None
+        identity = standard.prompt.positive.split(". ", 1)[1].split(
+            " He wears " if gender == "man" else " She wears ", 1
+        )[0]
+        assert identity in text
+    elif mode == "studio":
+        assert portrait.prompt == standard.prompt
+        assert portrait.setup == standard.setup
+        assert portrait.pose_text() == standard.pose_text()
+        assert portrait.backdrop_text() == standard.backdrop_text()
     context = portrait.render_context(settings, job)
     assert (context["card_style"], context["prompt_mode"], context["crop_box"]) == (
         "classic",
         mode,
         None,
     )
+
+
+@pytest.mark.parametrize("gender", ["woman", "man"])
+def test_render_context_records_animagine_pompadour_substitution(conn, settings, tmp_path, gender):
+    male = gender == "man"
+    woman = sample_sheet("club", 7, 1, palette_mode="faithful")
+    man = sample_man_sheet("club", 7, 1, palette_mode="faithful", nation=5)
+    base = man if male else woman
+    identity = replace(
+        base.appearance,
+        base_cut="pompadour",
+        texture="straight",
+        fringe="forehead",
+        hair_detail="none",
+    )
+    kept_seed = next(
+        s
+        for s in range(100)
+        if drawn_appearance(identity, photo=False, male=male, base_seed=s).base_cut == "pompadour"
+    )
+    replaced_seed = next(
+        s
+        for s in range(100)
+        if drawn_appearance(identity, photo=False, male=male, base_seed=s).base_cut
+        == "slicked back"
+    )
+    images = ImageStore(conn, tmp_path, CAREER)
+    job = replace(JOB, staff=False, staff_job=None, age=25)
+    anime_settings = replace(settings, style=replace(settings.style, model="animagine"))
+    for seed, kept in ((kept_seed, True), (replaced_seed, False)):
+        sheet_w = replace(woman, base_seed=seed, appearance=identity) if not male else woman
+        sheet_m = replace(man, base_seed=seed, appearance=identity) if male else None
+        prepared = prepare_portrait(
+            anime_settings, KITS, CAREER, images, job, sheet_w, sheet_m, gender
+        )
+        record = prepared.render_context(anime_settings, job)
+        assert record["appearance"]["base_cut"] == "pompadour"
+        if kept:
+            assert "pompadour" in prepared.prompt.positive
+            assert "base_cut" not in record["substitutions"]
+        else:
+            assert "pompadour" not in prepared.prompt.positive
+            assert "hair slicked back, short hair" in prepared.prompt.positive
+            assert (
+                record["effective"]["hair_structure"]["base_cut"] == "hair slicked back, short hair"
+            )
+            assert record["substitutions"]["base_cut"] == "hair slicked back, short hair"
+
+    # Photo models keep the sheet's pompadour even on a seed that Animagine substitutes.
+    sheet_w = replace(woman, base_seed=replaced_seed, appearance=identity) if not male else woman
+    sheet_m = replace(man, base_seed=replaced_seed, appearance=identity) if male else None
+    for model in ("realvis", "zimage_turbo"):
+        photo_settings = replace(settings, style=replace(settings.style, model=model))
+        prepared = prepare_portrait(
+            photo_settings, KITS, CAREER, images, job, sheet_w, sheet_m, gender
+        )
+        record = prepared.render_context(photo_settings, job)
+        assert BASE_CUTS["pompadour"].words.photo in prepared.prompt.positive
+        assert "base_cut" not in record["substitutions"]

@@ -13,6 +13,7 @@ env -u KITSHOT_TEST_GPU -u KITSHOT_TEST_SAVE HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLI
   uv run --no-sync pytest -ra
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
+uv run --no-sync ty check src/kitshot/core src/kitshot/runtime/contracts.py
 cargo test --locked --manifest-path native/Cargo.toml
 cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
 cargo fmt --manifest-path native/Cargo.toml --check
@@ -67,12 +68,19 @@ Check Git's local configuration before dispatch. A true value from
 `git config --local --bool --get kitshot.solImplementation` records standing
 user approval for Codex GPT-6.2 Sol (`gpt-6.2-sol`) to receive scoped Kitshot
 implementation requirements, relevant code and tests. A true value from
-`git config --local --bool --get kitshot.opusReview` records standing approval
-for Claude Opus 5.6 (`claude-opus-5-6`) to review ticket requirements, scoped
-diffs and sanitized verification results. Do not ask again within these bounds.
-Inspect each handoff. Exclude saves, player records, images, credentials, local
-settings, home paths and raw logs. These grants do not extend to other models,
-repositories, commits, publishing or Personal updates. Respect later revocation.
+`git config --local --bool --get kitshot.astraEscalation` records standing
+user approval for Codex GPT-6.3 Astra (`gpt-6.3-astra`) to receive the same
+scoped implementation handoff only when `scripts/dispatch.py next-action`
+returns `escalate` or `retry_escalation` after primary blockers, up to one
+initial escalation and one retry (at most two escalated attempts) per Wave or
+final gate; stop and report to the user on `stop_and_report` or exhaustion.
+A true value from `git config --local --bool --get kitshot.opusReview` records
+standing approval for Claude Opus 5.6 (`claude-opus-5-6`) to review ticket
+requirements, scoped diffs and sanitized verification results. Do not ask again
+within these bounds. Inspect each handoff. Exclude saves, player records,
+images, credentials, local settings, home paths and raw logs. These grants do
+not extend to other models, unescalated Astra runs, repositories, commits,
+publishing or Personal updates. Respect later revocation.
 
 ## Environment and setup
 
