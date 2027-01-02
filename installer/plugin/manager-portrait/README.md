@@ -1,18 +1,20 @@
 # Kitshot Manager Portrait
 
 This isolated BepInEx IL2CPP plugin applies FM's winning local 2D portrait to a
-human manager in the shared PersonPicture widget. Version 1.1.0 checks Windows
-x64 Steam FM27 and BepInEx 6.0.0-be.793. A later FM27 patch can use the same
-DLL if its generated and native interop and the live portrait binding pass
-the checks below. Local success is specific to the installation and the exact
-game, loader and plugin bytes. The Standard distribution
-includes version 1.1.0 for optional installation.
+human manager in the shared PersonPicture widget. Version 1.2.0 checks Windows
+x64 Steam FM27 and accepts ready BepInEx IL2CPP loaders across bleeding-edge
+and stable builds. A different FM27 patch or loader can use the same DLL if
+its generated and native interop and live portrait binding pass the checks
+below. Local success is specific to the installation and the exact game,
+loader and plugin bytes.
 
 The manifest's tested builds refer to read-only generated interop and loader
-checks on Steam 27.2.0.2531741 and 27.2.1.2536568. The pinned build reproduced
-the same DLL twice and passed the offline fixtures. The user confirmed working in-game portraits and
-approved bundling 1.1.0. The visual report did not identify the loaded DLL
-by hash. The build-specific checks above cover the managed surface and loader.
+checks on Steam 27.2.0.2531741 and 27.2.1.2536568 with BepInEx 6.0.0-be.793.
+The pinned 1.1.0 build reproduced the same DLL twice and passed the offline
+fixtures. The user confirmed working in-game portraits and approved bundling
+1.1.0. The visual report did not identify the loaded DLL
+by hash. Version 1.2.0 relies on local probes for other ready loaders.
+The compile-time reference archive remains pinned for reproducibility.
 
 ## Reproduce the candidate
 
@@ -37,16 +39,21 @@ emits the AMD64 .NET 6 DLL and its SHA-256. The fixture suite requires PowerShel
 and compiles the portrait binding and hook-selection code against synthetic
 adapters. Pass `-Fm27ReadOnlyFixture <steam-install>` to the test script to verify
 the managed surface against a stock generated interop directory without running FM.
-Candidate output belongs in the ignored dist directory during
-qualification.
+Candidate output belongs in the ignored dist directory during qualification.
+Build twice into separate output directories using the same pinned inputs and
+compare the emitted DLL SHA-256 digests before bundling the release.
 
 ## Runtime contract
 
 - Before patching, the plugin checks Steam app identity, the FM27 product
-  version, the pinned loader and the loader's generated-interop cache. It also
-  verifies assembly origin, exact managed member signatures and the native
-  hook pointer against the unique native overload. Unexpected or stale
-  interop stops the probe.
+  version, a nonblank loader identity, a valid SHA-256 loader digest and the
+  loader's generated-interop cache. The probe validates the reflected
+  Il2CppInteropManager properties, metadata setting and checksum method.
+  Missing or incompatible reflected members record `hook.interop` and
+  quarantine that exact fingerprint as incompatible, leaving vanilla portraits
+  available. It also verifies assembly origin, exact managed member signatures
+  and the native hook pointer against the unique native overload. Unexpected
+  or stale interop stops the probe.
 - The first verified assignment records local success. An unopened page or a
   binding without a usable local resource stays pending. Unreadable portraits
   and ordinary rebinds preserve any prior success. A confirmed binding

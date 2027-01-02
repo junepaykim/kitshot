@@ -7,8 +7,6 @@ namespace Kitshot.ManagerPortrait;
 
 internal static class RuntimeContract
 {
-    public const string LoaderIdentity = "6.0.0-be.793+dbc82f05b8ea34833de5b6a723eb60dd8398e0b1";
-
     public static bool TryLocalPath(string location, out string path, out string rejection)
     {
         path = null;
