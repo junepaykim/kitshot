@@ -95,7 +95,14 @@ class FmFixture:
     def set_build(self, version: str, product: str = "Football Manager 27") -> None:
         self.metadata[self.root / GAME_PLUGIN] = {"ProductName": product, "ProductVersion": version}
 
-    def set_loader(self, *, enabled: bool = True, proxy: str = "winhttp.dll") -> None:
+    def set_loader(
+        self,
+        *,
+        enabled: bool = True,
+        proxy: str = "winhttp.dll",
+        version: str = LOADER_VERSION,
+        data: bytes = SYNTHETIC_ASSEMBLY,
+    ) -> None:
         p = pe(self.root / proxy)
         self.metadata[p] = {
             "ProductName": "NeighTools",
@@ -118,8 +125,8 @@ corlib_dir = dotnet
         write(self.root / "dotnet" / "System.Private.CoreLib.dll")
         core = self.root / "BepInEx" / "core"
         for name in ("BepInEx.Unity.IL2CPP", "BepInEx.Core", "BepInEx.Preloader.Core"):
-            path = write(core / (name + ".dll"), SYNTHETIC_ASSEMBLY)
-            self.metadata[path] = {"ProductName": name, "ProductVersion": LOADER_VERSION}
+            path = write(core / (name + ".dll"), data)
+            self.metadata[path] = {"ProductName": name, "ProductVersion": version}
         for name in (
             "BepInEx.Unity.Common.dll",
             "0Harmony.dll",

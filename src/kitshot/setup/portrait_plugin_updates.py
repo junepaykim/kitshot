@@ -12,6 +12,7 @@ from kitshot.platform.locking import LockBusy, file_lock
 from kitshot.platform.portrait_plugin import (
     AFFECTED_BUILD,
     PLUGIN_PATH,
+    GameObservation,
     check_directories,
     checked_stat,
     read_small,
@@ -38,7 +39,11 @@ from kitshot.setup.portrait_plugin import (
     _recovery,
     _version,
 )
-from kitshot.setup.portrait_plugin_payload import PortraitPluginPayload, probe_revision
+from kitshot.setup.portrait_plugin_payload import (
+    PortraitPluginPayload,
+    probe_revision,
+    supports_unpinned_loader,
+)
 from kitshot.setup.portrait_plugin_records import (
     Consent,
     DllIdentity,
@@ -210,6 +215,17 @@ def _backup(paths: RecordPaths, previous: DllIdentity) -> PortraitPluginPayload:
     return saved
 
 
+def _restore_compatible(game: GameObservation, version: str) -> bool:
+    # Backups have receipt-verified bytes but no manifest. Preserve the conservative
+    # legacy build and pinned-loader checks for older runtime contracts.
+    return (
+        not game.reasons
+        and game.loader == "ready"
+        and (supports_unpinned_loader(version) or _pinned_loader(game))
+        and (probe_revision(version) > 0 or game.build == AFFECTED_BUILD)
+    )
+
+
 def _retire_trial(service: PortraitPluginService, paths: RecordPaths, consent: Consent) -> Consent:
     _authorized(service, paths, consent)
     retired = consent.without_trial()
@@ -279,15 +295,9 @@ def _reconcile_locked(service: PortraitPluginService, paths: RecordPaths, consen
                 and consent.trial_combination == result.combination
                 and previous
             ):
-                if (
-                    current.game.reasons
-                    or not _pinned_loader(current.game)
-                    or _version(previous.version) >= _version(receipt.dll.version)
-                    or (
-                        not probe_revision(previous.version)
-                        and current.game.build != AFFECTED_BUILD
-                    )
-                ):
+                if not _restore_compatible(current.game, previous.version) or _version(
+                    previous.version
+                ) >= _version(receipt.dll.version):
                     return
                 if any(digest == previous.sha256 for digest, _ in consent.quarantine):
                     key = current_combination(current.game, previous.sha256)
@@ -357,7 +367,7 @@ def _swap(
         if restore:
             if (
                 not consent.previous
-                or not _pinned_loader(current.game)
+                or not _restore_compatible(current.game, consent.previous.version)
                 or _backup(paths, consent.previous) != payload
             ):
                 raise PluginError("conflict")

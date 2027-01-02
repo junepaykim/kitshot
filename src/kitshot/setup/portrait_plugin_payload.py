@@ -43,6 +43,11 @@ def probe_revision(version: str) -> int:
     return 1 if tuple(map(int, version.split("."))) >= (1, 1, 0) else 0
 
 
+def supports_unpinned_loader(version: str) -> bool:
+    """Runtime probing no longer requires a specific loader starting with 1.2.0."""
+    return tuple(map(int, version.split("."))) >= (1, 2, 0)
+
+
 def _managed_x64_dll(data: bytes) -> bool:
     """Require AMD64, PE32+, DLL characteristics and a CLR header directory."""
     try:
@@ -68,15 +73,18 @@ def _managed_x64_dll(data: bytes) -> bool:
     )
 
 
-def _supported(row: object) -> SupportedEnvironment:
+def _supported(row: object, *, unpinned: bool) -> SupportedEnvironment:
     if not isinstance(row, dict) or row.get("os") != "windows":
         raise ValueError("invalid plugin platform")
     if row.get("storefront") != "steam" or row.get("arch") != "x64":
         raise ValueError("invalid plugin platform")
     build, loader = row["fm_build"], row["loader_version"]
-    if not re.fullmatch(r"27\.\d+\.\d+\.\d+", build) or not re.fullmatch(
-        r"6\.\d+\.\d+-be\.\d+(?:\+[0-9a-f]+)?", loader
-    ):
+    loader_pattern = (
+        r"6\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+        if unpinned
+        else r"6\.\d+\.\d+-be\.\d+(?:\+[0-9a-f]+)?"
+    )
+    if not re.fullmatch(r"27\.\d+\.\d+\.\d+", build) or not re.fullmatch(loader_pattern, loader):
         raise ValueError("invalid FM or IL2CPP loader version")
     return SupportedEnvironment(build, row["storefront"], row["arch"], loader)
 
@@ -102,8 +110,13 @@ def read_payload(directory: Traversable) -> PortraitPluginPayload:
         raise ValueError("invalid plugin version")
     if not isinstance(info["tested"], list) or not info["tested"]:
         raise ValueError("no tested FM/loader combination")
-    tested = tuple(_supported(row) for row in info["tested"])
-    if probe_revision(version) and any(row.loader_version != PROBE_LOADER for row in tested):
+    unpinned = supports_unpinned_loader(version)
+    tested = tuple(_supported(row, unpinned=unpinned) for row in info["tested"])
+    if (
+        probe_revision(version)
+        and not unpinned
+        and any(row.loader_version != PROBE_LOADER for row in tested)
+    ):
         raise ValueError("loader differs from the plugin runtime contract")
     data = directory.joinpath(DLL_NAME).read_bytes()
     digest = hashlib.sha256(data).hexdigest()
