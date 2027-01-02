@@ -30,8 +30,9 @@ git rev-parse HEAD
 Inspect [workflow_roster.json](../../../scripts/workflow_roster.json) on every run.
 Change only that file for future defaults. Respect an explicit model or effort
 override for this run and align the reviewer identity. Never silently substitute.
-Doctor checks CLI discovery only. Verify authorization before sending any material
-to a provider. Private review authorization in another repository does not apply.
+Doctor checks CLI discovery only. Verify authorization (including repository-local
+`git config --local` grants in `AGENTS.md`) before sending any material to a
+provider. Private review authorization in another repository does not apply.
 
 Use the requested integration base. For a new isolated integration branch run
 `python3 "$TOOLS/worktree.py" create "$INT" --branch "ticket/$ID" --base HEAD`
@@ -163,10 +164,15 @@ required names and ACs, omit `--wave` and request a fresh final review.
 On deterministic failures return the concrete failure to the worker before review.
 Track consecutive reviewer blockers and escalation failures per Wave or final in
 `$OUT` across retries. On BLOCKER increment the primary blocker count or, once
-escalated, the escalation failure count. Include unrecoverable escalated worker
-failures. Run `python3 "$TOOLS/dispatch.py" next-action --tier "$TIER" --review-blockers "$B" --escalation-failures "$F"`.
+escalated, the escalation failure count. Also increment the escalation failure
+count on unrecoverable escalated worker failures or deterministic-gate failures
+that require another escalated dispatch. Run `python3 "$TOOLS/dispatch.py" next-action --tier "$TIER" --review-blockers "$B" --escalation-failures "$F"`.
 Obey `retry_primary`, `escalate`, `retry_escalation` or `stop_and_report`.
-Give the escalated worker all unresolved blockers. Reset counters on PASS.
+With `kitshot.astraEscalation=true` in local Git config (see `AGENTS.md`),
+`escalate` and one `retry_escalation` (at most two escalated attempts per Wave
+or final gate) are pre-authorized without asking the user again; stop and report
+to the user on `stop_and_report` or when the grant is unset/false. Give the
+escalated worker all unresolved blockers. Reset counters on PASS.
 
 After independent final PASS and Orchestrator verification, preserve the existing
 landing rule. Until the change lands on main, leave it in progress. Only with the
