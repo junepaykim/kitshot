@@ -615,7 +615,7 @@ def portrait_prompt(
             ),
         )
     )
-    if prompt_mode == "gunzo" and not staff:
+    if prompt_mode == "gunzo" and not isinstance(wear, Outfit):
         wear = zimage_match.match_kit_look(wear)
         moment = zimage_match.select_match_moment(subject.base_seed, image_version)
         scene = zimage_match.select_stadium_lighting(subject.base_seed, image_version)
@@ -633,7 +633,7 @@ def portrait_prompt(
             if subject.appearance
             else man_traits.EXPRESSION[subject.expression].photo
         )
-        if staff:
+        if isinstance(wear, Outfit):
             clothes, prop = outfit_clothes_and_prop(wear, shot, woman=not male)
             posture_shot = wardrobe_posture_shot(wear, shot)
         else:
@@ -645,7 +645,7 @@ def portrait_prompt(
         intro = f"{_editorial_medium_opener(wear, headshot=shot.crop == 'face', realistic=realism.active)} of {man_prompt.age_phrase(age)} {descriptors}, {frame}."
         role_key = (
             wear.role
-            if staff
+            if isinstance(wear, Outfit)
             else "keeper"
             if (wear.kit if isinstance(wear, KitLook) else wear).goalkeeper
             else "player"
