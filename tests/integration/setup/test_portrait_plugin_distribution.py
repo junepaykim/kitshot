@@ -30,6 +30,8 @@ from kitshot.setup.portrait_plugin_payload import (
     RESOURCE_DIR,
     probe_revision,
     read_payload,
+    read_qualified_payload,
+    supports_unpinned_loader,
 )
 
 APP_PATH = Path("src/kitshot/data") / RESOURCE_DIR
@@ -46,7 +48,6 @@ RECORD = Path("installer/plugin/manager-portrait/distribution.json")
         ("version", "dev"),
         ("version", "1.1.0"),  # the probe requires the full pinned loader identity
         ("version", "1.1.1"),
-        ("version", "2.0.0"),
         ("byte_length", 1),
         ("sha256", "0" * 64),
     ],
@@ -74,7 +75,7 @@ def test_wrong_architecture_even_with_matching_digest(tmp_path: Path) -> None:
 
 def test_staged_update_and_wheel_resources(tmp_path: Path) -> None:
     source, stage, installed = (tmp_path / name for name in ("source", "stage", "installed"))
-    source_pair = qualified_source(source)
+    source_pair = qualified_source(source, "1.2.0")
     pkg = read_payload(source_pair)
     decision = json.loads((source / RECORD).read_bytes())
     (source / RECORD.parent / "Probe.cs").write_text("development only")
@@ -100,14 +101,14 @@ def test_staged_update_and_wheel_resources(tmp_path: Path) -> None:
 
     staging = runpy.run_path(str(ROOT / "installer/stage.py"))
     assert staging["main"](["--archive", str(archive), "--out", str(stage), "--tag", tag]) == 0
-    assert_loaded(stage / "src")
+    assert_loaded(stage / "src", "1.2.0")
     assert files_under(tmp_path / "FM") == before
     files = update.unpack_payload(archive, tmp_path / "unpacked")
     old = read_payload(write_pair(installed))
     assert old.version == "1.0.0" and old.sha256 != pkg.sha256
     update.apply_payload(installed, tmp_path / "unpacked", files, tmp_path / "backup")
     assert read_payload(installed / APP_PATH) == pkg
-    assert_loaded(installed / "src")
+    assert_loaded(installed / "src", "1.2.0")
     assert files_under(tmp_path / "FM") == before
     assert not (installed / "installer").exists()
     assert game_dll.read_bytes() == b"separately installed older mod"
@@ -135,7 +136,7 @@ def test_staged_update_and_wheel_resources(tmp_path: Path) -> None:
     (wheel,) = wheels.glob("*.whl")
     with zipfile.ZipFile(wheel) as package:
         package.extractall(tmp_path / "extracted")
-    assert_loaded(tmp_path / "extracted")
+    assert_loaded(tmp_path / "extracted", "1.2.0")
     check = runpy.run_path(str(ROOT / "installer/check_manager_portrait.py"))["check"]
     check(source, stage, wheel, source_pair / DLL_NAME, archive)
     # A sound installer and wheel must not mask a stale source update.
@@ -186,7 +187,7 @@ def test_app_update_leaves_owned_plugin_for_explicit_update(tmp_path, monkeypatc
     before = files_under(fm.root)
 
     source = tmp_path / "source"
-    new = read_payload(qualified_source(source, "1.1.1"))
+    new = read_payload(qualified_source(source, "1.2.0"))
     archive = tmp_path / "tagged.zip"
     with zipfile.ZipFile(archive, "w") as package:
         package.writestr("tagged/Start.bat", "@echo off")
@@ -215,6 +216,10 @@ def test_app_update_leaves_owned_plugin_for_explicit_update(tmp_path, monkeypatc
     assert update.installed_version(installed) == "1.2.1"
     assert read_payload(installed / APP_PATH) == new
     assert files_under(fm.root) == before
+    fm.set_loader(version="6.0.0", data=b"alternate loader assembly")
+    before = files_under(fm.root)
+    assert app.status().actions == ("update", "uninstall")
+    assert "loader_untested" not in app.status().reasons
     preview = app.preview("update")
     assert preview.current_sha256 == old.sha256 and preview.offered_sha256 == new.sha256
     assert files_under(fm.root) == before
@@ -249,18 +254,46 @@ def test_unqualified_release_still_ships_the_app_and_rejects_stray_dlls(tmp_path
         check(source, stage, wheel, None, archive)
 
 
+@pytest.mark.parametrize(
+    ("version", "loader", "valid"),
+    [
+        ("1.0.0", "6.0.0", False),
+        ("1.0.0", "6.0.0-be.794+abc", True),
+        ("1.1.9", "6.0.0-be.794+abc", False),
+        ("1.1.9", PROBE_LOADER, True),
+        ("1.2.0", "6.0.0", True),
+        ("1.2.0", "6.0.0-be.794+abc", True),
+        ("1.2.0", "6.0.0-be.700", True),
+        ("1.10.0", "6.1.2-rc.1+build.2", True),
+        ("2.0.0", "6.2.0+build-abc", True),
+        ("1.2.0", "5.4.0", False),
+        ("1.2.0", "6.0.0-", False),
+        ("1.2.0", "6.0.0+abc..def", False),
+    ],
+)
+def test_manifest_loader_contract(tmp_path, version, loader, valid):
+    folder = write_pair(tmp_path, version, loader_version=loader)
+    if valid:
+        assert read_payload(folder).tested[0].loader_version == loader
+    else:
+        with pytest.raises(ValueError):
+            read_payload(folder)
+
+
 def test_probe_loader_contract_matches_runtime_and_build_inputs() -> None:
     plugin = ROOT / RECORD.parent
-    identity = (plugin / "RuntimeContract.cs").read_text(encoding="utf-8")
-    probe = (plugin / "RuntimeProbe.cs").read_text(encoding="utf-8")
     evidence = (plugin / "ProbeEvidence.cs").read_text(encoding="utf-8")
     build = (plugin / "build.ps1").read_text(encoding="utf-8")
-    assert f'const string LoaderIdentity = "{PROBE_LOADER}";' in identity
-    assert f'const string LoaderSha = "{PROBE_LOADER_SHA}";' in probe
+    source = (plugin / "Plugin.cs").read_text(encoding="utf-8")
+    payload = read_qualified_payload(ROOT)
+    assert payload is not None and payload.version == "1.2.0"
+    assert f'const string Version = "{payload.version}";' in source
     assert f"'BepInEx/core/BepInEx.Unity.IL2CPP.dll' = '{PROBE_LOADER_SHA.upper()}'" in build
     assert probe_revision("1.0.1") == 0
-    assert probe_revision("1.1.0") == probe_revision("1.1.1") == 1
-    assert f"const int Revision = {probe_revision('1.1.0')};" in evidence
+    assert probe_revision("1.1.0") == probe_revision("1.1.1") == probe_revision("1.2.0") == 1
+    assert not supports_unpinned_loader("1.1.9")
+    assert supports_unpinned_loader(payload.version)
+    assert f"const int Revision = {probe_revision(payload.version)};" in evidence
 
 
 @pytest.mark.parametrize("version", ["1.1.0", "1.1.1"])

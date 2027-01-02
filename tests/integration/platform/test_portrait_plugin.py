@@ -85,17 +85,26 @@ def test_unsafe_paths_and_stale_discovery(tmp_path):
     assert PortraitPluginDetector(discover=missing).inspect().root is None
 
 
-@pytest.mark.parametrize("proxy", ["winhttp.dll", "version.dll"])
-def test_ready_loader_and_disabled_config_are_read_only(tmp_path, proxy):
+@pytest.mark.parametrize(
+    ("proxy", "version"),
+    [
+        ("winhttp.dll", LOADER_VERSION),
+        ("version.dll", LOADER_VERSION),
+        ("winhttp.dll", "6.0.0-be.794+abc"),
+        ("winhttp.dll", "6.0.0-be.700"),
+        ("winhttp.dll", "6.1.0"),
+    ],
+)
+def test_ready_loader_and_disabled_config_are_read_only(tmp_path, proxy, version):
     fixture = FmFixture.create(tmp_path)
     detector = fixture.detector()
     assert detector.inspect().loader == "absent"
-    fixture.set_loader(proxy=proxy)
+    fixture.set_loader(proxy=proxy, version=version)
     before = files_under(fixture.root)
     status = detector.inspect()
-    assert (status.loader, status.loader_version) == ("ready", LOADER_VERSION)
+    assert (status.loader, status.loader_version) == ("ready", version)
     assert files_under(fixture.root) == before
-    fixture.set_loader(enabled=False, proxy=proxy)
+    fixture.set_loader(enabled=False, proxy=proxy, version=version)
     before = files_under(fixture.root)
     assert detector.inspect().loader == "disabled"
     assert files_under(fixture.root) == before
