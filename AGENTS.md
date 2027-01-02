@@ -13,6 +13,7 @@ env -u KITSHOT_TEST_GPU -u KITSHOT_TEST_SAVE HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLI
   uv run --no-sync pytest -ra
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
+uv run --no-sync ty check src/kitshot/core src/kitshot/runtime/contracts.py
 cargo test --locked --manifest-path native/Cargo.toml
 cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
 cargo fmt --manifest-path native/Cargo.toml --check

@@ -35,6 +35,7 @@ jobs:
         run: |
           uv run --no-sync ruff check .
           uv run --no-sync ruff format --check .
+          uv run --no-sync ty check src/kitshot/core src/kitshot/runtime/contracts.py
       - name: Tests
         id: pytest
         env:

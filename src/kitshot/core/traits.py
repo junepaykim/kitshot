@@ -12,7 +12,7 @@ import json
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, fields, replace
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from kitshot.core.body import DEFAULT_BODY, BodyThresholds, build_class, height_class
 from kitshot.core.fm_palette import fm_hair_family, fm_skin_code
@@ -638,7 +638,7 @@ class SheetAppearance:
     """V1 exposes its original dataclass and prompt vocabulary. V2 adds an identity."""
 
     __slots__ = ()
-    appearance: ClassVar[Appearance | None] = None
+    appearance: Appearance | None = None
     hair_colour: str
 
     @property
@@ -680,12 +680,12 @@ class SheetAppearance:
         return self.appearance.swatch_id if self.appearance else None
 
     @property
-    def skin_step(self) -> int | None:
+    def skin_step(self: CharacterSheet | ManSheet) -> int | None:
         if self.appearance is not None:
             return self.appearance.skin_step
         return self.skin_tone if isinstance(self, CharacterSheet) else self.fm_skin_tone
 
-    def to_json(self) -> str:
+    def to_json(self: CharacterSheet | ManSheet) -> str:
         data = asdict(self)
         del data["base_seed"]  # its own column
         appearance = data.pop("appearance", None)
@@ -701,7 +701,7 @@ class SheetAppearance:
         return json.dumps({k: v for k, v in data.items() if v is not None}, sort_keys=True)
 
 
-def sheet_from_json[S: SheetAppearance](
+def sheet_from_json[S: CharacterSheet | ManSheet](
     legacy: type[S], v2: type[S], text: str, base_seed: int
 ) -> S:
     data = json.loads(text)
@@ -841,9 +841,14 @@ def sample_appearance(
     )
 
 
+class _CharacterSheetAppearance(SheetAppearance):
+    # The legacy default is inherited without becoming a serialized dataclass field.
+    __slots__ = ()
+    companion_inputs: CompanionInputs | None = None
+
+
 @dataclass(frozen=True, slots=True)
-class CharacterSheet(SheetAppearance):
-    companion_inputs: ClassVar[CompanionInputs | None] = None
+class CharacterSheet(_CharacterSheetAppearance):
     hair_colour: str
     hair_style: str
     fringe: str
@@ -879,8 +884,8 @@ class CharacterSheet(SheetAppearance):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CharacterSheetV2(CharacterSheet):
-    appearance: Appearance
     companion_inputs: CompanionInputs
+    appearance: Appearance
 
 
 def sample_sheet(

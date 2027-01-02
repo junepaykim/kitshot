@@ -18,7 +18,7 @@ from kitshot.core.records import Personality
 from kitshot.core.settings_values import IMAGE_MODELS, StyleSettings
 from kitshot.core.shoot import ResolvedShot
 from kitshot.core.swatch import skin_key, swatch_by_id
-from kitshot.core.traits import sample_sheet
+from kitshot.core.traits import CharacterSheet, sample_sheet
 
 
 def test_normalization():
@@ -263,6 +263,7 @@ def test_late_studio_man_matches_companion_for_selected_parent(legacy):
         "palette_mode": None if legacy else "stylized",
     }
     parent = sample_sheet(key, uid, version, manager=True, **original)
+    parent = CharacterSheet.from_json(parent.to_json(), parent.base_seed)
     today = {"nation": 12, "fm_hair_colour": 4, "fm_skin_tone": 19}
     actual = manager_prompt.default_appearance(
         "man", key, uid, version=version, age=33, sheet=parent, palette_mode="free", **today
