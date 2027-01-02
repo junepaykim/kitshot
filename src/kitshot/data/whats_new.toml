@@ -4,6 +4,41 @@
 # as X.Y.Z and `date` as YYYY-MM-DD (leave it out until the release is out).
 
 [[release]]
+version = "1.5.0"
+
+[release.en]
+new = [
+  "Follow portrait generation in real time on the Queue page. Filter by name, club or UID, move requests to the front or cancel them.",
+  "Search the entire save by name or UID to request a portrait from the Queue page. You can also add eligible people with one click from the Players list.",
+]
+improved = [
+  "Classic Gunzo stadium portraits now feature more varied match poses and lighting. Pompadour hairstyles appear less often.",
+  "The Dashboard puts current work, recovery options and graphics pack status first.",
+  "Open portrait controls directly in a compact My Club row. Agent and intermediary counts and filters are now grouped together.",
+  "Manager Portrait 1.2.0 supports more BepInEx IL2CPP installations and checks that the loader is ready.",
+]
+fixed = [
+  "My Club rows and totals now stay in sync as background jobs finish. Live updates retry automatically if a refresh fails.",
+  "Returning to Advanced settings with the browser’s Back or Forward button now restores the correct view.",
+]
+
+[release.ko]
+new = [
+  "대기열에서 초상화 생성 진행 상황을 실시간으로 확인할 수 있습니다. 이름, 구단, UID로 목록을 좁히고 원하는 요청을 먼저 생성하거나 취소할 수 있습니다.",
+  "대기열에서 세이브 전체를 이름이나 UID로 검색해 초상화를 요청할 수 있습니다. 선수 목록에서도 ‘+ 대기열’을 누르면 바로 추가됩니다.",
+]
+improved = [
+  "클래식 건조폼의 경기장 배경 초상화에 더 다양한 경기 동작과 조명을 적용했습니다. 앞머리를 높게 올린 폼파두르 헤어스타일의 빈도도 줄였습니다.",
+  "대시보드 상단에서 진행 중인 작업과 문제 해결 방법, 그래픽 팩 상태를 확인할 수 있습니다.",
+  "내 구단 명단을 간결하게 정리하고 각 행에서 초상화 설정을 펼칠 수 있게 했습니다. 에이전트와 중개인의 인원수와 필터도 한데 모았습니다.",
+  "감독 초상화 플러그인 1.2.0은 더 다양한 BepInEx IL2CPP 설치 환경을 지원하고 로더가 준비됐는지 확인합니다.",
+]
+fixed = [
+  "백그라운드 작업이 끝나면 내 구단 명단과 집계가 함께 갱신됩니다. 실시간 갱신에 실패하면 자동으로 다시 시도합니다.",
+  "브라우저의 뒤로 가기나 앞으로 가기로 고급 설정에 돌아왔을 때 올바른 화면이 열리도록 수정했습니다.",
+]
+
+[[release]]
 version = "1.4.0"
 
 [release.en]
